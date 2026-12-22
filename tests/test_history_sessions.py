@@ -1,0 +1,793 @@
+"""Sessions that T3 did not run, and prompts typed in a terminal, from made-up files. Every name here is invented."""
+
+import json
+import os
+import sqlite3
+from collections.abc import Generator, Iterator
+from compression import zstd
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import files, history, history_sessions, history_text, t3_runs
+from harness_core.history_sessions import Homes
+
+NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
+DAY = "2026-03-10"
+DDL = """
+CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, title TEXT);
+CREATE TABLE orchestration_v2_projection_threads(
+ thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, deleted_at TEXT, payload_json TEXT);
+CREATE TABLE orchestration_v2_projection_messages(
+ message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, streaming INTEGER, created_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_messages_thread_created_idx
+ ON orchestration_v2_projection_messages(thread_id, created_at, message_id);
+CREATE TABLE orchestration_v2_projection_turn_items(
+ turn_item_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT, status TEXT,
+ updated_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx
+ ON orchestration_v2_projection_turn_items(node_id, ordinal);
+CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx
+ ON orchestration_v2_projection_turn_items(thread_id, type, status);
+CREATE TABLE orchestration_v2_projection_subagents(
+ subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT);
+CREATE TABLE orchestration_v2_projection_runtime_requests(
+ runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
+ created_at TEXT, resolved_at TEXT, payload_json TEXT);
+CREATE TABLE orchestration_v2_projection_provider_threads(
+ provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);
+"""
+QUESTION = {
+    "id": "colour",
+    "header": "Paint",
+    "question": "Which colour?",
+    "options": [{"label": "Gold", "description": "new"}, {"label": "Blue"}],
+}
+
+
+def _sid(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
+class Desk:
+    """The two programs' folders, a T3 file and the text."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.homes = Homes(tmp / "codex", tmp / "claude")
+        self.db = tmp / "t3" / "userdata" / "statev2.sqlite"
+        self.root = tmp / "state" / "agent-harness" / "history"
+        self.clock = 0
+
+    def at(self, day: str = DAY) -> str:
+        self.clock += 1
+        return f"{day}T10:{self.clock // 60:02d}:{self.clock % 60:02d}.000Z"
+
+    def sql(self, statement: str, *args: Any) -> None:
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(statement, args)
+            db.commit()
+
+    def t3(self, tid: str, native: str, *texts: str, deleted: bool = False) -> None:
+        self.sql(
+            "INSERT INTO orchestration_v2_projection_threads VALUES(?,'p1','In T3',?,'{}')",
+            tid,
+            "x" if deleted else None,
+        )
+        self.sql(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,?,?)",
+            f"p-{tid}",
+            tid,
+            json.dumps({"nativeThreadRef": {"nativeId": native}}),
+        )
+        for n, text in enumerate(texts):
+            self.sql(
+                "INSERT INTO orchestration_v2_projection_messages VALUES(?,?,'assistant',0,?,?)",
+                f"{tid}-{n}",
+                tid,
+                self.at(),
+                json.dumps({"text": text}),
+            )
+
+    def codex(
+        self, n: int, *lines: dict[str, Any], packed: bool = False, **meta: Any
+    ) -> Path:
+        """Each line is a payload. ``ordinal`` and ``day`` belong to the line around it."""
+        head = {
+            "type": "session_meta",
+            "id": _sid(n),
+            "cwd": "/srv/kim/seed-box",
+            "originator": "codex-tui",
+            "source": "cli",
+            **meta,
+        }
+        rows = [{"timestamp": self.at(), "type": "session_meta", "payload": head}]
+        for number, line in enumerate(lines, 1):
+            kind = line.pop("line", "event_msg")
+            row = {
+                "timestamp": self.at(line.pop("day", DAY)),
+                "ordinal": line.pop("ordinal", number),
+                "type": kind,
+                "payload": line,
+            }
+            rows.append(row)
+        folder = self.homes.codex / "sessions" / "2026" / "03" / "10"
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"rollout-2026-03-10T10-00-{n:02d}-{_sid(n)}.jsonl"
+        data = b"".join(_row(row) for row in rows)
+        path = folder / (name + ".zst" if packed else name)
+        path.write_bytes(zstd.compress(data) if packed else data)
+        return path
+
+    def claude(self, n: int, *lines: dict[str, Any], agent: str = "") -> Path:
+        folder = self.homes.claude / "projects" / "-srv-kim-seed-box"
+        path = folder / f"{_sid(n)}.jsonl"
+        if agent:
+            path = folder / _sid(n) / "subagents" / f"agent-{agent}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as out:
+            for line in lines:
+                self.clock += 1
+                base = {
+                    "uuid": f"u-{n}-{agent}-{self.clock}",
+                    "timestamp": self.at(),
+                    "cwd": "/srv/kim/seed-box",
+                    "entrypoint": "cli",
+                    "isSidechain": bool(agent),
+                }
+                out.write(_row(base | line if "message" in line else line))
+        return path
+
+    def typed(self, n: int, text: str, day: str = DAY, **over: Any) -> None:
+        path = self.homes.claude / "history.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.fromisoformat(over.pop("at", None) or self.at(day))
+        row = {
+            "display": text,
+            "pastedContents": over.pop("pasted", {}),
+            "timestamp": int(stamp.timestamp() * 1000),
+            "project": "/srv/kim/seed-box",
+            "sessionId": _sid(n),
+        }
+        with path.open("ab") as out:
+            out.write(_row(row))
+
+    def run(self, **over: Any) -> history.Report:
+        return history.write(now=NOW, homes=self.homes, **over)
+
+    def text(self, name: str, day: str = DAY) -> str:
+        """The day's file of one session, by the id in its head."""
+        for path in self.root.joinpath(*day.split("-")).glob("*.md"):
+            text = path.read_text()
+            if f"\nthread: {name}\n" in text and path.name != history.OWNER_FILE:
+                return text
+        return ""
+
+    def owner(self, day: str = DAY) -> str:
+        path = self.root.joinpath(*day.split("-"), history.OWNER_FILE)
+        return path.read_text() if path.exists() else ""
+
+
+def _row(row: dict[str, Any]) -> bytes:
+    return json.dumps(row, separators=(",", ":")).encode() + b"\n"
+
+
+def _item(kind: str, text: str = "", **over: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {"type": kind, "id": over.pop("id", f"item-{text[:20]}")}
+    if kind in ("UserMessage", "AgentMessage"):
+        body["content"] = [{"type": "text", "text": text}, *over.pop("parts", [])]
+    elif text:
+        body["text"] = text
+    outer = {k: over.pop(k) for k in ("day", "ordinal") if k in over}
+    return {"type": "item_completed", "item": body | over, **outer}
+
+
+def _user(text: str | list[dict[str, Any]], **over: Any) -> dict[str, Any]:
+    return {"type": "user", "message": {"role": "user", "content": text}, **over}
+
+
+def _agent(*parts: str | dict[str, Any], **over: Any) -> dict[str, Any]:
+    content = [{"type": "text", "text": p} if isinstance(p, str) else p for p in parts]
+    message = {"role": "assistant", "model": "claude-x", "content": content}
+    return {"type": "assistant", "message": message, **over}
+
+
+@pytest.fixture
+def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    settings = tmp_path / "config" / "agent-harness" / "history.toml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('time_zone = "UTC"\n')
+    found = Desk(tmp_path)
+    found.db.parent.mkdir(parents=True)
+    quick = partial(files.atomic_write, durable=False)
+    monkeypatch.setattr(history, "atomic_write", quick)
+    with closing(sqlite3.connect(found.db)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript(DDL)
+        db.execute("INSERT INTO projection_projects VALUES('p1','Allotment')")
+        db.commit()
+    yield found
+
+
+# --- Codex ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_codex_session_becomes_a_file_per_day(desk: Desk, packed: bool) -> None:
+    desk.codex(
+        1,
+        {"line": "turn_context", "model": "gpt-x"},
+        _item(
+            "UserMessage",
+            "Sort the seeds.",
+            parts=[{"type": "local_image", "path": "/tmp/a/tray.png"}],
+        ),
+        _item("Reasoning", raw_content=["hm"]),
+        _item("CommandExecution", aggregated_output="noise"),
+        _item("AgentMessage", "Sorted by month."),
+        _item("Plan", "1. Label"),
+        _item("FileChange", changes={"/srv/kim/list.txt": {"add": {}}}),
+        _item("AgentMessage", "Done the day after.", day="2026-03-09"),
+        packed=packed,
+    )
+    report = desk.run()
+    sid = f"codex:{_sid(1)}"
+    text = desk.text(sid)
+    assert text.startswith(f"# Sort the seeds.\nproject: seed-box\nthread: {sid}\n")
+    assert "agent: codex/gpt-x\n" in text
+    assert " Owner (2 lines, " in text and "[attached: tray.png]" in text
+    assert "Sorted by month." in text and " Plan (1 line, " in text
+    assert text.endswith("## Files changed (1 line)\n\n/srv/kim/list.txt\n")
+    assert "noise" not in text and "hm" not in text
+    assert "Done the day after." in desk.text(sid, "2026-03-09")
+    assert "Sort the seeds." in desk.owner() and "Sorted" not in desk.owner()
+    assert report.sessions == {"written": 1} and report.ok
+    again = desk.run()
+    assert again.written == 0 and again.sessions == {"written": 1} and not again.kept
+
+
+@pytest.mark.parametrize(
+    ("meta", "who"),
+    [
+        ({}, "Owner"),
+        ({"originator": "Codex Desktop", "source": "vscode"}, "Owner"),
+        ({"originator": "codex_exec", "source": "exec"}, "Brief"),
+        ({"originator": "some-tool", "source": "vscode"}, "Brief"),
+        (
+            {"source": {"subagent": {"thread_spawn": {}}}, "parent_thread_id": _sid(9)},
+            "Brief",
+        ),
+    ],
+)
+def test_whose_words_a_codex_prompt_is(
+    desk: Desk, meta: dict[str, Any], who: str
+) -> None:
+    desk.codex(1, _item("UserMessage", "Go."), **meta)
+    desk.run()
+    text = desk.text(f"codex:{_sid(1)}")
+    assert f" {who} (1 line, " in text and bool(desk.owner()) == (who == "Owner")
+    assert (f"parent: codex:{_sid(9)}\n" in text) == ("parent_thread_id" in meta)
+
+
+def test_questions_to_a_person_and_their_answers(desk: Desk) -> None:
+    ask = {
+        "line": "response_item",
+        "type": "function_call",
+        "name": "request_user_input",
+    }
+    out = {"line": "response_item", "type": "function_call_output"}
+    desk.codex(
+        1,
+        ask | {"call_id": "c1", "arguments": json.dumps({"questions": [QUESTION]})},
+        out
+        | {
+            "call_id": "c1",
+            "output": json.dumps(
+                {"answers": {"colour": {"answers": ["Gold", "matt"]}}}
+            ),
+        },
+        ask | {"call_id": "c2", "arguments": json.dumps({"questions": [QUESTION]})},
+        out | {"call_id": "c2", "output": "aborted by user"},
+        out | {"call_id": "c3", "output": "output of a command"},
+    )
+    desk.run()
+    text = desk.text(f"codex:{_sid(1)}")
+    assert text.count("Paint: Which colour?\n- Gold: new\n- Blue") == 3
+    assert "Which colour?\nGold, matt" in desk.owner()
+    assert "Not answered" in text and "Not answered" not in desk.owner()
+    assert "output of a command" not in text
+
+
+def test_words_that_only_an_older_or_the_model_side_form_has(desk: Desk) -> None:
+    said = {"line": "response_item", "type": "message"}
+    desk.codex(
+        1,
+        {"type": "user_message", "message": "ok"},
+        {"type": "agent_message", "message": "Fine."},
+        said
+        | {"role": "assistant", "content": [{"type": "output_text", "text": "Fine."}]},
+        said
+        | {
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Only here."}],
+        },
+        said
+        | {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "<environment_context>"}],
+        },
+        said | {"role": "user", "content": [{"type": "input_text", "text": "ok"}]},
+        {
+            "line": "response_item",
+            "type": "agent_message",
+            "id": "a1",
+            "author": "/root",
+            "recipient": "/root/b",
+            "content": [{"type": "text", "text": "Take the left bed."}],
+        },
+        _item("UserMessage", "ok"),
+    )
+    desk.run()
+    text = desk.text(f"codex:{_sid(1)}")
+    assert text.count("\nFine.\n") == 1 and text.count("\nOnly here.\n") == 1
+    # Typed once before the change of form and once after it.
+    assert text.count(" Owner (1 line, ") == 1
+    assert "Take the left bed." in text and " Brief (1 line, " in text
+    assert "<environment_context>" not in text
+
+
+def test_what_a_fork_or_a_subagent_copied_is_written_once(desk: Desk) -> None:
+    desk.codex(1, _item("UserMessage", "First."), _item("AgentMessage", "One."))
+    desk.codex(
+        2,
+        _item("UserMessage", "First."),
+        _item("AgentMessage", "One."),
+        _item("UserMessage", "First.", id="item-later"),
+        forked_from_id=_sid(1),
+    )
+    desk.codex(
+        3,
+        _item("UserMessage", "First.", ordinal=1),
+        _item("UserMessage", "Your part.", ordinal=8),
+        subagent_history_start_ordinal=8,
+        source={"subagent": "other"},
+    )
+    desk.run()
+    fork = desk.text(f"codex:{_sid(2)}")
+    assert fork.count("\nFirst.\n") == 1 and "\nOne.\n" not in fork
+    sub = desk.text(f"codex:{_sid(3)}")
+    assert "Your part." in sub and "First." not in sub
+
+
+def test_codex_has_names_for_its_sessions(desk: Desk) -> None:
+    desk.codex(1, _item("UserMessage", "Go."))
+    names = desk.homes.codex / "session_index.jsonl"
+    rows = [{"id": _sid(1), "thread_name": n} for n in ("Seeds", "Seeds for May")]
+    names.write_bytes(b"".join(map(_row, rows)) + b"half a li")
+    desk.run()
+    assert desk.text(f"codex:{_sid(1)}").startswith("# Seeds for May\n")
+
+
+def test_a_kind_nobody_knows_is_reported(desk: Desk) -> None:
+    desk.codex(1, _item("UserMessage", "Go."), _item("Song", "la"))
+    report = desk.run()
+    assert report.unknown == {"Song": 1} and not report.ok
+    assert "Go." in desk.text(f"codex:{_sid(1)}")
+
+
+# --- Claude --------------------------------------------------------------------------------------------------------
+
+
+def test_a_claude_session_and_its_subagent(desk: Desk) -> None:
+    shown = {
+        "type": "tool_use",
+        "id": "x",
+        "name": "Edit",
+        "input": {"file_path": "/srv/kim/bed.txt"},
+    }
+    desk.claude(
+        1,
+        _user("Dig the bed.", promptSource="typed", turnOrigin="human"),
+        _agent({"type": "thinking", "thinking": "hm"}),
+        _agent("Dug.", shown),
+        _user([{"type": "tool_result", "content": "noise"}]),
+        _user("<command-name>/clear</command-name>"),
+        _user("Caveat: made by the program", isMeta=True),
+        _user("Everything so far", isCompactSummary=True),
+        _user("ready when you are", isMeta=True, turnOrigin="peer"),
+        _user(
+            "<task-notification>x</task-notification>", turnOrigin="task_notification"
+        ),
+        _user([{"type": "text", "text": "Look."}, {"type": "image", "source": {}}]),
+        _agent("API Error: 529", isApiErrorMessage=True),
+        {"type": "ai-title", "aiTitle": "Digging"},
+        {"type": "custom-title", "customTitle": "Bed one"},
+        {"type": "ai-title", "aiTitle": "Digging again"},
+    )
+    desk.claude(1, _user("Find worms."), _agent("Seven."), agent="a1")
+    report = desk.run()
+    sid = f"claude:{_sid(1)}"
+    text = desk.text(sid)
+    assert text.startswith(
+        f"# Bed one\nproject: seed-box\nthread: {sid}\nagent: claudeAgent/claude-x\n"
+    )
+    assert "Dig the bed." in desk.owner() and "Look.\n[attached: image]" in desk.owner()
+    assert desk.owner().count("\n## ") == 2
+    assert " Brief (1 line, " in text and "ready when you are" in text
+    for word in (
+        "noise",
+        "hm",
+        "/clear",
+        "Caveat",
+        "Everything so far",
+        "API Error",
+        "task-",
+    ):
+        assert word not in text
+    assert text.endswith("## Files changed (1 line)\n\n/srv/kim/bed.txt\n")
+    sub = desk.text(f"{sid}/agent-a1")
+    assert f"parent: {sid}\n" in sub and "Seven." in sub and " Brief (1 line, " in sub
+    assert report.sessions == {"written": 2}
+
+
+def test_claudes_questions_and_plans(desk: Desk) -> None:
+    asked = {k: v for k, v in QUESTION.items() if k != "id"}
+    desk.claude(
+        1,
+        _agent(
+            {
+                "type": "tool_use",
+                "id": "q",
+                "name": "AskUserQuestion",
+                "input": {"questions": [asked]},
+            }
+        ),
+        _user(
+            [{"type": "tool_result", "content": "answered"}],
+            toolUseResult={"questions": [asked], "answers": {"Which colour?": "Blue"}},
+        ),
+        _agent(
+            {
+                "type": "tool_use",
+                "id": "p",
+                "name": "ExitPlanMode",
+                "input": {"plan": "1. Paint"},
+            }
+        ),
+    )
+    desk.run()
+    text = desk.text(f"claude:{_sid(1)}")
+    assert "Paint: Which colour?\n- Gold: new\n- Blue" in text and "1. Paint" in text
+    assert "Which colour?\nBlue" in desk.owner()
+
+
+def test_only_the_part_that_t3_did_not_run_is_taken(desk: Desk) -> None:
+    mine = {"entrypoint": "t3-code"}
+    path = desk.claude(1, _user("in T3", **mine), _agent("answer in T3", **mine))
+    assert desk.run().sessions == {"run by T3": 1}
+    # The same session goes on in a terminal, and then in T3 again.
+    desk.claude(1, _user("in a terminal"), _agent("and more", **mine))
+    assert desk.run().sessions == {"written": 1}
+    text = desk.text(f"claude:{_sid(1)}")
+    assert "in a terminal" in text and "in T3" not in text and "and more" not in text
+    # A text that names the mark is not the mark.
+    desk.claude(2, _agent('"entrypoint":"cli"', **mine))
+    path.unlink()
+    assert desk.run().sessions == {"run by T3": 1}
+    assert "in a terminal" in desk.text(f"claude:{_sid(1)}")
+
+
+# --- what T3 already has -------------------------------------------------------------------------------------------
+
+
+def test_a_session_t3_took_over_adds_only_what_t3_lacks(desk: Desk) -> None:
+    desk.t3("t1", _sid(1), "One.", "ok")
+    desk.codex(
+        1,
+        _item("AgentMessage", "One."),
+        _item("AgentMessage", "ok", id="i1"),
+        _item("AgentMessage", "ok", id="i2"),
+        _item("AgentMessage", "Two."),
+    )
+    # T3 cuts blank lines and spaces around an answer.
+    desk.t3("t2", _sid(2), "  Same.")
+    desk.codex(2, _item("AgentMessage", "\n  Same. \n\n"))
+    report = desk.run()
+    text = desk.text(f"codex:{_sid(1)}")
+    # T3 has one "ok" and the file has two.
+    assert text.count("\nok\n") == 1 and "Two." in text and "One." not in text
+    assert "t3 thread: t1\n" in text
+    assert report.sessions == {"in T3 word for word": 1, "written": 1}
+    assert not desk.text(f"codex:{_sid(2)}")
+    assert desk.run().written == 0
+
+
+def test_what_was_deleted_or_forgotten_does_not_come_back(desk: Desk) -> None:
+    desk.t3("t1", _sid(1), deleted=True)
+    desk.codex(1, _item("AgentMessage", "Deleted in T3."))
+    desk.t3("t2", _sid(2), "In both.")
+    desk.codex(2, _item("AgentMessage", "In both."), _item("AgentMessage", "Extra."))
+    desk.codex(3, _item("UserMessage", "Only here."))
+    desk.typed(3, "typed there")
+    # This one adds nothing to T3's text yet.
+    desk.t3("t4", _sid(4), "All of it.")
+    desk.codex(4, _item("AgentMessage", "All of it."))
+    desk.run()
+    # A thread's session goes with it: here two texts and two lists.
+    assert len(history.forget("t2", apply=False)) == 4
+    assert len(history.forget("t2", apply=True)) == 4
+    assert len(history.forget(f"codex:{_sid(3)}", apply=True)) == 2
+    assert len(history.forget("t4", apply=True)) == 2
+    for n in (1, 2, 3, 4):
+        desk.codex(n, _item("AgentMessage", f"Grown {n}."))
+    report = desk.run()
+    assert report.sessions == {"deleted in T3": 1, "forgotten": 3}
+    everything = "".join(p.read_text() for p in desk.root.rglob("*.md"))
+    for word in ("Deleted in T3.", "Extra.", "Only here.", "Grown"):
+        assert word not in everything
+
+
+# --- prompts typed in a terminal -----------------------------------------------------------------------------------
+
+
+def test_typed_prompts_are_kept_when_nothing_else_has_them(desk: Desk) -> None:
+    desk.typed(1, "Order the seeds", day="2026-01-15")
+    desk.typed(1, "/clear", day="2026-01-15")
+    desk.typed(1, "/plan the north bed", day="2026-01-16")
+    pasted = {
+        "1": {"id": 1, "type": "text", "content": "a\nb"},
+        "2": {"id": 2, "type": "text", "contentHash": "x"},
+    }
+    desk.typed(
+        1,
+        "See [Pasted text #1 +2 lines] and [Pasted text #2 +9 lines]",
+        day="2026-01-16",
+        pasted=pasted,
+    )
+    codex = desk.homes.codex / "history.jsonl"
+    codex.parent.mkdir()
+    codex.write_bytes(
+        _row({"session_id": _sid(7), "ts": 1768500000, "text": "count pots"})
+    )
+    report = desk.run()
+    sid = f"claude:{_sid(1)}"
+    assert desk.text(sid, "2026-01-15").startswith(
+        "# Order the seeds\nproject: seed-box\n"
+    )
+    assert "/clear" not in desk.text(sid, "2026-01-15")
+    second = desk.owner("2026-01-16")
+    assert "/plan the north bed" in second
+    assert "See a\nb and [Pasted text #2 +9 lines]" in second
+    assert "count pots" in desk.owner("2026-01-15")
+    assert report.prompts == {"written": 4, "command": 1}
+    before = {p: p.stat().st_mtime_ns for p in desk.root.rglob("*.md")}
+    desk.typed(1, "one more", day="2026-01-17")
+    # Only the session with something new is looked at again.
+    assert desk.run().prompts == {"written": 4, "command": 1}
+    after = {p: p.stat().st_mtime_ns for p in desk.root.rglob("*.md")}
+    assert before.items() <= after.items() and len(after) == len(before) + 2
+
+
+def test_a_prompt_that_a_session_file_has_is_written_once(desk: Desk) -> None:
+    desk.claude(1, _user("Dig  the bed.\n"), _agent("Dug."), _user("again"))
+    for text in ("Dig the bed.", "again", "again", "typed while it worked"):
+        desk.typed(1, text)
+    desk.t3("t1", _sid(2), "said in T3")
+    for text in ("said in T3", "typed before T3"):
+        desk.typed(2, text)
+    report = desk.run()
+    text = desk.text(f"claude:{_sid(1)}")
+    assert text.count("bed.") == 2  # the title and the prompt
+    assert text.count("\nagain\n") == 2 and "typed while it worked" in text
+    other = desk.text(f"claude:{_sid(2)}")
+    assert "\ntyped before T3\n" in other and other.count(" Owner (") == 1
+    assert report.prompts == {"same as a message": 3, "written": 3}
+    assert desk.run().written == 0
+
+
+# --- the account ---------------------------------------------------------------------------------------------------
+
+
+def test_every_file_is_accounted_for(desk: Desk) -> None:
+    desk.codex(1, _item("UserMessage", "Go."))
+    desk.codex(2, originator="T3 Code")
+    desk.codex(3)
+    bad = desk.codex(4, _item("UserMessage", "Lost."), packed=True)
+    bad.write_bytes(bad.read_bytes()[:-9])
+    torn = desk.codex(5, _item("UserMessage", "Kept."))
+    with torn.open("ab") as out:
+        out.write(
+            b'{"broken":\n'
+            + _row(
+                {
+                    "timestamp": desk.at(),
+                    "type": "event_msg",
+                    "payload": _item("AgentMessage", "Still read."),
+                }
+            )
+        )
+        out.write(b'{"half a line that is being wri')
+    report = desk.run()
+    assert report.sessions == {
+        "written": 2,
+        "run by T3": 1,
+        "nothing said": 1,
+        "unreadable": 1,
+    }
+    assert report.unreadable == [bad] and report.broken_rows == 1 and not report.ok
+    assert "Still read." in desk.text(f"codex:{_sid(5)}")
+    # What could not be read is tried again. What was read is not.
+    again = desk.run()
+    assert again.unreadable == [bad] and again.broken_rows == 0
+    assert sum(again.sessions.values()) == 5
+
+
+def test_a_file_that_vanishes_or_has_a_wrong_time_stops_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = desk.codex(1, _item("UserMessage", "Cleaned up."))
+    desk.claude(2, _user("Still here."), _user("no time", timestamp="yesterday"))
+    desk.claude(2, _user([{"type": "text", "text": "Also here."}], timestamp=None))
+    odd = {"type": "item_completed", "item": "no item"}
+    desk.codex(3, odd, _item("UserMessage", "Beside it."))
+    real = history_sessions.files
+
+    def then_one_goes(homes: Homes) -> Iterator[history_sessions.File]:
+        found = list(real(homes))
+        gone.unlink()
+        return iter(found)
+
+    monkeypatch.setattr(history_sessions, "files", then_one_goes)
+    report = desk.run()
+    assert "Still here." in desk.text(f"claude:{_sid(2)}")
+    assert "Beside it." in desk.text(f"codex:{_sid(3)}")
+    assert report.sessions == {"written": 2} and report.broken_rows == 3
+
+
+@pytest.mark.parametrize("name", ["t3-code", "cli"])
+def test_a_name_cut_by_the_end_of_a_chunk(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    path = desk.claude(1, *[_agent(f"n{n}", entrypoint="t3-code") for n in range(3)])
+    # The last name of the file is its very end.
+    with path.open("ab") as out:
+        out.write(_row({"type": "system", "entrypoint": name}))
+    file = history_sessions.File("claude:x", "x", path)
+    for size in range(64, 300, 7):
+        monkeypatch.setattr(history_sessions, "_CHUNK", size)
+        assert (history_sessions.read(file) is None) == (name == "t3-code"), size
+
+
+def test_unchanged_files_are_not_opened_again(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(1, 4):
+        desk.codex(n, _item("UserMessage", f"Task {n}."))
+    desk.run()
+    opened: list[str] = []
+    real = history_sessions.read
+
+    def traced(*args: Any) -> Any:
+        opened.append(args[0].id)
+        return real(*args)
+
+    monkeypatch.setattr(history_sessions, "read", traced)
+    desk.run()
+    assert opened == []
+    desk.codex(2, _item("UserMessage", "Task 2."), _item("AgentMessage", "Done."))
+    desk.run()
+    assert opened == [f"codex:{_sid(2)}"]
+    assert "Done." in desk.text(f"codex:{_sid(2)}")
+
+
+@pytest.mark.parametrize("sessions", [1, 300])
+def test_statements_do_not_grow_with_sessions(
+    desk: Desk, sessions: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(sessions):
+        desk.codex(n, _item("UserMessage", f"Task {n}."), source="exec")
+    asked: list[str] = []
+    real = t3_runs.table_reader
+
+    @contextmanager
+    def traced(*args: Any, **kwargs: Any) -> Generator[sqlite3.Connection]:
+        with real(*args, **kwargs) as db:
+            db.set_trace_callback(asked.append)
+            yield db
+
+    monkeypatch.setattr(t3_runs, "table_reader", traced)
+    assert desk.run().sessions == {"written": sessions}
+    # One to count, four for each of eight days, three more for the last two, and one for all sessions.
+    assert len(asked) == 1 + 8 * 4 + 2 * 3 + 1
+
+
+def test_a_stop_between_two_files_loses_nothing(desk: Desk) -> None:
+    for n in range(1, 5):
+        desk.codex(n, _item("UserMessage", f"Task {n}."))
+    desk.typed(9, "typed alone")
+    asked = iter([False] * 8 + [False, False, True])
+    first = desk.run(stop=lambda: next(asked))
+    assert first.stopped and first.sessions == {"written": 2} and first.files_left == 2
+    assert "typed alone" not in desk.owner()
+    second = desk.run()
+    assert second.sessions == {"written": 4} and second.files_left == 0
+    assert "Task 4." in desk.owner() and "typed alone" in desk.owner()
+
+
+def test_a_text_changed_by_hand_is_left_alone_and_said(desk: Desk) -> None:
+    desk.codex(1, _item("UserMessage", "Count the pots."), originator="x")
+    desk.run()
+    path = min(desk.root.rglob("*.md"))
+    path.write_text(path.read_text().replace("pots", "pans"))
+    desk.codex(1, _item("AgentMessage", "Nine."), originator="x")
+    report = desk.run()
+    assert path in report.unreadable and not report.ok
+    assert "pans" in path.read_text() and "Nine." not in path.read_text()
+
+
+def test_secrets_are_replaced_here_too(desk: Desk) -> None:
+    desk.codex(1, _item("UserMessage", "the password is K7tulip4Rq2x ok"))
+    desk.typed(2, "the password is K7tulip4Rq2x too")
+    desk.run()
+    for path in desk.root.rglob("*"):
+        assert "K7tulip" not in path.name
+        assert path.is_dir() or "K7tulip" not in path.read_text()
+
+
+def test_without_the_two_programs_nothing_is_missed(desk: Desk) -> None:
+    report = desk.run()
+    assert report.ok and report.sessions == {} and report.prompts == {}
+    assert history.write(now=NOW).ok
+
+
+def test_the_command_reads_both_programs(
+    desk: Desk, capsys: pytest.CaptureFixture[str]
+) -> None:
+    desk.codex(1, _item("UserMessage", "Water the seedlings."))
+    desk.typed(2, "Close the gate")
+    assert harness_cli.main(["history", "write"]) == 0
+    out = capsys.readouterr().out
+    assert "1 session files: 1 written." in out and "1 typed prompts: 1 written." in out
+    assert harness_cli.main(["history", "write", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["sessions"] == {"written": 1}
+    assert harness_cli.main(["history", "find", "seedlings", "--owner"]) == 0
+    assert f"thread codex:{_sid(1)}" in capsys.readouterr().out
+
+
+def test_a_signal_stops_the_run_between_two_steps(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import signal
+
+    for n in range(1, 4):
+        desk.codex(n, _item("UserMessage", f"Task {n}."))
+    real = history_sessions.read
+
+    def signalled(*args: Any) -> Any:
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real(*args)
+
+    before = signal.getsignal(signal.SIGTERM)
+    with monkeypatch.context() as patch:
+        patch.setattr(history_sessions, "read", signalled)
+        assert harness_cli.main(["history", "write"]) == 0
+    assert "Stopped as asked" in capsys.readouterr().out
+    assert signal.getsignal(signal.SIGTERM) is before
+    assert harness_cli.main(["history", "write"]) == 0
+    assert "3 session files: 3 written." in capsys.readouterr().out
+
+
+def test_folders_become_project_names() -> None:
+    name = history_text.project_of
+    assert name("/srv/kim/seed-box") == "seed-box"
+    assert name("/srv/kim/.t3/worktrees/seed-box/t3-1a2b/pkg") == "seed-box"
+    assert name("") == "no project"

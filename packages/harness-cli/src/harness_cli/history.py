@@ -1,21 +1,26 @@
-"""Keep what was said in T3 as plain text, and find it again."""
+"""Keep what was said in T3, Codex and Claude as plain text, and find it again."""
 
 import argparse
 import json
 import re
+import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
+from harness_cli.discovery import agent_home
 from harness_core import history
 from harness_core.errors import HarnessError
+from harness_core.history_sessions import Homes
 
 _HINTS = {
     "history_zone_unset": 'Set the time zone that ends your day, for example time_zone = "Europe/Berlin", in history.toml '
     "in the harness's configuration folder. See docs/history.md.",
     "history_config_invalid": "history.toml accepts time_zone (an IANA name) and dir (an absolute path). See docs/history.md.",
     "history_zone_changed": "The text already written ends its days in another time zone. Set time_zone back, or choose a "
-    "new dir and write it again with --since.",
+    "new dir and write it again.",
     "history_dir_not_empty": "The folder named by dir in history.toml holds other things. Choose a new or an empty one.",
     "history_since_invalid": "--since lies in the future.",
     "history_words_missing": "Give at least one word to look for.",
@@ -53,7 +58,10 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         "write", help="write the days that may have changed", allow_abbrev=False
     )
     write.add_argument(
-        "--since", type=_day, metavar="DAY", help="start earlier: 30d or 2026-01-31"
+        "--since",
+        type=_day,
+        metavar="DAY",
+        help="read all days from there again: 30d or 2026-01-31",
     )
     find = actions.add_parser(
         "find", help="find messages that hold every given word", allow_abbrev=False
@@ -80,9 +88,9 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 
 def _snippet(text: str, words: Sequence[str]) -> str:
     flat = " ".join(text.split())
-    low = flat.casefold()
+    low = flat.lower()
     at = min(
-        (i for w in words if (i := low.find(" ".join(w.split()).casefold())) >= 0),
+        (i for w in words if (i := low.find(" ".join(w.split()).lower())) >= 0),
         default=0,
     )
     start = max(0, at - 60) if len(flat) > _SNIPPET else 0
@@ -90,8 +98,32 @@ def _snippet(text: str, words: Sequence[str]) -> str:
     return ("…" if start else "") + cut + ("…" if start + _SNIPPET < len(flat) else "")
 
 
+@contextmanager
+def _stopping() -> Generator[Callable[[], bool]]:
+    """A request to stop ends the run between two steps. A second one ends it at once."""
+    asked: list[int] = []
+
+    def ask(number: int, _: object) -> None:
+        asked.append(number)
+        signal.signal(number, signal.SIG_DFL)
+
+    before = {n: signal.signal(n, ask) for n in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield lambda: bool(asked)
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def _tally(counts: Mapping[str, int]) -> str:
+    return ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))
+
+
 def _write(args: argparse.Namespace) -> int:
-    report = history.write(since=args.since)
+    home = Path.home()
+    homes = Homes(agent_home(home, "CODEX_HOME"), agent_home(home, "CLAUDE_CONFIG_DIR"))
+    with _stopping() as stop:
+        report = history.write(since=args.since, homes=homes, stop=stop)
     if args.json:
         print(
             json.dumps(
@@ -110,6 +142,11 @@ def _write(args: argparse.Namespace) -> int:
                     ],
                     "unreadable": [str(p) for p in report.unreadable],
                     "secrets": report.secrets,
+                    "sessions": report.sessions,
+                    "prompts": report.prompts,
+                    "stopped": report.stopped,
+                    "days_left": report.days_left,
+                    "files_left": report.files_left,
                 }
             )
         )
@@ -117,9 +154,18 @@ def _write(args: argparse.Namespace) -> int:
     print(
         f"{report.days} days, {report.pieces} pieces: {report.written} files written, {report.unchanged} unchanged."
     )
+    for what, counts in (
+        ("session files", report.sessions),
+        ("typed prompts", report.prompts),
+    ):
+        if counts:
+            print(f"{sum(counts.values())} {what}: {_tally(counts)}.")
+    if report.stopped:
+        print(
+            f"Stopped as asked, with {report.days_left} days and {report.files_left} session files left. The next run goes on."
+        )
     if report.secrets:
-        kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(report.secrets.items()))
-        print(f"Secrets replaced: {kinds}.")
+        print(f"Secrets replaced: {_tally(report.secrets)}.")
     for kept in report.kept:
         print(
             f"Kept: T3 now has {kept.t3} of {kept.text} pieces, the text keeps all: {kept.path}"
@@ -129,12 +175,15 @@ def _write(args: argparse.Namespace) -> int:
             f"{report.unfinished} messages are still being written. The next run takes them."
         )
     for path in report.unreadable:
-        print(f"Changed by something else, left as it is: {path}", file=sys.stderr)
+        print(f"Cannot be read, left as it is: {path}", file=sys.stderr)
     if report.broken_rows:
-        print(f"{report.broken_rows} rows in T3 cannot be read.", file=sys.stderr)
+        print(
+            f"{report.broken_rows} rows of T3 or lines of session files cannot be read.",
+            file=sys.stderr,
+        )
     for kind, n in sorted(report.unknown.items()):
         print(
-            f"T3 now stores {n} pieces of a kind this version does not know: {kind}. They are not in the text.",
+            f"There are {n} pieces of a kind this version does not know: {kind}. They are not in the text.",
             file=sys.stderr,
         )
     return 0 if report.ok else 1
@@ -187,6 +236,10 @@ def _status(args: argparse.Namespace) -> int:
             f"{last['unreadable']} unreadable files, {last['broken_rows']} unreadable rows, {last['unknown']} of an unknown kind."
         )
     print(f"The next run starts from {state['next']}.")
+    if state["missing_days"]:
+        print(
+            f"T3 holds more than the text on {state['missing_days']} earlier days. The next run takes them."
+        )
     return 0
 
 

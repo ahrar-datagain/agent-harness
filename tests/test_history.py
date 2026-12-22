@@ -39,6 +39,8 @@ CREATE TABLE orchestration_v2_projection_runtime_requests(
  created_at TEXT, resolved_at TEXT, payload_json TEXT);
 CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx
  ON orchestration_v2_projection_turn_items(thread_id, type, status);
+CREATE TABLE orchestration_v2_projection_provider_threads(
+ provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);
 """
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
 YESTERDAY = "2026-03-10"
@@ -137,8 +139,8 @@ class Host:
                 return found["days"][day]
         raise KeyError(tid)
 
-    def run(self, now: datetime = NOW, since: date | None = None) -> history.Report:
-        return history.write(now=now, since=since)
+    def run(self, now: datetime = NOW, **over: Any) -> history.Report:
+        return history.write(now=now, **over)
 
     def files(self, day: str = YESTERDAY) -> dict[str, str]:
         folder = self.root.joinpath(*day.split("-"))
@@ -673,13 +675,104 @@ def test_a_row_changed_days_later_is_taken_again(host: Host) -> None:
     assert not report.kept
 
 
-def test_an_older_day_on_request(host: Host) -> None:
+# --- everything T3 holds --------------------------------------------------------------------------------------------
+
+
+def test_the_first_run_takes_everything_t3_holds(host: Host) -> None:
     host.thread("t1")
-    host.say("t1", "long ago", at="2026-02-02T10:00:00.000Z")
+    for day in ("2025-11-02", "2026-02-01", YESTERDAY):
+        host.say("t1", f"said on {day}", at=f"{day}T10:00:00.000Z")
+    host.item("t1", "file_change", fileName="a.txt", at="2025-11-02T11:00:00.000Z")
+    assert history.status()["missing_days"] == 3
+    report = host.run()
+    # The last seven days and today, and only those older days on which something was said.
+    assert report.days == 8 + 2 and report.pieces == 3
+    assert "said on 2025-11-02" in host.only("2025-11-02")
+    assert host.only("2025-11-02").endswith("## Files changed (1 line)\n\na.txt\n")
+    assert history.status()["missing_days"] == 0
+    assert host.run().days == 8
+
+
+def test_old_messages_that_arrive_late_are_found(host: Host) -> None:
+    """T3 can take over an old session from another program. Its messages keep their old times."""
+    host.thread("t1")
+    host.say("t1", "known", at="2026-01-05T10:00:00.000Z")
+    host.say("t1", "aside", id="m%3Athinking%3A1", at="2026-01-06T10:00:00.000Z")
     host.run()
-    assert not host.files("2026-02-02")
-    host.run(since=date(2026, 2, 1))
+    host.thread("t2", "Taken over")
+    host.say("t2", "from last year", at="2025-12-30T10:00:00.000Z")
+    host.say("t1", "one more", at="2026-01-05T11:00:00.000Z")
+    host.ask(
+        "t1",
+        "q1",
+        at="2026-01-07T09:00:00.000Z",
+        answered="2026-01-08T09:00:00.000Z",
+        questions=[QUESTION],
+        answers={"0": "Gold"},
+    )
+    assert history.status()["missing_days"] == 4
+    assert host.run().days == 8 + 4
+    assert "from last year" in host.only("2025-12-30")
+    assert "one more" in host.only("2026-01-05") and "known" in host.only("2026-01-05")
+    assert "Gold" in host.only("2026-01-08")
+    assert host.run().days == 8
+
+
+def test_what_t3_deleted_or_the_owner_forgot_is_not_missing(host: Host) -> None:
+    for tid in ("t1", "t2", "t3"):
+        host.thread(tid)
+        host.say(tid, "old", at="2026-01-05T10:00:00.000Z")
+    host.sql(
+        "UPDATE orchestration_v2_projection_threads SET deleted_at='x' WHERE thread_id='t1'"
+    )
+    host.run()
+    history.forget("t2", apply=True)
+    host.sql("DELETE FROM orchestration_v2_projection_messages WHERE thread_id='t3'")
+    assert host.run().days == 8 and history.status()["missing_days"] == 0
+
+
+def test_a_run_stops_between_two_days_and_the_next_one_goes_on(host: Host) -> None:
+    host.thread("t1")
+    for n in range(1, 6):
+        host.say("t1", f"note {n}", at=f"2026-01-0{n}T10:00:00.000Z")
+    host.say("t1", "yesterday")
+    asked = iter([False] * 10 + [True] * 9)
+    first = host.run(stop=lambda: next(asked))
+    # The recent days come first, then the older ones from the newest back.
+    assert first.stopped and first.days == 10 and first.days_left == 3
+    assert "yesterday" in host.only() and "note 4" in host.only("2026-01-04")
+    assert not host.files("2026-01-03")
+    second = host.run()
+    assert not second.stopped and second.days == 8 + 3 and second.days_left == 0
+    assert "note 1" in host.only("2026-01-01")
+
+
+def test_a_run_stopped_in_the_last_days_starts_there_again(host: Host) -> None:
+    host.thread("t1")
+    host.run()
+    host.say("t1", "late in the week", at="2026-03-20T10:00:00.000Z")
+    asked = iter([False, True])
+    later = NOW + timedelta(days=30)
+    assert host.run(later, stop=lambda: next(asked)).stopped
+    assert history.status()["next"] == "2026-03-12"
+    host.run(later)
+    assert "late in the week" in host.only("2026-03-20")
+    assert history.status()["next"] == "2026-04-10"
+
+
+def test_older_days_are_read_again_on_request(host: Host) -> None:
+    host.thread("t1")
+    mid = host.say("t1", "long ago", role="assistant", at="2026-02-02T10:00:00.000Z")
+    host.run()
+    host.sql(
+        "UPDATE orchestration_v2_projection_messages SET payload_json=? WHERE message_id=?",
+        json.dumps({"text": "corrected"}),
+        mid,
+    )
+    host.run()
     assert "long ago" in host.only("2026-02-02")
+    host.run(since=date(2026, 2, 1))
+    assert "corrected" in host.only("2026-02-02")
     with pytest.raises(HarnessError, match="history_since_invalid"):
         host.run(since=date(2026, 3, 12))
 
@@ -726,12 +819,18 @@ def test_statements_do_not_grow_with_threads(
     monkeypatch.setattr(t3_runs, "table_reader", traced)
     report = host.run()
     assert report.pieces == threads
-    # Seven statements for each of the eight days that are new to the first run.
-    assert len(seen) == 8 * 7
+    # One to count what T3 holds, four for each day, and three more for yesterday and today.
+    assert len(seen) == 1 + 8 * 4 + 2 * 3
+    with closing(sqlite3.connect(host.path)) as db:
+        db.execute(
+            "UPDATE orchestration_v2_projection_messages SET created_at='2026-01-05T10:00:00.000Z', message_id='x'||message_id"
+        )
+        db.commit()
     seen.clear()
-    host.run()
-    # Later four for each day, and three more for yesterday and today.
-    assert len(seen) == 8 * 4 + 2 * 3
+    report = host.run()
+    # One more to find the days where T3 has more, and seven for the one it finds.
+    assert report.pieces == threads
+    assert len(seen) == 2 + 8 * 4 + 2 * 3 + 7
 
 
 # --- secrets -------------------------------------------------------------------------------------------------------

@@ -13,18 +13,24 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from harness_core.leak import Ruleset
 from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
 
 __all__ = [
+    "CLAUDE_EDITS",
+    "CODEX_OUT",
+    "CODEX_READ",
     "ITEMS_OUT",
     "ITEMS_READ",
     "LABELS",
     "REASONING",
+    "T3_NAMES",
     "VERSION",
     "Redactor",
+    "claude_who",
+    "typist",
     "who",
 ]
 
@@ -68,6 +74,66 @@ ITEMS_OUT: Final = (
     "user_message",
     "web_search",
 )
+
+
+# Sessions of Codex and Claude that T3 runs carry one of these names. T3 has their words.
+T3_NAMES: Final = frozenset({"T3 Code", "t3-code"})
+# Programs in which a person types. In any other, a script or an agent wrote the prompt.
+_TYPED_IN: Final = frozenset(
+    {
+        "Codex Desktop",
+        "claude-desktop",
+        "claude-vscode",
+        "cli",
+        "codex-tui",
+        "codex_cli_rs",
+        "codex_vscode",
+    }
+)
+# The kinds of item in a Codex session file, read or left out. One in neither list is reported.
+CODEX_READ: Final = frozenset({"AgentMessage", "FileChange", "Plan", "UserMessage"})
+CODEX_OUT: Final = frozenset(
+    {
+        "CommandExecution",
+        "ContextCompaction",
+        "DynamicToolCall",
+        "Extension",
+        "FunctionCallOutput",
+        "ImageView",
+        "McpToolCall",
+        "Reasoning",
+        "SubAgentActivity",
+        "WebSearch",
+    }
+)
+CLAUDE_EDITS: Final = frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"})
+# Claude puts its own notes in the user's role.
+_CLAUDE_NOTE: Final = re.compile(
+    r"\s*(?:<(?:command-|local-command|bash-|task-notification|system-reminder)|\[Request interrupted|Caveat: )"
+)
+
+
+def typist(program: object, source: object, *, child: bool) -> str:
+    """Who typed a session's prompts: the owner, or for a script, an agent or a subagent the one who briefed it."""
+    return (
+        "Owner" if not child and program in _TYPED_IN and source != "exec" else "Brief"
+    )
+
+
+def claude_who(line: dict[str, Any], text: str, *, child: bool) -> str | None:
+    """Who wrote a line that Claude stores in the user's role. ``None`` for Claude's own notes."""
+    turn = line.get("turnOrigin")
+    if turn == "peer" or text.lstrip().startswith("<teammate-message"):
+        return "Brief"
+    if (
+        line.get("isMeta")
+        or line.get("isCompactSummary")
+        or line.get("promptSource") == "system"
+        or turn not in (None, "human", "sdk")
+        or _CLAUDE_NOTE.match(text)
+    ):
+        return None
+    return typist(line.get("entrypoint"), None, child=child or turn == "sdk")
 
 
 def who(role: str, by: object, schedule: object) -> str:
@@ -209,11 +275,11 @@ class Redactor:
                 merged.append((start, end, label))
         return merged
 
-    def __call__(self, text: str) -> str:
+    def __call__(self, text: str, *, count: bool = True) -> str:
         out: list[str] = []
         at = 0
         for start, end, label in self.spans(text):
-            self.counts[label] += 1
+            self.counts[label] += count
             out += (text[at:start], f"[{label} removed]")
             at = end
         return "".join((*out, text[at:])) if out else text
