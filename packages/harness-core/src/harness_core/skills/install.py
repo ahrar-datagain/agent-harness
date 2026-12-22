@@ -23,14 +23,24 @@ def _sync(path: Path) -> None:
         os.fsync(fd)
 
 
-def copy_tree(source: Path, destination: Path, *, preserve_links: bool = False) -> None:
-    """Populate an exclusively created root. Only the owner may retire the root."""
+def copy_tree(
+    source: Path,
+    destination: Path,
+    *,
+    preserve_links: bool = False,
+    writable: bool = False,
+) -> None:
+    """Populate an exclusively created root. Only the owner may retire the root.
+
+    ``writable`` keeps every folder open to its owner, whatever the source's
+    are: a folder that is not can neither be exchanged nor removed again.
+    """
     for path in source.iterdir():
         target = destination / path.name
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
             target.mkdir(mode=0o700)
-            copy_tree(path, target, preserve_links=preserve_links)
+            copy_tree(path, target, preserve_links=preserve_links, writable=writable)
         elif stat.S_ISREG(info.st_mode):
             files.atomic_write(target, tree.read(path, info), mode=info.st_mode & 0o777)
         elif preserve_links and stat.S_ISLNK(info.st_mode):
@@ -38,7 +48,8 @@ def copy_tree(source: Path, destination: Path, *, preserve_links: bool = False) 
         else:
             raise HarnessError("skill_tree_type")
     with tree.directory(destination) as fd:
-        os.fchmod(fd, source.lstat().st_mode & 0o777)
+        kept = source.lstat().st_mode & 0o777
+        os.fchmod(fd, kept | files.DIR_MODE if writable else kept)
         os.fsync(fd)
     _sync(destination.parent)
 
@@ -190,7 +201,7 @@ def _prepare(
     )
     try:
         if identity.mode == "copy":
-            copy_tree(dest.source, stage)
+            copy_tree(dest.source, stage, writable=True)
         _sync(work)
     except BaseException:
         abort(dest, record)

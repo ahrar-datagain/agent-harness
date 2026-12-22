@@ -10,7 +10,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -916,6 +916,65 @@ def test_a_recorded_copy_that_was_replaced_is_given_up_and_left(world: World) ->
 
 
 @needs_copy
+@needs_copy
+def test_a_copy_from_a_bundle_with_read_only_folders_can_be_moved_taken_back_and_closed(
+    world: World,
+) -> None:
+    """A folder its owner cannot write to can neither be exchanged nor removed. The copy never is one."""
+    home = world.home("copies", "copy")
+    text = world.checkout / "skills/example/SKILL.md"
+    text.write_text(text.read_text() + "\nEdited in the checkout.\n")
+    copies_from_checkout(world, home)
+    shipped = world.root / "skills/example"
+    folders = [shipped, shipped / "references"]
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        for direction, action in (
+            ("move", "moved"),
+            ("undo", "undone"),
+            ("move", "moved"),
+            ("close", "closed"),
+        ):
+            result = run(
+                world,
+                home,
+                direction=cast(move.Direction, direction),
+                names={"example"},
+            )
+            assert [step.action for step in result.steps] == [action]
+        placed = home.skills_dir / "example/references"
+        assert stat.S_IMODE(placed.stat().st_mode) == 0o755
+        assert stands(world, home, "example") == ("none", "none", "current")
+    finally:
+        for folder in folders:
+            folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("kind", ["link", pytest.param("copy", marks=needs_copy)])
+def test_a_folder_its_owner_cannot_write_to_is_not_taken_and_the_move_can_be_undone(
+    world: World, kind: Literal["link", "copy"]
+) -> None:
+    """The system refuses to exchange it. It stays whole in its place, and nothing is left to settle."""
+    home = world.home("mine", kind)
+    mine = home.skills_dir / "example"
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("my own\n")
+    mine.chmod(0o555)
+    before = shape(home.skills_dir)
+    try:
+        (step,) = run(world, home, names={"example"}, take=True).steps
+        assert (step.action, step.reason) == ("failed", "skill_io_error")
+        assert shape(home.skills_dir) == before
+        assert stands(world, home, "example")[0] == "stopped"
+        (step,) = run(world, home, names={"example"}, direction="undo").steps
+        assert step.action == "undone" and shape(home.skills_dir) == before
+        assert stands(world, home, "example")[0] == "none"
+        assert parked(pair(world, home, "example")[1]) == []
+    finally:
+        mine.chmod(0o755)
+
+
 @pytest.mark.parametrize("same", [True, False])
 def test_a_folder_in_a_link_home_is_taken_kept_whole_and_can_come_back(
     world: World, same: bool
