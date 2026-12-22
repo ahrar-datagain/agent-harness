@@ -239,6 +239,15 @@ that build wrote one only under the option.
   has an ID, on an open item and on a closed one. It makes that thread the item's owner, reopens a closed
   item, and leaves the record when the thread was not an owner before.
 
+**A takeover moves ownership.** When a thread that is not an owner starts an item again, the item becomes
+that thread's in the same write that records it. The earlier owner stays on the item as a party and stops
+being an owner: its next command on that item is another thread's, refused without the option and recorded
+with it. It takes the item back the way it was taken, with `harness work start --ticket KEY`, and that is
+recorded too. An owner is known under every ID recorded for it, so a session that arrives under a new ID
+next to one the item already holds is still the owner, and takes nothing over. A party that arrives only
+under IDs the store cannot link to its earlier ones is treated as another thread: its start is recorded,
+and ownership follows the IDs it arrived under.
+
 ### A closed work item
 
 `harness work submit` and `harness work verify WORK_ID` are for open work. On a closed item they end with
@@ -275,3 +284,8 @@ A pending create with no type-specific values is written exactly as older builds
 can send it. One that carries fields, a parent, an assignee or labels is written as `create_v2`. An older
 build does not send it and does not fail on it: its `harness work sync` reports `OK` with nothing synced
 and the item stays `[pending-sync]` until a current build syncs it.
+
+A takeover is marked on the earlier owner's rows in the work store. A store an older build wrote gains the
+mark at this build's first write to it, and until then no owner in it counts as displaced. An older build
+does not read the mark. The installed release keeps only the stored owner, so it refuses the earlier owner
+as this build does; a checkout build from between the two still takes the earlier owner for an owner.

@@ -417,6 +417,7 @@ CREATE TABLE IF NOT EXISTS work_producers(
   role TEXT NOT NULL,
   actor_thread TEXT NOT NULL DEFAULT '',
   seen_json TEXT NOT NULL DEFAULT '[]',
+  displaced_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(work_id,thread_id,provider,model,role)
 ) STRICT;
 
@@ -504,6 +505,11 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             if "seen_json" not in noted:
                 conn.execute(
                     "ALTER TABLE work_producers ADD COLUMN seen_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            # When another thread took the item over from this owner. Zero: it still owns.
+            if "displaced_at" not in noted:
+                conn.execute(
+                    "ALTER TABLE work_producers ADD COLUMN displaced_at INTEGER NOT NULL DEFAULT 0"
                 )
             # Remove legacy non-partial `work_items_synced` index so SQLite always seeks `work_items_pending_queue`.
             conn.execute("DROP INDEX IF EXISTS work_items_synced")
@@ -778,14 +784,18 @@ def _create_never_sent(code: str) -> bool:
     )
 
 
-# A caller owns item `w` when any of its IDs is the item's stored thread or was ever recorded as its owner.
-# `?2` is the caller's IDs as a JSON list, so one statement compares all of them.
+# A caller owns item `w` when any of its IDs is the item's stored thread, or is recorded as its owner and
+# no other thread has taken the item over from it since (`_move_ownership`). `?2` is the caller's IDs as a
+# JSON list, so one statement compares all of them.
 _CALLER_IS_STORED_THREAD: Final = "w.thread_id IN (SELECT value FROM json_each(?2))"
-_CALLER_OWNS: Final = (
+_CALLER_IS_RECORDED_OWNER: Final = (
     f"({_CALLER_IS_STORED_THREAD} OR EXISTS (SELECT 1 FROM work_producers p "
-    "WHERE p.work_id = w.id AND p.role = 'owner' "
+    "WHERE p.work_id = w.id AND p.role = 'owner'{still} "
     "AND p.thread_id IN (SELECT value FROM json_each(?2))))"
 )
+_CALLER_OWNS: Final = _CALLER_IS_RECORDED_OWNER.format(still=" AND p.displaced_at = 0")
+# A store no build has written since before a takeover was marked: no owner in it has been displaced.
+_CALLER_OWNS_UNMARKED: Final = _CALLER_IS_RECORDED_OWNER.format(still="")
 
 
 def _usable_id(text: str) -> str:
@@ -841,11 +851,35 @@ def _caller_owns_sql(conn: sqlite3.Connection) -> str:
 
     A store that no build has written since before owners were recorded has no producer table, and a
     read-only open does not add one. It holds no other ID for an owner, so the stored thread is all there is.
+    A store that has the table and no mark of a takeover holds no displaced owner: every owner row counts.
+    One statement tells the three apart; a write open has always added what was missing before this runs.
+    It is the plain listing: the same listing inside a SELECT (`pragma_table_info(...)`) runs a second
+    statement of its own, and every command with an ownership test would then send one more.
     """
-    recorded = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_producers'"
-    ).fetchone()
-    return _CALLER_OWNS if recorded is not None else _CALLER_IS_STORED_THREAD
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(work_producers)")}
+    if not columns:
+        return _CALLER_IS_STORED_THREAD
+    return _CALLER_OWNS if "displaced_at" in columns else _CALLER_OWNS_UNMARKED
+
+
+def _move_ownership(
+    conn: sqlite3.Connection, work_id: str, actor: radar.Actor, ts: int
+) -> None:
+    """Make the caller the item's only owner: every owner row of another party is marked as displaced.
+
+    For a takeover alone, in the write that records it and replaces the stored owner. The rows stay
+    `owner` rows, so every reader of an item's parties reads what it read before; only the ownership test
+    (`_CALLER_OWNS`) leaves a marked row out. The caller's own rows are cleared: the ones under its IDs
+    and the ones its thread wrote, so an owner that takes its item back owns it again under every ID it
+    had. One statement over the rows of one item.
+    """
+    conn.execute(
+        "UPDATE work_producers SET displaced_at = CASE "
+        "WHEN thread_id IN (SELECT value FROM json_each(?2)) "
+        "OR actor_thread IN (SELECT value FROM json_each(?2)) THEN 0 ELSE ?3 END "
+        "WHERE work_id = ?1 AND role = 'owner'",
+        (work_id, _caller_ids(actor), max(ts, 1)),
+    )
 
 
 def _caller_owns(conn: sqlite3.Connection, work_id: str, actor: radar.Actor) -> bool:
@@ -1831,7 +1865,7 @@ def start_work(
                 )
             # Starting an item again is let through for a thread that has an ID. When that thread is not an
             # owner it takes the item over; the record is written before the owner below is replaced.
-            _record_other_thread(
+            taken_over = _record_other_thread(
                 conn,
                 work_id,
                 actor,
@@ -1883,6 +1917,9 @@ def start_work(
                     work_id,
                 ),
             )
+            if taken_over:
+                # After the owner is replaced, so every owner row there is by now is seen, whoever wrote it.
+                _move_ownership(conn, work_id, actor, ts)
             if resumed_fields is not None:
                 live_pending = _stored_ops(existing)
                 queued = next(
