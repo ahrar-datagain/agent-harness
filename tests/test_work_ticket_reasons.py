@@ -827,7 +827,7 @@ def test_only_the_places_that_hold_the_workspace_rules_read_the_answer_before_it
         ("colophon_tickets.py", "__init__"),  # where the error keeps it
         ("colophon_tickets.py", "workspace_reason"),
         ("work.py", "_ticket_failure"),
-        ("workflow.py", "_ticket_call"),
+        ("workflow.py", "_ticket_answer"),
     }
 
 
