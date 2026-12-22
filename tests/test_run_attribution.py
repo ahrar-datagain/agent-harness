@@ -827,6 +827,11 @@ def test_a_mark_on_a_run_that_never_began_does_not_stop_its_start(host: Path) ->
     assert selection.sync()["refused"]["count"] == 0
     status, started = stored("status", "started_at")["n-1"]
     assert status == "running" and started is not None
+    # Nor what T3 may do with it before its first end.
+    end = "status='completed',completed_at='2026-01-06T00:09:00+00:00',"
+    _set(host, "n-1", end + _put("modelSelection.model", f"'{CARBON}'"))
+    assert selection.sync()["refused"]["count"] == 0
+    assert stored("status", "configured_model")["n-1"] == ("completed", CARBON)
 
 
 def test_a_check_or_review_during_a_run_does_not_fix_it(host: Path) -> None:

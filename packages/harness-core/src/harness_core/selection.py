@@ -175,17 +175,23 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
-# What somebody recorded about a run by a command that takes only one that has ended. It
-# shows that this one ended once where an older build took the end off and did not note it
-# in `ended`. A check or a review shows nothing like that: it can come while its run goes on.
-_MARKED = (
-    "coalesce(r.kind,r.recommended,r.handback_at,r.verdict,r.closed_by) IS NOT NULL"
-)
-
-
 def _other_time(column: str) -> str:
     # Two builds of SQLite may read the last digit of one time differently.
     return f"coalesce(abs(i.{column}-r.{column})>0.0005,i.{column} IS NOT r.{column})"
+
+
+def _note_ends(db: sqlite3.Connection) -> None:
+    """Which runs have ended once, also where T3 has them waiting again and the end has left their row.
+
+    An older build noted nothing. What somebody recorded about a run by a command that takes only one that has ended
+    tells it for those. A check or a review does not: it can come while its run goes on.
+    """
+    if _has(db, "ended"):
+        return
+    db.execute("CREATE TABLE ended(run_id TEXT PRIMARY KEY) STRICT,WITHOUT ROWID")
+    db.execute("""INSERT INTO ended SELECT run_id FROM runs
+        WHERE started_at IS NOT NULL AND completed_at IS NULL
+          AND coalesce(kind,recommended,handback_at,verdict,closed_by) IS NOT NULL""")
 
 
 def _merge(
@@ -201,7 +207,7 @@ def _merge(
        value->>4 workspace_hash,value->>5 instance,value->>6 configured_model,value->>7 executed_model,
        value->>8 line,value->>9 effort,value->>10 requested_at,value->>11 started_at,
        value->>12 completed_at,value->>13 status,value->>14 stop_class
-       FROM json_each(?)""",
+       FROM json_each(?) ORDER BY key""",
         (json.dumps(rows, separators=(",", ":")),),
     )
     # A run belongs to one thread and was asked for once. One that started and
@@ -213,9 +219,7 @@ def _merge(
     # it restarts, without its start. Any other difference means that the ID
     # now stands for something else. Keep what was recorded then, and store the
     # rest of the page.
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS ended(run_id TEXT PRIMARY KEY) STRICT,WITHOUT ROWID"
-    )
+    _note_ends(db)
     db.execute(
         f"""CREATE TEMP TABLE moved AS WITH found AS (
          SELECT run_id,thread_id,ordinal,1 whole,requested_at,started_at,instance,configured_model
@@ -223,8 +227,8 @@ def _merge(
          SELECT value->>0,value->>1,value->>2,0,NULL,NULL,NULL,NULL FROM json_each(?)),
        pairs AS (
          SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
-           r.started_at IS NOT NULL AND (r.completed_at IS NOT NULL
-             OR r.run_id IN (SELECT run_id FROM ended) OR {_MARKED}) ran,
+           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL
+             OR r.run_id IN (SELECT run_id FROM ended) ran,
            i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
            whole AND {_other_time("requested_at")} request,
            whole AND {_other_time("started_at")} start,
