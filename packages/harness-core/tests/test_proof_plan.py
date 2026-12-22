@@ -2060,3 +2060,32 @@ def test_the_sole_remote_default_can_have_a_nonstandard_name(repo: Path) -> None
     assert (
         chosen.revision == git(repo, "rev-parse", "upstream/develop").decode().strip()
     )
+
+
+@pytest.mark.parametrize("layout", ["fork", "local", "redirect"])
+def test_a_branch_cannot_replace_the_policy_approval_source(
+    repo: Path, layout: str
+) -> None:
+    from harness_core import proof_plan
+
+    if layout == "redirect":
+        git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
+        path = _approved_root(
+            repo, settings=_REQUIRES_OTHER + '[parity]\nline="origin/release"\n'
+        )
+    elif layout == "local":
+        path = _commit_settings(repo, _REQUIRES_OTHER)
+    else:
+        path = _approved_root(repo)
+    trusted = git(repo, "rev-parse", "HEAD").decode().strip()
+    git(repo, "switch", "-qc", "feature")
+    path.write_text("[verify]\n")
+    git(repo, "commit", "-qm", "weaker", "--", path.name)
+    if layout == "fork":
+        git(repo, "remote", "add", "fork", str(repo.parent / "fork"))
+        git(repo, "update-ref", "refs/remotes/fork/main", "HEAD")
+        git(repo, "symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/main")
+        git(repo, "branch", "--set-upstream-to=fork/main", "feature")
+    approved = proof_plan.approved_settings(repo, [repo])[repo]
+    assert approved.revision == trusted
+    assert approved.policy and approved.policy.mappings == {"service.py": ("other.py",)}

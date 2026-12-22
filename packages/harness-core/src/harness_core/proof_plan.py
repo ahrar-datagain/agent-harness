@@ -194,7 +194,7 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
                 upstream, head = tracking, sha
     fallback, _ = parity.resolve_line(refs, {}, "", "")
     line = fallback or defaults.get(parity.REMOTE + "origin")
-    if upstream and upstream in defaults.values():
+    if upstream and upstream == defaults.get(parity.REMOTE + "origin"):
         line = upstream
     if not line and defaults:
         remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
@@ -204,6 +204,9 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         return refs, line, refs[line]
     if any(ref.startswith(parity.REMOTE) for ref in refs):
         return None
+    for local in ("refs/heads/main", "refs/heads/master"):
+        if local in refs:
+            return refs, local, refs[local]
     if not head:
         head = os.fsdecode(
             parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
@@ -224,9 +227,12 @@ def _owner_settings(root: Path) -> ApprovedSettings:
         refs, line, revision = resolved
         path = (root / ".harness.toml").relative_to(repo).as_posix()
         # One redirect, only from the committed policy on that trusted line.
+        original = None
         for first in (True, False):
             entry = _committed_settings(repo, path, revision, line)
             if entry is None:
+                if original is not None:
+                    return original
                 return ApprovedSettings(
                     root, revision, line=line.removeprefix(parity.REMOTE)
                 )
@@ -237,14 +243,19 @@ def _owner_settings(root: Path) -> ApprovedSettings:
                 policy, override = _parse_settings(body, repo.name)
             except HarnessError, ValueError, RecursionError, OverflowError:
                 return ApprovedSettings(root, revision, issue="invalid")
+            current = ApprovedSettings(
+                root,
+                revision,
+                policy,
+                line=line.removeprefix(parity.REMOTE).removeprefix("refs/heads/"),
+            )
             if first and override:
                 target = parity.REMOTE + override.removeprefix(parity.REMOTE)
                 if target != line:
+                    original = current
                     line, revision = target, refs[target]
                     continue
-            return ApprovedSettings(
-                root, revision, policy, line=line.removeprefix(parity.REMOTE)
-            )
+            return current
     except HarnessError, KeyError, OSError, subprocess.TimeoutExpired, ValueError:
         return ApprovedSettings(root, issue="unknown")
     raise AssertionError("unreachable")
