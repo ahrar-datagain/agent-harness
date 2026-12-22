@@ -3473,6 +3473,79 @@ def await_deployment(
 
 
 # harness: commands-about item
+def _changed_meanwhile(work_id: str, command: str) -> LocalRefusal:
+    """The refusal of a close whose item was changed by another command while it was judged."""
+    return LocalRefusal(
+        "work_item_changed",
+        f"Another command changed {work_id} while this one was judging it, so nothing"
+        " was closed, sent or released. Run the same command again: `harness work"
+        f" {command} {work_id}`, with the options it had.",
+        detail={"work_id": work_id},
+    )
+
+
+def _without_op(row: sqlite3.Row, op: Mapping[str, Any]) -> tuple[str, int]:
+    """An item's queue without this operation, and whether the item is then in step with its ticket."""
+    left = [o for o in _stored_ops(row) if _op_identity(o) != op["op_id"]]
+    return _ops_json(left), int(bool(row["colophon_key"]) and not left)
+
+
+def _drop_op(conn: sqlite3.Connection, work_id: str, op: Mapping[str, Any]) -> None:
+    """Take an operation that was carried out from the item's queue, whatever else changed on the item."""
+    row = conn.execute("SELECT * FROM work_items WHERE id=?", (work_id,)).fetchone()
+    if row is not None:
+        conn.execute(
+            "UPDATE work_items SET pending_sync_json=?, synced=?, version=version+1"
+            " WHERE id=?",
+            (*_without_op(row, op), work_id),
+        )
+
+
+def _take_back_close(
+    config: paths.HarnessPaths,
+    ws: Path,
+    item: Mapping[str, Any],
+    op: Mapping[str, Any],
+    error: BaseException,
+    *,
+    event: int | None,
+    now: int,
+) -> None:
+    """Put an item back as it was before its close was written, because the ticket call did not go through.
+
+    Only while nobody has changed it since: then it stays closed, with the call in its
+    queue for `harness work sync`. The event of the close becomes the record of this,
+    since the last event of that kind says whether an item is closed.
+    """
+    code = error.code if isinstance(error, HarnessError) else type(error).__name__
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        row = conn.execute(
+            "SELECT * FROM work_items WHERE id=? AND version=?",
+            (item["id"], item["version"] + 1),
+        ).fetchone()
+        if row is None:
+            return
+        conn.execute(
+            "UPDATE work_items SET status=?, certified=?, landed_sha=?,"
+            " pending_sync_json=?, synced=?, version=version+1, updated_at=?"
+            " WHERE id=?",
+            (
+                item["status"],
+                int(item["certified_cached"]),
+                item["landed_sha"],
+                *_without_op(row, op),
+                now,
+                item["id"],
+            ),
+        )
+        conn.execute(
+            "UPDATE work_events SET kind='close_taken_back', summary=? WHERE id=?",
+            (f"the ticket call did not go through: {code}", event),
+        )
+
+
+# harness: commands-about item
 @workspace_policy.reader_scope()
 def land_work(
     config: paths.HarnessPaths,
@@ -3563,6 +3636,12 @@ def land_work(
         allow_cross_thread=allow_cross_thread,
         now=ts,
     )
+    changed = _changed_meanwhile(
+        str(item["id"]), "done" if target_status == "done" else "land"
+    )
+    # The subject was worked out from the first read, and the decision made its own.
+    if decision["item_version"] != item["version"]:
+        raise changed
     if not decision["ok"]:
         if not unverified_close:
             telemetry.record(
@@ -3658,21 +3737,92 @@ def land_work(
 
     comment_posted = False
     transitioned_to = ""
-    queued_sync = False
-    new_pending_op: dict[str, Any] | None = None
     expected_col_ws = str(item.get("colophon_workspace_id") or "")
     ticket_warnings: list[dict[str, str]] = []
-
+    send_now = False
     if item["colophon_key"]:
         status = colophon_tickets.whoami(binary=colophon_bin)
-        if status.authenticated and status.tickets_enabled:
+        send_now = status.authenticated and status.tickets_enabled
+        if send_now:
             _assert_colophon_workspace_match(
                 expected_col_ws, status.workspace_id, work_id=str(item["id"])
             )
-            idem = _idempotency_key(
-                f"land:{item['colophon_key']}:{landed_sha}:{item['last_receipt_id']}:{final_status}:{ts // 60}"
-            )
-            moved = False
+    idem = _idempotency_key(
+        f"land:{item['colophon_key']}:{landed_sha}:{item['last_receipt_id']}:{final_status}:{ts // 60}"
+    )
+    op: dict[str, Any] = {
+        "op_id": _idempotency_key(
+            f"op-land:{item['id']}:{landed_sha}:{target_transition}:{final_status}:{ts}"
+        ),
+        "op": "land",
+        "colophon_workspace_id": expected_col_ws,
+        "body": comment_body,
+        "transition": target_transition,
+        "ts": ts,
+        # A call made below and sent again by `work sync` is one call for Colophon.
+        **({"idempotency_key": idem} if send_now else {}),
+    }
+    # The close is written first, and only for the version that was judged. The ticket
+    # call is in the item's queue from then on. It is made, and the claims are released,
+    # only after that: a close that lost a race has done nothing.
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        live_row = conn.execute(
+            "SELECT * FROM work_items WHERE id = ? AND version = ?",
+            (item["id"], item["version"]),
+        ).fetchone()
+        if live_row is None:
+            raise changed
+        conn.execute(
+            """UPDATE work_items
+               SET status=?,
+                   certified=?,
+                   landed_sha=CASE WHEN ? != '' THEN ? ELSE landed_sha END,
+                   pending_sync_json=?,
+                   synced=0,
+                   version=version + 1,
+                   updated_at=?
+               WHERE id=?""",
+            (
+                final_status,
+                1 if is_certified else 0,
+                landed_sha.strip(),
+                landed_sha.strip(),
+                _ops_json([*_stored_ops(live_row), op]),
+                ts,
+                item["id"],
+            ),
+        )
+        _record_other_thread(
+            conn,
+            item["id"],
+            actor,
+            "done" if target_status == "done" else "land",
+            allow_cross_thread,
+            ts,
+        )
+        event = conn.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            (
+                item["id"],
+                "closed_unverified" if final_status == "closed_unverified" else "land",
+                f"{final_status} {item['id']} sha={landed_sha or 'n/a'} certified={is_certified} transition={target_transition or 'none'}",
+                json.dumps(
+                    {
+                        "certified": is_certified,
+                        "deployment_matches": decision.get("deployment_matches", {}),
+                        "evaluator_identity_source": identity_source,
+                        "unverified_reason": unverified_reason.strip()
+                        if final_status == "closed_unverified"
+                        else "",
+                    }
+                ),
+                ts,
+            ),
+        ).lastrowid
+
+    if send_now:
+        try:
             if target_transition:
                 try:
                     live = colophon_tickets.view_issue(
@@ -3700,10 +3850,8 @@ def land_work(
                         ruleset=ruleset,
                         binary=colophon_bin,
                     )
-                    moved = True
-                    comment_posted = True
                     transitioned_to = matched_id
-            if not moved:
+            if not transitioned_to:
                 colophon_tickets.comment_issue(
                     item["colophon_key"],
                     comment_body,
@@ -3711,31 +3859,14 @@ def land_work(
                     ruleset=ruleset,
                     binary=colophon_bin,
                 )
-                comment_posted = True
-        else:
-            new_pending_op = {
-                "op_id": _idempotency_key(
-                    f"op-land:{item['id']}:{landed_sha}:{target_transition}:{final_status}:{ts}"
-                ),
-                "op": "land",
-                "colophon_workspace_id": expected_col_ws,
-                "body": comment_body,
-                "transition": target_transition,
-                "ts": ts,
-            }
-            queued_sync = True
-    else:
-        new_pending_op = {
-            "op_id": _idempotency_key(
-                f"op-land:{item['id']}:{landed_sha}:{target_transition}:{final_status}:{ts}"
-            ),
-            "op": "land",
-            "colophon_workspace_id": expected_col_ws,
-            "body": comment_body,
-            "transition": target_transition,
-            "ts": ts,
-        }
-        queued_sync = True
+            comment_posted = True
+        except BaseException as exc:
+            # A close whose ticket call is refused is no close: the item is as it was.
+            _take_back_close(config, ws, item, op, exc, event=event, now=ts)
+            raise
+        with open_db(config, ws, write=True) as conn:
+            assert conn is not None
+            _drop_op(conn, str(item["id"]), op)
 
     owner_thread = str(item.get("thread_id") or "").strip()
     release_repos = sorted(
@@ -3756,69 +3887,6 @@ def land_work(
         else {"radar_claims": 0, "locks": 0, "migrations": 0}
     )
 
-    with open_db(config, ws, write=True) as conn:
-        assert conn is not None
-        live_row = conn.execute(
-            "SELECT * FROM work_items WHERE id = ?", (item["id"],)
-        ).fetchone()
-        cur_pending = (
-            _stored_ops(live_row)
-            if live_row is not None
-            else []  # the item is gone, and the update below changes nothing
-        )
-        if new_pending_op is not None:
-            cur_pending.append(new_pending_op)
-        conn.execute(
-            """UPDATE work_items
-               SET status=?,
-                   certified=?,
-                   landed_sha=CASE WHEN ? != '' THEN ? ELSE landed_sha END,
-                   pending_sync_json=?,
-                   synced=CASE WHEN ? = 1 THEN 0 ELSE synced END,
-                   version=version + 1,
-                   updated_at=?
-               WHERE id=?""",
-            (
-                final_status,
-                1 if is_certified else 0,
-                landed_sha.strip(),
-                landed_sha.strip(),
-                _ops_json(cur_pending),
-                1 if queued_sync else 0,
-                ts,
-                item["id"],
-            ),
-        )
-        _record_other_thread(
-            conn,
-            item["id"],
-            actor,
-            "done" if target_status == "done" else "land",
-            allow_cross_thread,
-            ts,
-        )
-        conn.execute(
-            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
-            (
-                item["id"],
-                "closed_unverified" if final_status == "closed_unverified" else "land",
-                f"{final_status} {item['id']} sha={landed_sha or 'n/a'} certified={is_certified} transition={transitioned_to or 'none'}",
-                json.dumps(
-                    {
-                        "released": released,
-                        "posted": comment_posted,
-                        "certified": is_certified,
-                        "deployment_matches": decision.get("deployment_matches", {}),
-                        "evaluator_identity_source": identity_source,
-                        "unverified_reason": unverified_reason.strip()
-                        if final_status == "closed_unverified"
-                        else "",
-                    }
-                ),
-                ts,
-            ),
-        )
-
     telemetry.record(
         config,
         ws,
@@ -3833,6 +3901,7 @@ def land_work(
             "transitioned": bool(transitioned_to),
             "certified": is_certified,
             "evaluator_identity_source": identity_source,
+            "released": released,
         },
         now=ts,
     )
@@ -3849,7 +3918,7 @@ def land_work(
         "reasons": list(cast(list[str], decision.get("reasons", []))),
         "comment_posted": comment_posted,
         "transitioned_to": transitioned_to,
-        "queued_sync": queued_sync,
+        "queued_sync": not send_now,
         "released": released,
         "ticket_warnings": ticket_warnings,
     }
@@ -4147,7 +4216,9 @@ def sync_work(
                 elif kind == "land" and ckey:
                     body = str(op.get("body", ""))
                     tr = str(op.get("transition", "")).strip()
-                    idem = _idempotency_key(f"sync-land:{ckey}:{op_id}")
+                    idem = str(op.get("idempotency_key") or "") or _idempotency_key(
+                        f"sync-land:{ckey}:{op_id}"
+                    )
                     if tr:
                         # A refused read raises with its own reason, so it is never reported as a missing transition.
                         live = colophon_tickets.view_issue(ckey, binary=colophon_bin)
@@ -6243,7 +6314,11 @@ def deployment_said(certification: Mapping[str, Any]) -> str:
 
 
 def _undecided(
-    work_id: str, gen: int, reasons: Sequence[str], required: int = 0
+    work_id: str,
+    gen: int,
+    reasons: Sequence[str],
+    required: int = 0,
+    version: int = 0,
 ) -> dict[str, Any]:
     """The result where there is nothing to decide from: no store, or no tree to judge."""
     ok = not reasons
@@ -6261,6 +6336,7 @@ def _undecided(
         ),
         "evaluator_identity_source": "none",
         "work_id": work_id,
+        "item_version": version,
         "contract_gen": gen,
         "required_count": required,
         "satisfied_count": 0,
@@ -6548,6 +6624,8 @@ def evaluate_completion_decision(
     `unverified_close` that it closes the item whatever this decision says. Lines about
     an item that is closed by then name the commands a closed item takes.
 
+    `item_version` is the version of the item that was judged, for a caller that writes
+    on the strength of it.
     `on_screen` says that the caller prints the decision to the person who ran the
     command and puts it nowhere else. Only then does the decision carry the members
     named in `FOR_THE_SCREEN`. For every other caller they are there and empty.
@@ -6622,7 +6700,9 @@ def evaluate_completion_decision(
     if subject is None:
         subject = close_subject(ws, files, landed or {})
     if subject.unread:
-        undecided = _undecided(wid, gen, [subject.unread], len(req_criteria))
+        undecided = _undecided(
+            wid, gen, [subject.unread], len(req_criteria), item["version"]
+        )
         if subject.absent and on_screen:
             undecided["main_folder"] = _main_folder(ws, files)
         return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
@@ -7243,6 +7323,7 @@ def evaluate_completion_decision(
         if evaluator_receipt
         else "none",
         "work_id": wid,
+        "item_version": item["version"],
         "contract_gen": gen,
         "required_count": len(req_criteria),
         "satisfied_count": satisfied,

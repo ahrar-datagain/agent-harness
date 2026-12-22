@@ -49,6 +49,12 @@ A folder that is no Git repository has no tree a change would show in. Only an e
 proves a criterion of an item there, it still counts after the files change, and the item is
 verified at most.
 
+**The close is written for the version of the item that was judged.** When another command changes the
+item in that time, the close does nothing and says so (`work_item_changed`). The ticket call and the
+release of claims come after that write. The call waits in the item's queue until it went through, so
+`harness work sync` sends it when the command is cut off. When Colophon refuses it, the item is put back
+as it was.
+
 ## A required walkthrough and a deployment
 
 A required walkthrough and a required deployment are two requirements. A close that requires a

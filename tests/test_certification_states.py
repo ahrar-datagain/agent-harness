@@ -4119,6 +4119,66 @@ def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_n
     assert refused["reasons"] == [GIT_SILENT.format(repo="docs")]
 
 
+@pytest.mark.parametrize("command", ["done", "land"])
+@pytest.mark.parametrize("moment", ["close_subject", "evaluate_completion_decision"])
+def test_a_close_does_nothing_when_its_item_changed_while_it_was_judged(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    moment: str,
+    command: str,
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)[:2]
+    _second_member(group)
+    now = int(time.time())
+    wid = _by_hand(cfg, group, TARGET, now)
+    radar.claim_paths(cfg, group, WRITER, TARGET)
+    judge = getattr(work, moment)
+
+    def then_somebody_changes_it(*given: Any, **named: Any) -> Any:
+        """The item gets a file that was not looked at, or a criterion nobody has proved."""
+        found = judge(*given, **named)
+        monkeypatch.setattr(work, moment, judge)
+        if moment == "close_subject":
+            work.verify_work(
+                cfg, group, WRITER, work_id=wid, raw_paths=BOTH, run_tests=False
+            )
+        else:
+            more = [{"code": "AC-2", "text": "Checks pass", "proof_class": "test"}]
+            work.define_contract(cfg, group, WRITER, work_id=wid, criteria=more)
+        return found
+
+    def close() -> tuple[int, str]:
+        capsys.readouterr()
+        sha = ["--sha", _head(group)] if command == "land" else []
+        code = harness_cli.main(["work", command, wid, *here, *sha])
+        return code, capsys.readouterr().out
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    monkeypatch.setattr(work, moment, then_somebody_changes_it)
+    before = item()
+    code, said = close()
+    assert code == 1 and said.strip() == (
+        f"Another command changed {wid} while this one was judging it, so nothing was"
+        " closed, sent or released. Run the same command again: `harness work"
+        f" {command} {wid}`, with the options it had."
+    )
+    after = item()
+    assert after["version"] > before["version"] and not work.is_closed(after)
+    assert after["pending_sync"] == before["pending_sync"]
+    held, _ = radar.active_claims(cfg, group, now=now)
+    assert {claim.path for claim in held} == set(TARGET)
+    # Run again, it judges the item as it is now.
+    if moment == "close_subject":
+        assert after["files"] == BOTH
+    else:
+        code, said = close()
+        assert code == 3 and "AC-2" in said and not work.is_closed(item())
+
+
 def _part_of(group: Path, folder: Path) -> Path:
     """A task folder of the same workspace, with a linked checkout of api and nothing else."""
     folder.mkdir()

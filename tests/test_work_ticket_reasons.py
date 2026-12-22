@@ -7,6 +7,7 @@ import json
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ def _fake_colophon(tmp_path: Path) -> tuple[Path, Path]:
     script.write_text(
         f"""#!{sys.executable}
 import json, sys
+from collections.abc import Callable
 from pathlib import Path
 
 STATE = Path({str(state_file)!r})
@@ -550,6 +552,112 @@ def test_land_says_why_the_transition_was_not_applied(
         "  ~ issue_view ticket=DEMO-2 transition_not_applied=done: "
         "colophon_issue_view_failed — the ticket cannot be read"
     ) in text
+
+
+def _closing(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+) -> tuple[Callable[[], dict[str, Any]], Callable[[], dict[str, Any]]]:
+    """A started item with a ticket and a claimed file: how to close it, and how to read it."""
+    cfg, ws, actor, fake_bin, _state_file = env
+    work.start_work(cfg, ws, actor, title="Close me", project_key="DEMO")
+    radar.claim_paths(cfg, ws, actor, ["app.py"])
+
+    def close() -> dict[str, Any]:
+        return work.land_work(
+            cfg,
+            ws,
+            actor,
+            work_id="DEMO-1",
+            transition="done",
+            colophon_bin=str(fake_bin),
+        )
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"]
+
+    return close, item
+
+
+def test_an_item_is_closed_before_its_ticket_moves_and_its_claims_go(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    close, item = _closing(env)
+    seen: list[tuple[str, str, int, int]] = []
+    for module, name in ((colophon_tickets, "move_issue"), (radar, "release_paths")):
+        real = getattr(module, name)
+
+        def watched(
+            *given: Any, _real: Any = real, _name: str = name, **named: Any
+        ) -> Any:
+            now, (held, _) = item(), radar.active_claims(cfg, ws)
+            seen.append((_name, now["status"], len(now["pending_sync"]), len(held)))
+            return _real(*given, **named)
+
+        monkeypatch.setattr(module, name, watched)
+    landed = close()
+    assert landed["ok"] and landed["comment_posted"] and not landed["queued_sync"]
+    # While the call is made it waits in the queue, so a command that dies there loses
+    # nothing. The claims are held until it went through.
+    assert seen == [("move_issue", "landed", 1, 1), ("release_paths", "landed", 0, 1)]
+    assert item()["synced"] and not item()["pending_sync"]
+    assert _state(state_file)["moves"] == [{"key": "DEMO-1", "transition": "done"}]
+
+
+def test_a_refused_ticket_call_leaves_the_item_as_it_was(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    close, item = _closing(env)
+    before = item()
+    _set(state_file, refuse={"issue move": "that status is not allowed here"})
+    with pytest.raises(colophon_tickets.TicketCallError):
+        close()
+    after = item()
+    changed = {key for key in before if before[key] != after[key]}
+    assert changed <= {"version", "updated_at"}
+    assert len(radar.active_claims(cfg, ws)[0]) == 1
+    with work.open_db(cfg, ws, write=False) as db:
+        kinds = db.execute("SELECT kind, summary FROM work_events ORDER BY id")
+        assert [tuple(row) for row in kinds][-1] == (
+            "close_taken_back",
+            "the ticket call did not go through: colophon_move_failed",
+        )
+    # Once Colophon takes it, the same command closes the item.
+    _set(state_file, refuse={})
+    assert close()["ok"] and item()["status"] == "landed"
+
+
+def test_a_ticket_call_that_was_never_answered_is_sent_again_as_the_same_call(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg, ws, actor, fake_bin, _state_file = env
+    close, item = _closing(env)
+    keys: list[str] = []
+    move = colophon_tickets.move_issue
+
+    def dies(*_given: Any, idempotency_key: str, **_named: Any) -> None:
+        keys.append(idempotency_key)
+        # Somebody notes something on the item in that moment, so it is not put back.
+        with work.open_db(cfg, ws, write=True) as db:
+            db.execute("UPDATE work_items SET version=version+1")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(colophon_tickets, "move_issue", dies)
+    with pytest.raises(KeyboardInterrupt):
+        close()
+    assert item()["status"] == "landed" and len(item()["pending_sync"]) == 1
+
+    def sends(*given: Any, idempotency_key: str, **named: Any) -> None:
+        keys.append(idempotency_key)
+        move(*given, idempotency_key=idempotency_key, **named)
+
+    monkeypatch.setattr(colophon_tickets, "move_issue", sends)
+    assert work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin))["ok"]
+    assert len(keys) == 2 and keys[0] == keys[1]
+    assert item()["synced"] and not item()["pending_sync"]
 
 
 def test_submit_prints_the_reason_for_a_refused_comment(
