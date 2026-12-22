@@ -1147,6 +1147,19 @@ def test_in_a_container_each_repository_says_who_reads_its_notes(
     assert code == 0 and not err and {"shop-cache", "build-cache"} <= names
 
 
+def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def none(*_: object, **__: object) -> None:
+        raise AssertionError("the project was looked for")
+
+    monkeypatch.setattr(stores, "project_stores", none)
+    code, out, err = run(capsys, "find", "cache", "--scope", "machine", "--json")
+    assert code == 0 and not err and json.loads(out)["project"] is None
+    code, _, err = run(capsys, *ADD, "Keep the pool at 20", "--scope", "machine")
+    assert code == 1 and "memory_private_list_required" in err
+
+
 def test_other_projects_are_for_a_claude_session_or_a_person(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

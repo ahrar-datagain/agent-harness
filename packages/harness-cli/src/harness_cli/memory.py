@@ -207,12 +207,17 @@ class Reach:
         print(said, file=sys.stderr)
 
 
-def _reach(args: argparse.Namespace, *, everywhere: bool = False) -> Reach:
-    """The stores of this workspace, or with ``everywhere`` those of all projects, by whether the caller gets them."""
+def _reach(
+    args: argparse.Namespace, *, everywhere: bool = False, project: bool = True
+) -> Reach:
+    """The stores of this workspace, or with ``everywhere`` those of all projects, by whether the caller gets them.
+    Without ``project`` none is looked for: what is only about machine-wide notes does not depend on them."""
     config = paths.resolve()
     workspace = radar.resolve_workspace(config=config)
     rules = policy.load(workspace)
     provider = stores.caller()
+    if not project:
+        return Reach(config, workspace, rules, provider, [], [])
     found, warnings = stores.project_stores(config, workspace, rules, explicit=args.dir)
     for warning in warnings:
         print(f"memory: warning {warning}", file=sys.stderr)
@@ -440,7 +445,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         cli.error("give words, --path FILE or --topic WORDS")
     if not 1 <= args.limit <= LIMIT_MAX:
         cli.error(f"--limit is from 1 to {LIMIT_MAX}")
-    reach = _reach(args)
+    reach = _reach(args, project=args.scope != "machine")
     config = reach.config
     project: dict[str, Any] = {
         "available": not reach.refused,
@@ -519,7 +524,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     if args.json:
         document = {
             "provider": reach.provider,
-            "project": project,
+            "project": project if args.scope != "machine" else None,
             "results": results,
             "kept_index": kept,
             "more": more,
@@ -791,7 +796,7 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         )
     if not args.source and not (args.type and args.name and args.description):
         cli.error("--type, --name and --description are required")
-    reach = _reach(args)
+    reach = _reach(args, project=not machine or bool(args.source))
     config = reach.config
     found = [*reach.given, *reach.refused]
     target = (
