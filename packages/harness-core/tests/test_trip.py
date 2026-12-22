@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,10 @@ while out in ends:
         if end == 0:
             passed += len(data)
             if int(count) and passed > int(count): broken()
+        if how == "deaf-at-ready" and end == out and b"ready" in data:
+            # The word is on its way when the line dies in this direction. The other end still hears us.
+            while os.read(0, 65536): pass
+            os._exit(0)
         if how.startswith("half") and b'"exit_code"' in data:
             os.write(1, data[:40]); broken()
         view = memoryview(data)
@@ -289,6 +294,21 @@ def test_a_quiet_command_outlasts_the_silence(
     assert (done.outcome.outcome, done.outcome.exit_code) == ("finished", 8)
 
 
+def test_nothing_begins_there_before_our_word(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The word "ready" is lost on the way. Here the command is said not to have begun, so it must not have."""
+    monkeypatch.setattr(trip, "SILENCE_S", SHORT)
+    ran = world.base / "ran"
+    done = world.go(f"touch {ran}", "deaf-at-ready")
+    assert (done.outcome.outcome, done.outcome.reason) == (
+        "not_started",
+        "connection_silent",
+    )
+    wait_for(world.nothing_left)
+    assert not ran.exists()
+
+
 def test_half_a_result_is_none(world: World) -> None:
     done = world.go("exit 0", "half")
     assert (done.outcome.outcome, done.outcome.reason) == ("lost", "connection_closed")
@@ -399,14 +419,23 @@ def test_all_waiting_counts_together(world: World) -> None:
     )
     other.start()
     wait_for(lambda: bool(world.room.services.runs()))
-    with subprocess.Popen(["flock", "-s", "-o", str(pause), "sleep", "6"]):
-        wait_for(lambda: not unheld(pause))
-        done = world.go("exit 0", wait=6)
+    holds = ["flock", "-s", "-o", str(pause), "sleep", "60"]
+    with (
+        subprocess.Popen(holds, start_new_session=True) as project,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        try:
+            wait_for(lambda: not unheld(pause))
+            going = pool.submit(world.go, "exit 0", wait=10)
+            wait_for(lambda: world.heard.count("paused") >= 5)  # One in a second.
+        finally:
+            os.killpg(project.pid, signal.SIGKILL)
+        done = going.result()
     over.set()
     other.join()
     assert "paused" in world.heard and "cores_taken" in world.heard
     assert (done.outcome.outcome, done.outcome.reason) == ("no_room", "cores_taken")
-    assert done.outcome.waited_s < 5
+    assert done.outcome.waited_s < 8
 
 
 # --- what ran is the commit -----------------------------------------------------------------------------------------
@@ -428,6 +457,18 @@ def test_a_command_that_changes_the_content_is_reported(world: World) -> None:
     done = world.go("echo more >> file; touch new; exit 0")
     assert done.outcome.exit_code == 0
     assert done.changed == (("differs", "file"), ("only in the folder", "new"))
+
+
+def test_a_run_that_cannot_be_looked_at_afterwards_has_run_all_the_same(
+    world: World,
+) -> None:
+    """The proof after the run fails. That must not turn into "not started"."""
+    for spoil in ("mkdir ../results", "printf '\\377' > ../results"):
+        done = world.go(f"{spoil}; exit 0", tests=True)
+        assert (done.outcome.outcome, done.outcome.reason) == (
+            "incomplete",
+            "not_readable_after",
+        )
 
 
 def test_a_test_run_is_believed_only_when_it_is_complete(world: World) -> None:

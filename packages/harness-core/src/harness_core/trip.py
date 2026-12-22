@@ -245,7 +245,10 @@ def travel(
                         while block := sender.stdout.read(1 << 16):
                             line.send(b"c", block)
                     line.send(b"c")
-                may_have_run |= said == "ready"
+                if said == "ready":
+                    # It starts only on our word. So from here on, and not before, the command can have begun.
+                    may_have_run = True
+                    line.send(b"g")
                 tell(said)
             answer = json.loads(message[1])
             with suppress(Gone):
@@ -313,14 +316,19 @@ def _work(
             return Room(paths.resolve()).view()
         except HarnessError as error:
             return {"unreachable": error.code}
-    arrived = threading.Event()
+    arrived, go = threading.Event(), threading.Event()
 
     def listen() -> None:
-        """The caller sends the content when asked, then only that it has the result. Its silence ends the run."""
+        """The caller sends the content when asked, then its word to start, then that it has the result.
+
+        Its silence ends the run.
+        """
         try:
             with (own / "pack").open("xb") as stream:
-                while (message := line.receive())[0] == b"c":
-                    if message[1]:
+                while (message := line.receive())[0] in (b"c", b"g"):
+                    if message[0] == b"g":
+                        go.set()
+                    elif message[1]:
                         stream.write(message[1])
                     else:
                         stream.close()
@@ -331,7 +339,7 @@ def _work(
 
     threading.Thread(target=listen, daemon=True).start()
     try:
-        return _run(line, area, own, job, arrived, stop)
+        return _run(line, area, own, job, arrived, go, stop)
     except (HarnessError, OSError) as error:
         reason = error.code if isinstance(error, HarnessError) else type(error).__name__
         return _answer(Outcome("not_started", reason=reason))
@@ -359,6 +367,7 @@ def _run(
     own: Path,
     job: Mapping[str, Any],
     arrived: threading.Event,
+    go: threading.Event,
     stop: threading.Event,
 ) -> dict[str, Any]:
     def tell(reason: str) -> None:
@@ -435,7 +444,17 @@ def _run(
             "PYTHONPATH": str(Path(__file__).parent / "_verify_plugins"),
         }
     tell("ready")
+    while not go.wait(0.2):
+        if stop.is_set():
+            return _answer(Outcome("cancelled"))
     done = place(job["argv"], Size(*job["size"]), job["limit"])
-    text = seen.read_text() if seen.exists() else ""
-    _trim(own.parent / "packages", uv)
-    return _answer(done, content.differences(source, want), text)
+    try:
+        text = seen.read_text() if seen.exists() else ""
+        changed = content.differences(source, want)
+        _trim(own.parent / "packages", uv)
+    except HarnessError, OSError, ValueError:
+        # It has run. What cannot be looked at afterwards takes the proof away, and not the fact.
+        if done.outcome == "finished":
+            done = replace(done, outcome="incomplete", reason="not_readable_after")
+        return _answer(done)
+    return _answer(done, changed, text)

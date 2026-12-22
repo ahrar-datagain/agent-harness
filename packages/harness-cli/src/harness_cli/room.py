@@ -37,6 +37,7 @@ _WHY = {
 _INCOMPLETE = {
     "tests": "not every test has exactly one result",
     "content_changed": "the command changed files of the commit",
+    "not_readable_after": "its folder could not be read afterwards",
 }
 _SAID = {
     "no_room": "not run: no room in the time given",
