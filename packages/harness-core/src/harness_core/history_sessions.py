@@ -5,11 +5,12 @@ of its own with them and has their words, so a session or a part of one that car
 `history_rules` says which lines count as said, and who said them.
 """
 
+import hashlib
 import json
 import os
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from compression import zstd
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,16 +29,21 @@ from harness_core.history_text import (
 )
 
 __all__ = [
+    "MINUTE",
+    "WAITED",
     "File",
     "Homes",
     "Piece",
     "Session",
     "Typed",
+    "by_t3",
+    "digest_of",
     "files",
     "join",
     "mark",
+    "near",
+    "prompts",
     "read",
-    "typed",
 ]
 
 
@@ -137,9 +143,15 @@ def _info(path: Path) -> os.stat_result | None:
 
 
 def mark(file: File) -> dict[str, int] | None:
-    """What tells a file that changed from one that did not. ``None`` if the file is gone."""
+    """The revision of a file: any change, also a replacement that keeps size and time, gives another one. ``None`` if
+    the file is gone."""
     info = _info(file.path)
-    return info and {"size": info.st_size, "time": info.st_mtime_ns}
+    return info and {
+        "inode": info.st_ino,
+        "size": info.st_size,
+        "time": info.st_mtime_ns,
+        "change": info.st_ctime_ns,
+    }
 
 
 def _codex_names(path: Path) -> dict[str, str]:
@@ -158,12 +170,10 @@ def _codex_names(path: Path) -> dict[str, str]:
     return names
 
 
-def read(file: File, start: int = 0) -> Session | None:
-    """The session, or ``None`` if T3 ran all of it. ``start`` is how much of such a file an earlier run has seen.
-    ``ValueError``, ``OSError`` or ``EOFError`` if the file is not as its program writes it."""
-    if file.id.startswith("codex:"):
-        return _codex(file)
-    return None if _only_t3(file.path, start) else _claude(file)
+def read(file: File) -> Session:
+    """What a file holds beside the lines T3 wrote. ``ValueError``, ``OSError`` or ``EOFError`` if it is not as its program
+    writes it."""
+    return _codex(file) if file.id.startswith("codex:") else _claude(file)
 
 
 # A line in a form this version does not expect. It is counted, and the rest of the file is read.
@@ -216,15 +226,21 @@ _CODEX_WORDS: Final = (
 )
 
 
-def _codex(file: File) -> Session | None:
-    opened = zstd.open if file.path.suffix == ".zst" else open
-    with cast(IO[bytes], opened(file.path, "rb")) as stream:
-        head = table_of(json.loads(stream.readline()))
-        if head.get("type") != "session_meta":
-            raise ValueError
-        reader = _Codex(file, table_of(head.get("payload")))
-        if reader.by in rules.T3_NAMES:
-            return None
+def _open(path: Path) -> IO[bytes]:
+    opened = zstd.open if path.suffix == ".zst" else open
+    return cast(IO[bytes], opened(path, "rb"))
+
+
+def _head(stream: IO[bytes]) -> dict[str, Any]:
+    head = table_of(json.loads(stream.readline()))
+    if head.get("type") != "session_meta":
+        raise ValueError
+    return table_of(head.get("payload"))
+
+
+def _codex(file: File) -> Session:
+    with _open(file.path) as stream:
+        reader = _Codex(file, _head(stream))
         for raw in stream:
             try:
                 reader.take(raw)
@@ -235,10 +251,10 @@ def _codex(file: File) -> Session | None:
 
 class _Codex:
     def __init__(self, file: File, meta: dict[str, Any]) -> None:
-        self.by = meta.get("originator")
+        by = meta.get("originator")
         source: object = meta.get("source")
         child = "subagent" in table_of(source)
-        self.typist = rules.typist(self.by, source, child=child)
+        self.typist = rules.typist(by, source, child=child)
         self.start = meta.get("subagent_history_start_ordinal") or 0
         self.session = Session(file.id, file.native, file.title)
         self.session.folder = str(meta.get("cwd") or "")
@@ -364,23 +380,53 @@ def _rest(more: Iterable[Piece], taken: Iterable[Piece]) -> list[Piece]:
 _BY_T3: Final = b'"entrypoint":"t3-code"'
 _BY_OTHERS: Final = re.compile(rb'"entrypoint":"(?!t3-code")')
 _CHUNK: Final = 1 << 23
+_JOINT: Final = 4096
 
 
-def _only_t3(path: Path, start: int) -> bool:
-    """Whether every line from ``start`` on that names its program names T3, and at least one of the file does. A
-    quotation mark inside a text is escaped, so no text can look like the mark."""
-    mine, tail = start > 0, b""
+def by_t3(
+    file: File, mark: Mapping[str, int], done: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """What to remember of a file that only T3 wrote, or ``None`` if it holds anything else.
+
+    Codex names the program once, Claude on every line. Such a file of Claude can have a gigabyte, so with ``done`` from
+    the last time only what came since is read, if the file goes on where it ended then."""
+    if file.id.startswith("codex:"):
+        with _open(file.path) as stream:
+            return {} if _head(stream).get("originator") in rules.T3_NAMES else None
+    end = cast(int, done.get("end", 0))
+    if (
+        done.get("inode") != mark["inode"]
+        or end > mark["size"]
+        or _before(file.path, end) != done.get("before")
+    ):
+        end = 0
+    last = _only_t3(file.path, end)
+    return None if last is None else {"end": last, "before": _before(file.path, last)}
+
+
+def _before(path: Path, end: int) -> str:
+    """A digest of the last bytes before a place in a file."""
+    with path.open("rb") as stream:
+        stream.seek(max(0, end - _JOINT))
+        return hashlib.sha256(stream.read(min(end, _JOINT))).hexdigest()[:16]
+
+
+def _only_t3(path: Path, start: int) -> int | None:
+    """The end of the last whole line, if every line from ``start`` on that names its program names T3, and at least one
+    of the file does. A quotation mark inside a text is escaped, so no text can look like the mark. A line that is still
+    being written is left for the next time."""
+    mine, rest, end = start > 0, b"", start
     with path.open("rb") as stream:
         stream.seek(start)
         while chunk := stream.read(_CHUNK):
-            data = tail + chunk
-            # A name that is cut by the end of the chunk is looked at again with the next one.
-            ends = (m.end() + len(b't3-code"') for m in _BY_OTHERS.finditer(data))
-            if any(end <= len(data) for end in ends):
-                return False
-            mine = mine or _BY_T3 in data
-            tail = data[-64:]
-    return mine and not _BY_OTHERS.search(tail)
+            data = rest + chunk
+            cut = data.rfind(b"\n") + 1
+            whole, rest = data[:cut], data[cut:]
+            if _BY_OTHERS.search(whole):
+                return None
+            mine = mine or _BY_T3 in whole
+            end += cut
+    return end if mine else None
 
 
 def _claude(file: File) -> Session:
@@ -471,19 +517,28 @@ _PASTED: Final = re.compile(r"\[Pasted text #(\d+)(?: \+\d+ lines)?\]")
 _BARE: Final = re.compile(r"/[\w:.-]+\s*")
 
 
-def typed(homes: Homes) -> dict[Path, tuple[list[Typed | None], int]]:
-    """Each prompt list with one entry per line, ``None`` for a line that cannot be read, and its size."""
-    found: dict[Path, tuple[list[Typed | None], int]] = {}
+def prompts(homes: Homes) -> tuple[dict[str, list[Typed]], dict[Path, int]]:
+    """The typed prompts of each session, and for each list how many of its lines cannot be read."""
+    found: defaultdict[str, list[Typed]] = defaultdict(list)
+    broken: dict[Path, int] = {}
     for home, program in ((homes.codex, "codex"), (homes.claude, "claude")):
         path = home / "history.jsonl"
         try:
             data = path.read_bytes()
         except FileNotFoundError:
             continue
-        data = data[: data.rfind(b"\n") + 1]
-        rows = [_typed(raw, cast(Any, program)) for raw in data.splitlines()]
-        found[path] = rows, len(data)
-    return found
+        # What follows the last line end is still being written.
+        rows = [_typed(r, cast(Any, program)) for r in data.split(b"\n")[:-1]]
+        broken[path] = rows.count(None)
+        for row in filter(None, rows):
+            found[row.id].append(row)
+    return found, broken
+
+
+def digest_of(rows: Iterable[Typed]) -> str:
+    """The revision of a session's typed prompts."""
+    whole = json.dumps([row.piece and (row.piece.at, row.piece.text) for row in rows])
+    return hashlib.sha256(whole.encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def _typed(raw: bytes, program: Literal["codex", "claude"]) -> Typed | None:
@@ -516,21 +571,52 @@ def _unfold(text: str, pasted: object) -> str:
     return _PASTED.sub(put, text)
 
 
-def join(session: Session, prompts: Iterable[Typed]) -> Counter[str]:
-    """Add the prompts of the list that the session's file lacks. Returns how many were new, and why others were not."""
+def near(
+    mine: Iterable[tuple[Hashable, float]],
+    theirs: Mapping[Hashable, list[float]],
+    *windows: float,
+) -> set[int]:
+    """Which of ``mine`` is one of ``theirs``: the same words by the same side, the nearest in time, each for one. The
+    narrow window goes first, so that the words of another day never take the place of a copy."""
+    found: set[int] = set()
+    rows = list(mine)
+    for window in windows:
+        for n, (words, at) in enumerate(rows):
+            if n in found or not (there := theirs.get(words)):
+                continue
+            nearest = min(there, key=lambda t: abs(t - at))
+            if abs(nearest - at) <= window:
+                there.remove(nearest)
+                found.add(n)
+    return found
+
+
+# Two copies of one message lie seconds apart: T3 and the program each note when they got it.
+MINUTE: Final = 60.0
+# A prompt typed while the agent works waits for its turn, and stands in the session's file only then.
+WAITED: Final = 24 * 3600.0
+
+
+def join(session: Session, prompts: Iterable[Typed]) -> tuple[Counter[str], set[str]]:
+    """Add the prompts of the list that the session's file lacks. Returns why others were not added, and the origins of
+    those that the file has."""
+
+    def at(piece: Piece) -> tuple[str, float]:
+        words = " ".join(piece.text.split())
+        return words, datetime.fromisoformat(piece.at).timestamp()
+
     counts = Counter[str]()
-    have: defaultdict[str, int] = defaultdict(int)
-    for piece in session.pieces:
-        have[" ".join(piece.text.split())] += piece.who == "Owner"
+    typed: list[Piece] = []
     for prompt in prompts:
         session.folder = session.folder or prompt.folder
         if prompt.piece is None:
             counts["command"] += 1
-            continue
-        flat = " ".join(prompt.piece.text.split())
-        if have[flat] > 0:
-            have[flat] -= 1
-            counts["same as a message"] += 1
         else:
-            session.pieces.append(prompt.piece)
-    return counts
+            typed.append(prompt.piece)
+    have: defaultdict[Hashable, list[float]] = defaultdict(list)
+    for words, when in (at(p) for p in session.pieces if p.who == "Owner"):
+        have[words].append(when)
+    same = near(map(at, typed), have, MINUTE, WAITED) if have else set[int]()
+    counts["same as a message"] += len(same)
+    session.pieces += [p for n, p in enumerate(typed) if n not in same]
+    return counts, {typed[n].origin for n in same}

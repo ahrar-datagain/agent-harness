@@ -80,7 +80,7 @@ CREATE TABLE orchestration_v2_projection_turn_items(
 CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx
  ON orchestration_v2_projection_turn_items(node_id, ordinal);
 CREATE TABLE orchestration_v2_projection_subagents(
- subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT);
+ subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT, child_thread_id TEXT);
 CREATE TABLE orchestration_v2_projection_runtime_requests(
  runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
  created_at TEXT, resolved_at TEXT, payload_json TEXT);
@@ -91,6 +91,27 @@ CREATE TABLE orchestration_v2_projection_provider_threads(
 """
 
 
+# T3 writes an entry to its log in the transaction of each change. These triggers do the same.
+_T3_LOG = """
+CREATE TABLE orchestration_events(
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, aggregate_kind TEXT, stream_id TEXT);
+CREATE INDEX idx_orch_events_stream_sequence ON orchestration_events(aggregate_kind, stream_id, sequence);
+""" + "".join(
+    f"""
+CREATE TRIGGER log_{table}_{act} AFTER {act} ON orchestration_v2_projection_{table} BEGIN
+ INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id)
+ VALUES('event:' || hex(randomblob(8)), 'thread', {row}.thread_id);
+END;"""
+    for table in ("threads", "messages", "turn_items", "runtime_requests", "subagents")
+    for act, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))
+)
+
+
+@pytest.fixture
+def t3_log() -> str:
+    return _T3_LOG
+
+
 @pytest.fixture
 def t3_tables() -> str:
-    return _T3_TABLES
+    return _T3_TABLES + _T3_LOG

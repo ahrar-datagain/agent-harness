@@ -27,6 +27,12 @@ _HINTS = {
     "history_zone_changed": "The text already written ends its days in another time zone. Set time_zone back, or choose a "
     "new dir and write it again.",
     "history_dir_not_empty": "The folder named by dir in history.toml holds other things. Choose a new or an empty one.",
+    "history_form_changed": "This text was written by an earlier version in another form. Choose a new dir and write it again, "
+    "or move the old folder away. Nothing was changed.",
+    "history_inventory_invalid": "The inventory sources.json in the text's folder is damaged. Nothing was changed. Move it away: "
+    "then every source is read again, and no text is lost.",
+    "history_state_invalid": "A file with the state of the text's folder is damaged. Nothing was changed. Look at it first.",
+    "history_file_unreadable": "A text that has to change is not as it was written. Nothing in it was changed.",
     "history_since_invalid": "--since lies in the future.",
     "history_words_missing": "Give at least one word to look for.",
     "history_source_busy": "T3's file is busy. Nothing was lost: the next run covers the same days.",
@@ -62,13 +68,18 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     )
     actions = parser.add_subparsers(dest="action", required=True)
     write = actions.add_parser(
-        "write", help="write the days that may have changed", allow_abbrev=False
+        "write", help="write what is new or changed", allow_abbrev=False
     )
     write.add_argument(
         "--since",
         type=_day,
         metavar="DAY",
-        help="read all days from there again: 30d or 2026-01-31",
+        help="read every source again whose text reaches that day: 30d or 2026-01-31",
+    )
+    check = actions.add_parser(
+        "check",
+        help="write what is new, then compare every piece with its source",
+        allow_abbrev=False,
     )
     find = actions.add_parser(
         "find", help="find messages that hold every given word", allow_abbrev=False
@@ -100,7 +111,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     how = nightly.add_mutually_exclusive_group()
     how.add_argument("--apply", action="store_true", help="write them and switch on")
     how.add_argument("--remove", action="store_true", help="switch off and remove")
-    for sub in (write, find, status, report):
+    for sub in (write, check, find, status, report):
         sub.add_argument("--json", action="store_true")
     return parser.parse_args(argv)
 
@@ -142,37 +153,39 @@ def _write(args: argparse.Namespace) -> int:
     home = Path.home()
     homes = Homes(agent_home(home, "CODEX_HOME"), agent_home(home, "CLAUDE_CONFIG_DIR"))
     with _stopping() as stop:
-        report = history.write(since=args.since, homes=homes, stop=stop)
+        if args.action == "check":
+            report = history.write(homes=homes, stop=stop, check=1)
+        else:
+            report = history.write(since=args.since, homes=homes, stop=stop)
     if args.json:
         print(
             json.dumps(
                 {
                     "ok": report.ok,
-                    "days": report.days,
+                    "whole": report.whole,
+                    "stopped": report.stopped,
+                    "sources": report.sources,
+                    "read": report.read,
+                    "left": report.left,
+                    "behind": report.behind,
                     "pieces": report.pieces,
                     "written": report.written,
-                    "unchanged": report.unchanged,
+                    "gone": report.gone,
                     "unfinished": report.unfinished,
                     "broken_rows": report.broken_rows,
                     "unknown": report.unknown,
-                    "kept": [
-                        {"path": str(k.path), "text": k.text, "t3": k.t3}
-                        for k in report.kept
-                    ],
                     "unreadable": [str(p) for p in report.unreadable],
+                    "checked": report.checked,
+                    "wrong": report.wrong,
                     "secrets": report.secrets,
                     "sessions": report.sessions,
                     "prompts": report.prompts,
-                    "stopped": report.stopped,
-                    "missing_days": report.missing,
-                    "days_left": report.days_left,
-                    "files_left": report.files_left,
                 }
             )
         )
-        return 0 if report.ok else 1
+        return 1 if report.odd else 0
     print(
-        f"{report.days} days, {report.pieces} pieces: {report.written} files written, {report.unchanged} unchanged."
+        f"{report.sources} threads and sessions. {report.read} had changed, with {report.pieces} pieces: {report.written} files written."
     )
     for what, counts in (
         ("session files", report.sessions),
@@ -182,17 +195,24 @@ def _write(args: argparse.Namespace) -> int:
             print(f"{sum(counts.values())} {what}: {_tally(counts)}.")
     if report.stopped:
         print(
-            f"Stopped as asked, with {report.days_left} days and {report.files_left} session files left. The next run goes on."
+            f"Stopped as asked, with {report.left} threads or session files left. The next run goes on."
         )
     if report.secrets:
         print(f"Secrets replaced: {_tally(report.secrets)}.")
-    for kept in report.kept:
+    if report.gone:
         print(
-            f"Kept: T3 now has {kept.t3} of {kept.text} pieces, the text keeps all: {kept.path}"
+            f"{report.gone} pieces are no longer in their source. They stay in the text."
         )
     if report.unfinished:
         print(
-            f"{report.unfinished} messages are still being written. The next run takes them."
+            f"{report.unfinished} messages are still being written. They are in the text as they are."
+        )
+    if report.checked:
+        print(f"{report.checked} threads and sessions compared piece by piece.")
+    for name in report.wrong:
+        print(
+            f"The text was not what its source holds, although nothing said so. It was written again: {name}",
+            file=sys.stderr,
         )
     for path in report.unreadable:
         print(f"Cannot be read, left as it is: {path}", file=sys.stderr)
@@ -201,9 +221,9 @@ def _write(args: argparse.Namespace) -> int:
             f"{report.broken_rows} rows of T3 or lines of session files cannot be read.",
             file=sys.stderr,
         )
-    if report.missing:
+    if report.behind and not report.stopped:
         print(
-            f"T3 still holds more than the text on {report.missing} earlier days.",
+            f"{report.behind} threads or sessions are not in the text as they are now.",
             file=sys.stderr,
         )
     for kind, n in sorted(report.unknown.items()):
@@ -211,7 +231,7 @@ def _write(args: argparse.Namespace) -> int:
             f"There are {n} pieces of a kind this version does not know: {kind}. They are not in the text.",
             file=sys.stderr,
         )
-    return 0 if report.ok else 1
+    return 1 if report.odd else 0
 
 
 def _find(args: argparse.Namespace) -> int:
@@ -257,13 +277,16 @@ def _status(args: argparse.Namespace) -> int:
     print(f"{state['days']} days, {state['first']} to {state['newest']}")
     if last := state["last"]:
         print(
-            f"Last run {last['at']}: {last['pieces']} pieces in {last['days']} days, {last['kept']} kept, "
+            f"Last run {last['at']}: {last['sources']} threads and sessions, {last['read']} read, {last['behind']} not done, "
             f"{last['unreadable']} unreadable files, {last['broken_rows']} unreadable rows, {sum(last['unknown'].values())} of an unknown kind."
         )
-    print(f"The next run starts from {state['next']}.")
-    if state["missing_days"]:
+    if state["gone"]:
         print(
-            f"T3 holds more than the text on {state['missing_days']} earlier days. The next run takes them."
+            f"{state['gone']} threads and sessions are only in this text. Their source is gone."
+        )
+    if state["behind"]:
+        print(
+            f"{state['behind']} threads of T3 have changed since. The next run takes them."
         )
     return 0
 
@@ -315,6 +338,7 @@ def _nightly(args: argparse.Namespace) -> int:
 
 _ACTIONS = {
     "write": _write,
+    "check": _write,
     "find": _find,
     "status": _status,
     "forget": _forget,

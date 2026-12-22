@@ -21,6 +21,7 @@ __all__ = [
     "ITEMS_READ",
     "REASONING",
     "T3_NAMES",
+    "T3_VERSION",
     "VERSION",
     "Redactor",
     "claude_who",
@@ -72,6 +73,8 @@ ITEMS_OUT: Final = (
 
 # Sessions of Codex and Claude that T3 runs carry one of these names. T3 has their words.
 T3_NAMES: Final = frozenset({"T3 Code", "t3-code"})
+# Of a file that only T3 wrote nothing else is read, so no other rule can change what is known about it.
+T3_VERSION: Final = hashlib.sha256(repr(sorted(T3_NAMES)).encode()).hexdigest()[:16]
 # Programs in which a person types. In any other, a script or an agent wrote the prompt.
 _TYPED_IN: Final = frozenset(
     {

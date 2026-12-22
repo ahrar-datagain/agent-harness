@@ -2,11 +2,12 @@
 
 import json
 import os
+import shutil
 import sqlite3
 from collections.abc import Generator, Iterator
 from compression import zstd
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,14 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import files, history, history_sessions, history_text, t3_runs
+from harness_core import (
+    files,
+    history,
+    history_sessions,
+    history_store,
+    history_text,
+    t3_runs,
+)
 from harness_core.history_sessions import Homes
 
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
@@ -35,7 +43,7 @@ CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx
 CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx
  ON orchestration_v2_projection_turn_items(thread_id, type, status);
 CREATE TABLE orchestration_v2_projection_subagents(
- subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT);
+ subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT, child_thread_id TEXT);
 CREATE TABLE orchestration_v2_projection_runtime_requests(
  runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
  created_at TEXT, resolved_at TEXT, payload_json TEXT);
@@ -72,7 +80,14 @@ class Desk:
             db.execute(statement, args)
             db.commit()
 
-    def t3(self, tid: str, native: str, *texts: str, deleted: bool = False) -> None:
+    def t3(
+        self,
+        tid: str,
+        native: str,
+        *texts: str,
+        deleted: bool = False,
+        role: str = "assistant",
+    ) -> None:
         self.sql(
             "INSERT INTO orchestration_v2_projection_threads VALUES(?,'p1','In T3',?,'{}')",
             tid,
@@ -86,9 +101,10 @@ class Desk:
         )
         for n, text in enumerate(texts):
             self.sql(
-                "INSERT INTO orchestration_v2_projection_messages VALUES(?,?,'assistant',0,?,?)",
+                "INSERT INTO orchestration_v2_projection_messages VALUES(?,?,?,0,?,?)",
                 f"{tid}-{n}",
                 tid,
+                role,
                 self.at(),
                 json.dumps({"text": text}),
             )
@@ -197,7 +213,9 @@ def _agent(*parts: str | dict[str, Any], **over: Any) -> dict[str, Any]:
 
 
 @pytest.fixture
-def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
+def desk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, t3_log: str
+) -> Iterator[Desk]:
     monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -209,10 +227,10 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
     found = Desk(tmp_path)
     found.db.parent.mkdir(parents=True)
     quick = partial(files.atomic_write, durable=False)
-    monkeypatch.setattr(history, "atomic_write", quick)
+    monkeypatch.setattr(history_store, "atomic_write", quick)
     with closing(sqlite3.connect(found.db)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(DDL)
+        db.executescript(DDL + t3_log)
         db.execute("INSERT INTO projection_projects VALUES('p1','Allotment')")
         db.commit()
     yield found
@@ -252,7 +270,7 @@ def test_a_codex_session_becomes_a_file_per_day(desk: Desk, packed: bool) -> Non
     assert "Sort the seeds." in desk.owner() and "Sorted" not in desk.owner()
     assert report.sessions == {"written": 1} and report.ok
     again = desk.run()
-    assert again.written == 0 and again.sessions == {"written": 1} and not again.kept
+    assert again.written == 0 and again.sessions == {"written": 1} and again.read == 0
 
 
 @pytest.mark.parametrize(
@@ -536,6 +554,75 @@ def test_what_was_deleted_or_forgotten_does_not_come_back(desk: Desk) -> None:
         assert word not in everything
 
 
+def _count(desk: Desk, words: str) -> int:
+    """How often a piece stands in the threads' files."""
+    return sum(
+        path.read_text().count(f"\n{words}\n")
+        for path in desk.root.glob("[0-9]*/*/*/*.md")
+        if path.name != history.OWNER_FILE
+    )
+
+
+def test_only_the_same_side_of_a_conversation_is_the_same_message(desk: Desk) -> None:
+    desk.t3("t1", _sid(1), "Water it.")
+    desk.claude(1, _user("Water it."))
+    # T3 knows that the owner typed what a script's session calls a brief.
+    desk.t3("t2", _sid(2), "Sort them.", role="user")
+    desk.codex(2, _item("UserMessage", "Sort them."), source="exec")
+    # The same words an hour later are another message.
+    desk.t3("t3", _sid(3), "Go on.", role="user")
+    desk.claude(3, _user("Go on.", timestamp=f"{DAY}T12:00:00.000Z"))
+    desk.run()
+    assert desk.owner().count("\nWater it.\n") == 1 == _count(desk, "Water it.") - 1
+    assert _count(desk, "Sort them.") == 1 and _count(desk, "Go on.") == 2
+
+
+def test_the_same_id_is_the_same_message_whatever_its_words(desk: Desk) -> None:
+    desk.t3("t1", _sid(1))
+    desk.sql(
+        "INSERT INTO orchestration_v2_projection_messages VALUES(?,'t1','assistant',0,?,?)",
+        "message:provider:codex:native-item:msg%5F1",
+        desk.at(),
+        json.dumps({"text": "Cut and"}),
+    )
+    desk.codex(1, _item("AgentMessage", "Cut and dried.", id="msg_1"))
+    assert desk.run().sessions == {"in T3 word for word": 1}
+    assert _count(desk, "Cut and dried.") == 0 and _count(desk, "Cut and") == 1
+
+
+def test_copies_leave_when_another_text_is_proved_to_have_them(desk: Desk) -> None:
+    desk.claude(1, _user("Dig."), _agent("Dug."), _agent("Only here."))
+    desk.typed(2, "Where is the hose?")
+    desk.run()
+    assert _count(desk, "Dug.") == 1 and "Where is the hose?" in desk.owner()
+    # T3 takes one session over later. Of the other, the session's file comes later than the prompt.
+    times = [piece["at"] for piece in _listed(desk, f"claude:{_sid(1)}")]
+    desk.t3("t1", _sid(1))
+    for n, (role, text) in enumerate((("user", "Dig."), ("assistant", "Dug."))):
+        desk.sql(
+            "INSERT INTO orchestration_v2_projection_messages VALUES(?,'t1',?,0,?,?)",
+            f"m{n}",
+            role,
+            times[n].replace("+00:00", "Z"),
+            json.dumps({"text": text}),
+        )
+    desk.claude(2, _user("Where is the hose?"))
+    for _ in range(2):
+        assert desk.run().ok
+        for words in ("Dig.", "Dug.", "Only here.", "Where is the hose?"):
+            assert _count(desk, words) == 1, words
+        assert desk.owner().count("\nDig.\n") == 1
+        assert desk.owner().count("\nWhere is the hose?\n") == 1
+    assert "Only here." in desk.text(f"claude:{_sid(1)}")
+    assert "\nDug.\n" in desk.text("t1")
+
+
+def _listed(desk: Desk, name: str) -> list[dict[str, Any]]:
+    path = history_store.list_path(desk.root, history_text.key_of(name))
+    days = json.loads(path.read_text())["days"]
+    return [row for day in days.values() for row in day["entries"]]
+
+
 # --- prompts typed in a terminal -----------------------------------------------------------------------------------
 
 
@@ -581,7 +668,7 @@ def test_a_prompt_that_a_session_file_has_is_written_once(desk: Desk) -> None:
     desk.claude(1, _user("Dig  the bed.\n"), _agent("Dug."), _user("again"))
     for text in ("Dig the bed.", "again", "again", "typed while it worked"):
         desk.typed(1, text)
-    desk.t3("t1", _sid(2), "said in T3")
+    desk.t3("t1", _sid(2), "said in T3", role="user")
     for text in ("said in T3", "typed before T3"):
         desk.typed(2, text)
     report = desk.run()
@@ -592,6 +679,41 @@ def test_a_prompt_that_a_session_file_has_is_written_once(desk: Desk) -> None:
     assert "\ntyped before T3\n" in other and other.count(" Owner (") == 1
     assert report.prompts == {"same as a message": 3, "written": 3}
     assert desk.run().written == 0
+
+
+def test_prompts_stay_with_a_session_whose_file_is_gone(desk: Desk) -> None:
+    path = desk.claude(1, _user("Dig."), _agent("Dug."))
+    desk.typed(1, "Dig.")
+    desk.run()
+    before = desk.text(f"claude:{_sid(1)}")
+    path.unlink()
+    for since in (None, date(2026, 1, 1)):
+        report = desk.run(since=since)
+        assert report.ok and report.written == 0
+    # What is typed there now still comes in. The same words on another day were said once more.
+    desk.typed(1, "Dig.", day="2026-03-09")
+    desk.typed(1, "And the south bed.")
+    assert desk.run().ok
+    after = desk.text(f"claude:{_sid(1)}")
+    assert before.count("\nDig.\n") == after.count("\nDig.\n") == 1
+    assert "\nDig.\n" in desk.text(f"claude:{_sid(1)}", "2026-03-09")
+    assert "\nDug.\n" in after and "\nAnd the south bed.\n" in after
+    assert after.splitlines()[:5] == before.splitlines()[:5]
+
+
+def test_a_prompt_that_could_not_be_written_is_tried_again(desk: Desk) -> None:
+    desk.typed(1, "Order the seeds")
+    desk.run()
+    path = next(p for p in desk.root.rglob("*.md") if p.name != "_owner.md")
+    good = path.read_bytes()
+    path.write_bytes(b"damaged")
+    desk.typed(1, "Order the pots")
+    report = desk.run()
+    assert report.unreadable == [path] and not report.ok
+    path.write_bytes(good)
+    # Nothing new was typed since.
+    assert desk.run().ok
+    assert "Order the pots" in path.read_text() and "Order the pots" in desk.owner()
 
 
 # --- the account ---------------------------------------------------------------------------------------------------
@@ -627,7 +749,7 @@ def test_every_file_is_accounted_for(desk: Desk) -> None:
     assert "Still read." in desk.text(f"codex:{_sid(5)}")
     # What could not be read is tried again. What was read is not.
     again = desk.run()
-    assert again.unreadable == [bad] and again.broken_rows == 0
+    assert again.unreadable == [bad] and again.broken_rows == 1 and again.behind == 0
     assert sum(again.sessions.values()) == 5
 
 
@@ -662,9 +784,58 @@ def test_a_name_cut_by_the_end_of_a_chunk(
     with path.open("ab") as out:
         out.write(_row({"type": "system", "entrypoint": name}))
     file = history_sessions.File("claude:x", "x", path)
+    mark = history_sessions.mark(file)
+    assert mark
     for size in range(64, 300, 7):
         monkeypatch.setattr(history_sessions, "_CHUNK", size)
-        assert (history_sessions.read(file) is None) == (name == "t3-code"), size
+        found = history_sessions.by_t3(file, mark, {})
+        assert (found is not None) == (name == "t3-code"), size
+
+
+def test_a_file_that_only_t3_wrote_is_read_on_only_if_it_is_the_same_file(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = {"entrypoint": "t3-code"}
+    path = desk.claude(1, _user("By T3. " * 90, **mine))
+    desk.run()
+    seen: list[int] = []
+    only = getattr(history_sessions, "_only_t3")
+
+    def traced(path: Path, start: int) -> Any:
+        seen.append(start)
+        return only(path, start)
+
+    monkeypatch.setattr(history_sessions, "_only_t3", traced)
+    end = path.stat().st_size
+    desk.claude(1, _agent("More by T3.", **mine))
+    assert desk.run().sessions == {"run by T3": 1} and seen == [end]
+    # A line is still being written: the place where it begins is remembered, not the end of the file.
+    whole = path.read_bytes()
+    desk.claude(1, _user("Torn by hand."))
+    line = path.read_bytes()[len(whole) :]
+    path.write_bytes(whole + line[: line.index(b"entrypoint") + 6])
+    assert desk.run().sessions == {"run by T3": 1}
+    path.write_bytes(whole + line)
+    assert desk.run().sessions == {"written": 1} and seen[-1] == len(whole)
+    assert "Torn by hand." in desk.text(f"claude:{_sid(1)}")
+
+
+@pytest.mark.parametrize("how", ["shorter", "longer", "same size and time"])
+def test_a_replaced_file_is_read_from_its_beginning(desk: Desk, how: str) -> None:
+    mine = {"entrypoint": "t3-code"}
+    path = desk.claude(1, _user("By T3. " * 90, **mine))
+    desk.run()
+    before = path.stat()
+    path.rename(path.with_suffix(".old"))
+    desk.claude(1, _user("By hand. " * (200 if how == "longer" else 1)))
+    if how == "same size and time":
+        with path.open("ab") as out:
+            out.write(b" " * (before.st_size - path.stat().st_size - 1) + b"\n")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        now = path.stat()
+        assert (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    assert desk.run().sessions == {"written": 1}
+    assert "By hand." in desk.text(f"claude:{_sid(1)}")
 
 
 def test_unchanged_files_are_not_opened_again(
@@ -706,20 +877,20 @@ def test_statements_do_not_grow_with_sessions(
 
     monkeypatch.setattr(t3_runs, "table_reader", traced)
     assert desk.run().sessions == {"written": sessions}
-    # Two to count, four for each of eight days, three more for the last two, and one for all sessions.
-    assert len(asked) == 2 + 8 * 4 + 2 * 3 + 1
+    # One for T3's threads and one for all sessions T3 knows.
+    assert len(asked) == 2
 
 
 def test_a_stop_between_two_files_loses_nothing(desk: Desk) -> None:
     for n in range(1, 5):
         desk.codex(n, _item("UserMessage", f"Task {n}."))
     desk.typed(9, "typed alone")
-    asked = iter([False] * 8 + [False, False, True])
+    asked = iter([False, False, True])
     first = desk.run(stop=lambda: next(asked))
-    assert first.stopped and first.sessions == {"written": 2} and first.files_left == 2
+    assert first.stopped and first.sessions == {"written": 2} and first.left == 2
     assert "typed alone" not in desk.owner()
     second = desk.run()
-    assert second.sessions == {"written": 4} and second.files_left == 0
+    assert second.sessions == {"written": 4} and second.left == 0 and second.whole
     assert "Task 4." in desk.owner() and "typed alone" in desk.owner()
 
 
@@ -732,6 +903,85 @@ def test_a_text_changed_by_hand_is_left_alone_and_said(desk: Desk) -> None:
     report = desk.run()
     assert path in report.unreadable and not report.ok
     assert "pans" in path.read_text() and "Nine." not in path.read_text()
+
+
+def _agree(desk: Desk) -> int:
+    """Lists, texts and the owner's files say the same. Returns how many pieces were compared."""
+    texts: dict[str, str] = {}
+    said: set[str] = set()
+    owner: set[str] = set()
+    for path in desk.root.glob("[0-9]*/*/*/*.md"):
+        day = date(*map(int, path.parts[-4:-1]))
+        doc = history_text.parse(path.read_bytes(), day, history.settings().zone)
+        if path.name == history.OWNER_FILE:
+            owner |= {f"{day} {e.key} {e.digest()}" for e in doc.entries}
+        else:
+            texts |= {f"{path.name} {e.key}": e.digest() for e in doc.entries}
+            said |= {
+                f"{day} {e.key} {e.digest()}" for e in doc.entries if e.who == "Owner"
+            }
+    lists = [json.loads(p.read_text()) for p in (desk.root / "lists").rglob("*.json")]
+    days = [day for found in lists for day in found["days"].values()]
+    assert not any("was" in day for day in days)
+    rows = {
+        f"{day['file']} {e['key']}": e["digest"] for day in days for e in day["entries"]
+    }
+    assert rows == texts and owner == said
+    return len(texts)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_run_that_dies_at_any_write_is_made_good(
+    desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    """Every write in turn is the last one. Then the source is there as before, or T3 no longer has it."""
+    message = "UPDATE orchestration_v2_projection_messages SET payload_json=?"
+    words = {"text": "Dig here.", "createdBy": "user"}
+    desk.t3("t1", "n1", "Dig here.", role="user")
+    desk.codex(1, _item("UserMessage", "Sort them."))
+    desk.run()
+    words["text"] = "Dig there."
+    desk.sql(message, json.dumps(words))
+    desk.t3("t2", "n2", "A new thread.", role="user")
+    more = [_item("UserMessage", text) for text in ("Sort them.", "Sort them well.")]
+    desk.codex(1, *more)
+    shutil.copytree(desk.root, tmp_path / "before")
+    write = partial(files.atomic_write, durable=False)
+    last = 0
+    while True:
+        done = 0
+
+        def dies(path: Path, data: bytes) -> bool:
+            nonlocal done
+            if done == last:
+                raise OSError("no space")
+            done += 1
+            return write(path, data)
+
+        monkeypatch.setattr(history_store, "atomic_write", dies)
+        try:
+            desk.run()
+            break
+        except OSError:
+            pass
+        monkeypatch.setattr(history_store, "atomic_write", write)
+        if gone:
+            desk.sql("UPDATE orchestration_v2_projection_threads SET deleted_at='x'")
+        report = desk.run()
+        assert report.ok, (last, report)
+        kept = _agree(desk)
+        assert desk.run().written == 0
+        if gone:
+            # Each text is the old or the new one, whole.
+            assert _count(desk, "Dig here.") + _count(desk, "Dig there.") == 1
+            desk.sql("UPDATE orchestration_v2_projection_threads SET deleted_at=NULL")
+        else:
+            assert kept == 4 and _count(desk, "Dig there.") == 1
+            assert _count(desk, "A new thread.") == _count(desk, "Sort them well.") == 1
+        shutil.rmtree(desk.root)
+        shutil.copytree(tmp_path / "before", desk.root)
+        last += 1
+    assert last >= 10
 
 
 def test_secrets_are_replaced_here_too(desk: Desk) -> None:

@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
@@ -10,14 +11,15 @@ from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
 __all__ = [
+    "Day",
     "Doc",
     "Entry",
+    "Said",
     "answer_text",
     "clean",
     "items_of",
     "key_of",
     "line_of",
-    "merge",
     "parse",
     "project_of",
     "question_text",
@@ -37,6 +39,8 @@ class Entry:
     line: int = 0
     kind: str = ""
     origin: str | None = None
+    # The source had not finished it.
+    open: bool = False
 
     def digest(self) -> str:
         return hashlib.sha256(self.text.encode("utf-8", "replace")).hexdigest()
@@ -47,15 +51,55 @@ class Entry:
 
 @dataclass(slots=True)
 class Doc:
+    """One file of the text."""
+
     title: str
     about: dict[str, str]
     entries: list[Entry] = field(default_factory=list[Entry])
     files: set[str] = field(default_factory=set[str])
+
+
+@dataclass(slots=True)
+class Day:
+    """What one source holds of one day."""
+
+    entries: list[Entry] = field(default_factory=list[Entry])
+    files: set[str] = field(default_factory=set[str])
     left_out: Counter[str] = field(default_factory=Counter[str])
-    # Rows of T3 that were read for this day, whether they are in the text or left out.
-    rows: int = 0
 
 
+@dataclass(slots=True)
+class Said:
+    """Everything one source holds, a thread of T3 or a session, cut into the owner's days."""
+
+    name: str
+    title: str
+    about: dict[str, str]
+    days: dict[date, Day] = field(default_factory=dict[date, Day])
+    # Keys of pieces that this source also has, and of which another text is proved to hold the same message.
+    proved: set[str] = field(default_factory=set[str])
+    # What could not be read or is of a kind this version does not know, and messages still being written.
+    broken: int = 0
+    open: int = 0
+    unknown: Counter[str] = field(default_factory=Counter[str])
+    safe: bool = False
+
+    def day(self, day: date) -> Day:
+        return self.days.setdefault(day, Day())
+
+    def protect(self, redact: Callable[[str], str]) -> None:
+        """Replace secrets in every word that is not an id. This is the only place, so no field can be forgotten: what
+        was not protected is not written."""
+        self.title = redact(self.title)
+        self.about = {k: v if k in _IDS else redact(v) for k, v in self.about.items()}
+        for day in self.days.values():
+            day.files = {redact(name) for name in day.files}
+            for entry in day.entries:
+                entry.text = redact(entry.text)
+        self.safe = True
+
+
+_IDS: Final = ("thread", "parent", "t3 thread")
 _HEAD: Final = re.compile(r"## (\d\d:\d\d:\d\d) (\w+) \((\d+) lines?, ([0-9a-f]{12})\)")
 _FILES: Final = re.compile(r"## Files changed \((\d+) lines?\)")
 
@@ -119,22 +163,6 @@ def parse(data: bytes, day: date, zone: ZoneInfo) -> Doc:
     except IndexError:
         raise ValueError from None
     return doc
-
-
-def merge(old: Doc | None, new: Doc) -> int:
-    """Add to ``new`` what only ``old`` has, and return how many messages those are."""
-    if old is None:
-        return 0
-    have = {e.key for e in new.entries}
-    kept = [e for e in old.entries if e.key not in have]
-    # The text knows whole seconds. Within one, what is already written keeps its place, so nothing moves in later runs.
-    place = {e.key: n for n, e in enumerate(old.entries)}
-    new.entries = sorted(
-        (*kept, *new.entries),
-        key=lambda e: (int(e.at.timestamp()), place.get(e.key, len(place))),
-    )
-    new.files |= old.files
-    return len(kept)
 
 
 # --- words from other programs -----------------------------------------------------------------------------------------
