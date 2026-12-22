@@ -1385,7 +1385,8 @@ def _print_proof(res: Mapping[str, Any]) -> None:
     """What the proof matcher says about a criterion's receipt, where it has something to say.
 
     These lines can name paths of this checkout. They are printed here and are in no
-    reason, record or ticket.
+    reason, record or ticket: a decision carries them only for the command that asks
+    with `on_screen` (`work.FOR_THE_SCREEN`).
     """
     decision = cast(dict[str, Any], res.get("decision") or {})
     told = cast(dict[str, dict[str, Any]], decision.get("verification_proof") or {})
@@ -2408,6 +2409,8 @@ def _run_work(
             "unverified_close": opts.unverified_close,
             "unverified_reason": opts.unverified_reason,
             "allow_cross_thread": opts.allow_cross_thread,
+            # This command prints the decision to the person who ran it, below.
+            "on_screen": True,
             "ruleset": ruleset,
         }
         if action == "land":

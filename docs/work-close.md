@@ -76,6 +76,13 @@ how many such paths there are, and their names are printed on the same screen an
 from the checkout, so a run that was attached while the checkout was clean still counts after
 another agent's file appears.
 
+Those names are for the screen of the command that ran. `harness work done` and `harness work
+land` print them, and with `--json` carry them in `decision.verification_proof`: that is the output
+of the command the person ran. The context pack, the hand-off, a hand-in and a landing's report
+carry the same key empty, so nothing that is packed, handed on or stored names a file the item
+never touched. A refused `harness work verify` or `harness work prove --receipt` says them in its
+one sentence and in no error detail.
+
 A line that names a command names one the item takes as the person finds it. An open item is
 verified in place (`harness work verify <ID> --no-cache`). A closed item takes no `work verify`:
 its paths are verified on their own and that receipt is attached (`harness verify --no-cache

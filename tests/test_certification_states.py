@@ -1,5 +1,6 @@
 """Certified is proof, an independent evaluation of the item's files and, where asked, a deployment. Less has its own name."""
 
+import ast
 import dataclasses
 import hashlib
 import json
@@ -19,6 +20,7 @@ from harness_core import (
     consult,
     context_pack,
     land,
+    leak,
     paths,
     radar,
     receipts,
@@ -2691,8 +2693,30 @@ def _others_note(group: Path) -> Path:
 
 
 def _grade(decided: dict[str, Any], code: str = "AC-1") -> str | None:
-    """What the proof of one criterion is worth, as the matcher grades its run."""
+    """What the proof of one criterion is worth, as the matcher grades its run.
+
+    It is in what a decision holds for the screen, so the decision was asked for that.
+    """
     return decided["verification_proof"][code]["grade"]
+
+
+def _closed_on_screen(
+    cfg: paths.HarnessPaths, group: Path, wid: str, commit: str = ""
+) -> dict[str, Any]:
+    """A close as `harness work done` or `harness work land --sha` asks for it."""
+    if not commit:
+        return work.done_work(
+            cfg, group, WRITER, work_id=wid, release_resources=False, on_screen=True
+        )
+    return work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=commit,
+        release_resources=False,
+        on_screen=True,
+    )
 
 
 def test_a_clean_run_closes_and_is_machine_evidence_of_the_exact_tree(
@@ -2702,7 +2726,7 @@ def test_a_clean_run_closes_and_is_machine_evidence_of_the_exact_tree(
     ran = _checked(cfg, group, wid)
     # No write path of this build leaves a run without what the matcher reads.
     assert ran["proof_plan"]["version"] == 1 and ran["proof_plan"]["scope"] == "tree"
-    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    closed = _closed_on_screen(cfg, group, wid)
     assert closed["ok"], closed["reasons"]
     decided = closed["decision"]
     assert _state(decided) == "verified" and _why(decided) == [NO_EVALUATION]
@@ -2722,14 +2746,7 @@ def test_a_close_by_commit_reads_nothing_of_what_lies_in_the_checkout(
     # Then somebody else's file appears, and another agent edits a tracked file.
     _others_note(group)
     (api / "a").write_text("another agent's edit")
-    landed = work.land_work(
-        cfg,
-        group,
-        WRITER,
-        work_id=wid,
-        landed_sha=_head(group),
-        release_resources=False,
-    )
+    landed = _closed_on_screen(cfg, group, wid, _head(group))
     assert landed["ok"], landed["reasons"]
     assert _grade(landed["decision"]) == "exact_tree"
     assert landed["decision"]["certification"]["basis"]["proof"]["machine"] == 1
@@ -2746,9 +2763,7 @@ def test_a_later_commit_to_the_test_file_does_not_stop_a_close_by_the_earlier_co
     (api / "common.py").write_text("# a comment\ndef test_local():\n    assert True\n")
     _git(api, "commit", "-qam", "next task")
     # The run is judged by the tree it recorded, and that tree holds the test it ran.
-    landed = work.land_work(
-        cfg, group, WRITER, work_id=wid, landed_sha=first, release_resources=False
-    )
+    landed = _closed_on_screen(cfg, group, wid, first)
     assert landed["ok"], landed["reasons"]
     assert _grade(landed["decision"]) == "exact_tree"
 
@@ -2783,7 +2798,9 @@ def test_a_run_made_in_a_linked_worktree_counts_from_the_root_checkout(
     assert ran["ok"] and len(ran["auto_proof_attempts"]) == 1
     assert work.evaluate_completion_decision(cfg, linked, WRITER, work_id=wid)["ok"]
     # The same tree, asked about from the root checkout.
-    there = work.evaluate_completion_decision(cfg, root, WRITER, work_id=wid)
+    there = work.evaluate_completion_decision(
+        cfg, root, WRITER, work_id=wid, on_screen=True
+    )
     assert there["ok"], there["reasons"]
     assert _grade(there) == "exact_tree"
 
@@ -2815,7 +2832,7 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         evidence_ref=ran,
         ok=True,
     )
-    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    closed = _closed_on_screen(cfg, group, wid)
     assert closed["ok"], closed["reasons"]
     decided = closed["decision"]
     # It is no run on the exact tree, so it never certifies, whoever reviews.
@@ -2876,7 +2893,7 @@ def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
         )
     _as_the_installed_build_ran_it(cfg, group, ran["receipt_id"])
     _as_the_installed_build_left_it(cfg, group)
-    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    closed = _closed_on_screen(cfg, group, wid)
     assert closed["ok"], closed["reasons"]
     decided = closed["decision"]
     # A run from before runs recorded what they read counts toward the close, never more.
@@ -2924,7 +2941,8 @@ def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
         evidence_ref=ran["receipt_id"],
         ok=True,
     )
-    assert _grade(_decide(cfg, group, other, int(time.time()))) == "legacy"
+    again = _decide(cfg, group, other, int(time.time()), on_screen=True)
+    assert _grade(again) == "legacy"
 
 
 def test_somebody_elses_file_still_stops_an_attach_and_a_close_of_the_checkout(
@@ -2935,7 +2953,7 @@ def test_somebody_elses_file_still_stops_an_attach_and_a_close_of_the_checkout(
     _checked(cfg, group, wid)
     _others_note(group)
     (group / "api/second.txt").write_text("and another\n")
-    refused = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    refused = _closed_on_screen(cfg, group, wid)
     assert not refused["ok"]
     receipt_id = refused["decision"]["verification_proof"]["AC-1"]["receipt_id"]
     # The line says what is in the way and what to do. It names no file.
@@ -3052,7 +3070,7 @@ def test_a_refused_close_reads_the_checkout_once_however_many_runs_are_attached(
 
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "run", counted)
-            decided = _decide(cfg, group, wid, int(time.time()))
+            decided = _decide(cfg, group, wid, int(time.time()), on_screen=True)
         return decided, len(git)
 
     first, at_one = refused(one)
@@ -3215,8 +3233,11 @@ def test_a_landing_judges_the_branchs_commit_whatever_lies_in_the_checkout(
     )
     decided = result["completion_decision"]
     assert decided["ok"], decided["reasons"]
-    assert _grade(decided) == "exact_tree"
+    # A run on the exact tree: machine evidence, and no line that says it is less.
     assert decided["certification"]["basis"]["proof"]["machine"] == 1
+    assert not [why for why in _why(decided) if why.startswith("proof_")]
+    # A landing's report is no screen of a close: it carries nothing meant for one.
+    assert decided["verification_proof"] == {}
 
 
 def test_a_run_without_tests_is_an_entry_by_hand_and_never_machine_evidence(
@@ -3244,7 +3265,7 @@ def test_a_run_without_tests_is_an_entry_by_hand_and_never_machine_evidence(
     )
     now = int(time.time())
     _review(cfg, group, TARGET, now)
-    decided = _decide(cfg, group, wid, now)
+    decided = _decide(cfg, group, wid, now, on_screen=True)
     # The criterion is met, as one met by hand is. No test ran, so nothing certifies.
     assert decided["ok"] and _state(decided) == "verified"
     assert _why(decided) == [
@@ -3293,26 +3314,227 @@ def test_a_run_without_tests_is_an_entry_by_hand_and_never_machine_evidence(
     assert untested.value.detail["reason"] == "no_executed_tests"
 
 
+def _held(home: Path, checkout: Path, text: str) -> set[str]:
+    """Every place outside the checkout that holds some text once the commands have run.
+
+    Everything under the caller's home is read: each value of each table of each
+    store, named `file:table.column`, and each other file whole. That takes in the
+    work store with its queue for the ticket system, the run store, telemetry, the
+    claims and every cache.
+    """
+    found: set[str] = set()
+    for path in sorted(home.rglob("*")):
+        if checkout in path.parents or path.is_symlink() or not path.is_file():
+            continue
+        # A store's own journal is read through the store.
+        if path.name.endswith(("-wal", "-shm")):
+            continue
+        name = path.relative_to(home).as_posix()
+        with path.open("rb") as raw:
+            is_store = raw.read(16) == b"SQLite format 3\x00"
+        if not is_store:
+            if text in path.read_text(errors="replace"):
+                found.add(name)
+            continue
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            for (table,) in tables.fetchall():
+                rows = db.execute(f'SELECT * FROM "{table}"')
+                columns = [column[0] for column in rows.description]
+                found.update(
+                    f"{name}:{table}.{column}"
+                    for row in rows
+                    for column, value in zip(columns, row, strict=True)
+                    if text in str(value)
+                )
+    return found
+
+
+def _packed(capsys: pytest.CaptureFixture[str], wid: str, here: list[str]) -> list[str]:
+    """What is packed of an item for another thread or session, as text and as data."""
+    typed = (["work", "context", "--work", wid, *here], ["work", "handoff", wid, *here])
+    capsys.readouterr()
+    out: list[str] = []
+    for command in typed:
+        for form in ([], ["--json"]):
+            assert harness_cli.main([*command, *form]) == 0, command
+            out.append(capsys.readouterr().out)
+    # Each is the real thing: the pack and the packet with the item's decision in it.
+    assert json.loads(out[1])["contract"]["decision"]["work_id"] == wid
+    assert json.loads(out[3])["context"]["contract"]["decision"]["work_id"] == wid
+    return out
+
+
 def test_what_lies_in_the_checkout_is_named_on_the_screen_and_in_no_record(
-    cfg: paths.HarnessPaths, group: Path
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    here = _at_the_command_line(monkeypatch, group)
     wid = _open_item(cfg, group, "Names")
-    _checked(cfg, group, wid)
+    ran = _checked(cfg, group, wid)["receipt_id"]
     (group / "api/another-agents-draft.txt").write_text("draft\n")
-    refused = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    done = ["work", "done", wid, "--keep-resources", *here]
+    prove = ["work", "prove", wid, "--ac", "AC-1", "--receipt", ran, *here]
+    capsys.readouterr()
+    # A refused close and a refused attach name the file to whoever ran the command,
+    # as text and as data: both are the output of the command that ran.
+    for typed, status in ((done, 3), (prove, 1)):
+        for form in ([], ["--json"]):
+            assert harness_cli.main([*typed, *form]) == status
+            said = capsys.readouterr()
+            assert "another-agents-draft" in said.out, typed
+            assert "another-agents-draft" not in said.err, typed
+    assert harness_cli.main([*done, "--json"]) == 3
+    refused = json.loads(capsys.readouterr().out)
     shown = refused["decision"]["verification_proof"]["AC-1"]
     assert shown["paths"] == ["api/another-agents-draft.txt"]
-    # Not in the reasons, which are recorded and handed on,
-    kept = json.dumps([refused["reasons"], refused["decision"]["certification"]])
+    # Not in the reasons, which are recorded and handed on.
+    kept = json.dumps([refused["reasons"], refused["decision"]["reasons"]])
     assert "another-agents-draft" not in kept
-    # not in what a hand-off of the item carries,
-    # (the pack lists what is uncommitted on its own account; its evidence does not)
-    pack = context_pack.build_work_context(cfg, group, WRITER, work_id=wid)
-    assert "another-agents-draft" not in json.dumps(pack["evidence"])
-    # and in no store under the state folder.
-    for store in (group.parent / "state").rglob("*.sqlite3"):
-        with closing(sqlite3.connect(store)) as db:
-            assert "another-agents-draft" not in "\n".join(db.iterdump()), store.name
+    assert "another-agents-draft" not in json.dumps(
+        refused["decision"]["certification"]
+    )
+    # Nothing that is kept holds the name: no value of any table of any store, the
+    # queue for the ticket system among them, and no other file the commands wrote.
+    assert _held(group.parent, group, "another-agents-draft") == set()
+    # Nothing that is packed for another thread or session holds it either.
+    for packed in _packed(capsys, wid, here):
+        assert "another-agents-draft" not in packed
+    # Whoever asks for a decision and prints no close gets nothing for the screen.
+    for asked in (
+        _decide(cfg, group, wid, int(time.time())),
+        work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)[
+            "decision"
+        ],
+    ):
+        assert not asked["ok"] and work.FOR_THE_SCREEN == ("verification_proof",)
+        assert [asked[member] for member in work.FOR_THE_SCREEN] == [{}]
+
+
+def test_what_a_run_recorded_around_it_is_said_on_the_screen_and_in_no_record(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    wid = _open_item(cfg, group, "Replayed")
+    # The run is made while somebody else's file lies there. Then the file goes and
+    # the run is attached: from here on the name comes from the run's stored row.
+    left = group / "api/left-by-someone.txt"
+    left.write_text("somebody else's\n")
+    assert harness_cli.main(["work", "verify", wid, "--no-cache", *here]) == 1
+    spec = work.get_contract_spec(cfg, group, WRITER, work_id=wid)
+    ran = str(spec["item"]["last_receipt_id"])
+    left.unlink()
+    prove = ["work", "prove", wid, "--ac", "AC-1", "--receipt", ran, *here]
+    assert harness_cli.main(prove) == 0
+    # The open item passes on that run. What is packed of it names no such file.
+    for packed in _packed(capsys, wid, here):
+        assert "left-by-someone" not in packed
+    # The close says it to whoever closes, as data too.
+    done = ["work", "done", wid, "--keep-resources", "--json", *here]
+    assert harness_cli.main(done) == 0
+    closed = json.loads(capsys.readouterr().out)
+    shown = closed["decision"]["verification_proof"]["AC-1"]
+    assert shown["code"] == "proof_surroundings_local"
+    assert shown["paths"] == ["api/left-by-someone.txt"]
+    for packed in _packed(capsys, wid, here):
+        assert "left-by-someone" not in packed
+    # Of everything kept, one value holds the name: the run's own row, where the run
+    # recorded a sample of what lay around it. That is finding P3-04 of the review,
+    # another unit's, and it is not fixed. When it is, this turns red: the set below
+    # is then empty, and this test says so instead.
+    held = _held(group.parent, group, "left-by-someone")
+    assert {where.split(":")[1] for where in held} == {"receipts.proof_plan_json"}
+    assert len(held) == 1, held
+
+
+def test_a_hand_off_is_not_withheld_for_a_file_the_item_never_touched(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _open_item(cfg, group, "Handed on")
+    _checked(cfg, group, wid)
+    # Somebody else's file, with a name a leak screen stops. The name is put together
+    # here, so that no such text stands in this file.
+    name = "gh" + "p_" + hashlib.sha256(b"a draft").hexdigest()[:36] + ".txt"
+    screen = leak.Ruleset.local()
+    assert leak.scan_text(screen, name, path="name").hits
+    (group / "api" / name).write_text("draft\n")
+    handed = context_pack.build_work_handoff(
+        cfg, group, WRITER, work_id=wid, ruleset=screen
+    )
+    assert handed["ok"] and handed["leak_hits"] == [], handed["leak_hits"]
+    assert handed["markdown"] and name not in json.dumps(handed)
+    # The item's decision is in the packet as before, with nothing for the screen.
+    decision = handed["context"]["contract"]["decision"]
+    assert not decision["ok"] and decision["reasons"]
+    assert decision["verification_proof"] == {}
+    # The close still names the file to the person who runs it.
+    refused = _closed_on_screen(cfg, group, wid)
+    assert refused["decision"]["verification_proof"]["AC-1"]["paths"] == [f"api/{name}"]
+
+
+def test_only_the_command_that_prints_a_close_asks_for_what_is_for_the_screen() -> None:
+    """A caller that does not ask gets nothing that names a path, and exactly one asks."""
+    mentions: set[tuple[str, str]] = set()
+    sets_it: list[tuple[str, str]] = []
+    prints_it: set[tuple[str, str]] = set()
+    for package in (work, harness_cli):
+        root = Path(str(package.__file__)).parent
+        for source in sorted(root.rglob("*.py")):
+            where = f"{root.name}/{source.relative_to(root).as_posix()}"
+            for top in ast.parse(source.read_text()).body:
+                owners = top.body if isinstance(top, ast.ClassDef) else [top]
+                for owner in owners:
+                    at = (where, str(getattr(owner, "name", "<module>")))
+                    for node in ast.walk(owner):
+                        named = (
+                            (isinstance(node, ast.keyword) and node.arg)
+                            or (isinstance(node, ast.arg) and node.arg)
+                            or (isinstance(node, ast.Name) and node.id)
+                            or (isinstance(node, ast.Constant) and node.value)
+                        )
+                        if named == "on_screen":
+                            mentions.add(at)
+                        values: list[ast.expr | None] = []
+                        if isinstance(node, ast.keyword) and node.arg == "on_screen":
+                            values = [node.value]
+                        elif isinstance(node, ast.Dict):
+                            values = [
+                                value
+                                for key, value in zip(
+                                    node.keys, node.values, strict=True
+                                )
+                                if isinstance(key, ast.Constant)
+                                and key.value == "on_screen"
+                            ]
+                        sets_it += [
+                            at
+                            for value in values
+                            if not (
+                                isinstance(value, ast.Name) and value.id == "on_screen"
+                            )
+                        ]
+                        if (
+                            isinstance(node, ast.Call)
+                            and isinstance(node.func, ast.Name)
+                            and node.func.id == "_print_proof"
+                        ):
+                            prints_it.add(at)
+    # `harness work done` and `harness work land` are one block of this function.
+    the_close = ("harness_cli/workflow.py", "_run_work")
+    assert sets_it == [the_close], sets_it
+    assert prints_it == {the_close}
+    # The two closes hand on what their caller said. Nobody else knows the word.
+    assert mentions == {
+        the_close,
+        ("harness_core/work.py", "evaluate_completion_decision"),
+        ("harness_core/work.py", "land_work"),
+        ("harness_core/work.py", "done_work"),
+    }
 
 
 def test_the_later_failure_of_a_tree_is_found_through_its_own_index(

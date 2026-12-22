@@ -3042,11 +3042,15 @@ def land_work(
     unverified_reason: str = "",
     allow_cross_thread: bool = False,
     target_status: str = "landed",
+    on_screen: bool = False,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Record landed commit + receipt on Colophon ticket after passing the shared completion decision."""
+    """Record landed commit + receipt on Colophon ticket after passing the shared completion decision.
+
+    `on_screen` is handed to the decision as it is: see `FOR_THE_SCREEN`.
+    """
     actor = _identified(actor)
     ws = workspace.resolve()
     workspace_policy.validate(ws, purpose="environment")
@@ -3108,6 +3112,7 @@ def land_work(
             require_walkthrough=require_walkthrough,
             require_evaluator=require_evaluator,
             closing=True,
+            on_screen=on_screen,
             allow_cross_thread=allow_cross_thread,
             now=ts,
         )
@@ -3428,6 +3433,7 @@ def done_work(
     unverified_close: bool = False,
     unverified_reason: str = "",
     allow_cross_thread: bool = False,
+    on_screen: bool = False,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -3453,6 +3459,7 @@ def done_work(
         unverified_reason=unverified_reason,
         allow_cross_thread=allow_cross_thread,
         target_status="done",
+        on_screen=on_screen,
         ruleset=ruleset,
         colophon_bin=colophon_bin,
         now=now,
@@ -5239,6 +5246,15 @@ def revoke_waiver(
     }
 
 
+# What of a decision is for the screen of the command that ran, and for nothing else.
+# These members can name paths of the checkout that are no part of the item, such as
+# somebody else's uncommitted files. A decision leaves `evaluate_completion_decision`
+# with them empty unless its caller says it prints to the person who ran the command
+# (`on_screen`). So whatever stores a decision, packs it, hands it on or sends it
+# carries none of this without having to know of it.
+FOR_THE_SCREEN: Final = ("verification_proof",)
+
+
 class LocalRefusal(HarnessError):
     """A refusal with a sentence for the person at the command line.
 
@@ -5893,6 +5909,7 @@ def evaluate_completion_decision(
     require_evaluator: bool = False,
     require_deployed: bool = False,
     closing: bool = False,
+    on_screen: bool = False,
     allow_cross_thread: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
@@ -5924,6 +5941,10 @@ def evaluate_completion_decision(
     `closing` says that the caller closes the item when this decision passes. What a
     passing decision lacks for certification is then said with the commands a closed
     item takes, since that is what the item is when the person reads the line.
+
+    `on_screen` says that the caller prints the decision to the person who ran the
+    command and puts it nowhere else. Only then does the decision carry the members
+    named in `FOR_THE_SCREEN`. For every other caller they are there and empty.
     """
     from harness_core import ui_proof
 
@@ -6623,7 +6644,7 @@ def evaluate_completion_decision(
             "trees": {repo: tree for repo, tree in judged.items() if repo and tree},
         },
     )
-    return {
+    decision = {
         "ok": ok,
         "certified_eligible": certification["state"] == "certified",
         "certification": certification,
@@ -6644,6 +6665,9 @@ def evaluate_completion_decision(
         "verification_proof": proof_said,
         "reasons": reasons,
     }
+    if not on_screen:
+        decision.update({member: {} for member in FOR_THE_SCREEN})
+    return decision
 
 
 def read_recovery_pointer(
