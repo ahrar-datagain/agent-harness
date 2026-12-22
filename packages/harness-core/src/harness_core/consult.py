@@ -452,8 +452,16 @@ def pick_reviewer_target(
     excluded_families: frozenset[str] = frozenset(),
     target_paths: Sequence[str] = (),
     lookup_author: bool = True,
+    exclusions_suffice: bool = False,
 ) -> dict[str, Any]:
-    """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist."""
+    """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist.
+
+    `exclusions_suffice` says that the excluded families are the whole requirement of
+    independence, as they are for an item's producers: a reviewer outside them is
+    eligible whatever the caller's own family is, known or not. One of another family
+    than the caller's is still preferred. Without it, a caller whose family cannot be
+    shown to differ from every candidate's gets no target.
+    """
     policy = load_policy(workspace)
     author = detect_author_provider(env, explicit=author_provider)
     if not receipts.is_known_provider(author):
@@ -558,6 +566,7 @@ def pick_reviewer_target(
     if not candidates or (
         policy.cross_provider_review
         and not verified_opposite
+        and not exclusions_suffice
         and (
             excluded_families
             or receipts.resolve_model_families(author, model=eff_author_model)
@@ -856,6 +865,22 @@ def _discover_callers_and_tests(
     return callers[:15], mapped_tests[:15]
 
 
+def _work_in_hand(
+    item: Mapping[str, Any], ruleset: leak.Ruleset | None
+) -> dict[str, Any]:
+    """What a brief says of the work item it is about, its title screened."""
+    title = str(item.get("title") or "")
+    if ruleset is not None and title:
+        if leak.scan_text(ruleset, title, path="work-item").hits:
+            title = "(redacted: matched leak rule)"
+    return {
+        "id": str(item.get("colophon_key") or item.get("id") or ""),
+        "title": title,
+        "status": str(item.get("status") or ""),
+        "branch": str(item.get("branch") or ""),
+    }
+
+
 def gather_review_context(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -885,19 +910,6 @@ def gather_review_context(
             pass
 
     active_work = work.read_active_for_thread(config, ws, actor.thread_id)
-    work_ctx: dict[str, Any] | None = None
-    if active_work is not None:
-        title = str(active_work.get("title") or "")
-        if ruleset is not None and title:
-            if leak.scan_text(ruleset, title, path="work-item").hits:
-                title = "(redacted: matched leak rule)"
-        work_ctx = {
-            "id": str(active_work.get("colophon_key") or active_work.get("id") or ""),
-            "title": title,
-            "status": str(active_work.get("status") or ""),
-            "branch": str(active_work.get("branch") or ""),
-        }
-
     repos_info = _recent_repo_info(ws, targets)
     callers, mapped_tests = _discover_callers_and_tests(ws, targets)
     return {
@@ -908,14 +920,14 @@ def gather_review_context(
         "primary_architecture_doc": primary_rel,
         "architecture_excerpt": arch_excerpt,
         "architecture_excerpt_redacted": arch_redacted,
-        "active_work": work_ctx,
+        "active_work": _work_in_hand(active_work, ruleset) if active_work else None,
         "callers": callers,
         "mapped_tests": mapped_tests,
     }
 
 
 def _route_for_item(
-    route: Callable[[frozenset[str]], dict[str, Any]],
+    route: Callable[..., dict[str, Any]],
     producers: receipts.EvaluationProducers,
     work_id: str,
     prefer_provider: str,
@@ -924,17 +936,19 @@ def _route_for_item(
 
     A pass counts as the item's evaluation only from a model family outside every
     family that produced the item (`receipts.EvaluationProducers`). Such a reviewer is
-    picked where the workspace allows one. Where none can count the review is still
-    sent, to the reviewer it would have gone to, and the answer says so: never a
-    reviewer of a producer's family without that word. `can_count` is about the
-    reviewer only: the pass must still cover the item's files on the tree being closed.
+    picked wherever the workspace allows one, whatever the caller's own family is:
+    the producers' families are the whole requirement. Only where the workspace allows
+    none is the review sent to the reviewer it would have gone to anyway, and the
+    answer says so: never a reviewer of a producer's family without that word. What
+    is said here is about the reviewer. `_counts_at_the_close` adds what else the
+    close asks of a pass.
     """
     excluded = frozenset[str]() if producers.unknown else producers.families
     code = "producer_family_unknown" if producers.unknown else ""
     pick: dict[str, Any] | None = None
     if not code:
         try:
-            pick = route(excluded)
+            pick = route(excluded, exclusions_suffice=True)
         except HarnessError as exc:
             if exc.code != "consult_no_eligible_target":
                 raise
@@ -977,10 +991,132 @@ def _route_for_item(
         "code": code,
         "excluded_families": families,
         "family_unknown": producers.unknown,
-        "note": f"This review will not count as the evaluation of work item {work_id}: {why}"
-        if code
-        else "",
+        "note": f"{_NOT_AN_EVALUATION.format(item=work_id)}{why}" if code else "",
     }
+
+
+_NOT_AN_EVALUATION: Final = (
+    "This review will not count as the evaluation of work item {item}: "
+)
+
+
+def _counts_at_the_close(
+    said: dict[str, Any],
+    item: Mapping[str, Any],
+    paths_given: Sequence[str],
+    *,
+    screenshots: bool,
+    unbound: str,
+    walkthrough_required: bool,
+) -> dict[str, Any]:
+    """What a close will make of a pass from this review, beyond who the reviewer is.
+
+    A reviewer outside the producers' families is necessary and not enough. The close
+    counts a code review of every file of the item, recorded under an assignment, in a
+    workspace that asks for no walkthrough. Anything else is said, with its reason and
+    a command for this item: `can_count` is true only for a pass the close will count.
+    A closed item counts it when it is closed again, and that is said too. `unbound` is
+    why no assignment binds a verdict to this review, empty where one does.
+    """
+    if not said["can_count"]:
+        return said
+    work_id, closed = str(item["id"]), work.is_closed(item)
+    files = cast(list[str], item.get("files") or [])
+    named = shlex.join(files) if 0 < len(files) <= 4 else "<its files>"
+    ask = f"`harness consult --work-id {work_id} -- {named}`"
+    code, why = "", ""
+    if walkthrough_required:
+        code, why = (
+            "walkthrough_required",
+            "this workspace requires a walkthrough, so an item's evaluation is the"
+            " evaluator's pass of its walkthrough and never a code review. Walk it"
+            f" (`harness ui walkthrough --work {work_id} --url <url> --flow"
+            " <flow.json>`), then ask for that: `harness consult --mode evaluate"
+            f" --work-id {work_id} --walkthrough-receipt <its id>`.",
+        )
+    elif screenshots:
+        code, why = (
+            "screenshot_review",
+            "a review of screenshots judges the screenshots. The close counts a code"
+            f" review of the item's files: {ask}.",
+        )
+    elif not files:
+        code, why = (
+            "item_names_no_files",
+            "the item names no files, so no review can be shown to cover it."
+            + (
+                " It is closed, and files are recorded on an open item."
+                if closed
+                else f" Record them first: `harness work verify {work_id} --files"
+                " <paths>`."
+            ),
+        )
+    elif not receipts.covers_files(files)(paths_given):
+        code, why = (
+            "paths_do_not_cover_item",
+            "the paths given do not include every file of the item. Ask for a review"
+            f" of its files: {ask}.",
+        )
+    elif unbound:
+        code, why = (
+            "no_assignment",
+            f"no assignment binds a verdict to it, so its verdict is advice only. {unbound}",
+        )
+    elif closed:
+        return {
+            **said,
+            "code": "item_closed",
+            "note": f"Work item {work_id} is closed. A pass counts as its evaluation"
+            f" once it is closed again: `harness work done {work_id}`.",
+        }
+    if not code:
+        return said
+    return {
+        **said,
+        "can_count": False,
+        "code": code,
+        "note": f"{_NOT_AN_EVALUATION.format(item=work_id)}{why}",
+    }
+
+
+def _item_in_play(
+    newest: str, mine: Sequence[Mapping[str, Any]] | None, paths_given: Sequence[str]
+) -> tuple[str, str]:
+    """The item a code review is for where the caller names none, and a sentence where none can be told.
+
+    It is the caller's open item. A caller with several means the one whose files the
+    paths cover, or else the one they have a part of. Where that is none of them or more
+    than one, or the caller has more open items than were read (`mine` is None), the
+    review is for no item and says so, instead of being about the wrong one.
+    """
+    if mine is not None and len(mine) < 2:
+        return newest, ""
+    within = receipts.covers_files(paths_given, every=False)
+
+    def whole(files: list[str]) -> bool:
+        return receipts.covers_files(files)(paths_given)
+
+    def part(files: list[str]) -> bool:
+        return receipts.covers_files(files, every=False)(paths_given) or within(files)
+
+    found: list[str] = []
+    for belong in (whole, part):
+        found = [str(item["id"]) for item in mine or () if belong(item["files"])]
+        if found:
+            break
+    if len(found) == 1:
+        return found[0], ""
+    which = (
+        "has more open items than can be told apart here"
+        if mine is None
+        else f"has {len(mine)} open items, and the paths given belong to"
+        f" {'more than one' if found else 'none'} of them"
+    )
+    return "", (
+        f"This review is routed for no work item: the caller {which}. So the brief"
+        " carries no item's contract, and nothing is said about whether a pass can count"
+        " as an item's evaluation. Name the item: `--work-id <ID>`."
+    )
 
 
 def build_consult_packet(
@@ -1082,11 +1218,28 @@ def build_consult_packet(
             raise HarnessError("walkthrough_receipt_not_found")
         eff_work_id = eff_work_id or str(wt_rec["work_id"])
 
+    # The item a code review is for, chosen before anything is read of it: its contract
+    # in the brief, its producers and what is said of a pass are all of the one item.
+    no_item = ""
+    if mode == "review" and eff_work_id and not work_id.strip() and wt_rec is None:
+        eff_work_id, no_item = _item_in_play(
+            eff_work_id,
+            work.open_items_for_thread(config, ws, actor.thread_id),
+            targets,
+        )
     if eff_work_id:
         contract_spec_ctx = work.get_contract_spec(
             config, ws, actor, work_id=eff_work_id
         )
         eff_work_id = str(contract_spec_ctx["item"]["id"])
+    if mode == "review" and active_work is not None:
+        # What the brief and the command call the work in hand is that item too.
+        active_work = (
+            _work_in_hand(contract_spec_ctx["item"], ruleset)
+            if contract_spec_ctx
+            else None
+        )
+        review_ctx["active_work"] = active_work
     generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
     if is_evaluate and wt_rec is None:
         if fp_now is not None or len(expected_repo_trees) == 1:
@@ -1136,7 +1289,9 @@ def build_consult_packet(
         pick_author = str(wt_rec["author_provider"])
         pick_model = producers.capture_model or "unknown"
 
-    def route(excluded: frozenset[str]) -> dict[str, Any]:
+    def route(
+        excluded: frozenset[str], *, exclusions_suffice: bool = False
+    ) -> dict[str, Any]:
         return pick_reviewer_target(
             ws,
             author_provider=pick_author,
@@ -1145,17 +1300,28 @@ def build_consult_packet(
             env=env,
             target_paths=sorted(routing_paths),
             excluded_families=excluded,
+            exclusions_suffice=exclusions_suffice,
         )
 
     # A code review counts as an item's evaluation only when its reviewer is an
     # independent judge of that item. The close asks the item's producers; so does
     # the router, so that a review is not sent to a reviewer whose pass cannot count.
-    item_judges = (
-        work.item_producers(config, ws, eff_work_id)
-        if mode == "review" and eff_work_id
+    judged = (
+        cast(dict[str, Any], contract_spec_ctx["item"])
+        if mode == "review" and contract_spec_ctx
         else None
     )
+    item_judges = work.item_producers(config, ws, eff_work_id) if judged else None
     item_evaluation: dict[str, Any] | None = None
+    if no_item:
+        item_evaluation = {
+            "work_id": "",
+            "can_count": False,
+            "code": "item_unclear",
+            "excluded_families": [],
+            "family_unknown": "",
+            "note": no_item,
+        }
     if item_judges is not None:
         pick, item_evaluation = _route_for_item(
             route, item_judges, eff_work_id, prefer_provider
@@ -1840,6 +2006,30 @@ def build_consult_packet(
     elif not is_second_opinion:
         brief += (
             "\nAdvisory only. No assignment could be bound to this author and evidence."
+        )
+
+    if item_evaluation is not None and judged:
+        ui_policy = ui_proof.load_ui_policy(ws)
+        item_evaluation = _counts_at_the_close(
+            item_evaluation,
+            judged,
+            targets,
+            screenshots=bool(force_visual or visual_receipt_id.strip())
+            or (dispatch_fields is not None and dispatch_fields["kind"] != "review"),
+            unbound=""
+            if dispatch_record is not None
+            else "The brief was withheld by the leak screen."
+            if leak_hits
+            else "The reviewer is of the model family of whoever asks. A thread of"
+            " another family can ask for it."
+            if receipts.resolve_model_families(
+                pick["author_provider"], model=str(pick.get("author_model", ""))
+            )
+            else "The model family of whoever asks is not known. Name your model:"
+            " `--author-model <model>`.",
+            walkthrough_required=bool(
+                ui_policy.require_walkthrough or ui_policy.require_evaluator
+            ),
         )
 
     delegate_payload = {

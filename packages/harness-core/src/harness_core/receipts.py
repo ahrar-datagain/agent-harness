@@ -4105,26 +4105,41 @@ def _judging(
     return judges
 
 
-def _covering(
-    files: Sequence[str], unreadable: dict[str, tuple[int, str]]
-) -> Callable[[int, str, str, str | None], int]:
-    """Whether the paths one review recorded cover every one of these files.
+def covers_files(
+    files: Sequence[str], *, every: bool = True
+) -> Callable[[Iterable[str]], bool]:
+    """Whether some paths cover every one of these files, or with `every=False` any of them.
 
-    A path covers a file when it is that file or a folder above it. A review that
-    records no paths covers nothing, and no review covers an empty list of files.
-    The work is the review's paths plus the files times their depth, not their product.
-
-    Stored paths that are not a list of text cover nothing. The newest such review of
-    each repository is left in `unreadable`, by its row and ID, for the caller to name.
+    A path covers a file when it is that file or a folder above it. No paths cover
+    nothing, and nothing covers an empty list of files. The work is the paths plus
+    the files times their depth, not their product.
     """
+    enough = all if every else any
     # Each file with every folder above it, in the workspace's own form for a path.
     chains = [
         ["/".join(parts[:depth]) for depth in range(len(parts), 0, -1)]
         for parts in (file.split("/") for file in files)
     ]
 
+    def covered(paths_given: Iterable[str]) -> bool:
+        given = set(paths_given)
+        return bool(chains) and enough(not given.isdisjoint(c) for c in chains)
+
+    return covered
+
+
+def _covering(
+    files: Sequence[str], unreadable: dict[str, tuple[int, str]]
+) -> Callable[[int, str, str, str | None], int]:
+    """Whether the paths one review recorded cover every one of these files (`covers_files`).
+
+    Stored paths that are not a list of text cover nothing. The newest such review of
+    each repository is left in `unreadable`, by its row and ID, for the caller to name.
+    """
+    covered = covers_files(files)
+
     def covers(row: int, review_id: str, repo: str, targets_json: str | None) -> int:
-        if targets_json is None or not chains:
+        if targets_json is None or not files:
             return 0
         try:
             given = json.loads(targets_json)
@@ -4136,8 +4151,7 @@ def _covering(
             if row > unreadable.get(repo, (0, ""))[0]:
                 unreadable[repo] = (row, review_id)
             return 0
-        paths_given = set(cast(list[str], given))
-        return int(all(not paths_given.isdisjoint(chain) for chain in chains))
+        return int(covered(cast(list[str], given)))
 
     return covers
 

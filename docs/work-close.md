@@ -118,12 +118,21 @@ A pass is recorded for a tree, not for an item, so one pass can count for one it
 another on the same tree. A reviewer on another thread of the owner's own model family is not an
 independent judge of that owner's item.
 
-`harness consult <paths>` asks the same question before it sends a code review out. From a thread
-with an open item, or with `--work-id`, the review goes to a reviewer of a model family outside every
-family that produced the item, so that its pass can count. Where the workspace allows no such
-reviewer, where a producer's family is unknown, or where `--prefer-provider` names a reviewer of a
-producer's family, the review is still sent, and the command says that it will not count as the
-item's evaluation and why. `--json` carries the same under `item_evaluation`.
+`harness consult <paths>` asks the same question before it sends a code review out. The review is for
+the item named with `--work-id`, or for the caller's open item. A caller with several open items means
+the one whose files the paths cover, or else the one they have a part of. Where that is none of them
+or more than one, the command says so, the brief carries no item's contract, and nothing is said about
+an evaluation. The review goes to a reviewer of a model family outside every family that produced the
+item wherever the workspace allows one, whatever the caller's own family is. Where it allows none,
+where a producer's family is unknown, or where `--prefer-provider` names a reviewer of a producer's
+family, the review is still sent.
+
+The command then says whether the close will count a pass of that review, and `--json` carries the same
+under `item_evaluation` (`can_count`, `code`, `note`). A pass is not counted where the reviewer is of a
+producer's family, where the paths leave out a file of the item or the item names none, where the
+review is of screenshots, where the workspace requires a walkthrough, or where no assignment binds a
+verdict to the review. The last is so when the caller's own model is not known: name it with
+`--author-model`. For a closed item a pass counts once the item is closed again.
 
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside

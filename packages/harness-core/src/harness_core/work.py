@@ -4254,6 +4254,32 @@ def read_active_for_thread(
         conn.close()
 
 
+def open_items_for_thread(
+    config: paths.HarnessPaths, workspace: Path, thread_id: str, *, limit: int = 20
+) -> list[dict[str, Any]] | None:
+    """The open work items one thread owns, newest first, in one read.
+
+    A caller that has to tell which of its items some paths belong to asks here. None
+    where the thread has more open items than `limit`: nothing can be told from a part.
+    The limit is ten times the most that any thread was seen to hold.
+    """
+    if not thread_id:
+        return []
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            return []
+        # The statuses are written out as the index `work_active_thread` has them, so
+        # that index answers this.
+        rows = conn.execute(
+            """SELECT * FROM work_items
+               WHERE thread_id IN (SELECT value FROM json_each(?))
+                 AND status NOT IN ('done', 'landed', 'closed_unverified')
+               ORDER BY updated_at DESC, id DESC LIMIT ?""",
+            (json.dumps(sorted(radar.owner_ids(thread_id))), limit + 1),
+        ).fetchall()
+    return None if len(rows) > limit else [_row_to_item(row) for row in rows]
+
+
 # ---------------------------------------------------------------------------
 # Versioned Immutable Sprint Contracts, Derived Proof & Shared Completion Gate
 # ---------------------------------------------------------------------------
@@ -5553,7 +5579,8 @@ _PROOF_COUNTS: Final = ("", proof_plan.LOCAL, proof_plan.LEGACY)
 _FAILED_LATER: Final = "failed_later"
 
 
-def _closed(item: Mapping[str, Any]) -> bool:
+def is_closed(item: Mapping[str, Any]) -> bool:
+    """Whether a work item is closed, verified or not."""
     return str(item.get("status", "")) in _TERMINAL_STATUSES
 
 
@@ -5572,7 +5599,7 @@ def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
         f"<files under {name}>" if name in folders else shlex.quote(name)
         for name in files
     ]
-    if _closed(item):
+    if is_closed(item):
         return f"harness verify --no-cache -- {' '.join(single) or '<paths>'}"
     verify_it = f"harness work verify {item['id']} --no-cache"
     if files and not folders:
@@ -5590,7 +5617,7 @@ def _verify_again(
     of another class that rests on a run, and for a closed item, a second command
     attaches it.
     """
-    if not _closed(item) and all(classes[code] == "test" for code in codes):
+    if not is_closed(item) and all(classes[code] == "test" for code in codes):
         return f"`{run}`"
     return (
         f"`{run}`, then `harness work prove {item['id']} --ac {','.join(codes)}"
@@ -6062,7 +6089,7 @@ def _review_shortfall(
             "evaluation_does_not_cover: this item names no files, so no code review can"
             " be shown to cover it."
         )
-        if not _closed(item):
+        if not is_closed(item):
             return (
                 f"{said} Record them with `harness work verify {item['id']} --files"
                 " <paths>`, then ask for a code review of them: `harness consult"
@@ -6433,7 +6460,7 @@ def evaluate_completion_decision(
     receipt_said: dict[str, dict[str, Any] | tuple[str, dict[str, Any]]] = {}
     # The item as the lines about it find it. A refusal leaves it as it is, unless the
     # caller closes it all the same.
-    closed_item = item if _closed(item) else {**item, "status": "landed"}
+    closed_item = item if is_closed(item) else {**item, "status": "landed"}
     left = closed_item if unverified_close else item
     run_left = _verify_command(ws, left)
     classes = {str(c["code"]): str(c["proof_class"]) for c in req_criteria}

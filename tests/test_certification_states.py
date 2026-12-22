@@ -1595,6 +1595,181 @@ def test_a_review_for_an_item_whose_producers_family_is_unknown_says_nobody_can_
     assert packet["selection"]["reviewer_provider"] == "claudeAgent"
 
 
+def _answered(
+    cfg: paths.HarnessPaths, group: Path, packet: dict[str, Any], given: list[str]
+) -> None:
+    """The reviewer the router picked passes the paths under the assignment, if there is one."""
+    if not packet["dispatch_id"]:
+        return
+    picked = packet["selection"]
+    host = str(picked["reviewer_provider"])
+    reviewer = {"antigravity": THIRD, "claudeAgent": EVALUATOR}[host]
+    recorded = consult.record_review_outcome(
+        cfg,
+        group,
+        reviewer,
+        raw_paths=given,
+        reviewer_provider=host,
+        reviewer_model=picked["reviewer_model"],
+        reviewer_thread=reviewer.thread_id,
+        reviewer_run_id="run-routed",
+        dispatch_id=packet["dispatch_id"],
+        require_independent=True,
+        verdict="pass",
+    )
+    assert recorded["authenticated"]
+
+
+@pytest.mark.parametrize(
+    "case, code",
+    [
+        ("the item's files", ""),
+        ("a folder with a file that says too much", "no_assignment"),
+        ("other paths", "paths_do_not_cover_item"),
+        ("screenshots", "screenshot_review"),
+        ("a walkthrough is required", "walkthrough_required"),
+        ("no files on the item", "item_names_no_files"),
+        ("a closed item", "item_closed"),
+        ("a caller with no model", "no_assignment"),
+        ("a caller with no model that names it", ""),
+        ("a caller of the only family left", "no_assignment"),
+    ],
+)
+def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    review_catalog: Path,
+    case: str,
+    code: str,
+) -> None:
+    assert review_catalog.is_dir()
+    left = case == "a caller of the only family left"
+    wid = _taken_over(cfg, group) if left else _open_item(cfg, group, "Routed")
+    if not left:
+        _checked(cfg, group, wid)
+    given, more = TARGET, dict[str, Any]()
+    actor, host, model = WRITER, "codex", GPT
+    if case.startswith("a caller"):
+        actor, host = MIXED, "antigravity"
+        model = "" if case == "a caller with no model" else GEMINI
+    if case == "a folder with a file that says too much":
+        # An ignored file in it holds the shape of a token: the leak screen stops the brief.
+        given = ["api"]
+        (group / "api/notes").write_text("gh" + "p_" + "aB3" * 12)
+        with (group / "api/.git/info/exclude").open("a") as ignored:
+            ignored.write("notes\n")
+    elif case == "other paths":
+        given = ["api/a"]
+    elif case == "screenshots":
+        more["force_visual"] = True
+    elif case == "a walkthrough is required":
+        _settings(group, "[ui]\nrequire_walkthrough = true\n")
+    elif case == "no files on the item":
+        with work.open_db(cfg, group, write=True) as db:
+            db.execute("UPDATE work_items SET files_json = '[]' WHERE id = ?", (wid,))
+    elif case == "a closed item":
+        closed = work.done_work(
+            cfg, group, WRITER, work_id=wid, release_resources=False
+        )
+        assert closed["ok"] and not closed["certified"]
+    packet = consult.build_consult_packet(
+        cfg,
+        group,
+        actor,
+        raw_paths=given,
+        author_provider=host,
+        author_model=model,
+        work_id=wid,
+        **more,
+    )
+    said = packet["item_evaluation"]
+    assert said["work_id"] == wid and said["code"] == code, said
+    assert bool(said["note"]) == bool(code)
+    # Never a reviewer of a family that produced the item: one outside is allowed.
+    picked = receipts.resolve_model_families(
+        packet["selection"]["reviewer_provider"],
+        model=packet["selection"]["reviewer_model"],
+    )
+    assert picked and picked.isdisjoint(said["excluded_families"])
+    # The reviewer passes it, the item is closed, or closed again: the close counts
+    # the pass exactly where the router said that it can.
+    _answered(cfg, group, packet, given)
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert closed["certified"] == said["can_count"], closed["decision"]
+
+
+def test_a_review_with_several_open_items_is_for_the_one_its_paths_belong_to(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path
+) -> None:
+    assert review_catalog.is_dir()
+
+    def asked(given: list[str], wid: str = "") -> dict[str, Any]:
+        """The packet for these paths. Its brief and its statement are of one item."""
+        packet = consult.build_consult_packet(
+            cfg,
+            group,
+            WRITER,
+            raw_paths=given,
+            author_provider="codex",
+            author_model=GPT,
+            work_id=wid,
+        )
+        about = packet["item_evaluation"]["work_id"]
+        contracts = re.findall(r"Immutable Work Contract \(`([^`]+)`", packet["brief"])
+        in_hand = re.findall(r"Active Work Item: `([^`]+)`", packet["brief"])
+        assert packet["dispatch_id"] and set(contracts) <= {about}
+        assert in_hand == ([about] if about else [])
+        return {**packet["item_evaluation"], "contracts": contracts, "packet": packet}
+
+    # An older item two families produced, and the caller's newer one on another file.
+    older = _taken_over(cfg, group)
+    newer = _proved(cfg, group, 1010, files=["api/a"])
+    # Not named: the paths say which. The reviewer is outside both of its families, and
+    # the brief carries its contract and not the newest item's.
+    said = asked(TARGET)
+    assert (said["work_id"], said["contracts"]) == (older, [older])
+    assert said["packet"]["selection"]["reviewer_provider"] == "antigravity"
+    # The paths of both items, or of neither, do not tell. Nothing is claimed.
+    both = ["api/a", "api/a.txt"]
+    for given, how_many in ((both, "more than one"), (["api/common.py"], "none")):
+        assert asked(given)["packet"]["item_evaluation"] == {
+            "work_id": "",
+            "can_count": False,
+            "code": "item_unclear",
+            "excluded_families": [],
+            "family_unknown": "",
+            "note": "This review is routed for no work item: the caller has 2 open"
+            f" items, and the paths given belong to {how_many} of them. So the brief"
+            " carries no item's contract, and nothing is said about whether a pass can"
+            " count as an item's evaluation. Name the item: `--work-id <ID>`.",
+        }
+    # A part of one item's files, or a file in a folder it names, is that item's too.
+    wide = work.start_work(
+        cfg,
+        group,
+        WRITER,
+        title="Wide",
+        offline=True,
+        raw_files=["api/b.txt", "api/web"],
+    )["item"]["id"]
+    work.start_work(cfg, group, WRITER, title="Also open", offline=True)
+    for given in (["api/b.txt"], ["api/web/page.txt"]):
+        said = asked(given)
+        assert (said["work_id"], said["code"]) == (wide, "paths_do_not_cover_item")
+    # Every file of one and a part of another: the one that is whole.
+    assert asked([*TARGET, "api/b.txt"])["work_id"] == older
+    # More open items than are read: which one is meant cannot be told from a part.
+    for n in range(20):
+        work.start_work(cfg, group, WRITER, title=f"Also open {n}", offline=True)
+    many = asked(TARGET)
+    assert (many["work_id"], many["code"]) == ("", "item_unclear")
+    assert "has more open items than can be told apart here" in many["note"]
+    # Named, it is that item, whatever the paths are.
+    named = asked(both, newer)
+    assert (named["work_id"], named["contracts"]) == (newer, [newer])
+    assert named["can_count"]
+
+
 def test_the_router_reads_the_items_producers_once_however_many_there_are(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -4114,6 +4289,48 @@ def _follow_what_is_said_about_a_commit(me: _Person) -> None:
     assert named["files"] == ["api/a.txt", "web/b.txt"]
 
 
+def _follow_what_the_router_says(me: _Person) -> None:
+    """In the container: what `harness consult` says of a review that cannot count yet."""
+
+    def note(wid: str, *given: str) -> str:
+        said = me.types(0, "consult", "--work-id", wid, "--", *given)
+        return _one(said, "  [evaluation] ")
+
+    wid = me.item(TARGET)
+    me.follow(note(wid, "api/a"), wid)
+    me.prove(wid, me.ran(TARGET))
+    me.types(0, "work", "done", wid, "--keep-resources")
+    me.follow(note(wid, *TARGET), wid)
+    wid = me.item([])
+    me.follow(note(wid, *TARGET), wid, paths="api/a.txt")
+    # Where a walkthrough is required: the capture, then its evaluation.
+    settings = (me.ws / ".harness.toml").read_text()
+    _settings(me.ws, f'[ui]\nbase_url = "{APP}"\nrequire_walkthrough = true\n')
+    wid = me.item(TARGET, criteria=WALKED)
+    line = note(wid, *TARGET)
+    walked = _attached(me.cfg, me.ws, wid, _head(me.ws), int(time.time()))
+    # The caller has work open in another repository too. That hides no walkthrough.
+    if not (me.ws / "web").is_dir():
+        _second_member(me.ws)
+    me.item(["web/b.txt"])
+    flow = me.ws.parent / "flow.json"
+    flow.write_text("{}")
+
+    def browser(*_given: Any, **named: Any) -> dict[str, Any]:
+        assert named["work_id"] == wid
+        return {"ok": True, "receipt": None}
+
+    with me.patch.context() as patch:
+        patch.setattr(ui_proof, "capture_walkthrough_proof", browser)
+        filled = {
+            "url": APP,
+            "flow.json": str(flow),
+            "its id": walked["walkthrough_id"],
+        }
+        me.follow(line, wid, **filled)
+    (me.ws / ".harness.toml").write_text(settings)
+
+
 def _follow_what_is_said_where_no_commit_can_be_placed(
     me: _Person, shared: str
 ) -> None:
@@ -4148,15 +4365,22 @@ NOT_ABOUT_THE_ITEM = {
 }
 
 
+# Of the router, the one function that says what a close makes of a review. The rest of
+# that module writes the reviewer's brief.
+ABOUT_THE_CLOSE = {"consult.py": {"_counts_at_the_close"}}
+
+
 def _lines_that_name_a_command() -> dict[str, re.Pattern[str]]:
-    """Every text in the two modules a close's lines come from that names a command."""
+    """Every text in the modules a close's lines come from that names a command."""
     found: dict[str, re.Pattern[str]] = {}
-    for module in (work, receipts):
+    for module in (work, receipts, consult):
         source = Path(str(module.__file__))
+        only = ABOUT_THE_CLOSE.get(source.name)
         for top in ast.parse(source.read_text()).body:
-            if isinstance(top, ast.Expr) or (
-                getattr(top, "name", "") in NOT_ABOUT_THE_ITEM
-            ):
+            name = str(getattr(top, "name", ""))
+            if isinstance(top, ast.Expr) or name in NOT_ABOUT_THE_ITEM:
+                continue
+            if only is not None and name not in only:
                 continue
             nodes = list(ast.walk(top))
             # A docstring is read by nobody at the command line (a module's own is a
@@ -4219,6 +4443,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     me = _Person(cfg, group, monkeypatch, capsys, followed)
     _follow_what_is_said_about_a_commit(me)
     _follow_what_is_said_about_a_verdict(me)
+    _follow_what_the_router_says(me)
     shared = _twins(twins)
     me = _Person(cfg, twins, monkeypatch, capsys, followed)
     _follow_what_is_said_where_no_commit_can_be_placed(me, shared)
