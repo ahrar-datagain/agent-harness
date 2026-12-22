@@ -83,7 +83,13 @@ def safe_point(
     in_flight: Sequence[str] = (),
     carry: Sequence[str] = (),
 ) -> Row:
-    """Evaluate the same collected snapshot for --check and --lead. No I/O."""
+    """Evaluate the same collected snapshot for --check and --lead. No I/O.
+
+    What lies in a linked checkout and is claimed by nobody is accounted for when one of
+    its `holders` (`_show_holders`) is named as in flight. Otherwise it is a leftover, and
+    the reason names that checkout. In the root, and in the checkout the command runs in,
+    naming somebody accounts for nothing.
+    """
     from harness_core.parity import full_inventory, require_workspace
 
     me = state["thread_id"]
@@ -122,7 +128,14 @@ def safe_point(
     holders = {
         r["owner_thread"] for r in (*state["locks"], *state["migrations"])
     } - own_ids
-    named = validate_names(in_flight, peers | holders)
+    areas: dict[str, Row] = {
+        checkout["path"]: checkout
+        for repo in parity["repos"]
+        for checkout in repo.get("worktrees", [])
+        if "holders" in checkout
+    }
+    shown = {thread for checkout in areas.values() for thread in checkout["holders"]}
+    named = validate_names(in_flight, peers | holders | shown)
     problems.update(("peer_not_listed", t) for t in peers - named)
     # An empty workspace is legitimate. A failed discovery is not evidence of emptiness.
     issues = [
@@ -146,7 +159,10 @@ def safe_point(
     for issue in issues:
         code = str(issue["code"]).removeprefix("parity_")
         repo = issue.get("repo") or "workspace"
-        if code in ("stash", "unowned_dirty", "worktree_leftover", "branch_leftover"):
+        if code in ("unowned_dirty", "worktree_leftover", "branch_leftover"):
+            # Judged below from the rows themselves, which say in which checkout.
+            continue
+        if code == "stash":
             problems.add(("unowned_leftover", repo))
         elif code in ("ahead", "behind"):
             problems.add((code, repo))
@@ -188,9 +204,21 @@ def safe_point(
                 problems.add(
                     ("unowned_leftover" if field == "stash_count" else field, key)
                 )
+        unowned = [
+            entry.get("checkout") for entry in repo["dirty"] if not entry["owners"]
+        ]
+        unowned += [
+            row.get("path")
+            for group in ("worktrees", "branches")
+            for row in repo.get(group, [])
+            if row.get("leftover") and not row["owners"]
+        ]
+        for folder in set(unowned):
+            area = areas.get(folder or "", {})
+            if named.isdisjoint(area.get("holders", ())):
+                at = "@" + (area["branch"] or Path(area["path"]).name) if area else ""
+                problems.add(("unowned_leftover", key + at))
         for entry in repo["dirty"]:
-            if not entry["owners"]:
-                problems.add(("unowned_leftover", key))
             for owner in entry["owners"]:
                 if owner in own_ids:
                     problems.add(("self_dirty", entry["path"]))
@@ -471,12 +499,44 @@ def _claims(claims: Sequence[radar.ClaimRecord], cutoff: int) -> list[Row]:
     return list(owners.values())
 
 
+def _show_holders(
+    facts: Row,
+    here: Path,
+    actor: radar.Actor,
+    ids: Mapping[str, str],
+) -> None:
+    """Say for each linked checkout which other threads are shown to hold it (`holders`).
+
+    Shown is a live claim of the thread on a path there, which the inventory has, or T3's
+    own record that the thread works in that folder. `ids` has whom to ask T3 about, each
+    with the ID the thread goes by here. That somebody once claimed a file there shows
+    nothing. The checkout the command runs in is the caller's own: nobody else holds it.
+    """
+    from harness_core import t3_runs
+
+    working: dict[str, set[str]] = {}
+    for thread, folder in t3_runs.folders(ids).items():
+        working.setdefault(folder, set()).add(ids[thread])
+    own = radar.actor_ids(actor)
+    for repo in facts["repos"]:
+        nested = repo["path"] != facts["canonical_workspace"]
+        for checkout in repo["worktrees"]:
+            path = Path(checkout["path"])
+            # Repositories of one workspace are checked out side by side in a task folder.
+            places = {path, path.parent} if nested else {path}
+            held = set(checkout["owners"]).union(
+                *(working.get(str(place), ()) for place in places)
+            )
+            checkout["holders"] = [] if here in places else sorted(held - own)
+
+
 def collect_state(
     config: paths.HarnessPaths,
     workspace: Path,
     actor: radar.Actor,
     *,
     full: bool,
+    named: Sequence[str] = (),
     source: Path | None = None,
     now: int | None = None,
 ) -> Row:
@@ -519,6 +579,11 @@ def collect_state(
         ],
         [],
     )
+    pairs = [(thread, thread) for thread in (*named, *(i["thread_id"] for i in items))]
+    pairs += [(c.message_thread_id, c.thread_id) for c in claims]
+    pairs += [(c.thread_id, c.thread_id) for c in claims]
+    asked = {thread: here for thread, here in pairs if thread}
+    _show_holders(facts, workspace.resolve(), actor, asked)
     state: Row = {
         "thread_id": radar.actor_ref(actor.thread_id),
         "actor_ids": sorted(radar.actor_ref(t) for t in radar.actor_ids(actor)),
@@ -548,7 +613,9 @@ def collect_state(
     for repo in facts["repos"]:
         for key in ("dirty", "worktrees", "branches"):
             for entry in repo.get(key, []):
-                entry["owners"] = [radar.actor_ref(t) for t in entry["owners"]]
+                for field in ("owners", "holders"):
+                    if field in entry:
+                        entry[field] = [radar.actor_ref(t) for t in entry[field]]
                 if entry.get("last_owner"):
                     entry["last_owner"] = radar.actor_ref(entry["last_owner"])
     if full:

@@ -97,9 +97,9 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 8192,
+        "bytes": 8512,
         "path": "SKILL.md",
-        "sha256": "8a3efc07f6f5cc2e55382a88eca4317fcf0b4ca093ff70da4a50c6f7b6b1d05b"
+        "sha256": "11b73f26792807b77dae1e20dadf9c2a3c43ac855fb197ab67cfedceee9fa3cd"
       },
       {
         "bytes": 7063,

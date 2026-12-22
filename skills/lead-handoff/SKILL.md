@@ -77,6 +77,11 @@ the runtime gap.
    the host. Repeat `--carry ID` for all your open work and unassigned
    items, using the reported IDs including `task:ID` and `team:ID`.
    Carrying an item leaves its proof and ownership unchanged.
+   A file nobody claimed in a linked checkout is accounted for when you name
+   a thread with a live claim there, or one T3 records in that folder. Name
+   the second by its thread ID. The reason `unowned_leftover` gives the
+   checkout as `repository@branch`. In the checkout you run in, settle every
+   file yourself.
 2. A pass covers local state only. The reported fetch age cannot establish
    that remote refs are current. Confirm the remote, CI, host jobs,
    deployments and children without claims separately. A repository with

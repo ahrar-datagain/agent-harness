@@ -608,7 +608,13 @@ def build_work_handoff(
         ):
             raise HarnessError("handoff_invalid_notes")
         ctx = handoff.collect_state(
-            config, ws, actor, full=mode == "lead", source=source, now=now
+            config,
+            ws,
+            actor,
+            full=mode == "lead",
+            named=in_flight,
+            source=source,
+            now=now,
         )
         in_flight = [radar.actor_ref(value) for value in in_flight]
         verdict = handoff.safe_point(ctx, in_flight=in_flight, carry=carry)

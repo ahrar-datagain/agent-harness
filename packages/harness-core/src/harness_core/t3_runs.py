@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from itertools import batched
@@ -254,6 +254,35 @@ _SYNC_INDEXES = {
 FINISHED = ("completed", "failed", "cancelled", "interrupted", "rolled_back")
 _ACTIVE = ("preparing", "queued", "starting", "running", "waiting")
 TESTED_MIGRATION = 164
+
+
+def folders(threads: Collection[str]) -> dict[str, str]:
+    """The folder T3 itself records for each of these threads, where it records one.
+
+    A thread in the project's main checkout has none, and an archived or deleted thread
+    works nowhere. A host that cannot be read shows nothing, so a caller that needs a
+    folder shown is refused and never given a guess.
+    """
+    if not threads:
+        return {}
+    try:
+        with reader() as db:
+            db.set_authorizer(_sync_authorize)
+            rows = db.execute(
+                f"""SELECT t.thread_id, json_extract(t.payload_json,'$.worktreePath')
+                      FROM json_each(?1) asked CROSS JOIN {_THREADS} t
+                     WHERE t.thread_id=asked.value
+                       AND json_extract(t.payload_json,'$.archivedAt') IS NULL
+                       AND json_extract(t.payload_json,'$.deletedAt') IS NULL""",
+                (json.dumps(sorted(threads)),),
+            )
+            return {
+                thread: folder
+                for thread, folder in rows
+                if isinstance(folder, str) and folder
+            }
+    except OSError, sqlite3.Error, HarnessError:
+        return {}
 
 
 def _check_sync(db: sqlite3.Connection) -> None:

@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1129,6 +1130,215 @@ def test_clean_unmerged_checkout_requires_owner(
         assert run("--check", "--in-flight", "worker")["safe"]
     finally:
         git(workspace, "worktree", "remove", str(linked))
+
+
+T3_STORE = """
+CREATE TABLE orchestration_v2_projection_runs(
+ run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT,
+ requested_at TEXT, completed_at TEXT, payload_json TEXT);
+CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx
+ ON orchestration_v2_projection_runs(thread_id,ordinal);
+CREATE TABLE orchestration_v2_projection_provider_turns(
+ thread_id TEXT, run_attempt_id TEXT, ordinal INTEGER, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_provider_turns_attempt_idx
+ ON orchestration_v2_projection_provider_turns(run_attempt_id);
+CREATE TABLE orchestration_v2_projection_threads(
+ thread_id TEXT PRIMARY KEY, project_id TEXT, payload_json TEXT);
+"""
+
+
+class _Areas:
+    """A project, one linked checkout of it with a file nobody claimed, and a T3 store."""
+
+    def __init__(self, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.ws, self.cfg = ws, paths.resolve()
+        self.area = ws.parent / "areas" / "one"
+        git(ws, "worktree", "add", "-qb", "topic", str(self.area))
+        (self.area / "new.md").write_text("nobody claimed this")
+        monkeypatch.setenv("T3CODE_HOME", str(ws.parent / "t3"))
+        self.store = ws.parent / "t3" / "userdata" / "statev2.sqlite"
+        self.store.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(self.store)) as db:
+            db.executescript(T3_STORE)
+
+    def records(self, thread: str, folder: Path | None, **more: str) -> None:
+        payload = {"worktreePath": folder and str(folder), "archivedAt": None, **more}
+        with closing(sqlite3.connect(self.store)) as db:
+            db.execute(
+                "INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES(?,'p',?)",
+                (thread, json.dumps(payload)),
+            )
+            db.commit()
+
+    def claim(self, thread: str, path: str, *, at: Path | None = None) -> None:
+        worker = radar.Actor(thread, "agent", False)
+        radar.claim_paths(self.cfg, at or self.area, worker, [path])
+
+    def reasons(self, *named: str, at: Path | None = None) -> set[tuple[str, str]]:
+        verdict = context_pack.build_work_handoff(
+            self.cfg,
+            at or self.ws,
+            radar.current_actor(),
+            mode="check",
+            in_flight=named,
+        )
+        assert verdict["safe"] == (not verdict["reasons"])
+        return {(r["code"], r["subject"]) for r in verdict["reasons"]}
+
+
+@pytest.fixture
+def areas(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> _Areas:
+    init(workspace)
+    return _Areas(workspace, monkeypatch)
+
+
+# What is said of a file, a checkout and a branch that nobody accounts for.
+LEFT = ("unowned_leftover", "project@topic")
+
+
+def test_a_file_is_accounted_for_by_a_named_thread_with_a_live_claim_beside_it(
+    areas: _Areas,
+) -> None:
+    assert areas.reasons() == {LEFT}
+    areas.claim("worker", "another.md")
+    # Unnamed, the thread and the file it left are both said, with the checkout.
+    assert areas.reasons() == {LEFT, ("peer_not_listed", "worker")}
+    assert areas.reasons("worker") == set()
+
+
+def test_a_file_is_accounted_for_by_the_thread_t3_records_in_that_folder(
+    areas: _Areas,
+) -> None:
+    # Its claims have run out, as they do for a thread that was stopped.
+    areas.records("stopped", areas.area)
+    areas.records("stopped-too", areas.ws.parent / "areas" / "two")
+    assert areas.reasons() == {LEFT}
+    assert areas.reasons("stopped") == set()
+    # A name that looks alike, a thread T3 records elsewhere and one it does not know.
+    for other in ("stoppe", "stopped-too", "nobody"):
+        with pytest.raises(HarnessError, match="handoff_invalid_selection"):
+            areas.reasons(other)
+    # An archived thread works nowhere, and an unreadable host shows nothing.
+    areas.records("stopped", areas.area, archivedAt="2026-01-01T00:00:00Z")
+    with pytest.raises(HarnessError, match="handoff_invalid_selection"):
+        areas.reasons("stopped")
+    areas.records("stopped", areas.area)
+    assert areas.reasons("stopped") == set()
+    areas.store.write_bytes(b"not a store")
+    with pytest.raises(HarnessError, match="handoff_invalid_selection"):
+        areas.reasons("stopped")
+    assert areas.reasons() == {LEFT}
+
+
+def test_the_last_owner_of_a_file_does_not_account_for_it(areas: _Areas) -> None:
+    areas.claim("before", "new.md")
+    assert areas.reasons("before") == set()
+    # The claim runs out. The inventory still says whose the file was.
+    with radar.open_db(areas.cfg, areas.ws, write=True) as db:
+        db.execute("UPDATE claims SET updated_at=1, claimed_at=1")
+    state = handoff.collect_state(
+        areas.cfg, areas.ws, radar.current_actor(), full=False
+    )
+    (entry,) = state["parity"]["repos"][0]["dirty"]
+    assert entry["last_owner"] == "before" and entry["owners"] == []
+    assert areas.reasons() == {LEFT}
+    with pytest.raises(HarnessError, match="handoff_invalid_selection"):
+        areas.reasons("before")
+
+
+def test_naming_somebody_accounts_for_nothing_in_the_callers_own_checkout(
+    areas: _Areas,
+) -> None:
+    areas.claim("worker", "another.md")
+    areas.records("worker", areas.area)
+    # In the root, where several threads work: a claim on one file is not one on all.
+    (areas.ws / "mine.md").write_text("left in the root")
+    areas.claim("worker", "elsewhere.md", at=areas.ws)
+    assert areas.reasons("worker") == {("unowned_leftover", "project")}
+    (areas.ws / "mine.md").unlink()
+    assert areas.reasons("worker") == set()
+    # The same check from inside the linked checkout: the file is the caller's to settle.
+    assert areas.reasons("worker", at=areas.area) == {LEFT}
+
+
+def test_a_packet_names_the_checkout_by_its_branch_and_the_thread_by_its_alias(
+    areas: _Areas, run: Callable[..., Row], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host's own form of an ID, put together here so that no such text stands in this file.
+    thread = ":".join(("thread", "delegated-task", "one"))
+    areas.records(thread, areas.area)
+    alias = radar.actor_ref(thread)
+    refused = run("--lead", "--draft")
+    assert refused["safe_point"]["reasons"] == [{"code": LEFT[0], "subject": LEFT[1]}]
+    # By its ID: T3 is asked about that ID. The packet has the alias, and no folder.
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps(dict.fromkeys(handoff.NOTES, "none")))
+    )
+    packet = run("--lead", "--in-flight", thread, "--notes", "-")
+    assert packet["safe_point"]["safe"] and not packet["draft"]
+    (checkout,) = packet["context"]["parity"]["repos"][0]["worktrees"]
+    assert checkout["holders"] == [alias]
+    assert thread not in json.dumps(packet)
+    assert str(areas.area.parent) not in json.dumps(packet)
+
+
+def test_repositories_side_by_side_are_held_by_the_thread_of_their_task_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "outgoing")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    box, task = tmp_path / "box", tmp_path / "areas" / "task"
+    for name in ("api", "web"):
+        (box / name).mkdir(parents=True)
+        init(box / name)
+        git(box / name, "worktree", "add", "-qb", "topic", str(task / name))
+    areas = _Areas.__new__(_Areas)
+    areas.ws, areas.area, areas.cfg = box, task, paths.resolve()
+    areas.store = tmp_path / "t3" / "userdata" / "statev2.sqlite"
+    areas.store.parent.mkdir(parents=True)
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
+    with closing(sqlite3.connect(areas.store)) as db:
+        db.executescript(T3_STORE)
+    (task / "web" / "new.md").write_text("nobody claimed this")
+    areas.records("stopped", task)
+    assert areas.reasons() == {
+        ("unowned_leftover", "api@topic"),
+        ("unowned_leftover", "web@topic"),
+    }
+    assert areas.reasons("stopped") == set()
+    # Asked from inside it, the folder is the caller's own and nobody can be named for it.
+    with pytest.raises(HarnessError, match="handoff_invalid_selection"):
+        areas.reasons("stopped", at=task)
+
+
+def test_t3_is_asked_once_however_many_threads_there_are(
+    areas: _Areas, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import t3_runs
+
+    connect = sqlite3.connect
+
+    def asked(count: int) -> tuple[int, int]:
+        for n in range(count):
+            if n < 3:
+                areas.records(f"worker-{n}", areas.area)
+        opened: list[int] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patched:
+            patched.setattr(sqlite3, "connect", trace)
+            found = t3_runs.folders([f"worker-{n}" for n in range(count)])
+        assert len(found) == min(count, 3)
+        return len(opened), len(statements)
+
+    assert asked(1) == asked(1000)
 
 
 def test_unsafe_notes_no_publish_or_cadence_reset(
