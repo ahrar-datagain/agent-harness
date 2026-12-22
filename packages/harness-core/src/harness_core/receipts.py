@@ -5613,9 +5613,10 @@ def lookup_fresh_walkthrough_receipt(
         uncounted.append(
             f"evaluation_not_counted: walkthrough {rec['walkthrough_id']} was passed"
             " before a reviewer's identity was recorded, so its pass does not count."
-            " Capture a new walkthrough of this item (`harness ui walkthrough --url"
-            " <url> --flow <flow.json>`) and ask for its evaluation (`harness consult"
-            " --mode evaluate --walkthrough-receipt <its id>`)."
+            " Capture a new walkthrough of this item (`harness ui walkthrough --work"
+            f" {rec['work_id'] or '<ID>'} --url <url> --flow <flow.json>`) and ask for"
+            " its evaluation (`harness consult --mode evaluate --work-id"
+            f" {rec['work_id'] or '<ID>'} --walkthrough-receipt <its id>`)."
         )
     elif rec["review_verdict"] == "pass" and rec["dispatch_id"]:
         try:

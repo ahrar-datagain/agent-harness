@@ -382,7 +382,7 @@ def test_a_rejected_tree_blocks_an_item_whatever_its_criteria_or_flags(
     assert (
         f"until that tree changes or a newer independent {said} passes it" in stands[0]
     )
-    assert "`harness work done --unverified-close --reason ...`" in stands[0]
+    assert f"`harness work done {wid} --unverified-close --reason ...`" in stands[0]
     assert blocked["satisfied_count"] == 1
     # Nobody is left holding an item that cannot be closed: the lower close stays open.
     refused = work.done_work(cfg, ws, WRITER, work_id=wid, now=1031)

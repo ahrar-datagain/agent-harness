@@ -2439,10 +2439,11 @@ def _run_work(
                     else ""
                 )
                 # What the close is worth: certified, verified with the first part it
-                # lacks, or closed without verification.
+                # lacks, or closed without verification, with what was not verified.
                 lacks: list[str] = []
                 if res.get("unverified_close"):
                     cert_s = " [CLOSED-UNVERIFIED]"
+                    lacks = list(cast(list[str], res["reasons"]))
                 elif res.get("certified"):
                     cert_s = " [CERTIFIED]"
                 else:

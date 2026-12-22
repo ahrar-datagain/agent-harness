@@ -17,7 +17,7 @@ A close judges one tree for every repository the item touches.
 
 - `harness work done` judges each of them as it lies in the checkout: its checked-out commit and
   every uncommitted file.
-- `harness work land --sha <commit>` judges that commit's tree in the repository of the item that
+- `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
   judged as it lies. A commit that no repository of the item has is refused. So is one that several
   have while none has it checked out, because nothing says which was meant.
@@ -83,10 +83,19 @@ carry the same key empty, so nothing that is packed, handed on or stored names a
 never touched. A refused `harness work verify` or `harness work prove --receipt` says them in its
 one sentence and in no error detail.
 
-A line that names a command names one the item takes as the person finds it. An open item is
-verified in place (`harness work verify <ID> --no-cache`). A closed item takes no `work verify`:
-its paths are verified on their own and that receipt is attached (`harness verify --no-cache
-<paths>`, then `harness work prove <ID> --ac <CODE> --receipt <its receipt>`).
+A line that names a command names one the item takes as the person finds it, and the command says
+which item it is for, so it does not act on another open item of the same caller:
+
+- An open item is verified in place (`harness work verify <ID> --no-cache`). One that names no files
+  is given them in the same command (`--files=<paths>`), which records them on the item.
+- A closed item takes no `work verify`: its paths are verified on their own and that receipt is
+  attached (`harness verify --no-cache -- <paths>`, then `harness work prove <ID> --ac <CODES>
+  --receipt <its receipt>`).
+- A run is proof of single files. Where the item names a folder, the command says `<files under
+  sub>`: name each file you changed there.
+- The lines of a close are for the item as that close leaves it: closed where it passed, or where
+  `--unverified-close` closed it anyway, and as it was where it was refused. An unverified close says
+  what was not verified.
 
 ## Who is independent of an item
 
@@ -136,9 +145,9 @@ over, its stored owner is first written down as a producer, so the earlier owner
 - A walkthrough of such an item still proves its criterion. A pass it was given before a reviewer's
   identity was recorded is nobody's evaluation, so the item closes as verified.
 - To certify it where a walkthrough is required, capture a new walkthrough and ask for its
-  evaluation: `harness ui walkthrough --url <url> --flow <flow.json>`, then
-  `harness consult --mode evaluate --walkthrough-receipt <its id>`. Elsewhere, ask for a code review
-  of its files: `harness consult <paths>`.
+  evaluation: `harness ui walkthrough --work <ID> --url <url> --flow <flow.json>`, then
+  `harness consult --mode evaluate --work-id <ID> --walkthrough-receipt <its id>`. Elsewhere, ask for
+  a code review of its files: `harness consult --work-id <ID> -- <paths>`.
 
 **Two stated limits.**
 

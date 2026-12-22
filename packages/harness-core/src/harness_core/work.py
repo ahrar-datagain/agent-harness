@@ -2624,7 +2624,9 @@ def close_subject(
     return CloseSubject(*receipts.tree_subject(trees), trees, commits)
 
 
-def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str, str]:
+def _landed_members(
+    ws: Path, item: Mapping[str, Any], landed_sha: str
+) -> dict[str, str]:
     """Which of the item's repositories a landed commit belongs to, each with its full ID.
 
     Only a repository the item touches is asked. Two repositories can hold the same
@@ -2632,7 +2634,7 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
     none has.
     """
     ref = landed_sha.strip()
-    touched = receipts.touched_repos(ws, files)
+    touched = receipts.touched_repos(ws, cast(list[str], item["files"]))
     found: dict[str, str] = {}
     for member, repo in touched.items():
         commit = receipts.git_commit_id(repo, ref)
@@ -2641,7 +2643,11 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
     if not found:
         raise HarnessError(
             "invalid_landed_sha",
-            detail={"landed_sha": ref, "repositories": ":".join(sorted(touched))},
+            detail={
+                "landed_sha": ref,
+                "repositories": ":".join(sorted(touched)),
+                "work_id": str(item["id"]),
+            },
         )
     if len(found) == 1:
         return found
@@ -2653,7 +2659,11 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
     if not checked_out:
         raise HarnessError(
             "ambiguous_landed_sha",
-            detail={"landed_sha": ref, "repositories": ":".join(sorted(found))},
+            detail={
+                "landed_sha": ref,
+                "repositories": ":".join(sorted(found)),
+                "work_id": str(item["id"]),
+            },
         )
     return checked_out
 
@@ -2663,15 +2673,16 @@ def landing_remedy(error: HarnessError) -> str:
     named = str(error.detail.get("repositories") or "")
     # Error text carries tokens only: a name that is not one does not survive in it.
     where = "" if named in ("", "redacted") else f" ({named.replace(':', ', ')})"
+    done = f"`harness work done {error.detail.get('work_id') or '<ID>'}`"
     if error.code == "ambiguous_landed_sha":
         return (
             f"More than one of this item's repositories has this commit{where} and none"
             " has it checked out. Check it out in the repository it landed in and run"
-            " the command again, or close the item as it lies: `harness work done`."
+            f" the command again, or close the item as it lies: {done}."
         )
     return (
         f"No repository this item touches{where} has this commit. Name a commit of one"
-        " of them, or close the item as it lies: `harness work done`."
+        f" of them, or close the item as it lies: {done}."
     )
 
 
@@ -3072,7 +3083,7 @@ def land_work(
     live_tree_err = ""
     try:
         if landed_sha.strip():
-            landed = _landed_members(ws, item_files, landed_sha)
+            landed = _landed_members(ws, item, landed_sha)
         subject = close_subject(ws, item_files, landed)
     except HarnessError as exc:
         if exc.code == "live_tree_resolution_failed":
@@ -3112,6 +3123,7 @@ def land_work(
             require_walkthrough=require_walkthrough,
             require_evaluator=require_evaluator,
             closing=True,
+            unverified_close=unverified_close,
             on_screen=on_screen,
             allow_cross_thread=allow_cross_thread,
             now=ts,
@@ -4985,10 +4997,13 @@ def record_proof_attempt(
                 expected_tree_sha=live_tree,
                 allowed_repo_trees=live_repo_trees,
             )[0]:
-                line, shown = _other_tree(_Checkout(ws), rc, pre_item, codes[0], True)
+                again = _verify_command(ws, pre_item)
+                line, shown = _other_tree(
+                    _Checkout(ws), again, rc, pre_item, ",".join(codes), True
+                )
                 raise LocalRefusal(
                     "proof_binding_mismatch",
-                    _unattached(line, shown, rc, pre_item, codes),
+                    _unattached(again, line, shown, rc, pre_item, codes),
                     detail={
                         "receipt_id": clean_ref,
                         "reason": str(shown["code"]),
@@ -5002,12 +5017,13 @@ def record_proof_attempt(
                     clean_ref, requires_executed_tests
                 ]
             if reason not in _PROOF_COUNTS:
+                again = _verify_command(ws, pre_item)
                 said = (
                     f"verification receipt {clean_ref} is a failed run."
-                    f" Run {_verify_again(pre_item, codes[0])}."
+                    f" Run {_verify_again(again, pre_item, ','.join(codes))}."
                     if reason == "failed"
-                    else f"{_no_proof(reason, rc, pre_item, codes[0])}"
-                    f" {_proof_said(reason, rc, pre_item)['message']}"
+                    else f"{_no_proof(again, reason, rc, pre_item, ','.join(codes))}"
+                    f" {_proof_said(again, reason, rc)['message']}"
                 )
                 raise LocalRefusal(
                     "verification_receipt_invalid",
@@ -5279,18 +5295,40 @@ def _closed(item: Mapping[str, Any]) -> bool:
     return str(item.get("status", "")) in _TERMINAL_STATUSES
 
 
-def _verify_again(item: Mapping[str, Any], code: str = "CODE") -> str:
-    """The command that makes a new run count for this item, as it can be run on it.
+def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
+    """The command that makes a new run of this item's paths, as the item is now.
 
-    An open item is verified in place. A closed one takes no `work verify`: its paths
-    are verified on their own and that run's receipt is attached.
+    An open item is verified in place, and files named there are recorded on it. A
+    closed one takes no `work verify`, so its paths are verified on their own. A run is
+    proof of single files: a folder among the paths is said as the files under it, for
+    the person to name. It looks at each path once, so a decision asks once for all of
+    its lines.
+    """
+    files = cast(list[str], item.get("files") or [])
+    folders = {name for name in files if (ws / name).is_dir()}
+    single = [
+        f"<files under {name}>" if name in folders else shlex.quote(name)
+        for name in files
+    ]
+    if _closed(item):
+        return f"harness verify --no-cache -- {' '.join(single) or '<paths>'}"
+    verify_it = f"harness work verify {item['id']} --no-cache"
+    if files and not folders:
+        return verify_it
+    return " ".join([verify_it, *(f"--files={name}" for name in single or ["<paths>"])])
+
+
+def _verify_again(run: str, item: Mapping[str, Any], code: str) -> str:
+    """What to run so that a new run counts for this item's criterion, as the item is now.
+
+    `run` is the item's `_verify_command`. `harness work verify` attaches its own run.
+    One made for a closed item is attached by a second command.
     """
     if not _closed(item):
-        return f"`harness work verify {item['id']} --no-cache`"
-    files = shlex.join(cast(list[str], item.get("files") or [])) or "<paths>"
+        return f"`{run}`"
     return (
-        f"`harness verify --no-cache {files}`, then `harness work prove {item['id']}"
-        f" --ac {code} --receipt <its receipt>`"
+        f"`{run}`, then `harness work prove {item['id']} --ac {code} --receipt"
+        " <its receipt>`"
     )
 
 
@@ -5314,33 +5352,23 @@ def _proof_answers(
     }
 
 
-def _proof_said(
-    answer: str, rc: Mapping[str, Any], item: Mapping[str, Any]
-) -> dict[str, Any]:
+def _proof_said(run: str, answer: str, rc: Mapping[str, Any]) -> dict[str, Any]:
     """The matcher's own description of one receipt, for the person at the command line.
 
     It can name paths of the checkout, so it stays in what the command prints.
     """
-    closed = _closed(item)
     return {
-        **proof_plan.describe(
-            answer,
-            dict(rc),
-            targets=cast(list[str], item.get("files") or []) if closed else (),
-            command="harness verify --no-cache"
-            if closed
-            else f"harness work verify {item['id']} --no-cache",
-        ),
+        **proof_plan.describe(answer, dict(rc), command=run),
         "receipt_id": str(rc["receipt_id"]),
     }
 
 
 def _no_proof(
-    answer: str, rc: Mapping[str, Any], item: Mapping[str, Any], code: str
+    run: str, answer: str, rc: Mapping[str, Any], item: Mapping[str, Any], code: str
 ) -> str:
     """One line for a receipt that is no proof, with the command that brings a new one. It names no path."""
     said = f"verification receipt {rc['receipt_id']}"
-    again = _verify_again(item, code)
+    again = _verify_again(run, item, code)
     if answer == proof_plan.NO_TESTS:
         return f"{said} lacks executed tests. Run {again}."
     why = {
@@ -5357,6 +5385,7 @@ def _no_proof(
 
 
 def _unattached(
+    run: str,
     line: str,
     shown: Mapping[str, Any],
     rc: Mapping[str, Any],
@@ -5374,8 +5403,8 @@ def _unattached(
         f" {'is' if count == 1 else 'are'} uncommitted, and proof is attached to the"
         f" checkout as it lies. {shown['message']} When {them} committed or gone,"
         f" attach the receipt: `harness work prove {item['id']} --ac {','.join(codes)}"
-        f" --receipt {rc['receipt_id']}`, or run"
-        f" `harness work verify {item['id']} --no-cache` again."
+        f" --receipt {rc['receipt_id']}`, or make a new run:"
+        f" {_verify_again(run, item, ','.join(codes))}."
     )
 
 
@@ -5424,6 +5453,7 @@ class _Checkout:
 
 def _other_tree(
     checkout: _Checkout,
+    run: str,
     rc: Mapping[str, Any],
     item: Mapping[str, Any],
     code: str,
@@ -5463,12 +5493,13 @@ def _other_tree(
             f"{said} was made for the checkout as it lay then: {count} other"
             f" path{'' if count == 1 else 's'} in {rc['repo']}"
             f" {'is' if count == 1 else 'are'} uncommitted now. Commit your own paths,"
-            " then close by commit: `harness work land --sha <commit>`.",
+            f" then close by commit: `harness work land {item['id']} --sha <commit>`.",
             shown,
         )
     return (
         f"{said} is for another tree of {rc['repo']} than the one being closed:"
-        f" its paths have changed since it ran. Run {_verify_again(item, code)}.",
+        " its paths have changed since it ran. Run"
+        f" {_verify_again(run, item, code)}.",
         shown,
     )
 
@@ -5775,7 +5806,7 @@ def _review_shortfall(
             return (
                 f"{said} Record them with `harness work verify {item['id']} --files"
                 " <paths>`, then ask for a code review of them: `harness consult"
-                " <paths>`."
+                f" --work-id {item['id']} -- <paths>`."
             )
         # No command records files on a closed item.
         ticket = str(item.get("colophon_key") or "")
@@ -5786,7 +5817,10 @@ def _review_shortfall(
             else " It has no ticket to reopen it from."
         )
     named = shlex.join(files) if len(files) <= 4 else "<its files>"
-    ask = f" Ask for a code review of its files: `harness consult {named}`."
+    ask = (
+        " Ask for a code review of its files: `harness consult --work-id"
+        f" {item['id']} -- {named}`."
+    )
     if review is not None and review.unreadable_id:
         return (
             f"evaluation_paths_unreadable: code review {review.unreadable_id} stores a"
@@ -5810,25 +5844,27 @@ def _review_shortfall(
     )
 
 
-def _no_commit(member: str, unnamed: bool, repo_trees: Mapping[str, str] | None) -> str:
+def _no_commit(
+    member: str, unnamed: bool, repo_trees: Mapping[str, str] | None, work_id: str
+) -> str:
     """Why no commit names the tree of this repository, and what to do about it."""
     if unnamed:
         return (
             f"deployment_commit_missing: no commit was named for {member}, so no"
             " deployment can be shown to run the tree being closed. Close by commit:"
-            " `harness work land --sha <commit>`."
+            f" `harness work land {work_id} --sha <commit>`."
         )
     if repo_trees is not None and member not in repo_trees:
         return (
             f"deployment_commit_missing: {member} is not a git repository, so no commit"
             " names the tree being closed and no deployment can be shown to run it."
-            " To close the item as it is: `harness work done --unverified-close"
-            " --reason ...`."
+            f" To close the item as it is: `harness work done {work_id}"
+            " --unverified-close --reason ...`."
         )
     return (
         f"deployment_commit_missing: {member} has uncommitted changes, so no commit"
         " names the tree being closed and no deployment can be shown to run it. Commit"
-        " them, then close with `harness work land --sha <commit>`."
+        f" them, then close with `harness work land {work_id} --sha <commit>`."
     )
 
 
@@ -5852,6 +5888,7 @@ def deployment_not_shown(
     affected: set[str],
     named: Mapping[str, str] | None,
     repo_trees: Mapping[str, str] | None,
+    work_id: str,
 ) -> list[str]:
     """What a close that rests on a walkthrough lacks for certification, where that walkthrough does not show what is deployed.
 
@@ -5862,8 +5899,8 @@ def deployment_not_shown(
     """
     unnamed = sorted(affected - set(named or {}))
     lines = [
-        f"no commit was named for {member}. Close by commit: `harness work land --sha"
-        " <commit>`."
+        f"no commit was named for {member}. Close by commit: `harness work land"
+        f" {work_id} --sha <commit>`."
         if named is None
         else f"{member} is not a git repository, so no commit names its tree. Only a"
         " repository's commit can be shown deployed."
@@ -5909,6 +5946,7 @@ def evaluate_completion_decision(
     require_evaluator: bool = False,
     require_deployed: bool = False,
     closing: bool = False,
+    unverified_close: bool = False,
     on_screen: bool = False,
     allow_cross_thread: bool = False,
     now: int | None = None,
@@ -5938,9 +5976,10 @@ def evaluate_completion_decision(
     that walkthrough shows those commits running decides only whether the close is
     certified or verified (`deployment_not_shown`).
 
-    `closing` says that the caller closes the item when this decision passes. What a
-    passing decision lacks for certification is then said with the commands a closed
-    item takes, since that is what the item is when the person reads the line.
+    Every command a line names is one the item takes when the person reads it.
+    `closing` says that the caller closes the item when this decision passes, and
+    `unverified_close` that it closes the item whatever this decision says. Lines about
+    an item that is closed by then name the commands a closed item takes.
 
     `on_screen` says that the caller prints the decision to the person who ran the
     command and puts it nowhere else. Only then does the decision carry the members
@@ -6073,7 +6112,7 @@ def evaluate_completion_decision(
         if commits is None:
             commits = named
         reasons.extend(
-            _no_commit(member, unnamed, eff_repo_trees)
+            _no_commit(member, unnamed, eff_repo_trees, wid)
             for member in sorted(affected - set(commits))
         )
         reasons.extend(
@@ -6090,7 +6129,6 @@ def evaluate_completion_decision(
     # validate on disk exactly ONCE!
     wt_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
     vis_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
-    tree_cache: dict[str, tuple[str, dict[str, Any]]] = {}
     checkout = _Checkout(ws)
     machine_verified = 0
     by_hand: list[str] = []
@@ -6128,7 +6166,14 @@ def evaluate_completion_decision(
         # Settings that cannot be read refuse the close. They never break a reader.
         proof_unreadable = exc.code
     # What the matcher says about each criterion's receipt, for the command line only.
-    proof_said: dict[str, dict[str, Any]] = {}
+    # What a criterion's receipt is: shown as it is, or the matcher's answer about it,
+    # which is put in words once it is known whether this decision closes the item.
+    receipt_said: dict[str, dict[str, Any] | tuple[str, dict[str, Any]]] = {}
+    # The item as the lines about it find it. A refusal leaves it as it is, unless the
+    # caller closes it all the same.
+    closed_item = item if _closed(item) else {**item, "status": "landed"}
+    left = closed_item if unverified_close else item
+    run_left = _verify_command(ws, left)
     local_runs: list[str] = []
     legacy_runs: list[str] = []
     # A repository judged as it lies has no commit that names its tree.
@@ -6386,26 +6431,25 @@ def evaluate_completion_decision(
                 expected_tree_sha=eff_tree,
                 allowed_repo_trees=eff_repo_trees,
             )[0]:
-                if ev_ref not in tree_cache:
-                    tree_cache[ev_ref] = _other_tree(
-                        checkout,
-                        rc,
-                        item,
-                        code,
-                        not as_it_lies.isdisjoint(str(rc["repo"]).split(",")),
-                    )
-                err_r, proof_said[code] = tree_cache[ev_ref]
+                err_r, receipt_said[code] = _other_tree(
+                    checkout,
+                    run_left,
+                    rc,
+                    left,
+                    code,
+                    not as_it_lies.isdisjoint(str(rc["repo"]).split(",")),
+                )
             elif proof_unreadable:
                 err_r = (
                     f"verification receipt {ev_ref} cannot be checked against today's"
                     f" settings ({proof_unreadable}). Fix the settings, then run"
-                    f" {_verify_again(item, code)}."
+                    f" {_verify_again(run_left, left, code)}."
                 )
             else:
                 answer = proof_answers[ev_ref, needs_tests]
-                proof_said[code] = _proof_said(answer, rc, item)
+                receipt_said[code] = (answer, rc)
                 if answer not in _PROOF_COUNTS:
-                    err_r = _no_proof(answer, rc, item, code)
+                    err_r = _no_proof(run_left, answer, rc, left, code)
             if err_r or rc is None:
                 unresolved.append(
                     {
@@ -6510,7 +6554,7 @@ def evaluate_completion_decision(
                 f"deployment_unproven: {repos}: a deployment is"
                 f" required{where} and no walkthrough of this item shows"
                 " its landed commit running there. Capture one against the deployment:"
-                " `harness ui walkthrough --url <url> --flow <flow.json>`."
+                f" `harness ui walkthrough --work {wid} --url <url> --flow <flow.json>`."
             )
         if not wt_gate["ok"]:
             reasons.extend(cast(list[str], wt_gate.get("reasons", [])))
@@ -6518,9 +6562,15 @@ def evaluate_completion_decision(
             # Required and accepted: this is the receipt the gate validated.
             walked = evaluator_receipt
 
+    # Not said to somebody who is closing it that way.
+    close_it = (
+        ""
+        if unverified_close
+        else f" To close the item as it is: `harness work done {wid} --unverified-close"
+        " --reason ...`."
+    )
     reasons.extend(
-        f"evaluation_rejected: {v.reason()} To close the item as it is:"
-        " `harness work done --unverified-close --reason ...`."
+        f"evaluation_rejected: {v.reason()}{close_it}"
         for v in verdicts.values()
         if v.stands
     )
@@ -6528,7 +6578,8 @@ def evaluate_completion_decision(
 
     # Certification has three parts. Each is worked out here, each time it is stated.
     # The item as the person finds it when reading these lines.
-    after = {**item, "status": "landed"} if closing and not _closed(item) else item
+    after = closed_item if closing and ok else left
+    run_after = run_left if after is left else _verify_command(ws, after)
     missing: list[str] = []
     waived = [str(w["code"]) for w in waivers_used]
     if waived:
@@ -6548,7 +6599,7 @@ def evaluate_completion_decision(
             " it could read was in no commit or could not be read (another file of the"
             " checkout, or the settings that choose its tests), so no run on the exact"
             " tree proves it. To have the work certified, run"
-            f" {_verify_again(after, local_runs[0])} once that is committed or gone."
+            f" {_verify_again(run_after, after, ','.join(local_runs))} once that is committed or gone."
         )
     if legacy_runs:
         missing.append(
@@ -6556,7 +6607,7 @@ def evaluate_completion_decision(
             f" rest{'s' if len(legacy_runs) == 1 else ''} on a run recorded before"
             " runs said which tree and tests they read, so it cannot be shown to be a"
             " run on the exact tree. To have the work certified, run"
-            f" {_verify_again(after, legacy_runs[0])}."
+            f" {_verify_again(run_after, after, ','.join(legacy_runs))}."
         )
     if machine_verified == 0 and not (eff_wt or eff_eval or waived or by_hand):
         missing.append(
@@ -6597,7 +6648,8 @@ def evaluate_completion_decision(
             str(walked.get("evaluation_note") or "")
             or f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no"
             " independent evaluator's pass. Ask for its evaluation: `harness consult"
-            f" --mode evaluate --walkthrough-receipt {walked['walkthrough_id']}`."
+            f" --mode evaluate --work-id {wid} --walkthrough-receipt"
+            f" {walked['walkthrough_id']}`."
         )
     else:
         missing.append(_review_shortfall(review, files, after))
@@ -6618,6 +6670,7 @@ def evaluate_completion_decision(
                 affected,
                 None if tree_commits is None else named,
                 eff_repo_trees,
+                wid,
             )
         )
     certification = _certification(
@@ -6662,7 +6715,10 @@ def evaluate_completion_decision(
         "waivers_not_counted": waivers_not_counted,
         "evaluator_receipt": evaluator_receipt,
         "deployment_matches": matches,
-        "verification_proof": proof_said,
+        "verification_proof": {
+            code: said if isinstance(said, dict) else _proof_said(run_after, *said)
+            for code, said in receipt_said.items()
+        },
         "reasons": reasons,
     }
     if not on_screen:
@@ -6771,7 +6827,8 @@ def format_contract_spec_text(spec: Mapping[str, Any]) -> str:
                 lines.append(f"      {_waivers_aside_text(aside)}")
     else:
         lines.append(
-            "  Acceptance Criteria: none pinned yet (`harness work spec --ac ...`)."
+            "  Acceptance Criteria: none pinned yet"
+            f' (`harness work spec {item["id"]} --ac "AC-1|test|..."`).'
         )
     invs = cast(list[dict[str, Any]], spec.get("invariants", []))
     if invs:

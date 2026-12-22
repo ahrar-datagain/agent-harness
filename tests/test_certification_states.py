@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import json
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -37,10 +38,23 @@ EVALUATOR = radar.Actor("evaluator", "claude", True)
 LEAD = radar.Actor("lead", "claude", True)
 MODEL = "claude-test-1"
 TARGET = ["api/a.txt"]
-ASK = " Ask for a code review of its files: `harness consult api/a.txt`."
-NO_EVALUATION = (
-    "evaluation_missing: no independent evaluator has passed this item's tree." + ASK
-)
+
+
+def _ask(wid: str, files: str = "api/a.txt") -> str:
+    """The command that asks for a review of one item, whichever others are open."""
+    return (
+        " Ask for a code review of its files: `harness consult --work-id"
+        f" {wid} -- {files}`."
+    )
+
+
+def _no_evaluation(wid: str, files: str = "api/a.txt") -> str:
+    return (
+        "evaluation_missing: no independent evaluator has passed this item's tree."
+        + _ask(wid, files)
+    )
+
+
 APP = "https://app.example.org"
 
 
@@ -266,7 +280,7 @@ def test_a_close_on_the_writers_own_test_run_is_verified_not_certified(
     assert decided["ok"] and decided["satisfied_count"] == 1
     # Nobody independent has looked: that is verified, and the line says what to ask for.
     assert _state(decided) == "verified"
-    assert _why(decided) == [NO_EVALUATION]
+    assert _why(decided) == [_no_evaluation(wid)]
     assert decided["certification"]["basis"] == {
         "proof": {"machine": 1, "manual": 0, "waived": 0, "not_counted_waivers": 0},
         "evaluation": {"kind": "", "id": "", "identity_source": "none"},
@@ -318,7 +332,7 @@ def test_a_review_of_other_paths_on_the_same_tree_does_not_certify(
     assert _why(decided) == [
         f"evaluation_does_not_cover: code review {other['review_id']} passed this"
         " tree, but the paths it was given do not include every file of this item."
-        + ASK
+        + _ask(wid)
     ]
     assert _evaluation(decided)["id"] == ""
 
@@ -335,7 +349,7 @@ def test_two_narrow_reviews_do_not_add_up_to_one_that_covers(
     assert _why(decided) == [
         f"evaluation_does_not_cover: code review {second['review_id']} passed this"
         " tree, but the paths it was given do not include every file of this item."
-        " Ask for a code review of its files: `harness consult api/a api/a.txt`."
+        + _ask(wid, "api/a api/a.txt")
     ]
     whole = _review(cfg, group, both, 1007)
     certified = _decide(cfg, group, wid, 1011)
@@ -355,7 +369,7 @@ def test_a_review_that_does_not_record_its_paths_never_certifies(
     assert _why(decided) == [
         f"evaluation_scope_unrecorded: code review {unsaid['review_id']} passed this"
         " tree, but it does not record which paths it was given, so it cannot be shown"
-        " to cover this item." + ASK
+        " to cover this item." + _ask(wid)
     ]
 
     def read() -> receipts.TreeVerdict:
@@ -413,7 +427,7 @@ def test_a_review_by_someone_with_a_hand_in_the_item_is_no_evaluation(
     # For the item the evaluator owns, its own review is nobody's evaluation.
     own = _decide(cfg, group, mine, 1010, actor=EVALUATOR)
     assert own["ok"] and _state(own) == "verified"
-    assert _why(own) == [NO_EVALUATION]
+    assert _why(own) == [_no_evaluation(mine)]
 
 
 def test_a_waived_or_hand_proved_criterion_is_verified_whoever_reviewed(
@@ -496,7 +510,8 @@ def test_an_item_that_names_no_files_is_covered_by_no_review(
     assert _why(decided) == [
         "evaluation_does_not_cover: this item names no files, so no code review can be"
         f" shown to cover it. Record them with `harness work verify {wid} --files"
-        " <paths>`, then ask for a code review of them: `harness consult <paths>`."
+        " <paths>`, then ask for a code review of them: `harness consult --work-id"
+        f" {wid} -- <paths>`."
     ]
 
 
@@ -676,7 +691,7 @@ def test_a_required_walkthrough_is_the_only_evaluation_and_needs_its_evaluators_
     assert _why(unjudged) == [
         f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no independent"
         " evaluator's pass. Ask for its evaluation: `harness consult --mode evaluate"
-        f" --walkthrough-receipt {walked['walkthrough_id']}`."
+        f" --work-id {wid} --walkthrough-receipt {walked['walkthrough_id']}`."
     ]
     deployment = unjudged["certification"]["basis"]["deployment"]
     assert deployment["required"] == "by_walkthrough_gate"
@@ -888,7 +903,7 @@ def test_the_close_prints_the_state_and_what_is_missing(
         assert said == [
             f"work done ({wid}): OK [VERIFIED, not certified: evaluation_missing]"
             f" evaluator_identity_source=none {released}",
-            f"  - {NO_EVALUATION}",
+            f"  - {_no_evaluation(wid)}",
         ]
     else:
         assert said == [
@@ -965,7 +980,9 @@ def test_the_missing_part_is_shown_before_the_close(
         )
         return pack["evidence"]["gaps"]
 
-    assert f"A close now would be verified, not certified: {NO_EVALUATION}" in gaps()
+    assert (
+        f"A close now would be verified, not certified: {_no_evaluation(wid)}" in gaps()
+    )
     _review(cfg, group, TARGET, 1011)
     assert not [gap for gap in gaps() if "not certified" in gap]
 
@@ -1086,10 +1103,7 @@ def test_a_review_of_one_repository_does_not_certify_an_item_in_two(
     # The item with a file in the other repository is asked about both trees together,
     live = _decide(cfg, group, wid, 1006)
     assert live["ok"] and _state(live) == "verified"
-    assert _why(live) == [
-        "evaluation_missing: no independent evaluator has passed this item's tree."
-        " Ask for a code review of its files: `harness consult api/a.txt web/b.txt`."
-    ]
+    assert _why(live) == [_no_evaluation(wid, "api/a.txt web/b.txt")]
     # and when a landing asks about the one repository its commit is in, the review
     # is found and does not cover the other repository's file.
     asked = _asked_for_one(cfg, group, wid, 1007)
@@ -1097,7 +1111,7 @@ def test_a_review_of_one_repository_does_not_certify_an_item_in_two(
     assert _why(asked) == [
         f"evaluation_does_not_cover: code review {one['review_id']} passed this tree,"
         " but the paths it was given do not include every file of this item."
-        " Ask for a code review of its files: `harness consult api/a.txt web/b.txt`."
+        + _ask(wid, "api/a.txt web/b.txt")
     ]
 
 
@@ -1181,7 +1195,7 @@ def test_a_stored_path_list_that_cannot_be_read_is_named_and_stops_nothing(
     assert _why(decided) == [
         f"evaluation_paths_unreadable: code review {review['review_id']} stores a"
         " path list that cannot be read, so it does not count as this item's"
-        " evaluation." + ASK
+        " evaluation." + _ask(wid)
     ]
     # A rejection on that tree is still found,
     rejected = _review(cfg, group, TARGET, 1011, verdict="fail")
@@ -1245,7 +1259,7 @@ def test_a_damaged_row_is_named_before_a_newer_review_that_does_not_cover(
     assert _why(decided) == [
         f"evaluation_paths_unreadable: code review {damaged['review_id']} stores a"
         " path list that cannot be read, so it does not count as this item's"
-        " evaluation." + ASK
+        " evaluation." + _ask(wid)
     ]
 
 
@@ -1310,7 +1324,7 @@ def test_a_review_by_the_writers_own_model_family_evaluates_nothing(
     # For the item of a writer of the reviewer's own family it is nobody's evaluation.
     decided = _decide(cfg, group, wid, 1010)
     assert decided["ok"] and _state(decided) == "verified"
-    assert _why(decided) == [NO_EVALUATION]
+    assert _why(decided) == [_no_evaluation(wid)]
     # A reviewer of another family evaluates the writer's item.
     other = _review(cfg, group, TARGET, 1011)
     certified = _decide(cfg, group, wid, 1012)
@@ -1384,7 +1398,7 @@ def test_an_owner_that_gave_the_item_up_is_still_one_of_its_parties(
     _sibling_review(cfg, group, TARGET, 1006)
     decided = _decide(cfg, group, wid, 1010)
     assert decided["ok"] and _state(decided) == "verified"
-    assert _why(decided) == [NO_EVALUATION]
+    assert _why(decided) == [_no_evaluation(wid)]
     # and neither clears a rejection for it.
     rejected = _review(cfg, group, TARGET, 1011, verdict="fail")
     _sibling_review(cfg, group, TARGET, 1012)
@@ -1638,7 +1652,7 @@ def test_an_item_whose_owners_family_cannot_be_known_is_evaluated_and_cleared_by
         f" by claudeAgent. No pass can clear it for this item: {UNKNOWN_OWNER}. It"
         " stands until that tree changes. Or start a fresh item from a thread whose"
         " model is recorded. To close the item as it is: `harness work done"
-        " --unverified-close --reason ...`."
+        f" {wid} --unverified-close --reason ...`."
     ]
     # For an item whose owner is known the same passes count.
     known = _proved(cfg, group, 1015)
@@ -1822,7 +1836,7 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
         "proof_identity_missing",
         "evaluation_missing",
     ]
-    assert lacks[-1] == NO_EVALUATION
+    assert lacks[-1] == _no_evaluation(wid)
     # The same owner starting it again writes nothing about an earlier one.
     work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=1011)
     again = [
@@ -1877,7 +1891,7 @@ def test_an_item_walked_and_passed_on_the_installed_build_still_closes(
     decided = _decide(cfg, group, wid, 1010)
     assert decided["ok"], decided["reasons"]
     assert decided["satisfied_count"] == 1 and _state(decided) == "verified"
-    assert _why(decided) == [NO_EVALUATION]
+    assert _why(decided) == [_no_evaluation(wid)]
     said = [*decided["reasons"], *_why(decided)]
     assert not [r for r in said if "missing." in r or "fresh item" in r]
     closed = work.done_work(cfg, group, WRITER, work_id=wid, now=1011)
@@ -1901,9 +1915,9 @@ def test_an_old_items_way_to_certified_is_a_new_walkthrough_and_its_evaluation(
     line = (
         f"evaluation_not_counted: walkthrough {old['walkthrough_id']} was passed"
         " before a reviewer's identity was recorded, so its pass does not count."
-        " Capture a new walkthrough of this item (`harness ui walkthrough --url <url>"
-        " --flow <flow.json>`) and ask for its evaluation (`harness consult --mode"
-        " evaluate --walkthrough-receipt <its id>`)."
+        f" Capture a new walkthrough of this item (`harness ui walkthrough --work {wid}"
+        " --url <url> --flow <flow.json>`) and ask for its evaluation (`harness consult --mode"
+        f" evaluate --work-id {wid} --walkthrough-receipt <its id>`)."
     )
     assert refused["reasons"] == [f"AC-1: {line}", line]
     # Walked to the end on this old item: a new walkthrough, attached, and its evaluation.
@@ -2016,7 +2030,7 @@ def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_w
     assert refused["reasons"][0] == (
         "deployment_commit_missing: api has uncommitted changes, so no commit names the"
         " tree being closed and no deployment can be shown to run it. Commit them, then"
-        " close with `harness work land --sha <commit>`."
+        f" close with `harness work land {wid} --sha <commit>`."
     )
     assert not [r for r in refused["reasons"] if "supply" in r]
     # The printed way out, run as printed: commit, walk that commit's deployment, close.
@@ -2309,7 +2323,7 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
     assert refused["reasons"][0] == (
         "deployment_commit_missing: plain is not a git repository, so no commit names"
         " the tree being closed and no deployment can be shown to run it. To close the"
-        " item as it is: `harness work done --unverified-close --reason ...`."
+        f" item as it is: `harness work done {wid} --unverified-close --reason ...`."
     )
     # The printed way out, run as printed.
     told = ["work", "done", wid, "--unverified-close", "--reason", "nothing deployed"]
@@ -2434,7 +2448,7 @@ def test_a_landing_whose_item_cannot_be_closed_afterwards_says_first_that_the_co
     remedy = (
         "More than one of this item's repositories has this commit (api, docs) and none"
         " has it checked out. Check it out in the repository it landed in and run the"
-        " command again, or close the item as it lies: `harness work done`."
+        f" command again, or close the item as it lies: `harness work done {wid}`."
     )
     if as_json:
         told = json.loads(said.out)
@@ -2630,7 +2644,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     assert "error code=invalid_landed_sha" in said.err
     assert said.out.strip() == (
         "No repository this item touches (docs) has this commit. Name a commit of one"
-        " of them, or close the item as it lies: `harness work done`."
+        f" of them, or close the item as it lies: `harness work done {other}`."
     )
     assert harness_cli.main(["work", "land", pair, "--sha", commit, *here]) == 1
     said = capsys.readouterr()
@@ -2638,7 +2652,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     unclear_said = (
         "More than one of this item's repositories has this commit (api, docs) and none"
         " has it checked out. Check it out in the repository it landed in and run the"
-        " command again, or close the item as it lies: `harness work done`."
+        f" command again, or close the item as it lies: `harness work done {pair}`."
     )
     assert said.out.strip() == unclear_said
     # Asked for as data, everything the command prints for a reader of it is one object.
@@ -2729,7 +2743,7 @@ def test_a_clean_run_closes_and_is_machine_evidence_of_the_exact_tree(
     closed = _closed_on_screen(cfg, group, wid)
     assert closed["ok"], closed["reasons"]
     decided = closed["decision"]
-    assert _state(decided) == "verified" and _why(decided) == [NO_EVALUATION]
+    assert _state(decided) == "verified" and _why(decided) == [_no_evaluation(wid)]
     assert decided["certification"]["basis"]["proof"]["machine"] == 1
     assert _grade(decided) == "exact_tree"
 
@@ -2842,7 +2856,7 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         "proof_surroundings_local: AC-1 rests on a run made while something it could"
         " read was in no commit or could not be read (another file of the checkout, or"
         " the settings that choose its tests), so no run on the exact tree proves it."
-        " To have the work certified, run `harness verify --no-cache api/a.txt`, then"
+        " To have the work certified, run `harness verify --no-cache -- api/a.txt`, then"
         f" `harness work prove {wid} --ac AC-1 --receipt <its receipt>` once that is"
         " committed or gone."
     )
@@ -2902,7 +2916,7 @@ def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
     assert _why(decided)[0] == (
         "proof_identity_missing: AC-1 rests on a run recorded before runs said which"
         " tree and tests they read, so it cannot be shown to be a run on the exact"
-        " tree. To have the work certified, run `harness verify --no-cache api/a.txt`,"
+        " tree. To have the work certified, run `harness verify --no-cache -- api/a.txt`,"
         f" then `harness work prove {wid} --ac AC-1 --receipt <its receipt>`."
     )
     # Asked while the item is open, the line names the command an open item takes.
@@ -2960,7 +2974,7 @@ def test_somebody_elses_file_still_stops_an_attach_and_a_close_of_the_checkout(
     assert refused["reasons"] == [
         f"AC-1: verification receipt {receipt_id} was made for the checkout as it lay"
         " then: 2 other paths in api are uncommitted now. Commit your own paths, then"
-        " close by commit: `harness work land --sha <commit>`."
+        f" close by commit: `harness work land {wid} --sha <commit>`."
     ]
     # The files are named where the person reads it.
     said = refused["decision"]["verification_proof"]["AC-1"]
@@ -3106,7 +3120,8 @@ def test_a_run_that_cannot_be_attached_says_why_and_what_to_do(
         f"Verification receipt {ran} was not attached to {wid}: 1 other path in api is"
         " uncommitted, and proof is attached to the checkout as it lies. Uncommitted,"
         " and no path of this run: 'api/note.txt'. When it is committed or gone, attach"
-        f" the receipt: `{prove}`, or run `harness work verify {wid} --no-cache` again."
+        f" the receipt: `{prove}`, or make a new run: `harness work verify {wid}"
+        " --no-cache`."
     )
     assert said.out.strip().splitlines()[-1] == sentence
     # The error itself carries tokens only: a code, the receipt, a count.
@@ -3180,14 +3195,14 @@ def test_what_a_closed_item_is_told_to_run_for_new_proof_works_on_it(
     assert (
         f"  - AC-1: verification receipt {ran['receipt_id']} no longer counts: a later"
         f" run on the same paths and tree failed ({failed['receipt_id']}). Run `harness"
-        f" verify --no-cache api/a.txt`, then `harness work prove {wid} --ac AC-1"
+        f" verify --no-cache -- api/a.txt`, then `harness work prove {wid} --ac AC-1"
         " --receipt <its receipt>`."
     ) in out
     # `harness work verify` is not offered: a closed item does not take it.
     assert harness_cli.main(["work", "verify", wid, *here]) == 1
     assert "error code=work_item_closed" in capsys.readouterr().err
     # Both printed commands, run as printed.
-    assert harness_cli.main(["verify", "--no-cache", "api/a.txt", *here]) == 0
+    assert harness_cli.main(["verify", "--no-cache", *here, "--", "api/a.txt"]) == 0
     new = re.search(r"receipt=(rcpt-[0-9a-f]+)", capsys.readouterr().out)
     assert new and new.group(1) not in (ran["receipt_id"], failed["receipt_id"])
     typed = ["work", "prove", wid, "--ac", "AC-1", "--receipt", new.group(1)]
@@ -3537,6 +3552,537 @@ def test_only_the_command_that_prints_a_close_asks_for_what_is_for_the_screen() 
     }
 
 
+class _Person:
+    """Someone in this workspace who runs what a line tells them to, as it is printed.
+
+    They have another open item, the newest one: a command that does not say which item
+    it is for would act on that one. After every command it is as it was.
+    """
+
+    def __init__(
+        self,
+        cfg: paths.HarnessPaths,
+        ws: Path,
+        patch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        followed: list[str],
+    ) -> None:
+        self.cfg, self.ws, self.patch, self.capsys = cfg, ws, patch, capsys
+        # Every line whose commands were all run, in every workspace.
+        self.followed = followed
+        self.runs = 0
+        patch.chdir(ws)
+        _at_the_command_line(patch, ws)
+        # As a session of that host has it.
+        patch.setenv("CODEX_SESSION_ID", "a-session")
+        patch.setenv("HARNESS_AUTHOR_MODEL", GPT)
+        self.decoy = work.start_work(
+            cfg,
+            ws,
+            WRITER,
+            title="The newest open item",
+            offline=True,
+            now=int(time.time()) + 10_000,
+        )["item"]["id"]
+
+    def item(
+        self,
+        files: list[str],
+        *,
+        ticket: str = "",
+        criteria: list[dict[str, Any]] | None = None,
+    ) -> str:
+        self.runs += 1
+        wid = work.start_work(
+            self.cfg,
+            self.ws,
+            WRITER,
+            title=f"Item {self.runs}",
+            ticket_key=ticket,
+            offline=True,
+            raw_files=files,
+        )["item"]["id"]
+        if criteria != []:
+            work.define_contract(
+                self.cfg, self.ws, WRITER, work_id=wid, criteria=criteria or TESTED
+            )
+        return wid
+
+    def prove(self, wid: str, receipt_id: str, codes: list[str] | None = None) -> None:
+        work.record_proof_attempt(
+            self.cfg,
+            self.ws,
+            WRITER,
+            work_id=wid,
+            criterion_codes=codes or ["AC-1"],
+            evidence_kind="receipt",
+            evidence_ref=receipt_id,
+            ok=True,
+        )
+
+    def ran(self, targets: list[str]) -> str:
+        """A run of these paths that is attached to nothing."""
+        report = verify.verify_changed(
+            self.cfg, self.ws, WRITER, targets, use_cache=False
+        )
+        assert report["ok"], report
+        return str(report["receipt_id"])
+
+    def fails_later(self, receipt_id: str) -> None:
+        """The same paths on the same tree fail a run after this one."""
+        passed = receipts.get_receipt(self.cfg, self.ws, receipt_id)
+        assert passed and passed["ok"]
+        seen = receipts.compute_tree_fingerprint(self.ws, passed["targets"])
+        assert seen.tree_sha == passed["tree_sha"]
+        receipts.save_receipt(
+            self.cfg,
+            self.ws,
+            WRITER,
+            fingerprint=seen,
+            targets=passed["targets"],
+            sensor_findings=[],
+            steps=[],
+            ok=False,
+            duration_ms=1.0,
+        )
+
+    def types(self, status: int, *typed: str) -> list[str]:
+        """The lines one command prints, typed here and ending with this exit status."""
+        self.capsys.readouterr()
+        ended = harness_cli.main(list(typed))
+        said = self.capsys.readouterr()
+        assert ended == status, (typed, said.out, said.err)
+        return said.out.splitlines()
+
+    def _others(self, wid: str) -> list[tuple[Any, ...]]:
+        with work.open_db(self.cfg, self.ws, write=False) as db:
+            rows = db.execute(
+                "SELECT * FROM work_items WHERE id != ? ORDER BY id", (wid,)
+            )
+            return [tuple(row) for row in rows]
+
+    def follow(self, line: str, wid: str, **filled: str) -> None:
+        """Run every command a line prints, in order. Each works, and on this item alone."""
+        commands = re.findall(r"`(harness [^`]+)`", line)
+        # The matcher's own sentence ends with its command and no quotes around it.
+        commands += re.findall(r"\bRun (harness [^`]+?)\.(?:$| )", line)
+        assert commands, line
+        receipt_id = ""
+        for command in commands:
+            typed = command
+            for name, value in {"its receipt": receipt_id, **filled}.items():
+                typed = typed.replace(f"<{name}>", value)
+            typed = typed.replace("--reason ...", "--reason 'as it lies'")
+            typed = typed.replace('|test|..."', '|test|Checks pass"')
+            assert not re.search(r"<[^>]+>|\.\.\.", typed), (command, typed)
+            before = self._others(wid)
+            self.capsys.readouterr()
+            status = harness_cli.main(shlex.split(typed)[1:])
+            out = self.capsys.readouterr()
+            assert status == 0, (typed, out.out, out.err)
+            assert self._others(wid) == before, typed
+            made = re.search(r"receipt=(rcpt-[0-9a-f]+)", out.out)
+            receipt_id = made.group(1) if made else receipt_id
+        self.followed.append(line)
+
+
+def _one(lines: list[str], *holding: str) -> str:
+    """The one line of these that holds all of this text."""
+    found = [line for line in lines if all(text in line for text in holding)]
+    assert len(found) == 1, (holding, lines)
+    return found[0]
+
+
+def _own_workspace(root: Path) -> None:
+    """A repository that is its own workspace, with a name that starts like an option and a folder."""
+    (root / "sub").mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    names = ["-a.txt", "a.txt", "sub/b.txt", "sub/c.txt"]
+    for name in names:
+        (root / name).write_text("content")
+    (root / "test_a.py").write_text("def test_ok():\n    assert True\n")
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
+    (root / ".gitignore").write_text("__pycache__/\n.venv\n")
+    (root / ".harness.toml").write_text(
+        "[verify.mappings]\n"
+        + "".join(f'"{name}" = ["test_a.py"]\n' for name in names)
+        + '[verify.commands."."]\npytest = [".venv/bin/python", "-m", "pytest", "-q"]\n'
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "base")
+    (root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+
+
+ODD = ["-a.txt", "sub"]
+# The files under that folder, as `harness verify` and as `--files` takes them.
+UNDER = {"files under sub": "sub/b.txt sub/c.txt"}
+LISTED = {"files under sub": "sub/b.txt,sub/c.txt"}
+TWO = [
+    {"code": "AC-1", "text": "Checks pass", "proof_class": "test"},
+    {"code": "AC-2", "text": "Checks pass too", "proof_class": "test"},
+]
+
+
+def _follow_what_is_said_about_a_run(me: _Person) -> None:
+    """Lines about a run that no longer counts, cannot be attached or never certifies."""
+    note = me.ws / "somebody-elses.txt"
+    head = _git(me.ws, "rev-parse", "HEAD")
+
+    # Open, with a name that starts like an option and a folder. A run is proof of
+    # single files, so the line says that the files under the folder are to be named.
+    wid = me.item(ODD, criteria=TWO)
+    first = me.ran([ODD[0], *UNDER["files under sub"].split()])
+    me.prove(wid, first, ["AC-1", "AC-2"])
+    me.fails_later(first)
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "  - AC-1:", "no longer counts"), wid, **LISTED)
+    # The item is closed now, and what the close lacks is said for a closed item.
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "  - evaluation_missing"), wid)
+
+    # Closed. Each criterion that rests on the run is told its own command.
+    spec = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)
+    me.fails_later(str(spec["item"]["last_receipt_id"]))
+    for code in ("AC-1", "AC-2"):
+        said = me.types(3, "work", "done", wid, "--keep-resources")
+        line = _one(said, f"  - {code}:", "no longer counts")
+        assert f"--ac {code} --receipt" in line
+        me.follow(line, wid, **UNDER)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+
+    # A run that cannot be attached for somebody else's file: to a closed item,
+    other = me.ran(["sub/b.txt"])
+    note.write_text("theirs\n")
+    said = me.types(1, "work", "prove", wid, "--ac", "AC-1,AC-2", "--receipt", other)
+    line = _one(said, "was not attached to")
+    note.unlink()
+    me.follow(line, wid, **UNDER)
+    # and to an open one.
+    wid = me.item(["a.txt"])
+    note.write_text("theirs\n")
+    said = me.types(1, "work", "verify", wid, "--no-cache")
+    line = _one(said, "was not attached to")
+    note.unlink()
+    me.follow(line, wid)
+
+    # Somebody else's file stops the close of the checkout. The close by commit is for
+    # this item, though a newer one is open.
+    note.write_text("theirs\n")
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "Commit your own paths"), wid, commit=head)
+    note.unlink()
+
+    # The item's own file has changed since the run.
+    wid = me.item(["a.txt"])
+    me.types(0, "work", "verify", wid, "--no-cache")
+    (me.ws / "a.txt").write_text("changed")
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "is for another tree"), wid)
+    _git(me.ws, "checkout", "--", "a.txt")
+
+    # A close that passes on a run among others' files, or on one of the installed
+    # build's, says how to have it certified. The item is closed when that is read.
+    for installed in (False, True):
+        wid = me.item(ODD, criteria=TWO)
+        if not installed:
+            note.write_text("theirs\n")
+        run = me.ran([ODD[0], *UNDER["files under sub"].split()])
+        note.unlink(missing_ok=True)
+        if installed:
+            _as_the_installed_build_ran_it(me.cfg, me.ws, run)
+        me.prove(wid, run, ["AC-1", "AC-2"])
+        said = me.types(0, "work", "done", wid, "--keep-resources")
+        code = "proof_identity_missing" if installed else "proof_surroundings_local"
+        line = _one(said, f"  - {code}:")
+        assert "--ac AC-1,AC-2 --receipt" in line
+        me.follow(line, wid, **UNDER)
+        if installed:
+            # What the matcher says on the screen names a command too.
+            me.follow(_one(said, "    AC-1: ", "Run harness"), wid, **UNDER)
+
+    # Closed whatever the decision says. What was not verified is said as plainly as in
+    # a refusal, in lines for the closed item that it is when this is read.
+    wid = me.item(["a.txt"])
+    run = me.ran(["a.txt"])
+    me.prove(wid, run)
+    me.fails_later(run)
+    typed = ["work", "done", wid, "--unverified-close", "--reason", "known"]
+    said = me.types(0, *typed, "--keep-resources")
+    assert f"work done ({wid}): OK [CLOSED-UNVERIFIED]" in said[0]
+    line = _one(said, "  - AC-1:", "no longer counts: a later run on the same paths")
+    assert "harness work verify" not in "\n".join(said)
+    me.follow(line, wid)
+    me.follow(_one(said, "    AC-1: ", "Run harness"), wid)
+
+
+def _follow_what_is_said_about_an_item_without_files(me: _Person) -> None:
+    run = me.ran(["a.txt"])
+    # Open: a new run is given the files, and they are recorded.
+    wid = me.item([])
+    me.prove(wid, run)
+    open_line = _decide(me.cfg, me.ws, wid, int(time.time()))
+    me.follow(_one(_why(open_line), "names no files"), wid, paths="a.txt")
+    wid = me.item([])
+    me.prove(wid, run)
+    me.fails_later(run)
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "  - AC-1:", "no longer counts"), wid, paths="a.txt")
+    named = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+    assert named["files"] == ["a.txt"]
+    # Closed, with a ticket: the way back is through the ticket. Without one, no
+    # command is offered, and the new run is made of the paths the person names.
+    for ticket in ("DEMO-7", ""):
+        wid = me.item([], ticket=ticket)
+        run = me.ran(["a.txt"])
+        me.prove(wid, run)
+        said = me.types(0, "work", "done", wid, "--keep-resources")
+        line = _one(said, "names no files")
+        me.fails_later(run)
+        said = me.types(3, "work", "done", wid, "--keep-resources")
+        me.follow(_one(said, "  - AC-1:", "no longer counts"), wid, paths="a.txt")
+        if ticket:
+            me.follow(line, wid)
+        else:
+            assert "`harness" not in line
+
+
+def _follow_what_is_said_about_the_contract(me: _Person) -> None:
+    # No contract: the line writes one, for this item, open or closed.
+    wid = me.item(["a.txt"], criteria=[])
+    said = me.types(0, "work", "spec", wid)
+    me.follow(_one(said, "none pinned yet"), wid)
+    wid = me.item(["a.txt"], criteria=[])
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "  - no_machine_proof"), wid)
+
+    # A waiver by a thread that has worked on the item: take it back, and have a
+    # thread that has not grant one.
+    wid = me.item(["a.txt"])
+    with work.open_db(me.cfg, me.ws, write=True) as db:
+        db.execute(
+            """INSERT INTO proof_waivers(waiver_id,work_id,generation,criterion_code,
+               approved_by,reason,expires_at,created_at) VALUES(?,?,1,'AC-1',?,'r',?,?)""",
+            (
+                "wv-old",
+                wid,
+                WRITER.thread_id,
+                int(time.time()) + 9999,
+                int(time.time()),
+            ),
+        )
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    line = _one(said, "waiver_not_counted")
+    with me.patch.context() as elsewhere:
+        elsewhere.setenv("T3CODE_THREAD_ID", EVALUATOR.thread_id)
+        elsewhere.delenv("CODEX_SESSION_ID")
+        elsewhere.setenv("CLAUDE_CODE_SESSION_ID", "another-session")
+        me.follow(line, wid)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+
+
+def _follow_what_is_said_about_a_verdict(me: _Person) -> None:
+    """In the container: a rejected review, and a walkthrough at each step of its evaluation."""
+    now = int(time.time())
+    commit = _head(me.ws)
+    wid = me.item(TARGET)
+    me.prove(wid, me.ran(TARGET))
+    _review(me.cfg, me.ws, TARGET, now, verdict="fail")
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "evaluation_rejected"), wid)
+    # Closed that way, it is told what stands against it and not to close it again.
+    typed = ["work", "done", wid, "--unverified-close", "--reason", "known"]
+    line = _one(me.types(0, *typed, "--keep-resources"), "  - evaluation_rejected")
+    assert "was rejected by claudeAgent" in line and "`harness" not in line
+
+    # No browser is opened: what is asked of it says which item the command is for.
+    walked_for: list[str] = []
+
+    def browser(*_given: Any, **named: Any) -> dict[str, Any]:
+        walked_for.append(named["work_id"])
+        return {"ok": True, "receipt": None}
+
+    # The next tree is under no rejection.
+    (me.ws / "api/a.txt").write_text("next")
+    _git(me.ws / "api", "commit", "-qam", "next")
+    commit = _head(me.ws)
+    flow = me.ws.parent / "flow.json"
+    flow.write_text("{}")
+    walk = {"url": APP, "flow.json": str(flow)}
+    _settings(me.ws, f'[ui]\nbase_url = "{APP}"\n')
+    wid = me.item(TARGET, criteria=WALKED)
+    unwalked = _decide(me.cfg, me.ws, wid, now, require_deployed=True)
+    walked = _attached(me.cfg, me.ws, wid, commit, now)
+    with me.patch.context() as patch:
+        patch.setattr(ui_proof, "capture_walkthrough_proof", browser)
+        me.follow(_one(unwalked["reasons"], "deployment_unproven"), wid, **walk)
+    said = me.types(0, "work", "done", wid, "--keep-resources", "--require-walkthrough")
+    me.follow(_one(said, "evaluation_missing", "--mode evaluate"), wid)
+    # A pass from before a reviewer's identity was recorded.
+    _evaluated(me.cfg, me.ws, walked, now + 1)
+    _as_the_installed_build_left_it(me.cfg, me.ws)
+    said = me.types(0, "work", "done", wid, "--keep-resources", "--require-walkthrough")
+    line = _one(said, "  - evaluation_not_counted")
+    with me.patch.context() as patch:
+        patch.setattr(ui_proof, "capture_walkthrough_proof", browser)
+        # The new walkthrough the line asks for, and then the evaluation of that one.
+        renewed = _attached(me.cfg, me.ws, wid, commit, now + 2)
+        me.follow(line, wid, **walk, **{"its id": renewed["walkthrough_id"]})
+    assert walked_for == [wid, wid]
+
+
+def _follow_what_is_said_about_a_commit(me: _Person) -> None:
+    """In the container: which commit names the tree being closed, and which repository it is of."""
+    now = int(time.time())
+    wid = _by_hand(me.cfg, me.ws, TARGET, now)
+    commit, tree = _head(me.ws), receipts.git_tree_sha_for_commit(me.ws / "api")
+    assert tree
+    judged: dict[str, Any] = {"expected_repo": "api", "expected_tree_sha": tree}
+    # Trees by hand and no commits.
+    refused = _decide(me.cfg, me.ws, wid, now, require_deployed=True, **judged)
+    line = _one(refused["reasons"], "no commit was named for api")
+    me.follow(line, wid, commit=commit)
+    walked = _walked(me.cfg, me.ws, wid, commit, now)
+    assert walked["repo"] == "api"
+    passed = _decide(me.cfg, me.ws, wid, now, require_walkthrough=True, **judged)
+    line = _one(_why(passed), "deployment_not_shown: no commit was named for api")
+    me.follow(line, wid, commit=commit)
+    # Uncommitted changes in the item's repository.
+    wid = _by_hand(me.cfg, me.ws, TARGET, now + 1)
+    (me.ws / "api/a.txt").write_text("not committed")
+    refused = _decide(me.cfg, me.ws, wid, now, require_deployed=True)
+    line = _one(refused["reasons"], "api has uncommitted changes")
+    _git(me.ws / "api", "checkout", "--", "a.txt")
+    me.follow(line, wid, commit=commit)
+    # A landing of another repository than the item's files lie in.
+    _second_member(me.ws)
+    wid = me.item(["web/b.txt"])
+    refused = _decide(me.cfg, me.ws, wid, now, **judged)
+    line = _one(refused["reasons"], "landing_repository_unrelated")
+    me.follow(line, wid, paths="api/a.txt")
+    named = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+    assert named["files"] == ["api/a.txt", "web/b.txt"]
+
+
+def _follow_what_is_said_where_no_commit_can_be_placed(
+    me: _Person, shared: str
+) -> None:
+    """Two repositories that share their first commit, each one commit further on."""
+    for member in ("api", "docs"):
+        (me.ws / member / "a.txt").write_text(f"moved on in {member}")
+        _git(me.ws / member, "commit", "-qam", member)
+    now = int(time.time())
+    wid = _by_hand(me.cfg, me.ws, ["api/a.txt", "docs/a.txt"], now)
+    said = me.types(1, "work", "land", wid, "--sha", shared, "--keep-resources")
+    me.follow(_one(said, "More than one of this item's repositories"), wid)
+    wid = _by_hand(me.cfg, me.ws, ["docs/a.txt"], now + 1)
+    said = me.types(1, "work", "land", wid, "--sha", _head(me.ws))
+    me.follow(_one(said, "No repository this item touches"), wid)
+
+
+# Functions whose lines are not about closing, proving or handing in an item: the ones
+# about creating its ticket, whose tests are in `test_work_ticket_reasons.py`; and
+# lines that name a kind of command in general and no item.
+NOT_ABOUT_THE_ITEM = {
+    "_supply_hint",
+    "_create_failure_hints",
+    "start_work",
+    "complete_pending_create",
+    "verify_work",
+    "submit_work",
+    "source_proof",
+    "format_actionable_failures",
+}
+
+
+def _lines_that_name_a_command() -> dict[str, re.Pattern[str]]:
+    """Every text in the two modules a close's lines come from that names a command."""
+    found: dict[str, re.Pattern[str]] = {}
+    for module in (work, receipts):
+        source = Path(str(module.__file__))
+        for top in ast.parse(source.read_text()).body:
+            if isinstance(top, ast.Expr) or (
+                getattr(top, "name", "") in NOT_ABOUT_THE_ITEM
+            ):
+                continue
+            nodes = list(ast.walk(top))
+            # A docstring is read by nobody at the command line (a module's own is a
+            # bare expression), and the parts of a formatted text are judged as the whole.
+            skipped = {
+                id(node.body[0].value)
+                for node in nodes
+                if isinstance(node, ast.FunctionDef | ast.ClassDef)
+                and isinstance(node.body[0], ast.Expr)
+            } | {
+                id(part)
+                for node in nodes
+                if isinstance(node, ast.JoinedStr)
+                for part in node.values
+            }
+            for node in nodes:
+                if id(node) in skipped:
+                    continue
+                parts = node.values if isinstance(node, ast.JoinedStr) else [node]
+                if not isinstance(node, ast.JoinedStr | ast.Constant):
+                    continue
+                text = [
+                    str(part.value) if isinstance(part, ast.Constant) else None
+                    for part in parts
+                ]
+                if re.search(
+                    r"\bharness (?:work|verify|consult|ui|land) ",
+                    "{}".join(part or "" for part in text),
+                ):
+                    pattern = "".join(
+                        ".*" if part is None else re.escape(part) for part in text
+                    )
+                    at = f"{source.name}:{getattr(top, 'name', '')}:{pattern[:70]}"
+                    found[at] = re.compile(pattern, re.DOTALL)
+    return found
+
+
+def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    tmp_path: Path,
+    review_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each line a close, an attach or a landing can print, produced and then followed.
+
+    The states: open and closed, with files and without, with a ticket and without, a
+    name that starts like an option, a folder, and always a newer open item beside it.
+    """
+    assert review_catalog.is_dir()
+    followed: list[str] = []
+    alone, twins = tmp_path / "alone", tmp_path / "twins"
+    _own_workspace(alone)
+    me = _Person(cfg, alone, monkeypatch, capsys, followed)
+    _follow_what_is_said_about_a_run(me)
+    _follow_what_is_said_about_an_item_without_files(me)
+    _follow_what_is_said_about_the_contract(me)
+    me = _Person(cfg, group, monkeypatch, capsys, followed)
+    _follow_what_is_said_about_a_commit(me)
+    _follow_what_is_said_about_a_verdict(me)
+    shared = _twins(twins)
+    me = _Person(cfg, twins, monkeypatch, capsys, followed)
+    _follow_what_is_said_where_no_commit_can_be_placed(me, shared)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.txt").write_text("content")
+    me = _Person(cfg, plain, monkeypatch, capsys, followed)
+    wid = _by_hand(cfg, plain, ["a.txt"], int(time.time()))
+    refused = _decide(cfg, plain, wid, int(time.time()), require_deployed=True)
+    me.follow(_one(refused["reasons"], "is not a git repository"), wid)
+    # A line that names a command and that nobody followed here is not known to work.
+    unread = [
+        at
+        for at, pattern in _lines_that_name_a_command().items()
+        if not any(pattern.search(line) for line in followed)
+    ]
+    assert unread == []
+
+
 def test_the_later_failure_of_a_tree_is_found_through_its_own_index(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -3618,7 +4164,7 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
             {"base_url": APP, **record}, commits, policy_base_url=APP, **roles
         )
         said = work.deployment_not_shown(
-            lacking, record["repo"], set(commits), commits, trees
+            lacking, record["repo"], set(commits), commits, trees, "DEMO-1"
         )
         assert all(line.startswith("deployment_not_shown: ") for line in said)
         return [line.removeprefix("deployment_not_shown: ") for line in said]
@@ -3646,7 +4192,12 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     ]
     # A repository no commit names, and a folder that is no repository at all.
     said = work.deployment_not_shown(
-        [], "api", {"api", "web", "plain"}, {"api": api}, {"api": "t1", "web": "t2"}
+        [],
+        "api",
+        {"api", "web", "plain"},
+        {"api": api},
+        {"api": "t1", "web": "t2"},
+        "DEMO-1",
     )
     assert said == [
         "deployment_not_shown: plain is not a git repository, so no commit names its"
