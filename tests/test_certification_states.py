@@ -2520,6 +2520,59 @@ def test_a_close_by_commit_reads_nothing_of_what_lies_in_the_checkout(
     assert landed["decision"]["certification"]["basis"]["proof"]["machine"] == 1
 
 
+def test_a_later_commit_to_the_test_file_does_not_stop_a_close_by_the_earlier_commit(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    first = _head(group)
+    wid = _open_item(cfg, group, "Earlier commit")
+    _checked(cfg, group, wid)
+    # The next task lands before this item is closed, and it edits the test.
+    (api / "common.py").write_text("# a comment\ndef test_local():\n    assert True\n")
+    _git(api, "commit", "-qam", "next task")
+    # The run is judged by the tree it recorded, and that tree holds the test it ran.
+    landed = work.land_work(
+        cfg, group, WRITER, work_id=wid, landed_sha=first, release_resources=False
+    )
+    assert landed["ok"], landed["reasons"]
+    assert _grade(landed["decision"]) == "exact_tree"
+
+
+def test_a_run_made_in_a_linked_worktree_counts_from_the_root_checkout(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    # One repository that is its own workspace, with its settings committed.
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "a.py").write_text("X = 1\n")
+    (root / "test_a.py").write_text("def test_ok():\n    assert True\n")
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
+    (root / ".gitignore").write_text("__pycache__/\n.venv\n")
+    (root / ".harness.toml").write_text(
+        '[verify.mappings]\n"a.py" = ["test_a.py"]\n[verify.commands."."]\n'
+        'pytest = [".venv/bin/python", "-m", "pytest", "-q"]\n'
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "base")
+    (root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    # A writer works in a linked worktree of it, on the same commit.
+    linked = tmp_path / "writers-worktree"
+    _git(root, "worktree", "add", "-q", "-b", "feature", str(linked))
+    (linked / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    wid = work.start_work(
+        cfg, linked, WRITER, title="Linked", offline=True, raw_files=["a.py"]
+    )["item"]["id"]
+    work.define_contract(cfg, linked, WRITER, work_id=wid, criteria=TESTED)
+    ran = work.verify_work(cfg, linked, WRITER, work_id=wid, use_cache=False)
+    assert ran["ok"] and len(ran["auto_proof_attempts"]) == 1
+    assert work.evaluate_completion_decision(cfg, linked, WRITER, work_id=wid)["ok"]
+    # The same tree, asked about from the root checkout.
+    there = work.evaluate_completion_decision(cfg, root, WRITER, work_id=wid)
+    assert there["ok"], there["reasons"]
+    assert _grade(there) == "exact_tree"
+
+
 def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
