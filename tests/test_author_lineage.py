@@ -23,6 +23,8 @@ FP = receipts.TreeFingerprint("repo", "b" * 40, "paths", "files", "policy", {})
 MIXED = radar.Actor("mixed-host-thread", "antigravity", True)
 RECOGNIZED = "gemini-test-1"
 OTHER_VENDOR = "claude-test-1"
+# A host that can run any vendor's models.
+ROUTED = radar.Actor("routed-thread", "acpRegistry_github_copilot", True)
 Asked = list[list[tuple[str, float]]]
 NOTE = """INSERT INTO work_producers(work_id,thread_id,provider,model,role,actor_thread,seen_json)
           VALUES(?,?,?,?,?,?,json_array(?))"""
@@ -225,15 +227,51 @@ def test_recognized_models_and_single_vendor_hosts_keep_their_lineage() -> None:
     assert not receipts.is_known_provider("acpRegistry_github_copilot")
 
 
-def test_an_unknown_capture_author_leaves_the_evaluation_incomplete(
+@pytest.mark.parametrize(
+    "host, model, can_be",
+    [
+        ("codex", "", {"openai"}),
+        ("antigravity", RECOGNIZED, {"google"}),
+        ("antigravity", "", {"google", "anthropic"}),
+        ("agy", "unknown", {"google", "anthropic"}),
+        ("antigravity", "default", {"google", "anthropic"}),
+        # A model of a vendor the host does not offer: that vendor counts as well.
+        ("antigravity", "gpt-test-1", {"google", "anthropic", "openai"}),
+        ("codex", OTHER_VENDOR, {"openai", "anthropic"}),
+        # A model or a host that routes to others, and a host nobody knows.
+        ("antigravity", "an-unlisted-router-model", None),
+        ("acpRegistry_github_copilot", "gpt-test-1", None),
+        ("t3", "gpt-test-1", None),
+        ("", RECOGNIZED, None),
+    ],
+)
+def test_a_record_can_be_of_every_family_its_host_could_have_run(
+    host: str, model: str, can_be: set[str] | None
+) -> None:
+    assert receipts.possible_families(host, model=model) == can_be
+
+
+def test_a_capture_that_shows_no_model_is_evaluated_by_a_third_family_only(
     cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _host_says(monkeypatch, None)
     unknown = _walkthrough(cfg, tmp_path, MIXED)
     assert unknown["author_model"] == ""
+    # Its host offers two vendors: neither can be shown to be another family than it.
+    for host, model in (("claudeAgent", OTHER_VENDOR), ("antigravity", RECOGNIZED)):
+        with pytest.raises(HarnessError) as own:
+            _evaluation(cfg, tmp_path, unknown, target=host, model=model)
+        assert own.value.code == "self_review_rejected"
+    issued = _evaluation(cfg, tmp_path, unknown, target="codex")
+    assert receipts.is_authenticated_capture_pass(
+        cfg, tmp_path, _pass(cfg, tmp_path, unknown, issued)
+    )
+    # On a host that can run anything, nobody is.
+    routed = _walkthrough(cfg, tmp_path, ROUTED)
     with pytest.raises(HarnessError) as err:
-        _evaluation(cfg, tmp_path, unknown)
+        _evaluation(cfg, tmp_path, routed)
     assert err.value.code == "work_provenance_incomplete"
+    assert err.value.detail == {"family_unknown": "capture"}
     # The same author with a recorded, recognized model can be evaluated.
     monkeypatch.setenv("HARNESS_AUTHOR_MODEL", RECOGNIZED)
     known = _walkthrough(cfg, tmp_path, MIXED)
@@ -268,10 +306,12 @@ def test_a_blank_recorded_model_is_read_for_the_record_and_never_for_the_caller(
     assert producers.families == frozenset({"google"})
     assert producers.capture_model == RECOGNIZED
     assert asked == [[(MIXED.thread_id, rec["created_at"])]]
-    # A run on another host instance proves nothing about this record.
+    # A run on another host instance proves nothing about this record: it can still be of
+    # either family its own host offers.
     _host_says(monkeypatch, "gpt-x", instance="codex")
-    with pytest.raises(HarnessError, match="work_provenance_incomplete"):
-        receipts.evaluation_producers(cfg, tmp_path, rec)
+    producers = receipts.evaluation_producers(cfg, tmp_path, rec)
+    assert producers.families == {"google", "anthropic"}
+    assert producers.capture_model == ""
 
 
 def test_a_capture_that_saved_no_model_is_evaluated_from_what_the_host_recorded(
@@ -288,18 +328,10 @@ def test_a_capture_that_saved_no_model_is_evaluated_from_what_the_host_recorded(
     assert assignment["author_model"] == ""
     passed = _pass(cfg, tmp_path, rec, assignment)
     assert receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
-    # Once the host no longer has the run, the author's family cannot be shown.
-    # The pass stops counting, and the reason says what to do.
+    # Once the host no longer has the run, the capture can be of either family it offers.
+    # A pass of a third counts as before.
     _host_says(monkeypatch, None)
-    assert not receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
-    _, reasons = receipts.lookup_fresh_walkthrough_receipt(
-        cfg, tmp_path, repo=FP.repo, tree_sha=FP.tree_sha, require_evaluator=True
-    )
-    assert any(
-        r.startswith("work_provenance_incomplete")
-        and "record a new capture and request a new evaluation" in r
-        for r in reasons
-    ), reasons
+    assert receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
 
 
 def test_an_unknown_owner_is_resolved_from_when_it_was_first_seen(
@@ -313,14 +345,15 @@ def test_an_unknown_owner_is_resolved_from_when_it_was_first_seen(
         cfg, tmp_path, radar.Actor("capturer", "antigravity", True), work_id=wid
     )
     monkeypatch.delenv("HARNESS_AUTHOR_MODEL")
-    asked = _host_says(monkeypatch, "gpt-not-offered-there")
-    with pytest.raises(HarnessError, match="work_provenance_incomplete") as unknown:
-        # A model of a vendor the host does not offer is a mismatch, not knowledge.
-        receipts.evaluation_producers(cfg, tmp_path, rec)
+    asked = _host_says(monkeypatch, RECOGNIZED)
+    assert receipts.evaluation_producers(cfg, tmp_path, rec).families == {"google"}
     assert asked == [[(MIXED.thread_id, 1_700_000_000)]]
-    # The refusal names whose family is unknown, and the remedy follows from it.
-    assert unknown.value.detail == {"family_unknown": "owner"}
-    assert "start a fresh item" in receipts.provenance_remedy(unknown.value)
+    # A model of a vendor the host does not offer is a mismatch, not knowledge: it bars
+    # that vendor beside the ones the host offers.
+    _host_says(monkeypatch, "gpt-not-offered-there")
+    assert receipts.evaluation_producers(cfg, tmp_path, rec).families == frozenset(
+        {"google", "anthropic", "openai"}
+    )
     _host_says(monkeypatch, OTHER_VENDOR)
     # The owner ran the host's other vendor. The capture ran the first.
     assert receipts.evaluation_producers(cfg, tmp_path, rec).families == frozenset(
@@ -404,7 +437,21 @@ def test_every_action_of_an_unnamed_producer_is_asked_about_at_its_own_time(
     assert all(thread == MIXED.thread_id for thread, _ in asked[0])
 
 
-def test_a_producer_row_written_before_times_were_kept_stays_unknown(
+def test_an_owner_on_a_host_that_can_run_anything_bars_everybody(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    wid = work.start_work(cfg, tmp_path, ROUTED, title="Item", offline=True)["item"][
+        "id"
+    ]
+    rec = _walkthrough(cfg, tmp_path, radar.Actor("writer", "codex", True), work_id=wid)
+    with pytest.raises(HarnessError, match="work_provenance_incomplete") as unknown:
+        receipts.evaluation_producers(cfg, tmp_path, rec)
+    # The refusal names who it is, and the remedy follows from it.
+    assert unknown.value.detail == {"family_unknown": "owner"}
+    assert "start a fresh item" in receipts.provenance_remedy(unknown.value)
+
+
+def test_a_producer_row_written_before_times_were_kept_can_be_of_either_family(
     cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wid = work.start_work(cfg, tmp_path, MIXED, title="Item", offline=True)["item"][
@@ -417,9 +464,8 @@ def test_a_producer_row_written_before_times_were_kept_stays_unknown(
     with work.open_db(cfg, tmp_path, write=True) as db:
         db.execute("UPDATE work_producers SET seen_json='[]' WHERE work_id=?", (wid,))
     asked = _host_says(monkeypatch, RECOGNIZED)
-    with pytest.raises(HarnessError, match="work_provenance_incomplete"):
-        receipts.evaluation_producers(cfg, tmp_path, rec)
-    assert not asked
+    producers = receipts.evaluation_producers(cfg, tmp_path, rec)
+    assert producers.families == {"google", "anthropic"} and not asked
 
 
 def test_a_store_an_older_build_wrote_gains_the_time_and_keeps_its_rows(
@@ -471,11 +517,11 @@ def test_a_store_an_older_build_wrote_gains_the_time_and_keeps_its_rows(
     assert seen["owner"] == ("", "[]")
     assert seen["contract"] == (MIXED.thread_id, "[1700000500]")
     assert seen["submitter"] == ("", "[]")
-    # That row saved no model and names no thread or time: unknown, and nobody is asked.
+    # That row saved no model and names no thread or time: nobody is asked, and it can be
+    # of either family its host offers.
     asked = _host_says(monkeypatch, RECOGNIZED)
-    with pytest.raises(HarnessError, match="work_provenance_incomplete") as err:
-        receipts.evaluation_producers(cfg, tmp_path, rec, generation=1)
-    assert err.value.detail == {"family_unknown": "submitter"} and not asked
+    producers = receipts.evaluation_producers(cfg, tmp_path, rec, generation=1)
+    assert producers.exclusions["submitter"] == "anthropic.google" and not asked
 
 
 def test_one_read_however_many_records_saved_no_model(
@@ -593,8 +639,10 @@ def test_the_real_run_record_costs_the_same_for_1_and_for_1000_unnamed_producers
             ),
         )
     assert measure() == one
-    # Another author in that same second is its own note. The host has no run for it,
-    # so it is unknown, and a known neighbour does not answer for it.
+    # Another author in that same second is its own note. The host has no run for it, so
+    # it can be of either family, and a known neighbour does not answer for it.
+    producers = receipts.evaluation_producers(cfg, tmp_path, rec)
+    assert producers.exclusions["submitter"] == "google"
     with work.open_db(cfg, tmp_path, write=True) as db:
         db.execute(
             NOTE,
@@ -606,8 +654,8 @@ def test_the_real_run_record_costs_the_same_for_1_and_for_1000_unnamed_producers
                 started + 5,
             ),
         )
-    with pytest.raises(HarnessError, match="work_provenance_incomplete"):
-        receipts.evaluation_producers(cfg, tmp_path, rec)
+    producers = receipts.evaluation_producers(cfg, tmp_path, rec)
+    assert producers.exclusions["submitter"] == "anthropic.google"
 
 
 @pytest.mark.parametrize("captures", [1, 4])
@@ -848,7 +896,7 @@ def test_a_caller_on_a_router_can_dispatch_an_evaluation(
 
 
 @pytest.mark.usefixtures("review_catalog")
-def test_the_command_says_what_to_do_when_a_captures_family_cannot_be_shown(
+def test_an_evaluation_is_sent_to_a_third_family_where_the_capture_shows_no_model(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -868,6 +916,13 @@ def test_the_command_says_what_to_do_when_a_captures_family_cannot_be_shown(
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "lead-native")
     command = ["consult", "app.py", "--mode", "evaluate", "--workspace", str(ws)]
     command += ["--walkthrough-receipt", rec["walkthrough_id"], "--json"]
+    assert harness_cli.main(command) == 0
+    packet = json.loads(capsys.readouterr().out)
+    assert packet["selection"]["reviewer_provider"] == "codex"
+    assert packet["dispatch"]["target_provider"] == "codex"
+    # A capture of an older build names too little of who made it. The command says so.
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute("UPDATE walkthrough_receipts SET author_model=NULL")
     assert harness_cli.main(command) == 1
     refusal = json.loads(capsys.readouterr().out)
     assert refusal["code"] == "work_provenance_incomplete"

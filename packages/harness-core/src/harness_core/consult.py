@@ -453,6 +453,7 @@ def pick_reviewer_target(
     target_paths: Sequence[str] = (),
     lookup_author: bool = True,
     exclusions_suffice: bool = False,
+    author_families: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist.
 
@@ -461,6 +462,9 @@ def pick_reviewer_target(
     eligible whatever the caller's own family is, known or not. One of another family
     than the caller's is still preferred. Without it, a caller whose family cannot be
     shown to differ from every candidate's gets no target.
+
+    `author_families` are the families the author can be of, where the caller knows them
+    better than the author's host and model say.
     """
     policy = load_policy(workspace)
     author = detect_author_provider(env, explicit=author_provider)
@@ -556,6 +560,7 @@ def pick_reviewer_target(
             m.provider,
             author_model=eff_author_model,
             reviewer_model=m.model,
+            author_families=tuple(author_families),
         )
     ]
     pool = verified_opposite if policy.cross_provider_review else candidates
@@ -607,6 +612,7 @@ def pick_reviewer_target(
         chosen.provider,
         author_model=eff_author_model,
         reviewer_model=chosen.model,
+        author_families=tuple(author_families),
     )
     warning = ""
     if same_provider_fallback:
@@ -1397,6 +1403,7 @@ def build_consult_packet(
             target_paths=sorted(routing_paths),
             excluded_families=excluded,
             exclusions_suffice=exclusions_suffice,
+            author_families=producers.families if producers else frozenset(),
         )
 
     # A code review counts as an item's evaluation only when its reviewer is an

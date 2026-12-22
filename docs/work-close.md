@@ -233,11 +233,15 @@ those, as it did.
 ## When a family cannot be known
 
 A host that offers the models of more than one vendor says nothing about the family unless the model
-was recorded or the host still has the run. When that is so for the item's owner or for whoever
-handed it in, nobody can be shown to be an independent judge of the item: no pass clears a rejection
-for it and none evaluates it. The line says which producer is unknown and what can be done. A
-rejection stands until the tree changes. The item can still close as verified. To have the work
-certified, start a fresh item from a thread whose model is recorded. Asking for another review does
+was recorded or the host still has the run. When that is so for the item's owner, for whoever handed
+it in, or for the author of a walkthrough, every vendor the host offers is barred. A judge of another
+family is independent of the item, whichever of them ran.
+
+A host this build does not know, one that routes to any vendor's models, and a producer record that
+cannot be read bar everybody. Nobody can then be shown to be an independent judge of the item: no pass
+clears a rejection for it and none evaluates it. The line says which producer that is and what can be
+done. A rejection stands until the tree changes. The item can still close as verified. To have the
+work certified, start a fresh item from a thread on a recognised host. Asking for another review does
 not help and is not suggested.
 
 ## Items made before producers were recorded

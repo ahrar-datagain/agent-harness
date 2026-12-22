@@ -1865,8 +1865,7 @@ def test_a_review_for_an_item_whose_producers_family_is_unknown_says_nobody_can_
     cfg: paths.HarnessPaths, group: Path, review_catalog: Path
 ) -> None:
     assert review_catalog.is_dir()
-    # The owner is on a host that offers two vendors' models and saved none.
-    wid = _proved(cfg, group, 1000, owner=MIXED)
+    wid = _proved(cfg, group, 1000, owner=ROUTED)
     packet = _routed(cfg, group, wid)
     assert packet["item_evaluation"] == {
         "work_id": wid,
@@ -2312,38 +2311,64 @@ def test_the_router_reads_the_items_producers_once_however_many_there_are(
     print("router connections, statements and party reads at 3 and 1,003:", one[1])
 
 
+# A host that can run any vendor's models.
+ROUTED = radar.Actor("routed", "acpRegistry_github_copilot", True)
 UNKNOWN_OWNER = (
-    "this item's owner saved no model that shows its model family, and the host has no"
-    " run record for it"
+    "nothing recorded for this item's owner says which vendors' models it can have run"
+    " on"
 )
+FRESH = (
+    "start a fresh item from a thread on a recognised host, such as codex or claude."
+)
+
+
+@pytest.mark.parametrize("made_by", ["this build", "the installed build"])
+def test_an_item_whose_owner_showed_no_model_is_judged_by_a_third_family(
+    cfg: paths.HarnessPaths, group: Path, made_by: str
+) -> None:
+    # The owner is on a host that offers two vendors' models and saved none.
+    wid = _proved(cfg, group, 1000, owner=MIXED)
+    if made_by == "the installed build":
+        _as_the_installed_build_left_it(cfg, group)
+        _checked(cfg, group, wid)
+    rejected = _review(cfg, group, TARGET, 1005, verdict="fail")
+    # It can have run on either of them, so neither family clears or evaluates anything.
+    _review(cfg, group, TARGET, 1006)
+    _review(cfg, group, TARGET, 1007, reviewer=THIRD, host="antigravity", model=GEMINI)
+    held = _decide(cfg, group, wid, 1010, actor=MIXED)
+    assert [r for r in held["reasons"] if rejected["review_id"] in r]
+    assert _evaluation(held)["id"] == ""
+    # A reviewer of a family that host does not offer does both.
+    third = _sibling_review(cfg, group, TARGET, 1011)
+    decided = _decide(cfg, group, wid, 1012, actor=MIXED)
+    assert decided["ok"], decided["reasons"]
+    assert _evaluation(decided)["id"] == third["review_id"]
+    assert _state(decided) == "certified"
 
 
 def test_an_item_whose_owners_family_cannot_be_known_is_evaluated_and_cleared_by_nobody(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
-    # The owner is on a host that offers two vendors' models and saved none.
-    wid = _proved(cfg, group, 1000, owner=MIXED)
+    wid = _proved(cfg, group, 1000, owner=ROUTED)
     passed = _review(cfg, group, TARGET, 1005)
     assert passed["authenticated"]
-    decided = _decide(cfg, group, wid, 1010, actor=MIXED)
+    decided = _decide(cfg, group, wid, 1010, actor=ROUTED)
     assert decided["ok"] and _state(decided) == "verified"
     # The line names the producer and every way forward. Another review is not one.
     assert _why(decided) == [
         f"evaluation_family_unknown: {UNKNOWN_OWNER}, so no review can be shown to be"
-        " independent of this item. It closes as verified. To have the work certified,"
-        " start a fresh item from a thread whose model is recorded."
+        f" independent of this item. It closes as verified. To have the work certified, {FRESH}"
     ]
     assert "consult" not in _why(decided)[0]
     rejected = _review(cfg, group, TARGET, 1011, verdict="fail")
     _review(cfg, group, TARGET, 1012)
     _sibling_review(cfg, group, TARGET, 1013)
-    blocked = _decide(cfg, group, wid, 1014, actor=MIXED)
+    blocked = _decide(cfg, group, wid, 1014, actor=ROUTED)
     assert not blocked["ok"]
     assert blocked["reasons"] == [
         f"evaluation_rejected: code review {rejected['review_id']} on api was rejected"
         f" by claudeAgent. No pass can clear it for this item: {UNKNOWN_OWNER}. It"
-        " stands until that tree changes. Or start a fresh item from a thread whose"
-        " model is recorded. To close the item as it is: `harness work done"
+        f" stands until that tree changes. Or {FRESH} To close the item as it is: `harness work done"
         f" {wid} --unverified-close --reason ...`."
     ]
     # For an item whose owner is known the same passes count.
@@ -2439,7 +2464,7 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
             db.commit()
 
 
-@pytest.mark.parametrize("owner, known", [(WRITER, True), (MIXED, False)])
+@pytest.mark.parametrize("owner, known", [(WRITER, True), (ROUTED, False)])
 def test_an_item_the_installed_build_made_is_judged_by_what_its_store_says(
     cfg: paths.HarnessPaths, group: Path, owner: radar.Actor, known: bool
 ) -> None:
@@ -2468,7 +2493,7 @@ def test_an_item_the_installed_build_made_is_judged_by_what_its_store_says(
         blocked = _decide(cfg, group, wid, 1013, actor=owner)
         assert [r for r in blocked["reasons"] if again["review_id"] in r]
     else:
-        # A host of two vendors does not: nothing clears and nothing evaluates.
+        # A host that routes to any vendor does not: nothing clears and nothing evaluates.
         assert [r for r in decided["reasons"] if rejected["review_id"] in r]
         assert all(UNKNOWN_OWNER in r for r in decided["reasons"])
         assert _evaluation(decided)["id"] == ""

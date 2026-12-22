@@ -7078,8 +7078,7 @@ def evaluate_completion_decision(
         missing.append(
             f"evaluation_family_unknown: {receipts.unknown_producer(producers.unknown)},"
             " so no review can be shown to be independent of this item. It closes as"
-            " verified. To have the work certified, start a fresh item from a thread"
-            " whose model is recorded."
+            f" verified. To have the work certified, {receipts.FRESH_ITEM}."
         )
     elif walked is not None:
         missing.append(

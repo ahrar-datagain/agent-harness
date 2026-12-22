@@ -1870,6 +1870,21 @@ def resolve_model_families(
     return offered if named <= offered else None
 
 
+def possible_families(provider: str, *, model: str = "") -> frozenset[str] | None:
+    """Every model family that whoever left this record can be of. None when it can be any.
+
+    Where the host and the saved model settle it, that is the one family. Otherwise it is
+    each vendor the host offers, and the one the model names: a judge of none of them is
+    of another family, whatever ran. A host that is not recognised, or a model that
+    routes to others, can have run anything.
+    """
+    offered = _host_vendors(provider)
+    if offered is None or any(t in model.lower() for t in _MULTI_MODEL_HOST_TOKENS):
+        return None
+    settled = resolve_model_families(provider, model=model)
+    return settled or offered | _infer_families_from_model(model)
+
+
 def is_known_provider(name: str) -> bool:
     """Return True iff `name` is a recognised host (never blank/unknown/unlisted/multi-model router).
 
@@ -1994,11 +2009,11 @@ class EvaluationProducers:
     Two levels, each stated here and nowhere else. No hand in the item: none of a
     thread's IDs is in `threads`, the IDs recorded for anyone who acted on it in any
     role. An independent judge of the item: no hand in it, and a model family that is
-    known and is none of `families`, the families of its owner, of whoever handed it
-    in, and of the author of the evidence being judged.
+    known and is none of `families`, every family that its owner, whoever handed it in,
+    and the author of the evidence being judged can be of.
 
-    `unknown` names a producer whose family cannot be known. Then nobody can be shown
-    to be an independent judge of the item, and `families` is empty.
+    `unknown` names a producer that can be of any family. Then nobody can be shown to be
+    an independent judge of the item, and `families` is empty.
     """
 
     threads: frozenset[str]
@@ -2047,17 +2062,15 @@ class _Note:
         return self.thread, self.seen_at
 
     def resolve(self, runs: RunModels) -> tuple[str, frozenset[str] | None]:
-        """The model this record proves, and its family. Without proof the family is None.
+        """The model this record proves, and every family it can be of (`possible_families`).
 
         The host is believed only for a run on the record's own host.
         """
         asked = self.read()
-        if asked is None:
-            return self.model, resolve_model_families(self.provider, model=self.model)
-        run = runs.get(asked)
-        if run is None or not same_host(self.provider, run.instance):
-            return self.model, None
-        return run.model, resolve_model_families(self.provider, model=run.model)
+        run = runs.get(asked) if asked is not None else None
+        proved = run is not None and same_host(self.provider, run.instance)
+        model = run.model if run is not None and proved else self.model
+        return model, possible_families(self.provider, model=model)
 
 
 def _capture_note(capture: Mapping[str, Any]) -> _Note:
@@ -2188,8 +2201,8 @@ def item_producers(
     """Who produced the item these rows are about, as the one object every verdict is judged against.
 
     `rows` are the item's parties (`work.producer_history`). With `capture` its author
-    is a producer too. A producer whose family cannot be known is an answer, not an
-    error: `unknown` names it. `runs` is the `lineage_runs` answer of a caller that
+    is a producer too. A producer that can be of any family is an answer, not an error:
+    `unknown` names it. `runs` is the `lineage_runs` answer of a caller that
     read the host once.
     """
     threads = {str(r["thread_id"]).strip() for r in rows} - {""}
@@ -2229,17 +2242,20 @@ def item_producers(
     )
 
 
+# The way on where a producer can be of any family: the item keeps its producers.
+FRESH_ITEM: Final = (
+    "start a fresh item from a thread on a recognised host, such as codex or claude"
+)
+
+
 def unknown_producer(role: str) -> str:
-    """Whose family cannot be known, as a person reads it."""
+    """Who can be of any model family, as a person reads it."""
     who = {
         "owner": "this item's owner",
         "submitter": "whoever handed this item in",
         "capture": "the author of its capture",
     }.get(role, "one of this item's producers")
-    return (
-        f"{who} saved no model that shows its model family, and the host has no run"
-        " record for it"
-    )
+    return f"nothing recorded for {who} says which vendors' models it can have run on"
 
 
 def provenance_remedy(error: HarnessError) -> str:
@@ -2247,15 +2263,12 @@ def provenance_remedy(error: HarnessError) -> str:
     role = error.detail.get("family_unknown")
     if role == "capture":
         return (
-            "The capture's author saved no model that shows its family and the host has no "
-            "run record for it: record a new capture and request a new evaluation."
+            "This capture does not say enough about who made it: record a new capture and"
+            " request a new evaluation."
         )
     if role:
         said = unknown_producer(str(role))
-        return (
-            f"{said[0].upper()}{said[1:]}: start a fresh item from a thread whose"
-            " model is recorded."
-        )
+        return f"{said[0].upper()}{said[1:]}: {FRESH_ITEM}."
     return "Start a fresh item with complete producer history."
 
 
@@ -4248,8 +4261,7 @@ class TreeVerdict:
             return (
                 f"{rejected} No pass can clear it for this item:"
                 f" {unknown_producer(self.no_judge)}. It stands until that tree"
-                " changes. Or start a fresh item from a thread whose model is"
-                " recorded."
+                f" changes. Or {FRESH_ITEM}."
             )
         return (
             f"{rejected} It stands until that tree changes or a newer independent"
