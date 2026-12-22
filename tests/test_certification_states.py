@@ -2800,6 +2800,33 @@ def test_a_landing_is_not_refused_where_a_path_of_the_item_cannot_be_placed(
     assert asked["verdict"] == "READY", asked["reasons"]
 
 
+def test_a_landing_that_replaces_a_link_by_a_file_is_not_refused(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    # The item names the file. On the line it is a link into the other repository, and
+    # the branch makes it a file again.
+    wid = work.start_work(
+        cfg, group, WRITER, title="No more link", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    api, path = group / "api", group / "api/a.txt"
+    path.unlink()
+    path.symlink_to("../web/b.txt")
+    _git(api, "commit", "-qm", "a link", "--", "a.txt")
+    _git(api, "checkout", "-qb", "feat")
+    path.unlink()
+    path.write_text("content of its own")
+    _git(api, "commit", "-qm", "a file", "--", "a.txt")
+    _git(api, "checkout", "-q", "main")
+    asked = land.land_branch(
+        cfg, group, WRITER, "feat", into_ref="main", repo_rel="api", work_id=wid
+    )
+    assert not [r for r in asked["reasons"] if "landing_repository" in r]
+    assert asked["verdict"] == "READY", asked["reasons"]
+    # A path lies where its name does and where a link in it leads. Neither is guessed.
+    assert set(receipts.repos_of_every_path(group, TARGET) or ()) == {"api", "web"}
+
+
 def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
