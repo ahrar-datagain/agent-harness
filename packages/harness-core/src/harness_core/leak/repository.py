@@ -63,7 +63,11 @@ def git(
                 return out
             if missing and proc.returncode == 1:
                 return b""
-    except OSError, ValueError, subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired:
+        raise LeakError(
+            "leak_git_failed", rule="G.2", detail={"reason": "timeout"}
+        ) from None
+    except OSError, ValueError:
         pass
     raise LeakError("leak_git_failed", rule="G.2") from None
 

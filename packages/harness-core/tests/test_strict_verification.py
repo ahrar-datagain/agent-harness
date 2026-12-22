@@ -770,19 +770,24 @@ def test_nonunique_fork_keeps_live_deletions(
     (repo / "unstaged.py").unlink()
     args = ["land-check", "--strict"]
     assert _invoke(capsys, repo, *args, "unstaged.py", expected=0)["ok"]
-    for path in ("committed.py", "temporary.py", "typo.py"):
-        refusal = _invoke(capsys, repo, *args, path, expected=3)
-        issue = refusal["actionable_failures"][0]
-        assert issue["rule"] == "strict.missing_target" and issue["path"] == path
-        assert "one common ancestor" in issue["message"]
-        assert "landing line" in issue["fix"] and "access" not in issue["fix"]
-        assert not refusal["receipt"]
-    _work_item(repo, ["committed.py"])
-    blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
-    assert (
-        "one common ancestor"
-        in blocked["land_check"]["actionable_failures"][0]["message"]
+    # The temporary file was removed in an ordinary commit in both histories.
+    _work_item(repo, ["temporary.py"])
+    assert _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=0)[
+        "ok"
+    ]
+    # Only the criss-cross fixture removed committed.py in a merge alone.
+    _invoke(
+        capsys,
+        repo,
+        *args,
+        "committed.py",
+        expected=3 if history == "criss_cross" else 0,
     )
+    refusal = _invoke(capsys, repo, *args, "typo.py", expected=3)
+    (issue,) = refusal["actionable_failures"]
+    assert issue["rule"] == "strict.missing_target" and "history" in issue["message"]
+    assert "ancestor" not in issue["message"]
+    assert not refusal["receipt"]
 
 
 @pytest.mark.parametrize("cause", ["invalid_oid", "read_failure"])
@@ -964,10 +969,11 @@ def test_absent_configured_line_is_named_on_refusal(
     git(repo, "rm", "-q", "--", "gone.py")
     git(repo, "commit", "-qm", "removed")
     (repo / "unstaged.py").unlink()
-    result = _invoke(capsys, repo, "land-check", "--strict", "gone.py", expected=3)
+    assert _invoke(capsys, repo, "land-check", "--strict", "gone.py", expected=0)["ok"]
+    result = _invoke(capsys, repo, "land-check", "--strict", "typo.py", expected=3)
     (issue,) = result["actionable_failures"]
     assert issue["rule"] == "strict.missing_target"
-    assert "origin/absent" in issue["message"]
+    assert "origin/absent" in issue["message"] and "history" in issue["message"]
     assert _invoke(capsys, repo, "land-check", "--strict", "unstaged.py", expected=0)[
         "ok"
     ]
@@ -1051,6 +1057,7 @@ def test_branch_history_batches_only_unknown_paths(
     git(topic, "commit", "-qm", "add files")
     git(topic, "rm", "-q", "--", *names)
     git(topic, "commit", "-qm", "remove files")
+    git(topic, "update-ref", "refs/remotes/origin/main", "HEAD")
     (topic / "service.py").unlink()
     status = radar.git_repo_status(topic, topic)
     read = parity.read
@@ -1107,3 +1114,154 @@ def test_branch_history_excludes_a_merge_only_removal(
         capsys, topic, "land-check", "--strict", "merge-only.py", expected=3
     )
     assert result["actionable_failures"][0]["rule"] == "strict.missing_target"
+
+
+@pytest.mark.parametrize(
+    "case", ["pushed", "unpushed", "ordinary", "linked", "no_line"]
+)
+def test_strict_submit_finds_removals_reachable_from_head(
+    repo: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "src").mkdir()
+    (repo / "src/keep.py").write_text("value = 1\n")
+    (repo / "src/test_keep.py").write_text("def test_keep():\n    pass\n")
+    removed = "src/other.py"
+    if case in ("ordinary", "linked"):
+        (repo / removed).touch()
+    git(repo, "add", "--", "src", "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    line = "refs/remotes/origin/main"
+    if case != "no_line":
+        # Advance only the local tracking ref to model each completed push.
+        git(
+            repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"
+        )
+        git(repo, "update-ref", line, "HEAD")
+        git(repo, "branch", "--set-upstream-to=origin/main", "main")
+    checkout = repo
+    if case == "linked":
+        checkout = repo.parent / "task"
+        git(repo, "worktree", "add", "-qb", "feature", str(checkout))
+        (checkout / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    if case not in ("ordinary", "linked"):
+        (checkout / removed).touch()
+        git(checkout, "add", "--", removed)
+        git(checkout, "commit", "-qm", "temporary source")
+        if case == "pushed":
+            git(repo, "update-ref", line, "HEAD")
+    git(checkout, "rm", "-q", "--", removed)
+    git(checkout, "commit", "-qm", "remove")
+    if case == "linked":
+        git(repo, "merge", "--ff-only", "-q", "feature")
+    if case in ("pushed", "ordinary", "linked"):
+        git(repo, "update-ref", line, "HEAD")
+    (checkout / "src/keep.py").write_text("value = 2\n")
+    git(checkout, "commit", "-qm", "edit", "--", "src/keep.py")
+    if case in ("pushed", "ordinary"):
+        git(repo, "update-ref", line, "HEAD")
+        assert git(repo, "rev-parse", "@{u}") == git(repo, "rev-parse", "HEAD")
+    _invoke(
+        capsys,
+        checkout,
+        "work",
+        "start",
+        "Example",
+        "--offline",
+        "--files",
+        "src/keep.py",
+        "--files",
+        removed,
+        expected=0,
+    )
+    result = _invoke(
+        capsys, checkout, "work", "submit", "--strict", "--no-comment", expected=0
+    )
+    report = result["land_check"]
+    assert report["missing"] == [removed] and report["receipt"]["run_tests"]
+    assert set(report["targets"]) == {removed, "src/keep.py"}
+    typo = _invoke(
+        capsys, checkout, "land-check", "--strict", "src/other.*", expected=3
+    )
+    (issue,) = typo["actionable_failures"]
+    assert issue["rule"] == "strict.missing_target" and issue["path"] == "src/other.*"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_shallow_history_explains_why_removal_is_unknown(
+    topic: Path, linked: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (topic / "older.py").touch()
+    git(topic, "add", "--", "older.py")
+    git(topic, "commit", "-qm", "add")
+    git(topic, "rm", "-q", "--", "older.py")
+    git(topic, "commit", "-qm", "remove")
+    git(topic, "commit", "--allow-empty", "-qm", "boundary")
+    (topic / ".git/shallow").write_bytes(git(topic, "rev-parse", "HEAD"))
+    checkout = topic
+    if linked:
+        checkout = topic.parent / "task"
+        git(topic, "worktree", "add", "-qb", "shallow-task", str(checkout))
+    assert git(checkout, "rev-parse", "--is-shallow-repository") == b"true\n"
+    report = _invoke(capsys, checkout, "land-check", "--strict", "older.py", expected=3)
+    (issue,) = report["actionable_failures"]
+    assert "shallow" in issue["message"] and "history" in issue["message"]
+    assert "fetch" in issue["fix"].lower()
+
+
+def test_history_timeout_is_not_a_negative_answer(
+    topic: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+
+    start = subprocess.Popen
+    timed_out: list[subprocess.Popen[Any]] = []
+
+    def launch(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        child = start(cmd, *args, **kwargs)
+        if "log" in cmd and "--diff-filter=D" in cmd:
+            communicate = child.communicate
+
+            def interrupted(*a: Any, **kw: Any):
+                if kw.get("timeout"):
+                    timed_out.append(child)
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                return communicate(*a, **kw)
+
+            monkeypatch.setattr(child, "communicate", interrupted)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    result = _invoke(capsys, topic, "land-check", "--strict", "absent.py", expected=3)
+    assert len(timed_out) == 1 and timed_out[0].returncode is not None
+    (issue,) = result["actionable_failures"]
+    assert "Git did not answer in time" in issue["message"]
+    assert "retry" in issue["fix"].lower()
+
+
+def test_signature_output_cannot_hide_a_deletion(
+    topic: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import parity
+
+    git(topic, "config", "log.showSignature", "true")
+    (topic / "signed.py").touch()
+    git(topic, "add", "--", "signed.py")
+    git(topic, "commit", "-qm", "add")
+    git(topic, "rm", "-q", "--", "signed.py")
+    git(topic, "commit", "-qm", "remove")
+    read = parity.read
+
+    def signed(root: Path, *args: str, **kwargs: Any) -> bytes:
+        answer = read(root, *args, **kwargs)
+        if args[0] == "log" and "--no-show-signature" not in args:
+            return b"signature report\n" + answer
+        return answer
+
+    monkeypatch.setattr(parity, "read", signed)
+    assert _invoke(capsys, topic, "land-check", "--strict", "signed.py", expected=0)[
+        "ok"
+    ]

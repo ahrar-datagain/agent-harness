@@ -120,25 +120,22 @@ member-prefixed mappings. To apply those mappings, also run
 
 ## Deleted paths in strict checks
 
-Strict checks accept a missing path as a deletion if the index or HEAD
-lists it, or if it existed at the branch's common ancestor with the
-landing line. A file added only to that line after the fork does not count.
-The verifier uses the same line settings as landing. Without a line,
-a linked checkout can use the main checkout's HEAD as the comparison
-point. A standalone checkout without a line uses its own HEAD and index.
-Before the first commit only the index can establish a deletion.
+Strict submission checks every declared path, even when `--files` names
+a subset. The verifier first checks the index, changes relative to HEAD
+and the comparison tree. Before the first commit only the index can
+establish a deletion. When there is one common ancestor with the landing
+line, its tree also identifies mapped tests that must be accounted for.
 
-An item can name a file added and removed again within the branch.
-For names still unconfirmed, strict checks look for the exact path in
-deletions after the unique fork, including the old name of a renamed
-file. A removal made only in a merge commit stays unconfirmed. This
-extra Git read runs once per affected repository and its cost grows
-with the branch's own history. Strict submission still checks every
-declared path, even when `--files` names a subset.
+For unresolved names the verifier searches the available history of
+`HEAD` for the exact deleted paths, including old names in renames.
+A removal can already be on the landing line. The search also works
+without a line or a unique common ancestor. It runs once per affected
+repository and its cost grows with the history reachable from `HEAD`.
+The search excludes merge commits, so a removal made only by a merge
+cannot be proved by this search. A shallow checkout can lack an earlier
+removal. Fetch the missing history before retrying. If Git times out,
+retry when the machine is less busy.
 
-If Git finds no common ancestor or several, the verifier still checks HEAD
-and the index. It refuses to guess which earlier tree could prove a
-committed deletion. Check the path and the configured landing line.
 Name individual deleted files, including any removed tests. If a mapped
 test remains in the index or comparison tree but is missing on disk,
 restore it or include its deletion in the check. A file marked

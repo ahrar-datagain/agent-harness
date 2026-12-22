@@ -30,18 +30,20 @@ def _policy_scope(ws: Path) -> tuple[Path, Path]:
     return ws, ws
 
 
-def _branch_removals(repo: Path, fork: str, unknown: set[str]) -> set[str]:
-    """Names introduced and retired after the fork can still belong to an item."""
+def _history_removals(repo: Path, unknown: set[str]) -> set[str]:
+    """Match literal names in one walk, even after a removal reaches the line."""
     deleted = parity.read(
         repo,
         "log",
         "--format=",
+        "--no-show-signature",
         "--no-diff-merges",
         "--no-renames",
+        f"-O{os.devnull}",
         "--name-only",
         "--diff-filter=D",
         "-z",
-        f"{fork}..HEAD",
+        "HEAD",
         "--",
     )
     return unknown.intersection(
@@ -66,25 +68,12 @@ def classify_missing(
         if repo in statuses:
             status = statuses[repo]
             try:
-                base = None
+                missing_line = ""
                 args: list[str] = []
                 if not status.unborn:
+                    # Keep the fork in the inventory so an unnamed, missing mapped
+                    # test stays required even if it is gone from the index too.
                     base, missing_line = parity.deletion_base(ws, repo)
-                    if missing_line:
-                        message = (
-                            f"The configured landing line {missing_line!r} is missing locally. "
-                            "A committed deletion cannot be confirmed."
-                        )
-                        fix = "Check the path and the configured line, then refresh the local ref."
-                    elif base is None:
-                        message = (
-                            "The branch and its landing line do not have exactly one common ancestor. "
-                            "A committed deletion cannot be confirmed."
-                        )
-                        fix = (
-                            "Check the path and the configured landing line. For a committed "
-                            "deletion, use a branch with a single merge base."
-                        )
                     args.append("--with-tree=" + (base or "HEAD"))
                 listing = parity.read(repo, "ls-files", "--cached", "-v", "-z", *args)
                 for entry in listing.split(b"\0"):
@@ -105,11 +94,27 @@ def classify_missing(
                     for d in status.dirty
                     if d.code.startswith("D")
                 )
-                if base and base != "HEAD" and (unknown := set(names) - tracked):
-                    tracked.update(_branch_removals(repo, base, unknown))
-            except HarnessError:
-                message = "Could not confirm the deletion in Git."
-                fix = "Check repository access and retry."
+                if not status.unborn and (unknown := set(names) - tracked):
+                    tracked.update(_history_removals(repo, unknown))
+                    message = "No non-merge commit in this checkout's history removed this file."
+                    if missing_line:
+                        message += f" The configured landing line {missing_line!r} is missing locally."
+                    if (
+                        unknown - tracked
+                        and (radar.canonical_workspace(repo) / ".git/shallow").is_file()
+                    ):
+                        message = "This shallow checkout has incomplete history. Git could not confirm the removal."
+                        fix = "Fetch the missing history and retry with the exact file path."
+            except HarnessError as exc:
+                if (
+                    exc.code == "leak_git_failed"
+                    and exc.detail.get("reason") == "timeout"
+                ):
+                    message = "Git did not answer in time to confirm the deletion."
+                    fix = "Check repository performance and retry when the machine is less busy."
+                else:
+                    message = "Could not confirm the deletion in Git."
+                    fix = "Check repository access and retry."
         for name in names:
             if name in tracked and name not in hidden:
                 removed.setdefault(repo, set()).add(name)
