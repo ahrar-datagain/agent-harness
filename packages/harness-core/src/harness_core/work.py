@@ -1100,10 +1100,32 @@ def _op_create_fields(op: Mapping[str, Any]) -> colophon_tickets.CreateFields:
     return colophon_tickets.CreateFields.from_json(op)
 
 
+def _given_project(item: Mapping[str, Any] | sqlite3.Row, given: str) -> str:
+    """The project a waiting item gets from one that was named for it: ``given`` when it has none.
+
+    An item that has a project keeps it. The same one named again is no change (empty). Another one is
+    refused by name: its create would then go somewhere else than the item says.
+    """
+    own = str(item["project_key"]).strip().upper()
+    if given and own and given != own:
+        raise HarnessError(
+            "work_item_has_project",
+            detail={"work_id": str(item["id"]), "project": own, "given": given},
+        )
+    return "" if own else given
+
+
 def _change_stored_create(
-    op: dict[str, Any], create: colophon_tickets.CreateFields
+    op: dict[str, Any],
+    create: colophon_tickets.CreateFields,
+    *,
+    description: str = "",
+    project: str = "",
 ) -> None:
     """Change what a stored create carries, in place, without moving its key or the age of its key.
+
+    ``description`` replaces the one it holds and ``project`` is for a create that has none; an empty one
+    changes nothing.
 
     The key stays because the operation's id is pinned first. The age stays because the first moment the
     create may have been sent is the same after the change as before it. That matters when a plain create
@@ -1115,6 +1137,10 @@ def _change_stored_create(
     first = _first_possible_send(op)
     _pin_op_identity(op)
     _set_create_fields(op, create)
+    if description:
+        op["description"] = description
+    if project:
+        op["project_key"] = project
     if first and op.get("op") == "create_v2":
         op["attempted_at"] = first
 
@@ -1738,7 +1764,10 @@ def start_work(
     field_check: dict[str, str] = {"state": "not_needed"}
     # Defaults that are saved for the project and that this start's create does not get: said, never silent.
     defaults_not_applied: dict[str, str] = {}
+    # What this start gives to a create that is already waiting: fields, a description, a project.
     resumed_fields: colophon_tickets.CreateFields | None = None
+    resumed_description = ""
+    resumed_project = ""
 
     if clean_ticket:
         if not resolved_proj and "-" in clean_ticket:
@@ -1828,12 +1857,17 @@ def start_work(
             # Nothing is sent from here: the saved create has its own key, and only `work sync` replays it.
             if explicit != colophon_tickets.CreateFields():
                 resumed_fields = explicit
+            resumed_description = description if description.strip() else ""
+            # Only a project that was named. One found for the folder is found again when the create is sent.
+            resumed_project = _given_project(saved_item, project_key.strip().upper())
             warning = (
                 f"This work was already started as {local_id} and is waiting for its ticket; no second "
                 "work item was made. "
                 + (
                     "Its pending create now carries what was given here. "
                     if resumed_fields is not None
+                    or resumed_description
+                    or resumed_project
                     else ""
                 )
                 + f"Next: `harness work sync`. To add fields: harness work start --work {local_id} <flags>. "
@@ -2044,19 +2078,32 @@ def start_work(
             if taken_over:
                 # After the owner is replaced, so every owner row there is by now is seen, whoever wrote it.
                 _move_ownership(conn, work_id, actor, ts)
-            if resumed_fields is not None:
+            if resumed_fields is not None or resumed_description or resumed_project:
                 live_pending = _stored_ops(existing)
                 queued = next(
                     (q for q in live_pending if q.get("op") in _CREATE_OPS), None
                 )
-                if queued is not None:
-                    _change_stored_create(
-                        queued, resumed_fields.over(_op_create_fields(queued))
+                if queued is None:
+                    # Its create went out since this start read it. What was given here has nowhere to go,
+                    # so the start is refused and saves nothing; it is not dropped.
+                    raise HarnessError(
+                        "work_no_pending_create", detail={"work_id": work_id}
                     )
-                    conn.execute(
-                        "UPDATE work_items SET pending_sync_json=?, synced=0 WHERE id=?",
-                        (_ops_json(live_pending), work_id),
-                    )
+                # Read again: another command can have given the item a project since.
+                resumed_project = _given_project(existing, resumed_project)
+                _change_stored_create(
+                    queued,
+                    (resumed_fields or colophon_tickets.CreateFields()).over(
+                        _op_create_fields(queued)
+                    ),
+                    description=resumed_description,
+                    project=resumed_project,
+                )
+                conn.execute(
+                    "UPDATE work_items SET pending_sync_json=?, synced=0, "
+                    "project_key=CASE WHEN project_key='' THEN ? ELSE project_key END WHERE id=?",
+                    (_ops_json(live_pending), resumed_project, work_id),
+                )
         else:
             if saved_item is not None:
                 # The saved item this start meant to continue is gone; never invent one without its create.
@@ -2174,6 +2221,8 @@ def complete_pending_create(
     assignee: str = "",
     labels: Sequence[str] = (),
     fields: Sequence[tuple[str, str]] = (),
+    description: str = "",
+    project_key: str = "",
     ticket_key: str = "",
     new_ticket: bool = False,
     allow_cross_thread: bool = False,
@@ -2184,9 +2233,11 @@ def complete_pending_create(
     """Change what a work item's pending create will send, bind the item to a ticket that already exists, or
     confirm that a new ticket should be made.
 
-    It never makes a second work item. Adding a type, fields, a parent, an assignee or labels rewrites the
-    pending create in place: the operation's id stays, so the idempotency key stays. ``new_ticket`` is the one
-    deliberate exception: it gives the create a new id, for a create whose old key Colophon may have forgotten.
+    It never makes a second work item. Adding a type, fields, a parent, an assignee, labels or a description
+    rewrites the pending create in place: the operation's id stays, so the idempotency key stays. ``new_ticket``
+    is the one deliberate exception: it gives the create a new id, for a create whose old key Colophon may have
+    forgotten. ``project_key`` is for an item saved without a project; another one than the item has is refused.
+    With ``ticket_key`` the ticket decides the project.
 
     Like every other item command it acts for the item's owner, under any of its IDs; anyone else passes
     ``allow_cross_thread`` on purpose. The event records who did it either way.
@@ -2204,8 +2255,13 @@ def complete_pending_create(
         fields=fields,
     )
     _screen_create_fields(explicit, ruleset)
-    changes = explicit != colophon_tickets.CreateFields()
+    colophon_tickets.ensure_no_leaks([("description", description)], ruleset=ruleset)
+    new_description = description if description.strip() else ""
+    changes = explicit != colophon_tickets.CreateFields() or bool(new_description)
     clean_ticket = ticket_key.strip().upper()
+    named_project = "" if clean_ticket else project_key.strip().upper()
+    if named_project and not colophon_tickets.PROJECT_KEY_RE.fullmatch(named_project):
+        raise HarnessError("invalid_project_key", detail={"project": project_key})
     if clean_ticket and not colophon_tickets.ISSUE_KEY_RE.fullmatch(clean_ticket):
         raise HarnessError(
             "work_ticket_invalid", detail={"reason": "expected_issue_key"}
@@ -2213,7 +2269,7 @@ def complete_pending_create(
     if clean_ticket and (changes or new_ticket):
         # Binding uses the ticket as it is; fields for it are edited in Colophon, not through a create.
         raise HarnessError("work_bind_takes_no_fields")
-    if not (clean_ticket or changes or new_ticket):
+    if not (clean_ticket or changes or new_ticket or named_project):
         raise HarnessError("work_nothing_to_change")
 
     with open_db(config, ws, write=False) as ro_conn:
@@ -2230,6 +2286,9 @@ def complete_pending_create(
         )
         saved_col_ws = _read_meta(ro_conn).get("colophon_workspace_id", "")
     clean_id = str(found["id"])
+    fills_project = bool(_given_project(found, named_project))
+    if not (clean_ticket or changes or new_ticket or fills_project):
+        raise HarnessError("work_nothing_to_change")
 
     warning = ""
     bound_title = ""
@@ -2304,8 +2363,14 @@ def complete_pending_create(
             action = "bound"
         else:
             _pin_op_identity(op)
-            if changes:
-                _change_stored_create(op, explicit.over(_op_create_fields(op)))
+            filled = _given_project(item, named_project)
+            if changes or filled:
+                _change_stored_create(
+                    op,
+                    explicit.over(_op_create_fields(op)),
+                    description=new_description,
+                    project=filled,
+                )
             if new_ticket:
                 op["op_id"] = _idempotency_key(
                     f"op-create-again:{clean_id}:{op['op_id']}:{ts}"
@@ -2314,8 +2379,9 @@ def complete_pending_create(
                 op.pop("attempted_at", None)
                 op.pop("idempotency_key", None)
             conn.execute(
-                "UPDATE work_items SET pending_sync_json=?, synced=0, version=version + 1, updated_at=? WHERE id=?",
-                (_ops_json(pending), ts, clean_id),
+                "UPDATE work_items SET pending_sync_json=?, synced=0, version=version + 1, updated_at=?, "
+                "project_key=CASE WHEN project_key='' THEN ? ELSE project_key END WHERE id=?",
+                (_ops_json(pending), ts, filled, clean_id),
             )
             action = "new_key" if new_ticket else "updated"
         _record_other_thread(

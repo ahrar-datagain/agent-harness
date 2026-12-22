@@ -3036,3 +3036,231 @@ def test_a_start_reads_the_settings_as_often_with_a_thousand_defaults_as_with_no
         create_defaults=colophon_tickets.create_fields(labels=["triage"]),
     )
     assert started("With a thousand", 300) == none
+
+
+# ------------------------------ what a start is given reaches its create, or is refused by name
+
+NEEDS_EVERYTHING: dict[str, Any] = {
+    "project": {"key": "OTHER"},
+    "issue_types": [
+        {"id": "task", "name": "Task", "level": 0, "subtask": False, "required": []},
+        {
+            "id": "report",
+            "name": "Report",
+            "level": 0,
+            "subtask": False,
+            "required": ["description"],
+        },
+        {
+            "id": "all",
+            "name": "All",
+            "level": 0,
+            "subtask": False,
+            "required": ["description", "parent", "assignee", "labels", "priority"]
+            + ["severity"],
+        },
+    ],
+    "fields": [{"id": "severity", "name": "Severity", "type": "text"}],
+}
+
+
+def _request(state_file: Path) -> dict[str, Any]:
+    return dict(_state(state_file)["creates"][-1]["request"])
+
+
+def _waits(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    actor: radar.Actor,
+    now: int | None = 1000,
+    **given: Any,
+) -> str:
+    """An item of this caller that waits for its ticket, started offline as ``Later``.
+
+    ``now=None`` for one that a typed command sends: a create from 1970 is too old for it to send again.
+    """
+    started = work.start_work(
+        cfg, ws, actor, title="Later", offline=True, now=now, **given
+    )
+    return str(started["item"]["id"])
+
+
+def test_a_missing_description_is_completed_with_the_command_the_hint_names(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _set(state_file, config={"OTHER": NEEDS_EVERYTHING})
+    work_id = _waits(cfg, ws, actor, None, project_key="OTHER", issue_type="Report")
+    out = _typed(ws, capsys, "sync", status=3)
+    assert "reason: a Report needs description\n" in out
+    assert "    description: --description <text>\n" in out
+    (before,) = _pending_ops(cfg, ws, work_id)
+    _typed(ws, capsys, "start", "--work", work_id, "--description", "What was seen")
+    (after,) = _pending_ops(cfg, ws, work_id)
+    # The same request to Colophon, completed: its identity and its age did not move.
+    assert after == {**before, "description": "What was seen"}
+    _typed(ws, capsys, "sync")
+    assert _request(state_file)["description"] == "What was seen"
+    assert _made(state_file) == ["OTHER-1"]
+
+
+def test_a_repeated_start_gives_its_description_to_the_create_that_waits(
+    env: Env,
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    work_id = _waits(cfg, ws, actor, project_key="OTHER", description="First words")
+    again = work.start_work(
+        cfg, ws, actor, title="Later", description="Better words", now=1100
+    )
+    assert again["resumed"] is True and again["item"]["id"] == work_id
+    assert "now carries what was given here" in again["warning"]
+    # A start that gives none, or only spaces, leaves the one there is and claims nothing.
+    for nothing in ("", "  \n"):
+        repeated = work.start_work(
+            cfg, ws, actor, title="Later", description=nothing, now=1200
+        )
+        assert "now carries" not in repeated["warning"]
+    work.sync_work(cfg, ws, actor, refresh_remote=False, now=1300)
+    assert _request(state_file)["description"] == "Better words"
+    assert _made(state_file) == ["OTHER-1"]
+
+
+@pytest.mark.parametrize("road", ["the_same_title_again", "start_work_id"])
+def test_a_project_named_for_an_item_saved_without_one_is_the_items_and_its_creates(
+    env: Env, capsys: pytest.CaptureFixture[str], road: str
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    work_id = _waits(cfg, ws, actor)
+    assert _item(cfg, ws, work_id)["project_key"] == ""
+    which = ("Later",) if road == "the_same_title_again" else ("--work", work_id)
+    _typed(ws, capsys, "start", *which)
+    (op,) = _pending_ops(cfg, ws, work_id)
+    assert (_item(cfg, ws, work_id)["project_key"], op["project_key"]) == ("OTHER",) * 2
+    # The folder's own project changes later; the item goes where it was told to go.
+    work.configure(cfg, ws, project_key="DEMO")
+    work.sync_work(cfg, ws, actor, refresh_remote=False, now=1300)
+    assert _made(state_file) == ["OTHER-1"]
+
+
+def test_another_project_than_the_waiting_item_has_is_refused_by_name(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _fake_bin, _state_file = env
+    work_id = _waits(cfg, ws, actor, project_key="DEMO")
+    before = _item(cfg, ws, work_id)
+    argv = ["work", "--workspace", str(ws), "--project", "OTHER", "start"]
+    assert harness_cli.main([*argv, "--work", work_id, "--labels", "web"]) == 1
+    error = capsys.readouterr().err
+    assert "code=work_item_has_project" in error
+    assert "project=DEMO" in error and "given=OTHER" in error
+    # The item's own project named again is no change, and with nothing else there is nothing to do.
+    with pytest.raises(HarnessError) as caught:
+        work.complete_pending_create(
+            cfg, ws, actor, work_id=work_id, project_key="demo"
+        )
+    assert caught.value.code == "work_nothing_to_change"
+    with pytest.raises(HarnessError) as caught:
+        work.complete_pending_create(
+            cfg, ws, actor, work_id=work_id, project_key="not a key"
+        )
+    assert caught.value.code == "invalid_project_key"
+    assert _item(cfg, ws, work_id) == before
+
+
+def test_a_description_for_a_pending_create_passes_the_leak_screen(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, _state_file = env
+    work_id = _waits(cfg, ws, actor, project_key="OTHER")
+    before = _item(cfg, ws, work_id)
+    with pytest.raises(HarnessError) as caught:
+        work.complete_pending_create(
+            cfg, ws, actor, work_id=work_id, description=f"holds {FAKE_SECRET}"
+        )
+    assert caught.value.code == "work_leak_detected"
+    assert caught.value.detail["field"] == "description"
+    # A bind uses the ticket as it is, so a description has nowhere to go there either.
+    with pytest.raises(HarnessError) as caught:
+        work.complete_pending_create(
+            cfg, ws, actor, work_id=work_id, ticket_key="OTHER-9", description="Words"
+        )
+    assert caught.value.code == "work_bind_takes_no_fields"
+    assert _item(cfg, ws, work_id) == before
+
+
+def test_a_start_whose_saved_create_was_sent_meanwhile_does_not_drop_what_it_was_given(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    work_id = _waits(cfg, ws, actor, project_key="OTHER")
+    real_whoami = colophon_tickets.whoami
+
+    def a_sync_runs_first(
+        *, binary: str | None = None
+    ) -> colophon_tickets.ColophonStatus:
+        # Between the start's read of the saved item and its own write.
+        monkeypatch.setattr(colophon_tickets, "whoami", real_whoami)
+        work.sync_work(cfg, ws, actor, refresh_remote=False, now=1100)
+        return real_whoami(binary=binary)
+
+    monkeypatch.setattr(colophon_tickets, "whoami", a_sync_runs_first)
+    with pytest.raises(HarnessError) as caught:
+        work.start_work(cfg, ws, actor, title="Later", description="Too late", now=1101)
+    assert caught.value.code == "work_no_pending_create"
+    # The ticket the sync made stands, and the refused start changed nothing on the item.
+    assert _made(state_file) == ["OTHER-1"]
+    assert _item(cfg, ws, work_id)["updated_at"] == 1100
+
+
+def test_every_flag_a_hint_names_is_one_the_named_command_takes(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _set(state_file, config={"OTHER": NEEDS_EVERYTHING})
+    work_id = _waits(cfg, ws, actor, None, project_key="OTHER", issue_type="All")
+    out = _typed(ws, capsys, "sync", status=3)
+    hints = [line.strip() for line in out.splitlines() if ": --" in line]
+    assert len(hints) == 6
+    values = {"<KEY>": "OTHER-7", "me|<email>": "me", "<name>": "high"} | {
+        "<text>": "Words",
+        "a,b": "a,b",
+        "severity=<value>": "severity=low",
+    }
+    for hint in hints:
+        # "parent: --parent <KEY> (default: harness work config --project OTHER --default-parent <KEY>)"
+        flag, _, value = hint.split(": ", 1)[1].split(" (default: ")[0].partition(" ")
+        _typed(ws, capsys, "start", "--work", work_id, flag, values[value])
+        if " (default: " in hint:
+            command = hint.split(" (default: ")[1].split(")")[0]
+            assert command.startswith("harness work config --project OTHER --default-")
+            option, _, value = command.split("--project OTHER ")[1].partition(" ")
+            _typed(ws, capsys, "config", option, values[value])
+    _typed(ws, capsys, "sync")
+    sent = _request(state_file)
+    assert (sent["parent"], sent["assignee"], sent["labels"]) == (
+        "OTHER-7",
+        "me",
+        "a,b",
+    )
+    assert (sent["priority"], sent["description"]) == ("high", "Words")
+    assert sent["fields"] == {"severity": "low"}
+
+
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        (("A title",), "a title"),
+        (("--files", "a.py"), "--files"),
+        (("--offline",), "--offline"),
+    ],
+    ids=["title", "files", "offline"],
+)
+def test_what_start_work_id_does_not_take_is_refused_by_name(
+    env: Env,
+    capsys: pytest.CaptureFixture[str],
+    given: tuple[str, ...],
+    named: str,
+) -> None:
+    cfg, ws, actor, _fake_bin, _state_file = env
+    work_id = _waits(cfg, ws, actor, project_key="OTHER")
+    argv = ["work", "--workspace", str(ws), "start", "--work", work_id, *given]
+    assert harness_cli.main(argv) == 2
+    assert f"does not take {named}. It takes" in capsys.readouterr().err

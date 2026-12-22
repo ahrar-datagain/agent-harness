@@ -162,10 +162,15 @@ harness work sync
 ```
 
 It adds to the pending create and never makes a second work item. The create keeps its idempotency key:
-the key comes from the work item's id and the operation's id, and neither changes.
+the key comes from the work item's id and the operation's id, and neither changes. It takes every flag a
+create can carry, and so every flag a hint names. `--description` replaces the description the create holds.
+`--project` is for an item that was saved without a project; for an item that has another one the command
+ends with `work_item_has_project` and changes nothing. With `--ticket` the ticket decides the project.
 
 Running `harness work start "<the same title>"` again does the same thing: it finds the saved item, sends
-nothing, adds any flags to the pending create, and says so. The caller is recognised under every ID it is
+nothing, adds what was given (flags, a description, a project for an item that has none) to the pending
+create, and says so. If a sync sent that create in the meantime, a start that gives something ends with
+`work_no_pending_create` and saves nothing, instead of dropping it. The caller is recognised under every ID it is
 known by (a host thread and its native session are one caller), so starting again under the other ID still
 finds the item. For separate work, start it under a different title.
 

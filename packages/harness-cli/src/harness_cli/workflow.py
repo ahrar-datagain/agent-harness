@@ -1922,10 +1922,20 @@ def _run_work(
         return 0
 
     if action == "start" and opts.resume_work:
-        if opts.title or opts.files or opts.description or opts.offline:
+        not_taken = [
+            name
+            for name, given in (
+                ("a title", opts.title),
+                ("--files", opts.files),
+                ("--offline", opts.offline),
+            )
+            if given
+        ]
+        if not_taken:
             cli.error(
-                "--work changes a pending create: it takes --type, --priority, --parent, --assignee, "
-                "--labels, --field, --ticket, --new-ticket or --allow-cross-thread, and nothing else."
+                f"--work changes a pending create and does not take {' or '.join(not_taken)}. It takes "
+                "--type, --priority, --parent, --assignee, --labels, --field, --description, --ticket, "
+                "--new-ticket and --allow-cross-thread, and --project for an item saved without one."
             )
         res = _ticket_call(
             action,
@@ -1942,6 +1952,8 @@ def _run_work(
                 assignee=opts.assignee,
                 labels=_split_csv(opts.labels),
                 fields=colophon_tickets.parse_field_pairs(opts.field or ()),
+                description=opts.description,
+                project_key=project_key,
                 ticket_key=opts.ticket,
                 new_ticket=opts.new_ticket,
                 allow_cross_thread=opts.allow_cross_thread,
