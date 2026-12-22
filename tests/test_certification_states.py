@@ -584,6 +584,24 @@ def test_the_commands_an_item_without_files_is_told_are_ones_it_can_run(
     ), closed["reasons"]
 
 
+def _picture(group: Path) -> dict[str, Any]:
+    """One screenshot on disk, as a capture or a walkthrough names it."""
+    # A two-pixel-square RGB screenshot, so the on-disk check has a real file.
+    png = group.parent / "shot.png"
+    png.write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73"
+            "0000000b49444154789c6360400600000e0001a99173b10000000049454e44ae426082"
+        )
+    )
+    return {
+        "path": str(png),
+        "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
+        "kind": "fold",
+        "viewport": "2x2",
+    }
+
+
 def _walked(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -596,20 +614,7 @@ def _walked(
 
     `reported` is what else that deployment says of itself.
     """
-    # A two-pixel-square RGB screenshot, so the on-disk check has a real file.
-    png = group.parent / "shot.png"
-    png.write_bytes(
-        bytes.fromhex(
-            "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73"
-            "0000000b49444154789c6360400600000e0001a99173b10000000049454e44ae426082"
-        )
-    )
-    shot = {
-        "path": str(png),
-        "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
-        "kind": "fold",
-        "viewport": "2x2",
-    }
+    shot = _picture(group)
     started = receipts.save_walkthrough_receipt(
         cfg,
         group,
@@ -1777,6 +1782,81 @@ def test_no_review_is_said_to_count_for_an_item_outside_every_repository(
     said = packet["item_evaluation"]
     assert packet["dispatch_id"] and not said["can_count"]
     assert said["code"] == "item_file_in_no_repository", said
+
+
+@pytest.mark.parametrize("asked", ["--visual", "--visual-receipt", "both"])
+def test_a_review_of_screenshots_is_routed_as_if_no_item_were_named(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path, asked: str
+) -> None:
+    assert review_catalog.is_dir()
+    # A codex thread owns the item, a claude thread took the pictures, and the workspace
+    # allows no third family. The pictures can go to codex: they evaluate no item.
+    _settings(group, ONLY_TWO)
+    wid = _open_item(cfg, group, "A page")
+    url = "http://127.0.0.1:4173"
+    seen = receipts.save_visual_receipt(
+        cfg,
+        group,
+        LEAD,
+        fingerprint=receipts.compute_tree_fingerprint(group, TARGET),
+        base_url=url,
+        routes=["/"],
+        captures=[
+            {
+                "route": "/",
+                "viewport": "2x2",
+                "requested_url": f"{url}/",
+                "final_url": f"{url}/",
+                "status_code": 200,
+                "ok": True,
+                "screenshots": [_picture(group)],
+                "source": "browser",
+            }
+        ],
+        ok=True,
+    )["visual_id"]
+    how: dict[str, Any] = {}
+    if asked != "--visual-receipt":
+        how["force_visual"] = True
+    if asked != "--visual":
+        how["visual_receipt_id"] = seen
+
+    def packet(wid: str = "") -> dict[str, Any]:
+        return consult.build_consult_packet(
+            cfg,
+            group,
+            LEAD,
+            raw_paths=TARGET,
+            author_provider="claude",
+            author_model=MODEL,
+            work_id=wid,
+            **how,
+        )
+
+    named = packet(wid)
+    assert named["selection"]["target"] == packet()["selection"]["target"]
+    assert named["selection"]["reviewer_provider"] == "codex"
+    assert named["dispatch"]["kind"] == "visual"
+    said = named["item_evaluation"]
+    assert (said["code"], said["can_count"]) == ("screenshot_review", False)
+    # What the command prints for the reviewer records the verdict.
+    recorded = receipts.record_visual_review(
+        cfg,
+        group,
+        visual_id=seen,
+        verdict="pass",
+        reviewer_provider="codex",
+        reviewer_model=named["selection"]["reviewer_model"],
+        author_provider="claude",
+        reviewer_thread="fresh",
+        reviewer_run_id="run-pictures",
+        caller_thread="fresh",
+        caller_provider="codex",
+        dispatch_id=named["dispatch_id"],
+        summary="It looks right",
+        require_independent=True,
+    )
+    assert recorded["review_verdict"] == "pass"
 
 
 def test_a_review_with_several_open_items_is_for_the_one_its_paths_belong_to(

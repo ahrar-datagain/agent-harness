@@ -132,7 +132,8 @@ under `item_evaluation` (`can_count`, `code`, `note`). A pass is not counted whe
 producer's family, where the paths leave out a file of the item or the item names none, where the
 review is of screenshots, where the workspace requires a walkthrough, or where no assignment binds a
 verdict to the review. The last is so when the caller's own model is not known: name it with
-`--author-model`.
+`--author-model`. A review of screenshots evaluates no item, so the item's producers do not decide who
+gets it.
 
 A verdict is about all the paths given, taken together, and the close looks for one about the item's
 own files. So a pass is not counted either where the paths reach beyond them into another repository,

@@ -995,6 +995,18 @@ def _route_for_item(
     }
 
 
+def _said_of_a_pass(work_id: str) -> dict[str, Any]:
+    """What `item_evaluation` holds before anything speaks against a pass."""
+    return {
+        "work_id": work_id,
+        "can_count": True,
+        "code": "",
+        "excluded_families": [],
+        "family_unknown": "",
+        "note": "",
+    }
+
+
 def _judged_apart(
     workspace: Path,
     item: Mapping[str, Any],
@@ -1366,20 +1378,27 @@ def build_consult_packet(
     # A code review counts as an item's evaluation only when its reviewer is an
     # independent judge of that item. The close asks the item's producers; so does
     # the router, so that a review is not sent to a reviewer whose pass cannot count.
+    # A review of screenshots evaluates no item, whoever gives it: the item's producers
+    # have no say in who looks at them.
+    pictures = bool(force_visual or visual_receipt_id.strip())
     judged = (
         cast(dict[str, Any], contract_spec_ctx["item"])
         if mode == "review" and contract_spec_ctx
         else None
     )
-    item_judges = work.item_producers(config, ws, eff_work_id) if judged else None
+    item_judges = (
+        work.item_producers(config, ws, eff_work_id)
+        if judged and not pictures
+        else None
+    )
     item_evaluation: dict[str, Any] | None = None
+    if judged and pictures:
+        item_evaluation = _said_of_a_pass(eff_work_id)
     if no_item:
         item_evaluation = {
-            "work_id": "",
+            **_said_of_a_pass(""),
             "can_count": False,
             "code": "item_unclear",
-            "excluded_families": [],
-            "family_unknown": "",
             "note": no_item,
         }
     if item_judges is not None:
@@ -2075,7 +2094,7 @@ def build_consult_packet(
             item_evaluation,
             judged,
             targets,
-            screenshots=bool(force_visual or visual_receipt_id.strip())
+            screenshots=pictures
             or (dispatch_fields is not None and dispatch_fields["kind"] != "review"),
             assignment=dispatch_record,
             unbound="The brief was withheld by the leak screen."
