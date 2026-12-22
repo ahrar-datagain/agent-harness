@@ -2089,3 +2089,15 @@ def test_a_branch_cannot_replace_the_policy_approval_source(
     approved = proof_plan.approved_settings(repo, [repo])[repo]
     assert approved.revision == trusted
     assert approved.policy and approved.policy.mappings == {"service.py": ("other.py",)}
+
+
+def test_an_upstream_of_main_precedes_qa_but_qa_remains_a_fallback(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    _approved_root(repo)
+    git(repo, "update-ref", "refs/remotes/origin/qa", "HEAD^")
+    assert proof_plan.approved_settings(repo, [repo])[repo].line == "origin/qa"
+    git(repo, "branch", "--set-upstream-to=origin/main", "main")
+    choice = proof_plan.approved_settings(repo, [repo])[repo]
+    assert choice.line == "origin/main" and choice.policy
+    assert choice.policy.mappings == {"service.py": ("other.py",)}

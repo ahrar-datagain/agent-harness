@@ -28,6 +28,9 @@ PROTECTED_BRANCHES = frozenset(
     {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
 )
 REMOTE = "refs/remotes/"
+FALLBACK_LINES = tuple(
+    REMOTE + name for name in ("origin/qa", "origin/main", "origin/master")
+)
 DEFAULT_REGENERABLE_DIRS = (
     ".venv",
     "__pycache__",
@@ -610,9 +613,9 @@ def resolve_line(
     upstream = upstreams.get(root_ref, "")
     if upstream.startswith(REMOTE) and upstream in refs:
         return upstream, "upstream"
-    for name in ("origin/qa", "origin/main", "origin/master"):
-        if REMOTE + name in refs:
-            return REMOTE + name, "fallback"
+    for line in FALLBACK_LINES:
+        if line in refs:
+            return line, "fallback"
     return None, "missing"
 
 

@@ -75,11 +75,19 @@ the member's file for both execution and proof. Changes there have no
 history or approval from a landing line, so keep the settings in a repository
 or accept that limitation.
 
-To establish the line, verification uses the cached fallback (`origin/qa`, `origin/main`, then `origin/master`) or the remote's
-recorded default branch. A feature branch cannot approve its own changes by
-setting an upstream or editing the working file. Only the settings committed
-on the trusted line may redirect verification to another cached line. Local
-repositories with no remote refs use their own HEAD.
+Verification trusts `origin/qa`, `origin/main` and `origin/master`. Keep
+`qa` reserved for integration, since pushing a branch with that name makes
+it a trusted line. If the root checkout follows one of the three, that
+upstream wins. The recorded default of `origin` is also trusted. Otherwise
+the fallback order is `origin/qa`, `origin/main`, `origin/master`, then the
+recorded default. Another remote's default counts only when it is the sole
+remote. Without remote branches the order is local `main`, `master`, then
+`HEAD`.
+
+Only the settings committed on the trusted line may redirect verification
+to another cached line. If that line has no settings, the first policy
+still applies. Editing the working file or pushing an ordinary feature
+branch with its own upstream cannot select the policy.
 
 If remote branches exist but Git cannot identify the line, run
 `git remote set-head origin --auto` in the owning repository and retry.

@@ -194,7 +194,10 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
                 upstream, head = tracking, sha
     fallback, _ = parity.resolve_line(refs, {}, "", "")
     line = fallback or defaults.get(parity.REMOTE + "origin")
-    if upstream and upstream == defaults.get(parity.REMOTE + "origin"):
+    if upstream in refs and (
+        upstream in parity.FALLBACK_LINES
+        or upstream == defaults.get(parity.REMOTE + "origin")
+    ):
         line = upstream
     if not line and defaults:
         remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
