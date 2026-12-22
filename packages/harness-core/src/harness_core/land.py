@@ -1865,7 +1865,6 @@ def land_branch(
     new = len(fresh)
     shown_files = changed_files if new else []
     if new and predicted_tree_sha and target_sha != merge_base:
-        # The receipts of the source stay bound to `changed_files`, all it ever changed.
         shown_files = [
             os.fsdecode(name)
             for name in parity.read(
@@ -1875,6 +1874,9 @@ def land_branch(
             ).split(b"\0")
             if name
         ]
+        # A source that took back what was landed changes the root and not its own fork.
+        # The checks ask about both, so a receipt of all it ever changed still counts.
+        changed_files = sorted({*changed_files, *shown_files})
     migrations = _inspect_range_migrations(repo, base, source_sha, target_sha)
 
     # Use commit objects, including intermediate revisions and their before-images.
@@ -1902,9 +1904,13 @@ def land_branch(
             if h.pattern_id != "scan.object_missing"
         ]
 
-    # Preview and apply both inspect the exact candidate commit.
+    # The files as the root would have them. Revisions that are chained again only in the
+    # candidate are read in the source: in the tree before that they have two heads.
+    left = source_sha if migrations["rechain_needed"] else predicted_tree_sha
     sensor_findings, sensor_scan_error = (
-        ([], "") if absent else _scan_commit_sensors(repo, source_sha, changed_files)
+        ([], "")
+        if absent
+        else _scan_commit_sensors(repo, left or source_sha, shown_files)
     )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.
@@ -2075,7 +2081,7 @@ def land_branch(
         caller_drift = routes.check_route_callers(
             ws,
             backend_repo=repo_key,
-            backend_ref=source_sha,
+            backend_ref=predicted_tree_sha or source_sha,
             base_ref=target_ref,
         )
         broken = cast(list[dict[str, Any]], caller_drift.get("broken_callers", []))

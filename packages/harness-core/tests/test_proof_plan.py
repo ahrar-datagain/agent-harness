@@ -1450,6 +1450,60 @@ def test_a_receipt_of_all_a_source_changed_counts_after_a_part_of_it_landed(
     assert report["changed_files"] == ["service.py"] and report["ahead"] == 1
 
 
+LOOP = "def read(db, rows):\n    for row in rows:\n        db.execute(row)\n"
+
+
+@pytest.mark.parametrize("more", [False, True], ids=["nothing else", "and more"])
+def test_what_a_source_takes_back_is_judged_like_all_that_changes_on_the_root(
+    repo: Path, more: bool
+) -> None:
+    from harness_core import land
+
+    cfg, actor = paths.resolve(), radar.current_actor()
+    linked = repo.parent / "task"
+    (repo / "reader.py").write_text(LOOP)
+    git(repo, "add", "--", "reader.py")
+    git(repo, "commit", "-qm", "reader")
+    git(repo, "worktree", "add", "-qb", "topic", str(linked))
+    (linked / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (linked / "service.py").write_text("value = 1  # one\n")
+    (linked / "reader.py").write_text("def read(db, rows):\n    db.execute(rows)\n")
+    git(linked, "commit", "-qm", "one", "--", "service.py", "reader.py")
+    (repo / "other.txt").write_text("the root goes on\n")
+    git(repo, "add", "--", "other.txt")
+    git(repo, "commit", "-qm", "other")
+    first = land.land_branch(cfg, repo, actor, "topic", apply=True, cleanup=False)
+    assert first["applied"], first
+    # Now the source is what it was at its fork, and the root is not.
+    git(linked, "revert", "--no-edit", "HEAD")
+    comes = ["reader.py", "service.py"]
+    if more:
+        (linked / "one.py").write_text("ONE = 1\n")
+        git(linked, "add", "--", "one.py")
+        git(linked, "commit", "-qm", "two")
+        comes.insert(0, "one.py")
+    found = land.land_branch(cfg, repo, actor, "topic")
+    assert found["changed_files"] == comes and found["verdict"] == "BLOCKED", found
+    assert {row["path"] for row in found["sensor_findings"]} == {"reader.py"}
+
+    (linked / "reader.py").write_text("def read(db, rows):\n    return rows\n")
+    git(linked, "commit", "-qm", "fixed", "--", "reader.py")
+    if more:
+        # A receipt of a part of it is none.
+        _run(linked, "service.py")
+    git(repo, "worktree", "remove", "--force", str(linked))
+    asked = land.land_branch(cfg, repo, actor, "topic", run_tests=True, apply=True)
+    assert asked["verdict"] == "BLOCKED" and not asked["applied"], asked
+    assert f"covering {len(comes)} changed file(s)" in " ".join(asked["reasons"])
+
+    git(repo, "worktree", "add", "-q", str(linked), "topic")
+    (linked / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    row = _run(linked, *comes)
+    report = land.land_branch(cfg, repo, actor, "topic", run_tests=True)
+    assert report["verdict"] == "READY", report["reasons"]
+    assert report["receipt"]["receipt_id"] == row["receipt_id"]
+
+
 def test_plain_parent_cannot_hide_a_committed_member_policy(repo: Path) -> None:
     from harness_core import proof_plan
 
