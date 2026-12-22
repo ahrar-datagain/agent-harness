@@ -78,7 +78,11 @@ def said(checkout: Path, provider: str = "claude") -> dict[str, str]:
         ),
     ]
     assert all(pack["ok"] for pack in packs), packs
-    checks = onboarding._notes_checks(checkout, config)  # pyright: ignore[reportPrivateUsage]
+    checks = [
+        check
+        for check in onboarding.workspace_checks(checkout, config)
+        if check.code == "workspace.notes"
+    ]
     return {
         "brief": brief,
         "work handoff": packs[0]["markdown"],
