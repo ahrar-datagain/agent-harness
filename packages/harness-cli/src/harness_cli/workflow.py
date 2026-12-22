@@ -1236,6 +1236,18 @@ _CLOSE_STATES = (
 )
 
 
+def _defaults_without_workspace(project: str, command: str) -> str:
+    """What `work config` and `work start` both say about create defaults that no create uses.
+
+    One sentence with the command to run for that project. It holds none of the defaults' values, so it can
+    be pasted into a ticket or a hand-off.
+    """
+    return (
+        f"The create defaults saved for {project} have no Colophon workspace on them, so no create uses "
+        f"them. Save them again while signed in to Colophon (`colophon login`): {command}"
+    )
+
+
 def _approver_refused(exc: HarnessError, as_json: bool) -> int:
     """A person reads the sentence. A script reads the tokens."""
     if "caller_was" not in exc.detail:
@@ -1896,6 +1908,17 @@ def _run_work(
             print(json.dumps({"workspace": str(ws), "settings": saved}, indent=2))
         else:
             print(f"work config ({ws.name}): {saved or '(defaults)'}")
+            for name, there in cast(
+                dict[str, str], saved.get(work.DEFAULTS_MOVED) or {}
+            ).items():
+                print(
+                    f"  The create defaults of {name} are now saved for Colophon workspace {there} "
+                    "and are used for creates there."
+                )
+            for name, command in cast(
+                dict[str, str], saved.get(work.DEFAULTS_NOT_USED) or {}
+            ).items():
+                print(f"  ! {_defaults_without_workspace(name, command)}")
         return 0
 
     if action == "start" and opts.resume_work:
@@ -1978,6 +2001,19 @@ def _run_work(
             )
             if res.get("warning"):
                 print(f"  note: {res['warning']}")
+            passed_over = cast(dict[str, str], res.get("defaults_not_applied") or {})
+            if passed_over.get("reason") == "saved_without_workspace":
+                print(
+                    "  note: "
+                    + _defaults_without_workspace(
+                        passed_over["project"], passed_over["command"]
+                    )
+                )
+            elif passed_over:
+                print(
+                    f"  note: The create defaults saved for {passed_over['project']} were not applied: "
+                    "they belong to another Colophon workspace than the one this create goes to."
+                )
             checked = cast(dict[str, str], res.get("field_check") or {})
             if checked.get("state") == "skipped":
                 print(

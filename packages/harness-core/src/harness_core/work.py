@@ -552,12 +552,21 @@ def configure(
     create_defaults: colophon_tickets.CreateFields | None = None,
     clear_create_defaults: bool = False,
     ruleset: leak.Ruleset | None = None,
+    colophon_bin: str | None = None,
 ) -> dict[str, Any]:
     """Save workspace-level work settings: project key, default landing transition, and what a create in one
     project carries by default. Returns the settings as they may be shown (`_shown_settings`).
 
     Create defaults belong to a project, because a field of one project is unknown in another. With them,
     ``project_key`` names whose defaults change and leaves the workspace's own project as it is.
+
+    They belong to one ticket workspace too: a parent, a field or a person of one is nothing in another.
+    They are saved for the ticket workspace this store is bound to. A store bound to none yet is asked once
+    which one is signed in, before the write opens. With neither they are saved with no workspace on them,
+    which no create uses, and the result says so (`DEFAULTS_NOT_USED`). Any save for a project while a
+    workspace is known takes along what that project had without one, and says once that it did
+    (`DEFAULTS_MOVED`). Clearing removes all a project has here, whatever ticket workspace is on it: a
+    default for a workspace this folder is not bound to could otherwise never be removed.
     """
     changing_defaults = create_defaults is not None or clear_create_defaults
     clean = ""
@@ -572,6 +581,16 @@ def configure(
         pairs.append(("project_key", clean))
     if land_transition is not None:
         pairs.append(("land_transition", land_transition.strip()))
+    signed_in = ""
+    if create_defaults is not None:
+        with open_db(config, workspace, write=False) as ro_conn:
+            bound = _read_meta(ro_conn).get("colophon_workspace_id", "").strip()
+        if not bound:
+            # Asked before the write opens: no lock is held across a call to the ticket program.
+            status = colophon_tickets.whoami(binary=colophon_bin)
+            if status.authenticated:
+                signed_in = status.workspace_id.strip()
+    moved: dict[str, str] = {}
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         if changing_defaults:
@@ -584,40 +603,56 @@ def configure(
             )
             if not target:
                 raise HarnessError("work_defaults_need_project")
+            there = meta.get("colophon_workspace_id", "").strip() or signed_in
+            own, unplaced = _defaults_key(target, there), _defaults_key(target)
+            # A save starts from what this project has for this ticket workspace, and beneath it what it
+            # has with no workspace on it. Saving is the person's own act, so all of it is then this
+            # workspace's, in one place: the setting without a workspace is not kept beside it. That holds
+            # for a save of the values that are already there too.
             merged = (create_defaults or colophon_tickets.CreateFields()).over(
                 colophon_tickets.CreateFields()
                 if clear_create_defaults
-                else _create_defaults(meta, target)
+                else _defaults_at(meta, own).over(_defaults_at(meta, unplaced))
             )
-            if merged == colophon_tickets.CreateFields():
-                conn.execute(
-                    "DELETE FROM meta WHERE key = ?", (_DEFAULTS_META_PREFIX + target,)
-                )
-            else:
-                pairs.append(
-                    (
-                        _DEFAULTS_META_PREFIX + target,
-                        json.dumps(merged.to_json(), sort_keys=True),
-                    )
-                )
+            gone = [unplaced]
+            if clear_create_defaults:
+                gone = [key for key in meta if _is_default_of(key, target)]
+            conn.executemany("DELETE FROM meta WHERE key = ?", [(key,) for key in gone])
+            if merged != colophon_tickets.CreateFields():
+                pairs.append((own, json.dumps(merged.to_json(), sort_keys=True)))
+                if unplaced in meta and own != unplaced and not clear_create_defaults:
+                    moved = {target: there}
         if pairs:
             conn.executemany(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 pairs,
             )
-        return _shown_settings(_read_meta(conn))
+        shown = _shown_settings(_read_meta(conn))
+        if moved:
+            shown[DEFAULTS_MOVED] = moved
+        return shown
 
 
 def _shown_settings(meta: Mapping[str, str]) -> dict[str, Any]:
-    """Saved work settings as they leave the store: each project's create defaults readable, masked by `_shown`."""
+    """Saved work settings as they leave the store: each project's create defaults readable, masked by `_shown`.
+
+    Defaults with no ticket workspace on them are used by no create. Their projects are named under
+    `DEFAULTS_NOT_USED`, each with the command that saves them for a workspace (`_save_again`).
+    """
     shown: dict[str, Any] = {}
+    unused: dict[str, str] = {}
     for key, value in meta.items():
         if key.startswith(_DEFAULTS_META_PREFIX):
+            held = _defaults_at(meta, key)
+            shown[key] = _shown(held.to_json())
             project = key.removeprefix(_DEFAULTS_META_PREFIX)
-            shown[key] = _shown(_create_defaults(meta, project).to_json())
+            if ":" not in project:
+                unused[project] = _save_again(project, held)
         else:
             shown[key] = value
+    if unused:
+        shown[DEFAULTS_NOT_USED] = dict(sorted(unused.items()))
     return shown
 
 
@@ -771,6 +806,11 @@ def _ticket_failure(
 
 _CREATE_OPS: Final = ("create", "create_v2")
 _DEFAULTS_META_PREFIX: Final = "create_defaults:"
+# Two members of the shown settings that are not settings. The projects whose create defaults have no ticket
+# workspace on them, each with the command that saves them for one. And, from the one save that did it, the
+# project whose defaults were taken along to a ticket workspace, with that workspace.
+DEFAULTS_NOT_USED: Final = "create_defaults_not_used"
+DEFAULTS_MOVED: Final = "create_defaults_moved"
 # Replays stop a day before Colophon forgets a key, so a clock difference cannot turn a replay into a second create.
 _KEY_REPLAY_WINDOW_S: Final = (colophon_tickets.IDEMPOTENCY_KEY_DAYS - 1) * 86400
 
@@ -919,12 +959,86 @@ def _saved_start(
     ).fetchone()
 
 
+def _defaults_key(project: str, col_ws: str = "") -> str:
+    """The setting that holds one project's create defaults for one ticket workspace.
+
+    With no workspace it is the setting for defaults saved while none was known, and the one a build from
+    before defaults had a workspace wrote. No create reads it. A project key holds no colon, so the two
+    forms cannot be mistaken for each other.
+    """
+    return _DEFAULTS_META_PREFIX + (f"{col_ws}:" if col_ws else "") + project
+
+
+def _is_default_of(key: str, project: str) -> bool:
+    """Whether a setting holds create defaults of ``project``, for a ticket workspace or for none."""
+    return key.startswith(_DEFAULTS_META_PREFIX) and key.endswith(":" + project)
+
+
 def _create_defaults(
-    meta: Mapping[str, str], project: str
+    meta: Mapping[str, str], project: str, col_ws: str
 ) -> colophon_tickets.CreateFields:
-    """The saved create defaults of one project. Another project's defaults are never read for it."""
-    key = project.strip().upper()
-    raw = meta.get(_DEFAULTS_META_PREFIX + key, "") if key else ""
+    """The saved create defaults of one project in one ticket workspace.
+
+    Another project's defaults are never read for it, and neither are another ticket workspace's. A create
+    whose ticket workspace is not known takes none, and defaults with no workspace on them are used by no
+    create: nothing guesses where a default was meant for.
+    """
+    name, there = project.strip().upper(), col_ws.strip()
+    return _defaults_at(meta, _defaults_key(name, there) if name and there else "")
+
+
+def _save_again(project: str, held: colophon_tickets.CreateFields) -> str:
+    """The command that saves a project's defaults again: each option they hold, and none of the values.
+
+    An assignee is a person's address and a value is the project's data, and the line this goes into can be
+    pasted anywhere. A field's id is the option's own name for it.
+    """
+    options = [
+        option
+        for value, option in (
+            (held.issue_type, "--default-type <name>"),
+            (held.parent, "--default-parent <KEY>"),
+            (held.assignee, "--default-assignee me|<email>"),
+            (held.labels, "--default-labels a,b"),
+        )
+        if value
+    ]
+    options += [f"--default-field {field_id}=<value>" for field_id, _ in held.fields]
+    return " ".join([f"harness work config --project {project}", *options])
+
+
+def _defaults_not_applied(
+    meta: Mapping[str, str], project: str, col_ws: str
+) -> dict[str, str]:
+    """What a start tells about defaults that are saved for its project and that its create does not get.
+
+    Empty when there is nothing to tell. Defaults with no ticket workspace on them are used by no create:
+    ``saved_without_workspace``, with the command that saves them for one. Defaults of another ticket
+    workspace are not this create's: ``saved_for_another_workspace``. A start that does not know its
+    create's ticket workspace says nothing about the defaults of one: they are applied when the create is
+    sent there.
+    """
+    name, there = project.strip().upper(), col_ws.strip()
+    if not name:
+        return {}
+    unplaced = _defaults_key(name)
+    if unplaced in meta:
+        return {
+            "project": name,
+            "reason": "saved_without_workspace",
+            "command": _save_again(name, _defaults_at(meta, unplaced)),
+        }
+    if not there or _defaults_key(name, there) in meta:
+        return {}
+    elsewhere = any(_is_default_of(key, name) for key in meta)
+    return (
+        {"project": name, "reason": "saved_for_another_workspace"} if elsewhere else {}
+    )
+
+
+def _defaults_at(meta: Mapping[str, str], key: str) -> colophon_tickets.CreateFields:
+    """The create defaults stored under one setting; none when the setting is absent or not named."""
+    raw = meta.get(key, "") if key else ""
     if not raw:
         return colophon_tickets.CreateFields()
     try:
@@ -1021,19 +1135,21 @@ def _send_create(
     item_title: str,
     meta: Mapping[str, str],
     default_project: str,
+    col_ws: str,
     *,
     ruleset: leak.Ruleset | None,
     colophon_bin: str | None,
 ) -> dict[str, Any]:
-    """Send one create to Colophon.
+    """Send one create to Colophon. ``col_ws`` is the ticket workspace it is sent to.
 
     The online attempt of `work start` and every replay by `work sync` come through here. The key is the one
     the operation recorded at its online attempt; a create that was queued without one is sent under a key
     derived from the work item's id and the operation's id. Neither changes, so Colophon sees one request
-    however often it is sent. The project's saved defaults fill what the operation leaves empty.
+    however often it is sent. The project's saved defaults for that ticket workspace fill what the operation
+    leaves empty.
     """
     project = str(op.get("project_key") or default_project).upper()
-    create = _op_create_fields(op).over(_create_defaults(meta, project))
+    create = _op_create_fields(op).over(_create_defaults(meta, project, col_ws))
     extra: dict[str, Any] = {}
     if create.parent:
         extra["parent"] = create.parent
@@ -1620,6 +1736,8 @@ def start_work(
     interrupted: BaseException | None = None
     # What the pre-check of required fields did, so a check that did not run is never silent.
     field_check: dict[str, str] = {"state": "not_needed"}
+    # Defaults that are saved for the project and that this start's create does not get: said, never silent.
+    defaults_not_applied: dict[str, str] = {}
     resumed_fields: colophon_tickets.CreateFields | None = None
 
     if clean_ticket:
@@ -1669,7 +1787,10 @@ def start_work(
             saved_item = None  # the same title in another project is other work
         # A flag wins over the project's saved default; the result is written into the operation, so a build
         # that does not read defaults can never send this create without them.
-        create = explicit.over(_create_defaults(meta, resolved_proj))
+        # The defaults are the ones of the ticket workspace this start knows: the one signed in, or offline
+        # the one the store is bound to.
+        create = explicit.over(_create_defaults(meta, resolved_proj, item_col_ws))
+        defaults_not_applied = _defaults_not_applied(meta, resolved_proj, item_col_ws)
         sending = online and bool(resolved_proj) and saved_item is None
         local_id = (
             str(saved_item["id"])
@@ -1768,6 +1889,7 @@ def start_work(
                     clean_title,
                     meta,
                     resolved_proj,
+                    item_col_ws,
                     ruleset=ruleset,
                     colophon_bin=colophon_bin,
                 )
@@ -2032,6 +2154,11 @@ def start_work(
         "create_failure": create_failure,
         "ticket_warnings": ticket_warnings,
         "radar_collisions": collisions,
+        **(
+            {"defaults_not_applied": defaults_not_applied}
+            if defaults_not_applied
+            else {}
+        ),
     }
 
 
@@ -3695,6 +3822,7 @@ def sync_work(
                         str(item["title"]),
                         meta,
                         pkey,
+                        live_col_ws,
                         ruleset=ruleset,
                         colophon_bin=colophon_bin,
                     )

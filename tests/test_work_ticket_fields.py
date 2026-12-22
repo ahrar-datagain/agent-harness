@@ -140,7 +140,7 @@ if name in db["refuse"]:
     refuse(db["refuse"][name])
 if name == "whoami --json":
     print(json.dumps({{
-        "workspace": {{"id": "ws-uuid-1", "subdomain": "example-cloud"}},
+        "workspace": {{"id": db.get("workspace_id", "ws-uuid-1"), "subdomain": "example-cloud"}},
         "person": {{"id": "p-1", "name": "Test Owner", "role": "owner"}},
         "scopes": ["tickets", "projects"],
         "tickets": {{"contract": "1"}},
@@ -2143,7 +2143,7 @@ def test_defaults_belong_to_a_project_and_never_reach_another(
     shown = json.loads(capsys.readouterr().out)["settings"]
     # Naming a project with a default flag changes that project's defaults, not the workspace's project.
     assert shown["project_key"] == "OTHER"
-    assert shown["create_defaults:DEMO"] == {
+    assert shown["create_defaults:ws-uuid-1:DEMO"] == {
         "issue_type": "Widget",
         "parent": "DEMO-7",
         "assignee": work.ASSIGNEE_SHOWN,
@@ -2193,7 +2193,8 @@ def test_defaults_belong_to_a_project_and_never_reach_another(
     assert op["issue_type"] == "Widget" and op["parent"] == "DEMO-7"
 
     assert harness_cli.main([*config_argv, "--clear-defaults", "--json"]) == 0
-    assert "create_defaults:DEMO" not in json.loads(capsys.readouterr().out)["settings"]
+    settings = json.loads(capsys.readouterr().out)["settings"]
+    assert not [key for key in settings if key.startswith("create_defaults")]
 
 
 def test_an_assignee_is_stored_and_sent_and_never_printed(
@@ -2740,3 +2741,298 @@ def test_a_start_in_the_next_minute_is_sent_under_its_own_key(env: Env) -> None:
     assert keys[2] == work._idempotency_key(  # pyright: ignore[reportPrivateUsage]
         f"create:OTHER:Started at {MINUTE_START + 60}:{(MINUTE_START + 60) // 60}"
     )
+
+
+# ------------------------------ create defaults belong to one ticket workspace and one project
+
+A_PERSON = "someone@example.com"
+FIRST_WS, SECOND_WS = "ws-uuid-1", "ws-uuid-2"
+FOR_THE_FIRST = f"create_defaults:{FIRST_WS}:OTHER"
+WITHOUT_ONE = "create_defaults:OTHER"
+
+
+def _settings(cfg: paths.HarnessPaths, ws: Path) -> dict[str, str]:
+    """The settings as they are stored, not as a command shows them."""
+    with work.open_db(cfg, ws, write=False) as conn:
+        assert conn is not None
+        return {
+            str(r[0]): str(r[1]) for r in conn.execute("SELECT key, value FROM meta")
+        }
+
+
+def _an_earlier_build_saved(cfg: paths.HarnessPaths, ws: Path) -> None:
+    """Defaults of OTHER as a build from before they had a ticket workspace stored them."""
+    held = colophon_tickets.create_fields(assignee=A_PERSON, labels=["triage"])
+    with work.open_db(cfg, ws, write=True) as conn:
+        assert conn is not None
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?)",
+            (WITHOUT_ONE, json.dumps(held.to_json(), sort_keys=True)),
+        )
+
+
+def _sent(state_file: Path) -> list[tuple[str, str]]:
+    """The assignee and the labels of every create the ticket program was given, in order."""
+    return [
+        (c["request"]["assignee"], c["request"]["labels"])
+        for c in _state(state_file)["creates"]
+    ]
+
+
+def _typed(
+    ws: Path, capsys: pytest.CaptureFixture[str], *argv: str, status: int = 0
+) -> str:
+    capsys.readouterr()
+    base = ["work", "--workspace", str(ws), "--project", "OTHER"]
+    assert harness_cli.main([*base, *argv]) == status
+    printed = capsys.readouterr()
+    assert A_PERSON not in printed.out + printed.err
+    return printed.out
+
+
+SAVE_OTHER_AGAIN = "harness work config --project OTHER --default-assignee me|<email> --default-labels a,b"
+NO_CREATE_USES_THEM = (
+    "The create defaults saved for OTHER have no Colophon workspace on them, so no create uses them. "
+    f"Save them again while signed in to Colophon (`colophon login`): {SAVE_OTHER_AGAIN}"
+)
+NOT_THIS_CREATES = (
+    "The create defaults saved for OTHER were not applied: they belong to another Colophon workspace "
+    "than the one this create goes to."
+)
+NOW_SAVED = (
+    f"The create defaults of OTHER are now saved for Colophon workspace {FIRST_WS} and are used for "
+    "creates there."
+)
+
+
+def test_a_default_saved_under_one_ticket_workspace_is_never_sent_to_another(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    assert NOT_THIS_CREATES not in _typed(ws, capsys, "start", "Binds the folder")
+    _typed(ws, capsys, "config", "--default-assignee", A_PERSON)
+    # A create queued while the first is signed in, and one started and one sent while the second is.
+    _set(state_file, workspace_id=SECOND_WS)
+    said = _typed(ws, capsys, "start", "Elsewhere")
+    assert f"  note: {NOT_THIS_CREATES}\n" in said
+    told = json.loads(_typed(ws, capsys, "start", "Elsewhere too", "--json"))
+    assert told["defaults_not_applied"] == {
+        "project": "OTHER",
+        "reason": "saved_for_another_workspace",
+    }
+    work.sync_work(cfg, ws, actor, refresh_remote=False)
+    assert _sent(state_file) == [("", "")] * 3
+    # Back in the first, its own default is used and nothing is said.
+    _set(state_file, workspace_id=FIRST_WS)
+    assert "The create defaults saved for" not in _typed(ws, capsys, "start", "Back")
+    assert _sent(state_file)[-1] == (A_PERSON, "")
+
+
+def test_a_queued_create_takes_the_defaults_of_the_ticket_workspace_it_is_sent_to(
+    env: Env,
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    # Nothing is bound yet and the start is offline, so it cannot say where its create goes.
+    queued = work.start_work(
+        cfg, ws, actor, title="Queued", project_key="OTHER", offline=True, now=100
+    )
+    assert "defaults_not_applied" not in queued
+    work.configure(
+        cfg,
+        ws,
+        project_key="OTHER",
+        create_defaults=colophon_tickets.create_fields(assignee=A_PERSON),
+    )
+    assert FOR_THE_FIRST in _settings(cfg, ws)
+    also = work.start_work(
+        cfg, ws, actor, title="Queued too", project_key="OTHER", offline=True, now=200
+    )
+    assert "defaults_not_applied" not in also
+    _set(state_file, workspace_id=SECOND_WS)
+    work.sync_work(cfg, ws, actor, refresh_remote=False, now=300)
+    assert _sent(state_file) == [("", "")] * 2
+
+
+def test_defaults_with_no_ticket_workspace_on_them_are_used_by_no_create_and_both_commands_say_so(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _an_earlier_build_saved(cfg, ws)
+    # The first start binds the folder to a ticket workspace. The second must not take that for an answer
+    # to whose these defaults are: both leave them out, and both say the same.
+    for title in ("First", "Second"):
+        assert f"  note: {NO_CREATE_USES_THEM}\n" in _typed(ws, capsys, "start", title)
+    assert _settings(cfg, ws)["colophon_workspace_id"] == FIRST_WS
+    assert f"  note: {NO_CREATE_USES_THEM}\n" in _typed(
+        ws, capsys, "start", "Third", "--offline"
+    )
+    work.sync_work(cfg, ws, actor, refresh_remote=False)
+    assert _sent(state_file) == [("", "")] * 3
+    assert f"  ! {NO_CREATE_USES_THEM}\n" in _typed(ws, capsys, "config")
+    # The line can be pasted anywhere: which options were saved, and no value of any.
+    assert "triage" not in NO_CREATE_USES_THEM and A_PERSON not in NO_CREATE_USES_THEM
+    told = json.loads(_typed(ws, capsys, "start", "Fourth", "--json"))
+    assert told["defaults_not_applied"] == {
+        "project": "OTHER",
+        "reason": "saved_without_workspace",
+        "command": SAVE_OTHER_AGAIN,
+    }
+    listed = json.loads(_typed(ws, capsys, "config", "--json"))["settings"]
+    assert listed[work.DEFAULTS_NOT_USED] == {"OTHER": SAVE_OTHER_AGAIN}
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        ("--default-labels", "triage", "--default-assignee", A_PERSON),
+        ("--default-labels", "triage"),
+        ("--default-labels", "web"),
+    ],
+    ids=["the_same_values", "one_of_the_same_values", "another_value"],
+)
+@pytest.mark.parametrize("bound", [True, False], ids=["bound", "only_signed_in"])
+def test_any_save_gives_defaults_with_no_ticket_workspace_to_the_one_that_is_known(
+    env: Env, capsys: pytest.CaptureFixture[str], saved: tuple[str, ...], bound: bool
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    _an_earlier_build_saved(cfg, ws)
+    if bound:
+        _typed(ws, capsys, "start", "Binds the folder")
+    now = _typed(ws, capsys, "config", *saved)
+    assert f"  {NOW_SAVED}\n" in now and "no create uses" not in now
+    stored = _settings(cfg, ws)
+    assert WITHOUT_ONE not in stored
+    # What the save did not name came along.
+    labels = saved[1]
+    assert json.loads(stored[FOR_THE_FIRST]) == {
+        "assignee": A_PERSON,
+        "labels": [labels],
+    }
+    # Said by the save that did it, and by nothing after it.
+    after = _typed(ws, capsys, "config")
+    assert "are now saved for" not in after and "no create uses" not in after
+    again = _typed(ws, capsys, "config", *saved)
+    assert "are now saved for" not in again and "no create uses" not in again
+    assert "The create defaults" not in _typed(ws, capsys, "start", "Uses them")
+    assert _sent(state_file)[-1] == (A_PERSON, labels)
+
+
+def test_defaults_saved_while_no_ticket_workspace_is_known_are_kept_and_not_used(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    _set(state_file, signed_out="you are not signed in")
+    save = ("config", "--default-assignee", A_PERSON, "--default-labels", "triage")
+    said = _typed(ws, capsys, *save)
+    assert f"  ! {NO_CREATE_USES_THEM}\n" in said and "are now saved for" not in said
+    assert WITHOUT_ONE in _settings(cfg, ws)
+    _set(state_file, signed_out="")
+    assert f"  note: {NO_CREATE_USES_THEM}\n" in _typed(
+        ws, capsys, "start", "Signed in"
+    )
+    assert _sent(state_file) == [("", "")]
+    # The same command again, now that one is known, is all it takes.
+    assert f"  {NOW_SAVED}\n" in _typed(ws, capsys, *save)
+    _typed(ws, capsys, "start", "Uses them")
+    assert _sent(state_file)[-1] == (A_PERSON, "triage")
+
+
+def test_defaults_are_saved_for_the_ticket_workspace_the_folder_is_bound_to(
+    env: Env,
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    work.start_work(cfg, ws, actor, title="Binds", project_key="OTHER", now=100)
+    asked = _state(state_file)["calls"].count("whoami --json")
+    # Signed in to another one by now: the folder's own is what counts, and nothing has to be asked.
+    _set(state_file, workspace_id=SECOND_WS)
+    fields = colophon_tickets.create_fields(labels=["triage"])
+    shown = work.configure(cfg, ws, project_key="OTHER", create_defaults=fields)
+    assert shown[FOR_THE_FIRST] == {"labels": ["triage"]}
+    assert _state(state_file)["calls"].count("whoami --json") == asked
+
+
+def test_only_a_save_of_defaults_in_an_unbound_folder_asks_who_is_signed_in(
+    env: Env,
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    work.configure(cfg, ws)
+    work.configure(cfg, ws, project_key="OTHER", land_transition="Done")
+    work.configure(cfg, ws, project_key="OTHER", clear_create_defaults=True)
+    assert _state(state_file)["calls"] == []
+    fields = colophon_tickets.create_fields(labels=["triage"])
+    work.configure(cfg, ws, project_key="OTHER", create_defaults=fields)
+    assert _state(state_file)["calls"] == ["whoami --json"]
+
+
+def test_clearing_removes_every_default_a_project_has_in_the_folder(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    fields = colophon_tickets.create_fields(labels=["triage"])
+    work.configure(cfg, ws, project_key="OTHER", create_defaults=fields)
+    work.configure(cfg, ws, project_key="DEMO", create_defaults=fields)
+    # The folder is then bound to another ticket workspace, so no save here reaches the first one's again.
+    _set(state_file, workspace_id=SECOND_WS)
+    work.start_work(cfg, ws, actor, title="Binds", project_key="OTHER", now=100)
+    work.configure(cfg, ws, project_key="OTHER", create_defaults=fields)
+    _an_earlier_build_saved(cfg, ws)
+    kept = f"create_defaults:{FIRST_WS}:DEMO"
+    assert {k for k in _settings(cfg, ws) if k.startswith("create_defaults:")} == {
+        FOR_THE_FIRST,
+        f"create_defaults:{SECOND_WS}:OTHER",
+        WITHOUT_ONE,
+        kept,
+    }
+    shown = work.configure(cfg, ws, project_key="OTHER", clear_create_defaults=True)
+    assert {k for k in shown if k.startswith("create_defaults")} == {kept}
+    # Cleared and given a new value in one command: only the new value is left, and nothing was taken along.
+    _an_earlier_build_saved(cfg, ws)
+    shown = work.configure(
+        cfg,
+        ws,
+        project_key="OTHER",
+        clear_create_defaults=True,
+        create_defaults=colophon_tickets.create_fields(labels=["web"]),
+    )
+    assert {k: v for k, v in shown.items() if k.startswith("create_defaults")} == {
+        f"create_defaults:{SECOND_WS}:OTHER": {"labels": ["web"]},
+        kept: {"labels": ["triage"]},
+    }
+
+
+def test_a_start_reads_the_settings_as_often_with_a_thousand_defaults_as_with_none(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _fake_bin, _state_file = env
+    statements: list[str] = []
+    real_connect = sqlite3.connect
+
+    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = real_connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    def started(title: str, now: int) -> tuple[int, int]:
+        statements.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", traced)
+            work.start_work(cfg, ws, actor, title=title, project_key="OTHER", now=now)
+        reads = [text for text in statements if text == "SELECT key, value FROM meta"]
+        return len(statements), len(reads)
+
+    work.start_work(cfg, ws, actor, title="Binds", project_key="OTHER", now=100)
+    none = started("With none", 200)
+    with work.open_db(cfg, ws, write=True) as conn:
+        assert conn is not None
+        conn.executemany(
+            "INSERT INTO meta(key, value) VALUES(?, ?)",
+            [
+                (f"create_defaults:{FIRST_WS}:P{n}", '{"labels": ["triage"]}')
+                for n in range(1000)
+            ],
+        )
+    work.configure(
+        cfg,
+        ws,
+        project_key="OTHER",
+        create_defaults=colophon_tickets.create_fields(labels=["triage"]),
+    )
+    assert started("With a thousand", 300) == none

@@ -79,6 +79,32 @@ change the workspace's own project. A flag on `harness work start` wins over a d
 pending create lacks when it is sent, so setting them and running `harness work sync` completes every
 pending create of that project.
 
+Defaults also belong to one Colophon workspace: a parent, a field or a person of one workspace means
+nothing in another, and is never sent there. `harness work config` saves them for the Colophon workspace
+this folder's work store is bound to (its first online start or bind does that) or, before that, for the
+one you are signed in to. The setting is named for both: `create_defaults:<workspace id>:<PROJECT>`. A
+create takes only the defaults of the Colophon workspace it goes to; a start whose create goes to another
+one says that the saved defaults were not applied.
+
+Defaults with no Colophon workspace on them are used by no create. These are the ones saved while none was
+known (not signed in, in a folder that never reached Colophon) and the ones a build from before this rule
+left under `create_defaults:<PROJECT>`. `harness work config` names their projects under
+`create_defaults_not_used`, and it and `harness work start` say the same sentence, with the command to run
+and none of the saved values:
+
+```
+The create defaults saved for DEMO have no Colophon workspace on them, so no create uses them. Save them again while signed in to Colophon (`colophon login`): harness work config --project DEMO --default-type <name> --default-parent <KEY>
+```
+
+Any save for that project while a Colophon workspace is known takes them along, also a save of the values
+that are already there, and says once that it did. `--clear-defaults` removes every default the project has
+in this folder, whatever Colophon workspace is on it.
+
+A checkout build from before this rule reads only `create_defaults:<PROJECT>` and uses it for every create
+of that project, wherever the create goes. It does not see a default this build saved for a workspace, so
+it sends without it. The installed release before this one has no defaults and applies none of these
+settings; its `harness work config` prints them as they are stored, an assignee included.
+
 ## Before the create
 
 When `harness work start` is about to create a ticket online it reads the project's configuration once
