@@ -2814,7 +2814,7 @@ class CloseSubject(NamedTuple):
     is uncommitted. A repository with uncommitted changes has a tree and no commit.
     `repo` and `tree_sha` name the whole (`receipts.tree_subject`). `landed` are the
     repositories a landing named a commit for. Where Git did not answer there is nothing
-    to judge, and `unread` is the line that says so.
+    to judge: `unread` is the line that says so, and `repo` the repository it is about.
     """
 
     repo: str = ""
@@ -2839,6 +2839,26 @@ class CloseSubject(NamedTuple):
             f" ({self.repo}@{self.tree_sha[:12]})."
         )
 
+    def elsewhere(self, rejected: Collection[str] = ()) -> dict[str, str]:
+        """Each repository of the item a landing does not change, and what the close asks of it there."""
+        # A name that is no token does not survive in the error a silent Git raises.
+        unnamed = {"", "redacted"} if self.unread else set[str]()
+        return {
+            member: "Git did not answer there"
+            if self.unread
+            else "a rejection stands there"
+            if member in rejected
+            else "the item has to be ready there too, as it lies"
+            + (
+                f" at commit {self.commits[member][:12]}"
+                if member in self.commits
+                else " with uncommitted changes"
+            )
+            for member in sorted(
+                set(self.trees or {self.repo}) - set(self.landed) - unnamed
+            )
+        }
+
 
 def close_subject(
     workspace: Path, files: Sequence[str], landed: Mapping[str, str] | str = ""
@@ -2859,7 +2879,11 @@ def close_subject(
     except HarnessError as exc:
         if exc.code != "live_tree_resolution_failed":
             raise
-        return CloseSubject(unread=_tree_unread(exc))
+        return CloseSubject(
+            repo=str(exc.detail.get("repo") or ""),
+            landed=() if isinstance(landed, str) else tuple(landed),
+            unread=_tree_unread(exc),
+        )
 
 
 def _read_subject(
@@ -6217,6 +6241,7 @@ def evaluate_completion_decision(
     *,
     work_id: str = "",
     subject: CloseSubject | None = None,
+    landed: Mapping[str, str] | None = None,
     expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
@@ -6248,7 +6273,10 @@ def evaluate_completion_decision(
     older name.
 
     `subject` is what the close is about (`close_subject`): the caller's, or the item
-    as it lies in the checkout when the caller names none. A required walkthrough and a
+    as it lies in the checkout when the caller names none. A landing by branch knows its
+    commit and not the item: it names the commit in `landed`. The result then says in
+    `elsewhere` what the item's other repositories ask of it, and holds the
+    `walkthrough_gate` it was judged by. A required walkthrough and a
     required deployment are two requirements: a close is refused for a deployment only
     under `require_deployed`, where the commit that names each tree judged must be
     running, or under `expected_repo_commits`, a caller binding the deployment by hand,
@@ -6336,9 +6364,10 @@ def evaluate_completion_decision(
 
     files = cast(list[str], item.get("files") or [])
     if subject is None:
-        subject = close_subject(ws, files)
+        subject = close_subject(ws, files, landed or {})
     if subject.unread:
-        return _undecided(wid, gen, [subject.unread], len(req_criteria))
+        undecided = _undecided(wid, gen, [subject.unread], len(req_criteria))
+        return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
     lies_in = receipts.files_by_repository(ws, files)
     # A commit of a repository the item does not touch cannot close it, and a landing is
     # told so before anything is applied: afterwards the commit is on the line and the
@@ -6945,6 +6974,9 @@ def evaluate_completion_decision(
         },
         "reasons": reasons,
     }
+    if landed:
+        stand = {v.repo for v in verdicts.values() if v.stands}
+        decision.update(walkthrough_gate=wt_gate, elsewhere=subject.elsewhere(stand))
     if not on_screen:
         decision.update({member: {} for member in FOR_THE_SCREEN})
     return decision

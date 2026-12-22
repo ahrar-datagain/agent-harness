@@ -21,6 +21,12 @@ A close judges one tree for every repository the item touches.
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
   judged as it lies. A commit that no repository of the item has is refused. So is one that several
   have while none has it checked out, because nothing says which was meant.
+- `harness land <source> --work <ID>` judges the item the way the close after it does: the commit it
+  lands in that repository, and every other repository of the item as it lies. What holds the item in
+  another repository therefore stops the landing before anything is applied, in the dry run too, and
+  the line `item_judged_elsewhere` names the repository and two commands: the same landing without the
+  item, and the one that shows what the item still needs. A landing without `--work` never looks at an
+  item. To land an item one repository at a time, give `--work` to the last landing only.
 
 The commit that names each of those trees is the landed commit, or the commit checked out in a
 repository with nothing uncommitted. A repository with uncommitted changes has a tree and no
@@ -76,8 +82,8 @@ Which tree a receipt has to be for depends on the command, as above. `harness wo
 as it lies, so somebody else's uncommitted file in the same repository stops them: the line says
 how many such paths there are, and their names are printed on the same screen and recorded nowhere.
 `harness work land --sha <commit>` and a landing by branch judge the commit's tree and read nothing
-from the checkout, so a run that was attached while the checkout was clean still counts after
-another agent's file appears.
+from that repository's checkout, so a run that was attached while it was clean still counts after
+another agent's file appears there.
 
 Those names are for the screen of the command that ran. `harness work done` and `harness work
 land` print them, and with `--json` carry them in `decision.verification_proof`: that is the output

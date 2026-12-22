@@ -894,6 +894,34 @@ def _applied(report: Mapping[str, Any]) -> str:
     )
 
 
+def _judged_elsewhere(
+    typed: Sequence[str], opts: argparse.Namespace, report: Mapping[str, Any]
+) -> list[str]:
+    """The line for a refused landing whose item is judged in other repositories too: what they ask, and the way on."""
+    decision = cast(dict[str, Any], report.get("completion_decision") or {})
+    if decision.get("ok", True) or not decision.get("elsewhere"):
+        return []
+    there = cast(dict[str, str], decision["elsewhere"])
+    # The same landing, without the item and without the option that needs one.
+    alone: list[str] = ["harness", "land"]
+    words = iter(typed)
+    for word in words:
+        if word == "--work":
+            next(words, None)
+        elif not word.startswith(("--work=", "--require-p")):
+            alone.append(word)
+    look = ["harness", "work", "context", "--work", str(decision["work_id"])]
+    if opts.workspace:
+        look += ["--workspace", str(opts.workspace)]
+    return [
+        f"item_judged_elsewhere: the close of {decision['work_id']} also judges"
+        f" {' and '.join(there)}, which this landing does not change: "
+        + "; ".join(f"{member}: {asked}" for member, asked in there.items())
+        + f". To land this commit and leave the item open: `{shlex.join(alone)}`."
+        f" To see what the item still needs: `{shlex.join(look)}`."
+    ]
+
+
 def _close_after_apply(
     config: paths.HarnessPaths,
     ws: Path,
@@ -1186,6 +1214,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         expected_deployment_id=opts.expected_deployment_id,
         range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
     )
+    if elsewhere := _judged_elsewhere(args_list, opts, report):
+        report["reasons"].extend(elsewhere)
     if report["applied"] and not opts.json:
         # Said before anything else is tried: nothing that follows can take it back.
         print(_applied(report), flush=True)

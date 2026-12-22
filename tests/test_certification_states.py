@@ -620,18 +620,20 @@ def _walked(
     wid: str,
     commit: str,
     now: int,
+    given: list[str] = TARGET,
     **reported: Any,
 ) -> dict[str, Any]:
     """A passing walkthrough of the item against the deployment of this commit.
 
-    `reported` is what else that deployment says of itself.
+    It is recorded for the files `given`. `reported` is what else that deployment says
+    of itself.
     """
     shot = _picture(group)
     started = receipts.save_walkthrough_receipt(
         cfg,
         group,
         WRITER,
-        fingerprint=receipts.compute_tree_fingerprint(group, TARGET),
+        fingerprint=receipts.compute_tree_fingerprint(group, given),
         base_url=APP,
         routes=["/"],
         work_id=wid,
@@ -3007,8 +3009,6 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
                 raise stopped
 
             for_now.setattr(work, "land_work", stop)
-        elif code == "close_refused":
-            _review(cfg, group, ["web/b.txt"], int(time.time()), verdict="fail")
         elif code == "parity_ahead":
             _git(group / "api", "remote", "add", "origin", str(group / "offline"))
             _git(group / "api", "update-ref", "refs/remotes/origin/main", "main")
@@ -3016,7 +3016,11 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
             clean = gc.cleanup_worktrees_and_branches
 
             def held(*given: Any, **named: Any) -> dict[str, Any]:
-                _git(group / "api", "update-ref", "refs/heads/feat", "main~1")
+                # What somebody else does while the landing is at work.
+                if code == "close_refused":
+                    _review(cfg, group, ["web/b.txt"], int(time.time()), verdict="fail")
+                else:
+                    _git(group / "api", "update-ref", "refs/heads/feat", "main~1")
                 return clean(*given, **named)
 
             for_now.setattr(gc, "cleanup_worktrees_and_branches", held)
@@ -3114,6 +3118,112 @@ def _git_never_answers(
         return run(*given, **named)
 
     monkeypatch.setattr(subprocess, "run", silent)
+
+
+# How the repository a landing does not change holds its item, and what the line says of it.
+ELSEWHERE = {
+    "rejected": "a rejection stands there",
+    "silent": "Git did not answer there",
+    "dirty": "the item has to be ready there too, as it lies with uncommitted changes",
+    "moved on": "the item has to be ready there too, as it lies at commit {web}",
+}
+
+
+@pytest.mark.parametrize("state", ELSEWHERE)
+def test_a_landing_is_refused_before_it_applies_where_the_other_repository_holds_the_item(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _second_member(group)
+    line = _a_branch_to_land(group)
+    _git(group / "api", "checkout", "-q", "feat")
+    now = int(time.time())
+    # Checked by hand with the branch checked out: the item is about both repositories.
+    wid = _by_hand(cfg, group, BOTH, now)
+    _git(group / "api", "checkout", "-q", "main")
+    asked = ["land", "feat", "--repo", "api", "--work", wid, *here]
+    assert harness_cli.main([*asked, "--require-proof"]) == 0, capsys.readouterr()
+    if state == "rejected":
+        _review(cfg, group, ["web/b.txt"], now + 1, verdict="fail")
+    elif state != "silent":
+        (group / "web/b.txt").write_text("somebody works here")
+    if state == "moved on":
+        _git(group / "web", "commit", "-qam", "somebody's commit")
+    said: list[str] = []
+    with monkeypatch.context() as patch:
+        if state == "silent":
+            _git_never_answers(patch, group / "web")
+        for more in (
+            ["--require-proof"],
+            [f"--work={wid}", "--require-proof", "--apply"],
+        ):
+            capsys.readouterr()
+            typed = [*asked[:4], *more, *(asked[4:] if len(more) == 1 else here)]
+            assert harness_cli.main([*typed, "--json"]) == 3
+            told = json.loads(capsys.readouterr().out)
+            assert told["verdict"] == "BLOCKED" and not told["applied"]
+            assert _head(group) == line
+            said.append(told["reasons"][-1])
+    alone = shlex.join(["harness", *asked[:4], *here, "--json"])
+    look = shlex.join(["harness", "work", "context", "--work", wid, *here])
+    why = ELSEWHERE[state].format(web=_head(group, "web")[:12])
+    assert said[0] == (
+        f"item_judged_elsewhere: the close of {wid} also judges web, which this landing"
+        f" does not change: web: {why}. To land this commit and leave the item open:"
+        f" `{alone}`. To see what the item still needs: `{look}`."
+    )
+    # A dry run and a landing say the same. The way on is the one that was typed.
+    assert said[1] == said[0].replace(
+        alone, alone.replace(" --workspace", " --apply --workspace")
+    )
+    # Both commands, run as printed.
+    assert harness_cli.main(shlex.split(look)[1:]) == 0
+    shown = capsys.readouterr().out
+    expected = {"rejected": "evaluation_rejected", "silent": ""}
+    assert expected.get(state, "does not match target tree") in shown
+    first, last = (shlex.split(text.split("`")[1]) for text in said)
+    assert harness_cli.main(first[1:]) == 0 and _head(group) == line
+    capsys.readouterr()
+    # Without the item nothing is asked of the other repository, silent or not.
+    with monkeypatch.context() as patch:
+        _git_never_answers(patch, group / "web", trees=True)
+        assert harness_cli.main(last[1:]) == 0, capsys.readouterr()
+    assert _head(group) != line
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["status"] not in ("landed", "done")
+
+
+def test_a_landing_finds_the_walkthrough_of_an_item_in_two_repositories(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    _a_branch_to_land(group)
+    _git(group / "api", "checkout", "-q", "feat")
+    now = int(time.time())
+    wid = work.start_work(
+        cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH, now=now
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=now)
+    # Walked for the files of the other repository: that is where it is recorded.
+    _attached(cfg, group, wid, _head(group, "web"), now, given=["web/b.txt"])
+    _git(group / "api", "checkout", "-q", "main")
+    result = land.land_branch(
+        cfg,
+        group,
+        WRITER,
+        "feat",
+        into_ref="main",
+        repo_rel="api",
+        work_id=wid,
+        require_walkthrough=True,
+    )
+    assert result["walkthrough_proof"]["ok"], result["reasons"]
+    assert result["verdict"] == "READY", result["reasons"]
+    assert "walkthrough_gate" not in result["completion_decision"]
 
 
 @pytest.mark.parametrize("walkthrough", [False, True])

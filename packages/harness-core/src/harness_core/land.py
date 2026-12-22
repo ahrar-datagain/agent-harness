@@ -1212,22 +1212,6 @@ def land_branch(
         )
         warnings.extend(cast(list[str], visual_gate.get("warnings", [])))
 
-    walkthrough_gate: dict[str, Any] = ui_proof.evaluate_walkthrough_gate(
-        config,
-        ws,
-        repo_key=repo_key,
-        tree_sha=source_tree_sha or "",
-        tree_commits={repo_key: source_sha},
-        work_id=work_id,
-        require_walkthrough=require_walkthrough,
-        require_evaluator=require_evaluator,
-        expected_environment=expected_environment,
-        expected_frontend_sha=expected_frontend_sha,
-        expected_backend_sha=expected_backend_sha,
-        expected_deployment_id=expected_deployment_id,
-    )
-    warnings.extend(cast(list[str], walkthrough_gate.get("warnings", [])))
-
     completion_decision: dict[str, Any] | None = None
     missing_work_id_error = ""
     if require_proof and not work_id.strip():
@@ -1247,13 +1231,7 @@ def land_branch(
                 ws,
                 actor,
                 work_id=work_id.strip(),
-                subject=work.CloseSubject(
-                    repo_key,
-                    source_tree_sha,
-                    {repo_key: source_tree_sha},
-                    {repo_key: source_sha},
-                    (repo_key,),
-                ),
+                landed={repo_key: source_sha},
                 require_proof=require_proof,
                 require_walkthrough=require_walkthrough,
                 require_evaluator=require_evaluator,
@@ -1263,6 +1241,26 @@ def land_branch(
                 expected_deployment_id=expected_deployment_id,
                 allow_cross_thread=True,
             )
+
+    # The decision asked for the walkthrough of the whole item. Asked again here, it
+    # would be looked for in the landed repository alone.
+    walkthrough_gate: dict[str, Any] = (completion_decision or {}).pop(
+        "walkthrough_gate", None
+    ) or ui_proof.evaluate_walkthrough_gate(
+        config,
+        ws,
+        repo_key=repo_key,
+        tree_sha=source_tree_sha or "",
+        tree_commits={repo_key: source_sha},
+        work_id=work_id,
+        require_walkthrough=require_walkthrough,
+        require_evaluator=require_evaluator,
+        expected_environment=expected_environment,
+        expected_frontend_sha=expected_frontend_sha,
+        expected_backend_sha=expected_backend_sha,
+        expected_deployment_id=expected_deployment_id,
+    )
+    warnings.extend(cast(list[str], walkthrough_gate.get("warnings", [])))
 
     integrated_tree_drift_error = ""
     if (
