@@ -14,7 +14,9 @@ WRITER = radar.Actor("author", "codex", True)
 
 
 @pytest.fixture
-def config(monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
+def config(
+    isolated_agent_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> paths.HarnessPaths:
     def offline(*, binary: str | None = None) -> colophon_tickets.ColophonStatus:
         return colophon_tickets.ColophonStatus(False, False, False, reason="offline")
 
