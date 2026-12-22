@@ -63,11 +63,18 @@ interpreter switches and other state outside the tree can also change
 the result. Only running on a clean export isolates the run from extra
 checkout files. The execution environment still matters.
 
-A linked checkout takes its verification settings from the owning
-workspace's `.harness.toml`. The verifier checks the settings where
-they were read. A staged change or an edit to a tracked settings file
-in the owning checkout gives the run the `surroundings` grade, even
-when the checkout running the tests is clean.
+A linked checkout takes its settings from the owning workspace. In
+a multi-repository workspace the parent folder's `.harness.toml` can
+replace a repository's committed settings unless the repository itself
+is enrolled as a team. The verifier checks only the selected owner.
+
+When a run finishes, the verifier compares the settings it loaded with
+the owner's current `HEAD` version of that file, even if the owner has
+another branch checked out. A difference or an unreadable committed
+version gives the run the `surroundings` grade. An edit that leaves the
+effective settings unchanged adds no penalty in a linked checkout, but
+the ordinary file inventory still sees the edit in the checkout where
+it was made.
 
 Where Git has no version of the settings file, the file as it stands
 is the policy. Changes to an ignored file or a file outside Git have
@@ -75,12 +82,13 @@ no Git history. These settings alone do not lower the grade. An
 untracked settings file follows the ordinary untracked-file rule in
 the checkout running the tests.
 
-The receipt's versioned digest records which effective verification
-settings governed the run. Comments, key order and the idle timeout
-do not change that digest. When the test plan differs, the verifier
-advises committing or reverting settings only if the digest changed
-and Git reports a tracked change. For local settings, check the intended
-mappings and test command before verifying again.
+The receipt's versioned digest identifies the workspace settings the
+verifier loaded. It cannot tell you which mappings applied to the
+selected paths. Comments, key order and the idle timeout do not change
+the digest. A changed plan points to an uncommitted settings change
+only when today's settings differ from both the recorded settings and
+the owner's committed settings. For a fresh result after correcting
+the settings, run `harness verify --no-cache` on the same paths.
 
 The grade from `proof_plan.recorded` describes the original run. Reading
 it does not recheck the proof or look for a later failure. In particular,
@@ -91,7 +99,7 @@ there is no tested result to describe.
 | Code | Meaning | Grade |
 | --- | --- | --- |
 | `proof_git_unavailable` | Git could not read the proof inventory. Check Git and repository access. | null |
-| `proof_policy_dirty` | The required plan and settings changed, and the tracked settings file has an uncommitted change. | null |
+| `proof_policy_dirty` | The required plan changed and the loaded settings differ from both the recorded and committed settings. | null |
 | `proof_inputs_unbound` | The run could not establish that its inputs matched the tree. | null |
 | `proof_surroundings_local` | Inputs matched, but other files or settings differed or their state was uncertain. | `surroundings` |
 | `proof_identity_missing` | A historical tested run predates portable identities. | `legacy` |
@@ -105,7 +113,10 @@ there is no tested result to describe.
 For a repository inside a multi-repository workspace, a branch name
 can miss a receipt because the workspace records paths with the member
 prefix. Give `harness land --run-tests` the path to the clean task
-checkout as its source and keep the same `--repo` selection.
+checkout as its source and keep the same `--repo` selection. That
+landing runs tests from the member checkout and skips the container's
+member-prefixed mappings. To apply those mappings, also run
+`harness verify` from the task folder with member-prefixed paths.
 
 ## Deleted paths in strict checks
 

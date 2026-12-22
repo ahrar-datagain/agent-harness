@@ -439,7 +439,6 @@ def verify_changed(
             }
 
     subjects = group_by_repo(ws, targets, include_missing=True) if expected else {}
-    settings = proof_plan.settings_issue(ws) if expected else ""
     before = proof_plan.observe(subjects, plans, fingerprint, ws) if expected else {}
     final = plans
     # 1. Architectural AST sensors (<100ms, always runs first).
@@ -651,7 +650,6 @@ def verify_changed(
             reuse_error,
             final,
             check_deletions=bool(strict_check and strict_check.deleted),
-            settings=settings,
         )
         if tests_executed
         else None,

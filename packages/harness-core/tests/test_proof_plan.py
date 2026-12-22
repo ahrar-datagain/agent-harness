@@ -743,13 +743,20 @@ def test_branch_explains_which_settings_or_paths_to_fix(repo: Path) -> None:
     assert untracked["code"] == "test_plan_changed"
     assert "commit or revert" not in untracked["message"].lower()
     git(repo, "add", "--", policy.name)
+    # A new index entry is not a committed version to compare to.
+    assert preview()["code"] == "test_plan_changed"
+    git(repo, "commit", "-qm", "different plan")
+    policy.write_text(
+        '[verify.commands."."]\npytest = [".venv/bin/python", "-m", "pytest", "-x"]\n'
+    )
     dirty = preview()
     assert dirty["code"] == "proof_policy_dirty" and dirty["paths"] == [policy.name]
     assert (
         "commit or revert" in dirty["message"].lower()
         and policy.name in dirty["message"]
     )
-    git(repo, "commit", "-qm", "different plan")
+    git(repo, "commit", "-qm", "different command", "--", policy.name)
+    policy.write_text(policy.read_text() + "# a comment only\n")
     changed = preview()
     assert changed["code"] == "test_plan_changed"
     assert "harness verify --no-cache" in changed["message"]
@@ -871,6 +878,11 @@ def test_linked_verification_reports_dirty_owner_on_run_hit_and_landing(
     assert policy.name in str(landed["warnings"])
     git(repo, "commit", "-qm", "record settings", "--", policy.name)
     assert _reason(repo, report["receipt"]) == "proof_surroundings_local"
+    assert harness_cli.main(args) == 0
+    replay = capsys.readouterr().out
+    assert (
+        "[receipt cached]" in replay and "differed" in replay and "--no-cache" in replay
+    )
     assert _reason(repo, _run(linked)) == ""
 
 
@@ -958,7 +970,11 @@ def test_settings_diagnosis_is_per_receipt(
     calls: list[str] = []
 
     def spy(root: Path, *args: str, **kwargs: Any) -> bytes:
-        calls.append(args[0])
+        calls.append(
+            "settings"
+            if any(a.startswith("--batch-command") for a in args)
+            else args[0]
+        )
         return read(root, *args, **kwargs)
 
     monkeypatch.setattr(parity, "read", spy)
@@ -973,7 +989,7 @@ def test_settings_diagnosis_is_per_receipt(
             (str(n), True): expected if n % 2 == 0 else "test_plan_changed"
             for n in range(count)
         }
-        assert calls == ["cat-file", "status"]
+        assert calls == ["cat-file", "settings"]
 
 
 def test_member_branch_advice_names_the_working_checkout_route(
@@ -1010,7 +1026,8 @@ def test_member_branch_advice_names_the_working_checkout_route(
         assert info["code"] == code
         assert info["message"] in " ".join(result["reasons"])
         assert "task checkout" in info["message"] and "--run-tests" in info["message"]
-        assert "harness verify" not in info["message"]
+        assert "container" in info["message"] and "mappings" in info["message"]
+        assert "harness verify --no-cache -- service.py" not in info["message"]
     ready = preview(str(task))
     assert ready["verdict"] == "READY", ready["reasons"]
     assert ready["receipt"]["run_tests"]
@@ -1039,7 +1056,7 @@ def test_effective_settings_in_subfolder_of_another_repository(repo: Path) -> No
     assert "harness work verify --no-cache" in proof["message"]
 
 
-def test_settings_status_failure_has_access_advice(
+def test_settings_read_failure_has_access_advice(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from harness_core import parity, proof_plan
@@ -1048,7 +1065,7 @@ def test_settings_status_failure_has_access_advice(
     read = parity.read
 
     def unavailable(root: Path, *args: str, **kwargs: Any) -> bytes:
-        if args[0] == "status" and args[-1].endswith(".harness.toml"):
+        if any(a.startswith("--batch-command") for a in args):
             raise HarnessError("parity_scan_failed")
         return read(root, *args, **kwargs)
 
@@ -1058,3 +1075,230 @@ def test_settings_status_failure_has_access_advice(
     assert proof and proof["grade"] == "surroundings"
     assert "repository access" in proof["message"]
     assert "harness verify --no-cache -- service.py" in proof["message"]
+
+
+def _commit_settings(repo: Path, text: str) -> Path:
+    path = repo / ".harness.toml"
+    path.write_text(text)
+    git(repo, "add", "--", path.name)
+    git(repo, "commit", "-qm", "owner policy")
+    return path
+
+
+@pytest.mark.parametrize(
+    "change", ["skip-worktree", "assume-unchanged", "missing", "restore", "advance"]
+)
+def test_settings_used_by_the_run_are_compared_with_owner_head(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    from harness_core import proof_plan, verify_plan
+
+    required = '[verify.mappings]\n"service.py" = ["other.py"]\n'
+    (repo / "other.py").write_text("def test_other():\n    assert False\n")
+    git(repo, "add", "--", "other.py")
+    path = _commit_settings(repo, "# defaults\n" if change == "advance" else required)
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    if change in ("skip-worktree", "assume-unchanged", "missing"):
+        flag = "skip-worktree" if change == "missing" else change
+        git(repo, "update-index", "--" + flag, "--", path.name)
+    if change == "missing":
+        path.unlink()
+    elif change != "advance":
+        path.write_text("# defaults\n")
+    if change == "restore":
+        # Put the file back after the effective policy is loaded, without a clock race.
+        fingerprint = receipts.compute_tree_fingerprint
+
+        def restore(*args: Any, **kwargs: Any) -> receipts.TreeFingerprint:
+            path.write_text(required)
+            return fingerprint(*args, **kwargs)
+
+        monkeypatch.setattr(receipts, "compute_tree_fingerprint", restore)
+    if change == "advance":
+        execute = verify_plan.Plan.execute
+
+        def advance(plan: verify_plan.Plan):
+            _commit_settings(repo, required)
+            return execute(plan)
+
+        monkeypatch.setattr(verify_plan.Plan, "execute", advance)
+    row = _run(task)
+    assert git(repo, "status", "--porcelain") == b""
+    assert row["steps"][-1]["command"][-2:] == ["--", "test_service.py"]
+    proof = proof_plan.recorded(row, ["service.py"])
+    assert proof and proof["grade"] == "surroundings"
+    assert proof["paths"] == [path.name]
+    assert "differed" in proof["message"] and "owning workspace" in proof["message"]
+    assert "harness verify --no-cache -- service.py" in proof["message"]
+    if change in ("restore", "advance"):
+        assert _reason(repo, row) == "test_plan_changed"
+    else:
+        assert _reason(repo, row) == "proof_surroundings_local"
+
+
+@pytest.mark.parametrize("layout", ["single", "linked", "subfolder"])
+def test_loaded_and_committed_settings_use_the_same_defaults_and_spelling(
+    repo: Path,
+    layout: str,
+) -> None:
+    owner = repo
+    run_in = repo
+    if layout == "subfolder":
+        owner = repo / "sub folder"
+        owner.mkdir()
+        (owner / "t3.json").write_text("{}")
+        run_in = owner / "api"
+        _init(run_in)
+    policy = owner / ".harness.toml"
+    mapping = '"service.py" = ["other.py"]\n'
+    command = 'pytest = [".venv/bin/python", "-m", "pytest", "-x"]\n'
+    policy.write_text(
+        "[verify.mappings]\n" + mapping + '[verify.commands."."]\n' + command
+    )
+    git(repo, "add", "--", policy.relative_to(repo).as_posix())
+    git(repo, "commit", "-qm", "policy")
+    if layout == "linked":
+        run_in = repo.parent / "task"
+        _linked_checkout(repo, run_in)
+    original = _run(run_in)["proof_plan"]
+    assert original["scope"] == "tree" and not original["settings_issue"]
+    policy.write_text(
+        '# different spelling\nverify.commands.".".'
+        + command
+        + "verify.mappings."
+        + mapping
+    )
+    checked = _run(run_in)["proof_plan"]
+    assert checked["settings_digest"] == original["settings_digest"]
+    assert not checked["settings_issue"]
+    assert checked["scope"] == ("local" if layout == "single" else "tree")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    ["# comment\n", "[verify]\ntest_idle_seconds=875\n", "[parity]\ndisplay_limit=3\n"],
+)
+def test_nonselecting_edits_in_the_owner_do_not_lower_a_linked_run(
+    repo: Path, edit: str
+) -> None:
+    path = _commit_settings(repo, "# defaults\n")
+    linked = repo.parent / "linked"
+    _linked_checkout(repo, linked)
+    path.write_text(edit)
+    assert _reason(repo, _run(linked)) == ""
+
+
+def test_settings_refusal_after_a_committed_change_and_a_local_comment(
+    repo: Path,
+) -> None:
+    path = _commit_settings(repo, "[verify]\n")
+    row = _run(repo)
+    updated = '[verify.mappings]\n"service.py" = ["other.py"]\n'
+    path.write_text(updated)
+    assert _reason(repo, row) == "proof_policy_dirty"
+    git(repo, "commit", "-qm", "new plan", "--", path.name)
+    path.write_text(updated + "# local comment\n")
+    assert _reason(repo, row) == "test_plan_changed"
+
+
+def test_old_modified_issue_never_asserts_a_settings_difference() -> None:
+    from harness_core import proof_plan
+
+    result = proof_plan.describe(
+        proof_plan.LOCAL,
+        {
+            "run_tests": True,
+            "proof_plan": {"settings_issue": "modified", "paths": [".harness.toml"]},
+        },
+        targets=["service.py"],
+        command="harness verify --no-cache",
+    )
+    assert result["grade"] == "surroundings"
+    assert "Git reported" in result["message"] and "differed" not in result["message"]
+    assert "harness verify --no-cache -- service.py" in result["message"]
+
+
+@pytest.mark.parametrize("kind", ["toml", "invalid", "link", "wrong_type", "encoding"])
+def test_invalid_committed_settings_lower_the_grade_without_becoming_live_policy(
+    repo: Path,
+    kind: str,
+) -> None:
+    path = repo / ".harness.toml"
+    if kind == "link":
+        (repo / "target").write_text("[verify]\n")
+        path.symlink_to("target")
+        git(repo, "add", "--", "target")
+    else:
+        path.write_bytes(
+            {
+                "toml": b"[verify\n",
+                "invalid": b"[verify]\nunknown = true\n",
+                "wrong_type": b"verify=42\n",
+                "encoding": b"#\xff",
+            }[kind]
+        )
+    git(repo, "add", "--", path.name)
+    git(repo, "commit", "-qm", "bad policy")
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    path.unlink()
+    path.write_text("[verify]\n")
+    row = _run(task)
+    assert row["proof_plan"]["settings_issue"] == "invalid"
+    assert _reason(repo, row) == "proof_surroundings_local"
+
+
+@pytest.mark.parametrize(
+    "failure", ["unsupported", "timeout", "short", "framing", "size", "two_heads"]
+)
+def test_unavailable_settings_batch_is_unknown(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from harness_core import parity
+
+    _commit_settings(repo, "[verify]\n")
+    read = parity.read
+
+    def broken(root: Path, *args: str, **kwargs: Any) -> bytes:
+        if not any(a.startswith("--batch-command") for a in args):
+            return read(root, *args, **kwargs)
+        if failure == "unsupported":
+            return read(root, "cat-file", "--not-a-git-option")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("git", 120)
+        output = read(root, *args, **kwargs)
+        if failure == "short":
+            return output[:-1]
+        if failure == "framing":
+            return output.replace(b"\0", b"\n", 1)
+        if failure == "size":
+            return output.replace(b"blob 9\0", b"blob 8\0")
+        start = output.rindex(b"\0", 0, len(output) - 1) + 1
+        return output[:start] + b"0" * 40 + output[start + 40 :]
+
+    monkeypatch.setattr(parity, "read", broken)
+    row = _run(repo)
+    assert row["proof_plan"]["settings_issue"] == "unknown"
+    assert _reason(repo, row) == "proof_surroundings_local"
+
+
+def test_unavailable_committed_blob_is_not_an_absent_setting(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    digest = _run(repo)["proof_plan"]["settings_digest"]
+    assert proof_plan.settings_issue(repo, digest) == ""
+    missing = b"1" * len(git(repo, "rev-parse", "HEAD").strip())
+    tree = git(
+        repo,
+        "mktree",
+        "--missing",
+        data=b"100644 blob " + missing + b"\t.harness.toml\n",
+    )
+    commit = git(
+        repo, "commit-tree", tree.decode().strip(), "-p", "HEAD", "-m", "incomplete"
+    )
+    git(repo, "update-ref", "refs/heads/main", commit.decode().strip())
+    assert proof_plan.settings_issue(repo, digest) == "unknown"

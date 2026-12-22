@@ -1121,7 +1121,9 @@ def land_branch(
                 verification_proof["message"] = (
                     "A branch name cannot match the workspace receipt for this member. "
                     "Run harness land --run-tests with the path to the clean task checkout "
-                    "as the source and keep the same --repo selection."
+                    "as the source and keep the same --repo selection. "
+                    "That run skips the container's member-prefixed mappings. "
+                    "Verify from the task folder with member-prefixed paths to run them."
                 )
             missing_tests_error = (
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "

@@ -7,6 +7,8 @@ import json
 import os
 import shlex
 import stat
+import subprocess
+import tomllib
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
@@ -44,7 +46,13 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
-def _settings_digest(policy: verify_policy.VerifyPolicy) -> str:
+def _settings_digest(policy: verify_policy.VerifyPolicy | bytes) -> str:
+    """Use the live loader's validator and defaults for committed TOML too."""
+    if isinstance(policy, bytes):
+        table: object = tomllib.loads(policy.decode("utf-8")).get("verify", {})
+        if not isinstance(table, dict):
+            raise ValueError("invalid verification settings")
+        policy = verify_policy.validate_verify(cast(Row, table))
     # Idle limits cannot change which tests and command a finished run required.
     return _SETTINGS_VERSION + _digest(
         (
@@ -56,8 +64,80 @@ def _settings_digest(policy: verify_policy.VerifyPolicy) -> str:
     )
 
 
-def settings_issue(ws: Path) -> str:
-    """Only tracked edits add a condition beyond the checkout's normal inventory."""
+def _tree_contains(tree: bytes, name: bytes, oid_bytes: int) -> bool:
+    """Raw Git tree entries are mode, space, name, NUL and a binary object ID."""
+    offset = 0
+    while offset < len(tree):
+        end = tree.index(b"\0", offset)
+        mode, sep, entry = tree[offset:end].partition(b" ")
+        offset = end + 1 + oid_bytes
+        if not mode.isdigit() or not sep or not entry or offset > len(tree):
+            raise ValueError("invalid Git tree entry")
+        if entry == name:
+            return True
+    return False
+
+
+def _committed_settings(repo: Path, path: str) -> tuple[bytes, bytes] | None:
+    """Read the entry and its containing trees without following a link."""
+    parts = os.fsencode(path).split(b"/")
+    names = [b"HEAD:" + b"/".join(parts[:i]) for i in range(len(parts) + 1)]
+    response = parity.read(
+        repo,
+        "cat-file",
+        "--batch-command=%(objectname) %(objectmode) %(objecttype) %(objectsize)",
+        "-Z",
+        data=b"".join(b"contents " + name + b"\0" for name in names)
+        + b"info HEAD^{tree}\0",
+    )
+    before = response[: response.index(b"\0")]
+    oid, mode, kind, size = before.split(b" ")
+    trailer = before + b"\0"
+    if (
+        not OID.fullmatch(oid.decode("ascii"))
+        or mode
+        or kind != b"tree"
+        or not size.isdigit()
+        or not response.endswith(trailer)
+    ):
+        raise ValueError("missing or changing settings tree")
+    width = len(oid)
+    offset = 0
+    body = b""
+    for i, name in enumerate(names):
+        end = response.index(b"\0", offset)
+        header = response[offset:end]
+        if header == name + b" missing":
+            # Git says 'missing' both for an absent path and an unavailable object.
+            tail = b"".join(n + b" missing\0" for n in names[i:]) + trailer
+            if (
+                response[offset:] != tail
+                or not i
+                or _tree_contains(body, parts[i - 1], width // 2)
+            ):
+                raise ValueError("unavailable settings object")
+            return None
+        oid, mode, kind, size = header.split(b" ")
+        if (
+            len(oid) != width
+            or not OID.fullmatch(oid.decode("ascii"))
+            or not size.isdigit()
+        ):
+            raise ValueError("invalid Git object header")
+        offset = end + 1 + int(size)
+        body = response[end + 1 : offset]
+        if response[offset : offset + 1] != b"\0" or (
+            i < len(parts) and kind != b"tree"
+        ):
+            raise ValueError("incomplete settings response")
+        offset += 1
+    if response[offset:] != trailer or kind != b"blob":
+        raise ValueError("expected a settings blob")
+    return mode, body
+
+
+def settings_issue(ws: Path, loaded: str) -> str:
+    """Compare what selected the tests, even if the working file has changed since."""
     location = workspace_policy.location(ws)
     for root in location.roots:
         # parity.read restricts Git discovery to its working directory. A
@@ -67,20 +147,19 @@ def settings_issue(ws: Path) -> str:
             continue
         path = (root / ".harness.toml").relative_to(repo).as_posix()
         try:
-            status = parity.read(
-                repo,
-                "status",
-                "--porcelain",
-                "-z",
-                "--no-renames",
-                "--untracked-files=no",
-                "--",
-                ":(literal)" + path,
-            )
-        except HarnessError:
+            entry = _committed_settings(repo, path)
+        except HarnessError, OSError, subprocess.TimeoutExpired, ValueError:
             return "unknown"
-        if status:
-            return "modified"
+        if entry is None:
+            continue
+        mode, body = entry
+        if mode not in (b"100644", b"100755"):
+            return "invalid"
+        try:
+            committed = _settings_digest(body)
+        except HarnessError, ValueError, RecursionError, OverflowError:
+            return "invalid"
+        return "different" if loaded != committed else ""
     return ""
 
 
@@ -250,25 +329,35 @@ def explain(
     if count > len(paths):
         names += f" and {count - len(paths)} more"
     detail = str(plan.get("detail", "")) if "reason" in plan else ""
-    rerun = f"Run {command}"
+    rerun = f"In the source checkout, run {command}" if targets else f"Run {command}"
     if targets:
         if command.startswith("harness work verify"):
             rerun += " " + shlex.join(f"--files={p}" for p in targets)
         else:
             rerun += " -- " + shlex.join(targets)
-        rerun += " in the source checkout"
     rerun += "."
     if reason == LOCAL:
         settings = plan.get("settings_issue")
+        if settings == "different":
+            return (
+                "The verification settings used for this run differed from the owning workspace's "
+                f"committed .harness.toml when the run finished. Affected paths include {names}. "
+                f"Commit or revert any remaining settings changes there. {rerun}"
+            )
         if settings == "modified":
             return (
-                "The owning workspace had uncommitted changes to .harness.toml. "
+                "Git reported an edit to .harness.toml in the owning workspace during this run. "
                 f"This run cannot prove the exact tree. Affected paths include {names}. "
                 f"Commit or revert any remaining settings changes. {rerun}"
             )
+        if settings == "invalid":
+            return (
+                "The committed .harness.toml could not be validated for this run. "
+                f"Check the owning workspace's committed settings file and its format. {rerun}"
+            )
         if settings == "unknown":
             return (
-                "Git could not confirm clean settings in the owning workspace. "
+                "Git could not confirm the owning workspace's committed settings for this run. "
                 f"This run cannot prove the exact tree. Affected paths include {names}. "
                 f"Check repository access. {rerun}"
             )
@@ -403,7 +492,6 @@ def record(
     final: dict[Path, list[verify_plan.Plan]],
     *,
     check_deletions: bool,
-    settings: str,
 ) -> Row:
     """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
@@ -485,6 +573,8 @@ def record(
             "batch_failed": batch_failed,
             **_sample(unbound),
         }
+    digest = _settings_digest(policy)
+    settings = settings_issue(ws, digest)
     if settings:
         outside.add(".harness.toml")
     if detail:
@@ -499,8 +589,8 @@ def record(
     elif outside:
         scope = "local"
         detail = (
-            "settings status unavailable"
-            if settings == "unknown"
+            "settings comparison did not establish a match"
+            if settings
             else "uncommitted files present during the run"
         )
     sample = _sample(outside | movement)
@@ -509,7 +599,7 @@ def record(
     return {
         "version": 1,
         "scope": scope,
-        "settings_digest": _settings_digest(policy),
+        "settings_digest": digest,
         "settings_issue": settings,
         "members": members,
         "detail": detail,
@@ -807,6 +897,6 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
             and OID.fullmatch(previous.removeprefix(_SETTINGS_VERSION))
             and previous != current
         ]
-        if changed and settings_issue(ws) == "modified":
+        if changed and settings_issue(ws, current) == "different":
             results.update(dict.fromkeys(changed, POLICY_DIRTY))
     return results
