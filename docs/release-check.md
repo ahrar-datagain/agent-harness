@@ -46,6 +46,8 @@ against `main`. CI runs every check on that exact commit. Wait until all four
 required checks appear and report success on that commit, including
 `lock, lint, format, types, tests`, `Mapped Node tests (22)`,
 `Mapped Node tests (24)` and `Mapped Node tests (26)`.
+For a retry, choose **Re-run all jobs** so every worker gets a plan from
+the same attempt as its results.
 Then fast-forward `main` to the same commit and delete the branch.
 The push to `main` then reuses the pull request's result instead of running
 the suite again. Install only that verified commit.
