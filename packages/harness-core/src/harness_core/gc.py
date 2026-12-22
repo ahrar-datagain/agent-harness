@@ -301,7 +301,10 @@ def cleanup_worktrees_and_branches(
     }
     folders: dict[Path, Path] = {}
     report["issues"] = [
-        i for i in snap["issues"] if i["code"] == "parity_unsafe_checkout"
+        i
+        for i in snap["issues"]
+        if i["code"] == "parity_unsafe_checkout"
+        or (exact and i["code"] == "parity_changed_during_scan")
     ]
     if report["issues"]:
         if include_worktrees:
@@ -807,7 +810,12 @@ def run_gc(
 
 def cleanup_details(wb: dict[str, Any]) -> list[str]:
     """Explain exactly what build output was removed and what was preserved."""
-    lines: list[str] = [parity.describe(i) for i in wb.get("issues", [])]
+    lines = [
+        f"{parity.describe(i, full=True)}. Run {i['next_command']}"
+        if i["code"] == "parity_changed_during_scan"
+        else parity.describe(i)
+        for i in wb.get("issues", [])
+    ]
     for removed in wb.get("removed_worktrees", []):
         if removed.get("removed_ignored_dirs"):
             lines.append(

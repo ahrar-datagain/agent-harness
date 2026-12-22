@@ -544,7 +544,7 @@ class UnitRefs:
     item: Row | None = None
 
     def dependencies(
-        self, repo: Path, trees: list[dict[str, str]]
+        self, repo: Path, trees: list[dict[str, str]], refs: Mapping[str, str]
     ) -> tuple[set[str], set[str]] | None:
         names: set[str] = set()
         paths = {str(repo)}
@@ -577,10 +577,15 @@ class UnitRefs:
                 return None
             if spelling.startswith(("refs/heads/", REMOTE)):
                 names.add(spelling)
-            elif spelling.startswith("refs/"):
+            elif spelling.startswith(("refs/", "heads/", "remotes/", "tags/")):
                 return None
             else:
-                names.update(("refs/heads/" + spelling, REMOTE + spelling))
+                # A tag or remote HEAD may satisfy a shorthand absent from
+                # this inventory. Only narrow a known, unambiguous spelling.
+                local, remote = "refs/heads/" + spelling, REMOTE + spelling
+                if (local in refs) == (remote in refs):
+                    return None
+                names.update((local, remote))
         for t in trees:
             if t["worktree"] in paths and t.get("branch"):
                 names.add(t["branch"])
@@ -592,6 +597,7 @@ class UnitRefs:
 def _recheck(
     repo: Path,
     inventory: bytes,
+    initial_refs: Mapping[str, str],
     trees: list[dict[str, str]],
     override: str,
     unit: UnitRefs | None,
@@ -599,7 +605,9 @@ def _recheck(
 ) -> list[str]:
     """Two bulk reads even when many local refs or participants are present."""
     current, live = _refs(repo), worktrees(repo)
-    selected = unit.dependencies(repo, trees) if unit is not None else None
+    selected = (
+        unit.dependencies(repo, trees, initial_refs) if unit is not None else None
+    )
     names, paths = selected if selected is not None else (set[str](), set[str]())
     if selected is not None:
         # A new upstream or higher-priority fallback can change which line wins.
@@ -1031,13 +1039,13 @@ def _scan(
                     leftovers,
                     message="Review with checkout-audit.",
                 )
-        changed = _recheck(repo, inventory, trees, override, unit, result)
+        changed = _recheck(repo, inventory, refs, trees, override, unit, result)
         if changed:
             issue(
                 "changed_during_scan",
                 topic_retry(ws),
                 changed,
-                message="Ref or registration changed. Retry after checking the new state.",
+                message="Ref or registration changed. Retry after checking the new state",
             )
     except UnsafeCheckout as exc:
         result["issues"].append(exc.issue())
@@ -1210,13 +1218,13 @@ def unit_snapshot(
     return snap
 
 
-def describe(issue: Row, *, full: bool = False) -> str:
+def describe(issue: Row, *, full: bool = False, include_repo: bool = True) -> str:
     paths_list = cast(list[str], issue["paths"])
     sample = paths_list if full else paths_list[: issue.get("display_limit", 3)]
     return " ".join(
         x
         for x in (
-            issue["repo"],
+            issue["repo"] if include_repo else "",
             issue["code"],
             str(issue["count"]),
             ", ".join(repr(p) for p in sample),

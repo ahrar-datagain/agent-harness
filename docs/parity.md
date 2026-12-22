@@ -26,8 +26,10 @@ Each unit scan records the refs and checkout paths it rechecked in the
 repository’s `ref_scope`. Unrelated branch activity can continue while a
 unit lands. A change to the selected line, root, source or a participating
 registration stops the operation and identifies the moved input. Inspect
-the reported state before rerunning. Ambiguous revisions and workspace
-checks keep the full comparison. A scoped inventory cannot authorize
+the reported state before rerunning. A preview also refuses a changed
+input because its result would describe a stale source or target.
+Ambiguous revisions, shorthand outside the listed branch names and
+workspace checks keep the full branch and registration comparison. A scoped inventory cannot authorize
 general cleanup or lead handoff.
 
 If Git cannot compare patches, the full scan reports

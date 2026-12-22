@@ -652,7 +652,7 @@ def _overlap(
 def _changed_refs(state: dict[str, Any]) -> str:
     for issue in state["issues"]:
         if issue["code"] == "parity_changed_during_scan":
-            return f"{parity.describe(issue)} Run {issue['next_command']}"
+            return f"{parity.describe(issue, include_repo=False)}. Run {issue['next_command']}"
     return ""
 
 
@@ -942,6 +942,14 @@ def land_branch(
             state,
             "BLOCKED",
             f"Source checkout registration mismatch at {str(source_wt)!r}.",
+        )
+    if local_source and state.get("ref_scope"):
+        # Retirement intentionally makes the spelling disappear. Recheck
+        # the known names (even when absent) through the final read.
+        unit = parity.UnitRefs(
+            source="refs/heads/" + local_source["branch"],
+            checkout=cleanup_wt,
+            into=into_ref,
         )
     if apply:
         if _last_apply(

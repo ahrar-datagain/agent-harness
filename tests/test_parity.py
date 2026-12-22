@@ -911,6 +911,109 @@ def moving_ref(repo: Path, name: str, tip: str, *, every: bool = False) -> Any:
     return patch.object(parity, "_refs", change)
 
 
+@pytest.mark.parametrize(
+    ("source", "into"),
+    [
+        ("heads/topic", ""),
+        ("remotes/origin/topic", ""),
+        ("v1", ""),
+        ("origin", ""),
+        ("topic", "heads/target"),
+    ],
+)
+def test_git_shorthand_keeps_the_complete_recheck(
+    cfg: paths.HarnessPaths, tmp_path: Path, source: str, into: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    git(repo, "branch", "topic")
+    git(repo, "branch", "target")
+    git(repo, "update-ref", "refs/remotes/origin/topic", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic")
+    git(repo, "tag", "v1")
+    assert git(repo, "rev-parse", "--verify", (into or source) + "^{commit}") == git(
+        repo, "rev-parse", "HEAD"
+    )
+    with moving_ref(repo, "refs/heads/peer", "HEAD"):
+        result = parity.unit_snapshot(
+            cfg, repo, unit=parity.UnitRefs(source=source, into=into)
+        )
+    assert "ref_scope" not in result["repos"][0]
+    assert not result["complete"]
+
+
+def test_cleanup_scan_names_moved_registration_once(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    tip = commit(wt, "file", "feature")
+    cleanup = gc.cleanup_worktrees_and_branches
+    registrations = parity.worktrees
+
+    def retire(*args: Any, **kwargs: Any) -> Any:
+        def lock(path: Path) -> list[dict[str, str]]:
+            current = registrations(path)
+            if not any("locked" in t for t in current):
+                git(path, "worktree", "lock", str(wt))
+            return current
+
+        with patch.object(parity, "worktrees", lock):
+            return cleanup(*args, **kwargs)
+
+    with patch.object(gc, "cleanup_worktrees_and_branches", retire):
+        assert (
+            harness_cli.main(["land", "topic", "--workspace", str(repo), "--apply"])
+            == 3
+        )
+    output = capsys.readouterr().out
+    assert git(repo, "rev-parse", "HEAD") == tip and wt.exists()
+    assert output.count("refs/heads/topic") == 1 and str(wt) in output
+    assert output.count("harness radar --check --workspace") == 1
+    assert output.count("Retained") <= 1
+
+
+def test_preview_refuses_stale_inputs_without_duplicate_name(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "preview")
+    git(repo, "branch", "topic")
+    other = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "another")
+    with moving_ref(repo, "refs/heads/topic", other):
+        assert harness_cli.main(["land", "topic", "--workspace", str(repo)]) == 3
+    output = capsys.readouterr().out
+    assert output.startswith("preview BLOCKED parity_changed_during_scan")
+    assert "refs/heads/topic" in output and "harness radar --check" in output
+
+
+@pytest.mark.parametrize("by_path", [False, True])
+def test_final_scan_keeps_the_retired_source_binding(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    by_path: bool,
+) -> None:
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    tip = commit(wt, "file", "feature")
+    with moving_ref(repo, "refs/heads/peer", old, every=True):
+        status = harness_cli.main(
+            [
+                "land",
+                str(wt) if by_path else "topic",
+                "--apply",
+                "--workspace",
+                str(repo),
+            ]
+        )
+    out = capsys.readouterr().out
+    assert git(repo, "rev-parse", "HEAD") == tip
+    assert not wt.exists() and not git(repo, "branch", "--list", "topic")
+    assert status == 0 and "APPLIED_PUSH_REQUIRED" in out and "BLOCKED" not in out, out
+
+
 def test_unit_decisions_ignore_busy_peer_refs(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:
