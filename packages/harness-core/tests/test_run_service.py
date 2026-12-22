@@ -359,9 +359,8 @@ def test_a_run_stays_where_its_caller_is_kept(world: World) -> None:
 
     def manager(started: run_service.Started, _stop: threading.Event) -> None:
         # What the manager was told, so nothing of the run can begin anywhere else.
-        said.append(
-            world.services._call("show", "--property=CPUAffinity", started.unit)
-        )  # pyright: ignore[reportPrivateUsage]
+        ask = world.services._call  # pyright: ignore[reportPrivateUsage]
+        said.append(ask("show", "--property=CPUAffinity", started.unit))
 
     try:
         for kept, setting in (({one, two}, ()), ({one, two}, (two, three)), ({one}, (three,))):  # fmt: skip
