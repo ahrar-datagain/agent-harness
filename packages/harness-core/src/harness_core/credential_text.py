@@ -1,0 +1,504 @@
+"""Which parts of a text are credentials. The one rule for text that people and agents write.
+
+`find` names every place, what it is, and whether the value itself is clearly a secret (`Found.sure`). Each reader takes
+what it needs. The daily text of what was said replaces only the sure ones, because a false hit there damages a sentence.
+A reader that would rather lose a line than show a secret takes the others too.
+
+The shared leak rules decide what blocks a push, so they accept a written password only in a form that is almost never
+something else. They are part of this rule. Its other shapes cover what people type, and change no check of a push.
+
+The same text always gives the same result, whatever was read before it, and a `note` that already stands in the place
+of a secret is never taken for one. A text can be one line of several megabytes, so every search here is linear in its
+length: a shape is tried only where one of its words stands, a repeat that something may follow is possessive or has a
+limit, and what stands before a hit is looked up in a window of fixed width.
+"""
+
+import functools
+import hashlib
+import re
+from bisect import bisect_left
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Final, NamedTuple
+
+from harness_core.leak import Ruleset
+from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
+
+__all__ = ["VERSION", "Found", "find", "note"]
+
+VERSION: Final = hashlib.sha256(
+    Path(__file__).read_bytes() + str(BUILTIN_DIGEST).encode()
+).hexdigest()
+"""Names the rule: any change of this file or of the leak rules is a new version."""
+
+
+class Found(NamedTuple):
+    start: int
+    end: int
+    kind: str
+    """In plain words, such as ``password`` or ``github secret``."""
+    sure: bool
+    """The value itself is clearly a secret. If not, only its place suggests one, as in "the token is expired"."""
+
+
+@functools.cache
+def _tokens() -> Ruleset:
+    return Ruleset.local(classes=frozenset(TOKEN_CLASSES))
+
+
+def note(kind: str) -> str:
+    """What a reader puts in the place of a secret."""
+    return f"[{kind} removed]"
+
+
+_NOTE: Final = re.compile(r"\[[a-z0-9 ]{1,40} removed\]")
+
+
+def find(text: str) -> list[Found]:
+    """Every credential in ``text``, by place. Places can overlap."""
+    if " removed]" in text:
+        # A line end is part of no shape, and the places stay where they are.
+        text = _NOTE.sub(lambda m: "\n" * len(m[0]), text)
+    low = text.lower()
+    if len(low) != len(text):
+        # One letter of Turkish becomes two characters. Places in both texts must agree.
+        low = "".join(c.lower() if c.isascii() else c for c in text)
+    found = [
+        Found(
+            start,
+            end,
+            _KEY if pid == "token.pem" else pid.removeprefix("token.") + " secret",
+            True,
+        )
+        for start, end, pid in _tokens().spans(text, denylist=False)
+    ]
+    found += _keys(text)
+    for shape in (_stated, _near, _codes, _beside, _tables):
+        found += shape(text, low)
+    return sorted(found, key=lambda one: (one.start, -one.end))
+
+
+def _places(low: str, *words: str) -> Iterator[int]:
+    """Where one of ``words`` stands. ``low`` is the text in small letters."""
+    for word in words:
+        at = low.find(word)
+        while at >= 0:
+            yield at
+            at = low.find(word, at + 1)
+
+
+# --- private keys ------------------------------------------------------------------------------------------------------
+
+_KEY: Final = "private key"
+_PART: Final = "possible key"
+_EDGE: Final = re.compile(
+    r"-----(BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+)
+_B: Final = r"[A-Za-z0-9+/]"
+_START: Final = r"(?<![A-Za-z0-9+/=])"
+# Between two lines of a key: a line end, also one written out as `\n`, with quotes, an indentation or a line number.
+_GAP: Final = r"(?:[\s\"'`>|,+#*:-]|\\++[nrt]|\d{1,6}(?=[\t|:]))*+"
+_CHUNK: Final = _B + r"{16,}+={0,2}+"
+_BODY: Final = re.compile(rf"{_CHUNK}(?:{_GAP}{_CHUNK})*+")
+_RUN: Final = re.compile(_START + _BODY.pattern)
+_CHUNKS: Final = re.compile(_CHUNK)
+_ONLY_GAP: Final = re.compile(_GAP)
+_HEAD: Final = re.compile(
+    rf"{_GAP}(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID):[^\n\\]{{0,200}}+{_GAP})*+"
+)
+# The last line of a key is shorter than the others.
+_SHORT: Final = rf"(?P<v>=?{_B}{{1,76}}+={{0,2}}+)"
+_LAST: Final = re.compile(rf"{_GAP}{_SHORT}(?=[ \t]*+(?:[\\\"'`\n]|\Z))")
+_LAST_BEFORE: Final = re.compile(rf"{_START}{_SHORT}{_GAP}\Z")
+_LONG: Final = re.compile(_START + _B + "{40}")
+_FULL: Final = 48
+# How a private key begins when its first line is gone: the binary forms, OpenSSH's own, and a whole key file that is
+# once more in base64, as container settings hold it.
+_KEY_START: Final = re.compile(
+    r"n?(?:MII..[AQgw]IBA|MI[E-H].AgE|M[A-P][AEIMQUYcgkosw048]CAQ|b3BlbnNzaC1rZXktdjE|LS0tLS1CRUdJTi)"
+)
+_NEAR_EDGE: Final = 256
+
+
+def _full(value: str) -> bool:
+    return len(value) >= _FULL and all(
+        re.search(kind, value) for kind in ("[A-Z]", "[a-z]", "[0-9]")
+    )
+
+
+def _word(value: str) -> bool:
+    """A plain word or number, not the last characters of a key."""
+    return value.isdigit() or (
+        value.isalpha() and (value.islower() or value.isupper() or value.istitle())
+    )
+
+
+def _keys(text: str) -> Iterator[Found]:
+    """Private keys, also one of which a text holds only a part.
+
+    With both its lines a key is everything from the first through the last. With one of them it is what looks like a key
+    beside that line; after a first line the rest of the text is a doubtful place too. With neither, two long lines or
+    more that only encoded data can be, or one that begins as a private key does."""
+    edges = list(_EDGE.finditer(text)) if "PRIVATE KEY" in text else []
+    if not edges and _LONG.search(text) is None:
+        return
+    runs = [m.span() for m in _RUN.finditer(text)]
+    keys: list[tuple[int, int]] = []
+    before = at = 0
+    while at < len(edges):
+        start, end = edges[at].span()
+        stop = edges[at + 1].start() if at + 1 < len(edges) else len(text)
+        if edges[at][1] == "END":
+            start = _back(text, runs, before, start)
+        elif at + 1 < len(edges) and edges[at + 1][1] == "END":
+            at += 1
+            end = edges[at].end()
+        else:
+            yield Found(start, stop, _KEY, False)
+            if head := _HEAD.match(text, end, stop):
+                if body := _BODY.match(text, head.end(), stop):
+                    end = body.end()
+                if (last := _LAST.match(text, end, stop)) and not _word(last["v"]):
+                    end = last.end()
+        yield Found(start, end, _KEY, True)
+        keys.append((start, end))
+        before = end
+        at += 1
+    known = iter([*keys, (len(text) + 1, 0)])
+    key = next(known)
+    for first, close in runs:
+        while key[1] and key[1] <= first:
+            key = next(known)
+        if key[0] >= close:
+            yield from _parts(text, first, close)
+
+
+def _back(text: str, runs: list[tuple[int, int]], before: int, start: int) -> int:
+    """Where a key begins of which only the end is there. ``start`` is where its last line begins."""
+    last = _LAST_BEFORE.search(text, max(before, start - _NEAR_EDGE), start)
+    if last and not _word(last["v"]):
+        start = last.start()
+    at = bisect_left(runs, (start, 0)) - 1
+    if at < 0 or runs[at][0] < before:
+        return start
+    first, close = runs[at]
+    # What looks like the key can end with that last line or just above it.
+    joined = close >= start or (
+        close >= start - _NEAR_EDGE and _ONLY_GAP.fullmatch(text, close, start)
+    )
+    return first if joined else start
+
+
+def _parts(text: str, first: int, close: int) -> Iterator[Found]:
+    chunks = list(_CHUNKS.finditer(text, first, close))
+    full = [c for c in chunks if _full(c[0])]
+    if len(full) >= 2:
+        yield Found(full[0].start(), close, _PART, True)
+        return
+    for chunk in chunks:
+        if len(chunk[0]) >= 40 and _KEY_START.match(chunk[0]):
+            yield Found(chunk.start(), chunk.end(), _PART, True)
+
+
+# --- passwords in a sentence -------------------------------------------------------------------------------------------
+
+_PASSWORD: Final = (
+    r"(?:pass(?:word|wort|wd|phrase|code)|pwd|kennwort|contrase[nñ]a|mot de passe)"
+)
+_PASSWORDS: Final = ("pass", "pwd", "kennwort", "contrase", "mot de passe")
+"""How each word of `_PASSWORD` begins."""
+# "is", "was", "=" and the same word in the other languages spoken here.
+_IS: Final = r"(?:is|was|are|hai|ist|es|est|to|=>|->|:=|[:=→])"
+_QUOTE: Final = r"[\"'`*_“”‘’]{0,3}"
+_LIMIT: Final = 128
+"""A longer value is judged by its beginning, and goes whole."""
+_VALUE: Final = rf"[^\s\"`“”<>]{{3,{_LIMIT}}}"
+
+_STATED: Final = re.compile(
+    rf"(?i)(?<![\w/.-]){_PASSWORD}{_QUOTE}"
+    r"(?:[ \t]+(?:for|of|on|to|ka|ki)[ \t][^\n.!?:=]{1,40}?)?"
+    rf"[ \t]{{0,4}}{_IS}[ \t]{{0,4}}(?:(?:now|still|just|simply)[ \t]+)?{_QUOTE}(?P<v>{_VALUE})"
+)
+_NEAR: Final = re.compile(
+    rf"(?i)(?<![\w/.-])(?:{_PASSWORD}s?|log(?:in|[ \t]in)|sign[ \t-]?in|credentials?|creds)(?![\w/-])"
+)
+_NEAR_WIDTH: Final = 64
+_ENDS: Final = r"\s\"'`“”‘’<>()\[\]{},;|\\"
+_TOKEN: Final = re.compile(rf"[^{_ENDS}]{{4,{_LIMIT}}}+")
+_REST: Final = re.compile(rf"[^{_ENDS}]*+")
+_ORDINARY: Final = frozenset(
+    """a about above absent again all allowed already also always an and any anything as asked at available back bad be
+    because been before being below blank both but by can changed clear correct could different do does done each
+    either empty enough enter exactly expired false field fine for form from given gone good has have here hidden if
+    in incorrect input invalid it its just kept known less like long lost made masked maybe me missing more must my
+    necessary needed never new no none not nothing now null of off ok okay old on one only optional or our out over
+    part plain present prompt public ready redacted required reset right safe same secret secure seen sent set shared
+    short shown so some still stored strong such text that the their them then there they this to too true unknown
+    unset until up used valid visible we weak what when where which who why will with without wrong yes yet you your""".split()
+)
+_ORDINARY_ENDING: Final = re.compile(r"[a-z]{2,}(?:ed|ing|ly|able|ible|ory)")
+_NOT_A_VALUE: Final = re.compile(
+    r"(?i)[*•.x_-]+|\$.*|%.*|\{.*|\[secret|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
+)
+_NUMBERISH: Final = re.compile(
+    r"(?i)[#~v]?\d[\d.,:/x-]*(?:[a-z]{1,4}|%)?|[a-z]{1,4}-?\d{1,5}"
+)
+
+
+def _clip(value: str) -> str:
+    """A full stop or bracket after a value belongs to the sentence. "!" may belong to the password."""
+    return value.rstrip(".,;:?)]}'*_’")
+
+
+def _end(text: str, start: int, value: str, cut: int) -> int:
+    """Where a value ends that was read up to ``cut``: with its clipped end, or with all of it if a limit cut it."""
+    if cut - start >= _LIMIT and (rest := _REST.match(text, cut)):
+        return rest.end()
+    return start + len(value)
+
+
+def _stated(text: str, low: str) -> Iterator[Found]:
+    done = 0
+    for at in _places(low, *_PASSWORDS):
+        if at < done:
+            # The words are looked up one after another, so only the same word can stand in what was just taken.
+            continue
+        if (m := _STATED.match(text, at)) is None:
+            continue
+        value = _clip(m["v"])
+        word = value.lower().rstrip("!")
+        if (
+            len(value) < 3
+            or word in _ORDINARY
+            or _ORDINARY_ENDING.fullmatch(word)
+            or _NOT_A_VALUE.match(value)
+        ):
+            continue
+        done = _end(text, m.start("v"), value, m.end("v"))
+        yield Found(m.start("v"), done, "password", True)
+
+
+def _looks_random(value: str) -> bool:
+    if _NOT_A_VALUE.fullmatch(value) or _NUMBERISH.fullmatch(value) or "/" in value:
+        return False
+    letters = any(c.isalpha() for c in value)
+    digits = any(c.isdigit() for c in value)
+    signs = any(c in "!@#$%^&*?+=~" for c in value)
+    return letters and (digits or signs) and "_" not in value.strip("_")
+
+
+def _near(text: str, low: str) -> Iterator[Found]:
+    for at in _places(low, *_PASSWORDS, "log", "sign", "cred"):
+        if (m := _NEAR.match(text, at)) is None:
+            continue
+        stop = text.find("\n", m.end(), m.end() + _NEAR_WIDTH)
+        for word in _TOKEN.finditer(
+            text, m.end(), stop if stop >= 0 else m.end() + _NEAR_WIDTH + _LIMIT
+        ):
+            if word.start() > m.end() + _NEAR_WIDTH:
+                break
+            value = _clip(word[0])
+            if len(value) >= 6 and _looks_random(value):
+                end = _end(text, word.start(), value, word.end())
+                yield Found(word.start(), end, "possible password", True)
+
+
+# --- codes -------------------------------------------------------------------------------------------------------------
+
+_CODE: Final = re.compile(
+    r"(?i)(?<!\w)(?:pin|otp|code)\b(?:[ \t]+(?:number|for[ \t][^\n.!?:=\d]{1,30}?))?"
+    r"[ \t]{0,3}(?:is|was|hai|ist|[:=])?[ \t]{0,3}[\"'`*]{0,3}(?P<v>\d{4,8})(?!(?:[^\W\d]|[.,/-])*+\d)"
+)
+_CODE_BEFORE: Final = re.compile(
+    r"(?i)(?<![\w.,/#-])(?P<v>\d{4,8})[ \t]{1,3}is[ \t]{1,3}(?:the|your|my|our)[ \t]{1,3}(?:[\w-]{1,40}[ \t]{1,3})?\Z"
+)
+_A_CODE: Final = re.compile(r"(?i)(?:pin|otp|code)\b")
+# "exit code 1234", "error code 10060", "zip code 90210" and the like are not secrets.
+_OTHER_CODE: Final = re.compile(
+    r"(?i)(?<![\w-])(?:area|country|dial|error|exit|http|postal|post|reason|response|result|return|source|status|zip)"
+    r"[ \t]{1,8}\Z"
+)
+
+
+def _codes(text: str, low: str) -> Iterator[Found]:
+    for at in _places(low, "pin", "otp", "code"):
+        if (m := _CODE.match(text, at)) and not _OTHER_CODE.search(
+            text, max(0, at - 24), at
+        ):
+            yield Found(*m.span("v"), "code", True)
+        if _A_CODE.match(text, at) and (
+            m := _CODE_BEFORE.search(text, max(0, at - 80), at)
+        ):
+            yield Found(*m.span("v"), "code", True)
+
+
+# --- a credential named beside its value -------------------------------------------------------------------------------
+
+# The names of credentials, each beside the letters to look for. Some count only where a word begins.
+_ALONE: Final = "(?<![A-Za-z0-9])"
+_NAMES: Final = (
+    ("secret", "secrets?"),
+    ("token", "tokens?"),
+    ("credential", "credentials?"),
+    ("pass", rf"(?:passw\w{{0,20}}+|passphrases?|{_ALONE}pass)"),
+    ("pwd", _ALONE + "pwd"),
+    ("key", rf"(?:{_ALONE}|(?<=api)|(?<=private))keys?"),
+    ("auth", _ALONE + "auth"),
+)
+_CLOSED: Final = r"[\\\"'`*_“”‘’)\]]{0,8}[ \t]{0,40}"
+_OPEN: Final = r"[\\\"'`*_“”‘’(\[ \t]{0,40}(?=(?P<v>\S{4}))"
+_SIGN: Final = r"(?::=|=>|->|[:=→])"
+_BESIDE: Final = {
+    stem: re.compile(
+        rf"(?i){name}\b{_CLOSED}"
+        + (_SIGN if stem == "auth" else rf"(?:{_SIGN}|\b(?:is|was|are)\b)")
+        + _OPEN
+    )
+    for stem, name in _NAMES
+} | {"bearer": re.compile(rf"(?i)\bbearer(?=[ \t]){_OPEN}")}
+"""``password is …``, ``token: …``, ``API_KEY=…``, ``pwd: …``, ``auth: …``, ``bearer …``. A name with no value beside it
+is none: "the key point", "token budget", "the tests pass", "the auth flow"."""
+_SEGMENT: Final = re.compile(r"[A-Za-z0-9]{8,}")
+
+
+def _dense(value: str) -> bool:
+    """Letters and digits mixed in one piece of eight or more, as no name of a thing or a version is."""
+    return any(
+        not s.isalpha() and not s.isdigit() for s in _SEGMENT.findall(value)
+    ) and _looks_random(value)
+
+
+def _varied(value: str) -> bool:
+    """Dense, with capitals and small letters. An ID or a commit is not: "pass: 3f9a…" is a test result, and a UUID after
+    ``idempotency_key`` is a name."""
+    return _dense(value) and not value.islower() and not value.isupper()
+
+
+def _password(value: str) -> bool:
+    return (
+        len(value) >= 6
+        and _looks_random(value)
+        and any(c.isdigit() or c in "!@#$%^&*" for c in value)
+    )
+
+
+def _value(text: str, at: int, secret: Callable[[str], bool]) -> int:
+    """Where the value that begins at ``at`` ends, or 0 if it is not clearly a ``secret``."""
+    m = _TOKEN.match(text, at)
+    if m is None or not secret(value := _clip(m[0])):
+        return 0
+    return _end(text, at, value, m.end())
+
+
+def _beside(text: str, low: str) -> Iterator[Found]:
+    for stem, shape in _BESIDE.items():
+        done = 0
+        for at in _places(low, stem):
+            if at < done or (m := shape.match(text, at)) is None:
+                continue
+            short = _short(low, stem, at)
+            secret = (
+                _varied if short else _password if stem in ("pass", "pwd") else _dense
+            )
+            start = m.start("v")
+            if done := _value(text, start, secret):
+                yield Found(start, done, "possible secret", True)
+            elif not (low.endswith("_", 0, at) and (short or stem == "pwd")):
+                # "cache_key: …" says little. "the token is expired" could be one.
+                yield Found(start, start + 4, "possible secret", False)
+
+
+def _short(low: str, stem: str, at: int) -> bool:
+    """``key`` and ``pass`` by themselves, or at the end of a longer name, mostly stand for something else."""
+    if stem == "pass":
+        return not low.startswith(("passw", "passphrase"), at)
+    return stem == "key" and not low.endswith(
+        ("api", "api_", "api-", "private", "private_", "private-"), 0, at
+    )
+
+
+# --- tables ------------------------------------------------------------------------------------------------------------
+
+_NAME: Final = re.compile(
+    r"(?i)(?:secrets?|tokens?|passw\w{0,20}+|passphrases?|credentials?|api[_-]?keys?|private[_-]?keys?"
+    r"|(?P<key>(?<!\w)keys?))\b"
+)
+"""What makes a cell or a heading a credential's. The short forms are left out: a column headed "Pass" is a test result
+far more often than a password."""
+_PIPE: Final = re.compile(r"(?<!\\)\|")
+_RULE_CELL: Final = re.compile(r"\s*:?-+:?\s*")
+_FOUR: Final = re.compile(r"\S{4}")
+type _Cells = list[tuple[int, int]]
+type _Named = tuple[int, Callable[[str], bool]]
+
+
+def _cells(text: str, start: int, end: int) -> _Cells:
+    """Where the cells of a line are, without the empty piece before a leading pipe or after a trailing one. Empty for a
+    line with no pipe."""
+    cuts = [m.start() for m in _PIPE.finditer(text, start, end)]
+    if not cuts:
+        return []
+    cells = list(zip([start, *(c + 1 for c in cuts)], [*cuts, end], strict=True))
+    if not text[slice(*cells[0])].strip():
+        cells.pop(0)
+    if cells and not text[slice(*cells[-1])].strip():
+        cells.pop()
+    return cells
+
+
+def _cell(
+    text: str, cell: tuple[int, int], secret: Callable[[str], bool]
+) -> Iterator[Found]:
+    """The secret that is all a cell holds."""
+    first, last = cell
+    while first < last and text[first] in " \t\"'`*":
+        first += 1
+    end = _value(text, first, secret)
+    if end and not text[end:last].strip(" \t\"'`*"):
+        yield Found(first, end, "possible secret", True)
+
+
+def _tables(text: str, low: str) -> Iterator[Found]:
+    """A row with a credential's name in one cell and a value in a later one, and every row under a heading that names a
+    credential. A heading is a line with a pipe above the line of dashes. Its rows end at the first line without one."""
+    if "|" not in text or not any(
+        name in low for name in ("secret", "token", "pass", "credential", "key")
+    ):
+        return
+    columns: list[_Named] = []
+    above: _Cells = []
+    start = 0
+    for line in text.split("\n"):
+        end = start + len(line)
+        cells = _cells(text, start, end) if "|" in line else []
+        ruled = bool(cells) and all(_RULE_CELL.fullmatch(text, *c) for c in cells)
+        if not cells:
+            columns = []
+        elif columns:
+            yield Found(start, end, "possible secret", False)
+            for at, secret in columns:
+                if at < len(cells):
+                    yield from _cell(text, cells[at], secret)
+        elif ruled:
+            columns = _named(text, above)
+        elif names := _named(text, cells):
+            stripped = line.strip()
+            if (stripped.startswith("|") or stripped.count("|") >= 2) and any(
+                _FOUR.search(text, *c) and not _RULE_CELL.fullmatch(text, *c)
+                for c in cells[names[0][0] + 1 :]
+            ):
+                yield Found(start, end, "possible secret", False)
+                for at, secret in names:
+                    if at + 1 < len(cells):
+                        yield from _cell(text, cells[at + 1], secret)
+        above = [] if ruled else cells
+        start = end + 1
+
+
+def _named(text: str, cells: _Cells) -> list[_Named]:
+    """The cells with a credential's name, and what a value of that name must look like."""
+    return [
+        (n, _varied if m["key"] else _dense)
+        for n, cell in enumerate(cells)
+        if (m := _NAME.search(text, *cell))
+    ]

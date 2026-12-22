@@ -53,7 +53,8 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
-- `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its per-thread lists of digests, and search (`history_rules.py`: what stays out, secrets; `history_sessions.py`: sessions T3 did not run; `history_night.py`: is it kept up, who hears it, the timers)
+- `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its per-thread lists of digests, and search (`history_rules.py`: what stays out; `history_sessions.py`: sessions T3 did not run; `history_night.py`: is it kept up, who hears it, the timers)
+- `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery

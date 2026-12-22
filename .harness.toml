@@ -100,6 +100,9 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/work_scope.py" = [
   "tests/test_close_parity.py",
 ]
+"packages/harness-core/src/harness_core/credential_text.py" = [
+  "tests/test_credential_text.py", "tests/test_history_rules.py", "tests/test_history.py",
+]
 "packages/harness-core/src/harness_core/installation.py" = [
   "tests/test_handoff_intervals.py", "packages/harness-core/tests/skills/test_bundle.py",
   "tests/test_ticket_program_guard.py",

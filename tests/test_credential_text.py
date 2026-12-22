@@ -1,0 +1,430 @@
+"""The one rule for credentials in text. Every secret here is invented and put together at run time, so that no line of
+this file is itself shaped like one."""
+
+import importlib.util
+import json
+import random
+import string
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from harness_core import credential_text, history_rules
+from harness_core.leak import Ruleset, builtins
+
+_R = random.Random(11)
+_ALPHABET = string.ascii_letters + string.digits + "+/"
+BODY = ["".join(_R.choices(_ALPHABET, k=64)) for _ in range(24)] + [
+    "".join(_R.choices(_ALPHABET, k=37)) + "9Q=="
+]
+FIRST = "-----BEGIN " + "RSA PRIVATE KEY" + "-----"
+LAST = "-----END " + "RSA PRIVATE KEY" + "-----"
+KEY = "\n".join([FIRST, *BODY, LAST])
+VALUE = "Summer" + "2026" + "!x"
+
+
+def clean(text: str) -> str:
+    return history_rules.Redactor()(text)
+
+
+def left(text: str, body: list[str] = BODY) -> int:
+    """The most characters in a row that ``text`` still has of the key."""
+    whole = "".join(body)
+    flat = "".join(text.split()).replace("\\n", "")
+    return max(
+        (
+            n
+            for n in range(1, 65)
+            for at in range(0, len(whole) - n, 8)
+            if whole[at : at + n] in flat
+        ),
+        default=0,
+    )
+
+
+def lines(text: str) -> set[int]:
+    """The numbers of the lines on which something was found, sure or not."""
+    return {
+        n
+        for f in credential_text.find(text)
+        for n in range(
+            text.count("\n", 0, f.start) + 1,
+            text.count("\n", 0, max(f.start, f.end - 1)) + 2,
+        )
+    }
+
+
+# --- private keys ------------------------------------------------------------------------------------------------------
+
+_OTHER = KEY.replace("RSA ", "")
+_CUT = "\n".join([FIRST, *BODY[:7], BODY[7][:30]])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"here it is\n{KEY}\nthanks", "here it is\n[private key removed]\nthanks"),
+        (f"{KEY}\n{_OTHER}", "[private key removed]\n[private key removed]"),
+        (f"{KEY}{_OTHER}", "[private key removed][private key removed]"),
+        # The message ends inside the key, or goes on after a part of it.
+        (_CUT, "[private key removed]"),
+        (f"{_CUT}\nThat was all I had.", "[private key removed]\nThat was all I had."),
+        (
+            f"{_CUT}\n\nThe step after this one needs it.",
+            "[private key removed]\n\nThe step after this one needs it.",
+        ),
+        (f"{_CUT}\nthanks", "[private key removed]\nthanks"),
+        # The first of two has no last line.
+        (f"{_CUT}\n{KEY}\nend", "[private key removed]\n[private key removed]\nend"),
+        # Line ends written out as letters, once and twice over, and cut there too.
+        (KEY.replace("\n", "\\n"), "[private key removed]"),
+        (KEY.replace("\n", "\\\\n"), "[private key removed]"),
+        (_CUT.replace("\n", "\\n") + '" is it', '[private key removed]" is it'),
+        (json.dumps({"key": KEY}), '{"key": "[private key removed]"}'),
+        (json.dumps({"key": _CUT}), '{"key": "[private key removed]"}'),
+        # Indented, quoted, numbered, and as one line, which is what becomes of a title.
+        (KEY.replace("\n", "\n    "), "[private key removed]"),
+        (_CUT.replace("\n", "\n    > "), "[private key removed]"),
+        (
+            "\n".join(f"{n:>6}\t{line}" for n, line in enumerate(_CUT.split("\n"), 1)),
+            "     1\t[private key removed]",
+        ),
+        (" ".join(_CUT.split("\n"))[:200], "[private key removed]"),
+        # An encrypted key says so in lines of its own, and a PGP key ends with a check sum.
+        (
+            f"{FIRST}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123ABCD\n\n{BODY[0]}\n{BODY[1]}\nIt asks for a word.",
+            "[private key removed]\nIt asks for a word.",
+        ),
+        (
+            f"-----BEGIN PGP PRIVATE KEY {'BLOCK'}-----\nVersion: 2\n\n{BODY[0]}\n{BODY[1]}\n=aB3d\n\nNext line.",
+            "[private key removed]\n\nNext line.",
+        ),
+    ],
+)
+def test_a_private_key_goes_from_its_first_line_through_its_last(
+    text: str, expected: str
+) -> None:
+    assert clean(text) == expected
+
+
+def test_the_first_line_alone_takes_nothing_else_with_it() -> None:
+    text = f"A key starts with {FIRST} and then come the lines."
+    assert (
+        clean(text)
+        == "A key starts with [private key removed] and then come the lines."
+    )
+    # A reader that takes the doubtful places as well leaves out all that follows.
+    assert lines(f"one\n{FIRST}\nthree\nfour") == {2, 3, 4}
+    assert lines(f"one\n{KEY}\nlast") == set(range(2, 2 + len(BODY) + 2))
+
+
+@pytest.mark.parametrize("cut", range(1, len(KEY), 97))
+def test_a_key_that_two_messages_share_is_in_neither(cut: int) -> None:
+    """Each message is cleaned by itself, so a part of a key has to be known without the other."""
+    assert left(clean("Part one:\n" + KEY[:cut])) < 16
+    assert left(clean(KEY[cut:] + "\nThat is the rest.")) < 16
+
+
+def test_the_middle_of_a_key_is_known_without_its_edges() -> None:
+    middle = "\n".join(BODY[4:9])
+    assert (
+        clean(f"the middle\n{middle}\nof it")
+        == "the middle\n[possible key removed]\nof it"
+    )
+    assert clean(middle.replace("\n", "\\n")) == "[possible key removed]"
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        "MII" + "EvQIBADANBgkqhkiG9w0BAQEFAASC",
+        "MII" + "EpAIBAAKCAQEA0123456789abcdef",
+        "MIG" + "HAgEAMBMGByqGSM49AgEGCCqGSM49",
+        "MHc" + "CAQEEIabcdefghijklmnopqrstuvw",
+        "MC4" + "CAQAwBQYDK2VwBCIEIabcdefghijk",
+        "b3Blbn" + "NzaC1rZXktdjEAAAAABG5vbmUAAAA",
+        "LS0tLS" + "1CRUdJTiBSU0EgUFJJVkFURSBLRVk",
+    ],
+)
+def test_a_private_key_in_one_line_without_its_edges(start: str) -> None:
+    value = start + BODY[0]
+    assert clean(f"client-key-data: {value} # old") in (
+        "client-key-data: [possible key removed] # old",
+        "client-key-data: [possible secret removed] # old",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\n".join("0123456789abcdef" * 4 for _ in range(4)),
+        "internationalization responsibilities\ncharacteristically straightforwardness",
+        "packages/harness/core/src/harness/core/credential/text/and/more/of/it\n" * 3,
+        "=" * 64 + "\n" + "=" * 64,
+        "A" * 64 + "\n" + "A" * 64,
+        "ssh-ed25519 "
+        + "AAAAC3NzaC1lZDI1NTE5AAAAI"
+        + BODY[0][:43]
+        + " writer@example.org",
+    ],
+)
+def test_other_long_lines_are_no_key(text: str) -> None:
+    assert clean(text) == text
+
+
+def test_every_first_line_the_leak_rules_know_is_known_here() -> None:
+    rules = Ruleset.local(classes=frozenset({"token.pem"}))
+    for kind in ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED "):
+        text = "-----BEGIN " + kind + "PRIVATE KEY" + "-----"
+        assert rules.spans(text, denylist=False)
+        assert [f.kind for f in credential_text.find(text) if f.sure] == [
+            "private key"
+        ] * 2
+
+
+# --- a credential named beside its value -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"the staging password is {VALUE}",
+        f"**Password:** {VALUE}",
+        f'password = "{VALUE}"',
+        f"DB_PASSWORD={VALUE}",
+        f"db_pwd: {VALUE}",
+        f"api_key: {VALUE}",
+        f"apikey={VALUE}",
+        f"private-key: {VALUE}",
+        f"access_key = {VALUE}",
+        f"the deploy token was `{VALUE}`",
+        f"token := {VALUE}",
+        f"the client secret -> {VALUE}",
+        f"pwd: {VALUE}",
+        f"pass = {VALUE}",
+        f"the staging pass is {VALUE}",
+        f"run it with --pass={VALUE}",
+        f"curl -H 'X-Api: bearer {VALUE}'",
+        f"auth: {VALUE}",
+        f"basic_auth={VALUE}",
+        f"/start?auth=none&token={VALUE}",
+        json.dumps({"key": "name", "token": VALUE}, separators=(",", ":")),
+        json.dumps(json.dumps({"api_key": VALUE})),
+        f"| deploy token | {VALUE} | rotates monthly |",
+        f"staging password | {VALUE} | ops",
+        "Connect with postgres://"
+        + "svc_reader:"
+        + "Xk29vQmB7tLp4Zs"
+        + "@db.test:5432/app",
+        "https://" + "admin:" + VALUE + "@host.test/x",
+    ],
+)
+def test_a_value_beside_its_name_is_a_secret(line: str) -> None:
+    text = f"first\n{line}\nlast"
+    out = clean(text)
+    assert VALUE not in out and "Xk29vQmB7tLp4Zs" not in out
+    assert out.startswith("first\n") and out.endswith("\nlast") and out.count("\n") == 2
+    assert lines(text) == {2}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The token is expired, so ask for another.",
+        "pass: 12, fail: 0",
+        "pass: all of them, 12 of 12",
+        "pass: 3f9a1c7e2b40, the commit that was tested",
+        "pass = run-20261222a, fail = run-20261221b",
+        "PASS: 10:15:02.118 to 10:15:09.441",
+        "idempotency_key: 0b9d1c52-77aa-4e1f-9c03-5d2f8a6b7c1e",
+        "key: 0b9d1c52-77aa-4e1f-9c03-5d2f8a6b7c1e",
+        "| key | 3f9a1c7e2b40 |",
+        "reset_password=?nextpage",
+        "token: claude-opus-5-6",
+        "the code 48291355512 belongs to a case",
+        "PASS=1234 FAIL=2",
+        "The key is missing from the answer.",
+        "The key: value pairs are sorted.",
+        "auth: none, then auth: basic",
+        "auth=required is the default",
+        "The secret is stored in the vault.",
+        "tokens: 128000 in, 4096 out",
+        "token budget = 200k per run",
+        "| token count | 1,234,567 | claude-opus-5-6 |",
+        "| Model | Tokens |\n|---|---|\n| claude-opus-5-6 | 128,000 |",
+        "| key | gpt-6.3-astra | xhigh |",
+        "primary_key = order_id, cache_key: user:42",
+        "key = f'{tenant}:{item}'",
+        "token = response.json()['access']",
+        "the bearer token is missing",
+        "Bearer authentication is off",
+        "credentials: include",
+        "password: ${DB_PASSWORD}",
+        "The api key is <your-key-here>",
+    ],
+)
+def test_what_agents_write_all_day_stays_as_it_is(line: str) -> None:
+    assert clean(line) == line
+
+
+@pytest.mark.parametrize(
+    ("line", "doubtful"),
+    [
+        ("The token is expired.", True),
+        ("auth: enabled later", True),
+        ("| deploy token | rotates monthly |", True),
+        ("the key point is to batch", False),
+        ("Rotate the token monthly.", False),
+        ("the tests pass on main", False),
+        ("pass --quiet to hide the banner", False),
+        ("a bypass: never", False),
+        ("the auth flow uses cookies", False),
+        ("OAuth: enabled later", False),
+        ("it is sent as a bearer.", False),
+        ("cache_key: order_id", False),
+        ("monkey: business", False),
+        ("| token | ok |", False),
+        ("| token | ------ | :----: |", False),
+        ("grep -c token notes.md | sort", False),
+    ],
+)
+def test_a_doubtful_place_is_named_and_never_called_sure(
+    line: str, doubtful: bool
+) -> None:
+    assert [f.sure for f in credential_text.find(line)] == [False] * doubtful
+
+
+def test_the_rows_under_a_heading_that_names_a_credential() -> None:
+    text = "\n".join(
+        [
+            "Where each service signs in:",
+            "| Service | Owner | Token |",
+            "|---|---|---|",
+            f"| billing | ops | `{VALUE}` |",
+            "| search | ops-team-2026a | none yet |",
+            "",
+            "| after | the table |",
+        ]
+    )
+    assert lines(text) == {4, 5}
+    assert clean(text) == text.replace(VALUE, "[possible secret removed]")
+
+
+def test_every_name_in_a_table_has_its_own_value() -> None:
+    other = "Zk39" + "fjQ2xW"
+    row = f"| user token | {VALUE} | admin secret | {other} |"
+    heading = (
+        f"| Token | Used by | Secret |\n|---|---|---|\n| {VALUE} | billing | {other} |"
+    )
+    for text in (row, heading):
+        assert clean(text) == text.replace(VALUE, "[possible secret removed]").replace(
+            other, "[possible secret removed]"
+        )
+
+
+@pytest.mark.parametrize(
+    ("before", "kind"),
+    [
+        ("pass: ", "possible secret"),
+        ("my password is ", "password"),
+        ("log in with ", "possible password"),
+        ("log in with " + "keeper and " * 4, "possible password"),
+    ],
+)
+def test_a_value_longer_than_any_limit_goes_whole(before: str, kind: str) -> None:
+    value = "".join(_R.choices(string.ascii_letters + string.digits, k=9000)) + "7"
+    assert clean(f"{before}{value} and more") == f"{before}[{kind} removed] and more"
+
+
+def test_places_agree_where_a_letter_grows_in_small_letters() -> None:
+    assert (
+        clean(f"İİİ the token is {VALUE} now")
+        == "İİİ the token is [possible secret removed] now"
+    )
+
+
+# --- the rule as a whole -----------------------------------------------------------------------------------------------
+
+_SAID = [
+    KEY,
+    _CUT,
+    "\n".join(BODY[2:6]),
+    f"password is {VALUE}",
+    "login " + "x7" * 28 + " a1b2c3d4e5",
+    f"api_key={VALUE}",
+    "the code is 482913",
+    "482913 is the login code",
+    "use " + "gh" + "p_" + "".join(_R.choices(string.ascii_letters, k=35)) + "7",
+    f"| token | {VALUE} |",
+    "sign in with keeper and Tulip-time7",
+    "commit a1b2c3d4e5 is in",
+    "The token is expired.",
+]
+
+
+def test_cleaning_again_changes_nothing() -> None:
+    order = random.Random(3)
+    for _ in range(1500):
+        said = [order.choice(_SAID) for _ in range(order.randint(1, 5))]
+        once = clean(order.choice(["\n", " ", ", ", "\\n"]).join(said))
+        assert clean(once) == once
+    for kind in {f.kind for text in _SAID for f in credential_text.find(text)}:
+        assert credential_text.find(f"password is {credential_text.note(kind)}") == []
+
+
+def test_what_was_read_before_changes_nothing() -> None:
+    used = history_rules.Redactor()
+    for text in _SAID:
+        used(text)
+    assert [used(text) for text in _SAID] == [clean(text) for text in _SAID]
+
+
+def test_a_long_line_takes_no_longer_than_its_length_asks() -> None:
+    """Each shape on one line of 400,000 characters. With one search that starts again at every place it takes hours, so
+    this runs beside the test and is ended."""
+    code = """
+import random, string
+from harness_core import credential_text
+r, n = random.Random(1), 400_000
+url = string.ascii_letters + string.digits + "-_"
+first = "-----BEGIN " + "PRIVATE KEY-----"
+for piece in ("a-", "word ", "key=", "key: abcdef ", "code ", "login ", first, first + " " + "aB3" * 20 + r"\\n", "-", "|key",
+              "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END")):
+    credential_text.find(piece * (n // len(piece)))
+for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3")):
+    credential_text.find(start + rest * (n // len(rest)))
+for chars in (url, url[:-2] + "+/"):
+    credential_text.find("".join(r.choices(chars, k=n)))
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=240)
+
+
+def _changed(module: object, tmp_path: Path) -> str:
+    """The version of ``module`` with one more line in its file."""
+    source = Path(str(getattr(module, "__file__")))
+    copy = tmp_path / source.name
+    copy.write_text(source.read_text() + "\n# one more line\n")
+    spec = importlib.util.spec_from_file_location("changed_" + source.stem, copy)
+    assert spec and spec.loader
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = loaded
+    try:
+        spec.loader.exec_module(loaded)
+    finally:
+        del sys.modules[spec.name]
+    return str(loaded.VERSION)
+
+
+def test_a_text_names_the_rule_it_was_written_under(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _changed(credential_text, tmp_path) != credential_text.VERSION
+    before = _changed(credential_text, tmp_path)
+    monkeypatch.setattr(builtins, "BUILTIN_DIGEST", "other leak rules")
+    assert _changed(credential_text, tmp_path) != before
+    before = _changed(history_rules, tmp_path)
+    assert before != history_rules.VERSION
+    monkeypatch.setattr(credential_text, "VERSION", "another rule")
+    assert _changed(history_rules, tmp_path) != before

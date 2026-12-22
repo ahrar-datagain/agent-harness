@@ -81,11 +81,22 @@ as its first line, and `--json` carries it as `note`. It prints to whichever ses
 own search does. Use it there. Do not copy it into tickets, commits, pages or messages.
 
 Folders are readable by their owner only (0700, files 0600). Before anything is written, secrets
-are replaced by a note such as `[github secret removed]`. The rules are the shared
-[leak rules](protect-a-repository.md) plus a stricter set for passwords, codes and PINs in ordinary
-sentences. A false hit costs one word here and would block a push there, so the stricter set
-belongs to the history only. A password that looks like an ordinary word, or stands far from any
-hint, can stay. Names, amounts, addresses and paths stay on purpose, because people search by them.
+are replaced by a note such as `[github secret removed]`. One rule says what a secret is
+(`credential_text.py`). It holds the shared [leak rules](protect-a-repository.md) and these shapes:
+
+- a private key from its first line through its last. If a message holds only a part, what looks
+  like the key goes. One line from the middle of a key, all by itself, can stay;
+- a password in a sentence, a code or PIN, and what looks like a password after a word such as
+  "login";
+- a value beside its name, as in `api_key: …`, `the token is …`, `bearer …` or a table. The value
+  itself must look like a secret, so "the token is expired" and "pass: 12, fail: 0" stay.
+
+A false hit costs one word here and would block a push there, so these shapes change no check of a
+push. A password that looks like an ordinary word, or stands far from any hint, can stay. Names,
+amounts, addresses and paths stay on purpose, because people search by them.
+
+A new version of the rule changes what later runs write. Days already written keep what the rule of
+that time left. `harness history write --since DAY` reads them again.
 
 ## What goes in
 
