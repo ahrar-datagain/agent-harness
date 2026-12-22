@@ -264,6 +264,92 @@ def test_an_interrupted_emit_publishes_nothing_and_the_next_one_finishes(
     assert (placed.published, placed.recorded) == (False, True)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="Root writes into any folder.")
+def test_nothing_is_published_while_the_record_has_nowhere_to_go(
+    release: Path, store: bundle.Store
+) -> None:
+    """The record is written last, so its folder is made sure of before the bundle appears."""
+    pin = seal(release)
+    store.revisions.mkdir(parents=True, mode=0o500)
+    try:
+        assert (
+            code_of(bundle.emit, release, store, revision=REVISION, pin=pin)
+            == "file_permission_denied"
+        )
+        assert not os.path.lexists(store.root(pin))
+        assert not [path for path in store.releases.iterdir() if path.is_dir()]
+    finally:
+        store.revisions.chmod(0o700)
+    placed = bundle.emit(release, store, revision=REVISION, pin=pin)
+    assert (placed.published, placed.recorded) == (True, True)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="Root removes from any folder.")
+def test_a_stage_copied_from_read_only_folders_is_cleared_after_a_failure(
+    release: Path, store: bundle.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release tree may be read-only. Its folder modes are copied, and the stage must still go."""
+    pin = seal(release)
+    folders = [
+        release / "skills/example/references",
+        release / "skills/example",
+        release / "skills",
+    ]
+    stage = store.releases / f".{pin}.stage"
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        with monkeypatch.context() as patch:
+
+            def stop(*_: object) -> None:
+                raise RuntimeError("stop")
+
+            patch.setattr(swap, "publish", stop)
+            # The failure that happened is the one reported, not a failure to clean up after it.
+            with pytest.raises(RuntimeError, match="stop"):
+                bundle.emit(release, store, revision=REVISION, pin=pin)
+        assert not os.path.lexists(stage) and not store.root(pin).exists()
+
+        # A writer killed outright leaves such a stage behind. The next one clears it.
+        (stage / "skills/example").mkdir(parents=True)
+        (stage / "skills/example/SKILL.md").write_text("half a copy")
+        for folder in (stage / "skills/example", stage / "skills", stage):
+            folder.chmod(0o555)
+        placed = bundle.emit(release, store, revision=REVISION, pin=pin)
+        assert (placed.published, placed.recorded) == (True, True)
+        assert not os.path.lexists(stage)
+        # The bundle is the tree as it was: its folders keep the modes of the source.
+        inside = store.root(pin) / "skills/example"
+        assert stat.S_IMODE(inside.stat().st_mode) == 0o555
+        assert stat.S_IMODE(store.root(pin).stat().st_mode) == 0o700
+        bundle.verified(store.root(pin), pin)
+    finally:
+        for folder in (*reversed(folders), stage / "skills", stage):
+            if folder.is_dir():
+                folder.chmod(0o700)
+        for folder in (
+            sorted(store.releases.rglob("*")) if store.releases.is_dir() else []
+        ):
+            if folder.is_dir() and not folder.is_symlink():
+                folder.chmod(0o700)
+
+    # Something that is not a folder under the stage's name is never removed.
+    other = seal_other(release)
+    odd = store.releases / f".{other}.stage"
+    odd.symlink_to(store.revisions)
+    with pytest.raises(OSError):
+        bundle.emit(release, store, revision=OTHER, pin=other)
+    assert odd.is_symlink() and store.record(REVISION).is_file()
+
+
+def seal_other(release: Path) -> str:
+    """Change the tree so that it is another release, and seal it."""
+    (release / "skills/example/references/note.md").write_text(
+        "Write another example.\n"
+    )
+    return seal(release)
+
+
 def test_a_name_taken_outside_the_lock_is_kept_and_reported(
     release: Path, store: bundle.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

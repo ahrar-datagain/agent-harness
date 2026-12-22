@@ -9,6 +9,7 @@ prefix can be restored from a backup while placements still point here.
 import json
 import os
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
@@ -145,7 +146,6 @@ def recorded(store: Store, revision: str) -> str | None:
 
 
 def _record(store: Store, revision: str, release_id: str) -> bool:
-    files.ensure_private_dir(store.revisions)
     doc = {"schema": SCHEMA, "revision": revision, "release_id": release_id}
     data = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode()
     if files.atomic_write(store.record(revision), data, replace=False):
@@ -156,9 +156,27 @@ def _record(store: Store, revision: str, release_id: str) -> bool:
     return False
 
 
+def _open_up(folder: Path) -> None:
+    """Let the owner remove what a folder holds. Follows no link."""
+    os.chmod(folder, 0o700)
+    with os.scandir(folder) as entries:
+        inner = [
+            Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)
+        ]
+    for child in inner:
+        _open_up(child)
+
+
 def _clear(stage: Path) -> None:
-    """Remove a stage this process owns under the emit lock. Refuses anything but a folder."""
+    """Remove a stage this process owns under the emit lock. Refuses anything but a folder.
+
+    A stage keeps the folder modes of its source, and a release tree may be
+    read-only. Its folders are opened to their owner first, so that a failed
+    publish never leaves a stage that the next one cannot clear.
+    """
     if os.path.lexists(stage):
+        if stat.S_ISDIR(stage.lstat().st_mode):
+            _open_up(stage)
         shutil.rmtree(stage)
 
 
@@ -188,6 +206,8 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
     if recorded(store, revision) not in (None, spec.release_id):
         raise HarnessError("skill_bundle_revision_conflict")
     releases = files.ensure_private_dir(store.releases)
+    # The record is written last. Its folder is made sure of before anything is published.
+    files.ensure_private_dir(store.revisions)
     final = store.root(spec.release_id)
     with files.exclusive_lock(releases / ".emit.lock", timeout_s=LOCK_WAIT_S):
         published = not os.path.lexists(final)
