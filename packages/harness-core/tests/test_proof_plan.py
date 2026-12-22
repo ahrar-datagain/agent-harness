@@ -174,7 +174,14 @@ def test_object_reads_batched_for_distinct_proofs(
                 (
                     arg
                     for arg in cmd
-                    if arg in {"for-each-ref", "symbolic-ref", "rev-parse", "cat-file"}
+                    if arg
+                    in {
+                        "for-each-ref",
+                        "symbolic-ref",
+                        "rev-parse",
+                        "cat-file",
+                        "ls-tree",
+                    }
                 ),
                 "other",
             )
@@ -197,11 +204,12 @@ def test_object_reads_batched_for_distinct_proofs(
         asks = [(dict(record, receipt_id=f"sample-{n}"), True) for n in range(count)]
         results = verify.proof_refusals(repo, asks)
         assert len(results) == count and set(results.values()) == {""}
-        # One owner and one object store at all three sizes. The first
-        # cat-file checks settings, the second is the batched tree inventory.
+        # One owner and one object store at all three sizes. The policy
+        # file is absent. Git confirms this in one literal lookup.
         assert reads == [1] and commands == [
             "for-each-ref",
             "cat-file",
+            "ls-tree",
             "cat-file",
         ]
         print("proof batch", count, len(record["targets"]), commands)
@@ -1043,6 +1051,7 @@ def test_settings_diagnosis_is_per_receipt(
         assert calls == [
             "for-each-ref",
             "settings",
+            *([] if state == "tracked" else ["ls-tree"]),
             "cat-file",
         ]
 
@@ -2101,3 +2110,26 @@ def test_an_upstream_of_main_precedes_qa_but_qa_remains_a_fallback(repo: Path) -
     choice = proof_plan.approved_settings(repo, [repo])[repo]
     assert choice.line == "origin/main" and choice.policy
     assert choice.policy.mappings == {"service.py": ("other.py",)}
+
+
+def test_missing_settings_directory_object_is_not_an_absent_policy(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    group = repo / "member [group]"
+    group.mkdir()
+    member = group / "api"
+    _init(member)
+    (group / "t3.json").write_text("{}")
+    (group / ".harness.toml").write_text("[verify]\n")
+    missing = b"1" * len(git(repo, "rev-parse", "HEAD").strip())
+    tree = git(
+        repo,
+        "mktree",
+        "--missing",
+        data=b"040000 tree " + missing + b"\tmember [group]\n",
+    )
+    commit = git(
+        repo, "commit-tree", tree.decode().strip(), "-p", "HEAD", "-m", "incomplete"
+    )
+    git(repo, "update-ref", "refs/heads/main", commit.decode().strip())
+    assert proof_plan.approved_settings(member, [member])[member].issue == "unknown"

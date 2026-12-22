@@ -74,82 +74,46 @@ def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
     )
 
 
-def _tree_contains(tree: bytes, name: bytes, oid_bytes: int) -> bool:
-    """Raw Git tree entries are mode, space, name, NUL and a binary object ID."""
-    offset = 0
-    while offset < len(tree):
-        end = tree.index(b"\0", offset)
-        mode, sep, entry = tree[offset:end].partition(b" ")
-        offset = end + 1 + oid_bytes
-        if not mode.isdigit() or not sep or not entry or offset > len(tree):
-            raise ValueError("invalid Git tree entry")
-        if entry == name:
-            return True
-    return False
-
-
 def _committed_settings(
     repo: Path, path: str, revision: str, ref: str
 ) -> tuple[bytes, bytes] | None:
-    """Read the entry and its containing trees without following a link."""
-    parts = os.fsencode(path).split(b"/")
-    names = [
-        revision.encode("ascii") + b":" + b"/".join(parts[:i])
-        for i in range(len(parts) + 1)
-    ]
+    """Read the pinned blob and check that its line still names the same commit."""
+    name = revision.encode("ascii") + b":" + os.fsencode(path)
     response = parity.read(
         repo,
         "cat-file",
         "--batch-command=%(objectname) %(objectmode) %(objecttype) %(objectsize)",
         "-Z",
-        data=b"".join(b"contents " + name + b"\0" for name in names)
-        + b"info "
-        + os.fsencode(ref)
-        + b"^{tree}\0",
+        data=b"contents " + name + b"\0info " + os.fsencode(ref) + b"^{commit}\0",
     )
-    before = response[: response.index(b"\0")]
-    oid, mode, kind, size = before.split(b" ")
-    trailer = before + b"\0"
-    if (
-        not OID.fullmatch(oid.decode("ascii"))
-        or mode
-        or kind != b"tree"
-        or not size.isdigit()
-        or not response.endswith(trailer)
+    entry, sep, guard = response[:-1].rpartition(b"\0")
+    tip, mode, kind, size = guard.split(b" ")
+    if not (
+        sep
+        and response.endswith(b"\0")
+        and tip == revision.encode("ascii")
+        and not mode
+        and kind == b"commit"
+        and size.isdigit()
     ):
-        raise ValueError("missing or changing settings tree")
-    width = len(oid)
-    offset = 0
-    body = b""
-    for i, name in enumerate(names):
-        end = response.index(b"\0", offset)
-        header = response[offset:end]
-        if header == name + b" missing":
-            # Git says 'missing' both for an absent path and an unavailable object.
-            tail = b"".join(n + b" missing\0" for n in names[i:]) + trailer
-            if (
-                response[offset:] != tail
-                or not i
-                or _tree_contains(body, parts[i - 1], width // 2)
-            ):
-                raise ValueError("unavailable settings object")
-            return None
-        oid, mode, kind, size = header.split(b" ")
-        if (
-            len(oid) != width
-            or not OID.fullmatch(oid.decode("ascii"))
-            or not size.isdigit()
-        ):
-            raise ValueError("invalid Git object header")
-        offset = end + 1 + int(size)
-        body = response[end + 1 : offset]
-        if response[offset : offset + 1] != b"\0" or (
-            i < len(parts) and kind != b"tree"
-        ):
-            raise ValueError("incomplete settings response")
-        offset += 1
-    if response[offset:] != trailer or kind != b"blob":
-        raise ValueError("expected a settings blob")
+        raise ValueError("missing or changing settings commit")
+    if entry == name + b" missing":
+        # cat-file cannot distinguish an absent entry from an unreadable
+        # object. Ask Git to walk this one path only on a miss.
+        if parity.read(repo, "ls-tree", "-z", revision, "--", ":(literal)" + path):
+            raise ValueError("unavailable settings object")
+        return None
+    header, sep, body = entry.partition(b"\0")
+    oid, mode, kind, size = header.split(b" ")
+    if not (
+        sep
+        and len(oid) == len(tip)
+        and OID.fullmatch(oid.decode("ascii"))
+        and kind == b"blob"
+        and size.isdigit()
+        and int(size) == len(body)
+    ):
+        raise ValueError("invalid settings blob")
     return mode, body
 
 
