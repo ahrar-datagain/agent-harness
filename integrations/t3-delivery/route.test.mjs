@@ -48,6 +48,38 @@ test("one submission with a stable retry identity", async () => {
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[0], keys[2]);
 });
+for (const status of ["idle", "running", "waiting"]) {
+  test("a report waits for its turn, also while a question is open: " + status, async () => {
+    const seen = [];
+    const call = async (name, body) => {
+      seen.push([name, body.mode]);
+      if (name === "t3_thread_read")
+        return { thread: { ...thread, status, activeRunId: null } };
+      return { ...receipt, delivery: "queued" };
+    };
+    const found = await deliverPage(call, {
+      projectId: "scope",
+      inspect: false,
+      queue: true,
+      notices: [{ threadId: "target", batch: "night-1", text: "example report" }],
+    });
+    assert.equal(found.items[0].delivery, "queued");
+    // Never a steer, and never the call that answers a question.
+    assert.deepEqual(seen, [["t3_thread_read", undefined], ["t3_thread_send", "queue"]]);
+  });
+}
+for (const state of [{ settled: true }, { archived: true }, { projectId: "elsewhere" }]) {
+  test("a report wakes nobody who has ended: " + JSON.stringify(state), async () => {
+    const seen = [];
+    await assert.rejects(
+      deliver(async (name) => {
+        seen.push(name);
+        return { thread: { ...thread, ...state } };
+      }, { ...args, queue: true }),
+    );
+    assert.deepEqual(seen, ["t3_thread_read"]);
+  });
+}
 for (const choice of ["promote", "moved", "lost", "changed"]) {
   test("queue " + choice, async () => {
     let reads = 0,

@@ -140,7 +140,7 @@ async function projectThreads(call, input) {
 }
 
 export async function deliver(call, input) {
-  const { threadId, projectId, batch, text, inspect } = input;
+  const { threadId, projectId, batch, text, inspect, queue } = input;
   requireState(
     [threadId, projectId].every((v) => typeof v === "string" && v.trim()),
   );
@@ -155,7 +155,10 @@ export async function deliver(call, input) {
     row.projectId === projectId && !row.settled && !row.archived &&
     row.status === "running" && row.activeRunId;
   const { thread } = await read();
-  requireState(live(thread));
+  // A report by the machine can wait for its turn, so it also goes to a thread at rest. A thread that has ended stays so.
+  const open = thread?.threadId === threadId && thread.projectId === projectId &&
+    !thread.settled && !thread.archived;
+  requireState(queue === true && inspect !== true ? open : live(thread));
   if (inspect === true) return { verified: true, status: "running" };
   requireState(
     typeof batch === "string" &&
@@ -168,6 +171,15 @@ export async function deliver(call, input) {
     createHash("sha256")
       .update(JSON.stringify([projectId, threadId, batch]))
       .digest("hex");
+  if (queue === true) {
+    // T3 never gives a queued message to a question, whenever that is asked. A steer is refused only at one moment.
+    const { threadId: to, runId, messageId, delivery } = await call(
+      "t3_thread_send",
+      { threadId, mode: "queue", message: text, clientRequestId },
+    );
+    requireState(to === threadId && typeof messageId === "string" && messageId);
+    return { threadId, runId, messageId, delivery };
+  }
   const receipt = await call("t3_thread_send", {
     threadId,
     mode: "steer",
@@ -242,7 +254,7 @@ export async function deliver(call, input) {
 export async function deliverPage(call, input, onResult) {
   if (Object.hasOwn(input, "purpose")) return projectThreads(call, input);
   if (!Object.hasOwn(input, "notices")) return deliver(call, input);
-  const { projectId, notices, inspect, text } = input;
+  const { projectId, notices, inspect, text, queue } = input;
   requireState(Array.isArray(notices) && notices.length > 0);
   requireState(new Set(notices.map(row => row.threadId)).size === notices.length);
   requireState(typeof projectId === "string" && projectId.trim());
@@ -275,7 +287,7 @@ export async function deliverPage(call, input, onResult) {
       try {
         items[index] = {
           threadId,
-          ...await deliver(tracked, { projectId, threadId, batch, text: noticeText ?? text, inspect }),
+          ...await deliver(tracked, { projectId, threadId, batch, text: noticeText ?? text, inspect, queue }),
         };
       } catch {
         items[index] = {threadId, delivery: attempted ? "uncertain" : "deferred"};

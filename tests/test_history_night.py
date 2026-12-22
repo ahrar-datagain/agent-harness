@@ -1,5 +1,6 @@
 """Whether last night's text is whole, and who hears it when it is not. Every name and message here is invented."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -7,7 +8,7 @@ import stat
 import threading
 from collections.abc import Generator
 from contextlib import closing, contextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -15,19 +16,28 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import files, history, history_night, paths, radar
-from harness_core.coordination import commands
+from harness_core import (
+    files,
+    history,
+    history_night,
+    history_store,
+    history_t3,
+    paths,
+    radar,
+)
+from harness_core.coordination import commands, delivery
 from harness_core.coordination.store import Store, actor_for_thread
 from harness_core.errors import HarnessError
 
-LEAD = "thread-lead"
+LEAD, TURN = "thread-lead", "run-for-the-message"
 NIGHT = datetime(2026, 3, 11, 0, 30, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 THREADS = "orchestration_v2_projection_threads"
+RUNS = "orchestration_v2_projection_runs"
 
 
 class Desk:
-    """A project with a lead, T3 with a program that writes down what it is asked to send, and the text."""
+    """A project with a lead, a bridge to T3 that writes down what it is asked to send, and the text."""
 
     def __init__(self, tmp: Path) -> None:
         self.tmp, self.work = tmp, tmp / "garden"
@@ -61,6 +71,17 @@ class Desk:
         config = paths.resolve()
         store = Store(config, self.work)
         commands.initialize(store, actor_for_thread(LEAD), name="Garden")
+        # The harness's own bridge, approved for this project. What it would do in T3 is written down instead.
+        bundle = b"// a made-up bridge"
+        name = hashlib.sha256(bundle).hexdigest()
+        place = config.data / "t3-client" / name / "deliver.mjs"
+        place.parent.mkdir(parents=True, exist_ok=True)
+        files.atomic_write(place, bundle)
+        binding = delivery.team_binding(store)
+        files.ensure_private_dir(binding.parent)
+        bound = {"protocol": "team-v1", "workspace": str(store.root), "projectId": "p1"}
+        bound |= {"digest": name, "version": "0.1.17"}
+        files.atomic_write(binding, json.dumps(bound).encode())
         if known:
             with store.open(write=True) as db:
                 who = actor_for_thread(LEAD)
@@ -81,12 +102,22 @@ class Desk:
     def report(self, now: datetime) -> history_night.Told:
         return history_night.report(send=True, now=now)
 
-    def sent(self) -> list[str]:
-        """The messages that reached T3, as (arguments, text)."""
+    def bridge(self, delivery: str = "queued") -> None:
+        """What T3 answers from now on. Nothing means that the bridge fails."""
+        item = json.dumps({"threadId": LEAD, "runId": TURN, "delivery": delivery})
+        answer = f"printf '%s\\n' '{{\"index\":0,\"item\":{item}}}'"
+        note = f'cat >>"{self.outbox}"; printf "\\0" >>"{self.outbox}"'
+        self.program("node", f"{note}; {answer}" if delivery else "exit 1")
+
+    def packets(self) -> list[dict[str, Any]]:
+        """What the bridge was given."""
         if not self.outbox.exists():
             return []
-        parts = self.outbox.read_text().split("\0")
-        return [p for p in parts if p]
+        return [json.loads(p) for p in self.outbox.read_text().split("\0") if p]
+
+    def sent(self) -> list[str]:
+        """The messages that reached T3."""
+        return [packet["notices"][0]["text"] for packet in self.packets()]
 
     def line(self, now: datetime, thread: str = "another") -> str:
         return history_night.line(self.work, thread, now=now)
@@ -109,12 +140,10 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, t3_tables: str) -> Des
     (found.work / ".git").mkdir(parents=True)
     found.configure(f'report_to = "{found.work}"')
     monkeypatch.setattr(
-        history, "atomic_write", partial(files.atomic_write, durable=False)
+        history_store, "atomic_write", partial(files.atomic_write, durable=False)
     )
-    found.program(
-        "t3",
-        f'printf "%s %s %s %s\\n" "$@" >>"{found.outbox}"; cat >>"{found.outbox}"; printf "\\0" >>"{found.outbox}"',
-    )
+    found.program("t3", "echo t3 v0.1.17")
+    found.bridge()
     monkeypatch.setenv("PATH", f"{found.bin}:{os.environ['PATH']}")
     with closing(sqlite3.connect(found.db)) as db:
         db.executescript(t3_tables)
@@ -141,20 +170,68 @@ def test_a_run_that_never_started(desk: Desk) -> None:
     found = history_night.health(NIGHT + 27 * HOUR)
     assert found.state == "late" and found.bad
     assert found.what == "No run was started since 11 Mar 00:30. Is the timer on?"
-    assert found.until == date(2026, 4, 10)
 
 
-def test_a_text_from_before_the_notes(desk: Desk) -> None:
-    """The version before this one wrote down when it ran, and not that the text was whole."""
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"good": "2026-03-10"},
+        {"good": {"run": 1, "at": "2026-03-10"}},
+        {"good": {"run": "1", "at": "2026-03-10T00:00:00+00:00"}},
+        {"last": 7},
+        {"last": {"run": 1, "at": "yesterday"}},
+        {"last": {"run": 1, "at": "2026-03-10T00:00:00+00:00", "unknown": 5}},
+        {"last": {"run": 1, "at": "2026-03-10T00:00:00+00:00", "behind": "many"}},
+        {"failed": []},
+        {"run": None},
+        {"started": 12},
+    ],
+)
+def test_a_record_that_makes_no_sense_is_said_and_healed(
+    desk: Desk, damage: dict[str, Any]
+) -> None:
+    desk.lead()
     desk.run()
     path = desk.root / "state.json"
-    state = json.loads(path.read_text())
-    del state["good"], state["last"]["whole"], state["last"]["stopped"]
-    path.write_text(json.dumps(state))
-    found = history_night.health(NIGHT + HOUR)
-    assert found.state == "late" and found.what == "No run was whole yet."
+    path.write_text(json.dumps(json.loads(path.read_text()) | damage))
+    now = NIGHT + HOUR
+    found = history_night.health(now)
+    assert (
+        found.state == "failed" and "record of the nightly run is damaged" in found.what
+    )
+    assert desk.line(now) and desk.report(now).sent
     desk.run(NIGHT + 2 * HOUR)
     assert history_night.health(NIGHT + 3 * HOUR).state == "good"
+
+
+def test_a_clock_that_goes_back_hides_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.lead()
+    desk.run()
+
+    def killed(*_: Any, **__: Any) -> Any:
+        raise SystemExit
+
+    for earlier in (timedelta(0), HOUR, 48 * HOUR):
+        with monkeypatch.context() as patch:
+            patch.setattr(history_t3, "revisions", killed)
+            with pytest.raises(SystemExit):
+                desk.run(NIGHT - earlier)
+        assert history_night.health(NIGHT + HOUR).state == "died", earlier
+        desk.run()
+        assert history_night.health(NIGHT + HOUR).state == "good"
+    # A run that is dated ahead says nothing about how old the text is.
+    desk.run(NIGHT + 120 * HOUR)
+    found = history_night.health(NIGHT + 48 * HOUR)
+    assert found.state == "late" and "still to come" in found.what
+    # Nor does a message to the lead that was noted by a wrong clock silence the next one.
+    assert desk.report(NIGHT + 48 * HOUR).sent
+    path = desk.root.parent / "history-report.json"
+    note = json.loads(path.read_text())
+    path.write_text(json.dumps(note | {"at": "2027-01-01T00:00:00+00:00"}))
+    desk.report(NIGHT + 49 * HOUR)
+    assert len(desk.sent()) == 2
 
 
 def test_a_run_that_died(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,7 +242,7 @@ def test_a_run_that_died(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
 
     with monkeypatch.context() as patch:
         # A kill leaves no time to write anything down.
-        patch.setattr(history, "_read_day", killed)
+        patch.setattr(history_t3, "revisions", killed)
         with pytest.raises(SystemExit):
             desk.run(NIGHT + 24 * HOUR)
     found = history_night.health(NIGHT + 25 * HOUR)
@@ -181,6 +258,7 @@ def test_a_run_at_work_is_no_failure(desk: Desk) -> None:
         seen.append(history_night.health(NIGHT + 40 * HOUR).state)
         return False
 
+    desk.say("Water the beans.")
     desk.run(NIGHT + 40 * HOUR, stop=look)
     assert set(seen) == {"running"}
 
@@ -215,7 +293,7 @@ def test_a_busy_source_is_no_failure_until_it_is_late(
         raise HarnessError("history_source_busy")
 
     with monkeypatch.context() as patch:
-        patch.setattr(history, "_read_day", busy)
+        patch.setattr(history_t3, "revisions", busy)
         for n in range(4):
             with pytest.raises(HarnessError):
                 desk.run(NIGHT + (24 + n / 3) * HOUR)
@@ -228,33 +306,41 @@ def test_a_busy_source_is_no_failure_until_it_is_late(
     )
 
 
-def test_the_days_are_counted_again_after_the_run(
+def test_the_disk_is_asked_after_the_run(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The run says it wrote every day. The proof is a new count, not its word."""
+    """The run says it wrote everything. The proof is what the disk says, not its word."""
     desk.say("in January", at="2026-01-05T10:00:00.000Z")
-    real = history._Writer.write  # pyright: ignore[reportPrivateUsage]
+    real = history_store.atomic_write
 
-    def forgets_one(self: Any, found: Any) -> None:
-        if self.day != date(2026, 1, 5):
-            real(self, found)
+    def loses_one(path: Path, data: bytes, **over: Any) -> bool:
+        return path.name == "sources.json" or real(path, data, **over)
 
     with monkeypatch.context() as patch:
-        patch.setattr(history._Writer, "write", forgets_one)  # pyright: ignore[reportPrivateUsage]
+        patch.setattr(history_store, "atomic_write", loses_one)
         report = desk.run()
-    assert report.missing == 1 and not report.whole and not report.ok
+    assert report.behind == 1 and not report.whole and not report.ok
     found = history_night.health(NIGHT + HOUR)
-    assert found.state == "partly" and "1 earlier day" in found.what
+    assert found.state == "partly" and "1 thread or session" in found.what
     assert desk.run(NIGHT + 2 * HOUR).whole
 
 
-def test_a_stopped_run_is_no_failure_until_it_is_late(desk: Desk) -> None:
+def test_a_stopped_run_is_shown_and_is_no_failure_until_it_is_late(desk: Desk) -> None:
+    desk.lead()
     desk.run()
-    asked = iter([False, True])
-    desk.run(NIGHT + 5 * HOUR, stop=lambda: next(asked))
-    assert history_night.health(NIGHT + 6 * HOUR).state == "good"
+    desk.say("Water the beans.")
+    report = desk.run(NIGHT + 5 * HOUR, stop=lambda: True)
+    assert report.stopped and not report.ok and not report.odd
+    found = history_night.health(NIGHT + 6 * HOUR)
+    assert found.state == "stopped" and not found.bad and found.good == NIGHT
+    assert (
+        "was stopped with 1 threads or sessions left. The next one goes on."
+        in found.what
+    )
+    desk.report(NIGHT + 6 * HOUR)
+    assert desk.sent() == []
     found = history_night.health(NIGHT + 30 * HOUR)
-    assert found.state == "late" and "stopped with 7 days" in found.what
+    assert found.state == "late" and "was stopped with 1" in found.what
 
 
 def test_findings_need_a_look_but_the_text_goes_on(desk: Desk) -> None:
@@ -262,6 +348,7 @@ def test_findings_need_a_look_but_the_text_goes_on(desk: Desk) -> None:
     desk.run()
     path = min(desk.root.rglob("*-*.md"))
     path.write_text(path.read_text() + "beets")
+    desk.say("Feed them.")
     desk.run(NIGHT + HOUR)
     found = history_night.health(NIGHT + 2 * HOUR)
     assert found.state == "look" and not found.bad and "1 file" in found.what
@@ -360,11 +447,12 @@ def test_the_lead_is_told_once_and_again_after_a_day(desk: Desk) -> None:
     now = _late(desk)
     assert desk.report(now).sent
     (only,) = desk.sent()
-    assert only.startswith(f"thread send {LEAD} -\n")
+    (packet,) = desk.packets()
+    assert packet["queue"] is True and packet["notices"][0]["threadId"] == LEAD
     for part in (
         "No run was started since 11 Mar 00:30",
         "27 hours",
-        "10 Apr",
+        "delete old threads and sessions on their own",
         "harness history write",
     ):
         assert part in only
@@ -398,13 +486,12 @@ def test_the_end_is_said_later_if_it_cannot_be_said_now(desk: Desk) -> None:
     desk.sql(f"ALTER TABLE {THREADS} RENAME COLUMN title TO name")
     with pytest.raises(HarnessError):
         desk.run(now + HOUR)
-    sender = (desk.bin / "t3").read_text()
-    desk.program("t3", "exit 1")
+    desk.bridge("")
     assert not desk.report(now + HOUR).sent
     desk.sql(f"ALTER TABLE {THREADS} RENAME COLUMN name TO title")
     desk.run(now + 2 * HOUR)
     assert not desk.report(now + 2 * HOUR).sent and len(desk.sent()) == 1
-    (desk.bin / "t3").write_text(sender)
+    desk.bridge()
     assert desk.report(now + 8 * HOUR).sent and "whole again" in desk.sent()[1]
     desk.report(now + 14 * HOUR)
     assert len(desk.sent()) == 2
@@ -417,6 +504,7 @@ def test_a_finding_is_said_once_and_its_end_is_not(desk: Desk) -> None:
     path = min(desk.root.rglob("*-*.md"))
     before = path.read_text()
     path.write_text(before + "beets")
+    desk.say("Feed them.")
     for n in range(1, 4):
         desk.run(NIGHT + n * 24 * HOUR)
         desk.report(NIGHT + n * 24 * HOUR + HOUR)
@@ -435,7 +523,7 @@ def _away(desk: Desk, how: str) -> None:
     elif how == "gone":
         desk.sql(f"DELETE FROM {THREADS}")
     elif how == "refused":
-        desk.program("t3", "exit 1")
+        desk.bridge("")
     else:
         desk.db.unlink()
 
@@ -443,11 +531,11 @@ def _away(desk: Desk, how: str) -> None:
 def _note_findings(desk: Desk, at: datetime, **found: Any) -> None:
     path = desk.root / "state.json"
     state = json.loads(path.read_text())
-    stamp = at.isoformat(timespec="seconds")
-    last = {"at": stamp, "whole": True, "stopped": False, **found}
-    path.write_text(
-        json.dumps({**state, "started": stamp, "good": stamp, "last": last})
-    )
+    stamp, number = at.isoformat(timespec="seconds"), state["run"] + 1
+    good = {"run": number, "at": stamp}
+    last = {**good, "whole": True, "stopped": False, **found}
+    now = {"run": number, "started": stamp, "good": good, "last": last}
+    path.write_text(json.dumps(state | now))
 
 
 def test_a_finding_is_told_once_per_kind_and_not_per_number(desk: Desk) -> None:
@@ -511,7 +599,7 @@ def test_a_lead_that_cannot_be_reached(desk: Desk, how: str, why: str) -> None:
     line = desk.line(now)
     assert "Nobody could be told" in line and why in line and "Tell the owner" in line
     # As soon as somebody can be reached, the next check says it.
-    desk.program("t3", f'cat >>"{desk.outbox}"')
+    desk.bridge()
     if not desk.db.exists():
         return
     desk.thread()
@@ -542,6 +630,60 @@ def test_a_question_that_waits_is_never_answered_by_a_report(desk: Desk) -> None
     assert desk.report(now + HOUR).sent
 
 
+def test_an_uncertain_message_is_sent_again_under_the_same_name(desk: Desk) -> None:
+    """T3 takes a second message with the same name for the first one."""
+    desk.lead()
+    now = _late(desk)
+    desk.bridge("uncertain")
+    told = desk.report(now)
+    assert not told.sent and "did not take" in told.why
+    desk.bridge()
+    assert desk.report(now + HOUR).sent
+    desk.report(now + 26 * HOUR)
+    names = [packet["notices"][0]["batch"] for packet in desk.packets()]
+    assert names[0] == names[1] != names[2]
+
+
+def test_a_message_that_waits_for_ever_has_told_nobody(desk: Desk) -> None:
+    """T3 holds the queue of a thread whose last turn failed. It took the message, and nobody reads it."""
+    desk.lead()
+    now = _late(desk)
+    desk.sql(f"CREATE TABLE {RUNS}(run_id TEXT PRIMARY KEY, status TEXT)")
+    desk.sql(f"INSERT INTO {RUNS} VALUES(?,'queued')", TURN)
+    assert desk.report(now).sent and "has a message about it" in desk.line(now)
+    # A turn that goes on for a while is no reason to worry anybody.
+    assert desk.report(now + HOUR).sent
+    for hours in (6, 12, 30):
+        told = desk.report(now + hours * HOUR)
+        assert not told.sent and "still waits" in told.why
+        assert "Tell the owner" in desk.line(now + hours * HOUR)
+    # No second message was put behind the first.
+    assert len(desk.sent()) == 1
+    desk.sql(f"UPDATE {RUNS} SET status='completed'")
+    assert desk.report(now + 31 * HOUR).sent and len(desk.sent()) == 2
+    assert "has a message about it" in desk.line(now + 31 * HOUR)
+
+
+def test_a_message_that_waited_and_was_read_is_told(desk: Desk) -> None:
+    desk.lead()
+    now = _late(desk)
+    desk.sql(f"CREATE TABLE {RUNS}(run_id TEXT PRIMARY KEY, status TEXT)")
+    desk.sql(f"INSERT INTO {RUNS} VALUES(?,'queued')", TURN)
+    desk.report(now)
+    assert not desk.report(now + 6 * HOUR).sent
+    desk.sql(f"UPDATE {RUNS} SET status='running'")
+    assert desk.report(now + 12 * HOUR).sent and len(desk.sent()) == 1
+    assert "has a message about it" in desk.line(now + 12 * HOUR)
+
+
+def test_without_a_bridge_nobody_is_told_and_that_is_said(desk: Desk) -> None:
+    desk.lead()
+    now = _late(desk)
+    delivery.team_binding(Store(paths.resolve(), desk.work)).unlink()
+    assert "bridge to T3 is not set up" in desk.report(now).why
+    assert "Tell the owner" in desk.line(now)
+
+
 def test_no_lead_on_record_or_no_record(desk: Desk) -> None:
     now = _late(desk)
     assert "no project record" in desk.report(now).why
@@ -567,9 +709,20 @@ def test_the_line_says_what_to_do(desk: Desk) -> None:
     desk.report(now)
     knows = desk.line(now + HOUR)
     assert (
-        knows.endswith("The lead knows. Nothing for you to do.") and "\n" not in knows
+        knows.endswith("The lead has a message about it. Nothing for you to do.")
+        and "\n" not in knows
     )
     assert "You lead" in desk.line(now + HOUR, LEAD)
+
+
+def test_a_finding_nobody_was_told_of_is_in_the_line(desk: Desk) -> None:
+    desk.lead()
+    desk.run()
+    _note_findings(desk, NIGHT, broken_rows=1)
+    assert "The lead is told at the next check" in desk.line(NIGHT + HOUR)
+    assert "the checks stopped too" in desk.line(NIGHT + 12 * HOUR)
+    desk.report(NIGHT + 13 * HOUR)
+    assert desk.line(NIGHT + 14 * HOUR) == ""
 
 
 def test_checks_that_stopped_are_noticed_without_a_timer(desk: Desk) -> None:
@@ -616,9 +769,10 @@ def manager(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Path:
     log = desk.tmp / "systemctl.log"
     desk.program(
         "systemctl",
-        f'echo "$@" >>"{log}"; case "$*" in *is-enabled*) cat "{desk.tmp}/enabled" 2>/dev/null;; esac',
+        f'echo "$@" >>"{log}"; case "$*" in *is-enabled*) cat "{desk.tmp}/enabled" 2>/dev/null;; *is-active*) cat "{desk.tmp}/active" 2>/dev/null;; esac',
     )
     monkeypatch.setattr(history_night, "runs_from_installed", _yes)
+    (desk.tmp / "active").write_text("active\nactive\n")
     return log
 
 
@@ -680,6 +834,10 @@ def test_doctor_sees_a_timer_that_is_off_or_old(desk: Desk, manager: Path) -> No
     (desk.tmp / "enabled").write_text("enabled\ndisabled\n")
     assert history_night.timers() == "off"
     (desk.tmp / "enabled").write_text("enabled\nenabled\n")
+    (desk.tmp / "active").write_text("active\ninactive\n")
+    assert history_night.timers() == "off"
+    (desk.tmp / "active").write_text("active\nactive\n")
+    assert history_night.timers() == "ok"
     path = desk.tmp / "config" / "systemd" / "user" / "harness-history.timer"
     path.write_text(path.read_text().replace("06:00", "07:00"))
     assert history_night.timers() == "old"
@@ -691,8 +849,11 @@ def test_another_terminal_finds_the_same_timers(
     history_night.apply()
     (desk.tmp / "enabled").write_text("enabled\nenabled\n")
     monkeypatch.setenv("PATH", f"{desk.bin}:/usr/bin:/bin:/elsewhere")
-    monkeypatch.delenv("CODEX_HOME")
     assert history_night.timers() == "ok"
+    with monkeypatch.context() as patch:
+        # The timers would read another T3 than this session does.
+        patch.setenv("T3CODE_HOME", str(desk.tmp / "another"))
+        assert history_night.timers() == "elsewhere"
     # A folder where the program looks by itself needs no line.
     monkeypatch.setenv("T3CODE_HOME", str(paths.resolve().home / ".t3"))
     assert "T3CODE_HOME" not in "".join(history_night.units().values())
@@ -790,4 +951,5 @@ def test_the_record_of_reports_is_private(desk: Desk) -> None:
         "why",
         "open",
         "looked",
+        "run",
     }

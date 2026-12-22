@@ -1,8 +1,9 @@
 """Whether the daily text is up to date, who hears it when it is not, and the timers of the nightly run.
 
-`health` is the one answer. It compares what a run wrote down with the clock and needs no timer, so it also notices a
-timer that is off and a machine that was. The message to the lead (`report`), the line at session start (`line`) and
-`harness doctor` only word it. They hold times, counts and reasons, never a title or a word of any text.
+`health` is the one answer. It needs no timer, so it also notices a timer that is off and a machine that was. Each run has
+a number, and the numbers say what came last: a clock can go back. Only how long ago the last whole run was needs the
+clock. The message to the lead (`report`), the line at session start (`line`) and `harness doctor` only word it. They
+hold times, counts and reasons, never a title or a word of any text.
 """
 
 import os
@@ -11,7 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
@@ -44,13 +45,16 @@ _LATE: Final = timedelta(hours=26)
 _AGAIN: Final = timedelta(hours=24)
 # The check runs every six hours. A failure that is older and was told to nobody means that the checks stopped too.
 _CHECKED: Final = timedelta(hours=8)
-# T3 keeps its messages. Claude deletes a session so long after its last use.
-_CLAUDE_KEEPS: Final = timedelta(days=30)
+# T3 lets a message wait until the turn of its thread ends. One that waits longer than this has reached nobody.
+_WAITED: Final = timedelta(hours=3)
+# Two clocks, or one that is set right, differ by less. A time further ahead is wrong.
+_AHEAD: Final = timedelta(minutes=10)
 
 # These say that the settings or the record are damaged. A run stops at them as well. Every other error is the reader's
 # own, a sandbox for example, and says nothing about the night.
 _DAMAGED: Final = (
     "history_config_invalid",
+    "history_record_damaged",
     "history_state_invalid",
     "history_zone_unset",
     "state_file_invalid",
@@ -59,7 +63,16 @@ _DAMAGED: Final = (
 _FORGET: Final = timedelta(days=7)
 
 type State = Literal[
-    "off", "running", "good", "look", "late", "died", "failed", "partly", "unknown"
+    "off",
+    "running",
+    "good",
+    "look",
+    "stopped",
+    "late",
+    "died",
+    "failed",
+    "partly",
+    "unknown",
 ]
 _BAD: Final = ("late", "died", "failed", "partly")
 
@@ -75,17 +88,13 @@ class Health(NamedTuple):
 
     @property
     def bad(self) -> bool:
-        """The text is not kept up. ``look`` is not bad: the text goes on, and a person should look at something."""
+        """The text is not kept up. ``look`` is not bad: the text goes on, and a person should look at something. Nor is
+        ``stopped``: somebody ended the last run, and the next one goes on."""
         return self.state in _BAD
 
-    @property
-    def until(self) -> date | None:
-        """The day before which a run must succeed so that nothing is lost."""
-        return (self.good + _CLAUDE_KEEPS).date() if self.good else None
 
-
-def _many(n: int, what: str) -> str:
-    return f"{n} {what}" if n == 1 else f"{n} {what}s"
+def _many(n: int, what: str, several: str = "") -> str:
+    return f"{n} {what}" if n == 1 else f"{n} {several or what + 's'}"
 
 
 def _set_up() -> datetime:
@@ -97,6 +106,36 @@ def _time(value: object) -> datetime | None:
     return datetime.fromisoformat(value) if value and isinstance(value, str) else None
 
 
+class _Run(NamedTuple):
+    number: int
+    at: datetime
+    said: dict[str, Any]
+
+
+def _run(state: Mapping[str, Any], name: str) -> _Run | None:
+    """What the record says of one run. A record that this version cannot understand is damaged, never a guess."""
+    raw = state.get(name)
+    if raw is None:
+        return None
+    try:
+        said: dict[str, Any] = (
+            {"run": state["run"], "at": raw} if name == "started" else dict(raw)
+        )
+        at = datetime.fromisoformat(said["at"])
+        if at.tzinfo is None or type(said["run"]) is not int:
+            raise ValueError
+        unknown = said.setdefault("unknown", {})
+        counts = [said.get(k, 0) for k in _COUNTS]
+        if any(type(n) is not int for n in (*counts, *dict(unknown).values())):
+            raise ValueError
+        return _Run(said["run"], at, said)
+    except KeyError, TypeError, ValueError:
+        raise HarnessError("history_record_damaged") from None
+
+
+_COUNTS: Final = ("behind", "left", "unreadable", "broken_rows", "wrong")
+
+
 def health(now: datetime | None = None) -> Health:
     now = datetime.now(UTC) if now is None else now
     try:
@@ -104,6 +143,9 @@ def health(now: datetime | None = None) -> Health:
         state = history.record(config)
         if state and history.at_work(config):
             return Health("running")
+        started, last, failed, good = (
+            _run(state, name) for name in ("started", "last", "failed", "good")
+        )
     except HarnessError as exc:
         if (
             exc.code == "history_zone_unset"
@@ -114,67 +156,81 @@ def health(now: datetime | None = None) -> Health:
             what = f"The record of the nightly run cannot be read from here: {exc.code}. This says nothing about the night."
             return Health("unknown", what)
         what = f"The nightly run cannot start: {exc.code}."
+        if exc.code == "history_record_damaged":
+            what = "The record of the nightly run is damaged, so nobody can say how the night was. A new run writes it again."
         return Health("failed", what, since=now, key=f"failed {exc.code}")
 
     def shown(when: datetime) -> str:
         return f"{when.astimezone(config.zone):%-d %b %H:%M}"
 
-    good, started = _time(state.get("good")), _time(state.get("started"))
-    last = cast(dict[str, Any], state.get("last") or {})
-    failed = cast(dict[str, Any], state.get("failed") or {})
-    ended, broke = _time(last.get("at")), _time(failed.get("at"))
-    over = max(filter(None, (ended, broke)), default=None)
+    whole = good.at.astimezone(config.zone) if good else None
 
     def bad(name: State, what: str, since: datetime | None, detail: str = "") -> Health:
-        good_here = good.astimezone(config.zone) if good else None
-        return Health(name, what, good_here, since, f"{name} {detail}".strip())
+        return Health(name, what, whole, since, f"{name} {detail}".strip())
 
-    if started and (over is None or started > over):
-        return bad("died", f"The run of {shown(started)} never finished.", started)
-    code = str(failed.get("code"))
-    broken = broke is not None and (ended is None or broke > ended)
-    if broke and broken and code not in history.BUSY:
-        what = f"The run of {shown(broke)} ended with {code}."
-        return bad("failed", what, broke, code)
-    if missing := last.get("missing"):
-        what = f"The run of {shown(ended or now)} ended, but T3 holds more than the text on {_many(missing, 'earlier day')}."
-        return bad("partly", what, ended)
-    if good is None or now - good > _LATE:
-        since = f"since {shown(good)}" if good else "yet"
+    ended = [run for run in (last, failed) if run]
+    over = max(ended, key=lambda run: run.number, default=None)
+    if started and (over is None or started.number > over.number):
+        return bad(
+            "died", f"The run of {shown(started.at)} never finished.", started.at
+        )
+    broke = failed if failed and failed is over else None
+    code = str(broke.said.get("code")) if broke else ""
+    if broke and code not in history.BUSY:
+        what = f"The run of {shown(broke.at)} ended with {code}."
+        return bad("failed", what, broke.at, code)
+    stopped = last is not None and last is over and bool(last.said.get("stopped"))
+    if last and not last.said.get("stopped") and (behind := last.said.get("behind")):
+        what = f"The run of {shown(last.at)} ended, but {_many(behind, 'thread or session', 'threads or sessions')} are not in the text as they are now."
+        return bad("partly", what, last.at)
+    left = f"with {last.said.get('left', 0)} threads or sessions left" if last else ""
+    if good and good.at - now > _AHEAD:
+        what = f"The last whole run is dated {shown(good.at)}, which is still to come. A clock was wrong, so nobody can say how old the text is."
+        return bad("late", what, now, "clock")
+    if good is None or now - good.at > _LATE:
+        since = f"since {shown(good.at)}" if good else "yet"
         if over is None:
             what = "No run has ended yet."
-        elif broke and broken:
-            what = f"No run was whole {since}. T3 was busy at every try, last {shown(broke)}."
-        elif last.get("stopped"):
-            days, files = last.get("days_left", 0), last.get("files_left", 0)
-            what = f"No run was whole {since}. The last one stopped with {_many(days, 'day')} and {_many(files, 'session file')} left."
+        elif broke:
+            what = f"No run was whole {since}. T3 was busy at every try, last {shown(broke.at)}."
+        elif stopped:
+            what = f"No run was whole {since}. The last one was stopped {left}."
         elif good:
             what = f"No run was started {since}. Is the timer on?"
         else:
             what = "No run was whole yet."
-        return bad("late", what, good + _LATE if good else _set_up())
-    odd = cast(dict[str, int], last.get("unknown") or {})
+        return bad("late", what, good.at + _LATE if good else _set_up())
+    if last and stopped:
+        what = f"The run of {shown(last.at)} was stopped {left}. The next one goes on."
+        return Health("stopped", what, whole, last.at, "stopped")
+    said: dict[str, Any] = last.said if last else {}
+    odd = cast(dict[str, int], said.get("unknown", {}))
     found = [
         f"{_many(n, one)} {what}"
         for n, one, what in (
-            (last.get("unreadable", 0), "file", "cannot be read or was changed"),
+            (said.get("unreadable", 0), "file", "cannot be read or was changed"),
             (
-                last.get("broken_rows", 0),
+                said.get("broken_rows", 0),
                 "row",
                 "of T3 or of a session file cannot be read",
             ),
             (sum(odd.values()), "piece", "of an unknown kind"),
+            (
+                said.get("wrong", 0),
+                "text",
+                "was not what its source holds, although nothing said so, and was written again",
+            ),
         )
         if n
     ]
     if found:
         what = f"The text is up to date, except: {', '.join(found)}."
-        kinds = [name for name in ("unreadable", "broken_rows") if last.get(name)]
+        kinds = [k for k in ("unreadable", "broken_rows", "wrong") if said.get(k)]
         kinds += sorted(f"unknown {name}" for name in odd)
         return Health(
-            "look", what, good.astimezone(config.zone), ended, "look", tuple(kinds)
+            "look", what, whole, last.at if last else None, "look", tuple(kinds)
         )
-    return Health("good", "", good.astimezone(config.zone), key="good")
+    return Health("good", "", whole, key="good")
 
 
 # --- the message ---------------------------------------------------------------------------------------------------
@@ -182,6 +238,10 @@ def health(now: datetime | None = None) -> Health:
 _DO: Final = "Run `harness history write` and read what it says."
 _THREADS: Final = "orchestration_v2_projection_threads"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
+_RUNS: Final = "orchestration_v2_projection_runs"
+_STATUS: Final[dict[str, dict[str, str]]] = {
+    _RUNS: dict.fromkeys(("run_id", "status"), "TEXT")
+}
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
     _THREADS: dict.fromkeys(("thread_id", "deleted_at", "payload_json"), "TEXT"),
     _REQUESTS: dict.fromkeys(("thread_id", "kind", "status"), "TEXT"),
@@ -214,9 +274,9 @@ def _text(found: Health, now: datetime) -> str:
             f"- Last whole run: {found.good:%-d %b %H:%M}, {_many(hours, 'hour')} ago."
         )
     lines.append(f"- Do: {_DO}")
-    if found.bad and found.until:
+    if found.bad:
         lines.append(
-            f"- Time: nothing is lost if a run succeeds before {found.until:%-d %b}. T3 keeps its messages. Claude deletes a session 30 days after its last use."
+            "- Time: T3, Codex and Claude delete old threads and sessions on their own. What they delete before the next whole run is lost."
         )
     if found.bad:
         lines.append("This is said once, then once a day while it lasts.")
@@ -267,25 +327,76 @@ def _closed(thread: str) -> str:
     return "the lead waits for an answer to a question" if row[3] else ""
 
 
-def _send(text: str) -> str:
-    """Send to the lead on record. Returns why it could not be done, or an empty text."""
-    thread, why = _lead(history.settings().report_to)
-    if thread is None:
-        return why
-    if why := _closed(thread):
-        return why
-    # A question asked in the moment after this look would still take the message. T3 has no send that refuses.
+def _waits(run: object) -> bool:
+    """Whether the turn that T3 made for our message has not begun. T3 holds the queue of a thread whose last turn
+    failed or ran into a limit, until a person writes there."""
     try:
-        done = subprocess.run(
-            ["t3", "thread", "send", thread, "-"],
-            input=text.encode(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=90,
+        with t3_runs.table_reader(_STATUS, {}, functions=()) as db:
+            row = db.execute(
+                f"SELECT status='queued' FROM {_RUNS} WHERE run_id=?1", (run,)
+            ).fetchone()
+    except OSError, HarnessError, sqlite3.Error:
+        return False
+    return bool(row and row[0])
+
+
+class _Sent(NamedTuple):
+    """T3's turn for the message, or why nobody could be told."""
+
+    run: str = ""
+    why: str = ""
+
+
+def _send(text: str, name: str) -> _Sent:
+    """Send to the lead on record. ``name`` names this message, so that a second try after an uncertain one never becomes
+    a second message.
+
+    `t3 thread send` would answer a question that the thread waits on. The harness's own bridge puts the message in the
+    thread's queue, which never reaches a question, whenever that is asked. One limit stays: a thread that is settled in
+    the moment after the look above is woken."""
+    from harness_core.coordination import delivery
+    from harness_core.coordination.store import Store
+
+    project = history.settings().report_to
+    thread, why = _lead(project)
+    if thread is None or project is None:
+        return _Sent(why=why)
+    if why := _closed(thread):
+        return _Sent(why=why)
+    try:
+        store = Store(paths.resolve(), project)
+        bound = read_state(delivery.team_binding(store))
+        if not isinstance(bound, dict) or not bound:
+            return _Sent(
+                why="the harness's bridge to T3 is not set up for this project"
+            )
+        where = str(bound.get("projectId"))
+        notice = {"threadId": thread, "batch": name, "text": text}
+        answer = delivery.client(store, where)(
+            {
+                "projectId": where,
+                "inspect": False,
+                "queue": True,
+                "notices": [notice],
+            }
         )
-    except OSError, subprocess.SubprocessError:
-        return "T3 did not take the message"
-    return "" if done.returncode == 0 else "T3 did not take the message"
+        item = answer["items"][0]
+        done, run = item["delivery"], str(item.get("runId") or "")
+    except (
+        HarnessError,
+        LookupError,
+        OSError,
+        TypeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ):
+        return _Sent(why=_NOT_TAKEN)
+    taken = done in ("queued", "started", "steered")
+    return _Sent(run) if taken else _Sent(why=_NOT_TAKEN)
+
+
+_NOT_TAKEN: Final = "T3 did not take the message"
+_WAITING: Final = "the last message still waits in the queue of the lead's thread"
 
 
 def _notes() -> Path:
@@ -301,11 +412,11 @@ def _told() -> dict[str, Any]:
 def _away(told: Mapping[str, Any], kind: str, now: datetime) -> bool:
     """Whether a finding of this kind was not there lately, so that it is news."""
     seen = _time(cast(dict[str, Any], told.get("looked") or {}).get(kind))
-    return seen is None or now - seen > _FORGET
+    return seen is None or not -_AHEAD <= now - seen <= _FORGET
 
 
 def _due(found: Health, told: Mapping[str, Any], now: datetime) -> bool:
-    if found.state in ("off", "running", "unknown"):
+    if found.state in ("off", "running", "stopped", "unknown"):
         return False
     if not found.bad:
         # The lead heard of a failed night. That it works again is worth a line.
@@ -315,7 +426,18 @@ def _due(found: Health, told: Mapping[str, Any], now: datetime) -> bool:
     at = _time(told.get("at"))
     if told.get("key") != found.key or not told.get("sent") or at is None:
         return True
-    return now - at >= _AGAIN
+    # A time that is still to come was written by a wrong clock. It must not silence anything.
+    return not -_AHEAD <= now - at < _AGAIN
+
+
+def _heard(told: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The note, with what became of the last message. T3 took it, which is not yet that somebody read it."""
+    at = _time(told.get("at"))
+    if at is None or not told.get("run") or now - at < _WAITED:
+        return told
+    if _waits(told["run"]):
+        return told | {"sent": False, "why": _WAITING}
+    return told | {"sent": True, "why": "", "run": ""}
 
 
 def report(*, send: bool, now: datetime | None = None) -> Told:
@@ -331,13 +453,16 @@ def report(*, send: bool, now: datetime | None = None) -> Told:
         if found.state == "running":
             return Told(found, bool(told.get("sent")), str(told.get("why", "")))
         stamp = now.astimezone(UTC).isoformat(timespec="seconds")
-        first = {"at": "", "sent": False, "why": "", "open": False}
+        first = {"at": "", "sent": False, "why": "", "open": False, "run": ""}
+        told = _heard(told, now)
         note: dict[str, Any] = {**first, **told}
-        if _due(found, told, now):
-            why = _send(_text(found, now))
-            note |= {"at": stamp, "sent": not why, "why": why}
+        # A second message behind one that waits would tell nobody either.
+        if note["why"] != _WAITING and _due(found, told, now):
+            count = cast(int, note.get("count", 0))
+            run, why = _send(_text(found, now), f"history report {count} {found.key}")
+            note |= {"at": stamp, "sent": not why, "why": why, "run": run}
             if not why:
-                note["open"] = found.bad
+                note |= {"open": found.bad, "count": count + 1}
         seen = dict.fromkeys(found.kinds, stamp) if note["sent"] else {}
         note |= {"key": found.key, "looked": {**(told.get("looked") or {}), **seen}}
         update_state(notes, lambda _: cast(JSON, note))
@@ -347,8 +472,9 @@ def report(*, send: bool, now: datetime | None = None) -> Told:
 def drill() -> str:
     """Send a message that says it is a drill. Returns why it could not be sent, or an empty text."""
     return _send(
-        "HISTORY, a report by the machine: this is a DRILL. Nothing is wrong. It shows that a failed night would reach you here."
-    )
+        "HISTORY, a report by the machine: this is a DRILL. Nothing is wrong. It shows that a failed night would reach you here.",
+        f"history drill {datetime.now(UTC).isoformat()}",
+    ).why
 
 
 # --- the line at session start -------------------------------------------------------------------------------------
@@ -361,7 +487,10 @@ def line(workspace: Path, thread: str | None, *, now: datetime | None = None) ->
 
     now = datetime.now(UTC) if now is None else now
     found = health(now)
-    if found.state != "unknown" and not found.bad:
+    # A finding is said here only if it did not reach the lead: without a timer nobody else would say it.
+    told = _told()
+    lost = any(_away(told, kind, now) for kind in found.kinds)
+    if found.state != "unknown" and not found.bad and not lost:
         return ""
     try:
         project = history.settings().report_to
@@ -374,11 +503,10 @@ def line(workspace: Path, thread: str | None, *, now: datetime | None = None) ->
     if project is None:
         return f"History: {found.what} {_DO}"
     # What the last report wrote down, and not what this session can find out: it may have the right to read alone.
-    told = _told()
     if thread is not None and _lead(project)[0] == thread:
         return f"History: {found.what} You lead: {_DO[0].lower()}{_DO[1:]}"
-    if told.get("key") == found.key and told.get("sent"):
-        return f"History: {found.what} The lead knows. Nothing for you to do."
+    if found.bad and told.get("key") == found.key and told.get("sent"):
+        return f"History: {found.what} The lead has a message about it. Nothing for you to do."
     if told.get("key") == found.key and told.get("why"):
         return f"History: {found.what} Nobody could be told, because {told['why']}. Tell the owner."
     if found.since is None or now - found.since > _CHECKED:
@@ -512,16 +640,33 @@ def _lasting(files: Mapping[str, str]) -> dict[str, list[str]]:
     }
 
 
-def timers() -> Literal["none", "old", "off", "ok"]:
-    """Whether the timers are there, as this version writes them, and on."""
-    present = _present(_folder())
+def _folders(files: Mapping[str, str]) -> dict[str, list[str]]:
+    """Where each service looks for its sources and its text, if it is not the usual place. The search path does not count."""
+    return {
+        name: sorted(
+            x
+            for x in text.splitlines()
+            if x.startswith("Environment=") and not x.startswith('Environment="PATH=')
+        )
+        for name, text in files.items()
+    }
+
+
+def timers() -> Literal["none", "old", "elsewhere", "off", "ok"]:
+    """Whether the timers are there as this version writes them, look where this session looks, and wait for their time."""
+    present, wanted = _present(_folder()), units()
     if not present:
         return "none"
-    if _lasting(present) != _lasting(units()):
+    if _lasting(present) != _lasting(wanted):
         return "old"
+    if _folders(present) != _folders(wanted):
+        return "elsewhere"
     names = (f"{_RUN}.timer", f"{_CHECK}.timer")
-    answer = _systemctl("is-enabled", *names, check=False).split()
-    return "ok" if answer == ["enabled", "enabled"] else "off"
+    # A timer can be enabled for the next start of the machine and still not run now.
+    for ask, good in (("is-enabled", "enabled"), ("is-active", "active")):
+        if _systemctl(ask, *names, check=False).split() != [good, good]:
+            return "off"
+    return "ok"
 
 
 def apply() -> None:

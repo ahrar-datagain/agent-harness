@@ -298,7 +298,9 @@ def _history_checks() -> list[Check]:
         "workspace.history",
         states.get(found.state, "fix" if found.bad else "ok"),
         found.what or "The daily text of what was said is kept up.",
-        "" if found.state in ("good", "running") else "Run harness history write.",
+        ""
+        if found.state in ("good", "running", "stopped")
+        else "Run harness history write.",
     )
     try:
         timers = history_night.timers()
@@ -309,7 +311,8 @@ def _history_checks() -> list[Check]:
     words = {
         "none": "The daily text has no nightly run.",
         "old": "The timers of the daily text are not as this version writes them.",
-        "off": "The timers of the daily text are switched off.",
+        "off": "The timers of the daily text are switched off or do not run.",
+        "elsewhere": "The timers of the daily text look in other folders than this session does.",
     }
     message = words.get(timers, f"The timers of the daily text: {timers}.")
     step = "Run harness history nightly --apply."
