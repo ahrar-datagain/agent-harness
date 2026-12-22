@@ -503,6 +503,11 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         conn.close()
 
 
+def drop_store_rules(config: paths.HarnessPaths, workspace: Path) -> list[str]:
+    """Take the rules out of this workspace's stores before it goes back to an older version."""
+    return receipts.drop_store_rules(config, workspace)
+
+
 def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
     if conn is None:
         return {}

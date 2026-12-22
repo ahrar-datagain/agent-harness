@@ -296,3 +296,19 @@ over, its stored owner is first written down as a producer, so the earlier owner
    author of that evidence is not barred by it, and can still approve a waiver for the item or
    evaluate it, unless it had another hand in the item. Evidence made on the current build names its
    author, and that author is barred under every ID.
+
+## An older version on the same store
+
+Several versions can work on one workspace's stores: another machine, a long-running process, a version
+somebody went back to. What an older one does not know, it cannot respect. Where that would undo a
+decision, the store itself holds every program to a rule, whatever its version:
+
+- **A run and a review are removed only when nothing recorded before them is left.** An older version
+  removes by the clock. After the clock has stepped back, that would take a rejection or a failure and
+  leave the pass before it, which would count again. Its removal now passes over such a row and ends
+  as before. The row goes with the ones before it.
+
+The rules are put in by the first write of this version, in the same step as the store's new columns.
+After going back to an older version they stay, and it keeps working under them. To take them out,
+run `harness work config --drop-store-rules` with this version before going back. The next write of this
+version puts them in again.

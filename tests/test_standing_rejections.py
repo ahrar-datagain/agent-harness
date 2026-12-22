@@ -1143,8 +1143,10 @@ def test_what_an_older_build_stored_means_what_it_meant(
         )
         db.execute("DELETE FROM review_trees WHERE review_id=?", (passed,))
     assert _held(cfg, root, alone, 1041)[0] == [again]
-    # That build prunes its own table only. What it leaves behind is no verdict.
+    # That build prunes its own table only. What it leaves behind is no verdict. It did
+    # so in a store that did not have the rule on the order yet.
     with receipts.open_db(cfg, root, write=True) as db:
+        db.execute("DROP TRIGGER review_receipts_go_in_order")
         db.execute("DELETE FROM review_receipts WHERE review_id=?", (again,))
     assert _held(cfg, root, alone, 1042) == ([], whole)
 

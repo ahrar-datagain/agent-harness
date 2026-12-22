@@ -281,6 +281,34 @@ def db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
     return config.state / "receipts" / (radar.workspace_id(workspace) + ".sqlite3")
 
 
+# What every program that writes to this store keeps to, whatever version it is: SQLite
+# runs these for each of them. A run and a review go only when nothing recorded before
+# them is left. An older build removes by the clock, and after that has stepped back it
+# would take a rejection and leave the pass before it, which would then count again. Its
+# statement passes over such a row, and ends as before.
+RULES: Final = {
+    f"{table}_go_in_order": f"""BEFORE DELETE ON {table}
+      WHEN EXISTS (SELECT 1 FROM {table} WHERE rowid < OLD.rowid)
+      BEGIN SELECT RAISE(IGNORE); END"""
+    for table in ("receipts", "review_receipts")
+}
+
+
+def put_rules_in(conn: sqlite3.Connection, rules: Mapping[str, str]) -> None:
+    """Give a store its rules, in the caller's transaction."""
+    for name, rule in rules.items():
+        # harness: allow-loop-io a fixed, short list of schema statements
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {rule}")
+
+
+def take_rules_out(conn: sqlite3.Connection, rules: Collection[str]) -> list[str]:
+    """Remove a store's rules, in the caller's transaction. The next write puts them in again."""
+    for name in rules:
+        # harness: allow-loop-io a fixed, short list of schema statements
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    return sorted(rules)
+
+
 @contextmanager
 def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
     path = db_path(config, workspace)
@@ -419,6 +447,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 "CREATE INDEX IF NOT EXISTS review_verdicts_joined ON review_receipts("
                 "repo, tree_sha, verdict, cross_provider) WHERE by_repository=0"
             )
+            put_rules_in(conn, RULES)
             try:
                 os.chmod(path, 0o600)
             except OSError:
@@ -435,6 +464,14 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         raise
     finally:
         conn.close()
+
+
+def drop_store_rules(config: paths.HarnessPaths, workspace: Path) -> list[str]:
+    """Take the rules out of this workspace's runs and reviews. Returns their names, none without a store."""
+    if not db_path(config, workspace).is_file():
+        return []
+    with open_db(config, workspace, write=True) as conn:
+        return take_rules_out(conn, RULES)
 
 
 def _sha256_bytes(data: bytes) -> str:

@@ -2146,6 +2146,11 @@ def _run_work(
         action="store_true",
         help="Remove the project's saved create defaults before applying any given here.",
     )
+    cfg_p.add_argument(
+        "--drop-store-rules",
+        action="store_true",
+        help="Before going back to an older version: take out of this workspace's stores the rules that hold older builds to today's order and closes. Takes no other setting.",
+    )
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
@@ -2175,6 +2180,27 @@ def _run_work(
         )
         else None
     )
+
+    if action == "config" and opts.drop_store_rules:
+        others = (
+            opts.land_transition is not None,
+            opts.default_type,
+            opts.default_parent,
+            opts.default_assignee,
+            opts.default_labels,
+            opts.default_field,
+            opts.clear_defaults,
+            project_key,
+        )
+        if any(others):
+            cli.error("--drop-store-rules takes no other setting.")
+        dropped = work.drop_store_rules(config, ws)
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "dropped": dropped}, indent=2))
+        else:
+            print(f"work config ({ws.name}): dropped {', '.join(dropped) or 'none'}")
+            print("  The next command of this version that writes puts them in again.")
+        return 0
 
     if action == "config":
         defaults = colophon_tickets.create_fields(
