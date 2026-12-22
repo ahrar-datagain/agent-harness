@@ -2099,17 +2099,19 @@ def start_work(
                 )
                 | set(norm_files)
             )
-            # An owner that gives an item up stays one of its parties. Where only the
-            # item's own row names it (`_item_parties` reads it from there), the row
-            # is about to be written over, so it is kept as a producer first.
+            # An owner that gives an item up stays one of its parties, and so does the
+            # host an owner moves away from. Where only the item's own row names them
+            # (`_item_parties` reads them from there), that row is about to be written
+            # over, so they are kept as a producer first.
             conn.execute(
                 """INSERT INTO work_producers(work_id,thread_id,provider,model,role,actor_thread,seen_json)
                    SELECT w.id, w.thread_id, w.provider, '', 'owner', '', '[]' FROM work_items w
                    WHERE w.id=?1 AND trim(w.thread_id, ' ' || char(9, 10, 13)) != ''
-                     AND w.thread_id != ?2
+                     AND (w.thread_id != ?2 OR w.provider != ?3)
                      AND NOT EXISTS (SELECT 1 FROM work_producers kept WHERE kept.work_id=w.id
-                                     AND kept.role='owner' AND kept.thread_id=w.thread_id)""",
-                (work_id, actor.thread_id),
+                                     AND kept.role='owner' AND kept.thread_id=w.thread_id
+                                     AND kept.provider=w.provider)""",
+                (work_id, actor.thread_id, actor.provider),
             )
             conn.execute(
                 """UPDATE work_items
@@ -4483,7 +4485,7 @@ def _item_parties(conn: sqlite3.Connection, wid: str) -> list[sqlite3.Row]:
         )
         recorded = (
             " AND NOT EXISTS (SELECT 1 FROM work_producers p WHERE p.work_id=?1"
-            " AND p.role='owner' AND p.thread_id=w.thread_id)"
+            " AND p.role='owner' AND p.thread_id=w.thread_id AND p.provider=w.provider)"
         )
     return conn.execute(
         f"""{produced}SELECT author_thread AS thread_id, 'contract' AS role, '' AS provider,

@@ -2543,6 +2543,44 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
     assert sorted(again) == [("lead", "owner"), ("writer", "owner")]
 
 
+def _barred(cfg: paths.HarnessPaths, group: Path, wid: str) -> set[str]:
+    """The model families that cannot judge the item. Its producers are all known."""
+    producers = work.item_producers(cfg, group, wid)
+    assert producers is not None and not producers.unknown
+    return set(producers.families)
+
+
+@pytest.mark.parametrize("made_by", ["this build", "the installed build"])
+def test_an_owner_that_moves_to_another_host_is_known_by_both(
+    cfg: paths.HarnessPaths, group: Path, made_by: str
+) -> None:
+    wid = _proved(cfg, group, 1000, ticket="DEMO-1")
+    if made_by == "the installed build":
+        _as_the_installed_build_left_it(cfg, group)
+    # The same thread takes its item up again on another host, and once more there.
+    moved = radar.Actor(WRITER.thread_id, "claude", True)
+    for now in (1001, 1002):
+        work.start_work(cfg, group, moved, ticket_key="DEMO-1", offline=True, now=now)
+        assert _barred(cfg, group, wid) == {"openai", "anthropic"}
+    # It still owns the item, under either host.
+    for owner in (moved, WRITER):
+        assert _decide(cfg, group, wid, 1003, actor=owner)["work_id"] == wid
+    # A reviewer of the first host's family is no independent judge of the item.
+    _sibling_review(cfg, group, TARGET, 1005)
+    assert _evaluation(_decide(cfg, group, wid, 1006))["id"] == ""
+
+
+def test_a_host_an_older_build_wrote_on_the_items_row_counts_beside_the_recorded_one(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    assert _barred(cfg, group, wid) == {"openai"}
+    # An older build takes the item up again on another host. It writes that row alone.
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute("UPDATE work_items SET provider='claude' WHERE id=?", (wid,))
+    assert _barred(cfg, group, wid) == {"openai", "anthropic"}
+
+
 @pytest.mark.parametrize("blank", ["", "  ", "\t", "\n", " \t\r\n "])
 def test_a_stored_owner_that_is_only_blank_space_is_no_owner_to_keep(
     cfg: paths.HarnessPaths, group: Path, blank: str
