@@ -1,0 +1,587 @@
+"""What ends a run, tried with the real service manager of the user. No run of another room is ever touched."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_core import run_service
+from harness_core.errors import HarnessError
+from harness_core.run_service import GIB, Outcome, Run, Size, UserServices
+
+ONE = Size(1, GIB // 4, 0)
+
+
+def _manager() -> bool:
+    if sys.platform != "linux":
+        return False
+    try:
+        UserServices(Path("/nowhere")).runs()
+    except HarnessError:
+        return False
+    return True
+
+
+real = pytest.mark.skipif(not _manager(), reason="no user service manager answers here")
+
+
+class World:
+    """One room of its own in a throwaway folder, and the processes its tests leave on purpose."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.runs = folder / "runs"
+        self.runs.mkdir(mode=0o700)
+        self.services = UserServices(folder)
+        self.mark = f"{os.getpid()}{time.monotonic_ns()}"
+
+    def child(self, then: str = "time.sleep(60)", before: str = "pass") -> list[str]:
+        """A command that leaves a second process in a session of its own."""
+        inner = f"import signal,time\n{before}\ntime.sleep(90)  # {self.mark}"
+        return [
+            sys.executable,
+            "-c",
+            "import subprocess,sys,time\n"
+            f"subprocess.Popen([sys.executable,'-c',{inner!r}],start_new_session=True)\n"
+            f"time.sleep(.4)\n{then}  # {self.mark}",
+        ]
+
+    def left(self) -> int:
+        found = 0
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdigit():
+                try:
+                    found += self.mark.encode() in (entry / "cmdline").read_bytes()
+                except OSError:
+                    continue
+        return found
+
+    def job(self, argv: list[str], limit: float = 30, **more: Any) -> dict[str, Any]:
+        env = {"PATH": os.environ["PATH"], **more.pop("env", {})}
+        return {"argv": argv, "cwd": "/", "env": env, "umask": 0o077, "limit": limit}
+
+    def run(
+        self,
+        argv: list[str],
+        *,
+        size: Size = ONE,
+        during: Callable[[run_service.Started, threading.Event], None] | None = None,
+        **more: Any,
+    ) -> Outcome:
+        stop = threading.Event()
+        started = run_service.begin(
+            self.services, self.runs, self.job(argv, **more), size, "check", "a label"
+        )
+        if during is not None:
+            during(started, stop)
+        return run_service.follow(self.services, self.runs, started, stop)
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[World]:
+    place = World(tmp_path)
+    yield place
+    names = [run.unit for run in place.services.runs()]
+    for name in names:
+        place.services.stop(name)
+    place.services.forget(names)
+
+
+def wait_for(check: Callable[[], bool], seconds: float = 20) -> float:
+    start = time.monotonic()
+    while not check():
+        assert time.monotonic() - start < seconds, "nothing happened"
+        time.sleep(0.05)
+    return time.monotonic() - start
+
+
+def clean(world: World) -> None:
+    assert world.left() == 0
+    assert world.services.runs() == []
+    assert list(world.runs.iterdir()) == []
+
+
+@real
+def test_the_exit_code_comes_back_and_nothing_stays(world: World) -> None:
+    done = world.run(world.child("sys.exit(7)"))
+    assert (done.outcome, done.exit_code, done.ended) == ("finished", 7, True)
+    clean(world)
+
+
+@real
+def test_output_and_a_signal_come_through(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    done = world.run(["sh", "-c", "echo out; echo err >&2; kill -9 $$"])
+    assert (done.outcome, done.exit_code) == ("finished", -9)
+    assert capfd.readouterr() == ("out\n", "err\n")
+
+
+@real
+def test_the_time_limit_ends_everything(world: World) -> None:
+    done = world.run(world.child(), limit=1)
+    assert (done.outcome, done.exit_code) == ("timed_out", None)
+    clean(world)
+
+
+@real
+def test_too_much_memory_ends_everything_and_is_named(world: World) -> None:
+    done = world.run(world.child("x=bytearray(400<<20)"), size=Size(1, 100 << 20, 0))
+    assert (done.outcome, done.exit_code) == ("out_of_memory", None)
+    clean(world)
+
+
+@real
+def test_a_cancelled_run_ends_everything(world: World) -> None:
+    def cancel(_run: run_service.Started, stop: threading.Event) -> None:
+        wait_for(lambda: world.left() == 2)
+        stop.set()
+
+    done = world.run(world.child(), during=cancel)
+    assert (done.outcome, done.ended) == ("cancelled", True)
+    clean(world)
+
+
+@real
+def test_a_silent_caller_loses_its_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only signs of life feed the watchdog, so a caller that is stopped cannot keep the room."""
+    monkeypatch.setattr(run_service, "SILENCE_S", 1)
+    monkeypatch.setattr(run_service, "BEAT_S", 3600)
+    done = world.run(world.child())
+    assert (done.outcome, done.exit_code) == ("lost", None)
+    clean(world)
+
+
+@real
+def test_a_beating_caller_keeps_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_service, "SILENCE_S", 1)
+    monkeypatch.setattr(run_service, "BEAT_S", 0.2)
+    done = world.run(["sleep", "2.5"])
+    assert (done.outcome, done.exit_code) == ("finished", 0)
+
+
+CALLER = """
+import sys, threading
+from pathlib import Path
+from harness_core import run_service as r
+runs = Path(sys.argv[1]) / "runs"
+services = r.UserServices(Path(sys.argv[1]))
+job = {"argv": sys.argv[2:], "cwd": "/", "env": {}, "umask": 63, "limit": 60}
+started = r.begin(services, runs, job, r.Size(1, r.GIB // 4, 0), "check", "")
+print("up", flush=True)
+r.follow(services, runs, started, threading.Event())
+"""
+
+
+@real
+def test_a_killed_caller_leaves_a_folder_and_nothing_alive(world: World) -> None:
+    with subprocess.Popen(
+        [sys.executable, "-c", CALLER, str(world.folder), *world.child()],
+        stdout=subprocess.PIPE,
+    ) as caller:
+        assert caller.stdout is not None and caller.stdout.readline() == b"up\n"
+        wait_for(lambda: world.left() >= 2)
+        caller.kill()
+    wait_for(lambda: world.left() == 0)
+    wait_for(lambda: not any(run.alive for run in world.services.runs()))
+    assert len(list(world.runs.iterdir())) == 1
+    run_service.sweep(world.services, world.runs, world.services.runs())
+    clean(world)
+
+
+@real
+def test_a_run_counts_until_its_last_process_is_gone(world: World) -> None:
+    """The supervisor is gone, its lock is free, and a process that ignores the end signal still lives."""
+    seen: list[tuple[bool, Run]] = []
+
+    def watch(started: run_service.Started, _stop: threading.Event) -> None:
+        def over() -> bool:
+            run = run_service.find(world.services, started.unit)
+            if run is None or not run.alive:
+                return True
+            seen.append((world.left() > 0, run))
+            return False
+
+        wait_for(over)
+
+    done = world.run(
+        world.child("sys.exit(0)", "signal.signal(signal.SIGTERM,signal.SIG_IGN)"),
+        during=watch,
+    )
+    assert (done.outcome, done.exit_code) == ("finished", 0)
+    ending = [run for alive, run in seen if alive and run.state == "deactivating"]
+    assert ending and all(run.size == ONE for run in ending)
+    clean(world)
+
+
+@real
+def test_a_service_that_is_over_counts_while_a_process_of_it_lives(
+    world: World,
+) -> None:
+    """The manager calls it inactive and leaves it out of a plain listing."""
+    unit = f"harness-run-{world.services.place}-{1:016x}.service"
+    note = json.dumps(
+        {"v": 1, "cores": 1, "memory": 1, "disk": 0, "for": "check", "label": ""}
+    )
+    subprocess.run(
+        ["systemd-run", "--user", "--quiet", f"--unit={unit}", f"--description={note}"]
+        + ["--property=KillMode=process", "sh", "-c", "sleep 4 & sleep .2"],
+        check=True,
+    )
+
+    def over() -> bool:
+        run = run_service.find(world.services, unit)
+        return run is None or run.state == "inactive"
+
+    wait_for(over)
+    run = run_service.find(world.services, unit)
+    assert run is not None and run.alive
+    wait_for(lambda: not any(run.alive for run in world.services.runs()))
+
+
+@real
+def test_a_start_is_over_only_when_the_next_caller_would_count_it(
+    world: World,
+) -> None:
+    """A unit exists a moment before the manager starts it."""
+
+    class Queued(UserServices):
+        looks = 0
+
+        def runs(self) -> list[Run]:
+            found = super().runs()
+            self.looks += bool(found)
+            if self.looks > 3:
+                return found
+            return [replace(run, state="inactive", alive=False) for run in found]
+
+    seen: list[int] = []
+    world.services = queued = Queued(world.folder)
+    done = world.run(
+        ["sleep", "1"], during=lambda _run, _stop: seen.append(queued.looks)
+    )
+    assert done.outcome == "finished" and seen[0] > 3
+    clean(world)
+
+
+@real
+def test_no_value_of_the_environment_is_shown(world: World) -> None:
+    secret = f"value-{world.mark}"
+    shown: list[str] = []
+
+    def look(started: run_service.Started, _stop: threading.Event) -> None:
+        shown.append(
+            subprocess.run(
+                ["systemctl", "--user", "show", started.unit],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdigit():
+                try:
+                    shown.append(
+                        (entry / "cmdline").read_bytes().decode(errors="replace")
+                    )
+                except OSError:
+                    continue
+
+    done = world.run(
+        ["sh", "-c", 'test -n "$PRIVATE" && sleep 1'],
+        env={"PRIVATE": secret},
+        during=look,
+    )
+    assert done.exit_code == 0
+    assert len(shown) > 1 and not any(secret in text for text in shown)
+
+
+@real
+def test_the_limits_hold(world: World) -> None:
+    """Read inside the run, from the kernel."""
+    out = world.folder / "limits"
+    script = (
+        "g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup);"
+        f"cat $g/cpu.max $g/memory.max $g/memory.swap.max > {out}; nice >> {out}"
+    )
+    assert world.run(["sh", "-c", script], size=Size(2, GIB // 4, 0)).exit_code == 0
+    assert out.read_text().split() == [
+        "200000", "100000", str(GIB // 4), "0", "19",
+    ]  # fmt: skip
+
+
+@real
+def test_a_command_that_is_not_there(world: World) -> None:
+    done = world.run(["/nowhere/at-all"])
+    assert (done.outcome, done.reason) == ("not_started", "FileNotFoundError")
+    clean(world)
+
+
+@real
+def test_one_call_lists_every_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    original: Callable[..., Any] = subprocess.run
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    started = [
+        run_service.begin(
+            world.services, world.runs, world.job(["sleep", "3"]), ONE, "check", str(n)
+        )
+        for n in range(6)
+    ]
+    with monkeypatch.context() as patched:
+        patched.setattr(subprocess, "run", counting)
+        assert sorted(run.label for run in world.services.runs()) == list("012345")
+    assert calls == 1
+    for run in started:
+        done = run_service.follow(world.services, world.runs, run, threading.Event())
+        assert done.outcome == "finished"
+    clean(world)
+
+
+@real
+def test_a_run_that_is_gone_already_is_no_failure(world: World) -> None:
+    """It may end, or another caller may clear its note, between a look and the next call."""
+    unit = f"harness-run-{world.services.place}-{1:016x}.service"
+    world.services.stop(unit)
+    world.services.forget([unit])
+    assert world.services.runs() == []
+
+
+@real
+def test_the_next_caller_leaves_the_reason_to_whoever_waits_for_it(
+    world: World,
+) -> None:
+    def next_caller(started: run_service.Started, _stop: threading.Event) -> None:
+        def failed() -> bool:
+            run = run_service.find(world.services, started.unit)
+            return run is not None and run.state == "failed"
+
+        wait_for(failed)
+        run_service.sweep(world.services, world.runs, world.services.runs())
+
+    done = world.run(
+        ["python3", "-c", "x=bytearray(400<<20)"],
+        size=Size(1, 100 << 20, 0),
+        during=next_caller,
+    )
+    assert done.outcome == "out_of_memory"
+    clean(world)
+
+
+@real
+@pytest.mark.parametrize(
+    ("argv", "said"), [(["true"], "finished"), (["sh", "-c", "kill -9 $PPID"], "lost")]
+)
+def test_a_manager_that_stops_answering_costs_no_result(
+    world: World, argv: list[str], said: str
+) -> None:
+    """What the supervisor wrote still counts. Whether anything is left is then unknown, and said so."""
+
+    def silence(started: run_service.Started, _stop: threading.Event) -> None:
+        started.process.wait(20)
+        world.services.env["XDG_RUNTIME_DIR"] = "/nowhere"
+
+    before = world.services.env["XDG_RUNTIME_DIR"]
+    try:
+        done = world.run(argv, during=silence)
+    finally:
+        world.services.env["XDG_RUNTIME_DIR"] = before
+    assert (done.outcome, done.ended) == (said, False)
+    run_service.sweep(world.services, world.runs, world.services.runs())
+    clean(world)
+
+
+@real
+def test_a_start_nobody_can_see_is_lost_and_no_refusal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal would say that the command never ran."""
+    monkeypatch.setattr(run_service, "START_S", 3)
+
+    class Blind(UserServices):
+        blind = False
+
+        def start(
+            self, unit: str, size: Size, purpose: str, label: str, limit: float
+        ) -> subprocess.Popen[bytes]:
+            self.blind = True
+            return super().start(unit, size, purpose, label, limit)
+
+        def runs(self) -> list[Run]:
+            if self.blind:
+                raise HarnessError("room_no_manager")
+            return super().runs()
+
+    world.services = blind = Blind(world.folder)
+    done = world.run(world.child())
+    assert (done.outcome, done.ended) == ("lost", False)
+    blind.blind = False
+    wait_for(lambda: world.left() == 0)
+    wait_for(lambda: not any(run.alive for run in world.services.runs()))
+    run_service.sweep(world.services, world.runs, world.services.runs())
+    clean(world)
+
+
+@real
+def test_one_unanswered_look_does_not_give_up_a_start(world: World) -> None:
+    class Hiccup(UserServices):
+        left = 0
+
+        def start(
+            self, unit: str, size: Size, purpose: str, label: str, limit: float
+        ) -> subprocess.Popen[bytes]:
+            self.left = 2
+            return super().start(unit, size, purpose, label, limit)
+
+        def runs(self) -> list[Run]:
+            if self.left:
+                self.left -= 1
+                raise HarnessError("room_no_manager")
+            return super().runs()
+
+    world.services = Hiccup(world.folder)
+    done = world.run(["sh", "-c", "sleep 1; exit 6"])
+    assert (done.outcome, done.exit_code) == ("finished", 6)
+    clean(world)
+
+
+@real
+def test_a_folder_that_cannot_be_removed_costs_no_result(world: World) -> None:
+    def swap(started: run_service.Started, _stop: threading.Event) -> None:
+        started.process.wait(20)
+        (world.runs / started.name).rename(world.folder / "moved")
+        (world.runs / started.name).mkdir()
+
+    done = world.run(["sh", "-c", "exit 4"], during=swap)
+    assert (done.outcome, done.exit_code, done.ended) == ("finished", 4, True)
+    assert [entry.name for entry in world.runs.iterdir()] == [done.run]
+
+
+def test_without_a_manager_nothing_is_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    with pytest.raises(HarnessError, match="room_no_manager"):
+        UserServices(tmp_path).runs()
+
+
+def answering(
+    services: UserServices, monkeypatch: pytest.MonkeyPatch, state: str, note: str
+) -> None:
+    """Let the manager say this about one unit of the room."""
+    unit = f"harness-run-{services.place}-{1:016x}.service"
+    block = (
+        f"Id={unit}\nActiveState={state}\nControlGroup=\nDescription={note or unit}\n"
+    )
+
+    def answer(*_argv: str) -> str:
+        return block
+
+    monkeypatch.setattr(services, "_call", answer)
+
+
+NEWER = json.dumps({"v": 2, "cores": 1})
+
+
+@pytest.mark.parametrize("state", ["active", "activating", "deactivating"])
+def test_a_living_run_of_unknown_size_stops_every_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A newer version may describe its runs in another way. Nobody then knows what is left."""
+    services = UserServices(tmp_path)
+    answering(services, monkeypatch, state, NEWER)
+    with pytest.raises(HarnessError, match="room_run_unreadable"):
+        services.runs()
+
+
+@pytest.mark.parametrize(("state", "note"), [("inactive", ""), ("failed", NEWER)])
+def test_a_run_that_holds_nothing_stops_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, note: str
+) -> None:
+    """For a unit it has just dropped, the manager answers with a stub that has only the name."""
+    services = UserServices(tmp_path)
+    answering(services, monkeypatch, state, note)
+    assert services.runs() == []
+
+
+def test_a_second_place_is_never_taken_from_inside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = UserServices(tmp_path).place
+    group = f"0::/user.slice/app.slice/harness-run-{place}-{1:016x}.service\n"
+    monkeypatch.setattr(Path, "read_text", lambda self: group)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    assert run_service.inside(place) and not run_service.inside("0" * 8)
+
+
+def test_a_command_inside_a_run_keeps_its_own_limit() -> None:
+    env = {"PATH": os.environ["PATH"]}
+    stop = threading.Event()
+    done = run_service.directly(["sh", "-c", "exit 3"], 5, Path("/"), env, stop)
+    assert (done.outcome, done.exit_code, done.reason) == (
+        "finished",
+        3,
+        "inside_a_run",
+    )
+    assert (
+        run_service.directly(["sleep", "9"], 0.3, Path("/"), env, stop).outcome
+        == "timed_out"
+    )
+
+
+def test_the_supervisor_ends_with_its_caller(tmp_path: Path) -> None:
+    """Without any manager: an input that closes is enough, and the record says why."""
+    import socket
+
+    address = tmp_path / "notify"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.bind(str(address))
+        sock.settimeout(10)
+        worker = Path(run_service.__file__).with_name("_room_worker.py")
+        with subprocess.Popen(
+            [sys.executable, "-I", str(worker)],
+            stdin=subprocess.PIPE,
+            env={"NOTIFY_SOCKET": str(address)},
+            start_new_session=True,
+        ) as process:
+            assert process.stdin is not None
+            job = {
+                "argv": ["sleep", "30"],
+                "cwd": "/",
+                "env": {"PATH": os.environ["PATH"]},
+                "umask": 63,
+                "limit": 30,
+                "result": str(tmp_path / "result.json"),
+            }
+            process.stdin.write(json.dumps(job).encode() + b"\n")
+            process.stdin.flush()
+            assert sock.recv(100) == b"READY=1\nWATCHDOG=1"
+            process.stdin.write(b".")
+            process.stdin.flush()
+            assert sock.recv(100) == b"WATCHDOG=1"
+            sock.settimeout(0.5)
+            with pytest.raises(TimeoutError):
+                sock.recv(100)
+            process.stdin.close()
+            assert process.wait(10) == 1
+            os.killpg(process.pid, signal.SIGKILL)
+    assert json.loads((tmp_path / "result.json").read_text())["outcome"] == "cancelled"
