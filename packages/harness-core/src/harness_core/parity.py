@@ -500,6 +500,10 @@ def resolve_line(
 def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
     """Return the comparison tree and any configured line missing locally."""
     root = radar.canonical_workspace(repo)
+    if (root / ".git").is_file():
+        # A Git file still present after resolving linked checkouts gives us
+        # no main checkout for the fork. The caller can still check HEAD.
+        return None, ""
     refs, upstreams = ref_inventory(root)
     checkout = worktrees(root)[0]
     override = line_override(policy(ws), root.name)

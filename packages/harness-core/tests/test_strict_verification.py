@@ -1265,3 +1265,54 @@ def test_signature_output_cannot_hide_a_deletion(
     assert _invoke(capsys, topic, "land-check", "--strict", "signed.py", expected=0)[
         "ok"
     ]
+
+
+@pytest.mark.parametrize(
+    "layout", ["ordinary", "linked", "submodule", "bare", "separate"]
+)
+@pytest.mark.parametrize("change", ["unstaged", "staged", "committed", "typo"])
+def test_strict_deletions_across_git_layouts(
+    repo: Path, capsys: pytest.CaptureFixture[str], layout: str, change: str
+) -> None:
+    root = repo.parent
+    if layout == "bare":
+        store = root / "store.git"
+        git(root, "init", "-q", "--bare", str(store))
+        repo = root / "task"
+        git(store, "worktree", "add", "-q", "--orphan", "-b", "task", str(repo))
+    elif layout == "separate":
+        git(repo, "init", "-q", "--separate-git-dir", str(root / "store"))
+    else:
+        git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / "gone.py").touch()
+    git(repo, "add", "--", "gone.py")
+    git(repo, "commit", "-qm", "base")
+    if layout == "linked":
+        git(repo, "worktree", "add", "-qb", "task", str(root / "task"))
+        repo = root / "task"
+    elif layout == "submodule":
+        git(root, "init", "-q", "-b", "main")
+        (root / ".gitmodules").write_text(
+            '[submodule "workspace"]\npath = workspace\nurl = ../workspace\n'
+        )
+        git(root, "add", "--", ".gitmodules", "workspace")
+        git(root, "submodule", "absorbgitdirs", "--", "workspace")
+        assert git(repo, "rev-parse", "--show-superproject-working-tree").strip()
+
+    if change == "unstaged":
+        (repo / "gone.py").unlink()
+    elif change != "typo":
+        git(repo, "rm", "-q", "--", "gone.py")
+        if change == "committed":
+            git(repo, "commit", "-qm", "remove")
+    if change == "typo":
+        result = _invoke(capsys, repo, "land-check", "--strict", "gnoe.py", expected=3)
+        (issue,) = result["actionable_failures"]
+        assert (
+            issue["rule"] == "strict.missing_target" and "history" in issue["message"]
+        )
+    else:
+        result = _invoke(capsys, repo, "land-check", "--strict", "gone.py", expected=0)
+        assert result["missing"] == ["gone.py"] and result["ok"]
