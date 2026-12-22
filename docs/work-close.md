@@ -54,7 +54,7 @@ certified a workspace needs four things:
 | --- | --- |
 | `[ui].base_url` set to the application's address, and the walkthrough captured there | `deployment_base_missing`, `deployment_base_mismatch` |
 | each service mapped to its repository: `[ui].frontend_repo`, `[ui].backend_repo` | `deployment_repo_mapping_required` |
-| the walkthrough run against a deployment of the commit being closed, one that reports the revision it runs | `deployment_revision_missing`, `deployment_revision_mismatch` |
+| the walkthrough run against a deployment of the commit being closed, one that reports the full ID of the commit it runs | `deployment_revision_missing`, `deployment_revision_mismatch`, `deployment_revision_short` |
 | a commit that names the tree: nothing uncommitted in the repository, and a walkthrough recorded for the files of one repository | `<repository> has uncommitted changes`, `<repository> has no commit`, `deployment_commit_missing` |
 
 A walkthrough recorded for the files of two repositories carries their joined name, and no commit is

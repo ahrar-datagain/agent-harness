@@ -6179,6 +6179,8 @@ _TO_SHOW_IT: Final = {
     " reports the revision it runs.",
     "deployment_revision_mismatch": " Run the walkthrough against a deployment of that"
     " commit.",
+    "deployment_revision_short": " Have the deployment report the full ID, and run the"
+    " walkthrough again.",
     "deployment_commit_missing": " A walkthrough recorded for files of two"
     " repositories has no commit named for it: record it for the files of one of them.",
     "deployment_repo_mapping_required: no service": " Name it as `[ui].frontend_repo`"

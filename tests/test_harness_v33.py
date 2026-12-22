@@ -5130,25 +5130,25 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
     assert not empty["ok"] and "deployment_base_mismatch" in empty["reasons"][0]
 
 
-def test_deployment_mapping_prefixes_and_missing_roles() -> None:
+def test_deployment_mapping_and_missing_roles() -> None:
     expected = {"web": "a" * 40, "api": "b" * 40}
     observed = {
         "repo": "web",
-        "deployed_frontend_sha": "a" * 7,
+        "deployed_frontend_sha": "a" * 40,
         "deployed_backend_sha": "b" * 40,
     }
     roles = {"frontend_repo": "web", "backend_repo": "api"}
     matches, errors = receipts.deployment_matches(observed, expected, **roles)
     assert not errors
-    assert (
-        matches["frontend"]["match"] == "prefix" and matches["frontend"]["length"] == 7
-    )
-    assert matches["backend"]["match"] == "full" and matches["backend"]["length"] == 40
+    assert {role: (m["match"], m["length"]) for role, m in matches.items()} == {
+        "frontend": ("full", 40),
+        "backend": ("full", 40),
+    }
     assert receipts.deployment_matches(observed, expected)[1]
     assert receipts.deployment_matches(
         observed, expected, frontend_repo="api", backend_repo="web"
     )[1]
-    for bad in ("", "b" * 6, "invalid", "a" * 40, "b" * 41):
+    for bad in ("", "b" * 6, "b" * 7, "b" * 39, "invalid", "a" * 40, "b" * 41):
         assert receipts.deployment_matches(
             {**observed, "deployed_backend_sha": bad}, expected, **roles
         )[1]

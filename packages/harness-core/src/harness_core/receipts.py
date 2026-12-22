@@ -5522,7 +5522,10 @@ def deployment_matches(
     frontend_repo: str = "",
     backend_repo: str = "",
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """Bind each affected repository to an actual observation on this one manifest."""
+    """Bind each affected repository to an actual observation on this one manifest.
+
+    Only the full ID of the commit shows it: a shortened one can begin another commit's.
+    """
     matches: dict[str, dict[str, Any]] = {}
     if not expected_repo_commits or record["repo"] not in expected_repo_commits:
         return {}, [
@@ -5574,11 +5577,15 @@ def deployment_matches(
                 errors.append(
                     f"deployment_revision_mismatch: deployed {role} revision mismatch for {repo} against landed commit {commit}."
                 )
+            elif len(obs) < len(commit):
+                errors.append(
+                    f"deployment_revision_short: the deployed {role} of {repo} reports {obs}, the first {len(obs)} characters of a commit ID. Another commit can begin with them."
+                )
             else:
                 matches[role] = {
                     "repo": repo,
                     "landed_commit": commit,
-                    "match": "full" if len(obs) == len(commit) else "prefix",
+                    "match": "full",
                     "length": len(obs),
                 }
     return matches, errors

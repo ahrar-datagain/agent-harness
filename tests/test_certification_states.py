@@ -5129,6 +5129,17 @@ def test_a_close_that_rests_on_a_walkthrough_is_certified_only_where_it_shows_th
         " a deployment of that commit."
     ]
     assert other["certification"]["basis"]["deployment"]["matches"] == {}
+    # It observed the beginning of that commit's ID, which is not only that commit's.
+    for length in (7, 39):
+        short = closes(commit[:length], 1035 + length // 10)
+        assert short["ok"] and _state(short) == "verified"
+        assert _why(short) == [
+            "deployment_not_shown: deployment_revision_short: the deployed frontend of"
+            f" api reports {commit[:length]}, the first {length} characters of a commit"
+            " ID. Another commit can begin with them. Have the deployment report the"
+            " full ID, and run the walkthrough again."
+        ]
+        assert short["certification"]["basis"]["deployment"]["matches"] == {}
     # It observed the commit that names the tree: certified.
     shown = closes(commit, 1040)
     assert _state(shown) == "certified" and _why(shown) == []
