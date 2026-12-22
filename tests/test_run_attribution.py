@@ -725,9 +725,18 @@ def _mark(kind: str) -> None:
         selection.choice("n-1", kind="writer", recommended="antigravity/gemini-neon")
     elif kind == "outcome":
         selection.outcome("n-1", verdict="letdown", cause="model")
+    elif kind == "review":
+        # What a check left behind is linked to the run by its ID and stands in no column of it.
+        with closing(sqlite3.connect(selection.db_path())) as db:
+            db.executescript(
+                """CREATE TABLE run_facts(signal TEXT,link TEXT,stamp INTEGER,seq INTEGER,ok INTEGER,
+                     verdict TEXT,direct INTEGER,run_id TEXT,PRIMARY KEY(signal,link)) STRICT;
+                   CREATE INDEX evidence_run ON run_facts(run_id,signal,stamp,direct DESC,seq);
+                   INSERT INTO run_facts VALUES('review','r-1',1,1,0,'changes_requested',1,'n-1');"""
+            )
 
 
-@pytest.mark.parametrize("mark", ["", "handback", "choice", "outcome"])
+@pytest.mark.parametrize("mark", ["", "handback", "choice", "outcome", "review"])
 def test_a_run_that_waits_again_after_its_end_is_the_same_run(
     host: Path, mark: str
 ) -> None:
@@ -744,7 +753,7 @@ def test_a_run_that_waits_again_after_its_end_is_the_same_run(
     assert stored(*fields) == kept
 
 
-@pytest.mark.parametrize("mark", ["handback", "choice", "outcome"])
+@pytest.mark.parametrize("mark", ["handback", "choice", "outcome", "review"])
 @pytest.mark.parametrize("change", ["all", "place", "start", "model", "no_start"])
 def test_a_marked_run_stays_fixed_while_it_waits_again(
     host: Path, mark: str, change: str

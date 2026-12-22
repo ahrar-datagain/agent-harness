@@ -175,7 +175,8 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
 
 
 # What somebody or a check recorded about a run. That needs a run that has ended, so it
-# also shows that this one ended once, when T3 has it waiting again.
+# also shows that this one ended once, when T3 has it waiting again. A review, a check or a
+# landing is linked to its run in a table of its own (`_merge`).
 _MARKED = "coalesce(r.kind,r.recommended,r.handback_at,r.verdict,r.closed_by,r.verify_clean) IS NOT NULL"
 
 
@@ -201,12 +202,18 @@ def _merge(
         (json.dumps(rows, separators=(",", ":")),),
     )
     # A run belongs to one thread and was asked for once. One that started and
-    # ended, or that carries a mark, keeps its place, its start and what it was
-    # asked to run on. Until then T3 may change those: it settles the place of a waiting run when the
-    # run starts, and puts a message that never reached the provider back into
-    # the queue when it restarts, without its start. Any other difference means
-    # that the ID now stands for something else. Keep what was recorded then,
-    # and store the rest of the page.
+    # ended, or that carries a mark or something a check linked to it, keeps its
+    # place, its start and what it was asked to run on. Until then T3 may change
+    # those: it settles the place of a waiting run when the run starts, and puts
+    # a message that never reached the provider back into the queue when it
+    # restarts, without its start. Any other difference means that the ID now
+    # stands for something else. Keep what was recorded then, and store the rest
+    # of the page.
+    linked = (
+        "EXISTS(SELECT 1 FROM run_facts f WHERE f.run_id=r.run_id)"
+        if _has(db, "run_facts")
+        else "0"
+    )
     db.execute(
         f"""CREATE TEMP TABLE moved AS WITH found AS (
          SELECT run_id,thread_id,ordinal,1 whole,requested_at,started_at,instance,configured_model
@@ -214,7 +221,7 @@ def _merge(
          SELECT value->>0,value->>1,value->>2,0,NULL,NULL,NULL,NULL FROM json_each(?)),
        pairs AS (
          SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
-           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL OR {_MARKED} ran,
+           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL OR {_MARKED} OR {linked} ran,
            i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
            whole AND {_other_time("requested_at")} request,
            whole AND {_other_time("started_at")} start,
