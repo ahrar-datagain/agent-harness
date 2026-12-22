@@ -178,7 +178,10 @@ one without where the launcher leads elsewhere.
 | `[you] … Closing its move stopped half-way.` or `… Taking its move back stopped half-way.` | The last part of a close or an undo was interrupted. | Run the same command again. |
 | `[you] … Another placement in this agent's folder is in a move that is not closed.` | Nothing else writes to an agent's folder while a move there is not closed. | Close or undo that move first. |
 | `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | The row gives the command: `harness skills move --take --home PROVIDER=DIR --skill NAME`, first with `--dry-run`. |
-| `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | Nothing removes it yet. `harness skills inventory` shows where it leads. |
+| `[you] … An installation from the release was interrupted here, and its place holds something else now.` | A repair stopped half-way, and somebody replaced what it had placed. | `harness doctor --fix`. It ends the installation, leaves what is there and names the next step. |
+| `[you] … An installation was interrupted here, and what it kept in private was changed since.` | The same, and the harness cannot tell any more what it had kept. | Delete the record file that the row names and run `harness doctor`. |
+| `[you] … The system refused a step here.` | No space, or a folder that does not let its owner write. | Check the folders the row names, then `harness doctor --fix`. The other placements were served all the same. |
+| `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | If agents no longer need it, move it out of the agent's skills folder. A later release that ships it again takes it up again. |
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
 
 `harness skills install`, `harness onboard` and `harness doctor --fix` do the
@@ -330,8 +333,14 @@ afterwards. A new session reads only the new text. A copy is replaced only when
 its files differ from the new bundle, in one exchange of folders, and the
 replaced folder is kept beside its record. An unchanged copy is left in place.
 
-An agent's folder whose records name two different earlier releases is left as
-it is (`skill_generation_conflict`). Inspect it with `harness skills inventory`.
+Each placement follows by its own record, whatever release the records beside
+it name. A folder can hold placements of several earlier releases: after a
+repair that was stopped, for a skill that one release dropped and a later one
+ships again, or where a folder was moved in two parts. One `harness doctor
+--fix` brings them all to the installed release. A placement that was
+interrupted is ended first: finished if its exchange was made, taken back if it
+was not, and given up where something else stands there now. What stands there
+stays.
 
 ## Refresh installed hooks
 

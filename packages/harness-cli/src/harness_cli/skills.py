@@ -356,6 +356,8 @@ _MOVING: dict[str, tuple[str, str]] = {
         "Take the move back with {undo}.",
     ),
 }
+# The step for a skill that the installed release no longer ships.
+RETIRED = "Agents still read it. If they no longer need it, move it out of the agent's skills folder."
 # The step that settles a placement no record names: look first, then decide.
 _TAKE = "See what it is with {take} --dry-run. To give its place to the release, run {take}."
 _ASIDE = "Move it out of the agent's skills folder and run harness doctor --fix."
@@ -830,6 +832,12 @@ def _home(item: str) -> skills.Home:
     return skills.Home(provider, Path(directory))
 
 
+def _record_folder(records: str, key: str) -> str:
+    """The folder of one placement's record, as a person types it."""
+    base = "$XDG_STATE_HOME" if os.environ.get("XDG_STATE_HOME") else "~/.local/state"
+    return f"{base}/{paths.APP}/{records}/{key}"
+
+
 def link_refusal(
     reason: str | None,
     receipt_key: str | None = None,
@@ -848,11 +856,10 @@ def link_refusal(
         "skill_receipt_invalid",
         "skill_receipt_folder_invalid",
     ):
-        base = (
-            "$XDG_STATE_HOME" if os.environ.get("XDG_STATE_HOME") else "~/.local/state"
+        folder = _record_folder(
+            records or (paths.SKILL_RELEASE_RECORDS if release else "skills"),
+            receipt_key,
         )
-        records = records or (paths.SKILL_RELEASE_RECORDS if release else "skills")
-        folder = f"{base}/{paths.APP}/{records}/{receipt_key}"
         # Without its record nothing proves a placement is the harness's own, so
         # on a machine with a release doctor names what is left to do.
         again = (
@@ -1161,6 +1168,77 @@ def _unproven(row: placements.Placement) -> str:
     return f"{what} stands there that no record proves is the harness's own.{compared}"
 
 
+# Nothing the harness can do on the volume of this agent's folder.
+_VOLUME = {
+    "skill_identity_probe_failed",
+    "skill_identity_unproven",
+    "skill_identity_unsupported",
+    "skill_link_upgrade_unsupported",
+    "skill_quarantine_unsupported",
+    "skill_swap_probe_failed",
+    "skill_swap_unsupported",
+}
+
+
+def _unsettled(
+    row: skills.Row,
+    seen: placements.Placement | None,
+    ways: Mapping[str, str],
+    repair: bool,
+) -> Refusal | None:
+    """What a repair of release placements left, with the step that settles it.
+
+    ``seen`` is the placement as it was listed before, if its folder was
+    there. The answer is None where the row says enough by itself: an ordinary
+    repair settles it, or its record cannot be read and the row names that file.
+    """
+    code = row.reason or "skill_io_error"
+    interrupted = seen is not None and seen.release_record == "pending"
+    if code in ("skill_receipt_invalid", "skill_receipt_folder_invalid"):
+        return None
+    if row.state == "foreign":
+        if not repair and interrupted:
+            return Refusal(
+                "left as it is. An installation from the release was interrupted here, "
+                "and its place holds something else now.",
+                "Run harness doctor --fix. It ends the installation and names the next step.",
+                "skill_pending",
+            )
+        return Refusal(
+            "left as it is. Something stands there that no record proves is the harness's own.",
+            (_ASIDE if seen and seen.kind == "other" else _TAKE).format(**ways),
+            "skill_unproven",
+        )
+    if row.action != "failed" or code == "skill_pending":
+        return None
+    if code in ("skill_io_error", "skill_stage_unavailable"):
+        return Refusal(
+            "left alone. The system refused a step here.",
+            "Check the free space and the permissions of the agent's skills folder, of the folder above it "
+            "and of this skill's own folder. Then run harness doctor --fix.",
+            code,
+        )
+    if code in _VOLUME:
+        return Refusal(
+            "left alone. This volume cannot exchange folders and links safely.",
+            "Put the agent's skills folder on another volume, such as that of your home folder, "
+            "and run harness doctor --fix.",
+            code,
+        )
+    if seen is not None and interrupted:
+        record = f"{_record_folder(paths.SKILL_RELEASE_RECORDS, seen.key)}/receipt.json"
+        return Refusal(
+            "left alone. An installation was interrupted here, and what it kept in private was changed since.",
+            f"Delete {record} and run harness doctor for the next step.",
+            code,
+        )
+    return Refusal(
+        "left alone. It changed while the harness worked on it.",
+        "Run harness doctor --fix again.",
+        code,
+    )
+
+
 def release_homes(
     found: bundle.Reference,
     store: bundle.Store,
@@ -1214,41 +1292,41 @@ def _release_rows(
     position = {name: index for index, name in enumerate(names)}
     notes: dict[tuple[int, int], Refusal] = {}
     retired: list[tuple[int, str]] = []
-    earlier: dict[int, set[str]] = {}
-    gone: dict[int, set[str]] = {}
+    earlier: set[str] = set()
+    listed: dict[tuple[int, int], placements.Placement] = {}
     ways = [_ways(home, display) for home in homes]
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
-            if held is not None:
+            # Somebody's own by now, or gone: then a release has nothing to say about it.
+            if row.kind != "missing" and row.release_record in (
+                *placements.EQUAL,
+                "pending",
+            ):
                 retired.append((row.home, row.skill))
             continue
-        if held is not None and held.pending is None and held.release_id != pin:
-            # A record of something that was replaced since says nothing about this
-            # folder. One whose placement is gone counts only where no other does.
-            if row.release_record in placements.EQUAL:
-                earlier.setdefault(row.home, set()).add(held.release_id)
-            elif row.kind == "missing":
-                gone.setdefault(row.home, set()).add(held.release_id)
+        listed[row.home, position[row.skill]] = row
+        if held is not None:
+            earlier.add(held.release_id)
+            if held.pending is not None and held.pending.previous_pin is not None:
+                earlier.add(held.pending.previous_pin)
         note = _left_alone(row, _ways(homes[row.home], display, row.skill))
         if note is not None:
             notes[row.home, position[row.skill]] = note
     # Counted over every listed placement, a skill the release dropped included.
     stopped = {row.home for row in seen.placements if row.move in placements.UNFINISHED}
-    # A home whose receipts name one earlier release follows to this one. Homes
-    # on different earlier releases are checked apart, each with its own.
-    groups: dict[tuple[bool, str | None], list[int]] = {}
+    # What a release placed follows to this one by its own record, whatever
+    # release its neighbours came from. Only a home with an unfinished move waits.
+    groups: dict[bool, list[int]] = {}
     for index in range(len(homes)):
-        pins = earlier.get(index) or gone.get(index, set())
-        previous = next(iter(pins)) if len(pins) == 1 else None
-        groups.setdefault((index not in stopped and repair, previous), []).append(index)
+        groups.setdefault(index not in stopped and repair, []).append(index)
     merged: list[skills.Row] = []
-    for (write, previous), members in groups.items():
+    for write, members in groups.items():
         report = skills.check(
             root,
             [homes[index] for index in members],
             pin=pin,
-            previous_pin=previous,
+            earlier=earlier - {pin},
             state_dir=records,
             repair=write,
         )
@@ -1269,15 +1347,15 @@ def _release_rows(
                     "skill_move_unfinished",
                 ),
             )
-        elif row.reason == "skill_generation_conflict":
-            notes.setdefault(
-                (row.home, row.skill),
-                Refusal(
-                    "left as it is. This agent's folder holds placements from more than one earlier release.",
-                    "Inspect them with harness skills inventory.",
-                    "skill_generation_conflict",
-                ),
+        elif (row.home, row.skill) not in notes:
+            note = _unsettled(
+                row,
+                listed.get((row.home, row.skill)),
+                _ways(homes[row.home], display, names[row.skill]),
+                repair,
             )
+            if note is not None:
+                notes[row.home, row.skill] = note
     return ReleaseRows(names, merged, notes, retired, seen.open_moves)
 
 
@@ -1345,7 +1423,7 @@ def _install_release(
         blocked = True
         print(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
-            "left as it is. It is no longer part of the installed release, and nothing removes it yet. [skill_retired]"
+            f"left as it is. It is no longer part of the installed release. {RETIRED} [skill_retired]"
         )
     if report.open[0]:
         print(open_words(*report.open) + ".")

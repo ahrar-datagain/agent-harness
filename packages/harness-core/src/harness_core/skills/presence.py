@@ -1,6 +1,6 @@
 """Classify once per physical destination and expose evidence per requested scope."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -215,6 +215,24 @@ def _checkout_link(
     return Change(before, Status("ok"), action)
 
 
+def _ended(dest: Destination, record: Receipt, old: Identity | None) -> Receipt | None:
+    """End an interrupted placement by what is there. Returns the record that is left.
+
+    Before its exchange it is taken back, and after it, it is finished. Where
+    something else took the place since, or nothing is there, it is given up:
+    what is there stays, and no record of this placement says otherwise.
+    """
+    plan = record.pending
+    if plan is not None and not plan.aborting:
+        if old == record.identity:
+            install.finish(dest, record)
+            return replace(record, pending=None)
+        if plan.quarantine is not None or install.kept(dest, record) == "displaced":
+            install.give_up(dest, record)
+            return None
+    return install.abort(dest, record)
+
+
 def _process(
     dest: Destination,
     spec: manifest.Manifest,
@@ -222,6 +240,7 @@ def _process(
     visit: Visit,
     evidence: dict[str, Receipt],
     previous_pin: str | None,
+    earlier: Collection[str],
     clock: Clock,
     discovery: set[Path],
     repair: bool,
@@ -241,6 +260,7 @@ def _process(
         with lock:
             record = dest.read(evidence)
             old = identify(dest.path)
+            issue = issues.get(dest.path.name)
 
             def verify_source() -> None:
                 if any(sources(dest.source.parents[1], spec, visit).values()):
@@ -281,19 +301,31 @@ def _process(
                 writable
                 and record
                 and record.pending
-                and record.release_id == spec.release_id
                 and (
-                    record.pending.aborting
-                    or old not in (record.identity, record.pending.old)
-                    or (old != record.identity and _needs_copy(dest, record.identity))
+                    record.release_id in earlier
+                    or record.release_id == spec.release_id
+                    and (
+                        record.pending.aborting
+                        or old not in (record.identity, record.pending.old)
+                        or (
+                            old != record.identity
+                            and _needs_copy(dest, record.identity)
+                        )
+                        or (
+                            old == record.identity
+                            and _classify(dest, old, record, spec, issue, visit).state
+                            == "drifted"
+                        )
+                    )
                 )
             ):
-                # The previous process may have stopped before it could record
-                # or finish an abort. Only a verified private stage can be removed.
-                record = install.abort(dest, record)
+                # The previous process stopped, and its placement cannot go on
+                # as it was begun: for another release, taken back half-way, or
+                # with something else or edited files in its place.
+                record = _ended(dest, record, old)
                 old = identify(dest.path)
             pending = record is not None and record.pending is not None
-            before = _classify(dest, old, record, spec, issues[dest.path.name], visit)
+            before = _classify(dest, old, record, spec, issue, visit)
             if (
                 record
                 and record.pending
@@ -315,7 +347,13 @@ def _process(
             if (
                 record
                 and record.release_id != spec.release_id
-                and (pending or previous_pin != record.release_id)
+                and (
+                    pending
+                    or (
+                        record.release_id != previous_pin
+                        and record.release_id not in earlier
+                    )
+                )
             ):
                 raise HarnessError("skill_generation_conflict")
 
@@ -396,6 +434,7 @@ def check(
     releases_root: Path | None = None,
     ownership: Path | None = None,
     previous_pin: str | None = None,
+    earlier: Collection[str] = (),
     discoveries: Sequence[Discovery] = (),
     snapshot: Snapshot | None = None,
     repair: bool = False,
@@ -403,6 +442,11 @@ def check(
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
+
+    ``earlier`` names the releases a record may be of. What such a record
+    proves follows to this release, whatever the records beside it name, and a
+    placement that was interrupted for one of them is ended first.
+    ``previous_pin`` names one such release and ends nothing.
 
     Homes are actual discovery directories. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
@@ -473,6 +517,7 @@ def check(
                     visit,
                     evidence,
                     previous_pin,
+                    earlier,
                     clock,
                     discovery,
                     repair,

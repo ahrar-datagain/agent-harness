@@ -337,6 +337,52 @@ def abort(dest: Destination, record: Receipt) -> Receipt | None:
     return restore
 
 
+def _own_displaced(
+    dest: Destination, record: Receipt, plan: Pending, stage: Path
+) -> None:
+    """Refuse an exchange that displaced something else than was planned, and put that back.
+
+    A non-cooperating writer can replace the occupant just before exchange.
+    Check before reading or cleaning the displaced tree, also during recovery.
+    """
+    if plan.old is None or plan.quarantine is not None:
+        return
+    displaced = identify(stage)
+    if displaced is not None and displaced != plan.old:
+        if identify(dest.path) != record.identity:
+            raise HarnessError("skill_identity_changed")
+        swap.exchange_back(stage, dest.path)
+        if identify(dest.path) != displaced or identify(stage) != record.identity:
+            raise HarnessError("skill_identity_changed")
+        abort(dest, record)
+        raise HarnessError("skill_path_occupied")
+
+
+def _commit(
+    dest: Destination, record: Receipt, plan: Pending, stage: Path
+) -> Path | None:
+    """The ending of every transaction: what it displaced goes or becomes the backup, then the record is settled."""
+    backup = _retain(dest, record, plan, stage)
+    _sync(stage.parent)
+    _sync(dest.path.parent)
+    dest.save(replace(record, pending=None))
+    return backup
+
+
+def finish(dest: Destination, record: Receipt) -> Path | None:
+    """End a transaction whose exchange was made and whose object still stands.
+
+    It needs no bundle: what the object holds is judged afterwards, like that
+    of any settled placement.
+    """
+    plan = record.pending
+    if plan is None or plan.aborting or identify(dest.path) != record.identity:
+        raise HarnessError("skill_pending_conflict")
+    stage = _work(dest, plan) / plan.stage
+    _own_displaced(dest, record, plan, stage)
+    return _commit(dest, record, plan, stage)
+
+
 def install(
     dest: Destination,
     old: Identity | None,
@@ -378,26 +424,9 @@ def install(
         publish(
             stage, dest.path, record.identity.mode, plan.old.mode if plan.old else None
         )
-    # A non-cooperating writer can replace the occupant just before exchange.
-    # Check before reading or cleaning the displaced tree, also during recovery.
-    if plan.old is not None and plan.quarantine is None:
-        displaced = identify(stage)
-        if displaced is not None and displaced != plan.old:
-            if identify(dest.path) != record.identity:
-                raise HarnessError("skill_identity_changed")
-            swap.exchange_back(stage, dest.path)
-            if identify(dest.path) != displaced or identify(stage) != record.identity:
-                raise HarnessError("skill_identity_changed")
-            abort(dest, record)
-            raise HarnessError("skill_path_occupied")
+    _own_displaced(dest, record, plan, stage)
     _verify(dest, dest.path, record, manifest, visit)
-    if not settle:
-        return None
-    backup = _retain(dest, record, plan, stage)
-    _sync(stage.parent)
-    _sync(dest.path.parent)
-    dest.save(replace(record, pending=None))
-    return backup
+    return _commit(dest, record, plan, stage) if settle else None
 
 
 def revert(dest: Destination, record: Receipt) -> None:
@@ -443,12 +472,12 @@ def kept(dest: Destination, record: Receipt) -> Literal["staged", "displaced", "
 
 
 def give_up(dest: Destination, record: Receipt) -> Path | None:
-    """End a transaction that had begun to discard what it displaced, after something else took its place.
+    """End a transaction whose exchange was made, after something else took its place.
 
     What is in the place now stays. A displaced folder stays as the backup it is.
     """
     plan = record.pending
-    if plan is None or plan.quarantine is None or plan.aborting:
+    if plan is None or plan.aborting or identify(dest.path) == record.identity:
         raise HarnessError("skill_pending_conflict")
     backup = None
     if kept(dest, record) == "displaced":

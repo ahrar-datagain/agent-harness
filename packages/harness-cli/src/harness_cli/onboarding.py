@@ -1068,7 +1068,7 @@ def inspect(
                         "skills.retired",
                         "you",
                         f"{label} is no longer part of the installed release.",
-                        "Nothing removes it yet. Inspect it with harness skills inventory.",
+                        authoring.RETIRED,
                     )
                 )
         except OSError, HarnessError:
