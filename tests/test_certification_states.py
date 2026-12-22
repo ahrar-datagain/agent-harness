@@ -2675,7 +2675,8 @@ def test_an_item_whose_owner_showed_no_model_is_judged_by_a_third_family(
     wid = _proved(cfg, group, 1000, owner=MIXED)
     if made_by == "the installed build":
         _as_the_installed_build_left_it(cfg, group)
-        _checked(cfg, group, wid)
+        # That build's runs are no proof any more. The owner makes a new one.
+        _checked(cfg, group, wid, by=MIXED)
     rejected = _review(cfg, group, TARGET, 1005, verdict="fail")
     # It can have run on either of them, so neither family clears or evaluates anything.
     _review(cfg, group, TARGET, 1006)
@@ -5151,11 +5152,15 @@ def _open_item(
 
 
 def _checked(
-    cfg: paths.HarnessPaths, group: Path, wid: str, files: list[str] | None = None
+    cfg: paths.HarnessPaths,
+    group: Path,
+    wid: str,
+    files: list[str] | None = None,
+    by: radar.Actor = WRITER,
 ) -> dict[str, Any]:
     """What `harness work verify` does: a real run of the mapped test, attached to the item."""
     done = work.verify_work(
-        cfg, group, WRITER, work_id=wid, raw_paths=files or (), use_cache=False
+        cfg, group, by, work_id=wid, raw_paths=files or (), use_cache=False
     )
     assert done["ok"] and done["verify"]["receipt"]["run_tests"], done["verify"]
     return done["verify"]["receipt"]
