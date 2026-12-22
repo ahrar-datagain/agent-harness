@@ -238,9 +238,9 @@ def test_linked_check_and_submit_use_a_valid_baseline(
             harness_cli.main(
                 ["land", "feature", "--workspace", str(root), "--into", "main"]
             )
-            == 1
+            == 3
         )
-        assert "no_merge_base" in capsys.readouterr().err
+        assert "have no common commit" in capsys.readouterr().out
     (task / "sample.py").write_text("value=1\n")
     assert harness_cli.main(check) == 3
     report = json.loads(capsys.readouterr().out)

@@ -156,6 +156,36 @@ merge the target commit shown in the refusal, resolve any conflicts,
 verify again and retry the landing. The target can then fast-forward
 if it has not moved again.
 
+**A refusal that comes from the state of a repository is an answer.** The verdict is
+`BLOCKED`, the command exits 3, and `--json` prints one object with the reason in
+`apply_error` or `reasons`. Where the landing could not begin, `code` says which kind:
+
+| `code` | What is so | The way on |
+| --- | --- | --- |
+| `invalid_source`, `invalid_target` | No branch, commit or checkout has this name, or it names something else | The right name |
+| `repo_not_found`, `repo_required`, `repo_is_submodule` | The repository has to be named, or another one | The names there are |
+| `no_merge_base` | Source and target have no common commit | A branch from the target, and `git cherry-pick` |
+| `history_cut` | A shallow clone, cut before the common commit | `git fetch --unshallow` |
+| `git_cannot_read` | An object is missing or cannot be opened. That is never read as "not there" | `git fsck --connectivity-only` names it |
+| `git_no_answer` | Git took longer than the limit | The same command again |
+
+Nothing has changed in these cases. A shallow root is refused in any case. The history
+that proves where its line stands is not there, and one command brings it.
+
+A preview asks nobody but the local store. In a partial clone the content of a source
+that was never checked out is not there, and the preview fetches nothing. What is not
+there cannot be scanned for secrets, so it stops the landing. It is not counted as a
+finding, and the `git fetch` that brings it is printed.
+
+The verdict of a preview is about the source. It can be `READY` while the root is not,
+and then a warning says that a landing would stop now, and why.
+
+Git writes the files and the index before it moves the branch. Where it refuses the last
+step, for example at a stale lock, the root keeps those files staged. The landing names
+them and prints the `git read-tree -m -u` command that takes back exactly that step. It
+does not run it. The command refuses where somebody has edited one of the files since,
+and leaves every other edit alone.
+
 A landing that put its commit on the root checkout says so in its first line,
 `APPLIED, do not re-apply`, whatever happens afterwards.
 `APPLIED_PUSH_REQUIRED` means the commits are in local HEAD. The lead reviews
@@ -282,7 +312,7 @@ comparison unknown.
 
 When both counts are positive, the local and cached lines have diverged.
 The board still measures each topic against the cached remote tip.
-A preview can still say `READY`. **`--apply` and `--ff-only --apply` are blocked
+A preview can still say `READY`, with a warning. **`--apply` and `--ff-only --apply` are blocked
 until the root is reconciled**, even for a clean preview or fast-forward. Run
 the command printed under the warning in that repository. It marks local-only commits with `<` and remote-only
 commits with `>`. Applied markers still use the sampled local head,

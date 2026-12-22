@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import radar, receipts, sensors
+from harness_core import parity, radar, receipts, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
 from harness_core.leak.model import BlobRef, Match
@@ -104,8 +104,7 @@ def _base(repo: Path) -> str:
         base = git(repo, "merge-base", target, head.decode(), missing=True)
         if not base:
             # Git answers the same where the history ends before the common commit.
-            cut = git(repo, "rev-parse", "--is-shallow-repository").strip()
-            if cut != b"false":
+            if parity.history_cut(repo):
                 raise CutHistory
             return ""
         head = base.strip()
@@ -521,6 +520,8 @@ def compare(
             subprocess.SubprocessError,
         ) as exc:
             why = f": {exc}." if isinstance(exc, CutHistory) else ""
+            if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
+                why = f": {parity.unreadable(repo)}"
             result.errors.append(
                 f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
             )

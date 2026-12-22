@@ -263,9 +263,7 @@ def _inventory(
     )
     board.repos.append(header)
     controls = merge_preview.GitControls(repo)
-    shallow = (
-        parity.read(repo, "rev-parse", "--is-shallow-repository").strip() != b"false"
-    )
+    shallow = parity.history_cut(repo)
     if fallback:
         board.issue("checkout", "root_on_topic" if root else "root_detached", header)
     if not local:

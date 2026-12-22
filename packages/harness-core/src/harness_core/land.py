@@ -13,6 +13,7 @@ target (e.g. `origin/qa`) without mutating the working tree during preflight:
 from __future__ import annotations
 
 import ast
+import functools
 import io
 import os
 import re
@@ -24,7 +25,7 @@ import tarfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from typing import Any, Concatenate, cast
 
 from harness_core import (
     consult,
@@ -52,6 +53,17 @@ from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
 
+def _git_env() -> dict[str, str]:
+    """A question to Git asks nobody else: it fetches nothing, and no person."""
+    return {
+        **os.environ,
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+    }
+
+
 def _run_git(
     repo: Path, args: list[str], *, timeout: int = 15
 ) -> subprocess.CompletedProcess[str]:
@@ -60,24 +72,100 @@ def _run_git(
         capture_output=True,
         text=True,
         errors="surrogateescape",
-        env={
-            **os.environ,
-            "GIT_NO_LAZY_FETCH": "1",
-            "GIT_ALLOW_PROTOCOL": "",
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_NO_REPLACE_OBJECTS": "1",
-        },
+        env=_git_env(),
         timeout=timeout,
         check=False,
     )
 
 
-class RepositoryUnclear(work.LocalRefusal):
+class Refused(work.LocalRefusal):
+    """The state of a repository stops a landing before the root moves: its cause, and the way on."""
+
+
+class RepositoryUnclear(Refused):
     """A landing needs the name of a repository, or another one. `repos` can be meant."""
 
     def __init__(self, code: str, said: str, repos: Sequence[str]) -> None:
         super().__init__(code, said)
         self.repos = list(repos)
+
+
+def _in(repo: Path, *words: str) -> str:
+    """A Git command in this repository, to be pasted."""
+    return f"`{shlex.join(['git', '-C', str(repo), *words])}`"
+
+
+def _unreadable(repo: Path) -> Refused:
+    return Refused("git_cannot_read", parity.unreadable(repo))
+
+
+def _silent(repo: Path, seconds: float, command: str = "") -> Refused:
+    asked = f" `git {command}`" if command else ""
+    return Refused(
+        "git_no_answer",
+        f"Git did not answer{asked} in {str(repo)!r} within {seconds:g} seconds. Nothing"
+        " was changed. The machine can be busy, or another Git command at work there."
+        " Then run the same command again.",
+    )
+
+
+def _git_failed(repo: Path, exc: Exception) -> Refused:
+    """What the error of `parity.read` stands for: no answer in time, or none at all."""
+    if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
+        return _silent(repo, 120)
+    return _unreadable(repo)
+
+
+def _no_source(repo: Path, source: str) -> Refused:
+    """Why a source was not found. A name that is there can stand for what cannot be read."""
+    found = _run_git(
+        repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", source]
+    )
+    named = found.stdout.strip()
+    if named and named != source:
+        kind = _run_git(repo, ["cat-file", "-t", named])
+        if kind.returncode:
+            return _unreadable(repo)
+        said = f"{source!r} is a {kind.stdout.strip()} in {repo.name}, not a commit."
+    elif named:
+        said = f"Commit {source} is not in {repo.name}. Fetch it first."
+    else:
+        said = f"{repo.name} has no branch, commit or checkout {source!r}."
+    return Refused("invalid_source", said)
+
+
+def _answers[**P](
+    run: Callable[Concatenate[paths.HarnessPaths, Path, P], dict[str, Any]],
+) -> Callable[Concatenate[paths.HarnessPaths, Path, P], dict[str, Any]]:
+    """What the state of a repository refuses is an answer like any other, not an error.
+
+    Nothing that leaves a landing as an exception comes after the root has moved.
+    """
+
+    @functools.wraps(run)
+    def asked(
+        config: paths.HarnessPaths, workspace: Path, *args: P.args, **named: P.kwargs
+    ) -> dict[str, Any]:
+        try:
+            return run(config, workspace, *args, **named)
+        except subprocess.TimeoutExpired as exc:
+            # Every question goes through `_run_git`: git -C <repository> <command>.
+            command = cast(list[str], exc.cmd)
+            refused = _silent(Path(command[2]), exc.timeout, command[3])
+        except Refused as exc:
+            refused = exc
+        except HarnessError as exc:
+            if exc.code != "leak_git_failed":
+                raise
+            name = str(cast(dict[str, Any], named).get("repo_rel") or "")
+            at = workspace / name
+            refused = _git_failed(at if (at / ".git").exists() else workspace, exc)
+        report = _unread(workspace.name, refused.said, [])
+        if isinstance(refused, RepositoryUnclear):
+            report["repos"] = refused.repos
+        return {**report, "code": refused.code}
+
+    return asked
 
 
 def _resolve_target_repo(
@@ -107,8 +195,10 @@ def _resolve_target_repo(
                 " pointer in this one.",
                 [],
             )
-        raise HarnessError(
-            "repo_not_found", detail={"repo": repo_rel, "workspace": str(ws)}
+        there = ", ".join(receipts.canonical_repo_key(r, ws) for r in repos)
+        raise Refused(
+            "repo_not_found",
+            f"{ws.name} has no repository {repo_rel!r}. It has {there or 'none'}.",
         )
     if len(repos) > 1 and ws in repos:
         # Where nobody has the source, the landing says that it cannot find it.
@@ -568,6 +658,22 @@ def _inspect_range_migrations(
     }
 
 
+def _fetch_content(repo: Path, source: str) -> str:
+    """The way to what is not here. A partial clone leaves it out on purpose."""
+    promisors = _run_git(
+        repo, ["config", "--name-only", "--get-regexp", r"^remote\..*\.promisor$"]
+    ).stdout.splitlines()
+    for key in promisors:
+        remote = key.removeprefix("remote.").removesuffix(".promisor")
+        name = source.removeprefix("refs/remotes/")
+        branch = [name.removeprefix(remote + "/")] if "/" in name else []
+        if branch == [name]:
+            branch = []
+        fetch = ["fetch", "--refetch", "--no-filter", remote, *branch]
+        return f"This clone is a partial one. Run {_in(repo, *fetch)}."
+    return f"{_in(repo, 'fsck', '--connectivity-only')} names what is missing."
+
+
 def _scan_commit_sensors(
     repo: Path, source_sha: str, changed_files: list[str]
 ) -> tuple[list[dict[str, Any]], str]:
@@ -621,6 +727,7 @@ def _scan_commit_sensors(
             capture_output=True,
             timeout=20,
             check=False,
+            env=_git_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return [], f"git archive failed for AST scan on {source_sha[:12]}: {exc}"
@@ -710,11 +817,6 @@ def unsafe_result(exc: parity.UnsafeCheckout) -> dict[str, Any]:
     return {**report, "issues": [issue]}
 
 
-def _unnamed(ws: Path, exc: RepositoryUnclear) -> dict[str, Any]:
-    """The refusal where the repository has to be named, or another one."""
-    return {**_unread(ws.name, exc.said, []), "code": exc.code, "repos": exc.repos}
-
-
 def _root_dirty(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     prefix = state["repo"] + "/"
     return {
@@ -795,11 +897,14 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         return "Detached root. Select the integration branch first."
     if moved := _changed_refs(state):
         return moved
-    if any(
-        i["code"] in ("parity_scan_failed", "parity_line_missing")
-        for i in state["issues"]
-    ):
-        return "Cannot verify the root or cached line."
+    for issue in state["issues"]:
+        if issue["code"] in ("parity_scan_failed", "parity_line_missing"):
+            if issue["message"] == "leak_git_failed":
+                return _unreadable(repo).said
+            return (
+                "Cannot verify the root or its cached line:"
+                f" {issue['message'].rstrip('.')}. Run `{issue['next_command']}`."
+            )
     if not parity.checkout_idle(repo):
         return (
             "Git operation in progress or hidden index entries. Resolve them and retry."
@@ -899,7 +1004,7 @@ def _counts(repo: Path, at: str, landing: landings.Landing) -> bool:
     if held is None:
         there = ["cat-file", "-e", landing.commit + "^{commit}"]
         if _run_git(repo, there).returncode == 0:
-            raise HarnessError("land_history_unreadable")
+            raise _unreadable(repo)
         # A landing that never reached the root. Git has dropped its commit since.
         return False
     return held
@@ -972,6 +1077,39 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
     return said
 
 
+def _left_behind(repo: Path, tip: str, before: Edits) -> str:
+    """What a refused fast-forward left in the root, and how that is undone.
+
+    Git writes the files and the index first, and the branch last.
+    """
+    changed = _disturbed(repo, before)
+    if not changed:
+        return "The root is as it was."
+    others = parity.read(
+        repo, "diff", "--cached", "--no-renames", "--name-only", "-z", tip, "--"
+    ).split(b"\0")
+    # Staged, and as the commit has it. Nothing was staged before.
+    staged = sorted(
+        name
+        for name, (code, _, _) in changed.items()
+        if code[:1] not in ("", " ", "?") and os.fsencode(name) not in others
+    )
+    said: list[str] = []
+    if staged:
+        # It takes back exactly this step, and refuses where one was edited since.
+        undo = _in(repo, "read-tree", "-m", "-u", tip, "HEAD")
+        said.append(
+            f"Git had written the files before that, and they are staged:"
+            f" {_named(staged)}. Remove the cause, undo that with {undo} and run the"
+            " same landing again."
+        )
+    if rest := sorted(changed.keys() - set(staged)):
+        said.append(
+            f"Not as before either: {_named(rest)}. Look at them with checkout-audit."
+        )
+    return " ".join(said)
+
+
 def _advance(
     repo: Path, state: dict[str, Any], tip: str, before: Edits
 ) -> tuple[bool | None, str]:
@@ -993,9 +1131,14 @@ def _advance(
     if tip == state["head_oid"]:
         return True, ""
     said: list[str] = []
+    reason = ""
     try:
-        merge = ["merge", "--ff-only", "--no-overwrite-ignore", tip]
-        merged = _run_git(repo, merge, timeout=60).returncode == 0
+        merge = _run_git(
+            repo, ["merge", "--ff-only", "--no-overwrite-ignore", tip], timeout=60
+        )
+        merged = merge.returncode == 0
+        told = re.search(r"^(?:error|fatal): (.+?)\.?$", merge.stderr, re.MULTILINE)
+        reason = f": {told[1][:500]}" if told else ""
     except subprocess.TimeoutExpired:
         merged = False
         said.append("Git was stopped after 60 seconds.")
@@ -1010,14 +1153,19 @@ def _advance(
             f" back first: `{shlex.join([*at, 'status'])}` shows where."
         )
         return None, " ".join(said)
-    if not holds:
+    if not holds and (merged or head != state["head_oid"]):
         said.append(
             f"Somebody else moved the root to {head[:12]} meanwhile, which does not"
-            " hold the commit."
-            if merged or head != state["head_oid"]
-            else "Fast-forward refused."
+            " hold the commit. Inspect with checkout-audit."
         )
-        return False, " ".join([*said, "Inspect with checkout-audit."])
+        return False, " ".join(said)
+    if not holds:
+        said.append(f"Git refused the fast-forward{reason}.")
+        try:
+            said.append(_left_behind(repo, tip, before))
+        except HarnessError, OSError, UnicodeError, subprocess.SubprocessError:
+            said.append("What it left could not be read. Inspect with checkout-audit.")
+        return False, " ".join(said)
     if said:
         # The hooks of a merge run after the root has moved.
         said.append("A Git hook may still be running.")
@@ -1055,6 +1203,7 @@ def _catch_up(repo: Path, state: dict[str, Any]) -> tuple[bool | None, str]:
     return _advance(repo, state, tip, _peer_edits(repo))
 
 
+@_answers
 @workspace_policy.reader_scope()
 def fast_forward(
     config: paths.HarnessPaths, workspace: Path, *, repo_rel: str = ""
@@ -1064,8 +1213,6 @@ def fast_forward(
         state = _state(config, workspace, repo)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
-    except RepositoryUnclear as exc:
-        return _unnamed(workspace, exc)
     moved = False
     error = _root_error(repo, state) or (
         "Root ahead. Fast-forward is unavailable."
@@ -1421,7 +1568,7 @@ def _already_applied(
     if decide:
         try:
             decision = decide(landing.commit)
-        except HarnessError:
+        except HarnessError, subprocess.SubprocessError:
             # An item that cannot be judged is not an unfinished landing. Its close
             # reads the item again, and says why it cannot.
             decision = None
@@ -1436,6 +1583,7 @@ def _already_applied(
     }
 
 
+@_answers
 @workspace_policy.reader_scope()
 def land_branch(
     config: paths.HarnessPaths,
@@ -1471,8 +1619,6 @@ def land_branch(
         state = _state(config, ws, repo, unit)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
-    except RepositoryUnclear as exc:
-        return _unnamed(workspace, exc)
     if moved := _changed_refs(state):
         return _result(state, "BLOCKED", moved)
     if not state["head_oid"]:
@@ -1506,7 +1652,9 @@ def land_branch(
         repo, ["rev-parse", "--verify", "--end-of-options", target_ref + "^{commit}"]
     )
     if target_sha_p.returncode != 0:
-        raise HarnessError("invalid_target")
+        raise Refused(
+            "invalid_target", f"{repo.name} has no branch or commit {target_ref!r}."
+        )
     target_sha = target_sha_p.stdout.strip()
     integration_tip = state["line_oid"] if state["behind"] else state["head_oid"]
     if target_sha in (state["head_oid"], state["line_oid"]):
@@ -1526,7 +1674,12 @@ def land_branch(
         )
         # New commits on what is left of it were not landed. They need a name that is there.
         if gone is None or (rest and rest["oid"] != gone.source_oid):
-            raise
+            why = _no_source(repo, source)
+            if gone and rest:
+                why.said += (
+                    f" Its branch {rest['branch']!r} has new commits. Land that."
+                )
+            raise why from None
         return _already_applied(
             config,
             ws,
@@ -1604,10 +1757,22 @@ def land_branch(
         )
 
     mb_p = _run_git(repo, ["merge-base", target_sha, source_sha])
-    if mb_p.returncode != 0:
-        raise HarnessError(
+    # One is Git's no. Any other status is a question it could not answer.
+    if mb_p.returncode not in (0, 1):
+        raise _unreadable(repo)
+    if mb_p.returncode and parity.history_cut(repo):
+        raise Refused(
+            "history_cut",
+            f"The history here is cut (a shallow clone), and the commit that"
+            f" {source_label} shares with {target_ref} is not in it. Run"
+            f" {_in(repo, 'fetch', '--unshallow')}.",
+        )
+    if mb_p.returncode:
+        raise Refused(
             "no_merge_base",
-            detail={"target_ref": target_ref, "source": source_label},
+            f"{source_label} and {target_ref} have no common commit. Make a branch from"
+            f" {target_sha[:12]}, bring the commits onto it with `git cherry-pick`, and"
+            " land that branch.",
         )
     merge_base = mb_p.stdout.strip()
 
@@ -1621,7 +1786,7 @@ def land_branch(
             behind, ahead = int(parts[0]), int(parts[1])
 
     if counts_p.returncode or len(counts_p.stdout.split()) != 2:
-        return _result(state, "BLOCKED", "Cannot measure source divergence.")
+        raise _unreadable(repo)
     # A single best base can leave other shared commits in the range.
     # Ask for parents in the same walk so preview can enforce replay's rule.
     incoming = f"{target_sha}..{source_sha}"
@@ -1654,9 +1819,7 @@ def land_branch(
         ],
     )
     if files_p.returncode or commits_p.returncode or len(commits) != ahead:
-        return _result(
-            state, "BLOCKED", "Cannot enumerate source range. Leak scan incomplete."
-        )
+        raise _unreadable(repo)
     changed_files = [f for f in files_p.stdout.split("\x00") if f]
 
     # What a replay leaves out: commits that are on the target already. Up to the last
@@ -1716,6 +1879,7 @@ def land_branch(
 
     # Use commit objects, including intermediate revisions and their before-images.
     leak_hits: list[dict[str, Any]] = []
+    absent: list[str] = []
     if range_check and ruleset is not None:
         raise HarnessError("land_conflicting_scan_policy")
     if ahead:
@@ -1728,15 +1892,19 @@ def land_branch(
                     repository, incoming, ruleset=ruleset
                 )
         except HarnessError as exc:
+            if exc.code == "leak_git_failed":
+                raise _git_failed(repo, exc) from None
             return _result(state, "BLOCKED", f"Leak scan incomplete ({exc.code}).")
+        absent = sorted({h.path for h in hits if h.pattern_id == "scan.object_missing"})
         leak_hits = [
             {"path": h.path, "line": h.line, "col": h.col, "pattern": h.pattern_id}
             for h in hits
+            if h.pattern_id != "scan.object_missing"
         ]
 
     # Preview and apply both inspect the exact candidate commit.
-    sensor_findings, sensor_scan_error = _scan_commit_sensors(
-        repo, source_sha, changed_files
+    sensor_findings, sensor_scan_error = (
+        ([], "") if absent else _scan_commit_sensors(repo, source_sha, changed_files)
     )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.
@@ -1865,6 +2033,9 @@ def land_branch(
             warnings.append(
                 f"land.environments.{env}.repos.{repo_key} explicitly waives deployed proof for this member."
             )
+    if not apply and (stop := _root_error(repo, state)):
+        # The verdict is about the source. The root can be put right meanwhile.
+        warnings.append(f"A landing would stop now: {stop}")
     if back:
         warnings.append(back)
     if there and new:
@@ -2035,7 +2206,14 @@ def land_branch(
     if conflicts:
         verdict = "CONFLICT"
         reasons.append(f"{len(conflicts)} merge conflict(s) against {target_ref}.")
-    if merge_tree_error:
+    if absent:
+        # What nobody has looked at does not land. That is no finding about it.
+        verdict = "BLOCKED"
+        reasons.append(
+            f"The content of {_named(absent)} is not here, so these commits could not be"
+            f" scanned for secrets. {_fetch_content(repo, source_label)}"
+        )
+    elif merge_tree_error:
         verdict = "BLOCKED"
         reasons.append(merge_tree_error)
     if clashing:
@@ -2221,6 +2399,8 @@ def land_branch(
                     )
             except parity.UnsafeCheckout as exc:
                 return unsafe_result(exc)
+            except Refused, subprocess.TimeoutExpired:
+                raise
             except (
                 HarnessError,
                 OSError,
@@ -2229,6 +2409,8 @@ def land_branch(
                 sqlite3.Error,
                 subprocess.SubprocessError,
             ) as exc:
+                if _reason(exc) == "leak_git_failed":
+                    raise _git_failed(repo, exc) from None
                 return _result(
                     state,
                     "BLOCKED",

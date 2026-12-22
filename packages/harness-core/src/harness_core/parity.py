@@ -287,6 +287,30 @@ def checked_workspace(workspace: Path, *, children: bool = True) -> Path:
     return ws
 
 
+def unreadable(repo: Path) -> str:
+    """What is so where Git cannot answer from the store of this repository, and the way on."""
+    look = shlex.join(["git", "-C", str(repo), "fsck", "--connectivity-only"])
+    return (
+        "Git cannot read a part of the history here: an object is missing or cannot be"
+        f" opened. `{look}` names it."
+    )
+
+
+def history_cut(repo: Path) -> bool:
+    """Whether the history here was fetched in part (a shallow clone), and so ends early.
+
+    The checkouts of a repository share its store. Git is asked only where that is not a
+    folder in the root checkout.
+    """
+    store = radar.canonical_workspace(repo) / ".git"
+    if store.is_dir():
+        return (store / "shallow").is_file()
+    answer = read(repo, "rev-parse", "--is-shallow-repository").strip()
+    if answer not in (b"true", b"false"):
+        raise HarnessError("parity_scan_failed")
+    return answer == b"true"
+
+
 def members(workspace: Path) -> list[Path]:
     """The repositories here to land in, to clean up and to list.
 
@@ -881,11 +905,12 @@ def _scan(
             result.update(
                 local_branches_absent_remote=len(absent), absent_branch_names=absent
             )
-        if (
-            not advisory
-            and read(repo, "rev-parse", "--is-shallow-repository").strip() != b"false"
-        ):
-            issue("scan_failed", status, message="shallow history")
+        if not advisory and history_cut(repo):
+            issue(
+                "scan_failed",
+                cmd + "fetch --unshallow",
+                message="the history here is cut (a shallow clone)",
+            )
         stashes = (
             len(read(repo, "reflog", "show", "--format=%H", "refs/stash").splitlines())
             if "refs/stash" in refs

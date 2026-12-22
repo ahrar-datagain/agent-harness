@@ -299,6 +299,29 @@ def test_failed_linked_base_read_cannot_turn_into_a_pass(
     assert report["comparison_errors"] and not report["ok"]
 
 
+def test_a_history_that_cannot_be_read_is_said_with_the_way_on(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _base(repo, "old=1\n")
+    task = repo.parent / "task"
+    _git(repo, "worktree", "add", "-qb", "topic", str(task))
+    lost = (repo / ".git/refs/heads/main").read_text().strip()
+    # Both sides go on from the commit that is lost, so they share it.
+    _base(repo, "other = 1\n", "other.py")
+    _base(task, "mine = 1\n", "mine.py")
+    (task / "sample.py").write_text("old=1\nnew = 2\n")
+    aside = repo.parent / "aside"
+    (repo / ".git/objects" / lost[:2] / lost[2:]).rename(aside)
+    harness_cli.main(["verify", "sample.py", "--workspace", str(task), "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert not report["ok"]
+    (error,) = report["comparison_errors"]
+    assert error.startswith(
+        "Could not compare task (LeakError): Git cannot read a part"
+    )
+    assert error.endswith(f"`git -C {task} fsck --connectivity-only` names it.")
+
+
 def test_a_cut_history_is_said_and_charges_nobody_with_old_findings(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

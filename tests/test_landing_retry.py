@@ -255,9 +255,12 @@ def test_a_branch_whose_checkout_is_gone_already_is_removed_by_either_name(
     assert lands(cfg, root, cleanup=False)["ok"]
     commit(task(root), "b", "new")
     git(root, "worktree", "remove", str(task(root)))
-    with pytest.raises(HarnessError) as refused:
-        lands(cfg, root, str(task(root)))
-    assert refused.value.code == "invalid_source"
+    refused = lands(cfg, root, str(task(root)))
+    assert (refused["verdict"], refused["code"]) == ("BLOCKED", "invalid_source")
+    assert refused["apply_error"] == (
+        f"repo has no branch, commit or checkout {str(task(root))!r}. Its branch 'topic'"
+        " has new commits. Land that."
+    )
     assert git(root, "branch", "--list", "topic")
 
 
