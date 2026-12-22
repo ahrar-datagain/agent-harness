@@ -21,7 +21,7 @@ import shlex
 import sqlite3
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, cast
@@ -1186,6 +1186,20 @@ def _latest_active_row(
     ).fetchone()
 
 
+def _refuse_caller_without_id(actor: radar.Actor) -> None:
+    """A caller with no thread ID acts on no work item and starts none, with or without the override.
+
+    Every command that acts on an item as someone begins here: the two starts, the check, the hand-in, the
+    contract, the proof and the two closes. So a caller's ID is never stored empty: not as an owner, a
+    submitter, a contract's author or a prover, and not as the author of a receipt an item can later rest
+    on. `sync_work` is not one of them: it sends what every owner queued and stores no caller. The code is
+    its own: the override does not help this caller, so nothing may point it there. Only code that builds
+    a caller by hand has no ID; a command's caller always has one.
+    """
+    if not actor.thread_id.strip():
+        raise HarnessError("work_caller_unidentified")
+
+
 def _resolve_active_item(
     conn: sqlite3.Connection,
     actor: radar.Actor,
@@ -1247,40 +1261,48 @@ def _resolve_active_item(
     return _row_to_item(row)
 
 
-def _record_override(
+def _record_other_thread(
     conn: sqlite3.Connection,
     work_id: str,
     actor: radar.Actor,
     command: str,
     passed: bool,
     ts: int,
-) -> None:
-    """Leave a record on the item when a command changed it under the override: which command, and who.
+) -> bool:
+    """Leave a record on the item when a caller who is not one of its owners changes it. True when it did.
 
-    Called in the command's own write. Only a caller who is not one of the item's owners used the
-    override; an owner who passes the option, as a lead's tooling always does, leaves no record. One read
-    to decide and one row, and only when the option was passed.
+    The record follows the fact, not the option. Another thread needs no option on a closed item in four
+    commands, or to start an item again from its ticket, and is recorded all the same, with ``override``
+    false. An owner who passes the option, as a lead's tooling always does, leaves none. An item with no
+    owner has nobody whose item it would be, so it gets none either.
+
+    Called in the command's own write, before anything there changes who owns the item. One statement.
+    A record an earlier build wrote has no ``override`` member: that build wrote one only under the option.
     """
-    if not passed or _caller_owns(conn, work_id, actor):
-        return
-    conn.execute(
-        "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, 'cross_thread', ?, ?, ?)",
+    done = conn.execute(
+        "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) "
+        "SELECT w.id, 'cross_thread', ?3, ?4, ?5 FROM work_items w "
+        f"WHERE w.id = ?1 AND trim(w.thread_id) != '' AND NOT {_caller_owns_sql(conn)}",
         (
             work_id,
-            f"{command} under the cross-thread override",
-            json.dumps({"command": command, "by": actor.thread_id}),
+            _caller_ids(actor),
+            f"{command} by a thread that is not an owner"
+            + (", under the cross-thread override" if passed else ""),
+            json.dumps({"command": command, "by": actor.thread_id, "override": passed}),
             ts,
         ),
     )
+    return done.rowcount > 0
 
 
 def _refuse_closed(item: Mapping[str, Any]) -> None:
     """A hand-in and a verification are for open work: at a closed item they end before anything runs."""
     if str(item["status"]) in _TERMINAL_STATUSES:
-        raise HarnessError(
-            "work_item_closed",
-            detail={"work_id": str(item["id"]), "status": str(item["status"])},
-        )
+        detail = {"work_id": str(item["id"]), "status": str(item["status"])}
+        if item["colophon_key"]:
+            # The key the item is reopened from, for the command that says how to go on.
+            detail["ticket"] = str(item["colophon_key"])
+        raise HarnessError("work_item_closed", detail=detail)
 
 
 def _match_transition(
@@ -1373,7 +1395,10 @@ def note_evidence_producer(
     source: Mapping[str, Any],
     *,
     role: str = "verifier",
+    on_change: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> None:
+    """Note the party behind a piece of evidence. ``on_change`` runs in the same write when the item changed,
+    so a caller that must leave a record of the change commits it with the change."""
     with open_db(config, ws, write=True) as db:
         item = db.execute(
             "SELECT id FROM work_items WHERE id=? OR colophon_key=? LIMIT 1",
@@ -1387,6 +1412,8 @@ def note_evidence_producer(
                 "UPDATE work_items SET certified=0,version=version+1 WHERE id=?",
                 (item["id"],),
             )
+            if on_change is not None:
+                on_change(db, str(item["id"]))
 
 
 def producer_history(
@@ -1437,6 +1464,7 @@ def start_work(
     Once a create has been sent the work item is saved whatever the answer, because only the item's own
     idempotency key makes a retry safe. Before that (a bad flag, a leak, a missing required field) nothing is saved.
     """
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_ticket = ticket_key.strip().upper()
@@ -1741,6 +1769,16 @@ def start_work(
                         "authenticated_workspace_id": item_col_ws,
                     },
                 )
+            # Starting an item again is let through for a thread that has an ID. When that thread is not an
+            # owner it takes the item over; the record is written before the owner below is replaced.
+            _record_other_thread(
+                conn,
+                work_id,
+                actor,
+                "start --ticket" if clean_ticket else "start",
+                False,
+                ts,
+            )
             old_files = json.loads(str(existing["files_json"]))
             merged_files = sorted(
                 set(
@@ -1927,6 +1965,7 @@ def complete_pending_create(
     Like every other item command it acts for the item's owner, under any of its IDs; anyone else passes
     ``allow_cross_thread`` on purpose. The event records who did it either way.
     """
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_id = work_id.strip()
@@ -2053,7 +2092,9 @@ def complete_pending_create(
                 (_ops_json(pending), ts, clean_id),
             )
             action = "new_key" if new_ticket else "updated"
-        _record_override(conn, clean_id, actor, "start --work", allow_cross_thread, ts)
+        _record_other_thread(
+            conn, clean_id, actor, "start --work", allow_cross_thread, ts
+        )
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
             (
@@ -2221,6 +2262,8 @@ def verify_work(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Run Tree-SHA verified checks and attach the verification receipt to the active work item."""
+    # Also with no item to attach to: the receipt names its author, and a later hand-in can rest on it.
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     item: dict[str, Any] | None = None
@@ -2268,7 +2311,9 @@ def verify_work(
                 ),
             )
             _note_producer(conn, item["id"], "verifier", source=rep.get("receipt"))
-            _record_override(conn, item["id"], actor, "verify", allow_cross_thread, ts)
+            _record_other_thread(
+                conn, item["id"], actor, "verify", allow_cross_thread, ts
+            )
             conn.execute(
                 "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
                 (
@@ -2413,6 +2458,7 @@ def submit_work(
     Never records an author-supplied review verdict before or during `submit_work`; only inspects
     already-authenticated independent review receipts after `land_check` passes!
     """
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -2448,11 +2494,23 @@ def submit_work(
         now=ts,
     )
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
+    recorded = False
+
+    def changed_before_the_hand_in(conn: sqlite3.Connection, wid: str) -> None:
+        # A hand-in can stop below, after this note has changed the item: another thread's change is
+        # recorded here, in the note's own write, and the hand-in's own write does not record it twice.
+        nonlocal recorded
+        recorded = _record_other_thread(
+            conn, wid, actor, "submit", allow_cross_thread, ts
+        )
+
     if rcpt and (not strict or lc["ok"]):
         origin = receipts.get_receipt(config, ws, rcpt["receipt_id"])
         if origin is None:
             raise HarnessError("verification_receipt_invalid")
-        note_evidence_producer(config, ws, item["id"], origin)
+        note_evidence_producer(
+            config, ws, item["id"], origin, on_change=changed_before_the_hand_in
+        )
     if not lc["ok"]:
         return {
             "ok": False,
@@ -2635,7 +2693,10 @@ def submit_work(
         _note_producer(
             conn, item["id"], "submitter", actor=actor, model=model, seen_at=ts
         )
-        _record_override(conn, item["id"], actor, "submit", allow_cross_thread, ts)
+        if not recorded:
+            _record_other_thread(
+                conn, item["id"], actor, "submit", allow_cross_thread, ts
+            )
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -2741,6 +2802,7 @@ def land_work(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Record landed commit + receipt on Colophon ticket after passing the shared completion decision."""
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     workspace_policy.validate(ws, purpose="environment")
     ts = int(time.time()) if now is None else now
@@ -3043,7 +3105,7 @@ def land_work(
                 item["id"],
             ),
         )
-        _record_override(
+        _record_other_thread(
             conn,
             item["id"],
             actor,
@@ -3884,6 +3946,7 @@ def define_contract(
     constant number of SQL statements. Prevents an author from weakening or deleting required
     criteria from a previously approved contract generation without distinct re-approval.
     """
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_approver = approved_by.strip()
@@ -4291,7 +4354,7 @@ def define_contract(
             (next_gen, ts, wid),
         )
         _note_producer(conn, wid, "contract", actor=actor, model=model, seen_at=ts)
-        _record_override(conn, wid, actor, "spec", allow_cross_thread, ts)
+        _record_other_thread(conn, wid, actor, "spec", allow_cross_thread, ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -4373,6 +4436,7 @@ def record_proof_attempt(
     strictly from the verified receipt itself — author-typed overrides that disagree with the
     receipt are rejected loudly (`proof_binding_mismatch`).
     """
+    _refuse_caller_without_id(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_kind = evidence_kind.strip().lower()
@@ -4762,7 +4826,7 @@ def record_proof_attempt(
             )
         # Attaching evidence is taking part, whoever made the evidence.
         _note_producer(conn, wid, "prover", actor=actor, model=model, seen_at=ts)
-        _record_override(conn, wid, actor, "prove", allow_cross_thread, ts)
+        _record_other_thread(conn, wid, actor, "prove", allow_cross_thread, ts)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )

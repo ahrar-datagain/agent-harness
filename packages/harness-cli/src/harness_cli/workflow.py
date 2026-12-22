@@ -1270,66 +1270,105 @@ def _print_ticket_warnings(res: dict[str, Any]) -> None:
         )
 
 
-# The work actions that act on a named item and take `--allow-cross-thread`.
+# The work actions that act on a named item and take `--allow-cross-thread`. A waiver is not one: it is
+# another party's by design, and refuses the option.
 _OVERRIDE_ACTIONS: Final = (
     "start",
     "verify",
     "submit",
     "spec",
     "prove",
-    "waive",
     "land",
     "done",
 )
 
 
-def _override_command(argv: Sequence[str], work_id: str) -> str:
+def _override_command(action: str, work_id: str) -> str:
     """The command that repeats a refused work action under the override: its action and its item only.
 
-    Nothing else that was typed is repeated. A command line can hold a person's address or private text,
-    and a refusal is not the place to show it again.
+    The action is the one that was parsed, never a word found among what was typed: the value of an option
+    can be the name of an action. Nothing else that was typed is repeated either. A command line can hold a
+    person's address or private text, and a refusal is not the place to show it again.
     """
-    action = next((arg for arg in argv if arg in _OVERRIDE_ACTIONS), "")
-    if not action or not work_id:
+    if action not in _OVERRIDE_ACTIONS or not work_id:
         return ""
     named = f"--work {work_id}" if action == "start" else work_id
     return f"harness work {action} {named} --allow-cross-thread"
 
 
+def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
+    """What a person can do at a closed work item: the sentence, then each way on with its command.
+
+    The commands carry the item's own ID and ticket key and nothing that was typed.
+    """
+    work_id = str(exc.detail.get("work_id", ""))
+    ticket = str(exc.detail.get("ticket", ""))
+    ways = [
+        (
+            "To add proof to it, with the criterion's code and one of --receipt ID, "
+            "--walkthrough ID, --visual ID or --manual",
+            f"harness work prove {work_id} --ac CODE",
+        ),
+        (
+            "To work on it again (this reopens it and makes you its owner)",
+            f"harness work start --ticket {ticket}",
+        )
+        if ticket
+        else (
+            "It has no ticket to reopen it from. For more work, start a new item",
+            'harness work start "TITLE"',
+        ),
+    ]
+    return "This work item is closed, so the command did not run.", ways
+
+
+def _refusal_object(code: str, hint: str, **commands: object) -> str:
+    """A refusal that has a way on, for `--json`: the same four members whatever the action."""
+    return json.dumps({"ok": False, "code": code, "hint": hint, **commands}, indent=2)
+
+
 @private_list.with_report
 def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
-    """`harness work`. A refusal because the item is another thread's says how to go on, for every action."""
+    """`harness work`. A refusal because the item is another thread's, or is closed, says how to go on."""
+    parsed: dict[str, Any] = {}
     try:
-        return _run_work(scan, argv)
+        return _run_work(scan, argv, parsed)
     except HarnessError as exc:
-        if exc.code != "work_item_thread_mismatch":
-            raise
-        command = _override_command(argv, str(exc.detail.get("work_id", "")))
-        hint = (
-            "This work item belongs to another thread. To act on it on purpose, "
-            "run the same command with --allow-cross-thread."
-        )
-        if "--json" in argv:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "code": exc.code,
-                        "hint": hint,
-                        "command": command,
-                    },
-                    indent=2,
+        # What is printed comes from what was parsed, never from scanning the typed words.
+        action, as_json = str(parsed.get("action", "")), bool(parsed.get("json"))
+        if exc.code == "work_item_closed":
+            closed, ways = _closed_item_ways(exc)
+            if as_json:
+                said = " ".join([closed, *(f"{how}: `{run}`." for how, run in ways)])
+                print(
+                    _refusal_object(
+                        exc.code, said, commands=[run for _how, run in ways]
+                    )
                 )
+            else:
+                print(closed)
+                for how, run in ways:
+                    print(f"  {how}:")
+                    print(f"    {run}")
+        elif exc.code == "work_item_thread_mismatch":
+            command = _override_command(action, str(exc.detail.get("work_id", "")))
+            hint = (
+                "This work item belongs to another thread. To act on it on purpose, "
+                "run the same command with --allow-cross-thread."
             )
-        else:
-            print(hint)
-            if command:
-                print(f"  {command}")
-                print("  Keep the other options of the command you ran.")
+            if as_json:
+                print(_refusal_object(exc.code, hint, command=command))
+            else:
+                print(hint)
+                if command:
+                    print(f"  {command}")
+                    print("  Keep the other options of the command you ran.")
         raise
 
 
-def _run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
+def _run_work(
+    scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
+) -> int:
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace", dest="sub_workspace", type=Path, default=None
@@ -1732,6 +1771,7 @@ def _run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
     actor = radar.current_actor()
     action = opts.action or "status"
+    parsed.update(action=action, json=as_json)
     if action in ("submit", "land", "done"):
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"
@@ -1784,54 +1824,26 @@ def _run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 "--work changes a pending create: it takes --type, --priority, --parent, --assignee, "
                 "--labels, --field, --ticket, --new-ticket or --allow-cross-thread, and nothing else."
             )
-        try:
-            res = _ticket_call(
-                action,
-                as_json,
-                lambda: work.complete_pending_create(
-                    config,
-                    ws,
-                    actor,
-                    work_id=opts.resume_work,
-                    issue_type=opts.issue_type,
-                    priority=opts.priority,
-                    parent=opts.parent,
-                    assignee=opts.assignee,
-                    labels=_split_csv(opts.labels),
-                    fields=colophon_tickets.parse_field_pairs(opts.field or ()),
-                    ticket_key=opts.ticket,
-                    new_ticket=opts.new_ticket,
-                    allow_cross_thread=opts.allow_cross_thread,
-                    ruleset=ruleset,
-                ),
-            )
-        except HarnessError as exc:
-            if exc.code != "work_item_thread_mismatch":
-                raise
-            hint = (
-                "This work item belongs to another thread. To change it on purpose, "
-                "run the same command with --allow-cross-thread."
-            )
-            command = _override_command(["start"], str(exc.detail.get("work_id", "")))
-            if as_json:
-                print(
-                    json.dumps(
-                        {
-                            "ok": False,
-                            "action": action,
-                            "code": exc.code,
-                            "hint": hint,
-                            "command": command,
-                        },
-                        indent=2,
-                    )
-                )
-            else:
-                print(f"{exc}. {hint}")
-                if command:
-                    print(f"  {command}")
-                    print("  Keep the other options of the command you ran.")
-            return 1
+        res = _ticket_call(
+            action,
+            as_json,
+            lambda: work.complete_pending_create(
+                config,
+                ws,
+                actor,
+                work_id=opts.resume_work,
+                issue_type=opts.issue_type,
+                priority=opts.priority,
+                parent=opts.parent,
+                assignee=opts.assignee,
+                labels=_split_csv(opts.labels),
+                fields=colophon_tickets.parse_field_pairs(opts.field or ()),
+                ticket_key=opts.ticket,
+                new_ticket=opts.new_ticket,
+                allow_cross_thread=opts.allow_cross_thread,
+                ruleset=ruleset,
+            ),
+        )
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2094,6 +2106,12 @@ def _run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         return 0 if bool(res.get("passed", False)) else 3
 
     if action == "waive":
+        if opts.allow_cross_thread:
+            print(
+                "A waiver is always another thread's act, so --allow-cross-thread has nothing "
+                "to allow here. Run the command without it."
+            )
+            return 2
         if opts.revoke:
             res = work.revoke_waiver(config, ws, opts.revoke)
             if as_json:
@@ -2119,7 +2137,6 @@ def _run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 approved_by=opts.approved_by,
                 reason=opts.reason,
                 ttl_seconds=ttl_s,
-                allow_cross_thread=opts.allow_cross_thread,
             )
         except HarnessError as exc:
             return _approver_refused(exc, as_json)

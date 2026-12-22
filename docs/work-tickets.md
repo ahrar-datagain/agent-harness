@@ -171,27 +171,54 @@ This work item belongs to another thread. To act on it on purpose, run the same 
   Keep the other options of the command you ran.
 ```
 
+The action in that command is the one the command line parsed. Under `--json` the same is one object with
+`ok`, `code`, `hint` and `command`, for every one of the seven actions. The error line itself goes to
+standard error, as for any other refusal.
+
 The option is taken by `work start --work`, `work verify`, `work submit`, `work spec`, `work prove`,
-`work land` and `work done`. When a caller who is not an owner changes an item under it, the item's history
-gets one `cross_thread` event with the command and the caller's ID. An owner who passes the option leaves
-no such event. A waiver is another party's by design and is checked by its own rules.
+`work land` and `work done`. It lets a caller who is not an owner do what the owner can, and each change is
+recorded. A waiver is another party's by design and is checked by its own rules: `work waive` refuses the
+option.
+
+**The record.** Whenever a caller who is not an owner changes an item that has one, the item's history gets
+one `cross_thread` event for that command, with `command`, `by` (the caller's ID) and `override`: `true`
+when the option was passed, `false` where none is asked for (a closed item, below, or an item started again
+from its ticket). The record follows the change, not the option: a hand-in that stops after it has changed
+the item is recorded, an owner who passes the option is not, and an item with no owner never is. An event
+written by an earlier build has no `override` member; that build wrote one only under the option.
 
 - **A command typed at a plain terminal** has an ID of its own, `shell:` and the number of its process, so
   a person's next command is another caller. At a terminal, name the work item and add the option.
-- **A caller with no thread ID** is nobody's owner and is refused on an item that has one. Only code that
-  builds a caller by hand has none.
-- **A work item with no stored owner** is open to any caller.
+- **A caller with no thread ID** acts on no work item and starts none, with or without the option: `work
+  start`, `start --work`, `verify`, `submit`, `spec`, `prove`, `land` and `done` end with
+  `work_caller_unidentified` before anything is read from or sent to Colophon. So a caller's ID is never
+  stored empty, as an owner, a submitter, a contract's author, a prover or the author of a receipt. Only
+  code that builds a caller by hand has no ID.
+- **A work item with no stored owner** is open to any caller that has an ID, and gets no record.
+- **Starting an item again from its ticket** (`harness work start --ticket KEY`) is open to any thread that
+  has an ID, on an open item and on a closed one. It makes that thread the item's owner, reopens a closed
+  item, and leaves the record when the thread was not an owner before.
 
 ### A closed work item
 
 `harness work submit` and `harness work verify WORK_ID` are for open work. On a closed item they end with
-`work_item_closed` before anything runs or is sent, for every caller. To work on it again, reopen it:
-`harness work start --ticket KEY`.
+`work_item_closed` before anything runs or is sent, for every caller, and print the two ways on:
+
+```
+This work item is closed, so the command did not run.
+  To add proof to it, with the criterion's code and one of --receipt ID, --walkthrough ID, --visual ID or --manual:
+    harness work prove DEMO-41 --ac CODE
+  To work on it again (this reopens it and makes you its owner):
+    harness work start --ticket DEMO-41
+```
+
+An item that never got a ticket cannot be reopened; the second way then says to start a new item. Under
+`--json` the same is one object: `ok`, `code`, `hint` and `commands`.
 
 The pending create of a closed item is still its owner's: `harness work start --work` asks for the owner or
 the option there too. The commands that close an item, change its contract or record proof for it
 (`work land`, `work done`, `work spec`, `work prove`) accept another thread on a closed item without the
-option, as earlier builds do.
+option, as earlier builds do, and that change is recorded like any other thread's.
 
 ## Two builds side by side
 

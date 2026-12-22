@@ -1961,8 +1961,12 @@ def test_v33_cli_work_spec_prove_waive_context_handoff_and_ui_status(
 
     # The owner under a new host ID is still the owner: its own ID is recorded on the item.
     monkeypatch.setenv("T3CODE_THREAD_ID", "t-cli-approver")
-    assert wf_cli.run_work([*self_waiver, "--allow-cross-thread"]) == 1
+    assert wf_cli.run_work(self_waiver) == 1
     assert "caller_was=recorded_on_this_item" in capsys.readouterr().out
+    # A waiver is another party's by design, so the override has nothing to allow there: it is refused
+    # out loud instead of being taken and ignored.
+    assert wf_cli.run_work([*self_waiver, "--allow-cross-thread"]) == 2
+    assert "--allow-cross-thread" in capsys.readouterr().out
     # The approver is another party: none of its IDs is recorded on the item in any role.
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-cli-approver")
     rc_waive = wf_cli.run_work(
@@ -1977,7 +1981,6 @@ def test_v33_cli_work_spec_prove_waive_context_handoff_and_ui_status(
             "Verified in separate E2E suite",
             "--ttl",
             "1h",
-            "--allow-cross-thread",
         ]
     )
     assert rc_waive == 0

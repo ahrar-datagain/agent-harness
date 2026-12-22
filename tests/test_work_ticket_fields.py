@@ -1207,13 +1207,26 @@ def test_the_saved_item_lookup_stays_on_the_active_items_index(env: Env) -> None
         work.start_work(
             cfg, ws, actor, title="Seed", project_key="OTHER", offline=True, now=1100
         )
-    lookups = [text for text in statements if "work_producers p" in text]
+    asks_who_owns = [text for text in statements if "work_producers p" in text]
+    lookups = [text for text in asks_who_owns if text.lstrip().startswith("SELECT")]
     # One statement however many IDs the caller has, and it walks active items only: history is not read.
     assert len(lookups) == 1
     with work.open_db(cfg, ws, write=False) as conn:
         plan = [str(r[3]) for r in conn.execute("EXPLAIN QUERY PLAN " + lookups[0])]
     assert plan[0] == "SCAN w USING INDEX work_active_summary", plan
     assert not any("TEMP B-TREE" in step for step in plan), plan
+
+    # A start that finds its item again also asks once whether the caller is another thread taking it
+    # over. That statement reads the one item by its id, whatever the history holds, and writes a row
+    # only then: the owner starting its own item again leaves none.
+    (record,) = [text for text in statements if "'cross_thread'" in text]
+    with work.open_db(cfg, ws, write=False) as conn:
+        plan = [str(r[3]) for r in conn.execute("EXPLAIN QUERY PLAN " + record)]
+        recorded = conn.execute(
+            "SELECT COUNT(*) FROM work_events WHERE kind='cross_thread'"
+        ).fetchone()[0]
+    assert plan[0].startswith("SEARCH w USING") and "(id=?)" in plan[0], plan
+    assert recorded == 0
 
 
 def test_only_the_owner_changes_a_pending_create_unless_asked_across_threads(
@@ -1318,9 +1331,11 @@ def test_the_command_says_how_to_complete_another_threads_item(
     flags = ["--field", "severity=high", "--parent", "DEMO-7"]
     assert harness_cli.main([*base, "start", "--work", work_id, *flags]) == 1
     blocked = capsys.readouterr()
-    assert "error code=work_item_thread_mismatch" in blocked.out
+    # The same shape as every other action: the error line on standard error, the way on in words.
+    assert blocked.err.strip().startswith("error code=work_item_thread_mismatch")
     assert "belongs to another thread" in blocked.out
-    assert "--allow-cross-thread" in blocked.out
+    assert f"harness work start --work {work_id} --allow-cross-thread" in blocked.out
+    assert "error code=" not in blocked.out and "writer-thread-1" not in blocked.out
     assert "fields" not in _pending_ops(cfg, ws, work_id)[0]
 
     argv = [*base, "start", "--work", work_id, "--allow-cross-thread", *flags]
