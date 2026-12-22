@@ -615,6 +615,44 @@ def test_a_linked_checkout_is_told_how_far_its_own_branch_is_behind(
     assert "repo@HEAD [wt] (0 dirty, behind origin/main by 2)" in headline(area)
 
 
+def test_brief_names_root_drift_when_the_linked_checkout_is_current(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, area, _ = _linked(tmp_path, True)
+    tip = commit(area / "api", "a", "published")
+    git(root / "api", "update-ref", LINE, tip)
+    text, data = radar.build_brief(cfg, area, advisory=True, shm_root=tmp_path / "none")
+    assert "api@topic [wt] (0 dirty)" in text.splitlines()[0]
+    assert "api root behind=1" in text
+    assert {r["name"]: r["upstream_behind"] for r in data["repos"]} == {
+        "api": 0,
+        "web": 0,
+    }
+    assert harness_cli.main(["brief", "--workspace", str(area), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "api root behind=1" in report["brief"]
+    assert {
+        r["repo"]: r["behind"] for r in report["snapshot"]["leftovers"]["repos"]
+    } == {"api": 1, "web": 0}
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_brief_keeps_an_unborn_comparison_unknown(
+    cfg: paths.HarnessPaths, tmp_path: Path, linked: bool
+) -> None:
+    root, area, _ = _linked(tmp_path, False)
+    here = area if linked else root
+    git(here, "switch", "--orphan", "empty")
+    for advisory in (True, False):
+        text, data = radar.build_brief(
+            cfg, here, advisory=advisory, shm_root=tmp_path / "none"
+        )
+        assert data["repos"][0]["upstream_behind"] is None
+        assert data["leftovers"]["repos"][0]["here"]["behind"] is None
+        assert "behind unknown" in text.splitlines()[0]
+        assert "behind unknown" in radar.format_radar_text(data)
+
+
 def test_a_folder_that_holds_a_part_of_the_workspace_speaks_of_that_part(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

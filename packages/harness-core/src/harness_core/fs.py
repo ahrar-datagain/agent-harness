@@ -132,6 +132,8 @@ class SafeDir:
         )
 
     def remove_empty(self, name: str, expected: os.stat_result) -> None:
+        # rmdir checks emptiness by name. An empty replacement between the
+        # identity check and this call can still lose its directory entry.
         self.check_folder(name, expected)
         os.rmdir(_name(name), dir_fd=self.fd)
 

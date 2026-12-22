@@ -25,7 +25,11 @@ between the ancestry and full scans. It affects display lists only.
 A number about a checkout counts that checkout. The branch, the uncommitted
 files and the commits behind that `harness brief`, `harness radar` and
 `harness gc` name are those of the checkout the command runs in, also at
-session start. A task folder that holds some of a workspace's repositories
+session start. The workspace summary labels the root's counts separately,
+for example `api root behind=1`. Without a commit or a cached line to
+compare, the checkout shows `behind unknown` and JSON reports
+`upstream_behind: null`. A measured zero stays zero in JSON.
+A task folder that holds some of a workspace's repositories
 is told about those. `harness radar` counts the files of the other checkouts
 in one line, `Other checkouts`. `parity_unowned_dirty` is one finding for
 each checkout, with a command that shows the files there. The workspace is
@@ -232,10 +236,13 @@ access has not been verified. The walk still requires readable ancestors
 there and reports an error if it cannot open one.
 
 Task cleanup records the project, task folder and mirror links before Git
-removes a member. It leaves a replacement folder or a new mirror for review.
-Git still takes a worktree path, so a concurrent rename after the last
-identity check can race the removal. The same timing limit applies to a
-final unlink or directory removal. Review retained paths with `checkout-audit`.
+removes a member. If the check finds a replacement or a new mirror, cleanup
+leaves it for review. Git still takes a worktree path, so a concurrent
+rename after the last identity check can race the removal. The same timing
+limit applies to a final unlink or directory removal. If an empty directory
+takes the name after the last check, `rmdir` can remove that replacement.
+A nonempty replacement keeps its contents. Review retained paths with
+`checkout-audit`.
 
 ## Open units in a workspace
 

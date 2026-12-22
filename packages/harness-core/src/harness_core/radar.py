@@ -123,7 +123,7 @@ class RepoStatus:
     dirty: tuple[DirtyEntry, ...]
     is_worktree: bool = False
     upstream_ref: str = ""
-    upstream_behind: int = 0
+    upstream_behind: int | None = None
     unborn: bool = False
 
 
@@ -1341,7 +1341,7 @@ def snapshot(
                 dirty=tuple(DirtyEntry(d["path"], r["repo"], d["code"]) for d in own),
                 is_worktree=checkout_label(ws) != "root",
                 upstream_ref=(r["line"] or "").removeprefix("refs/remotes/"),
-                upstream_behind=r["here"]["behind"] or 0,
+                upstream_behind=r["here"]["behind"],
             )
         )
 
@@ -1507,9 +1507,12 @@ def snapshot(
 
 def _format_repo_chip(r: dict[str, Any]) -> str:
     wt = " [wt]" if r.get("is_worktree") else ""
-    behind = int(r.get("upstream_behind") or 0)
+    behind = r.get("upstream_behind")
     up_ref = str(r.get("upstream_ref") or "")
-    drift = f", behind {up_ref} by {behind}" if behind > 0 and up_ref else ""
+    if behind is None:
+        drift = ", behind unknown"
+    else:
+        drift = f", behind {up_ref} by {behind}" if behind > 0 and up_ref else ""
     return f"{r['name']}@{r['branch']}{wt} ({r['dirty_count']} dirty{drift})"
 
 
@@ -1656,7 +1659,7 @@ def build_brief(
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
     alembic_warns = cast(list[dict[str, Any]], data.get("alembic_warnings", []))
     repos = cast(list[dict[str, Any]], data["repos"])
-    any_behind = any(int(r.get("upstream_behind") or 0) > 0 for r in repos)
+    any_behind = any(r.get("upstream_behind") for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
 
     from harness_core import handoff, handoff_interval, parity, watchdog
@@ -1741,7 +1744,9 @@ def build_brief(
         lines.append(
             "Workspace: "
             + ", ".join(
-                f"{i['repo']} {i['code'].removeprefix('parity_')}={i['count']}"
+                f"{i['repo']} "
+                + ("root " if i["code"] in ("parity_ahead", "parity_behind") else "")
+                + f"{i['code'].removeprefix('parity_')}={i['count']}"
                 for i in issues[:5]
             )
             + ". Run harness radar for details."

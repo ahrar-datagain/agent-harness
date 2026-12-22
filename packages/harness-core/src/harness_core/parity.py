@@ -973,13 +973,18 @@ def _scan(
         ages: list[int] = []
         # What the caller's folder has checked out, which is the root's only in the root.
         own = next((t for t in trees if Path(t["worktree"]) == here), None)
+        here_behind = None
+        if own and base and own.get("HEAD", "").strip("0"):
+            here_behind = (
+                result["behind"]
+                if own is root
+                else int(
+                    read(repo, "rev-list", "--count", own["HEAD"] + ".." + base, "--")
+                )
+            )
         result["here"] = own and {
             "branch": own.get("branch", "").removeprefix("refs/heads/") or None,
-            "behind": result["behind"]
-            if own is root or not base or not own.get("HEAD", "").strip("0")
-            else int(
-                read(repo, "rev-list", "--count", own["HEAD"] + ".." + base, "--")
-            ),
+            "behind": here_behind,
         }
         for idx, t in enumerate(trees):
             path = Path(t["worktree"])
