@@ -158,8 +158,9 @@ over, its stored owner is first written down as a producer, so the earlier owner
    item in only under an explicit flag. A hand-in made before the upgrade is therefore read as the
    owner's. This applies to items handed in before the upgrade and to nothing else: a hand-in on the
    current build records who made it and gets the full rule.
-2. That older build did not record who made a verification receipt, a walkthrough or a screenshot.
-   When such evidence is used as proof for an item on the current build, the item gets a producer
-   record that carries no ID. That record bars nobody, because there is no ID in it to compare. It
-   is still written, so the item's history shows that evidence of unrecorded authorship was used.
-   Evidence made on the current build names its author, and that author is barred under every ID.
+2. That older build recorded who made a verification receipt, a walkthrough or a screenshot: the
+   thread and the provider, without the model. The current build does not read that yet. When such
+   evidence is used as proof for an item, the item gets a producer record that names nobody. So the
+   author of that evidence is not barred by it, and can still approve a waiver for the item or
+   evaluate it, unless it had another hand in the item. Evidence made on the current build names its
+   author, and that author is barred under every ID.
