@@ -3015,7 +3015,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "paths",
         nargs="*",
-        help="Optional target paths (defaults to this thread's active Radar claims).",
+        help="Optional target paths (default: the files of the item you name, or of your newest open item with --mode evaluate, else this thread's active Radar claims).",
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(

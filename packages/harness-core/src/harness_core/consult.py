@@ -1244,6 +1244,39 @@ def build_consult_packet(
     """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload."""
     ws = workspace.resolve()
     policy = load_policy(ws)
+    is_evaluate = mode == "evaluate"
+
+    wt_rec: dict[str, Any] | None = None
+    if walkthrough_receipt_id.strip():
+        wt_rec = receipts.latest_walkthrough_receipt(
+            config, ws, walkthrough_id=walkthrough_receipt_id.strip()
+        )
+        if wt_rec is None:
+            raise HarnessError("walkthrough_receipt_not_found")
+
+    # The one item this is about, chosen before anything is read of it: its files, its
+    # contract in the brief, its producers and what is said of a pass are all of that item.
+    # It is the one the caller names, by its ID or by a walkthrough of it. Else it is the
+    # newest of the caller's open items, and for a code review the one its paths belong to.
+    def contract_of(wid: str) -> dict[str, Any] | None:
+        return work.get_contract_spec(config, ws, actor, work_id=wid) if wid else None
+
+    # Read once: an item closed between two reads would be the newest in one of them and
+    # missing in the other.
+    mine = work.open_items_for_thread(config, ws, actor.thread_id)
+    named = bool(work_id.strip()) or wt_rec is not None
+    by_paths = mode == "review" and not named
+    no_item = ""
+    contract_spec_ctx: dict[str, Any] | None = None
+    if named:
+        contract_spec_ctx = contract_of(
+            work_id.strip() or (str(wt_rec["work_id"]) if wt_rec else "")
+        )
+    elif mine and not by_paths:
+        contract_spec_ctx = contract_of(str(mine[0]["id"]))
+    own_files: list[str] = []
+    if contract_spec_ctx and (named or is_evaluate):
+        own_files = contract_spec_ctx["item"]["files"]
 
     if raw_paths:
         scope: set[str] = set()
@@ -1253,18 +1286,24 @@ def build_consult_packet(
                 raise HarnessError("consult_invalid_target_path")
             scope |= given
         targets = sorted(scope)
+    elif own_files:
+        # What the caller holds or changed can be another item's, or a part of this one's.
+        targets = sorted(own_files)
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
+    if by_paths:
+        chosen, no_item = _item_in_play(mine, targets)
+        contract_spec_ctx = contract_of(chosen)
+    eff_work_id = str(contract_spec_ctx["item"]["id"]) if contract_spec_ctx else ""
+    generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
 
     high_risk = match_high_risk_paths(targets, policy)
-    # Read once: an item closed between two reads would be the newest in one of them and
-    # missing in the other.
-    mine = work.open_items_for_thread(config, ws, actor.thread_id)
-    active_work = _work_in_hand(mine[0], ruleset) if mine else None
+    active_work = (
+        _work_in_hand(contract_spec_ctx["item"], ruleset) if contract_spec_ctx else None
+    )
     review_ctx = gather_review_context(ws, targets, ruleset=ruleset)
     review_ctx["active_work"] = active_work
-    is_evaluate = mode == "evaluate"
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
     # Share one snapshot across code, visual and walkthrough dispatches, including
@@ -1309,55 +1348,15 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
-    contract_spec_ctx: dict[str, Any] | None = None
-    eff_work_id = work_id.strip() or (str(mine[0]["id"]) if mine else "")
-    wt_rec: dict[str, Any] | None = None
-    if walkthrough_receipt_id.strip():
-        wt_rec = receipts.latest_walkthrough_receipt(
-            config, ws, walkthrough_id=walkthrough_receipt_id.strip()
-        )
-        if wt_rec is None:
-            raise HarnessError("walkthrough_receipt_not_found")
-        eff_work_id = eff_work_id or str(wt_rec["work_id"])
-
-    # The item a code review is for, chosen before anything is read of it: its contract
-    # in the brief, its producers and what is said of a pass are all of the one item.
-    no_item = ""
-    if mode == "review" and eff_work_id and not work_id.strip() and wt_rec is None:
-        eff_work_id, no_item = _item_in_play(mine, targets)
-    if eff_work_id:
-        contract_spec_ctx = work.get_contract_spec(
-            config, ws, actor, work_id=eff_work_id
-        )
-        eff_work_id = str(contract_spec_ctx["item"]["id"])
-    if mode == "review" and active_work is not None:
-        # What the brief and the command call the work in hand is that item too.
-        active_work = (
-            _work_in_hand(contract_spec_ctx["item"], ruleset)
-            if contract_spec_ctx
-            else None
-        )
-        review_ctx["active_work"] = active_work
-    generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
     if is_evaluate and wt_rec is None:
-        if fp_now is not None or len(expected_repo_trees) == 1:
-            repo, tree = (
-                (fp_now.repo, fp_now.tree_sha)
-                if fp_now
-                else next(iter(expected_repo_trees))
-            )
-            wt_rec = receipts.latest_walkthrough_receipt(
-                config,
-                ws,
-                repo=repo,
-                tree_sha=tree,
-                work_id=eff_work_id,
-                contract_gen=generation,
-            )
-        elif eff_work_id:
-            wt_rec = receipts.latest_walkthrough_receipt(
-                config, ws, work_id=eff_work_id, contract_gen=generation
-            )
+        # A walkthrough is of one repository. The files can be in several.
+        wt_rec = receipts.latest_walkthrough_receipt(
+            config,
+            ws,
+            trees=expected_repo_trees,
+            work_id=eff_work_id,
+            contract_gen=generation,
+        )
         if wt_rec is None:
             raise HarnessError("walkthrough_receipt_not_found")
     if wt_rec is not None and (

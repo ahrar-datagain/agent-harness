@@ -6055,8 +6055,12 @@ def latest_walkthrough_receipt(
     work_id: str = "",
     contract_gen: int | None = None,
     walkthrough_id: str = "",
+    trees: Collection[tuple[str, str]] = (),
 ) -> dict[str, Any] | None:
-    """Return the most recent walkthrough receipt matching all provided scope filters."""
+    """Return the most recent walkthrough receipt matching all provided scope filters.
+
+    `trees` are repositories with a tree of each: a receipt of any of them matches.
+    """
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return None
@@ -6081,6 +6085,12 @@ def latest_walkthrough_receipt(
                 if contract_gen is not None:
                     clauses.append("contract_gen = ?")
                     params.append(int(contract_gen))
+                if trees:
+                    clauses.append(
+                        "(repo, tree_sha) IN (SELECT json_extract(value, '$[0]'),"
+                        " json_extract(value, '$[1]') FROM json_each(?))"
+                    )
+                    params.append(json.dumps(sorted(trees)))
                 where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
                 row = conn.execute(
                     f"""SELECT * FROM walkthrough_receipts

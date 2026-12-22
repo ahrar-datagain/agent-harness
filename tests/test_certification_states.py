@@ -3,6 +3,7 @@
 import ast
 import dataclasses
 import hashlib
+import itertools
 import json
 import re
 import shlex
@@ -656,7 +657,7 @@ def _walked(
         base_url=APP,
         routes=["/"],
         work_id=wid,
-        contract_gen=1,
+        contract_gen=1 if wid else 0,
         environment="test",
         deployed_frontend_sha=commit,
         now=now,
@@ -2512,6 +2513,107 @@ def test_a_close_while_a_review_is_asked_for_leaves_it_about_one_item(
     assert seen == [[older] if closed == "before" else [newest, older]]
     assert packet["item_evaluation"]["work_id"] == older
     assert re.findall(r"Active Work Item: `([^`]+)`", packet["brief"]) == [older]
+
+
+def test_an_evaluation_without_paths_is_of_its_items_own_files(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path
+) -> None:
+    """What the caller holds, and what is newest, is another item's all the way through."""
+    assert review_catalog.is_dir()
+    _second_member(group)
+    (group / "web/pages").mkdir()
+    (group / "web/pages/one.txt").write_text("content")
+    _git(group / "web", "add", "--", "pages/one.txt")
+    _git(group / "web", "commit", "-qm", "a page")
+
+    # One second apart, so that the last is the newest.
+    seconds = itertools.count(int(time.time()) - 10)
+
+    def item(title: str, given: list[str]) -> str:
+        at = next(seconds)
+        wid = work.start_work(
+            cfg, group, WRITER, title=title, offline=True, raw_files=given, now=at
+        )["item"]["id"]
+        work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=at)
+        return wid
+
+    def walked(wid: str, given: list[str]) -> str:
+        at = int(time.time())
+        return _walked(cfg, group, wid, _head(group, "web"), at, given)[
+            "walkthrough_id"
+        ]
+
+    def asked(mode: str = "evaluate", **named: Any) -> dict[str, Any]:
+        """The packet, and that its brief is about one item or about none."""
+        packet = consult.build_consult_packet(
+            cfg,
+            group,
+            WRITER,
+            mode=mode,
+            author_provider="codex",
+            author_model=GPT,
+            **named,
+        )
+        about = {
+            *re.findall(r"Immutable Work Contract \(`([^`]+)`", packet["brief"]),
+            *re.findall(r"Active Work Item: `([^`]+)`", packet["brief"]),
+        }
+        assert packet["dispatch_id"] and len(about) < 2, about
+        return {**packet, "about": "".join(about)}
+
+    page = item("Page", ["web/b.txt"])
+    folder = item("Folder", ["web/pages"])
+    several = item("Several", BOTH)
+    without = item("Names no file", [])
+    newest = item("Newest", TARGET)
+    # A start claims the item's files, so this is what the caller holds.
+    held = [*BOTH, "web/pages"]
+    alone = walked("", ["web/b.txt"])
+    of_page = walked(page, ["web/b.txt"])
+    # Named, with its walkthrough or without, or by its walkthrough alone.
+    for named in (
+        {"work_id": page, "walkthrough_receipt_id": of_page},
+        {"work_id": page},
+        {"walkthrough_receipt_id": of_page},
+    ):
+        packet = asked(**named)
+        assert (packet["about"], packet["targets"]) == (page, ["web/b.txt"]), named
+        assert packet["walkthrough_receipt_id"] == of_page
+    # An item that names a folder, and one in two repositories, walked in one of them.
+    for wid, given, walk in (
+        (folder, ["web/pages"], ["web/pages/one.txt"]),
+        (several, BOTH, ["web/b.txt"]),
+    ):
+        shown = walked(wid, walk)
+        packet = asked(work_id=wid)
+        assert (packet["about"], packet["targets"]) == (wid, given)
+        assert packet["walkthrough_receipt_id"] == shown
+    # With no item named it is the newest one, and what the caller holds of others is not
+    # asked about. An item that names no file has only what the caller holds.
+    of_newest = walked(newest, TARGET)
+    packet = asked()
+    assert (packet["about"], packet["targets"]) == (newest, TARGET)
+    assert packet["walkthrough_receipt_id"] == of_newest
+    of_none = walked(without, ["web/b.txt"])
+    packet = asked(work_id=without)
+    assert (packet["about"], packet["targets"]) == (without, held)
+    assert packet["walkthrough_receipt_id"] == of_none
+    # A walkthrough that is of no item is judged as that, whatever else is open.
+    packet = asked(walkthrough_receipt_id=alone)
+    assert (packet["about"], packet["targets"]) == ("", held)
+    # A closed item is asked about like an open one.
+    with work.open_db(cfg, group, write=True) as conn:
+        conn.execute(
+            "UPDATE work_items SET status='closed_unverified' WHERE id=?", (page,)
+        )
+    assert asked(work_id=page)["targets"] == ["web/b.txt"]
+    # Paths that are typed still win, also where the walkthrough is then of other files.
+    with pytest.raises(HarnessError, match="walkthrough_scope_mismatch"):
+        asked(work_id=page, walkthrough_receipt_id=of_page, raw_paths=TARGET)
+    # A code review of a named item is of its files too, so its pass can count.
+    packet = asked("review", work_id=page)
+    assert (packet["about"], packet["targets"]) == (page, ["web/b.txt"])
+    assert packet["item_evaluation"]["can_count"]
 
 
 def test_the_router_reads_the_items_producers_once_however_many_there_are(
