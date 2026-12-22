@@ -1,7 +1,9 @@
 """Strict land-check must attribute actual test execution to each input."""
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -64,13 +66,47 @@ def _work_item(root: Path, files: list[str]) -> None:
         )
 
 
-def _state() -> dict[str, bytes]:
+type _Stores = dict[str, list[Any]]
+
+
+def _state(*stores: Path) -> _Stores:
+    """Every row of these stores, or of every store and every other file of the harness."""
     state = paths.resolve().state
-    return {
-        str(p.relative_to(state)): p.read_bytes()
-        for p in state.rglob("*")
-        if p.is_file() and not p.name.endswith(("-shm", "-wal"))
-    }
+    found: _Stores = {}
+    for path in stores or sorted(state.rglob("*")):
+        if not path.is_file() or path.name.endswith(("-shm", "-wal")):
+            continue
+        name = str(path.relative_to(state))
+        if not path.read_bytes().startswith(b"SQLite format 3"):
+            found[name] = [path.read_bytes()]
+            continue
+        with closing(sqlite3.connect(path)) as db:
+            tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            for (table,) in tables.fetchall():
+                if not table.startswith("sqlite_"):
+                    rows = db.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
+                    found[f"{path.name}:{table}"] = rows.fetchall()
+    return found
+
+
+def _only_the_hand_in(before: _Stores, after: _Stores, outcome: str, *why: str) -> None:
+    """A refusal leaves one row that says so, and one for the evidence on models.
+
+    Nothing else changes: not the item, its proofs or receipts, and no row from before.
+    """
+    new: dict[str, list[Any]] = {}
+    for name in before.keys() | after.keys():
+        was, now = before.get(name, []), after.get(name, [])
+        assert now[: len(was)] == was, name
+        if now[len(was) :]:
+            new[name.partition(":")[2] or name] = now[len(was) :]
+    assert new.keys() <= {"work_events", "events"} and "work_events" in new
+    for table, kind in (("work_events", "attempt"), ("events", "work_attempt")):
+        for row in new.get(table, []):
+            assert kind in row
+            meta = json.loads(next(x for x in row if str(x).startswith("{")))
+            assert (meta["outcome"], meta["reasons"]) == (outcome, list(why))
+    assert all(len(rows) == 1 for rows in new.values())
 
 
 @pytest.mark.parametrize("submit", [False, True])
@@ -127,7 +163,8 @@ def test_a_passing_mapped_test_does_not_cover_another_source(
     before = _state()
     blocked = _invoke(capsys, api, "work", "submit", "sample", "--strict", expected=3)
     assert blocked["land_check"]["receipt"]["receipt_id"] == regular["receipt_id"]
-    assert not blocked["comment_posted"] and _state() == before
+    assert not blocked["comment_posted"]
+    _only_the_hand_in(before, _state(), "unknown", "incomplete_check")
 
 
 def test_explicit_importer_and_nonstandard_name(
@@ -181,10 +218,12 @@ def test_selected_but_unobserved(
     ]
     _work_item(repo, selected)
     cfg = paths.resolve()
-    before = work.db_path(cfg, repo).read_bytes()
+    before = _state(work.db_path(cfg, repo))
     refused = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
-    assert (
-        not refused["comment_posted"] and work.db_path(cfg, repo).read_bytes() == before
+    assert not refused["comment_posted"]
+    # The code itself has no fault, so nobody returned it.
+    _only_the_hand_in(
+        before, _state(work.db_path(cfg, repo)), "unknown", "unfinished_check"
     )
     attempt = receipts.get_receipt(
         cfg, repo, refused["land_check"]["receipt"]["receipt_id"]
@@ -320,7 +359,7 @@ def test_failed_strict_submission_cancels_the_earlier_pass(
             "UPDATE receipts SET created_at=created_at-7200 WHERE receipt_id=?",
             (passed["receipt_id"],),
         )
-    original = work.db_path(cfg, repo).read_bytes()
+    original = _state(work.db_path(cfg, repo))
     monkeypatch.setenv("EXAMPLE_OUTCOME", "fail")
     if outcome == "timeout":
 
@@ -332,10 +371,12 @@ def test_failed_strict_submission_cancels_the_earlier_pass(
         monkeypatch.setattr(verify_plan.Plan, "execute", timed_out)
 
     blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
-    assert (
-        not blocked["comment_posted"]
-        and work.db_path(cfg, repo).read_bytes() == original
-    )
+    assert not blocked["comment_posted"]
+    said = {
+        "failed": ("returned", "check:pytest-mapped"),
+        "timeout": ("unknown", "unfinished_check"),
+    }
+    _only_the_hand_in(original, _state(work.db_path(cfg, repo)), *said[outcome])
     assert blocked["land_check"]["steps"][-1]["status"] == outcome
     prior = receipts.get_receipt(cfg, repo, passed["receipt_id"])
     assert prior and prior["failed_later"]
@@ -372,10 +413,12 @@ def test_strict_submit_records_both_failed_attempts(
 
     monkeypatch.setattr(receipts, "known_flaky_steps", known)
     cfg = paths.resolve()
-    before = work.db_path(cfg, repo).read_bytes()
+    before = _state(work.db_path(cfg, repo))
     blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
     assert len(blocked["land_check"]["steps"][-1]["execution"]["attempts"]) == 2
-    assert work.db_path(cfg, repo).read_bytes() == before
+    _only_the_hand_in(
+        before, _state(work.db_path(cfg, repo)), "returned", "check:pytest-mapped"
+    )
     with receipts.open_db(cfg, repo) as db:
         assert db is not None
         assert (
@@ -388,7 +431,6 @@ def test_strict_process_count_and_isolation(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import os
-    import sqlite3
     import subprocess
 
     git(repo, "init", "-q", "-b", "main")
@@ -485,7 +527,8 @@ def test_strict_submit_cannot_hide_an_uncovered_file(
         expected=3,
     )
     assert blocked["land_check"]["actionable_failures"][0]["path"] == "app.py"
-    assert not blocked["comment_posted"] and _state() == before
+    assert not blocked["comment_posted"]
+    _only_the_hand_in(before, _state(), "unknown", "incomplete_check")
 
 
 def test_direct_import_is_bound_to_the_executing_repository(
@@ -588,7 +631,8 @@ def test_strict_rejects_unknown_missing_targets_without_a_receipt(
     submitted = _invoke(
         capsys, repo, "work", "submit", "sample", "--strict", expected=3
     )
-    assert not submitted["comment_posted"] and _state() == before
+    assert not submitted["comment_posted"]
+    _only_the_hand_in(before, _state(), "unknown", "missing_file")
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -856,7 +900,8 @@ def test_removed_source_cannot_drop_unnamed_tracked_test(
         rejected = _invoke(
             capsys, repo, "work", "submit", "sample", "--strict", expected=3
         )
-        assert not rejected["comment_posted"] and _state() == before
+        assert not rejected["comment_posted"]
+        _only_the_hand_in(before, _state(), "unknown", "missing_file")
     accepted = _invoke(capsys, repo, "land-check", "--strict", source, test, expected=0)
     assert not accepted["receipt"]["run_tests"]
 
