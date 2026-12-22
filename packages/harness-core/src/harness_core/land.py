@@ -2145,9 +2145,9 @@ def land_branch(
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
     if (
-        require_proof
-        and cached_receipt
-        and proof_plan.settings_unproved(cached_receipt)
+        cached_receipt
+        and (run_tests or require_proof)
+        and proof_plan.settings_unproved(cached_receipt, gap_only=not require_proof)
     ):
         missing_tests_error = (
             verification_proof.get("message")

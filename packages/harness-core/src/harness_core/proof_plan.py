@@ -395,8 +395,8 @@ def _plan(row: Row) -> Row:
     return cast(Row, raw) if isinstance(raw, dict) else {}
 
 
-def settings_unproved(row: Row) -> bool:
-    return bool(_plan(row).get("settings_issue"))
+def settings_unproved(row: Row, *, gap_only: bool = False) -> bool:
+    return bool(_plan(row).get("settings_gap" if gap_only else "settings_issue"))
 
 
 def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
@@ -1052,7 +1052,7 @@ def _check(
         if authority.issue and row["proof_plan"]["scope"] == "tree":
             return GIT_UNAVAILABLE
         gap = _requirement_gap(ws, member, files, authority, choices, batches)
-        if gap and row["proof_plan"].get("settings_gap") != gap:
+        if gap:
             return _PolicyDifference(gap)
         if authority.policy is None and not authority.issue:
             # Older receipts predate path-scoped digests. Accept an unchanged
@@ -1066,8 +1066,8 @@ def _check(
                 return CHANGED
         selected_by_kind = {kind: tests for kind, tests, _ in batches}
         names = _names(
-            selected_by_kind.get(verify_plan.PYTEST, []),
-            selected_by_kind.get(verify_plan.NODE, []),
+            selected_by_kind.get(verify_plan.PYTEST, list[str]()),
+            selected_by_kind.get(verify_plan.NODE, list[str]()),
         )
         if not names.union(member["targets"]).issubset(member["inputs"]):
             return UNBOUND

@@ -5815,7 +5815,7 @@ def record_proof_attempt(
                 raise LocalRefusal(
                     "verification_receipt_invalid",
                     said,
-                    detail={"receipt_id": clean_ref, "reason": reason},
+                    detail={"receipt_id": clean_ref, "reason": str(reason)},
                 )
         proof_source = rc
         eff_cand_sha = str(rc["tree_sha"])

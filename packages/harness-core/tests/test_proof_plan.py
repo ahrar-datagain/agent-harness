@@ -915,7 +915,7 @@ def test_linked_verification_reports_dirty_owner_on_run_hit_and_landing(
     report = json.loads(capsys.readouterr().out)
     proof = report["verification_proof"]
     assert proof["grade"] == "surroundings" and proof["paths"] == [policy.name]
-    assert _reason(repo, report["receipt"]) == "proof_surroundings_local"
+    assert _reason(repo, report["receipt"]) == "proof_policy_dirty"
     landed = land.land_branch(
         paths.resolve(),
         repo,
@@ -924,9 +924,9 @@ def test_linked_verification_reports_dirty_owner_on_run_hit_and_landing(
         into_ref="main",
         run_tests=True,
     )
-    assert landed["verdict"] == "READY", landed["reasons"]
-    assert landed["verification_proof"]["grade"] == "surroundings"
-    assert policy.name in str(landed["warnings"])
+    assert landed["verdict"] == "BLOCKED", landed["reasons"]
+    assert landed["verification_proof"]["grade"] is None
+    assert "other.py" in str(landed["reasons"])
     git(repo, "commit", "-qm", "record settings", "--", policy.name)
     assert _reason(repo, report["receipt"]) == "proof_surroundings_local"
     assert harness_cli.main(args) == 0
@@ -1160,11 +1160,13 @@ def test_effective_settings_in_subfolder_of_another_repository(repo: Path) -> No
     assert git(member, "status", "--porcelain") == b""
     row = _run(member)
     assert row["steps"][-1]["command"][-2:] == ["--", "test_service.py"]
-    proof = proof_plan.describe(_reason(member, row), row)
+    assert _reason(member, row) == proof_plan.POLICY_DIRTY
+    proof = proof_plan.recorded(row, ["service.py"])
+    assert proof is not None
     assert proof["grade"] == "surroundings" and settings.name in proof["paths"]
     assert "other.py" in proof["message"]
     assert "commit or revert" in proof["message"].lower()
-    assert "harness work verify --no-cache" in proof["message"]
+    assert "harness verify --no-cache" in proof["message"]
 
 
 def test_settings_read_failure_has_access_advice(
@@ -1247,7 +1249,7 @@ def test_settings_used_by_the_run_are_compared_with_owner_head(
     if change in ("restore", "advance"):
         assert _reason(repo, row) == "test_plan_changed"
     else:
-        assert _reason(repo, row) == "proof_surroundings_local"
+        assert _reason(repo, row) == "proof_policy_dirty"
 
 
 @pytest.mark.parametrize("layout", ["single", "linked", "subfolder"])
@@ -1729,3 +1731,84 @@ def test_remote_default_and_its_committed_override(repo: Path) -> None:
     choice = proof_plan.approved_settings(repo, [repo])[repo]
     assert choice.revision == git(repo, "rev-parse", "origin/release").decode().strip()
     assert choice.policy and choice.policy.mappings == {"service.py": ("other.py",)}
+
+
+def _gap_case(repo: Path, case: str) -> tuple[Path, list[str]]:
+    if case in ("pushed", "override"):
+        _narrowed_branch(repo, case)
+        return repo, [".harness.toml", "service.py"]
+    path = _approved_root(repo)
+    checkout = repo.parent / "task"
+    _linked_checkout(repo, checkout)
+    path.write_text("[verify]\n")
+    return checkout, ["service.py"]
+
+
+def _check_gaps_at_gate(repo: Path, source: Path, files: list[str], gate: str) -> None:
+    from harness_core import land, proof_plan
+
+    cfg, actor = paths.resolve(), radar.current_actor()
+    if gate == "verify":
+        row = _run(source, *files)
+        assert "other.py" in row["proof_plan"]["settings_gap"]
+        assert _reason(source, row) == proof_plan.POLICY_DIRTY
+        return
+    if gate == "land":
+        _run(source, *files)
+        if source == repo:
+            git(repo, "switch", "-q", "main")
+        original = git(repo, "rev-parse", "HEAD")
+        sources = ["feature"] if source == repo else [str(source), "feature"]
+        for name in sources:
+            result = land.land_branch(
+                cfg,
+                repo,
+                actor,
+                name,
+                into_ref="main",
+                run_tests=True,
+                apply=True,
+                cleanup=False,
+            )
+            assert result["verdict"] == "BLOCKED" and not result["applied"], result[
+                "reasons"
+            ]
+            assert git(repo, "rev-parse", "HEAD") == original
+            assert "other.py" in str(result["reasons"])
+        return
+    wid = work.start_work(
+        cfg, source, actor, title="Proof", raw_files=files, offline=True
+    )["item"]["id"]
+    if gate == "submit":
+        submitted = work.submit_work(
+            cfg, source, actor, work_id=wid, strict=True, publish_comment=False
+        )
+        assert not submitted["ok"] and not submitted["comment_posted"]
+        assert "other.py" in str(submitted["land_check"]["actionable_failures"])
+        return
+    assert gate == "close"
+    work.define_contract(
+        cfg,
+        source,
+        actor,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}],
+    )
+    with pytest.raises(work.LocalRefusal) as refused:
+        work.verify_work(cfg, source, actor, work_id=wid, use_cache=False)
+    assert refused.value.code == "verification_proof_failed"
+    assert refused.value.detail["reason"] == proof_plan.POLICY_DIRTY
+    closed = work.done_work(
+        cfg, source, actor, work_id=wid, release_resources=False, on_screen=True
+    )
+    assert not closed["ok"]
+
+
+@pytest.mark.parametrize("case", ["pushed", "override", "recorded"])
+@pytest.mark.parametrize("gate", ["verify", "submit", "close", "land"])
+def test_missing_line_test_is_never_proof(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, case: str, gate: str
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
+    source, files = _gap_case(repo, case)
+    _check_gaps_at_gate(repo, source, files, gate)
