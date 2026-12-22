@@ -178,6 +178,8 @@ def machines(argv: Sequence[str]) -> int:
         print(json.dumps({"schema": 1, "machines": [{"name": "here", **view}]}))
         return 0
     most, taken, now = view["ceiling"], view["taken"], view["machine"]
+    only = view["only_on_cpus"]
+    where = f"Processors {only}, for runs" if only else "The machine"
     origin = "" if view["configured"] else " (default, no [room] in host.toml)"
     print(
         f"Room for runs: {taken['cores']} of {most['cores']} cores, "
@@ -185,9 +187,15 @@ def machines(argv: Sequence[str]) -> int:
         f"{taken['disk_gb']:g} of {most['disk_gb']:g} GB disk taken{origin}"
     )
     print(
-        f"The machine: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
+        f"{where}: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
         f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free"
     )
+    share = view["against_sessions"]
+    if share is not None and share > 1 and not only:
+        print(
+            f"Runs do not give way to login sessions here: on a core they share, a run gets {share:g} times as much. "
+            "Set only_on_cpus in host.toml to keep them apart."
+        )
     if view["paused"]:
         print("Paused: another project holds the pause file. No run starts.")
     for row in view["runs"]:

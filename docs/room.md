@@ -60,6 +60,7 @@ disk_gb = 100
 max_load = 28              # optional: no start that would go beyond this load
 keep_free_memory_gb = 26   # optional: always leave this much to others
 keep_free_disk_gb = 50     # optional
+only_on_cpus = "20-31"     # optional: runs stay on these processors, at least as many as `cores`
 pause_file = "~/check-room/pause"   # optional, this is the default
 ```
 
@@ -68,6 +69,8 @@ enough of the machine's limit left, and enough memory, disk and idle cores
 right now. A run counts with its full size from its start to the end of its
 last process. That errs on the full side. A run that needs many cores waits
 at the front of its line until enough others are through.
+
+With `only_on_cpus`, idle cores are counted only among those.
 
 A wrong setting stops every start with `room_settings_invalid`.
 
@@ -99,6 +102,12 @@ Know these limits:
 
 - Containers, browsers and services that something else manages are outside.
   A command that starts a container has to end it, and its use is not counted.
+- A run takes only the processor time that other work of the same service
+  manager leaves over. It does **not** give way to work outside of it, such as a
+  login session over SSH. On a machine whose service manager has a higher weight
+  than its sessions, the session got 1 of 10 seconds of a core they shared.
+  `harness machines` says so on such a machine. Set `only_on_cpus` and `max_load`
+  there.
 - Runs end when the user's service manager ends. Without lingering
   (`loginctl enable-linger`) that is the last sign-out.
 - A different harness state folder is a different room. The two do not count

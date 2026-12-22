@@ -219,6 +219,30 @@ def test_a_real_run_and_what_the_others_see(home: Path) -> None:
 
 
 @real
+@pytest.mark.parametrize(
+    ("weight", "setting", "said"),
+    [("1000", "", True), ("100", "", False), ("1000", 'only_on_cpus = "0"\n', False)],
+)
+def test_a_machine_where_runs_push_logins_aside_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    home: Path,
+    weight: str,
+    setting: str,
+    said: bool,
+) -> None:
+    manager = home / f"slice/user@{os.getuid()}.service"
+    manager.mkdir(parents=True)
+    (manager / "cpu.weight").write_text(weight)
+    monkeypatch.setattr(room, "USER_SLICE", home / "slice")
+    with (home / ".config/agent-harness/host.toml").open("a") as stream:
+        stream.write(setting)
+    assert harness_cli.main(["machines"]) == 0
+    out = capsys.readouterr().out
+    assert ("10 times as much" in out and "Set only_on_cpus" in out) is said
+
+
+@real
 def test_the_machine_without_settings(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -125,7 +125,8 @@ class Services(Protocol):
 class UserServices:
     """The one user service manager. No answer from it means that no run can be held, so none is started."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, only_on: str = "") -> None:
+        self.only_on = only_on
         # Each state folder is a room of its own. A test with a throwaway home never meets the real one.
         self.place = hashlib.sha256(os.fsencode(folder)).hexdigest()[:8]
         self.env = {
@@ -186,7 +187,7 @@ class UserServices:
             "for": purpose,
             "label": label,
         }
-        settings = {
+        settings: dict[str, object] = {
             "KillMode": "control-group",
             "OOMPolicy": "kill",
             "MemoryMax": size.memory,
@@ -203,6 +204,9 @@ class UserServices:
             "TimeoutStopSec": STOP_S,
             "TimeoutAbortSec": STOP_S,
         }
+        if self.only_on:
+            # AllowedCPUs= is accepted and does nothing: a user's manager has no say over that controller.
+            settings["CPUAffinity"] = self.only_on
         command = [
             "systemd-run",
             "--user",

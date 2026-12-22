@@ -19,7 +19,7 @@ import pytest
 from harness_core import paths, room
 from harness_core.errors import HarnessError
 from harness_core.room import Ceiling, Reading
-from harness_core.run_service import GIB, Outcome, Run, Size, unheld
+from harness_core.run_service import GIB, Outcome, Run, Size, UserServices, unheld
 
 ONE = Size(1, GIB, 0)
 SETTINGS = "[room]\ncores = 4\nmemory_gb = 8\ndisk_gb = 8\n"
@@ -155,6 +155,11 @@ def test_a_machine_without_settings_gives_a_quarter(config: paths.HarnessPaths) 
         (SETTINGS + "max_load = nan\n", "max_load"),
         (SETTINGS + "core = 3\n", "unknown_setting"),
         (SETTINGS + 'pause_file = "pause"\n', "pause_file"),
+        (SETTINGS + 'only_on_cpus = "0-2"\n', "only_on_cpus"),
+        (SETTINGS + 'only_on_cpus = "3-0"\n', "only_on_cpus"),
+        (SETTINGS + 'only_on_cpus = "0-9999"\n', "only_on_cpus"),
+        (SETTINGS + 'only_on_cpus = ""\n', "only_on_cpus"),
+        (SETTINGS + "only_on_cpus = 4\n", "only_on_cpus"),
         ("room = 3\n", "room"),
         ("[room\n", "file"),
     ],
@@ -166,6 +171,34 @@ def test_a_wrong_setting_is_refused_by_name(
     with pytest.raises(HarnessError) as err:
         room.ceiling(config)
     assert (err.value.code, err.value.detail["key"]) == ("room_settings_invalid", key)
+
+
+def test_runs_can_be_kept_on_some_processors(config: paths.HarnessPaths) -> None:
+    """Only their idle time counts then. The others may be idle or not."""
+    settings(config, SETTINGS + 'only_on_cpus = "0,1-3"\n')
+    place = room.Room(config)
+    assert isinstance(place.services, UserServices)
+    assert place.services.only_on == "0,1-3"
+    assert place.read(place.folder, []).cpus == 4
+    stat = "cpu 0 0 0 70 7 0\ncpu0 0 0 0 10 1 0\ncpu1 0 0 0 20 2 0\ncpu10 0 0 0 40 4 0\nintr 5\n"
+    assert room.idle_ticks(stat, frozenset()) == 77
+    assert room.idle_ticks(stat, room.cpu_ids("1")) == 22
+    assert room.idle_ticks(stat, room.cpu_ids("0-1")) == 33
+
+
+def test_the_share_against_a_login_session_is_read(tmp_path: Path) -> None:
+    def weigh(name: str, text: str) -> None:
+        (tmp_path / name).mkdir(exist_ok=True)
+        (tmp_path / name / "cpu.weight").write_text(text)
+
+    assert room.against_sessions(tmp_path) is None
+    weigh(f"user@{os.getuid()}.service", "1000\n")
+    assert room.against_sessions(tmp_path) == 10
+    weigh("session-1.scope", "200\n")
+    assert room.against_sessions(tmp_path) == 10
+    weigh("session-2.scope", "50\n")
+    (tmp_path / "session-3.scope").mkdir()
+    assert room.against_sessions(tmp_path) == 20
 
 
 # --- one decision -----------------------------------------------------------------------------------------------------

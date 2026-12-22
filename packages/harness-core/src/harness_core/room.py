@@ -18,6 +18,7 @@ import tomllib
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal, cast
 
@@ -46,6 +47,7 @@ type Purpose = Literal["release", "hand-in", "check"]
 PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check")
 WINDOW_S: Final = 0.5
 STALE_S: Final = 10.0
+USER_SLICE: Final = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
 _TICKET: Final = re.compile(r"([012])-(\d{12})-[0-9a-f]{16}")
 _LABEL: Final = re.compile(r"[A-Za-z0-9 ._:/@+-]{0,80}")
 
@@ -60,6 +62,7 @@ class Ceiling:
     max_load: float | None = None
     keep_memory: int = 0
     keep_disk: int = 0
+    only_on: str = ""
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,17 @@ class Reading:
     load: float
     disk: int
     usage: Mapping[str, int]
+
+
+def cpu_ids(text: str) -> frozenset[int]:
+    """The processors named by a list such as `20-31` or `0,2,4-7`. Empty if it is no such list."""
+    found: set[int] = set()
+    for part in text.split(","):
+        match = re.fullmatch(r"(\d{1,4})(?:-(\d{1,4}))?", part)
+        if match is None or int(match[2] or match[1]) < int(match[1]):
+            return frozenset()
+        found.update(range(int(match[1]), int(match[2] or match[1]) + 1))
+    return frozenset(found)
 
 
 def ceiling(config: paths.HarnessPaths) -> Ceiling:
@@ -106,7 +120,7 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         raise HarnessError("room_settings_invalid", detail={"key": "room"})
     room = cast(dict[str, Any], row)
     for key in room:
-        if key not in numbers and key != "pause_file":
+        if key not in numbers and key not in ("pause_file", "only_on_cpus"):
             raise HarnessError(
                 "room_settings_invalid", detail={"key": "unknown_setting"}
             )
@@ -128,6 +142,11 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         if type(text) is not str or not text.startswith(("/", "~/")):
             raise HarnessError("room_settings_invalid", detail={"key": "pause_file"})
         pause = config.home / text[2:] if text.startswith("~/") else Path(text)
+    only_on = room.get("only_on_cpus", "")
+    if "only_on_cpus" in room:
+        ids = cpu_ids(only_on) if type(only_on) is str else frozenset[int]()
+        if len(ids) < room["cores"] or max(ids) >= cpus:
+            raise HarnessError("room_settings_invalid", detail={"key": "only_on_cpus"})
     return Ceiling(
         Size(room["cores"], int(room["memory_gb"] * GIB), int(room["disk_gb"] * GIB)),
         pause,
@@ -135,19 +154,27 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         max_load=room.get("max_load"),
         keep_memory=int(room.get("keep_free_memory_gb", 0) * GIB),
         keep_disk=int(room.get("keep_free_disk_gb", 0) * GIB),
+        only_on=only_on,
     )
 
 
-def read_machine(folder: Path, runs: Sequence[Run]) -> Reading:
-    fields = Path("/proc/stat").read_text().split("\n", 1)[0].split()
+def idle_ticks(stat: str, only: frozenset[int]) -> int:
+    """Idle time since boot of these processors, or of all. Waiting for a disk leaves a core free for others."""
+    rows = [line.split() for line in stat.splitlines() if line.startswith("cpu")]
+    names = {f"cpu{number}" for number in only} or {"cpu"}
+    return sum(int(row[4]) + int(row[5]) for row in rows if row[0] in names)
+
+
+def read_machine(folder: Path, runs: Sequence[Run], only_on: str = "") -> Reading:
+    only = cpu_ids(only_on)
     lines = Path("/proc/meminfo").read_text().splitlines()
     available = next(int(x.split()[1]) for x in lines if x.startswith("MemAvailable:"))
     disk = os.statvfs(folder)
     return Reading(
         at=time.monotonic(),
-        # Waiting for a disk leaves the core free for somebody else.
-        idle=(int(fields[4]) + int(fields[5])) / os.sysconf("SC_CLK_TCK"),
-        cpus=os.cpu_count() or 1,
+        idle=idle_ticks(Path("/proc/stat").read_text(), only)
+        / os.sysconf("SC_CLK_TCK"),
+        cpus=len(only) or os.cpu_count() or 1,
         memory=available * 1024,
         load=os.getloadavg()[0],
         disk=disk.f_bavail * disk.f_frsize,
@@ -205,13 +232,31 @@ def obstacle(
     return ""
 
 
+def against_sessions(user: Path) -> float | None:
+    """How many times the share of a login session a run gets on a core they both want. None if unreadable.
+
+    A run gives way only inside its own service manager. Outside, the manager as a whole competes.
+    """
+    try:
+        weight = int((user / f"user@{os.getuid()}.service/cpu.weight").read_text())
+    except OSError, ValueError:
+        return None
+    sessions = [100]  # What a session gets unless somebody sets it.
+    for path in user.glob("session-*.scope/cpu.weight"):
+        try:
+            sessions.append(int(path.read_text()))
+        except OSError, ValueError:
+            continue  # It has just ended.
+    return weight / min(sessions)
+
+
 class Room:
     def __init__(
         self,
         config: paths.HarnessPaths,
         *,
         services: Services | None = None,
-        read: Callable[[Path, Sequence[Run]], Reading] = read_machine,
+        read: Callable[[Path, Sequence[Run]], Reading] | None = None,
     ) -> None:
         if sys.platform != "linux":
             raise HarnessError("room_no_manager", detail={"reason": "not_linux"})
@@ -222,8 +267,9 @@ class Room:
             files.ensure_private_dir(self.folder / name, base=config.state)
         self.limits = ceiling(config)
         self.runs = self.folder / "runs"
-        self.services: Services = services or UserServices(self.folder)
-        self.read = read
+        only_on = self.limits.only_on
+        self.services: Services = services or UserServices(self.folder, only_on)
+        self.read = read or partial(read_machine, only_on=only_on)
 
     # --- the gate -------------------------------------------------------------------------------------------------
 
@@ -403,6 +449,8 @@ class Room:
         return {
             "ceiling": self.limits.size.shown(),
             "configured": self.limits.configured,
+            "only_on_cpus": self.limits.only_on,
+            "against_sessions": against_sessions(USER_SLICE),
             "taken": {
                 "cores": sum(run.size.cores for run in held),
                 "memory_gb": round(sum(run.size.memory for run in held) / GIB, 2),

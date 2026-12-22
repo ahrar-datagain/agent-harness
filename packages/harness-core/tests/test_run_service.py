@@ -324,6 +324,19 @@ def test_the_limits_hold(world: World) -> None:
 
 
 @real
+def test_a_run_and_its_children_stay_on_their_processors(world: World) -> None:
+    core, out = max(os.sched_getaffinity(0)), world.folder / "where"
+    show = f"import os;open({str(out)!r},'a').write(str(os.sched_getaffinity(0)))"
+    world.services = UserServices(world.folder, str(core))
+    script = (
+        "import subprocess,sys\n"
+        f"for alone in (False, True): subprocess.run([sys.executable,'-c',{show!r}],start_new_session=alone)"
+    )
+    assert world.run([sys.executable, "-c", script]).exit_code == 0
+    assert out.read_text() == f"{{{core}}}" * 2
+
+
+@real
 def test_a_run_gives_way_to_other_work_of_this_user(world: World) -> None:
     """Both want one core. Niceness alone gave each of them half, because a service is a group of its own."""
     core, up = max(os.sched_getaffinity(0)), world.folder / "up"
