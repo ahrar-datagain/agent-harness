@@ -989,6 +989,7 @@ def _close_after_apply(
             actor,
             work_id=opts.work_id,
             landed_sha=report["landed_sha"],
+            landed_repo=report["repo"],
             allow_cross_thread=True,
             ruleset=ruleset,
             **asked,
@@ -1001,13 +1002,11 @@ def _close_after_apply(
             "When that is settled, close it:",
         )
     except Exception as exc:
-        code = exc.code if isinstance(exc, HarnessError) else "internal_error"
-        placed = code in ("invalid_landed_sha", "ambiguous_landed_sha")
         return still_open(
-            code,
+            exc.code if isinstance(exc, HarnessError) else "internal_error",
             [
-                work.landing_remedy(cast(HarnessError, exc))
-                if placed
+                exc.said
+                if isinstance(exc, work.LocalRefusal)
                 else f"the close stopped with `{render(exc)}`."
             ],
             "The command that closes it by this commit:",
@@ -1526,9 +1525,6 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 if command:
                     print(f"  {command}")
                     print("  Keep the other options of the command you ran.")
-        elif exc.code in ("invalid_landed_sha", "ambiguous_landed_sha"):
-            hint = work.landing_remedy(exc)
-            print(_refusal_object(exc.code, hint) if as_json else hint)
         elif isinstance(exc, work.LocalRefusal):
             # Its sentence can name paths of this checkout: it is printed, never recorded.
             print(_refusal_object(exc.code, exc.said) if as_json else exc.said)
@@ -1865,7 +1861,12 @@ def _run_work(
         + _CLOSE_STATES,
     )
     land_p.add_argument("work_id", nargs="?", default="")
-    land_p.add_argument("--sha", dest="landed_sha", default="")
+    land_p.add_argument(
+        "--sha",
+        dest="landed_sha",
+        default="",
+        help="ID of the landed commit, full or short. A branch or tag name is refused.",
+    )
     land_p.add_argument("--transition", default="")
     land_p.add_argument("--note", default="")
     land_p.add_argument("--keep-resources", action="store_true")

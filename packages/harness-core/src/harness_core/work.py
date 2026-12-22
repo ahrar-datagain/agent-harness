@@ -2903,10 +2903,7 @@ def _read_subject(
             else None
         )
         if not commit or not tree:
-            raise HarnessError(
-                "invalid_landed_sha",
-                detail={"landed_sha": ref, "repositories": member},
-            )
+            raise _no_such_commit(ref, [member])
         trees[member], commits[member] = tree, commit
     whole, whole_tree, live = receipts.workspace_live_repo_trees(
         ws, files, skip=trees.keys()
@@ -2924,56 +2921,47 @@ def _read_subject(
     return CloseSubject(whole, whole_tree, trees or live, commits, tuple(landed))
 
 
-def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str, str]:
-    """Which of the item's repositories a landed commit belongs to, each with its full ID.
+def _no_such_commit(ref: str, repositories: Iterable[str]) -> LocalRefusal:
+    where = ", ".join(sorted(repositories))
+    return LocalRefusal(
+        "invalid_landed_sha",
+        f"No repository this item touches ({where}) has exactly one commit with this"
+        " ID. Name a commit of one of them by its full ID.",
+        detail={"landed_sha": ref},
+    )
 
-    Only a repository the item touches is asked. Two repositories can hold the same
-    commit: it then belongs to each one that has it checked out, and to none when
-    none has.
+
+def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str, str]:
+    """The one repository of the item that has the commit with this ID, and its full ID.
+
+    Only a repository the item touches is asked. A name is not an ID: it moves, and it
+    can mean another commit in each repository. Git reads one all the same, so what it
+    found counts only where its ID begins with what was typed. A commit that several
+    of them have is refused, because nothing says in which one it landed.
     """
     ref = landed_sha.strip()
     touched = receipts.touched_repos(ws, files)
-    found: dict[str, str] = {}
-    for member, repo in touched.items():
-        commit = receipts.git_commit_id(repo, ref)
-        if commit:
-            found[member] = commit
-    if not found:
-        raise HarnessError(
-            "invalid_landed_sha",
-            detail={"landed_sha": ref, "repositories": ":".join(sorted(touched))},
-        )
-    if len(found) == 1:
-        return found
-    checked_out = {
-        member: commit
-        for member, commit in found.items()
-        if receipts.git_commit_id(touched[member]) == commit
-    }
-    if not checked_out:
-        raise HarnessError(
+    read = {member: receipts.git_commit_id(at, ref) for member, at in touched.items()}
+    found = {member: commit for member, commit in read.items() if commit}
+    held = {m: commit for m, commit in found.items() if commit.startswith(ref.lower())}
+    if len(held) == 1:
+        return held
+    if held:
+        raise LocalRefusal(
             "ambiguous_landed_sha",
-            detail={"landed_sha": ref, "repositories": ":".join(sorted(found))},
+            f"More than one of this item's repositories has this commit"
+            f" ({', '.join(sorted(held))}), and nothing says in which one it landed.",
+            detail={"landed_sha": ref},
         )
-    return checked_out
-
-
-# harness: commands-about item
-def landing_remedy(error: HarnessError) -> str:
-    """What to do about a commit a landing cannot place, as a person reads it."""
-    named = str(error.detail.get("repositories") or "")
-    # Error text carries tokens only: a name that is not one does not survive in it.
-    where = "" if named in ("", "redacted") else f" ({named.replace(':', ', ')})"
-    done = f"`harness work done {error.detail.get('work_id') or '<ID>'}`"
-    if error.code == "ambiguous_landed_sha":
-        return (
-            f"More than one of this item's repositories has this commit{where} and none"
-            " has it checked out. Check it out in the repository it landed in and run"
-            f" the command again, or close the item as it lies: {done}."
-        )
-    return (
-        f"No repository this item touches{where} has this commit. Name a commit of one"
-        f" of them, or close the item as it lies: {done}."
+    if not found:
+        raise _no_such_commit(ref, touched)
+    raise LocalRefusal(
+        "landed_sha_is_a_name",
+        "This is a name and not a commit's ID, and what a name means can change. Give"
+        " the ID: "
+        + ", or ".join(f"`--sha {found[m]}` ({m})" for m in sorted(found))
+        + ".",
+        detail={"landed_sha": ref},
     )
 
 
@@ -3301,6 +3289,7 @@ def _release_thread_resources(
     }
 
 
+# harness: commands-about item
 @workspace_policy.reader_scope()
 def land_work(
     config: paths.HarnessPaths,
@@ -3309,6 +3298,7 @@ def land_work(
     *,
     work_id: str = "",
     landed_sha: str = "",
+    landed_repo: str = "",
     note: str = "",
     transition: str = "",
     release_resources: bool = True,
@@ -3330,7 +3320,9 @@ def land_work(
 ) -> dict[str, Any]:
     """Record landed commit + receipt on Colophon ticket after passing the shared completion decision.
 
-    `on_screen` is handed to the decision as it is: see `FOR_THE_SCREEN`.
+    `landed_repo` is the repository the commit landed in, from a caller that landed it.
+    Without it the commit is looked for by its ID. `on_screen` is handed to the decision
+    as it is: see `FOR_THE_SCREEN`.
     """
     actor = _identified(actor)
     ws = workspace.resolve()
@@ -3344,23 +3336,27 @@ def land_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
 
-    # The close is about every repository the item touches: the commit `--sha` names
-    # (an unresolvable one is refused loudly) where it names one, and each other
-    # repository as it lies there.
+    # The close is about every repository the item touches: the commit `--sha` gives the
+    # ID of in the one that has it, and each other repository as it lies there.
     try:
         subject = close_subject(
-            ws, cast(list[str], item.get("files") or []), landed_sha
+            ws,
+            cast(list[str], item.get("files") or []),
+            {landed_repo: landed_sha} if landed_repo else landed_sha,
         )
-    except HarnessError as exc:
-        # What is said about it names a command for this item (`landing_remedy`).
-        raise HarnessError(
-            exc.code, detail={**exc.detail, "work_id": str(item["id"])}
+    except LocalRefusal as exc:
+        raise LocalRefusal(
+            exc.code,
+            f"{exc.said} The item can also be closed as it lies: `harness work done"
+            f" {item['id']}`.",
+            detail={**exc.detail, "work_id": str(item["id"])},
         ) from exc
-    # What the comment and the release below name: the one landed repository, else the whole.
-    landed_repo_key = (
-        next(iter(subject.landed)) if len(subject.landed) == 1 else subject.repo
-    )
+    # What the comment and the release below name: the landed repository, else the whole.
+    landed_repo_key = next(iter(subject.landed), subject.repo)
     landed_tree_sha = subject.judged[landed_repo_key]
+    if subject.landed:
+        # The full ID is what is recorded and commented, however much of it was typed.
+        landed_sha = subject.commits.get(landed_repo_key, landed_sha)
 
     # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
     decision = evaluate_completion_decision(

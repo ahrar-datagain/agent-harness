@@ -2937,14 +2937,15 @@ def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
 STILL_OPEN = {
     "the commit is of two repositories": (
         "ambiguous_landed_sha",
-        "More than one of this item's repositories has this commit (api, docs) and none"
-        " has it checked out. Check it out in the repository it landed in and run the"
-        " command again, or close the item as it lies: `harness work done {wid}`.",
+        "More than one of this item's repositories has this commit (api, docs), and"
+        " nothing says in which one it landed. The item can also be closed as it lies: `harness"
+        " work done {wid}`.",
     ),
     "the commit is of none": (
         "invalid_landed_sha",
-        "No repository this item touches (docs) has this commit. Name a commit of one of"
-        " them, or close the item as it lies: `harness work done {wid}`.",
+        "No repository this item touches (docs) has exactly one commit with this ID. Name"
+        " a commit of one of them by its full ID. The item can also be closed as it lies: `harness"
+        " work done {wid}`.",
     ),
     "Colophon refuses a call": (
         "issue_move_failed",
@@ -2988,12 +2989,8 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     )["item"]["id"]
     code, why = STILL_OPEN[case]
     stopped = {
-        "ambiguous_landed_sha": HarnessError(
-            code, detail={"repositories": "api:docs", "work_id": wid}
-        ),
-        "invalid_landed_sha": HarnessError(
-            code, detail={"repositories": "docs", "work_id": wid}
-        ),
+        "ambiguous_landed_sha": work.LocalRefusal(code, why.format(wid=wid)),
+        "invalid_landed_sha": work.LocalRefusal(code, why.format(wid=wid)),
         "issue_move_failed": colophon_tickets.TicketCallError(
             code,
             uncut="That status is not allowed here.",
@@ -3335,6 +3332,110 @@ def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_n
     assert refused["reasons"] == [GIT_SILENT.format(repo="docs")]
 
 
+@pytest.mark.parametrize(
+    "typed",
+    ["{id}", "{id:.12}", "{ID:.12}", " {id:.7} "],
+    ids=["full", "short", "in capitals", "with spaces around it"],
+)
+def test_a_landed_commit_is_recorded_by_its_full_id(
+    cfg: paths.HarnessPaths, group: Path, typed: str
+) -> None:
+    wid = _by_hand(cfg, group, TARGET, 1000)
+    commit = _head(group)
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=typed.format(id=commit, ID=commit.upper()),
+        now=1005,
+    )
+    assert landed["ok"] and landed["landed_sha"] == commit
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["landed_sha"] == commit
+
+
+@pytest.mark.parametrize(
+    "name", ["main", "HEAD", "@", "v1", "v2", "main~0", "{id}~1", "v1-1-g{id}", "{own}"]
+)
+def test_a_name_for_a_commit_is_refused_with_the_id_to_use(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _second_member(group)
+    api = group / "api"
+    first = _head(group)
+    _git(api, "tag", "v1")
+    (api / "a.txt").write_text("a second commit")
+    _git(api, "commit", "-qam", "second")
+    _git(
+        api,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "tag",
+        "-am",
+        "2",
+        "v2",
+    )
+    commit = _head(group)
+    # A branch called like the short ID of a commit, and on another one.
+    _git(api, "branch", first[:8], commit)
+    name = name.format(id=commit[:8], own=first[:8])
+    meant = first if name in ("v1", f"{commit[:8]}~1") else commit
+    wid = _by_hand(cfg, group, BOTH, int(time.time()))
+    capsys.readouterr()
+    assert harness_cli.main(["work", "land", wid, "--sha", name, *here]) == 1
+    said = capsys.readouterr()
+    assert "error code=landed_sha_is_a_name" in said.err
+    ways = f"`--sha {meant}` (api)"
+    if name in ("main", "HEAD", "@", "main~0"):
+        # The other repository has the same name, on a commit of its own.
+        ways += f", or `--sha {_head(group, 'web')}` (web)"
+    assert said.out.strip() == (
+        "This is a name and not a commit's ID, and what a name means can change. Give"
+        f" the ID: {ways}. The item can also be closed as it lies: `harness work done {wid}`."
+    )
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["status"] != "landed" and not item["landed_sha"]
+
+
+def test_a_short_id_that_begins_more_than_one_commit_places_none(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    who = "committer t <t@example.test> {} +0000\n"
+    history = "".join(
+        f"commit refs/heads/many\n{who.format(1000 + n)}data 0\n\n" for n in range(900)
+    )
+    subprocess.run(
+        ["git", "-C", str(api), "fast-import", "--quiet"],
+        input=history.encode(),
+        check=True,
+        timeout=60,
+    )
+    seen: dict[str, str] = {}
+    pair: tuple[str, str] | None = None
+    for commit in _git(api, "rev-list", "many").splitlines():
+        if commit[:4] in seen:
+            pair = (seen[commit[:4]], commit)
+            break
+        seen[commit[:4]] = commit
+    assert pair is not None
+    wid = _by_hand(cfg, group, TARGET, 1000)
+    with pytest.raises(work.LocalRefusal) as unclear:
+        work.land_work(
+            cfg, group, WRITER, work_id=wid, landed_sha=pair[0][:4], now=1005
+        )
+    assert unclear.value.code == "invalid_landed_sha"
+    assert "exactly one commit with this ID" in unclear.value.said
+
+
 def test_a_landed_commit_whose_tree_is_gone_is_refused_with_the_items_id(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -3354,7 +3455,7 @@ def test_a_landed_commit_whose_tree_is_gone_is_refused_with_the_items_id(
     assert harness_cli.main(["work", "land", wid, "--sha", commit, *here]) == 1
     said = capsys.readouterr()
     assert "error code=invalid_landed_sha" in said.err and f"work_id={wid}" in said.err
-    assert f"close the item as it lies: `harness work done {wid}`." in said.out
+    assert f"closed as it lies: `harness work done {wid}`." in said.out
 
 
 def _by_hand(cfg: paths.HarnessPaths, root: Path, files: list[str], now: int) -> str:
@@ -3413,14 +3514,22 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     )
     assert landed["ok"], landed["reasons"]
     assert sorted(landed["decision"]["certification"]["basis"]["trees"]) == ["docs"]
-    # An item in both: the commit is the one checked out in each, so it names both.
+    # An item in both: nothing says in which one it landed, also while each is on it.
     both = _by_hand(cfg, root, ["api/a.txt", "docs/a.txt"], 1002)
+    for landed_sha in (commit, commit[:12]):
+        with pytest.raises(HarnessError) as unclear:
+            work.land_work(
+                cfg, root, WRITER, work_id=both, landed_sha=landed_sha, now=1003
+            )
+        assert unclear.value.code == "ambiguous_landed_sha"
+    # Who landed it knows where.
     whole = work.land_work(
         cfg,
         root,
         WRITER,
         work_id=both,
         landed_sha=commit,
+        landed_repo="docs",
         release_resources=False,
         now=1003,
     )
@@ -3443,14 +3552,13 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     with pytest.raises(HarnessError) as optionlike:
         work.land_work(cfg, root, WRITER, work_id=other, landed_sha="--all", now=1005)
     assert optionlike.value.code == "invalid_landed_sha"
-    # and one that both have while neither is on it cannot be told apart.
+    # and one that both have cannot be told apart, on it or not.
     (root / "docs/a.txt").write_text("moved on too")
     _git(root / "docs", "commit", "-qam", "and here")
     pair = _by_hand(cfg, root, ["api/a.txt", "docs/a.txt"], 1006)
     with pytest.raises(HarnessError) as unclear:
         work.land_work(cfg, root, WRITER, work_id=pair, landed_sha=commit, now=1007)
     assert unclear.value.code == "ambiguous_landed_sha"
-    assert unclear.value.detail["repositories"] == "api:docs"
     # At the command line each refusal says what to do, and that is a command it takes.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -3462,16 +3570,17 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     said = capsys.readouterr()
     assert "error code=invalid_landed_sha" in said.err
     assert said.out.strip() == (
-        "No repository this item touches (docs) has this commit. Name a commit of one"
-        f" of them, or close the item as it lies: `harness work done {other}`."
+        "No repository this item touches (docs) has exactly one commit with this ID."
+        " Name a commit of one of them by its full ID. The item can also be closed as it lies:"
+        f" `harness work done {other}`."
     )
     assert harness_cli.main(["work", "land", pair, "--sha", commit, *here]) == 1
     said = capsys.readouterr()
     assert "error code=ambiguous_landed_sha" in said.err
     unclear_said = (
-        "More than one of this item's repositories has this commit (api, docs) and none"
-        " has it checked out. Check it out in the repository it landed in and run the"
-        f" command again, or close the item as it lies: `harness work done {pair}`."
+        "More than one of this item's repositories has this commit (api, docs), and"
+        " nothing says in which one it landed. The item can also be closed as it lies: `harness"
+        f" work done {pair}`."
     )
     assert said.out.strip() == unclear_said
     # Asked for as data, everything the command prints for a reader of it is one object.
