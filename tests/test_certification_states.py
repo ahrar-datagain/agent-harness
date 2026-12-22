@@ -403,14 +403,14 @@ def test_a_covering_pass_older_than_a_rejection_is_no_evaluation(
     blocked = _decide(cfg, group, wid, 1011)
     assert not blocked["ok"] and _state(blocked) == "unverified"
     assert _why(blocked) == ["close_blocked: 1 reason blocks the close."]
-    # A newer pass of other paths clears the rejection. It evaluates nothing of this item.
-    narrow = _review(cfg, group, ["api/common.py"], 1015)
-    cleared = _decide(cfg, group, wid, 1016)
-    assert cleared["ok"] and _state(cleared) == "verified"
-    assert _why(cleared)[0].startswith(
-        f"evaluation_does_not_cover: code review {narrow['review_id']} passed"
-    )
-    # A covering review newer than the rejection certifies again.
+    # A newer pass of the rejected paths themselves frees an item on them, and not this
+    # one: nobody has looked at this item's file since the tree was rejected.
+    theirs = _proved(cfg, group, 1012, files=["api/common.py"])
+    _review(cfg, group, ["api/common.py"], 1015)
+    assert _state(_decide(cfg, group, theirs, 1016)) == "certified"
+    still = _decide(cfg, group, wid, 1016)
+    assert still["reasons"] == blocked["reasons"] and _state(still) == "unverified"
+    # A covering review newer than the rejection frees it, and certifies it again.
     whole = _review(cfg, group, TARGET, 1020)
     certified = _decide(cfg, group, wid, 1021)
     assert _state(certified) == "certified"
@@ -3974,8 +3974,77 @@ def test_what_lies_in_the_checkout_is_named_on_the_screen_and_in_no_record(
             "decision"
         ],
     ):
-        assert not asked["ok"] and work.FOR_THE_SCREEN == ("verification_proof",)
-        assert [asked[member] for member in work.FOR_THE_SCREEN] == [{}]
+        assert not asked["ok"]
+        assert [asked[member] for member in work.FOR_THE_SCREEN] == [{}, {}]
+
+
+def test_what_a_rejected_review_was_given_is_on_the_screen_and_in_no_record(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    # Somebody else's file, thread and words, in one review of the tree both work on.
+    theirs = ["api/another-agents-part.txt"]
+    (group / theirs[0]).write_text("theirs\n")
+    _git(group / "api", "add", "--", "another-agents-part.txt")
+    _git(group / "api", "commit", "-qm", "their part")
+    work.start_work(
+        cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=TARGET
+    )
+    work.define_contract(cfg, group, WRITER, work_id="DEMO-1", criteria=TESTED)
+    _checked(cfg, group, "DEMO-1")
+    rejected = _review(
+        cfg, group, theirs, int(time.time()), verdict="changes_requested"
+    )["review_id"]
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE review_receipts SET summary=?, author_thread=? WHERE review_id=?",
+            ("the reviewers-own-words", "another-agents-thread", rejected),
+        )
+    told = [theirs[0], "another-agents-thread", "reviewers-own-words"]
+
+    def kept() -> list[set[str]]:
+        return [_held(group.parent, group, text) for text in told]
+
+    # The review's own row holds them. No command below adds a place.
+    before = kept()
+    assert {place.split(":")[1] for place in set[str]().union(*before)} == {
+        "review_receipts.targets_json",
+        "review_receipts.author_thread",
+        "review_receipts.summary",
+    }
+    done = ["work", "done", "DEMO-1", "--keep-resources", *here]
+    capsys.readouterr()
+    for form in ([], ["--json"]):
+        assert harness_cli.main([*done, *form]) == 3
+        said = capsys.readouterr()
+        assert all(text in said.out for text in told)
+        assert not any(text in said.err for text in told)
+    refused = json.loads(said.out)
+    assert refused["decision"].pop("rejected_reviews") == {
+        rejected: {
+            "given": theirs,
+            "asked_for_by": "another-agents-thread",
+            "summary": "the reviewers-own-words",
+        }
+    }
+    # In nothing else the command answers with: not in the reasons, which go on to others.
+    assert rejected in str(refused["reasons"])
+    assert not any(text in json.dumps(refused) for text in told)
+    # Not in the pack or the hand-off, and not in the hand-in or the close that go to
+    # the ticket: the item has one, and its comments wait in the store's queue.
+    for packed in _packed(capsys, "DEMO-1", here):
+        assert rejected in packed and not any(text in packed for text in told)
+    for typed, status in (
+        (["work", "submit", "DEMO-1", *here], 3),
+        ([*done, "--unverified-close", "--reason", "known"], 0),
+    ):
+        assert harness_cli.main(typed) == status, capsys.readouterr()
+    queued = work.get_contract_spec(cfg, group, WRITER, work_id="DEMO-1")["item"]
+    assert queued["status"] == "closed_unverified" and queued["pending_sync"]
+    assert kept() == before
 
 
 def test_what_a_run_recorded_around_it_is_said_on_the_screen_and_in_no_record(

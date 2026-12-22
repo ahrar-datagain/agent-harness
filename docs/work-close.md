@@ -159,7 +159,8 @@ A code review is a verdict on each repository it was given, at that repository's
 
 - **A rejection holds the tree.** It stands for every item that touches one of those repositories at
   that tree, whatever paths the review was given. Where several writers share one checkout, one
-  rejection therefore holds the others too, until the tree changes or their own files are passed.
+  rejection therefore holds the others too, until the tree changes or their own files are passed, also
+  where the rejected paths themselves were passed later.
 - **A pass is of files.** For an item, a rejection is cleared by a newer pass of an independent judge
   whose paths cover the item's files in that repository. A pass that did not look at a file of the
   item lifts nothing for it. An item that names no files has nothing a pass could cover, so no pass

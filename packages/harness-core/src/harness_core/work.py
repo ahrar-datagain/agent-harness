@@ -6094,20 +6094,24 @@ def without_certification(
     return decision
 
 
+_NAMES_NO_FILES: Final = (
+    "item names no files, so no code review can be shown to cover it."
+)
+
+
 # harness: commands-about item
 def _ask_for_review(files: Sequence[str], item: Mapping[str, Any]) -> str:
     """The command that asks for a code review of these files, or how to name some first."""
     if not files:
-        said = " This item names no files, so no code review can be shown to cover it."
         if not is_closed(item):
             return (
-                f"{said} Record them with `harness work verify {item['id']} --files"
+                f" Record them with `harness work verify {item['id']} --files"
                 " <paths>`, then ask for a code review of them: `harness consult"
                 f" --work-id {item['id']} -- <paths>`."
             )
         # No command records files on a closed item.
         ticket = str(item.get("colophon_key") or "")
-        return f"{said} The item is closed, and files are recorded on an open one." + (
+        return " The item is closed, and files are recorded on an open one." + (
             f" To work on it again: `harness work start --ticket {ticket}`, which"
             " reopens it and makes you its owner."
             if ticket
@@ -6141,7 +6145,7 @@ def _review_shortfall(
     """
     ask = _ask_for_review(files, item)
     if not files:
-        return f"evaluation_does_not_cover:{ask}"
+        return f"evaluation_does_not_cover: this {_NAMES_NO_FILES}{ask}"
     if apart:
         return (
             f"evaluation_in_parts: this item's files in {' and in '.join(apart)} were"
@@ -6198,7 +6202,8 @@ def _held_by(
             else ""
         )
         said = one.reason("this item's files there") + elsewhere
-        held.append((said + _ask_for_review(files, item), one))
+        nothing = "" if files else f" This {_NAMES_NO_FILES}"
+        held.append((said + nothing + _ask_for_review(files, item), one))
     return held
 
 
