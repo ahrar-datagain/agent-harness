@@ -210,6 +210,8 @@ def test_a_new_title_does_not_make_a_second_file(host: Host) -> None:
     host.run()
     names = list(host.files())
     host.sql("UPDATE orchestration_v2_projection_threads SET title='Seeds for spring'")
+    host.run()
+    # A project's new title is in no thread's log.
     host.sql("UPDATE projection_projects SET title='Kitchen garden'")
     host.run()
     assert list(host.files()) == names
@@ -1178,14 +1180,54 @@ def test_find(searchable: Host) -> None:
         _found(" ")
 
 
-@pytest.mark.parametrize("word", ["Straße", "STRAßE", "straße", "strasse", "ÜBER"])
+_LETTERS = [
+    # What was said, how somebody looks for it, and what is another word.
+    ("Über die Straße.", ["Straße", "STRAßE", "strasse", "STRASSE", "ÜBER"], "Strase"),
+    ("Water İstanbul now.", ["İstanbul", "i̇stanbul"], "Istambul"),
+    ("Meet at the Cafe\u0301.", ["Café", "CAFÉ", "cafe\u0301"], "Cafè"),
+    ("Meet at the Café.", ["Cafe\u0301", "at the café"], "Cafés"),
+    ("The oﬃce in the ﬁrst bed.", ["office", "FIRST BED", "oﬃce"], "offices"),
+    ("फूलों को पानी दो।", ["पानी", "को पानी"], "पानीं"),
+    ("Сад у ДОМА.", ["дома", "Сад у"], "домам"),
+    ("Kelvin \u212a7 and a long ſ.", ["k7", "long s"], "k8"),
+]
+
+
+@pytest.mark.parametrize(("said", "asked", "other"), _LETTERS)
 def test_both_ways_of_searching_agree_on_every_letter(
-    searchable: Host, word: str
+    searchable: Host, said: str, asked: list[str], other: str
 ) -> None:
-    searchable.say("t2", "Über die Straße.", role="assistant")
+    searchable.say("t2", said, role="assistant")
     searchable.run()
-    expected = [] if word == "strasse" else ["Über die Straße."]
-    assert _found(word) == expected
+    assert [_found(word) for word in asked] == [[said]] * len(asked)
+    assert _found(other) == []
+
+
+def test_only_the_named_signs_become_plain_letters() -> None:
+    """ripgrep looks for plain letters and for these signs. One more in Unicode, and it could miss a file."""
+    fold = getattr(history, "_fold")
+    signs = (chr(n) for n in range(128, 0x110000) if not 0xD800 <= n < 0xE000)
+    plain = {c for c in signs if any(x.isascii() for x in fold(c))}
+    assert plain == set(getattr(history, "_BECOME_PLAIN"))
+
+
+def test_an_hour_that_comes_twice_keeps_its_order(host: Host, tmp_path: Path) -> None:
+    """Clocks in Berlin went from 03:00 back to 02:00 on this night."""
+    settings = tmp_path / "config" / "agent-harness" / "history.toml"
+    settings.write_text('time_zone = "Europe/Berlin"\n')
+    host.thread("t1")
+    for at, text in (("00:55", "beans one"), ("01:05", "beans two")):
+        host.say("t1", text, at=f"2025-10-26T{at}:00.000Z")
+    host.say("t1", "beans three", at="2025-10-26T02:05:00.000Z")
+    host.run()
+    assert _found("beans") == ["beans three", "beans two", "beans one"]
+    assert [hit.text for hit in history.find(("beans",), limit=1).hits] == [
+        "beans three"
+    ]
+    text = host.only("2025-10-26")
+    assert "## 02:55:00+02:00 Owner" in text and "## 02:05:00+01:00 Owner" in text
+    assert "## 03:05:00 Owner" in text
+    assert host.run(check=1).ok and host.only("2025-10-26") == text
 
 
 def test_the_command(searchable: Host, capsys: pytest.CaptureFixture[str]) -> None:

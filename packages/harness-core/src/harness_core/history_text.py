@@ -17,6 +17,7 @@ __all__ = [
     "Said",
     "answer_text",
     "clean",
+    "clock_of",
     "items_of",
     "key_of",
     "line_of",
@@ -100,7 +101,9 @@ class Said:
 
 
 _IDS: Final = ("thread", "parent", "t3 thread")
-_HEAD: Final = re.compile(r"## (\d\d:\d\d:\d\d) (\w+) \((\d+) lines?, ([0-9a-f]{12})\)")
+_HEAD: Final = re.compile(
+    r"## (\d\d:\d\d:\d\d(?:[+-]\d\d:\d\d)?) (\w+) \((\d+) lines?, ([0-9a-f]{12})\)"
+)
 _FILES: Final = re.compile(r"## Files changed \((\d+) lines?\)")
 
 
@@ -108,12 +111,19 @@ def _count(n: int) -> str:
     return f"{n} line" if n == 1 else f"{n} lines"
 
 
+def clock_of(at: datetime) -> str:
+    """What the owner's clock showed. In an hour that comes twice, when clocks are set back, also how far it was from
+    UTC."""
+    twice = at.replace(fold=0).utcoffset() != at.replace(fold=1).utcoffset()
+    return at.isoformat(timespec="seconds")[11 : None if twice else 19]
+
+
 def render(doc: Doc) -> bytes:
     blocks = ["".join(f"{k}: {v}\n" for k, v in doc.about.items())]
     for e in doc.entries:
         about = "".join(f"{k}: {v}\n" for k, v in e.about.items())
         blocks.append(
-            f"## {e.at:%H:%M:%S} {e.who} ({_count(e.lines())}, {e.key})\n{about}\n{e.text}\n"
+            f"## {clock_of(e.at)} {e.who} ({_count(e.lines())}, {e.key})\n{about}\n{e.text}\n"
         )
     if doc.files:
         names = sorted(doc.files)
@@ -153,9 +163,17 @@ def parse(data: bytes, day: date, zone: ZoneInfo) -> Doc:
             if len(body) != size or lines[at + size] != "":
                 raise ValueError
             if head:
-                clock = datetime.combine(day, time.fromisoformat(head[1]), zone)
+                shown = time.fromisoformat(head[1])
+                clock = datetime.combine(day, shown, shown.tzinfo or zone)
                 doc.entries.append(
-                    Entry(head[4], clock, head[2], "\n".join(body), meta, at + 1)
+                    Entry(
+                        head[4],
+                        clock.astimezone(zone),
+                        head[2],
+                        "\n".join(body),
+                        meta,
+                        at + 1,
+                    )
                 )
             else:
                 doc.files.update(body)

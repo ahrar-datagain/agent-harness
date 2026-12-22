@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from compression import zstd
@@ -58,6 +59,7 @@ from harness_core.history_text import (
     Entry,
     Said,
     clean,
+    clock_of,
     key_of,
     line_of,
     parse,
@@ -825,7 +827,7 @@ def forget(thread: str, *, apply: bool) -> list[Path]:
 def _sessions_of(config: Settings, thread: str) -> set[str]:
     """The sessions whose text names ``thread`` as theirs."""
     found: set[str] = set()
-    for path in _candidates(config.root, _days(config.root), thread.lower()):
+    for path in _candidates(config.root, _days(config.root), thread):
         try:
             doc = _load(path, _day_of(config.root, path), config.zone)
         except ValueError:
@@ -877,23 +879,36 @@ def _days(root: Path) -> list[date]:
     return sorted(found)
 
 
+def _fold(text: str) -> str:
+    """Text as it is compared: in any case, and one letter the same however it was put together."""
+    if text.isascii():
+        return text.lower()
+    whole = unicodedata.normalize("NFD", text).casefold()
+    return unicodedata.normalize("NFC", whole)
+
+
 def _flat(text: str) -> str:
-    return " ".join(text.split()).lower()
+    return " ".join(_fold(text).split())
 
 
-def _candidates(root: Path, days: Iterable[date], word: str) -> Iterator[Path]:
-    """Files that hold ``word`` in any case. ripgrep only makes this faster: both ways give the same files."""
-    if rg := shutil.which("rg"):
+# Every sign beyond the plain ones of which `_fold` makes a plain letter or sign. A test goes through all there are.
+_BECOME_PLAIN: Final = "ßẞİŉſẚ\u037e\u1fef\u212aﬀﬁﬂﬃﬄﬅﬆ"
+_PLAIN: Final = re.compile(r"[\x21-\x7e]+")
+
+
+def _candidates(root: Path, days: Iterable[date], words: str) -> Iterator[Path]:
+    """Files that can hold ``words``. It names some that do not, and misses none.
+
+    ripgrep looks for the longest plain part of them and for the few signs that a plain letter can come from. In a file
+    without such a sign, plain letters come from plain letters alone. Words without a plain part are looked for here."""
+    parts: list[str] = _PLAIN.findall(_flat(words))
+    rg = shutil.which("rg")
+    if parts and rg:
         done = subprocess.run(
-            [
-                rg,
-                "--no-config",
-                "--no-ignore",
-                "--text",
-                "--ignore-case",
-                "--fixed-strings",
-            ]
-            + ["--files-with-matches", "--glob", "*.md", "--", word, str(root)],
+            [rg, "--no-config", "--no-ignore", "--text", "--ignore-case"]
+            + ["--fixed-strings", "--files-with-matches", "--glob", "*.md"]
+            + [f"--regexp={x}" for x in (max(parts, key=len), *_BECOME_PLAIN)]
+            + ["--", str(root)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=120,
@@ -904,9 +919,10 @@ def _candidates(root: Path, days: Iterable[date], word: str) -> Iterator[Path]:
                 if os.path.dirname(name) in wanted:
                     yield Path(name)
             return
+    longest = max(_flat(words).split(), key=len, default="")
     for day in days:
         for path in sorted(folder_of(root, day).glob("*.md")):
-            if word in path.read_bytes().decode("utf-8", "replace").lower():
+            if longest in _fold(path.read_bytes().decode("utf-8", "replace")):
                 yield path
 
 
@@ -925,9 +941,8 @@ def find(
     if not terms:
         raise HarnessError("history_words_missing")
     days = [d for d in _days(config.root) if since is None or d >= since]
-    longest = max((token for term in terms for token in term.split()), key=len)
     by_day: defaultdict[date, list[Path]] = defaultdict(list)
-    for path in _candidates(config.root, days, longest):
+    for path in _candidates(config.root, days, " ".join(terms)):
         if (path.name == OWNER_FILE) == owner:
             by_day[_day_of(config.root, path)].append(path)
     only = _flat(project or "")
@@ -939,13 +954,18 @@ def find(
     hits: list[Hit] = []
     titles: set[str] = set()
     for day in sorted(by_day, reverse=True):
-        found: list[Hit] = []
+        found: list[tuple[float, Hit]] = []
+
+        def hit(e: Entry | None, *rest: Any) -> None:
+            when = e.at.timestamp() if e else 0.0
+            found.append((when, Hit(str(day), clock_of(e.at) if e else "", *rest)))
+
         for path in by_day[day]:
             try:
                 doc = _load(path, day, config.zone)
             except ValueError:
                 # A damaged file is still text: say where it is instead of leaving it out.
-                found.append(Hit(str(day), "", "Damaged", "", "", "", path, 1))
+                hit(None, "Damaged", "", "", "", path, 1)
                 continue
             if doc is None:
                 continue
@@ -954,20 +974,15 @@ def find(
             if not owner and only in _flat(place) and matches(doc.title):
                 if thread not in titles and doc.entries:
                     titles.add(thread)
-                    clock = f"{doc.entries[0].at:%H:%M}"
-                    found.append(
-                        Hit(str(day), clock, "Title", place, thread, doc.title, path, 1)
-                    )
+                    hit(doc.entries[0], "Title", place, thread, doc.title, path, 1)
             for e in doc.entries:
                 where = e.about.get("in", place)
                 if only in _flat(where) and matches(e.text):
                     tid = e.about.get("thread", thread)
-                    clock = f"{e.at:%H:%M:%S}"
-                    found.append(
-                        Hit(str(day), clock, e.who, where, tid, e.text, path, e.line)
-                    )
-        found.sort(key=lambda hit: hit.clock, reverse=True)
-        hits += found
+                    hit(e, e.who, where, tid, e.text, path, e.line)
+        # By the moment and not by what a clock showed: when it is set back, an hour comes twice.
+        found.sort(key=lambda one: one[0], reverse=True)
+        hits += [one for _, one in found]
         if len(hits) > limit:
             return Page(hits[:limit], True, days)
     return Page(hits, False, days)
