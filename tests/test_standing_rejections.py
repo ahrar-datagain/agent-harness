@@ -301,12 +301,16 @@ def _test_item(
     now: int,
     owner: radar.Actor = WRITER,
 ) -> str:
-    """An item on the tree that needs a test and nothing else, proved by a passing receipt."""
+    """An item on the tree that needs one check and nothing else, proved by a passing receipt.
+
+    The folder is no repository, so no run there can be a tested one that counts. The
+    check is one that a person vouches for, on a run without tests.
+    """
     wid = work.start_work(
         cfg,
         ws,
         owner,
-        title=f"Tests {now}",
+        title=f"Checks {now}",
         offline=True,
         raw_files=["app.py"],
         now=now,
@@ -316,7 +320,7 @@ def _test_item(
         ws,
         owner,
         work_id=wid,
-        criteria=[{"code": "AC-1", "text": "Unit tests pass", "proof_class": "test"}],
+        criteria=[{"code": "AC-1", "text": "Checked", "proof_class": "manual"}],
         now=now,
     )
     proved = receipts.save_receipt(
@@ -326,21 +330,12 @@ def _test_item(
         fingerprint=fp,
         targets=["app.py"],
         sensor_findings=[],
-        steps=[{"name": "pytest", "ok": True, "duration_ms": 5.0}],
+        steps=[{"name": "lint", "ok": True, "duration_ms": 5.0}],
         ok=True,
         duration_ms=10,
-        run_tests=True,
+        run_tests=False,
         now=now,
     )
-    # The row as a build from before runs said which tree and tests they read left it.
-    # Such a run still counts toward a close; a tested row this build writes without
-    # that record does not.
-    with receipts.open_db(cfg, ws, write=True) as db:
-        assert db is not None
-        db.execute(
-            "UPDATE receipts SET proof_plan_json = NULL WHERE receipt_id = ?",
-            (proved["receipt_id"],),
-        )
     work.record_proof_attempt(
         cfg,
         ws,

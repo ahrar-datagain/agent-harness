@@ -208,8 +208,11 @@ def test_completion_batches_distinct_references(
     cfg, ws, actor, wid = item
     with receipts.open_db(cfg, ws, write=True) as db:
         db.execute(
-            """INSERT INTO receipts (receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,ok,steps_json,thread_id,provider,created_at)
-          SELECT 'r'||value,'repo','tree','targets','files','policy',1,'[{"name":"tests","ok":true}]','writer','codex',100 FROM json_each(?)""",
+            # Checks without tests: a row written by hand cannot be a tested run that counts.
+            """INSERT INTO receipts (receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,ok,steps_json,thread_id,provider,created_at,
+              run_tests,proof_plan_json)
+          SELECT 'r'||value,'repo','tree','targets','files','policy',1,'[{"name":"lint","ok":true}]','writer','codex',100,
+              0,'{"version":1,"scope":"untested"}' FROM json_each(?)""",
             (json.dumps(list(range(1000))),),
         )
     connect = sqlite3.connect
@@ -221,8 +224,8 @@ def test_completion_batches_distinct_references(
             db.execute("DELETE FROM work_criteria")
             ids = json.dumps(list(range(n)))
             db.execute(
-                """INSERT INTO work_criteria(work_id,generation,code,text,created_at)
-              SELECT ?,1,value,'Run tests',100 FROM json_each(?)""",
+                """INSERT INTO work_criteria(work_id,generation,code,text,created_at,proof_class)
+              SELECT ?,1,value,'Look at it',100,'manual' FROM json_each(?)""",
                 (wid, ids),
             )
             db.execute(

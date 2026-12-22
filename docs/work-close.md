@@ -104,7 +104,7 @@ the time of the close is not compared with what lay there during the run.
 | --- | --- |
 | ran its tests on exactly the tree being closed | counts, and can certify |
 | ran while something it could read was in no commit or could not be read: another file of the checkout, or the settings that choose its tests (`proof_surroundings_local`) | counts toward the close; the close is verified at most |
-| was recorded by a build from before runs said which tree and tests they read (`proof_identity_missing`) | counts toward the close; the close is verified at most |
+| was recorded by a build from before runs said which tree and tests they read (`proof_identity_missing`) | no proof; the line asks for a new run |
 | ran no test | meets a criterion that asks for none, as an entry made by hand does (`proof_by_hand`): verified at most. It never meets a `test` criterion |
 | was followed by a failed run on the same tree that was given one of the same files, whatever the settings were then | no proof; only a newer run is |
 | anything else the proof check refuses (the codes are in [mapped-verification.md](mapped-verification.md)) | no proof |

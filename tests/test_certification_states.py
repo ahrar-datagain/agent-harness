@@ -2450,9 +2450,13 @@ def test_an_item_the_installed_build_made_is_judged_by_what_its_store_says(
     assert not _decide(cfg, group, wid, 1006, actor=owner)["ok"]
     passed = _review(cfg, group, TARGET, 1007)
     decided = _decide(cfg, group, wid, 1010, actor=owner)
+    # Its run is of the older kind and no proof any more, whoever the owner is.
+    [older] = [r for r in decided["reasons"] if r.startswith("AC-1: ")]
+    assert "recorded before runs said" in older
+    decided["reasons"].remove(older)
     if known:
         # A host of one vendor names the family: a reviewer of another clears and evaluates.
-        assert decided["ok"], decided["reasons"]
+        assert decided["reasons"] == []
         assert _evaluation(decided) == {
             "kind": "review",
             "id": passed["review_id"],
@@ -2465,7 +2469,6 @@ def test_an_item_the_installed_build_made_is_judged_by_what_its_store_says(
         assert [r for r in blocked["reasons"] if again["review_id"] in r]
     else:
         # A host of two vendors does not: nothing clears and nothing evaluates.
-        assert not decided["ok"]
         assert [r for r in decided["reasons"] if rejected["review_id"] in r]
         assert all(UNKNOWN_OWNER in r for r in decided["reasons"])
         assert _evaluation(decided)["id"] == ""
@@ -2523,17 +2526,13 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
         for party in work.producer_history(cfg, group, wid, 1)
     }
     assert {("lead", "owner", "claude"), ("writer", "owner", "codex")} <= hands
-    # A reviewer of the earlier owner's family is no independent judge of the item.
+    # A reviewer of the earlier owner's family is no independent judge of the item. Its
+    # run is of the older kind, so it is verified once more.
+    _checked(cfg, group, wid)
     _review(cfg, group, TARGET, 1005)
     decided = _decide(cfg, group, wid, 1010)
     assert decided["ok"] and _state(decided) == "verified"
-    # Its run is of the older kind, and the review does not count.
-    lacks = _why(decided)
-    assert [line.split(":")[0] for line in lacks] == [
-        "proof_identity_missing",
-        "evaluation_missing",
-    ]
-    assert lacks[-1] == _no_evaluation(wid)
+    assert _why(decided) == [_no_evaluation(wid)]
     # The same owner starting it again writes nothing about an earlier one.
     work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=1011)
     again = [
@@ -4688,17 +4687,27 @@ def _as_the_installed_build_ran_it(
 
 
 @pytest.mark.parametrize("proof_class", ["test", "manual"])
-def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
+def test_a_run_from_before_runs_said_what_they_read_is_no_proof(
     cfg: paths.HarnessPaths, group: Path, proof_class: str
 ) -> None:
-    wid = _open_item(
-        cfg,
-        group,
-        "In flight",
-        [{"code": "AC-1", "text": "Checks pass", "proof_class": proof_class}],
+    """Whatever it recorded, a failed test step included, nothing shows which tree it ran on."""
+    criteria = [{"code": "AC-1", "text": "Checks pass", "proof_class": proof_class}]
+    wid = _open_item(cfg, group, "In flight", criteria)
+    ran = _rests_on_a_run_of(cfg, group, wid, "AC-1", TARGET)
+    _as_the_installed_build_ran_it(cfg, group, ran["receipt_id"])
+    _as_the_installed_build_left_it(cfg, group)
+    refused = _closed_on_screen(cfg, group, wid)
+    attach = f", then `harness work prove {wid} --ac AC-1 --receipt <its receipt>`"
+    line = (
+        f"verification receipt {ran['receipt_id']} no longer counts: it was recorded"
+        " before runs said which tree and tests they read, so nothing shows that it is"
+        f" a run on this tree. Run `harness work verify {wid} --no-cache`"
+        f"{'' if proof_class == 'test' else attach}."
     )
-    ran = _checked(cfg, group, wid)
-    if proof_class == "manual":
+    assert not refused["ok"] and refused["reasons"] == [f"AC-1: {line}"]
+    assert _grade(refused["decision"]) == "legacy"
+    # It cannot be attached again either, and the refusal says the same.
+    with pytest.raises(work.LocalRefusal) as unattached:
         work.record_proof_attempt(
             cfg,
             group,
@@ -4709,61 +4718,14 @@ def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
             evidence_ref=ran["receipt_id"],
             ok=True,
         )
-    _as_the_installed_build_ran_it(cfg, group, ran["receipt_id"])
-    _as_the_installed_build_left_it(cfg, group)
+    assert unattached.value.said.startswith(line)
+    # The new run it asks for is all it takes.
+    again = _checked(cfg, group, wid)
+    if proof_class == "manual":
+        _rests_on_a_run_of(cfg, group, wid, "AC-1", again["targets"])
     closed = _closed_on_screen(cfg, group, wid)
     assert closed["ok"], closed["reasons"]
-    decided = closed["decision"]
-    # A run from before runs recorded what they read counts toward the close, never more.
-    assert _grade(decided) == "legacy"
-    assert _state(decided) == "verified"
-    assert _why(decided)[0] == (
-        "proof_identity_missing: AC-1 rests on a run recorded before runs said which"
-        " tree and tests they read, so it cannot be shown to be a run on the exact"
-        " tree. To have the work certified, run `harness verify --no-cache -- api/a.txt`,"
-        f" then `harness work prove {wid} --ac AC-1 --receipt <its receipt>`."
-    )
-    # Asked while the item is open, the line names the command an open item takes. That
-    # command attaches its run to a `test` criterion; any other is attached by hand.
-    asked = work.start_work(
-        cfg, group, WRITER, title="Still open", offline=True, raw_files=TARGET
-    )["item"]["id"]
-    work.define_contract(
-        cfg,
-        group,
-        WRITER,
-        work_id=asked,
-        criteria=[{"code": "AC-1", "text": "Checks pass", "proof_class": proof_class}],
-    )
-    work.record_proof_attempt(
-        cfg,
-        group,
-        WRITER,
-        work_id=asked,
-        criterion_codes=["AC-1"],
-        evidence_kind="receipt",
-        evidence_ref=ran["receipt_id"],
-        ok=True,
-    )
-    attach = f", then `harness work prove {asked} --ac AC-1 --receipt <its receipt>`"
-    assert _why(_decide(cfg, group, asked, int(time.time())))[0].endswith(
-        f"To have the work certified, run `harness work verify {asked} --no-cache`"
-        f"{'' if proof_class == 'test' else attach}."
-    )
-    # Attached under this build, the same row is taken the same way.
-    other = _open_item(cfg, group, "In flight too")
-    work.record_proof_attempt(
-        cfg,
-        group,
-        WRITER,
-        work_id=other,
-        criterion_codes=["AC-1"],
-        evidence_kind="receipt",
-        evidence_ref=ran["receipt_id"],
-        ok=True,
-    )
-    again = _decide(cfg, group, other, int(time.time()), on_screen=True)
-    assert _grade(again) == "legacy"
+    assert _why(closed["decision"]) == [_no_evaluation(wid)]
 
 
 def test_somebody_elses_file_still_stops_an_attach_and_a_close_of_the_checkout(
@@ -5657,25 +5619,37 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     me.follow(_one(said, "is for another tree"), wid)
     _git(me.ws, "checkout", "--", "a.txt")
 
-    # A close that passes on a run among others' files, or on one of the installed
-    # build's, says how to have it certified. The item is closed when that is read.
-    for installed in (False, True):
-        wid = me.item(ODD, criteria=TWO)
-        if not installed:
-            note.write_text("theirs\n")
-        run = me.ran([ODD[0], *UNDER["files under sub"].split()])
-        note.unlink(missing_ok=True)
-        if installed:
-            _as_the_installed_build_ran_it(me.cfg, me.ws, run)
-        me.prove(wid, run, ["AC-1", "AC-2"])
-        said = me.types(0, "work", "done", wid, "--keep-resources")
-        code = "proof_identity_missing" if installed else "proof_surroundings_local"
-        line = _one(said, f"  - {code}:")
-        assert "--ac AC-1,AC-2 --receipt" in line
-        me.follow(line, wid, **UNDER)
-        if installed:
-            # What the matcher says on the screen names a command too.
-            me.follow(_one(said, "    AC-1: ", "Run harness"), wid, **UNDER)
+    # A close that passes on a run among others' files says how to have it certified.
+    # The item is closed when that is read.
+    wid = me.item(ODD, criteria=TWO)
+    note.write_text("theirs\n")
+    run = me.ran([ODD[0], *UNDER["files under sub"].split()])
+    note.unlink()
+    me.prove(wid, run, ["AC-1", "AC-2"])
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    line = _one(said, "  - proof_surroundings_local:")
+    assert "--ac AC-1,AC-2 --receipt" in line
+    me.follow(line, wid, **UNDER)
+
+    # A run of the build from before runs said what they read.
+    wid = me.item(ODD, criteria=TWO)
+    run = me.ran([ODD[0], *UNDER["files under sub"].split()])
+    me.prove(wid, run, ["AC-1", "AC-2"])
+    _as_the_installed_build_ran_it(me.cfg, me.ws, run)
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "  - AC-1:", "recorded before runs said"), wid, **LISTED)
+    # What the matcher says on the screen names a command too.
+    me.follow(_one(said, "    AC-1: ", "Run harness"), wid, **LISTED)
+    me.types(0, "work", "done", wid, "--keep-resources")
+
+    # A run of one of the item's two files, said by that run and by the close.
+    wid = me.item(["-a.txt", "a.txt"])
+    said = me.types(0, "work", "verify", wid, "--no-cache", "--files=a.txt")
+    me.follow(_one(said, "files_not_tested"), wid)
+    me.types(0, "work", "verify", wid, "--no-cache", "--files=a.txt")
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "files_not_tested", "Nothing else keeps"), wid)
+    me.types(0, "work", "done", wid, "--keep-resources")
 
     # Closed whatever the decision says. What was not verified is said as plainly as in
     # a refusal, in lines for the closed item that it is when this is read.

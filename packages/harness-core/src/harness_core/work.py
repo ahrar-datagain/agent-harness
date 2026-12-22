@@ -5636,8 +5636,8 @@ class LocalRefusal(HarnessError):
 
 
 # A passing receipt counts toward a close under these answers of the proof matcher.
-# Only the first is a run on the exact tree: the other two never certify.
-_PROOF_COUNTS: Final = ("", proof_plan.LOCAL, proof_plan.LEGACY)
+# Only the first is a run on the exact tree: the other never certifies.
+_PROOF_COUNTS: Final = ("", proof_plan.LOCAL)
 _FAILED_LATER: Final = "failed_later"
 
 
@@ -5766,6 +5766,8 @@ def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
         proof_plan.POLICY_DIRTY: "the settings that say which tests its paths need"
         " have uncommitted changes. Commit or revert `.harness.toml` first",
         proof_plan.UNBOUND: "what it read cannot be matched to the tree it names",
+        proof_plan.LEGACY: "it was recorded before runs said which tree and tests they"
+        " read, so nothing shows that it is a run on this tree",
         proof_plan.GIT_UNAVAILABLE: "Git could not read the tree it names",
     }.get(answer, f"the proof check answered {answer}")
     return f"{said} no longer counts: {why}. Run {again}."
@@ -6629,7 +6631,6 @@ def evaluate_completion_decision(
     run_left = _verify_command(ws, left)
     classes = {str(c["code"]): str(c["proof_class"]) for c in req_criteria}
     local_runs: list[str] = []
-    legacy_runs: list[str] = []
     tested: dict[str, dict[str, Any]] = {}
     # A repository judged as it lies has no commit that names its tree.
     as_it_lies = set(subject.trees or {subject.repo}) - set(subject.commits)
@@ -6899,8 +6900,6 @@ def evaluate_completion_decision(
                 tested[code] = rc
                 if answer == proof_plan.LOCAL:
                     local_runs.append(code)
-                elif answer == proof_plan.LEGACY:
-                    legacy_runs.append(code)
         else:
             cand_s = str(att["candidate_sha"]).strip()
             if cand_s not in judged.values():
@@ -7042,14 +7041,6 @@ def evaluate_completion_decision(
             " checkout, or the settings that choose its tests), so no run on the exact"
             " tree proves it. To have the work certified, run"
             f" {_verify_again(run_after, after, local_runs, classes)} once that is committed or gone."
-        )
-    if legacy_runs:
-        missing.append(
-            f"{proof_plan.LEGACY}: {_some(legacy_runs)}"
-            f" rest{'s' if len(legacy_runs) == 1 else ''} on a run recorded before"
-            " runs said which tree and tests they read, so it cannot be shown to be a"
-            " run on the exact tree. To have the work certified, run"
-            f" {_verify_again(run_after, after, legacy_runs, classes)}."
         )
     if machine_verified == 0 and not (gate_wt or waived or by_hand):
         missing.append(
