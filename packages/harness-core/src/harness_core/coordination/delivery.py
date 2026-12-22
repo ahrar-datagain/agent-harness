@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -31,7 +32,7 @@ from .store import (
     require,
     unique,
 )
-from .updates import format_deltas, member, prepare_outbox
+from .updates import format_deltas, member, prepare_outbox, reminder_only
 from .view import View
 
 NOTICE = "A shared Harness input changed. Read harness team inbox --ack through the last page, then harness team brief. Recheck affected work before acting. A notice grants no authority."
@@ -205,6 +206,22 @@ def _ready(
     return host_project, items, pos
 
 
+def _drop_inactive_reminders(db: sqlite3.Connection, replies: list[Doc]) -> int:
+    """Stop polling finished participants. Their local hint cursor is separate.
+
+    Match only this exact deferral. A newer event or a new unfinished
+    assignment during inspection or send must keep its place in the queue.
+    """
+    if not replies:
+        return 0
+    return db.execute(
+        f"""DELETE FROM outbox WHERE status='deferred' AND upto=through
+            AND (actor,batch) IN (SELECT value->>'actor',value->>'batch' FROM json_each(?))
+            AND {reminder_only("outbox.actor")}""",
+        (canonical(replies),),
+    ).rowcount
+
+
 def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc], int]:
     """Reserve one page after the preflight. A new revocation wins the race."""
     with store.open(write=True) as db:
@@ -240,7 +257,8 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc],
         )
         saved = {r["actor"]: r["status"] for r in rows}
         active = [r for r in entries if saved.get(r["actor"]) == "uncertain"]
-        return active, len(saved) - len(active)
+        inactive = [r for r in entries if saved.get(r["actor"]) == "deferred"]
+        return active, len(inactive) - _drop_inactive_reminders(db, inactive)
 
 
 def _page(
@@ -378,10 +396,14 @@ def relay(
                 """UPDATE outbox SET
                 status=CASE WHEN upto>through AND j.value->>'status' IN ('steered','deferred')
                         THEN 'ready' ELSE j.value->>'status' END,
-                retry=CASE WHEN upto>through THEN 0 ELSE retry END,
                 receipt=j.value->>'receipt'
                 FROM json_each(?) j WHERE actor=j.value->>'actor' AND batch=j.value->>'batch'
                 AND status='uncertain'""",
                 (canonical(confirmed),),
             )
+            dropped = _drop_inactive_reminders(
+                db, [r for r in confirmed if r["status"] == "deferred"]
+            )
+            summary["deferred"] -= dropped
+            summary["superseded"] += dropped
     return _backlog(store, summary)

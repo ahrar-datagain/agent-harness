@@ -58,6 +58,15 @@ def member(alias: str) -> str:
             OR EXISTS(SELECT 1 FROM topics WHERE editor={alias}.actor))"""
 
 
+def reminder_only(actor: str) -> str:
+    """A retired edition grants a notice, not priority over unfinished work.
+
+    Only substitute an internal actor expression or a named parameter.
+    """
+    return f"""NOT EXISTS(SELECT 1 FROM tasks t
+        WHERE t.cancelled=0 AND t.settled=0 AND (t.owner={actor} OR t.reviewer={actor}))"""
+
+
 def _args(v: View, after: int, limit: int, through: int | None = None) -> Doc:
     head = v.meta["updated"]
     end = head if through is None else positive(through, zero=True)
@@ -535,10 +544,10 @@ def register(v: View, thread: str, *, joined: int | None = None) -> None:
     # Offer one catch-up hint only on first registration. An assignment
     # accepted through join starts at that receipt, never at project origin.
     db.execute(
-        """INSERT OR IGNORE INTO outbox(actor,upto,status)
-          SELECT ?,cursor,'ready' FROM relay
-          WHERE ? AND cursor>coalesce((SELECT announced FROM sessions WHERE actor=?),0)""",
-        (who, registered.rowcount, who),
+        f"""INSERT OR IGNORE INTO outbox(actor,upto,status,retry)
+          SELECT :actor,cursor,'ready',{reminder_only(":actor")} FROM relay
+          WHERE :new AND cursor>coalesce((SELECT announced FROM sessions WHERE actor=:actor),0)""",
+        {"actor": who, "new": registered.rowcount},
     )
 
 
@@ -553,7 +562,8 @@ def acknowledgements(v: View, through: int) -> None:
     )
     v.db.execute("DELETE FROM outbox WHERE actor=? AND upto<=?", (v.actor, through))
     v.db.execute(
-        """UPDATE outbox SET status='ready',batch=NULL,through=NULL,receipt=NULL,retry=0
+        f"""UPDATE outbox SET status='ready',batch=NULL,through=NULL,receipt=NULL,
+                retry={reminder_only("outbox.actor")}
                 WHERE actor=? AND through<=?""",
         (v.actor, through),
     )
@@ -591,14 +601,14 @@ def prepare_outbox(v: View, limit: int) -> int:
     v.db.execute(
         IMPACT
         + f"""
-        INSERT INTO outbox(actor,upto,status,next_retry_at)
-        SELECT a.recipient,max(a.seq),'ready',0 FROM affected a
+        INSERT INTO outbox(actor,upto,status,next_retry_at,retry)
+        SELECT a.recipient,max(a.seq),'ready',0,{reminder_only("a.recipient")} FROM affected a
         JOIN window w ON w.seq=a.seq JOIN routes b ON b.actor=a.recipient
         LEFT JOIN sessions s ON s.actor=a.recipient
         WHERE a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
           AND {member("b")}
         GROUP BY a.recipient
-        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),retry=0,next_retry_at=0,
+        ON CONFLICT(actor) DO UPDATE SET upto=excluded.upto,retry=excluded.retry,next_retry_at=0,
             status=CASE WHEN outbox.status='deferred' OR
                  (outbox.status='steered' AND excluded.upto>outbox.through)
                  THEN 'ready' ELSE outbox.status END
