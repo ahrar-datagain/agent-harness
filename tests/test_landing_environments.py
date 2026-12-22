@@ -8,6 +8,8 @@ from harness_core import ui_proof, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
 
 def repo(path: Path) -> Path:
     path.mkdir()
