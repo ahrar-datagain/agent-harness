@@ -802,14 +802,55 @@ def uncommitted_paths(repo: Path) -> list[str] | None:
     return names if known else None
 
 
+# How much of a command line the folders asked about may take. Beyond it Git lists the
+# whole repository, and the folders are looked for in that.
+_FOLDERS_ON_A_LINE: Final = 100_000
+
+
+def _tracked_under(repo: Path, folders: Collection[str]) -> list[str]:
+    """The tracked files in these folders of a repository, by one command. None where Git does not say."""
+    if not (repo / ".git").exists():
+        return []
+    fits = sum(len(os.fsencode(name)) + 1 for name in folders) <= _FOLDERS_ON_A_LINE
+    asked = sorted(folders) if fits else ["."]
+    try:
+        # A folder's name is a name: `[id]` is no pattern.
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "--literal-pathspecs", "ls-files", "-z", "--"]
+            + asked,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return []
+    if listed.returncode != 0:
+        return []
+    names = [os.fsdecode(name) for name in listed.stdout.split(b"\0") if name]
+    if fits:
+        return names
+    under = set(folders)
+
+    def inside(name: str) -> bool:
+        parts = name.split("/")
+        return any("/".join(parts[:n]) in under for n in range(1, len(parts)))
+
+    return [name for name in names if "." in under or inside(name)]
+
+
 def _expand_target_paths(
     workspace: Path,
     raw_targets: Sequence[str],
     repos: Sequence[Path],
 ) -> list[str]:
-    """Expand any directory target into its regular files (+ tracked git files) so git update-index never fails."""
+    """Expand any directory target into its regular files (+ tracked git files) so git update-index never fails.
+
+    Git runs once for each repository that has a folder among them, however many folders
+    there are. The repositories are different stores, so that part grows with them.
+    """
     ws = workspace.resolve()
     expanded: set[str] = set()
+    folders: dict[Path, set[str]] = {}
     for raw in raw_targets:
         clean = raw.strip().rstrip("/")
         if not clean:
@@ -838,39 +879,16 @@ def _expand_target_paths(
                         continue
             # Also include tracked git files under this directory so deletions inside it are reflected.
             for repo in repos:
-                try:
-                    rel_in_repo = full.relative_to(repo).as_posix()
-                except ValueError:
-                    continue
-                if not (repo / ".git").exists():
-                    continue
-                try:
-                    ls_p = subprocess.run(
-                        [
-                            "git",
-                            "-C",
-                            str(repo),
-                            "ls-files",
-                            "-z",
-                            "--",
-                            rel_in_repo if rel_in_repo != "." else ".",
-                        ],
-                        capture_output=True,
-                        timeout=10,
-                        check=False,
+                if full.is_relative_to(repo):
+                    folders.setdefault(repo, set()).add(
+                        full.relative_to(repo).as_posix()
                     )
-                except OSError, subprocess.SubprocessError:
-                    continue
-                if ls_p.returncode == 0 and ls_p.stdout:
-                    prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
-                    for item_b in ls_p.stdout.split(b"\0"):
-                        item_s = item_b.decode(
-                            "utf-8", errors="surrogateescape"
-                        ).strip()
-                        if item_s:
-                            expanded.add(f"{prefix}{item_s}")
         else:
             expanded.add(clean)
+    for repo, under in folders.items():
+        # harness: allow-loop-io one command per repository, however many folders
+        prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+        expanded.update(f"{prefix}{name}" for name in _tracked_under(repo, under))
     return sorted(expanded)
 
 

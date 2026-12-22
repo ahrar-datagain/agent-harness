@@ -921,6 +921,8 @@ def test_every_service_of_a_repository_that_must_be_deployed_has_to_run_its_comm
         assert code in " ".join(decided["reasons"])
         shown = decided["certification"]["basis"]["deployment"]["shown"]
         assert shown == (not code)
+
+
 @pytest.mark.parametrize(
     "settings",
     [
@@ -3569,6 +3571,33 @@ def test_a_landing_that_replaces_a_link_by_a_file_is_not_refused(
     assert set(receipts.files_by_repository(group, TARGET)) == {"api", "web"}
 
 
+@pytest.mark.parametrize("on_a_line", [True, False])
+def test_a_folder_stands_for_what_git_tracks_in_it_whatever_it_is_called(
+    group: Path, monkeypatch: pytest.MonkeyPatch, on_a_line: bool
+) -> None:
+    api = group / "api"
+    if not on_a_line:
+        monkeypatch.setattr(receipts, "_FOLDERS_ON_A_LINE", 0)
+    for name in ("[id]/gone.txt", "[id]/ kept ", "i/other.txt", "deep/er/x.txt"):
+        (api / name).parent.mkdir(parents=True, exist_ok=True)
+        (api / name).write_text("content")
+    _git(api, "add", "--", "deep", "i")
+    _git(api, "--literal-pathspecs", "add", "--", "[id]")
+    _git(api, "commit", "-qm", "folders")
+    (api / "[id]/gone.txt").unlink()
+
+    def stands_for(*folders: str) -> list[str]:
+        found = receipts._expand_target_paths(  # pyright: ignore[reportPrivateUsage]
+            group, folders, radar.discover_repos(group)
+        )
+        return [path.removeprefix("api/") for path in found]
+
+    # A file that is gone still counts, and `[id]` is no pattern for the folder `i`.
+    assert stands_for("api/[id]") == ["[id]/ kept ", "[id]/gone.txt"]
+    assert stands_for("api/deep", "api/i") == ["deep/er/x.txt", "i/other.txt"]
+    assert {"a.txt", "i/other.txt"} <= set(stands_for("api"))
+
+
 def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3604,6 +3633,14 @@ def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
     one = looks(["web/b.txt"])
     many = looks([f"web/new-{n}.txt" for n in range(1000)])
     assert many == one
+    # Folders are asked about together as well, on one command line or on none.
+    for length in (4, 200):
+        name = "n" * length
+        for n in range(1000):
+            (group / f"web/{name}{n}").mkdir()
+        a_folder = looks([f"web/{name}0"])
+        assert a_folder == (one[0], one[1] + 1)
+        assert looks([f"web/{name}{n}" for n in range(1000)]) == a_folder
     print("looks for repositories and commands run at 1 and 1,000 paths:", one)
 
 
