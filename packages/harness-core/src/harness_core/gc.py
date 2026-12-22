@@ -546,7 +546,8 @@ def cleanup_worktrees_and_branches(
                             root != ws
                             and path.name == root.name
                             and (boundary := parity.task_folder(path.parent, cfg))
-                            and not missing
+                            # A prunable member can still be the last record of a task.
+                            and (not missing or os.path.lexists(path.parent))
                         ):
                             task_plan = folders.get(path.parent)
                             with fs.SafeDir.open(

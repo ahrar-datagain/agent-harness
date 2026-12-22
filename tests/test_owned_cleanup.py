@@ -374,6 +374,34 @@ def _task_member(tmp_path: Path) -> tuple[Path, Path, Path]:
     return ws, task, linked
 
 
+@pytest.mark.parametrize("left", ["mirrors", "file", "nothing"])
+def test_a_missing_task_member_does_not_hide_its_folder(
+    tmp_path: Path, left: str
+) -> None:
+    from harness_core import gc
+
+    ws, task, linked = _task_member(tmp_path)
+    destination = tmp_path / "destination"
+    destination.write_text("owner")
+    mirror = task / "mirror"
+    mirror.symlink_to(destination)
+    if left == "nothing":
+        task.rename(tmp_path / "parked")
+    else:
+        linked.rename(tmp_path / "parked")
+        if left == "file":
+            (task / "draft").write_text("held")
+    report = gc.cleanup_worktrees_and_branches(ws, config=paths.resolve(), apply=True)
+    assert [row["path"] for row in report["removed_worktrees"]] == [str(linked)]
+    assert report["removed_folders"] == ([str(task)] if left == "mirrors" else [])
+    assert report["skipped_folders"] == ([str(task)] if left == "file" else [])
+    assert destination.read_text() == "owner"
+    if left == "file":
+        assert (task / "draft").read_text() == "held" and mirror.is_symlink()
+    else:
+        assert not task.exists()
+
+
 @pytest.mark.parametrize("changed", ["task", "project", "mirror", "new"])
 def test_task_identity_predates_git_removal(tmp_path: Path, changed: str) -> None:
     from harness_core import gc, parity
