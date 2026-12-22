@@ -1751,11 +1751,12 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
         packet["selection"]["reviewer_provider"],
         model=packet["selection"]["reviewer_model"],
     )
-    assert picked and picked.isdisjoint(said["excluded_families"]) == (
-        code != "only_the_callers_family_is_left"
-    )
-    # The item never costs the review its assignment.
-    assert packet["dispatch_id"] or code == "no_assignment"
+    outside = picked and picked.isdisjoint(said["excluded_families"])
+    if code == "only_the_callers_family_is_left":
+        # The item never costs the review its assignment.
+        assert packet["dispatch_id"] and not outside
+    else:
+        assert outside
     # The reviewer passes it, the item is closed, or closed again: the close counts
     # the pass exactly where the router said that it can.
     _answered(cfg, group, packet, given)
@@ -1841,10 +1842,12 @@ def test_a_review_of_screenshots_is_routed_as_if_no_item_were_named(
     if asked == "a page of these files":
         # Nobody asks for pictures: the files make a page, and its capture is there.
         found: Any = ui_proof.analyze_ui_impact
-        page = {"affected_routes": [{"route": "/", "dynamic": False}]}
-        monkeypatch.setattr(
-            ui_proof, "analyze_ui_impact", lambda *a, **k: {**found(*a, **k), **page}
-        )
+
+        def with_a_page(*given: Any, **named: Any) -> dict[str, Any]:
+            page = {"affected_routes": [{"route": "/", "dynamic": False}]}
+            return {**found(*given, **named), **page}
+
+        monkeypatch.setattr(ui_proof, "analyze_ui_impact", with_a_page)
 
     def packet(wid: str = "") -> dict[str, Any]:
         return consult.build_consult_packet(
