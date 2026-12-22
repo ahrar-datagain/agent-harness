@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
@@ -37,6 +38,7 @@ _PREPARE_S: Final = 600.0
 _REPLY_S: Final = 60.0
 _LARGEST: Final = 1 << 26
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
+_TEMP: Final = Path("/tmp")
 
 # All that is said through a shell there. Everything a caller typed goes through the line, as data. The new folder
 # is locked before the parent is let go, so nobody who clears up there can take it for a forgotten one.
@@ -295,7 +297,7 @@ def serve(folder: str, hold: int) -> int:
         finally:
             # What cannot be removed is left for the next trip, and not reported as removed.
             with suppress(Gone, HarnessError, OSError):
-                area.remove_tree(own.name, os.fstat(hold))
+                _remove(area, own.name, os.fstat(hold))
                 line.send(b"d")
     line.close()
     return 0
@@ -355,6 +357,31 @@ def _trim(store: Path, uv: Path, most: int = 3 * GIB) -> None:
                 subprocess.run(clean, check=False, timeout=60)
 
 
+def _short(own: Path) -> Path:
+    """The folder for temporary files. The path of a socket has room for 107 characters, and ours may take half of them.
+
+    It is the only thing a trip makes outside of its own folder. So which one it is stands in there.
+    """
+    made = Path(tempfile.mkdtemp(prefix="harness-", dir=_TEMP))
+    info = made.stat()
+    (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
+    return made
+
+
+def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
+    """Remove the folder of a trip, and before it the temporary one, if that is still the one that the trip made.
+
+    Nobody else uses them any more, so what a test has left without the right to change it goes as well.
+    """
+    with suppress(FileNotFoundError, ValueError):
+        short, *made = json.loads((area.path / name / "short").read_text())
+        with fs.SafeDir.open(_TEMP, root=_TEMP) as temp:
+            found = temp.info(short, directory=True)
+            if found is not None and [found.st_dev, found.st_ino] == made:
+                temp.remove_tree(short, found, stage=True)
+    area.remove_tree(name, info, stage=True)
+
+
 def _answer(
     outcome: Outcome, changed: Sequence[tuple[str, str]] = (), tests: str = ""
 ) -> dict[str, Any]:
@@ -379,7 +406,7 @@ def _run(
         return _answer(held)
     left -= time.monotonic() - asked
     fcntl.flock(area.fd, fcntl.LOCK_EX)
-    clear(area, _FOLDER, ())
+    clear(area, _FOLDER, (), _remove)
     fcntl.flock(area.fd, fcntl.LOCK_UN)
     tell("content")
     while not arrived.wait(0.2):
@@ -398,7 +425,7 @@ def _run(
         "PATH": f"{uv.parent}:/usr/local/bin:/usr/bin:/bin",
         "LANG": "C.UTF-8",
         "HOME": str(own / "home"),
-        "TMPDIR": str(own / "t"),
+        "TMPDIR": str(_short(own)),
         "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
         "UV_CACHE_DIR": str(own.parent / "packages"),
         "UV_PROJECT_ENVIRONMENT": str(own / "env"),
@@ -407,8 +434,7 @@ def _run(
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARNESS_COLOPHON_BIN": "/nonexistent",
     }
-    for name in ("home", "t"):
-        (own / name).mkdir(mode=0o700)
+    (own / "home").mkdir(mode=0o700)
 
     def place(argv: list[str], size: Size, limit: float) -> Outcome:
         nonlocal left

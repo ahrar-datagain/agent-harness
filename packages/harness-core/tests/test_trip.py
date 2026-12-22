@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -196,6 +197,9 @@ def test_a_whole_trip(world: World, capfd: pytest.CaptureFixture[str]) -> None:
     }  # fmt: skip
     assert f"HOME={world.there}/trip-" in out and "ready" in world.heard
     assert world.nothing_left()
+    # A test that opens a socket below it needs the room that is left of 107 characters.
+    short = next(row for row in out.splitlines() if row.startswith("TMPDIR="))[7:]
+    assert len(short) < 25 and not Path(short).exists()
 
 
 # --- the connection drops -------------------------------------------------------------------------------------------
@@ -330,14 +334,33 @@ def test_the_other_end_is_killed_and_the_next_trip_clears_up(world: World) -> No
     def kill() -> None:
         os.kill(int((world.base / "cut.far").read_text()), signal.SIGKILL)
 
-    breaker = when(lambda: world.alive() >= 1 and "ready" in world.heard, kill)
-    done = world.go("sleep 70; :")
+    made = world.base / "made"
+    breaker = when(made.exists, kill)
+    done = world.go(
+        f"cd $TMPDIR; mkdir -p kept/in; chmod 500 kept; touch {made}; sleep 70; :"
+    )
     breaker.join()
     assert (done.outcome.outcome, done.outcome.reason) == ("lost", "connection_closed")
     wait_for(lambda: world.alive() == 0)
-    assert len([*world.there.glob("trip-*")]) == 1
+    (own,) = world.there.glob("trip-*")
+    short = Path("/tmp", json.loads((own / "short").read_text())[0])
+    assert short.is_dir()
     assert world.go("exit 0").outcome.exit_code == 0
     wait_for(world.nothing_left)
+    assert not short.exists()
+
+
+def test_a_temporary_folder_that_took_the_name_is_left(world: World) -> None:
+    """A trip was killed, its temporary folder went away, and somebody else made one of the same name."""
+    own = world.there / "trip-abcdefgh"
+    own.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix="harness-", dir="/tmp") as other:
+        info = os.stat(other)
+        note = [Path(other).name, info.st_dev, info.st_ino + 1]
+        (own / "short").write_text(json.dumps(note))
+        assert world.go("exit 0").outcome.exit_code == 0
+        wait_for(world.nothing_left)
+        assert Path(other).is_dir()
 
 
 def test_a_running_trip_is_not_cleared_by_the_next(world: World) -> None:

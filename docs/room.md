@@ -138,7 +138,9 @@ Files that it writes there do not.
    file is refused.
 4. The command takes its place in **that** machine's room, by that machine's
    `[room]`. It gets a new, empty home and a short, fixed environment.
-5. The folder there is removed. Only downloaded packages stay, up to 3 GB.
+5. The folder there is removed, and with it one for temporary files in `/tmp`,
+   where paths stay short enough for sockets. Only downloaded packages stay, up
+   to 3 GB.
 
 **`--tests`** is for a pytest run that has to prove something. It is believed only
 if every test found has exactly one result and the command left the content as it

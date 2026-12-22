@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -479,7 +479,12 @@ def sweep(services: Services, folder: Path, runs: Sequence[Run]) -> None:
         clear(area, _NAME, {run.name for run in runs if run.alive})
 
 
-def clear(area: fs.SafeDir, names: re.Pattern[str], alive: Collection[str]) -> None:
+def clear(
+    area: fs.SafeDir,
+    names: re.Pattern[str],
+    alive: Collection[str],
+    remove: Callable[[fs.SafeDir, str, os.stat_result], None] = fs.SafeDir.remove_tree,
+) -> None:
     """Remove the folders of these names that nobody holds."""
     for name in os.listdir(area.fd):
         if not names.fullmatch(name) or name in alive:
@@ -487,7 +492,7 @@ def clear(area: fs.SafeDir, names: re.Pattern[str], alive: Collection[str]) -> N
         try:
             info = area.info(name, directory=True)
             if info is not None and unheld(area.path / name):
-                area.remove_tree(name, info)
+                remove(area, name, info)
         except HarnessError, OSError:
             continue  # `harness machines` lists it.
 
