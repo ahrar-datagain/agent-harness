@@ -877,11 +877,13 @@ def _advance(
         said.append("Git was stopped after 60 seconds.")
     holds, head = _root_holds(repo, tip)
     if holds is None:
-        look = shlex.join(["git", "-C", str(repo), "branch", "--contains", tip])
+        at = ["git", "-C", str(repo)]
+        look = shlex.join([*at, "branch", "--contains", tip])
         said.append(
-            f"The root may have moved to commit {tip}, and Git could not say. This lists"
-            f" each branch that holds it: `{look}`. If {state['branch']} is among them, it"
-            " is applied: do not re-apply."
+            f"The root may have moved to commit {tip}, and Git could not say. `{look}`"
+            f" shows whether {state['branch']} holds it: if it is listed, do not apply it"
+            " again. HEAD of the root can stand somewhere else, and then has to be put"
+            f" back first: `{shlex.join([*at, 'status'])}` shows where."
         )
         return None, " ".join(said)
     if not holds:
@@ -1613,19 +1615,26 @@ def land_branch(
                             }
                     holds, remark = _advance(repo, state, candidate, original_edits)
                     if holds is None:
-                        # Read only while HEAD is this commit, so it is true either way.
-                        _last_apply(
-                            config,
-                            ws,
-                            repo,
-                            source,
-                            candidate,
-                            source_sha,
-                            save=True,
-                            branch=local_source["branch"] if local_source else "",
-                            checkout=cleanup_wt,
-                        )
                         kept = "The source and its migration numbers are as they were."
+                        try:
+                            # Read only while HEAD is this commit: true either way.
+                            _last_apply(
+                                config,
+                                ws,
+                                repo,
+                                source,
+                                candidate,
+                                source_sha,
+                                save=True,
+                                branch=local_source["branch"] if local_source else "",
+                                checkout=cleanup_wt,
+                            )
+                        except Exception as exc:
+                            # It helps the next try. It is not the answer to this one.
+                            kept += (
+                                f" This try could not be noted ({_reason(exc)}), so the"
+                                " same landing can apply it again."
+                            )
                         if work_id.strip():
                             kept += f" Work {work_id.strip()} is still open."
                         return {

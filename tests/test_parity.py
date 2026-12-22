@@ -1835,9 +1835,10 @@ def test_a_landing_that_cannot_see_the_root_says_that_it_does_not_know(
     said = capsys.readouterr().out
     look = f"git -C {repo} branch --contains {tip}"
     told = (
-        f"The root may have moved to commit {tip}, and Git could not say. This lists"
-        f" each branch that holds it: `{look}`. If main is among them, it is applied: do"
-        " not re-apply."
+        f"The root may have moved to commit {tip}, and Git could not say. `{look}` shows"
+        " whether main holds it: if it is listed, do not apply it again. HEAD of the root"
+        " can stand somewhere else, and then has to be put back first:"
+        f" `git -C {repo} status` shows where."
     )
     if how == "source":
         told += (
@@ -1845,7 +1846,9 @@ def test_a_landing_that_cannot_see_the_root_says_that_it_does_not_know(
             " still open."
         )
     assert said == f"repo APPLY_UNKNOWN {told}\n"
-    # The command it prints answers the question, also while HEAD names nothing.
+    # The first command is about main alone, and answers while HEAD names nothing. The
+    # second says that HEAD is not on main any more.
+    assert "On branch fresh" in git(repo, "status")
     listed = (
         git(repo, *shlex.split(look)[3:]).replace("+", " ").replace("*", " ").split()
     )
@@ -1859,6 +1862,47 @@ def test_a_landing_that_cannot_see_the_root_says_that_it_does_not_know(
         again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True, cleanup=False)
         assert (again["verdict"] == "ALREADY_APPLIED") == moved, again
         assert again["applied"] is not moved and git(repo, "rev-parse", "HEAD") == tip
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["unknown", "applied"])
+def test_a_note_that_cannot_be_written_does_not_take_the_answer_with_it(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    known: bool,
+) -> None:
+    repo = init(tmp_path / "repo")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    tip = commit(tmp_path / "feature", "b", "feature")
+    if not known:
+        _hook(repo, "git symbolic-ref HEAD refs/heads/fresh")
+    note = land._last_apply  # pyright: ignore[reportPrivateUsage]
+
+    def fails(*args: Any, **more: Any) -> bool:
+        if more.get("save"):
+            raise sqlite3.OperationalError("locked by another-agents-draft")
+        return note(*args, **more)
+
+    monkeypatch.chdir(repo)
+    typed = ["land", "topic", "--apply", "--keep", "--workspace", str(repo), "--json"]
+    capsys.readouterr()
+    with patch.object(land, "_last_apply", fails):
+        assert harness_cli.main(typed) == 3
+    said = capsys.readouterr()
+    assert "another-agents-draft" not in said.out + said.err
+    report = json.loads(said.out)
+    assert git(repo, "rev-parse", "main") == tip
+    assert "OperationalError" in report["apply_error"]
+    if known:
+        assert report["applied"] is True and report["landed_sha"] == tip
+        return
+    assert (report["verdict"], report["applied"]) == ("APPLY_UNKNOWN", None), report
+    assert report["candidate_sha"] == tip
+    assert report["apply_error"].endswith(
+        "The source and its migration numbers are as they were. This try could not be"
+        " noted (OperationalError), so the same landing can apply it again."
+    )
 
 
 @pytest.mark.parametrize("fails", ["the read", "the ancestry"])

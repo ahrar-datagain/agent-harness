@@ -160,8 +160,9 @@ they are. It prints the `git submodule update` command that brings them along.
 Where the root is decides the answer, never how the merge ended. If Git cannot say
 it, asked twice, the verdict is `APPLY_UNKNOWN`, `applied` is `null` in JSON, and
 the landing exits 3. It names the commit and prints the `git branch --contains`
-command that shows whether the root's branch holds it. It removes no source, closes
-no migration number and no item.
+command that shows whether the root's branch holds it. That says nothing about HEAD:
+it can stand on another branch, and has to be put back before anything is landed.
+The landing removes no source, closes no migration number and no item.
 
 `doctor --workspace . --fix` can remove unused branches and clean linked
 checkouts already contained in the cached line. Patch equivalence alone
