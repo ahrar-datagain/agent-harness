@@ -141,6 +141,12 @@ commit is not pushed yet, that the landing is not finished, that the close
 refused the item, or an error. With `--json` the same is in
 `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
 
+With `--work`, the item is judged for the tree that will stand on the root, not only
+for the source. Where the target has moved on, these are two trees: a rejection of
+either one refuses the landing before the root moves, and a pass for the source is no
+pass for the result. Re-chained migrations change the result once more. The preview
+says that it cannot know that tree, and the landing judges it before the root moves.
+
 Something else in the root can change at the same moment: a Git hook writes a
 file, or somebody edits one. A step after the commit can fail too. The commit
 is on the root all the same, so the landing says `APPLIED`, names what else

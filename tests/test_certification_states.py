@@ -3450,6 +3450,118 @@ def test_a_landing_is_refused_before_it_applies_where_the_other_repository_holds
     assert item["status"] not in ("landed", "done")
 
 
+def _onto_the_line(group: Path) -> tuple[str, str]:
+    """`feat` changes a file, and the line went on in another. Both together, for a moment."""
+    _a_branch_to_land(group)
+    api = group / "api"
+    # A replay is committed by whoever lands it.
+    _git(api, "config", "user.name", "Lead")
+    _git(api, "config", "user.email", "lead@example.org")
+    (api / "other.txt").write_text("the line went on")
+    _git(api, "add", "other.txt")
+    _git(api, "commit", "-qm", "another file")
+    line = _head(group)
+    _git(api, "checkout", "-q", "--detach")
+    _git(api, "merge", "-q", "--no-edit", "feat")
+    return line, receipts.git_tree_sha_for_commit(api, "HEAD") or ""
+
+
+@pytest.mark.parametrize("rejected", ["the result", "the source", "neither"])
+def test_a_landing_is_judged_for_the_tree_it_puts_on_the_root(
+    cfg: paths.HarnessPaths, group: Path, rejected: str
+) -> None:
+    line, combined = _onto_the_line(group)
+    api, now = group / "api", int(time.time())
+    if rejected == "the source":
+        _git(api, "checkout", "-q", "feat")
+    if rejected != "neither":
+        _review(cfg, group, TARGET, now, verdict="fail")
+    _git(api, "checkout", "-q", "main")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Together", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    for apply in (False, True):
+        report = land.land_branch(
+            cfg,
+            group,
+            WRITER,
+            "feat",
+            repo_rel="api",
+            work_id=wid,
+            apply=apply,
+            cleanup=False,
+        )
+        judged = report["completion_decision"]["certification"]["basis"]["trees"]
+        assert judged == {"api": combined}
+        if rejected == "neither":
+            assert report["ok"], report["reasons"]
+            continue
+        # Refused before the root moves, by the preview and by the landing.
+        assert report["verdict"] == "BLOCKED" and not report["applied"], report
+        assert [r for r in report["reasons"] if r.startswith("evaluation_rejected")]
+        assert _head(group) == line
+    if rejected == "neither":
+        assert report["applied"] and report["landed_tree_sha"] == combined
+
+
+def test_a_rejection_of_the_re_chained_result_refuses_before_the_root_moves(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api, folder = group / "api", "alembic/versions"
+    (api / folder).mkdir(parents=True)
+    for name, below in (("0001", None), ("0002", "0001"), ("0003", "0001")):
+        if name == "0002":
+            _git(api, "branch", "feat")
+        elif name == "0003":
+            _git(api, "checkout", "-q", "feat")
+        path = f"{folder}/{name}.py"
+        (api / path).write_text(f"revision={name!r}\ndown_revision={below!r}\n")
+        _git(api, "add", path)
+        _git(api, "commit", "-qm", name)
+    _git(api, "checkout", "-q", "main")
+    _git(api, "config", "user.name", "Lead")
+    _git(api, "config", "user.email", "lead@example.org")
+    files = [f"api/{folder}/0003.py"]
+    wid = work.start_work(
+        cfg, group, WRITER, title="Migration", offline=True, raw_files=files
+    )["item"]["id"]
+    line = _head(group)
+
+    def lands(**asked: Any) -> dict[str, Any]:
+        return land.land_branch(
+            cfg,
+            group,
+            WRITER,
+            "feat",
+            repo_rel="api",
+            work_id=wid,
+            cleanup=False,
+            **asked,
+        )
+
+    # The preview cannot know the files that re-chaining will write, and says so.
+    preview = lands()
+    assert preview["verdict"] == "NEEDS_RECHAIN", preview["reasons"]
+    (unknown,) = [w for w in preview["warnings"] if w.startswith("Re-chaining")]
+    assert (
+        f"Whether work {wid} can be closed by it is judged before the root" in unknown
+    )
+    assert f"git rebase {line}" in unknown
+    # What it makes was reviewed and rejected before, and is what a landing makes again.
+    made = lands(apply=True, rechain_migrations=True)
+    assert made["applied"], made
+    _review(cfg, group, files, int(time.time()), verdict="fail")
+    _git(api, "reset", "-q", "--hard", line)
+    refused = lands(apply=True, rechain_migrations=True)
+    assert (refused["verdict"], refused["applied"]) == ("BLOCKED", False), refused
+    assert refused["apply_error"].startswith(
+        "The item cannot be closed by the re-chained result: evaluation_rejected"
+    )
+    basis = refused["completion_decision"]["certification"]["basis"]
+    assert basis["trees"] == {"api": made["landed_tree_sha"]}
+    assert _head(group) == line
+
+
 def test_a_landing_finds_the_walkthrough_of_an_item_in_two_repositories(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:

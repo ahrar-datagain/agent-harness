@@ -265,6 +265,21 @@ def _replay(
     return parent
 
 
+def _named_tree(repo: Path, tree: str, parent: str) -> str:
+    """A commit with this tree, on no branch: what is judged by its tree is named by a commit."""
+    # It is nobody's work, and a preview asks for no name: the checkout can have none.
+    who = {
+        f"GIT_{role}_{what}": "harness"
+        for role in ("AUTHOR", "COMMITTER")
+        for what in ("NAME", "EMAIL")
+    }
+    said = ("-m", "What a landing would leave")
+    named = git(
+        repo, "commit-tree", tree, "-p", parent, *said, env={**os.environ, **who}
+    )
+    return named.decode().strip()
+
+
 def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -> str:
     """Prepare all replacement blobs together in a short-lived private index."""
     directories = sorted({str(Path(item["path"]).parent) for item in plan})
@@ -1358,6 +1373,25 @@ def land_branch(
         )
         warnings.extend(cast(list[str], visual_gate.get("warnings", [])))
 
+    def judged(commit: str) -> dict[str, Any]:
+        """Whether the item could be closed by this commit, before any deployment."""
+        return work.evaluate_completion_decision(
+            config,
+            ws,
+            actor,
+            work_id=work_id.strip(),
+            landed={repo_key: commit},
+            before_deployment=True,
+            require_proof=require_proof,
+            require_walkthrough=require_walkthrough,
+            require_evaluator=require_evaluator,
+            expected_environment=expected_environment,
+            expected_frontend_sha=expected_frontend_sha,
+            expected_backend_sha=expected_backend_sha,
+            expected_deployment_id=expected_deployment_id,
+            allow_cross_thread=True,
+        )
+
     completion_decision: dict[str, Any] | None = None
     missing_work_id_error = ""
     if require_proof and not work_id.strip():
@@ -1372,22 +1406,30 @@ def land_branch(
                 "to verify work-item completion proof."
             )
         else:
-            completion_decision = work.evaluate_completion_decision(
-                config,
-                ws,
-                actor,
-                work_id=work_id.strip(),
-                landed={repo_key: source_sha},
-                before_deployment=True,
-                require_proof=require_proof,
-                require_walkthrough=require_walkthrough,
-                require_evaluator=require_evaluator,
-                expected_environment=expected_environment,
-                expected_frontend_sha=expected_frontend_sha,
-                expected_backend_sha=expected_backend_sha,
-                expected_deployment_id=expected_deployment_id,
-                allow_cross_thread=True,
-            )
+            completion_decision = judged(source_sha)
+            if predicted_tree_sha and predicted_tree_sha != source_tree_sha:
+                # The close is about what stands on the root then, and that is another
+                # tree. A pass for the source says nothing about it. A refusal of
+                # the source stays one: whoever rejected it rejected what lands here.
+                at_source = completion_decision
+                completion_decision = judged(
+                    _named_tree(repo, predicted_tree_sha, target_sha)
+                )
+                if not at_source["ok"]:
+                    said = [*completion_decision["reasons"], *at_source["reasons"]]
+                    completion_decision = {
+                        **completion_decision,
+                        "ok": False,
+                        "reasons": list(dict.fromkeys(said)),
+                    }
+            if migrations["rechain_needed"]:
+                warnings.append(
+                    "Re-chaining writes other files, so the tree that will stand on the"
+                    f" root is not known yet. Whether work {work_id.strip()} can be"
+                    " closed by it is judged before the root moves. To know it now, run"
+                    f" git rebase {target_sha} in the source checkout, re-chain the"
+                    " migrations there and verify."
+                )
 
     # The decision asked for the walkthrough of the whole item. Asked again here, it
     # would be looked for in the landed repository alone.
@@ -1556,6 +1598,19 @@ def land_branch(
                         return _result(
                             state, "BLOCKED", "Source changed before apply. Retry."
                         )
+                    if completion_decision and candidate_tree != predicted_tree_sha:
+                        completion_decision = judged(candidate)
+                        if not completion_decision["ok"]:
+                            said = "; ".join(completion_decision["reasons"])
+                            return {
+                                **_result(
+                                    state,
+                                    "BLOCKED",
+                                    "The item cannot be closed by the re-chained"
+                                    f" result: {said}",
+                                ),
+                                "completion_decision": completion_decision,
+                            }
                     holds, remark = _advance(repo, state, candidate, original_edits)
                     if holds is None:
                         # Read only while HEAD is this commit, so it is true either way.
