@@ -8,9 +8,9 @@ The first run on a machine may be older than this module (made by a one-off scri
 no ``format`` row, its rows are ``move``, ``edit`` and ``restore``, and it keeps each project's notes under the
 name of Claude's folder for that project instead of a store id.
 
-This module also holds the two ways a file changes hands without anything being lost: `swap_in`, which puts new
-text at a name and hands back what stood there, and `put_back`, which returns a file to a name only if the name
-is free.
+This module also holds the ways a file changes hands without anything being lost: `swap_in`, which puts new text
+at a name and hands back what stood there, `put_back`, which returns a file to a name only if the name is free, and
+`drop`, which removes a file only while it is still the one that was seen.
 """
 
 import errno
@@ -23,7 +23,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, paths
+from harness_core import files, fs, paths
 from harness_core.clock import SYSTEM, Clock, filename_stamp
 from harness_core.errors import HarnessError
 from harness_core.memory.stores import Store
@@ -83,6 +83,22 @@ def aside_of(path: Path) -> Path:
     return path.with_name(f".{path.name}.replaced-{secrets.token_hex(8)}")
 
 
+def drop(path: Path, seen: os.stat_result, *, kept_as: Path | None = None) -> None:
+    """Remove the file at ``path`` through its folder's own handle, and only if it is still the file that was ``seen``.
+    ``kept_as`` is the other name of a file that was just given one."""
+    with fs.SafeDir.open(path.parent, root=path.parent) as folder:
+        folder.remove_file(path.name, seen, published=kept_as)
+
+
+def discard(aside: Path, sha: str) -> None:
+    """Remove a file that `swap_in` handed back and that is kept elsewhere, while it still holds what was kept. A
+    program that had it open may have saved into it since. It then stays, and both names are given."""
+    now, _, seen = digest(aside)
+    if now != sha:
+        raise HarnessError("memory_file_changed_twice", paths=[aside])
+    drop(aside, seen)
+
+
 def swap_in(
     path: Path,
     data: bytes,
@@ -105,12 +121,13 @@ def swap_in(
 
     aside = aside or aside_of(path)
     files.atomic_write(aside, data, mode=mode, replace=False)
+    ours = os.lstat(aside)
     if times_ns is not None:
         os.utime(aside, ns=times_ns)
     try:
         swap.exchange_back(aside, path)
     except OSError as exc:
-        os.unlink(aside)
+        drop(aside, ours)
         if exc.errno == errno.ENOENT:
             raise HarnessError(
                 "memory_note_not_found", detail={"reason": "no_such_note"}
@@ -124,7 +141,7 @@ def swap_in(
     if digest(aside)[0] != sha256(data):
         # Two saves by someone else within the same instant. Nothing is removed: both files stay.
         raise HarnessError("memory_file_changed_twice", paths=[path, aside])
-    os.unlink(aside)
+    drop(aside, ours)
     return None
 
 
@@ -145,7 +162,9 @@ def put_back(source: Path, target: Path) -> bool:
         ):
             return False
         os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
-    os.unlink(source)
+        drop(source, before)
+        return True
+    drop(source, os.lstat(target), kept_as=target)
     return True
 
 
@@ -291,10 +310,11 @@ class Run:
                 before.st_size,
                 before.st_mtime_ns,
             )
-            if not same or digest(target)[0] != sha256(data):
-                os.unlink(target)
+            arrived, _, copy = digest(target)
+            if not same or arrived != sha256(data):
+                drop(target, copy)
                 raise HarnessError("memory_note_changed", paths=[source]) from None
-            os.unlink(source)
+            drop(source, before)
         sha, size, _ = digest(target)
         return sha, size
 

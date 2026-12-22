@@ -198,9 +198,8 @@ def write(
     )
     if aside is None:
         raise HarnessError("memory_map_changed", paths=[path])
-    os.unlink(
-        aside
-    )  # a generated map, or a hand-written file that `kept` now holds byte for byte
+    # A generated map, or a hand-written file that `kept` now holds byte for byte.
+    archive.discard(aside, archive.sha256(current))
     return Written(True, named, kept)
 
 
@@ -242,7 +241,7 @@ def restore(
         aside = archive.swap_in(path, data, expect=archive.sha256(current), mode=0o644)
         if aside is None:
             raise HarnessError("memory_map_changed", paths=[path])
-        os.unlink(aside)
+        archive.discard(aside, archive.sha256(current))
     return latest
 
 

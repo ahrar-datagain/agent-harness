@@ -566,6 +566,10 @@ def _return(
     if sha != expect:
         result.left.append((str(path), "archived_copy_changed"))
         return
+    if here == expect:
+        # An undo that stopped between the two steps of putting it back. The archived copy can stay.
+        result.already += 1
+        return
     took_its_place = added.get(str(row["from"]))
     if here and not (took_its_place and here == took_its_place["sha256"]):
         result.left.append((str(path), "occupied"))
@@ -594,7 +598,7 @@ def _return(
             return
         aside_kept = run.free_slot(store, rel, "undone")
         run.take(aside, aside_kept)
-        os.unlink(source)  # its bytes now stand at the note's name, checked above
+        archive.drop(source, info)  # its bytes now stand at the note's name
         done.append({"op": "set_aside", "note": str(path), "kept": str(aside_kept)})
         result.set_aside.append((str(path), str(aside_kept)))
     else:

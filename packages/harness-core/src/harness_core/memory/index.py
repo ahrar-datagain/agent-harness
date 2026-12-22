@@ -239,6 +239,7 @@ class Index:
             if isinstance(exc, sqlite3.OperationalError):
                 raise  # busy or unwritable is not damage: never discard a cache another process is using
             for suffix in ("", "-wal", "-shm"):
+                # harness: allow-private-unlink Unreadable cache in the private memory state. The notes rebuild it.
                 Path(str(self.path) + suffix).unlink(missing_ok=True)
             self.rebuilt = True
             self._db = self._open()

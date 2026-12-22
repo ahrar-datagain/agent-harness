@@ -207,9 +207,13 @@ class SafeDir:
                 os.close(stack.pop()[0].fd)
 
     def remove_file(
-        self, name: str, expected: os.stat_result, *, published: str | None = None
+        self,
+        name: str,
+        expected: os.stat_result,
+        *,
+        published: str | Path | None = None,
     ) -> None:
-        """Only atomic publication may leave two names for the same temporary file."""
+        """Only atomic publication may leave two names for the same file: another name here, or a whole path."""
         current = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
         path = self.path / name
         _check(
@@ -219,13 +223,18 @@ class SafeDir:
             path,
         )
         if current.st_nlink != 1:
+            elsewhere = isinstance(published, Path) and published.is_absolute()
             _check(
                 current.st_nlink == 2
                 and published is not None
-                and published != name
+                and published not in (name, path)
                 and os.path.samestat(
                     current,
-                    os.stat(_name(published), dir_fd=self.fd, follow_symlinks=False),
+                    os.stat(
+                        published if elsewhere else _name(str(published)),
+                        dir_fd=self.fd,
+                        follow_symlinks=False,
+                    ),
                 ),
                 path,
             )
