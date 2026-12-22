@@ -1782,6 +1782,123 @@ def test_a_landing_that_moved_a_submodule_prints_the_commands_that_finish_it(
     assert status == "landed"
 
 
+@pytest.mark.parametrize("how", ["source", "ff-only", "source on the line"])
+@pytest.mark.parametrize("moved", [True, False], ids=["moved", "refused"])
+def test_a_landing_that_cannot_see_the_root_says_that_it_does_not_know(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+    moved: bool,
+) -> None:
+    repo = init(tmp_path / "repo")
+    folder = "alembic/versions"
+    (repo / folder).mkdir(parents=True)
+    commit(repo, f"{folder}/0001.py", "revision='0001'\ndown_revision=None")
+    git(repo, "update-ref", LINE, "HEAD")
+    slot = locks.allocate_migration(cfg, repo, ACTOR)["revision"]
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    tip = commit(
+        topic, f"{folder}/{slot}.py", f"revision='{slot}'\ndown_revision='0001'"
+    )
+    if how != "source":
+        git(repo, "update-ref", LINE, tip)
+    # HEAD names a branch without a commit, whatever became of the root's own branch.
+    away = "git symbolic-ref HEAD refs/heads/fresh"
+    hooks = repo / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    run = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def refused(
+        where: Path, args: list[str], *, timeout: int = 15
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "merge":
+            subprocess.run(["sh", "-c", away], cwd=repo, check=True, timeout=8)
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return run(where, args, timeout=timeout)
+
+    if moved:
+        _hook(repo, away)
+    monkeypatch.chdir(repo)
+    typed = ["land", "--ff-only"] if how == "ff-only" else ["land", "topic"]
+    typed += ["--apply", "--workspace", str(repo)]
+    asked = ["--work", "LOCAL-mine"] if how == "source" else []
+    if asked:
+        work.start_work(cfg, repo, ACTOR, title="Mine", offline=True, raw_files=["a"])
+        with work.open_db(cfg, repo, write=True) as db:
+            db.execute("UPDATE work_items SET id='LOCAL-mine'")
+    capsys.readouterr()
+    with patch.object(land, "_run_git", run if moved else refused):
+        assert harness_cli.main([*typed, *asked]) == 3
+    said = capsys.readouterr().out
+    look = f"git -C {repo} branch --contains {tip}"
+    told = (
+        f"The root may have moved to commit {tip}, and Git could not say. This lists"
+        f" each branch that holds it: `{look}`. If main is among them, it is applied: do"
+        " not re-apply."
+    )
+    if how == "source":
+        told += (
+            " The source and its migration numbers are as they were. Work LOCAL-mine is"
+            " still open."
+        )
+    assert said == f"repo APPLY_UNKNOWN {told}\n"
+    # The command it prints answers the question, also while HEAD names nothing.
+    listed = (
+        git(repo, *shlex.split(look)[3:]).replace("+", " ").replace("*", " ").split()
+    )
+    assert ("main" in listed) == moved
+    # Nothing that rests on the answer was done.
+    assert topic.is_dir() and git(repo, "branch", "--list", "topic")
+    assert [m["revision"] for m in locks.list_migrations(cfg, repo)] == [slot]
+    if how == "source":
+        # With the root in place again, the same landing knows.
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True, cleanup=False)
+        assert (again["verdict"] == "ALREADY_APPLIED") == moved, again
+        assert again["applied"] is not moved and git(repo, "rev-parse", "HEAD") == tip
+
+
+@pytest.mark.parametrize("fails", ["the read", "the ancestry"])
+def test_git_is_asked_twice_before_a_landing_says_it_does_not_know(
+    cfg: paths.HarnessPaths, tmp_path: Path, fails: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    tip = commit(tmp_path / "feature", "b", "feature")
+    run, read = land._run_git, parity.read  # pyright: ignore[reportPrivateUsage]
+    merged: list[bool] = []
+
+    def merge(
+        where: Path, args: list[str], *, timeout: int = 15
+    ) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["merge-base", "--is-ancestor"] and fails == "the ancestry":
+            if merged and merged.pop():
+                return subprocess.CompletedProcess(args, 128, "", "")
+        done = run(where, args, timeout=timeout)
+        if args[0] == "merge":
+            if fails == "the ancestry":
+                git(repo, "commit", "-q", "--allow-empty", "-m", "somebody's")
+            merged.append(True)
+            raise subprocess.TimeoutExpired("git", timeout)
+        return done
+
+    def once(where: Path, *args: str, **more: Any) -> bytes:
+        if args[0] == "rev-parse" and fails == "the read" and merged:
+            merged.pop()
+            raise LeakError("leak_git_failed", rule="G.2")
+        return read(where, *args, **more)
+
+    with patch.object(land, "_run_git", merge), patch.object(parity, "read", once):
+        report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert not merged and report["applied"] is True, report
+    assert report["landed_sha"] == tip
+    assert "Git was stopped after 60 seconds." in report["apply_error"]
+    assert git(repo, "merge-base", tip, "HEAD") == tip
+
+
 @pytest.mark.parametrize("how", ["ff-only", "source on the line"])
 def test_a_root_that_caught_up_says_so_whatever_else_changed(
     cfg: paths.HarnessPaths, tmp_path: Path, how: str

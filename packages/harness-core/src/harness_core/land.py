@@ -753,11 +753,21 @@ def _preserved(repo: Path, before: Edits) -> bool:
     return not _disturbed(repo, before)
 
 
-def _holds(repo: Path, commit: str, tip: str) -> bool:
-    return (
-        commit == tip
-        or _run_git(repo, ["merge-base", "--is-ancestor", tip, commit]).returncode == 0
-    )
+def _root_holds(repo: Path, tip: str) -> tuple[bool | None, str]:
+    """Whether the root holds this commit, and the commit it is at. None is "Git did not say"."""
+    for _ in range(2):
+        try:
+            head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
+            at = head.decode().strip()
+            if at == tip:
+                return True, at
+            # One is Git's no. Any other status is a question it could not answer.
+            said = _run_git(repo, ["merge-base", "--is-ancestor", tip, at]).returncode
+            if said in (0, 1):
+                return said == 0, at
+        except HarnessError, OSError, UnicodeError, subprocess.SubprocessError:
+            continue
+    return None, ""
 
 
 def _named(names: list[str]) -> str:
@@ -825,12 +835,13 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
 
 def _advance(
     repo: Path, state: dict[str, Any], tip: str, before: Edits
-) -> tuple[bool, str]:
+) -> tuple[bool | None, str]:
     """One final ref and edit check followed by one non-forcing root update.
 
     Whether the root holds `tip` now, and what there is to say about it. Where it does
     not, that is the refusal. Where it does, it is what else changed: nothing after
-    the root has moved can turn the answer into a refusal.
+    the root has moved can turn the answer into a refusal. None is neither: Git could
+    not say where the root is, and how the merge ended is no answer to that.
     """
     if error := _root_error(repo, state):
         return False, error
@@ -843,33 +854,37 @@ def _advance(
     if tip == state["head_oid"]:
         return True, ""
     said: list[str] = []
-    merged = holds = False
     try:
         merge = ["merge", "--ff-only", "--no-overwrite-ignore", tip]
-        merged = holds = _run_git(repo, merge, timeout=60).returncode == 0
+        merged = _run_git(repo, merge, timeout=60).returncode == 0
     except subprocess.TimeoutExpired:
+        merged = False
         said.append("Git was stopped after 60 seconds.")
+    holds, head = _root_holds(repo, tip)
+    if holds is None:
+        look = shlex.join(["git", "-C", str(repo), "branch", "--contains", tip])
+        said.append(
+            f"The root may have moved to commit {tip}, and Git could not say. This lists"
+            f" each branch that holds it: `{look}`. If {state['branch']} is among them, it"
+            " is applied: do not re-apply."
+        )
+        return None, " ".join(said)
+    if not holds:
+        said.append(
+            f"Somebody else moved the root to {head[:12]} meanwhile, which does not"
+            " hold the commit."
+            if merged or head != state["head_oid"]
+            else "Fast-forward refused."
+        )
+        return False, " ".join([*said, "Inspect with checkout-audit."])
+    if said:
+        # The hooks of a merge run after the root has moved.
+        said.append("A Git hook may still be running.")
+    if head != tip:
+        said.append(f"The root has moved on to {head[:12]}, which holds it.")
     try:
-        # How the command ended does not say what it did. Where the root is does.
-        head = parity.read(repo, "rev-parse", "HEAD").decode().strip()
-        holds = _holds(repo, head, tip)
-        if not holds:
-            said.append(
-                f"Somebody else moved the root to {head[:12]} meanwhile, which does not"
-                " hold the commit."
-                if merged or head != state["head_oid"]
-                else "Fast-forward refused."
-            )
-            return False, " ".join([*said, "Inspect with checkout-audit."])
-        if said:
-            # The hooks of a merge run after the root has moved.
-            said.append("A Git hook may still be running.")
-        if head != tip:
-            said.append(f"The root has moved on to {head[:12]}, which holds it.")
         said += _beside(repo, state, tip, before)
     except (HarnessError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
-        if not holds:
-            raise
         said.append(
             f"The root could not be checked afterwards ({_reason(exc)})."
             " Inspect with checkout-audit."
@@ -877,11 +892,21 @@ def _advance(
     return True, " ".join(said)
 
 
+def _unknown(state: dict[str, Any], said: str) -> dict[str, Any]:
+    """The report where nobody can tell whether the root moved. `applied` is neither."""
+    return {
+        **_result(state, "APPLY_UNKNOWN", said),
+        "applied": None,
+        # What it was before is no base for a push.
+        "push_command": "",
+    }
+
+
 def _reason(exc: Exception) -> str:
     return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
 
 
-def _catch_up(repo: Path, state: dict[str, Any]) -> tuple[bool, str]:
+def _catch_up(repo: Path, state: dict[str, Any]) -> tuple[bool | None, str]:
     """Bring a root that is behind to its cached line. Its answer is `_advance`'s."""
     if state["behind"] and (error := _overlap(repo, state)):
         return False, error
@@ -906,6 +931,8 @@ def fast_forward(
     )
     if not error:
         holds, error = _catch_up(repo, state)
+        if holds is None:
+            return _unknown(state, error)
         moved = holds and bool(state["behind"])
     after = _state(config, workspace, repo)
     error = error or _changed_refs(after)
@@ -1491,6 +1518,8 @@ def land_branch(
                     return _result(state, "BLOCKED", error)
                 if not ahead:
                     holds, remark = _catch_up(repo, state)
+                    if holds is None:
+                        return _unknown(state, remark)
                     if not holds:
                         return _result(state, "BLOCKED", remark)
                 else:
@@ -1528,6 +1557,26 @@ def land_branch(
                             state, "BLOCKED", "Source changed before apply. Retry."
                         )
                     holds, remark = _advance(repo, state, candidate, original_edits)
+                    if holds is None:
+                        # Read only while HEAD is this commit, so it is true either way.
+                        _last_apply(
+                            config,
+                            ws,
+                            repo,
+                            source,
+                            candidate,
+                            source_sha,
+                            save=True,
+                            branch=local_source["branch"] if local_source else "",
+                            checkout=cleanup_wt,
+                        )
+                        kept = "The source and its migration numbers are as they were."
+                        if work_id.strip():
+                            kept += f" Work {work_id.strip()} is still open."
+                        return {
+                            **_unknown(state, f"{remark} {kept}"),
+                            "candidate_sha": candidate,
+                        }
                     if not holds:
                         return _result(state, "BLOCKED", remark)
                     landed_sha = candidate

@@ -151,6 +151,12 @@ A landing moves the pointer of a submodule and leaves the submodule's files as
 they are. It prints the `git submodule update` command that brings them along.
 `--ff-only --apply` answers `FAST_FORWARDED` in these cases, and exits 3 too.
 
+Where the root is decides the answer, never how the merge ended. If Git cannot say
+it, asked twice, the verdict is `APPLY_UNKNOWN`, `applied` is `null` in JSON, and
+the landing exits 3. It names the commit and prints the `git branch --contains`
+command that shows whether the root's branch holds it. It removes no source, closes
+no migration number and no item.
+
 `doctor --workspace . --fix` can remove unused branches and clean linked
 checkouts already contained in the cached line. Patch equivalence alone
 does not permit automatic deletion. Review retained content, claims and
