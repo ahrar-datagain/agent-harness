@@ -178,6 +178,19 @@ def _standing(held: Receipt, obj: ownership.Identity | None) -> Record:
     return "current" if held.identity.copy_id is not None else "equal_unproven"
 
 
+def _named(written: Path) -> Path:
+    """The place a link's text names, found as the system finds it.
+
+    Every step before the last is followed, and ``..`` goes up from where a
+    step led. Tidying a path by its letters is not that: after a step that is a
+    link it names another place. The last name is kept as written, so a place
+    that is itself a link can be told from the place it leads on to.
+    """
+    if written.name in ("", ".."):
+        return Path(os.path.realpath(written))
+    return Path(os.path.realpath(written.parent)) / written.name
+
+
 def _plain(name: str) -> bool:
     try:
         safe_name(name, what="skill")
@@ -271,22 +284,24 @@ class _Survey:
             and where == found.root / "skills" / name
         )
 
-    def named_place(self, target: Path) -> tuple[Path | None, str | None]:
+    def named_place(self, written: Path) -> tuple[Path | None, str | None]:
         """The folder a recorded link's text names, or why nothing there is read.
 
-        A record names a link by its text, so it vouches for the place the text
-        names and not for wherever that place leads on to. The tree the text
-        names may itself be reached through links: its root, the folder above
-        ``skills``, is resolved once. Below the root, ``skills`` and the skill's
-        folder must be the folders themselves.
+        ``written`` is the text as the system reads it, from the link's own
+        folder. A record names a link by its text, so it vouches for the place
+        the text names and not for wherever that place leads on to. The tree
+        the text names may itself be reached through links: its root, the
+        folder above ``skills``, is found as the system finds it and resolved
+        once. Below the root, ``skills`` and the skill's folder must be the
+        folders themselves.
         """
         tree_root = (
-            target.parent.parent if target.parent.name == "skills" else target.parent
+            written.parent.parent if written.parent.name == "skills" else written.parent
         )
         if tree_root not in self.roots:
             self.roots[tree_root] = Path(os.path.realpath(tree_root))
         at = self.roots[tree_root]
-        for part in target.relative_to(tree_root).parts:
+        for part in written.relative_to(tree_root).parts:
             at = at / part
             if os.path.islink(at):
                 return None, "skill_target_relinked"
@@ -295,7 +310,7 @@ class _Survey:
     def origin(
         self,
         where: Path,
-        target: Path,
+        written: Path,
         name: str,
         text: str,
         held: Receipt | None,
@@ -303,8 +318,8 @@ class _Survey:
     ) -> tuple[Kind, str | None, str | None, Path | None]:
         """Where a link comes from, decided before anything it leads to is opened.
 
-        ``where`` is the place the link finally leads to and ``target`` the
-        place its text names. Returns the kind, the bundle's digest, for a link
+        ``where`` is the place the link finally leads to and ``written`` its
+        text as the system reads it. Returns the kind, the bundle's digest, for a link
         that is not read the reason, and the folder to read if there is one. A
         release link leads into a verified bundle of the store. A checkout link
         is one that a record for this very destination names by its text, or one
@@ -313,8 +328,11 @@ class _Survey:
         """
         release_id = self.bundle_of(where, name)
         if release_id is not None:
-            # A bundle that is gone is named by the link's text alone. Nothing is read.
-            issue = self.shipped_by(release_id, name) if present else None
+            # A bundle that is gone altogether is named by the link's text alone.
+            # While the bundle is there its manifest is asked, also for a link
+            # whose own folder in it is missing.
+            there = present or os.path.lexists(self.store.root(release_id))
+            issue = self.shipped_by(release_id, name) if there else None
             if issue is None:
                 return "release_link", release_id, None, where
             return "other_link", None, issue, None
@@ -322,13 +340,13 @@ class _Survey:
             # Another listed folder's own entry. Under this skill's name it is a
             # placement the listing compares in its own right.
             return "other_link", None, None, where if where.name == name else None
-        if target.name == name and held is not None:
+        if written.name == name and held is not None:
             if held.identity.target == text or (
                 held.pending is not None
                 and held.pending.old is not None
                 and held.pending.old.target == text
             ):
-                at, issue = self.named_place(target)
+                at, issue = self.named_place(written)
                 return "checkout_link", None, issue, at
         if self.previewed(where, name):
             return "checkout_link", None, None, where
@@ -423,12 +441,18 @@ class _Survey:
         elif obj is None:
             kind = "missing"
         elif obj.target is not None:
-            target = Path(os.path.normpath(folder / obj.target))
+            written = folder / obj.target
+            target = _named(written)
             resolved = Path(os.path.realpath(dest.path))
             real = resolved if os.path.lexists(resolved) else None
             kind, release_id, unread, at = self.origin(
-                real or target, target, name, obj.target, receipt, real is not None
+                real or target, written, name, obj.target, receipt, real is not None
             )
+            if at is not None and real is not None and at != real:
+                # The folder compared is exactly the folder the link leads to.
+                # The two were looked up apart. Where they disagree, something
+                # changed between the looks, and neither place is opened.
+                at, unread = None, "skill_tree_changed"
         elif obj.mode == "copy":
             real = at = dest.path
             kind = (
@@ -451,7 +475,7 @@ class _Survey:
         elif kind == "other":
             match, reason = "not_compared", "skill_tree_type"
         elif real is None:
-            match = "target_missing"
+            match, reason = "target_missing", unread
         elif at is None:
             # Not ours to open, and the reason says why.
             match, reason = "not_compared", unread or "skill_target_foreign"

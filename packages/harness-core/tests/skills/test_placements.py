@@ -564,6 +564,122 @@ def test_a_record_vouches_for_the_place_its_text_names_and_no_further(
     assert not {path for path in read if moved in path.parents}
 
 
+def relink(world: World, home: skills.Home, name: str, text: str) -> Path:
+    """Replace a placed link by one with another text, and make its record name that text."""
+    link = home.skills_dir.resolve() / name
+    link.unlink()
+    link.symlink_to(text)
+    placed = ownership.identify(link)
+    assert placed is not None
+    dest = world.dest(home, name)
+    dest.receipt.write_text(
+        json.dumps(
+            ownership.Receipt(
+                dest.key, name, placed, world.pin, 1, None, True
+            ).document()
+        )
+    )
+    dest.receipt.chmod(0o600)
+    return link
+
+
+def test_the_place_a_text_names_is_found_as_the_system_finds_it(world: World) -> None:
+    """`..` after a link goes up from where the link led, not from where the link lies."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    box = home.skills_dir.resolve().parent.parent
+    # The text is `../../hop/../skills/example` and `hop` is a link to a folder elsewhere.
+    # Tidied by its letters that reads `<box>/skills/example`. The system goes elsewhere.
+    elsewhere = world.base / "elsewhere"
+    (elsewhere / "deep").mkdir(parents=True)
+    led_to = elsewhere / "skills/example"
+    shutil.copytree(world.checkout / "skills/example", led_to)
+    (box / "hop").symlink_to(elsewhere / "deep")
+    link = relink(world, home, "example", "../../hop/../skills/example")
+    assert Path(os.path.realpath(link)) == led_to
+
+    # Nothing lies where the letters point: the link is live and is compared where it leads.
+    row = rows(world.list(home))["linked", "example"]
+    assert facts(row) == ("checkout_link", "match", None, "equal_unproven")
+    assert row.target == row.resolves_to == led_to
+
+    # A folder that matches the release lies where the letters point, and the
+    # folder the link leads to has other content. Only the second is the placement.
+    decoy = box / "skills/example"
+    shutil.copytree(world.checkout / "skills/example", decoy)
+    (led_to / "SKILL.md").write_text("Something else.\n")
+    result, read = reads(world, home)
+    row = rows(result)["linked", "example"]
+    assert facts(row)[:2] == ("checkout_link", "differs")
+    assert row.target == row.resolves_to == led_to
+    assert not {path for path in read if decoy in path.parents}
+
+
+def test_the_folder_compared_is_exactly_the_folder_the_link_leads_to(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The place found from the text and the place the link leads to are looked up apart.
+
+    Where the two do not agree, something changed between the looks or one of
+    them is wrong. Neither folder is opened then.
+    """
+    home = world.home("linked")
+    world.from_checkout(home)
+    link = home.skills_dir.resolve() / "example"
+    third = world.base / "third/skills/example"
+    shutil.copytree(world.checkout / "skills/example", third)
+    real_realpath = os.path.realpath
+
+    def another(path: object, **kwargs: object) -> str:
+        if Path(os.fspath(path)) == link:  # type: ignore[arg-type]
+            return str(third)
+        return real_realpath(path, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "realpath", another)
+        result, read = reads(world, home)
+    row = rows(result)["linked", "example"]
+    assert facts(row)[:3] == ("checkout_link", "not_compared", "skill_tree_changed")
+    assert not {
+        path
+        for path in read
+        if third in path.parents or world.checkout / "skills/example" in path.parents
+    }
+    assert facts(rows(result)["linked", "second"])[:2] == ("checkout_link", "match")
+
+
+def test_a_broken_link_into_a_bundle_that_does_not_list_the_skill_is_no_release_link(
+    world: World,
+) -> None:
+    home = world.home("mine")
+    home.skills_dir.mkdir(parents=True)
+    older = world.base / "older"
+    shutil.copytree(world.root / "skills/example", older / "skills/example")
+    earlier = seal(older)
+    bundle.emit(older, world.store, revision="b" * 40, pin=earlier)
+    inside = world.store.root(earlier) / "skills"
+    # The bundle is there and verified. It lists neither name, and neither folder exists.
+    (home.skills_dir / "second").symlink_to(inside / "second")
+    (home.skills_dir / "ghost").symlink_to(inside / "ghost")
+    # A bundle that is gone altogether is still named by the link's text alone.
+    gone = world.store.releases / ("0" * 64) / "skills/example"
+    (home.skills_dir / "example").symlink_to(gone)
+    result = world.list(home)
+    found = rows(result)
+    row = found["mine", "second"]
+    assert (facts(row), row.release_id) == (
+        ("other_link", "target_missing", "skill_not_in_bundle", "none"),
+        None,
+    )
+    assert ("mine", "ghost") not in found
+    row = found["mine", "example"]
+    assert (facts(row), row.release_id) == (
+        ("release_link", "target_missing", None, "none"),
+        "0" * 64,
+    )
+    assert (result.homes[0].placements, result.homes[0].unnamed) == (2, 1)
+
+
 def test_a_tree_reached_through_a_linked_parent_is_still_compared(
     world: World,
 ) -> None:
@@ -577,8 +693,7 @@ def test_a_tree_reached_through_a_linked_parent_is_still_compared(
     world.checkout.symlink_to(disk / "checkout")
     row = rows(world.list(home))["linked", "example"]
     assert facts(row) == ("checkout_link", "match", None, "equal_unproven")
-    assert row.target == world.checkout / "skills/example"
-    assert row.resolves_to == disk / "checkout/skills/example"
+    assert row.target == row.resolves_to == disk / "checkout/skills/example"
 
     # A folder above the root becomes a link, and the agent's folder is itself one.
     inner = world.base / "area/tree"

@@ -91,7 +91,10 @@ that placement names it, or if it leads into the tree given with
 `--release-root`. Every other link is shown as a link elsewhere with its path
 and is not opened. A record names a link by its text, so the folder that text
 names is the one compared: if it has since become a link to somewhere else,
-the row says so and nothing there is opened. An older record made with the
+the row says so and nothing there is opened. The folder above `skills` in that
+text is the tree's own folder: it may be reached through a link and is then
+followed, so only `skills` and the skill's folder below it have to be the
+folders themselves. An older record made with the
 `--releases-root` option is listed as a link into a checkout and compared that
 way.
 
