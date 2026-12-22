@@ -1,5 +1,6 @@
 """The read-only inventory: every kind of placement, no write, and a fixed amount of work per home."""
 
+import errno
 import hashlib
 import json
 import os
@@ -296,6 +297,7 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
         "skill": "EXAMPLE",
         "kind": "release_link",
         "target": "example",
+        "link_text": "example",
         "resolves_to": "example",
         "release_id": world.pin,
         "bundle": "match",
@@ -314,10 +316,19 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
 def reads(
     world: World, *homes: skills.Home, reference: bundle.Reference | None = None
 ) -> tuple[placements.Inventory, set[Path]]:
-    """One listing, and every file it read."""
-    with mock.patch.object(tree, "read", wraps=tree.read) as read:
+    """One listing, and every file it read, by where the file really is."""
+    seen: set[Path] = set()
+    real = tree.read
+
+    def read(path: Path, *args: Any, at: int | None = None, **kwargs: Any) -> bytes:
+        seen.add(Path(path) if at is None else _where(at) / path)
+        if at is None:
+            return real(path, *args, **kwargs)
+        return real(path, *args, at=at, **kwargs)
+
+    with mock.patch.object(tree, "read", read):
         result = world.list(*homes, reference=reference)
-    return result, {Path(call.args[0]) for call in read.call_args_list}
+    return result, seen
 
 
 def test_what_a_link_leads_to_is_identified_before_it_is_opened(world: World) -> None:
@@ -601,7 +612,9 @@ def test_the_place_a_text_names_is_found_as_the_system_finds_it(world: World) ->
     # Nothing lies where the letters point: the link is live and is compared where it leads.
     row = rows(world.list(home))["linked", "example"]
     assert facts(row) == ("checkout_link", "match", None, "equal_unproven")
-    assert row.target == row.resolves_to == led_to
+    assert row.text == "../../hop/../skills/example"
+    assert row.target == home.skills_dir.resolve() / row.text
+    assert row.resolves_to == led_to
 
     # A folder that matches the release lies where the letters point, and the
     # folder the link leads to has other content. Only the second is the placement.
@@ -611,41 +624,8 @@ def test_the_place_a_text_names_is_found_as_the_system_finds_it(world: World) ->
     result, read = reads(world, home)
     row = rows(result)["linked", "example"]
     assert facts(row)[:2] == ("checkout_link", "differs")
-    assert row.target == row.resolves_to == led_to
+    assert row.resolves_to == led_to
     assert not {path for path in read if decoy in path.parents}
-
-
-def test_the_folder_compared_is_exactly_the_folder_the_link_leads_to(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The place found from the text and the place the link leads to are looked up apart.
-
-    Where the two do not agree, something changed between the looks or one of
-    them is wrong. Neither folder is opened then.
-    """
-    home = world.home("linked")
-    world.from_checkout(home)
-    link = home.skills_dir.resolve() / "example"
-    third = world.base / "third/skills/example"
-    shutil.copytree(world.checkout / "skills/example", third)
-    real_realpath = os.path.realpath
-
-    def another(path: object, **kwargs: object) -> str:
-        if Path(os.fspath(path)) == link:  # type: ignore[arg-type]
-            return str(third)
-        return real_realpath(path, **kwargs)  # type: ignore[arg-type]
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os.path, "realpath", another)
-        result, read = reads(world, home)
-    row = rows(result)["linked", "example"]
-    assert facts(row)[:3] == ("checkout_link", "not_compared", "skill_tree_changed")
-    assert not {
-        path
-        for path in read
-        if third in path.parents or world.checkout / "skills/example" in path.parents
-    }
-    assert facts(rows(result)["linked", "second"])[:2] == ("checkout_link", "match")
 
 
 def test_a_broken_link_into_a_bundle_that_does_not_list_the_skill_is_no_release_link(
@@ -693,7 +673,8 @@ def test_a_tree_reached_through_a_linked_parent_is_still_compared(
     world.checkout.symlink_to(disk / "checkout")
     row = rows(world.list(home))["linked", "example"]
     assert facts(row) == ("checkout_link", "match", None, "equal_unproven")
-    assert row.target == row.resolves_to == disk / "checkout/skills/example"
+    assert row.target == world.checkout / "skills/example"
+    assert row.resolves_to == disk / "checkout/skills/example"
 
     # A folder above the root becomes a link, and the agent's folder is itself one.
     inner = world.base / "area/tree"
@@ -1071,10 +1052,10 @@ def test_a_home_changing_under_the_listing_and_an_entry_that_cannot_be_read(
     world.from_release(home)
     real_identify = ownership.identify
 
-    def identify(path: Path) -> ownership.Identity | None:
+    def identify(path: Path, *, dir_fd: int | None = None) -> ownership.Identity | None:
         if path.name == "second":
             raise PermissionError(13, "denied")
-        return real_identify(path)
+        return real_identify(path, dir_fd=dir_fd)
 
     with monkeypatch.context() as patch:
         patch.setattr(placements, "identify", identify)
@@ -1088,8 +1069,8 @@ def test_a_home_changing_under_the_listing_and_an_entry_that_cannot_be_read(
     )
 
     # An entry that goes after the pass named it is simply not there any more.
-    def vanished(path: Path) -> ownership.Identity | None:
-        return None if path.name == "second" else real_identify(path)
+    def vanished(path: Path, *, dir_fd: int | None = None) -> ownership.Identity | None:
+        return None if path.name == "second" else real_identify(path, dir_fd=dir_fd)
 
     with monkeypatch.context() as patch:
         patch.setattr(placements, "identify", vanished)
@@ -1495,3 +1476,717 @@ def test_a_bounded_comparison_agrees_with_a_full_one_inside_the_allowance(
 def test_the_allowance_counts_each_file_and_each_folder_that_holds_one() -> None:
     assert tree.allowance(["SKILL.md", "a/b/c.md", "a/d.md"]) == 3 + 2
     assert tree.allowance([]) == 0
+
+
+# --- where a link leads is the system's answer; the folder compared is proved by handles ------------------------
+
+
+def _where(fd: int) -> Path:
+    """Where an open descriptor really is, as the system says."""
+    if sys.platform == "darwin":
+        import fcntl
+
+        found = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(found.rstrip(b"\0")))
+    return Path(os.readlink(f"/proc/self/fd/{fd}"))
+
+
+@contextmanager
+def opening() -> Generator[list[Path]]:
+    """Every folder and file opened inside the block, by where it really is."""
+    seen: list[Path] = []
+    real = os.open
+
+    def open_(
+        path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        fd = real(path, flags, mode, dir_fd=dir_fd)
+        seen.append(_where(fd))
+        return fd
+
+    with mock.patch.object(os, "open", open_):
+        yield seen
+
+
+def inside(seen: list[Path], folder: Path) -> list[Path]:
+    """What was opened at or below a folder."""
+    real = Path(os.path.realpath(folder))
+    return [path for path in seen if path == real or real in path.parents]
+
+
+def record(
+    world: World, home: skills.Home, name: str, *, old: str | None = None
+) -> None:
+    """The record the harness would hold for the link that is in the home now."""
+    dest = world.dest(home, name)
+    placed = ownership.identify(dest.path)
+    assert placed is not None
+    world.state.mkdir(mode=0o700, exist_ok=True)
+    dest.private.mkdir(mode=0o700, exist_ok=True)
+    pending = None
+    if old is not None:
+        pending = ownership.Pending(
+            replace(placed, target=old), "stage", False, world.pin
+        )
+    dest.receipt.write_text(
+        json.dumps(
+            ownership.Receipt(
+                dest.key, name, placed, world.pin, 1, pending, True
+            ).document()
+        )
+    )
+    dest.receipt.chmod(0o600)
+
+
+def link(
+    world: World, home: skills.Home, name: str, text: str | Path, *, known: bool = True
+) -> Path:
+    """A link with this text in a home, recorded as the harness records one unless ``known`` is false."""
+    home.skills_dir.mkdir(parents=True, exist_ok=True)
+    made = home.skills_dir / name
+    if os.path.lexists(made):
+        made.unlink()
+    made.symlink_to(text)
+    if known:
+        record(world, home, name)
+    return made
+
+
+def tree_of(world: World, root: Path, text: str | None = None) -> Path:
+    """A tree with the release's ``example`` skill, or with other text in it."""
+    shutil.copytree(world.root / "skills/example", root / "skills/example")
+    if text is not None:
+        (root / "skills/example/SKILL.md").write_text(text)
+    return root
+
+
+def judged(
+    world: World, home: skills.Home, name: str = "example"
+) -> tuple[placements.Placement, list[Path]]:
+    with opening() as seen:
+        result = world.list(home)
+    return rows(result)[home.provider, name], seen
+
+
+def test_a_link_the_system_cannot_follow_is_never_read_as_matching(
+    world: World,
+) -> None:
+    """A folder that matches the release lies where the letters of the text point. The system finds nothing."""
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "repo")
+    (repo / "regfile").write_text("not a folder")
+    chain = repo
+    for number in range(45):
+        hop = world.base / f"hop-{number}"
+        hop.symlink_to(chain)
+        chain = hop
+    cases: dict[str, tuple[str, str | None]] = {
+        f"{repo}/missing/../skills/example": ("target_missing", None),
+        f"{repo}/regfile/../skills/example": ("target_missing", "skill_target_path"),
+        f"{chain}/skills/example": ("target_missing", "skill_target_loop"),
+        "/" + "a" * 260 + "/skills/example": ("target_missing", "skill_target_path"),
+    }
+    for text, (match, reason) in cases.items():
+        made = link(world, home, "example", text)
+        with pytest.raises(OSError):
+            os.stat(made)
+        row, seen = judged(world, home)
+        assert facts(row)[:3] == ("checkout_link", match, reason), text
+        assert (row.text, row.resolves_to) == (text, None), text
+        assert not inside(seen, repo), text
+
+    # Three links in a row are within what the system follows, and so is the comparison.
+    made = link(world, home, "example", world.base / "hop-2/skills/example")
+    row, seen = judged(world, home)
+    assert facts(row)[:3] == ("checkout_link", "match", None)
+    assert row.resolves_to == repo / "skills/example"
+
+
+def test_loops_and_texts_that_name_no_skill_folder_are_reported_and_not_opened(
+    world: World,
+) -> None:
+    home = world.home("mine")
+    folder = home.skills_dir
+    repo = tree_of(world, world.base / "repo")
+    (world.base / "a").symlink_to(world.base / "b")
+    (world.base / "b").symlink_to(world.base / "a")
+    (world.base / "looped").mkdir()
+    (world.base / "looped/skills").symlink_to(world.base / "looped/skills")
+    cases: dict[str, tuple[str, str, str | None]] = {
+        # The link names itself, two links name each other, `skills` names itself.
+        "example": ("other_link", "target_missing", "skill_target_loop"),
+        str(world.base / "a"): ("other_link", "target_missing", "skill_target_loop"),
+        f"{world.base}/looped/skills/example": (
+            "checkout_link",
+            "target_missing",
+            "skill_target_loop",
+        ),
+        # A text that is no `<tree>/skills/<name>`: the harness wrote none of these.
+        ".": ("other_link", "not_compared", "skill_target_form"),
+        "..": ("other_link", "not_compared", "skill_target_form"),
+        "/": ("other_link", "not_compared", "skill_target_form"),
+        f"{repo}/skills/example/.": ("other_link", "not_compared", "skill_target_form"),
+        "a/" * 2000 + "example": ("other_link", "target_missing", "skill_target_form"),
+    }
+    for text, expected in cases.items():
+        link(world, home, "example", text)
+        row, seen = judged(world, home)
+        assert facts(row)[:3] == expected, text[:60]
+        assert row.text == text
+        assert not inside(seen, repo), text[:60]
+    # A link nothing knows, with a name longer than a name may be, is counted and not named.
+    (folder / "stray").symlink_to("/" + "b" * 260 + "/x")
+    result = world.list(home)
+    assert (result.homes[0].placements, result.homes[0].unnamed) == (2, 1)
+
+
+def test_a_text_that_goes_back_up_after_skills_is_not_the_form_the_harness_writes(
+    world: World,
+) -> None:
+    """`skills` is a link to another tree's. Going down and up again must not get past that."""
+    home = world.home("mine")
+    private = tree_of(world, world.base / "private", "Not the release's text.\n")
+    (private / "skills/sub").mkdir()
+    repo = world.base / "repo"
+    repo.mkdir()
+    (repo / "skills").symlink_to(private / "skills")
+    for text in (
+        f"{repo}/skills/sub/../example",
+        f"{repo}/skills/../skills/example",
+    ):
+        made = link(world, home, "example", text)
+        assert Path(os.path.realpath(made)) == private / "skills/example"
+        row, seen = judged(world, home)
+        assert facts(row)[:3] == (
+            "other_link",
+            "not_compared",
+            "skill_target_form",
+        ), text
+        assert (row.text, row.target) == (text, Path(text))
+        assert row.resolves_to == private / "skills/example"
+        assert not inside(seen, private), text
+
+    # Going up before `skills` is the tree's own business: the system finds the root.
+    plain = tree_of(world, world.base / "plain")
+    (world.base / "side").mkdir()
+    link(world, home, "example", f"{world.base}/side/../plain/skills/example")
+    row, _ = judged(world, home)
+    assert facts(row)[:3] == ("checkout_link", "match", None)
+    assert row.resolves_to == plain / "skills/example"
+
+
+def test_slashes_and_a_parent_named_skills_do_not_change_what_a_text_names(
+    world: World,
+) -> None:
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "skills/repo")
+    for text in (
+        f"{repo}/skills/example",
+        f"{repo}/skills/example/",
+        f"{repo}//skills//example",
+    ):
+        link(world, home, "example", text)
+        row, _ = judged(world, home)
+        assert facts(row)[:3] == ("checkout_link", "match", None), text
+        assert (row.text, row.resolves_to) == (text, repo / "skills/example")
+
+    # With a slash at its end a text asks for a folder. A link there is still a link, a file is nothing.
+    private = tree_of(world, world.base / "private")
+    shutil.rmtree(repo / "skills/example")
+    (repo / "skills/example").symlink_to(private / "skills/example")
+    link(world, home, "example", f"{repo}/skills/example/")
+    row, seen = judged(world, home)
+    assert facts(row)[:3] == ("checkout_link", "not_compared", "skill_target_relinked")
+    assert not inside(seen, private)
+    (repo / "skills/example").unlink()
+    (repo / "skills/example").write_text("a file")
+    row, _ = judged(world, home)
+    assert facts(row)[:3] == ("checkout_link", "target_missing", "skill_target_path")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root passes a folder it may not search")
+def test_a_place_the_user_may_not_reach_is_unreadable_not_gone(world: World) -> None:
+    home = world.home("mine")
+    locked = world.base / "locked"
+    repo = tree_of(world, locked / "repo")
+    link(world, home, "example", repo / "skills/example")
+    locked.chmod(0o000)
+    try:
+        row, _ = judged(world, home)
+    finally:
+        locked.chmod(0o700)
+    assert facts(row)[:3] == ("checkout_link", "unreadable", "skill_tree_unreadable")
+    assert row.resolves_to is None
+
+
+STORE_STATES = {
+    "healthy": ("release_link", "match", None),
+    "gone": ("release_link", "target_missing", None),
+    "no manifest": ("other_link", "not_compared", "skill_manifest_missing"),
+    "skill folder removed": ("release_link", "target_missing", None),
+    "a link to a folder outside": ("other_link", "not_compared", "skill_bundle_linked"),
+    "a link to nothing": ("other_link", "target_missing", "skill_bundle_linked"),
+    "a link to itself": ("other_link", "target_missing", "skill_target_loop"),
+    "a file": ("other_link", "target_missing", "skill_target_path"),
+    "a link to another verified bundle": (
+        "other_link",
+        "not_compared",
+        "skill_bundle_linked",
+    ),
+}
+
+
+@pytest.mark.parametrize("state", list(STORE_STATES))
+def test_a_release_link_needs_the_stores_own_folder_for_that_release(
+    world: World, state: str
+) -> None:
+    """The store's folder under a digest has to be the release itself, not something that leads to one."""
+    home = world.home("mine")
+    digest = (
+        world.pin if state == "healthy" else hashlib.sha256(state.encode()).hexdigest()
+    )
+    folder = world.store.root(digest)
+    outside = world.base / "outside"
+    if state == "no manifest":
+        shutil.copytree(world.root / "skills/example", folder / "skills/example")
+    elif state == "skill folder removed":
+        older = world.base / "older"
+        shutil.copytree(world.root / "skills/example", older / "skills/example")
+        digest = seal(older)
+        bundle.emit(older, world.store, revision="b" * 40, pin=digest)
+        folder = world.store.root(digest)
+        for inner in (folder / "skills/example/references", folder / "skills/example"):
+            for file in inner.iterdir():
+                if file.is_file():
+                    file.unlink()
+            inner.rmdir()
+    elif state == "a link to a folder outside":
+        shutil.copytree(world.root, outside)
+        folder.symlink_to(outside)
+    elif state == "a link to nothing":
+        folder.symlink_to(world.base / "nothing")
+    elif state == "a link to itself":
+        folder.symlink_to(folder)
+    elif state == "a file":
+        folder.write_text("not a folder")
+    elif state == "a link to another verified bundle":
+        folder.symlink_to(world.root)
+    link(world, home, "example", folder / "skills/example", known=False)
+    row, seen = judged(world, home)
+    assert facts(row)[:3] == STORE_STATES[state]
+    assert row.release_id == (digest if row.kind == "release_link" else None)
+    if row.match != "match":
+        # Nothing the link leads to was opened: not the other bundle, not the folder outside.
+        assert not inside(seen, world.root / "skills/example")
+        assert not inside(seen, outside)
+
+
+def test_the_store_is_known_by_what_it_is_not_by_how_a_text_spells_it(
+    world: World,
+) -> None:
+    """Through another name for the store's folder, a text still names the store's folder for a release."""
+    home = world.home("mine")
+    alias = world.base / "the-store"
+    alias.symlink_to(world.store.releases)
+    link(world, home, "example", alias / world.pin / "skills/example", known=False)
+    row, _ = judged(world, home)
+    assert (facts(row)[:3], row.release_id) == (
+        ("release_link", "match", None),
+        world.pin,
+    )
+    relinked = "6" * 64
+    (world.store.releases / relinked).symlink_to(world.root)
+    link(world, home, "example", alias / relinked / "skills/example", known=False)
+    row, seen = judged(world, home)
+    assert (facts(row)[:3], row.release_id) == (
+        ("other_link", "not_compared", "skill_bundle_linked"),
+        None,
+    )
+    assert not inside(seen, world.root / "skills/example")
+
+
+def test_a_link_inside_the_store_is_not_followed_to_a_skill(world: World) -> None:
+    home = world.home("mine")
+    private = tree_of(world, world.base / "private")
+    older = world.base / "older"
+    shutil.copytree(world.root / "skills/example", older / "skills/example")
+    digest = seal(older)
+    bundle.emit(older, world.store, revision="b" * 40, pin=digest)
+    held = world.store.root(digest)
+    link(world, home, "example", held / "skills/example", known=False)
+    assert facts(judged(world, home)[0])[:2] == ("release_link", "match")
+    aside = world.base / "aside"
+    (held / "skills/example").rename(aside)
+    (held / "skills/example").symlink_to(private / "skills/example")
+    row, seen = judged(world, home)
+    assert facts(row)[:3] == ("release_link", "not_compared", "skill_target_relinked")
+    assert not inside(seen, private)
+    (held / "skills/example").unlink()
+    aside.rename(held / "skills/example")
+    (held / "skills").rename(world.base / "skills-aside")
+    (held / "skills").symlink_to(world.base / "skills-aside")
+    row, seen = judged(world, home)
+    # Its manifest is read through `skills` without following a link, so it is no bundle then.
+    assert facts(row)[:3] == ("other_link", "not_compared", "skill_manifest_missing")
+    assert not inside(seen, world.base / "skills-aside")
+
+
+def test_a_relative_text_is_read_from_the_links_own_folder_also_in_a_linked_home(
+    world: World,
+) -> None:
+    home = world.home("mine")
+    mount = world.base / "mount/agent/skills"
+    mount.mkdir(parents=True)
+    home.skills_dir.parent.mkdir(parents=True)
+    home.skills_dir.symlink_to(mount)
+    # From the home as it is written, `../../repo` would be another place.
+    tree_of(world, world.base / "homes/repo", "Not where the system goes.\n")
+    repo = tree_of(world, world.base / "mount/repo")
+    link(world, home, "example", "../../repo/skills/example")
+    row, seen = judged(world, home)
+    assert facts(row)[:3] == ("checkout_link", "match", None)
+    assert row.target == mount / "../../repo/skills/example"
+    assert row.resolves_to == repo / "skills/example"
+    assert not inside(seen, world.base / "homes/repo")
+
+
+def test_a_folder_of_another_user_above_the_tree_is_not_vouched_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "area/repo")
+    link(world, home, "example", repo / "skills/example")
+    assert facts(judged(world, home)[0])[:2] == ("checkout_link", "match")
+    theirs = (world.base / "area").stat()
+    real = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        info = real(fd)
+        if (info.st_dev, info.st_ino) != (theirs.st_dev, theirs.st_ino):
+            return info
+        return os.stat_result((*info[:4], os.geteuid() + 4242, *info[5:]))
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    row, seen = judged(world, home)
+    assert facts(row)[:3] == ("checkout_link", "not_compared", "skill_tree_owner")
+    assert not inside(seen, repo / "skills")
+
+
+def test_a_folder_swapped_after_the_system_looked_is_not_compared(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between the look through the link and the walk, another folder takes the name."""
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "repo")
+    made = link(world, home, "example", repo / "skills/example")
+    real = os.stat
+    swapped: list[bool] = []
+
+    def stat_(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        info = real(path, *args, **kwargs)
+        if path == "example" and kwargs.get("follow_symlinks", True) and not swapped:
+            swapped.append(True)
+            (repo / "skills/example").rename(world.base / "the-one-seen")
+            shutil.copytree(world.base / "the-one-seen", repo / "skills/example")
+        return info
+
+    monkeypatch.setattr(os, "stat", stat_)
+    result = world.list(home)
+    monkeypatch.undo()
+    row = rows(result)["mine", "example"]
+    assert swapped and facts(row)[:3] == (
+        "checkout_link",
+        "not_compared",
+        "skill_tree_changed",
+    )
+    assert result.hashed_files == 0
+    assert made.is_symlink()
+
+
+def test_a_link_swapped_after_its_text_was_read_is_not_compared(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The text is the old link's and the folder the system finds is the new link's."""
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "repo")
+    other = tree_of(world, world.base / "other")
+    made = link(world, home, "example", repo / "skills/example")
+    real = os.readlink
+    swapped: list[bool] = []
+
+    def readlink(path: Any, *args: Any, **kwargs: Any) -> str:
+        text = real(path, *args, **kwargs)
+        if path == "example" and not swapped:
+            swapped.append(True)
+            made.unlink()
+            made.symlink_to(other / "skills/example")
+        return text
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    result = world.list(home)
+    monkeypatch.undo()
+    row = rows(result)["mine", "example"]
+    assert swapped and facts(row)[:3] == (
+        "checkout_link",
+        "not_compared",
+        "skill_tree_changed",
+    )
+    assert result.hashed_files == 0
+
+
+def test_a_record_with_an_unfinished_change_still_names_the_old_links_text(
+    world: World,
+) -> None:
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "repo")
+    made = link(world, home, "example", repo / "skills/example", known=False)
+    record(world, home, "example", old=str(repo / "skills/example"))
+    row, _ = judged(world, home)
+    assert made.is_symlink()
+    assert facts(row) == ("checkout_link", "match", None, "pending")
+
+
+def test_the_root_proposed_for_the_walk_must_be_the_root_the_system_finds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where a link leads is worked out here only as a proposal. A wrong one ends as not compared."""
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "repo")
+    third = tree_of(world, world.base / "third")
+    link(world, home, "example", repo / "skills/example")
+    real = os.path.realpath
+
+    def another(path: Any, **kwargs: Any) -> str:
+        found = real(path, **kwargs)
+        return str(third) if Path(found) == repo else found
+
+    monkeypatch.setattr(os.path, "realpath", another)
+    row, seen = judged(world, home)
+    monkeypatch.undo()
+    assert facts(row)[:3] == ("checkout_link", "not_compared", "skill_tree_changed")
+    assert not inside(seen, third / "skills") and not inside(seen, repo / "skills")
+
+
+def test_a_recorded_link_is_judged_by_its_text_before_by_where_it_leads(
+    world: World,
+) -> None:
+    """A recorded link's `skills` has become a link into a verified bundle of the store."""
+    home = world.home("mine")
+    repo = world.base / "repo"
+    repo.mkdir()
+    (repo / "skills").symlink_to(world.root / "skills")
+    made = link(world, home, "example", repo / "skills/example")
+    assert Path(os.path.realpath(made)) == world.root / "skills/example"
+    row, seen = judged(world, home)
+    assert (facts(row)[:3], row.release_id) == (
+        ("checkout_link", "not_compared", "skill_target_relinked"),
+        None,
+    )
+    assert not inside(seen, world.root / "skills/example")
+    # The same link without a record is what it leads to: a link into that release.
+    world.dest(home, "example").receipt.unlink()
+    row, _ = judged(world, home)
+    assert (facts(row), row.release_id) == (
+        ("release_link", "match", None, "none"),
+        world.pin,
+    )
+
+
+def test_a_home_is_listed_only_where_the_system_finds_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A home's place is worked out once. The walk has to reach the folder the system finds there."""
+    home = world.home("mine")
+    link(world, home, "example", tree_of(world, world.base / "repo") / "skills/example")
+    elsewhere = world.base / "elsewhere/skills"
+    elsewhere.mkdir(parents=True)
+    real = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        return elsewhere if self == home.skills_dir else real(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    result = world.list(home)
+    monkeypatch.undo()
+    assert [(view.state, view.reason) for view in result.homes] == [
+        ("unreadable", "skill_tree_changed")
+    ]
+    assert result.placements == ()
+    # A path the system cannot follow is an absent home, whatever its letters tidy to.
+    odd = skills.Home("odd", world.base / "nowhere/../homes/mine")
+    assert [view.state for view in world.list(odd).homes] == ["absent"]
+
+
+def test_when_no_descriptor_is_left_the_row_says_unreadable_and_the_listing_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = world.home("mine")
+    repo = tree_of(world, world.base / "repo")
+    shutil.copytree(repo / "skills/example", repo / "skills/second")
+    link(world, home, "example", repo / "skills/example")
+    link(world, home, "second", repo / "skills/second")
+    real = os.open
+
+    def open_(
+        path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if path == "example" and dir_fd is not None:
+            raise OSError(errno.EMFILE, "no descriptor left")
+        return real(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", open_)
+    found = rows(world.list(home))
+    monkeypatch.undo()
+    assert facts(found["mine", "example"])[:3] == (
+        "checkout_link",
+        "unreadable",
+        "skill_tree_unreadable",
+    )
+    assert facts(found["mine", "second"])[:2] == ("checkout_link", "match")
+
+
+@pytest.mark.parametrize("census", [True, False])
+@pytest.mark.parametrize("layout", ["one tree", "a tree each"])
+def test_the_work_per_link_is_fixed_at_one_and_at_a_thousand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, census: bool
+) -> None:
+    """Opens, lookups of where a link leads, and descriptors held, counted in the dearest case: every link compared."""
+
+    def measure(count: int) -> tuple[Counter[str], int, int]:
+        base = tmp_path / str(count)
+        release = base / "release"
+        names = [f"skill-{number:04d}" for number in range(count)]
+        for name in names:
+            (release / "skills" / name).mkdir(parents=True)
+            (release / "skills" / name / "SKILL.md").write_text(
+                f"---\nname: {name}\n---\n"
+            )
+        pin = seal(release)
+        store = bundle.Store(
+            base / "data/skill-releases", base / "data/skill-revisions"
+        )
+        reference = bundle.candidate(release, pin)
+        state = base / "state"
+        state.mkdir(mode=0o700)
+        home = skills.Home("links", base / "homes/links")
+        home.skills_dir.mkdir(parents=True)
+        trees = base / "trees"
+        for name in names:
+            root = trees / "one" if layout == "one tree" else trees / name
+            shutil.copytree(release / "skills" / name, root / "skills" / name)
+            placed = home.skills_dir / name
+            placed.symlink_to(root / "skills" / name)
+            dest = ownership.Destination(placed, state, placed, None, "link")
+            found = ownership.identify(placed)
+            assert found is not None
+            dest.private.mkdir(mode=0o700)
+            dest.receipt.write_text(
+                json.dumps(
+                    ownership.Receipt(
+                        dest.key, name, found, pin, 1, None, True
+                    ).document()
+                )
+            )
+            dest.receipt.chmod(0o600)
+
+        counts: Counter[str] = Counter()
+        held: set[int] = set()
+        most = 0
+        real_open, real_close, real_realpath = os.open, os.close, os.path.realpath
+
+        def open_(
+            path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+        ) -> int:
+            nonlocal most
+            fd = real_open(path, flags, mode, dir_fd=dir_fd)
+            counts["opens"] += 1
+            if trees in (_where(fd), *_where(fd).parents):
+                counts["opens in the trees"] += 1
+                if flags & os.O_DIRECTORY:
+                    # A file is closed through its own object. Folders are closed here.
+                    held.add(fd)
+                    most = max(most, len(held))
+            return fd
+
+        def close(fd: int) -> None:
+            held.discard(fd)
+            real_close(fd)
+
+        def realpath(path: Any, **kwargs: Any) -> str:
+            counts["lookups"] += 1
+            return real_realpath(path, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", open_)
+            patch.setattr(os, "close", close)
+            patch.setattr(os.path, "realpath", realpath)
+            result = placements.inventory(
+                [home], state_dir=state, store=store, reference=reference, census=census
+            )
+        assert Counter(row.match for row in result.placements) == {"match": count}
+        assert not held
+        return counts, most, len(home.skills_dir.parts)
+
+    one, _, _ = measure(1)
+    many, most, depth = measure(1000)
+    if layout == "one tree":
+        # The tree is walked once: `trees`, its root and `skills`. Then one folder and one file a link.
+        assert one["opens in the trees"] == 3 + 2
+        assert many["opens in the trees"] == 3 + 2 * 1000
+        # Where the tree's root is, is proposed once, whatever the number of links.
+        assert many["lookups"] == one["lookups"]
+    else:
+        # A tree a link: `trees`, its root, `skills`, the folder and the file.
+        assert one["opens in the trees"] == 5
+        assert many["opens in the trees"] == 5 * 1000
+        assert many["lookups"] - one["lookups"] == 999
+    # Each further link costs the same, and less than one walk from the top did before.
+    each = (many["opens"] - one["opens"]) / 999
+    assert each == (many["opens"] - one["opens"]) // 999
+    assert each <= (2 if layout == "one tree" else depth + 6) + depth + 3
+    # A thousand trees never hold a thousand descriptors.
+    assert most <= placements.KEPT + 3
+
+
+def test_the_records_folder_is_judged_by_the_walk_that_follows_no_link(
+    world: World,
+) -> None:
+    home = world.home("linked")
+    world.from_checkout(home)
+
+    def reason(state: Path) -> str | None:
+        return placements.inventory(
+            [home], state_dir=state, store=world.store, reference=world.reference
+        ).records_reason
+
+    assert reason(world.state) is None
+    # No records folder at all is no link: there is nothing to read and nothing to say.
+    assert reason(world.base / "no-such-folder") is None
+    # A path that goes back up is not the folder itself, wherever it comes out.
+    (world.base / "aside").mkdir()
+    assert reason(world.base / "aside/../state") == "skill_locations_invalid"
+    # A link above the folder is a link on the way to it.
+    (world.base / "area").mkdir()
+    world.state.rename(world.base / "area/state")
+    (world.base / "alias").symlink_to(world.base / "area")
+    assert reason(world.base / "alias/state") == "skill_locations_invalid"
+    assert reason(world.base / "area/state") is None
+    # A file where the folder should be is not a link. The pass over the records says what it is.
+    (world.base / "a-file").write_text("not a folder")
+    assert reason(world.base / "a-file") not in (None, "skill_locations_invalid")
+
+
+def test_a_recorded_link_into_another_listed_folder_is_compared_after_that_folders_own_rows(
+    world: World,
+) -> None:
+    """One folder is reached twice: as a listed home, and as the `skills` of the tree a text names."""
+    first = skills.Home("first", world.base / "one/skills")
+    second = world.home("second")
+    shutil.copytree(world.root / "skills/example", first.skills_dir / "example")
+    link(world, second, "example", first.skills_dir / "example")
+    found = rows(world.list(first, second))
+    assert facts(found["first", "example"])[:2] == ("directory", "match")
+    assert facts(found["second", "example"])[:3] == ("other_link", "match", None)
+    found = rows(world.list(second, first))
+    assert facts(found["second", "example"])[:3] == ("other_link", "match", None)
+    assert facts(found["first", "example"])[:2] == ("directory", "match")

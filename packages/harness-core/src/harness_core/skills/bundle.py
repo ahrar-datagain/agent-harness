@@ -17,7 +17,7 @@ from typing import Literal, Self
 from harness_core import files, installation, paths
 from harness_core.errors import HarnessError
 
-from . import install, manifest, presence, swap
+from . import install, manifest, presence, swap, tree
 from .manifest import Manifest
 from .snapshot import Visit
 
@@ -31,6 +31,31 @@ type State = Literal["ok", "no_release", "no_bundle", "bundle_invalid"]
 type Source = Literal["installed", "candidate"]
 
 
+def _reached(written: Path, walked: Path) -> None:
+    """Refuse a data folder that the walk without links does not reach.
+
+    Where the folder is, is worked out once. That is only a proposal: the
+    folder the walk reaches has to be the very folder the system finds at the
+    configured path. While nothing is there, there is nothing to tell apart,
+    and a folder that may not be walked is left to whatever needs it.
+    """
+    try:
+        seen = os.stat(written)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise HarnessError("skill_data_folder_changed") from None
+    try:
+        with tree.directory(walked) as fd:
+            found = os.fstat(fd)
+    except PermissionError:
+        return
+    except OSError, HarnessError:
+        raise HarnessError("skill_data_folder_changed") from None
+    if (seen.st_dev, seen.st_ino) != (found.st_dev, found.st_ino):
+        raise HarnessError("skill_data_folder_changed")
+
+
 @dataclass(frozen=True)
 class Store:
     """The releases root that `presence.check` approves links into, and the revision records."""
@@ -42,6 +67,7 @@ class Store:
     def of(cls, config: paths.HarnessPaths) -> Self:
         # Links name these folders literally and the file walk follows no link.
         data = config.data.resolve()
+        _reached(config.data, data)
         return cls(
             data / config.skill_releases_dir.name,
             data / config.skill_revisions_dir.name,

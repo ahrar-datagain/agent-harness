@@ -725,3 +725,66 @@ def test_a_candidate_is_verified_exactly_as_a_source(release: Path) -> None:
     (release / "skills/example/.DS_Store").write_bytes(b"x")
     assert code_of(bundle.candidate, release, pin) == "skill_file_extra"
     assert code_of(bundle.candidate, release, "0" * 64) == "skill_manifest_pin"
+
+
+def test_a_launcher_text_that_goes_back_up_names_no_runtime(release: Path) -> None:
+    """Tidied by its letters such a text reads as the runtime's launcher. The system goes elsewhere."""
+    config = install(REVISION)
+    data = config.data.resolve()
+    launcher = config.home / ".local/bin/harness"
+    launcher.unlink()
+    elsewhere = config.home / "elsewhere"
+    (elsewhere / "deep").mkdir(parents=True)
+    (elsewhere / "runtime" / ("1" * 40) / "bin").mkdir(parents=True)
+    (elsewhere / "runtime" / ("1" * 40) / "bin/harness").touch(mode=0o700)
+    (data / "hop").symlink_to(elsewhere / "deep")
+    text = f"{data}/hop/../runtime/{'1' * 40}/bin/harness"
+    launcher.symlink_to(text)
+    assert os.path.normpath(text) == str(data / "runtime" / ("1" * 40) / "bin/harness")
+    assert launcher.resolve() == elsewhere / "runtime" / ("1" * 40) / "bin/harness"
+    found = installation.installed(config)
+    # It does not lead into the runtime, and its text does not name the runtime either.
+    assert (found.prefix, found.revision, found.reason) == (
+        None,
+        None,
+        "unmanaged_launcher",
+    )
+
+
+def test_the_data_folder_has_to_be_the_folder_the_system_finds_at_its_path(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the data folder is, is worked out once. That only proposes where to open it."""
+    config = install(REVISION)
+    assert installation.installed(config).revision == REVISION
+    bundle.Store.of(config)
+    # Another folder with a whole installation of another revision in it.
+    decoy = config.home / "decoy"
+    shutil.copytree(config.data, decoy, symlinks=True)
+    (decoy / "runtime" / ("1" * 40) / "release.json").write_text(
+        json.dumps({"installed_revision": OTHER})
+    )
+    launcher = config.home / ".local/bin/harness"
+    launcher.unlink()
+    launcher.symlink_to(decoy / "runtime" / ("1" * 40) / "bin/harness")
+    assert installation.installed(config).reason == "unmanaged_launcher"
+    real = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        return decoy if self == config.data else real(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    found = installation.installed(config)
+    assert (found.prefix, found.revision, found.reason) == (
+        None,
+        None,
+        "runtime_unreadable",
+    )
+    with pytest.raises(HarnessError) as refused:
+        bundle.Store.of(config)
+    assert refused.value.code == "skill_data_folder_changed"
+    monkeypatch.undo()
+
+    # A data folder that is not there yet is nothing to tell apart: the first release makes it.
+    shutil.rmtree(config.data)
+    assert bundle.Store.of(config).releases == config.data / "skill-releases"

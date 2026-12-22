@@ -21,10 +21,18 @@ class Installation(NamedTuple):
 
 
 def _names_runtime(link: Path, roots: tuple[Path, ...]) -> bool:
-    """True if the launcher link's own text names ``<data folder>/runtime/<prefix>/bin/harness``."""
+    """True if the launcher link's own text names ``<data folder>/runtime/<prefix>/bin/harness``.
+
+    The text is read name by name as it is written. One that goes back up
+    names whatever the step before it leads to, and its letters do not say
+    where that is, so such a text names nothing here.
+    """
     if not link.is_symlink():
         return False
-    named = Path(os.path.normpath(link.parent / os.readlink(link)))
+    text = os.readlink(link)
+    if ".." in text.split("/"):
+        return False
+    named = link.parent / text
     for root in roots:
         if named.is_relative_to(root):
             parts = named.relative_to(root).parts
@@ -35,6 +43,24 @@ def _names_runtime(link: Path, roots: tuple[Path, ...]) -> bool:
             ):
                 return True
     return False
+
+
+def _is_the_folder(written: Path, anchor: Path) -> bool:
+    """True if the folder the handles start from is the one the system finds at ``written``.
+
+    Where the data folder is, is worked out once. That is only a proposal for
+    where to open it. While the system finds nothing there, there is nothing
+    to tell apart.
+    """
+    try:
+        seen = os.stat(written)
+    except FileNotFoundError:
+        return True
+    with files.open_dir_below(anchor, base=anchor) as fd:
+        if fd is None:
+            return False
+        found = os.fstat(fd)
+    return (seen.st_dev, seen.st_ino) == (found.st_dev, found.st_ino)
 
 
 def installed(config: paths.HarnessPaths) -> Installation:
@@ -50,6 +76,8 @@ def installed(config: paths.HarnessPaths) -> Installation:
     reason = "unmanaged_launcher"
     try:
         data = config.data.resolve()
+        if not _is_the_folder(config.data, data):
+            return Installation(None, None, "runtime_unreadable")
         link = config.home / ".local/bin/harness"
         launcher = link.resolve(strict=True)
         prefix = launcher.parent.parent

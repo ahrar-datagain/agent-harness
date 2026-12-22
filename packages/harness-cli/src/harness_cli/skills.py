@@ -288,6 +288,11 @@ _MESSAGES = {
         "The record for this revision, or the folder that holds it, is a link.",
         "Put the real folder back in the harness data folder. A link there is never followed.",
     ),
+    "skill_data_folder_changed": (
+        "The harness data folder is not the folder its path leads to.",
+        "Look for a link on the way to it that changed, then run the command again. "
+        "Nothing was read or written there.",
+    ),
     "skill_swap_unsupported": (
         "This volume cannot publish a folder in one step.",
         "Keep the harness data folder on a local volume.",
@@ -955,6 +960,22 @@ _WHY = {
     "skill_target_foreign": "no record and no bundle says what the link leads to, so it was not opened",
     "skill_tree_leftovers": "it holds more ignored leftovers than a comparison reads past",
     "skill_target_relinked": "the folder its record names is now a link, so what that leads to was not opened",
+    "skill_target_path": (
+        "a step on the way is not a folder, or a name is too long, so nothing was opened: "
+        "correct the link or remove it"
+    ),
+    "skill_target_loop": (
+        "it leads through more links in a row than the system follows, so nothing was opened: "
+        "point it at the folder itself"
+    ),
+    "skill_target_form": (
+        "the harness recorded this link, its text is not in the form the harness writes "
+        "and it leads to nothing the harness knows, so it was not opened: install the skill again"
+    ),
+    "skill_bundle_linked": (
+        "the store's folder for this release is itself a link and has to be the folder itself, "
+        "so it was not opened: remove that link from the harness data folder"
+    ),
     "skill_not_in_bundle": "the bundle it leads into does not list this skill, so it was not opened",
     "skill_manifest_missing": "the folder it leads into has a bundle's name and no manifest, so it was not opened",
     "skill_manifest_pin": "the folder it leads into has a bundle's name that its manifest does not match, so it was not opened",
@@ -981,10 +1002,14 @@ def _compared(row: placements.Placement) -> str:
         if row.reason == "skill_tree_type":
             return f"not compared: not a folder{code}"
         return f"not compared: {why or 'see the code'}{code}"
+    if row.match == "target_missing":
+        if row.reason in ("skill_target_path", "skill_target_loop"):
+            return f"cannot be followed: {why}{code}"
+        # The reason says what the text names, where one is known.
+        return "its target is gone" + (f": {why}{code}" if why else code)
     return {
         "no_reference": "nothing to compare with",
         "not_shipped": "not in this release",
-        "target_missing": "its target is gone",
         "absent": "nothing there",
     }.get(row.match, f"could not be read{code}")
 
@@ -1060,7 +1085,12 @@ def _listing(args: argparse.Namespace) -> int:
     config = paths.resolve()
     ruleset, _ = rules(args, quiet=True)
     scanner = Scanner(ruleset)
-    store = bundle.Store.of(config)
+    try:
+        store = bundle.Store.of(config)
+    except HarnessError as failure:
+        print(message(validation.Problem("", failure.code)), file=sys.stderr)
+        print("So nothing was listed.", file=sys.stderr)
+        return 1
     try:
         homes = args.home or skill_homes(locations(config.home), absent=True)
     except InvalidAgentHome as exc:
@@ -1084,11 +1114,44 @@ def _listing(args: argparse.Namespace) -> int:
     # The key that names an outside path is created on first use. Never create it here.
     roots = config.roots()
 
+    # What a path outside every folder the harness names is shown as.
+    hidden = relativise("", roots)
+
     def show(path: Path) -> str:
         return scanner.display(relativise(path, roots))
 
+    def written(text: str, target: Path) -> str:
+        """A link's text letter for letter, its place shown the way a path is.
+
+        A text that goes back up may pass folders that are not shown anywhere
+        else. Each folder it passes from there on is asked about, by its
+        letters as a reader takes them, and one that would not be shown hides
+        the whole text.
+        """
+        if relativise(target, roots) == hidden:
+            return hidden
+        parts = target.parts
+        if ".." in parts:
+            for end in range(parts.index(".."), len(parts) + 1):
+                passed = os.path.normpath(os.path.join(*parts[:end]))
+                if relativise(passed, roots) == hidden:
+                    return hidden
+        if not text.startswith("/"):
+            return scanner.display(text)
+        names = text.split("/")
+        odd = next(
+            (at for at, part in enumerate(names) if at and part in ("", ".", "..")),
+            len(names),
+        )
+        head = relativise("/".join(names[:odd]) or "/", roots)
+        if head == hidden:
+            return hidden
+        rest = "/".join(names[odd:])
+        return scanner.display(head + ("/" + rest if rest else ""))
+
     if args.json:
-        print(json.dumps(result.to_dict(show, scanner.display), sort_keys=True))
+        document = result.to_dict(show, scanner.display, written)
+        print(json.dumps(document, sort_keys=True))
         return 0
     pin = found.release_id if found.manifest is not None else None
     for line in _reference(found):
@@ -1126,9 +1189,16 @@ def _listing(args: argparse.Namespace) -> int:
         for row in by_home.get(position, ()):
             where = ""
             if row.target is not None:
-                where = "  -> " + show(row.target)
-                if row.resolves_to is not None and row.resolves_to != row.target:
-                    where += " = " + show(row.resolves_to)
+                named = show(row.target)
+                where = "  -> " + named
+                led = show(row.resolves_to) if row.resolves_to is not None else named
+                if led != named:
+                    where += " = " + led
+                if row.text is not None and row.match != "match":
+                    # On a row that needs a look, the text exactly as the link holds it.
+                    literal = written(row.text, row.target)
+                    if literal != named:
+                        where += f"  (link text: {literal})"
             print(
                 f"  {scanner.display(row.skill):<{width}}  {_KIND[row.kind]:<20}  "
                 f"{_compared(row)}; {_recorded(row, pin)}{where}"

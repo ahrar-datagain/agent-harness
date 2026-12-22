@@ -15,7 +15,7 @@ import pytest
 
 import harness_cli
 from harness_core import files, paths, skills
-from harness_core.skills import bundle, tree
+from harness_core.skills import bundle, ownership, tree
 
 REVISION = "a" * 40
 _WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -408,6 +408,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "skill": "example",
         "kind": "directory",
         "target": None,
+        "link_text": None,
         "resolves_to": None,
         "release_id": None,
         "bundle": "differs",
@@ -421,6 +422,14 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
             "pins_reference": None,
         },
     }
+
+    # A link's text is in the document letter for letter, its place shown the way a path is.
+    assert [row["link_text"] for row in document["placements"]] == [
+        data + "example",
+        data + "second",
+        None,
+        "<path:redacted>",
+    ]
 
     # The next release, before it is installed: which placements would it change?
     (export / "skills/second/references/note.md").write_text("Next release.\n")
@@ -465,3 +474,174 @@ def test_a_relative_agent_folder_is_explained(
     assert harness_cli.main(["skills", "inventory"]) == 1
     out, err = capsys.readouterr()
     assert not out and err.strip() == "Set CLAUDE_CONFIG_DIR to a full path."
+
+
+def test_a_row_that_needs_a_look_says_why_and_shows_the_links_own_text(
+    home: Path, export: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = seal(export)
+    install(REVISION)
+    publish = ["skills", "bundle", "--release-root", str(export), "--pin", pin]
+    assert harness_cli.main([*publish, "--revision", REVISION]) == 0
+    store = bundle.Store.of(paths.resolve())
+    # A second bundle that ships `example` only, and a store folder that is a link to the first.
+    shutil.rmtree(export / "skills/second")
+    older = seal(export)
+    alone = ["skills", "bundle", "--release-root", str(export), "--pin", older]
+    assert harness_cli.main([*alone, "--revision", "b" * 40]) == 0
+    relinked = "6" * 64
+    (store.releases / relinked).symlink_to(store.root(pin))
+    shutil.copytree(store.root(pin) / "skills/example", home / "tree/skills/example")
+    (home / "a").symlink_to(home / "b")
+    (home / "b").symlink_to(home / "a")
+    first, second, third = (home / f"agents/{name}/skills" for name in "abc")
+    for folder in (first, second, third):
+        folder.mkdir(parents=True)
+    (first / "example").symlink_to(home / "a")
+    (first / "second").symlink_to(store.root(older) / "skills/second")
+    (second / "example").symlink_to("../../../tree/skills/example")
+    (second / "second").symlink_to(store.releases / relinked / "skills/second")
+    (third / "example").symlink_to(f"{home}/tree/skills/../skills/example")
+    (third / "second").symlink_to(f"{home}/tree/missing/skills/second")
+    # A text that leaves every folder the harness names and comes back: the
+    # folders it passes outside are not shown, so the text is not.
+    outside = tmp_path / "private-area"
+    outside.mkdir()
+    fourth = home / "agents/d/skills"
+    fourth.mkdir(parents=True)
+    (fourth / "example").symlink_to(
+        f"{home}/../private-area/../home/tree/skills/example"
+    )
+    (fourth / "second").symlink_to("../../../../private-area/../home/tree/skills/x")
+    capsys.readouterr()
+
+    listing = ["skills", "inventory"]
+    for name, folder in (
+        ("one", first),
+        ("two", second),
+        ("three", third),
+        ("four", fourth),
+    ):
+        listing += ["--home", f"{name}={folder}"]
+    assert harness_cli.main(listing) == 0
+    human, err = capsys.readouterr()
+    assert harness_cli.main([*listing, "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert not err and str(home) not in human
+    data = "$DATA/skill-releases/"
+    foreign = (
+        "no record and no bundle says what the link leads to, so it was not opened"
+    )
+    rows = [line for line in human.splitlines() if line.startswith("  ")]
+    assert rows == [
+        "  example  link elsewhere        cannot be followed: it leads through more links in a row "
+        "than the system follows, so nothing was opened: point it at the folder itself "
+        "[skill_target_loop]; no record  -> $HOME/a",
+        "  second   link elsewhere        its target is gone: the bundle it leads into does not list "
+        "this skill, so it was not opened [skill_not_in_bundle]; no record"
+        f"  -> {data}{older}/skills/second",
+        f"  example  link elsewhere        not compared: {foreign} [skill_target_foreign]; no record"
+        "  -> $HOME/tree/skills/example  (link text: ../../../tree/skills/example)",
+        "  second   link elsewhere        not compared: the store's folder for this release is "
+        "itself a link and has to be the folder itself, so it was not opened: remove that link "
+        "from the harness data folder [skill_bundle_linked]; no record"
+        f"  -> {data}{relinked}/skills/second = {data}{pin}/skills/second",
+        f"  example  link elsewhere        not compared: {foreign} [skill_target_foreign]; no record"
+        "  -> $HOME/tree/skills/example  (link text: $HOME/tree/skills/../skills/example)",
+        "  second   link elsewhere        its target is gone; no record"
+        "  -> $HOME/tree/missing/skills/second",
+        f"  example  link elsewhere        not compared: {foreign} [skill_target_foreign]; no record"
+        "  -> $HOME/tree/skills/example  (link text: <path:redacted>)",
+        "  second   link elsewhere        its target is gone; no record"
+        "  -> $HOME/tree/skills/x  (link text: <path:redacted>)",
+    ]
+    assert "private-area" not in human and "private-area" not in json.dumps(document)
+    assert [
+        (row["bundle"], row["reason"], row["link_text"])
+        for row in document["placements"]
+    ] == [
+        ("target_missing", "skill_target_loop", "$HOME/a"),
+        ("target_missing", "skill_not_in_bundle", f"{data}{older}/skills/second"),
+        ("not_compared", "skill_target_foreign", "../../../tree/skills/example"),
+        ("not_compared", "skill_bundle_linked", f"{data}{relinked}/skills/second"),
+        ("not_compared", "skill_target_foreign", "$HOME/tree/skills/../skills/example"),
+        ("target_missing", None, "$HOME/tree/missing/skills/second"),
+        ("not_compared", "skill_target_foreign", "<path:redacted>"),
+        ("target_missing", None, "<path:redacted>"),
+    ]
+    assert [row["resolves_to"] for row in document["placements"]] == [
+        None,
+        None,
+        "$HOME/tree/skills/example",
+        f"{data}{pin}/skills/second",
+        "$HOME/tree/skills/example",
+        None,
+        "$HOME/tree/skills/example",
+        None,
+    ]
+
+
+def test_a_step_that_is_no_folder_and_a_recorded_text_of_another_form_are_said_in_words(
+    home: Path, export: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = seal(export)
+    install(REVISION)
+    publish = ["skills", "bundle", "--release-root", str(export), "--pin", pin]
+    assert harness_cli.main([*publish, "--revision", REVISION]) == 0
+    config = paths.resolve()
+    shutil.copytree(export / "skills/example", home / "tree/skills/example")
+    (home / "tree/a-file").write_text("not a folder")
+    folder = home / "agents/skills"
+    folder.mkdir(parents=True)
+    (folder / "example").symlink_to(home / "tree/a-file/skills/example")
+    # The harness holds a record for this link, and no text it writes ends in another skill's name.
+    (folder / "second").symlink_to(home / "tree/skills/example")
+    dest = ownership.Destination(
+        folder / "second", config.skills_dir, folder / "second", None, "link"
+    )
+    placed = ownership.identify(dest.path)
+    assert placed is not None
+    dest.private.mkdir(parents=True)
+    for private in (config.state, config.skills_dir, dest.private):
+        private.chmod(0o700)
+    dest.receipt.write_text(
+        json.dumps(
+            ownership.Receipt(dest.key, "second", placed, pin, 1, None, True).document()
+        )
+    )
+    dest.receipt.chmod(0o600)
+    capsys.readouterr()
+
+    assert harness_cli.main(["skills", "inventory", "--home", f"mine={folder}"]) == 0
+    human, err = capsys.readouterr()
+    assert not err and str(home) not in human
+    assert [line for line in human.splitlines() if line.startswith("  ")] == [
+        "  example  link elsewhere        cannot be followed: a step on the way is not a folder, "
+        "or a name is too long, so nothing was opened: correct the link or remove it "
+        "[skill_target_path]; no record  -> $HOME/tree/a-file/skills/example",
+        "  second   link elsewhere        not compared: the harness recorded this link, its text "
+        "is not in the form the harness writes and it leads to nothing the harness knows, so it "
+        "was not opened: install the skill again [skill_target_form]; record matches but cannot "
+        "prove it is the same link, for this release  -> $HOME/tree/skills/example",
+    ]
+
+
+def test_a_data_folder_that_is_not_where_its_path_leads_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Where the data folder is, is worked out once. The walk has to reach the folder the system finds."""
+    config = paths.resolve()
+    config.data.mkdir(parents=True)
+    decoy = home / "decoy"
+    decoy.mkdir()
+    real = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        return decoy if self == config.data else real(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert harness_cli.main(["skills", "inventory"]) == 1
+    out, err = capsys.readouterr()
+    assert not out
+    assert "The harness data folder is not the folder its path leads to." in err
+    assert "So nothing was listed." in err and str(home) not in err

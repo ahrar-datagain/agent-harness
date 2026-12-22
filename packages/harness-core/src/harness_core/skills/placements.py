@@ -3,10 +3,19 @@
 Nothing here creates a folder, takes a lock, probes a volume or makes a key.
 One pass lists each home and one pass lists the receipts. A link that leads
 somewhere unrelated is reported and never opened.
+
+Where a link leads is the system's answer and is never worked out here. One
+look through the link says what is there, or why nothing can be reached. A
+folder is compared only after it was reached again without following any
+link, from a root that was walked from the top, and found to be the very
+folder the system saw. A path worked out from a link's text or by resolving
+it here only proposes where to walk: a wrong proposal ends as not compared.
 """
 
+import errno
 import os
-from collections import Counter
+import stat
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -23,6 +32,11 @@ from .report import Home
 from .snapshot import Visit
 
 SCHEMA = "agent-harness/skill-inventory/1"
+# Folders reached by a walk from the top stay open while rows need them, the
+# most recently used last. A fifth closes the oldest, so a thousand trees
+# never hold a thousand descriptors. It is a cache and no limit: a tree whose
+# folder was closed is walked again.
+KEPT = 4
 
 type Kind = Literal[
     "checkout_link",
@@ -52,6 +66,14 @@ type Record = Literal[
 type HomeState = Literal["ok", "absent", "unreadable"]
 type Show = Callable[[Path], str]
 type Label = Callable[[str], str]
+# A link's text and the place it names, made fit to show.
+type Written = Callable[[str, Path], str]
+type Identity = tuple[int, int]
+type Verdict = tuple[Match, str | None]
+# Where to walk to prove a place: a tree's root with the root the system found
+# for the text (None where no text names it), or a listed home's folder. Then
+# the name to open there.
+type Proposal = tuple[Literal["tree", "home"], Path, Identity | None, str]
 
 
 @dataclass(frozen=True)
@@ -59,7 +81,9 @@ class Placement:
     home: int
     skill: str
     kind: Kind
+    # The place the link's text names, as written from the link's own folder.
     target: Path | None
+    # The folder the system finds through the link. None where it finds none.
     resolves_to: Path | None
     release_id: str | None
     match: Match
@@ -67,14 +91,23 @@ class Placement:
     record: Record
     record_reason: str | None
     receipt: Receipt | None
+    # The link's text, letter for letter.
+    text: str | None = None
 
-    def to_dict(self, pin: str | None, show: Show, label: Label) -> dict[str, object]:
+    def to_dict(
+        self, pin: str | None, show: Show, label: Label, written: Written | None = None
+    ) -> dict[str, object]:
         held = self.receipt
+        literal: str | None = None
+        if self.text is not None and self.target is not None:
+            # Without a screen for the text itself, the place it names is shown instead.
+            literal = written(self.text, self.target) if written else show(self.target)
         return {
             "home": self.home,
             "skill": label(self.skill),
             "kind": self.kind,
             "target": show(self.target) if self.target else None,
+            "link_text": literal,
             "resolves_to": show(self.resolves_to) if self.resolves_to else None,
             "release_id": self.release_id,
             "bundle": self.match,
@@ -122,7 +155,9 @@ class Inventory:
     entries_listed: int | None = None
     records_read: int | None = None
 
-    def to_dict(self, show: Show, label: Label) -> dict[str, object]:
+    def to_dict(
+        self, show: Show, label: Label, written: Written | None = None
+    ) -> dict[str, object]:
         pin = self.reference.release_id if self.reference.manifest else None
         rows = self.placements
         return {
@@ -130,7 +165,7 @@ class Inventory:
             "reference": self.reference.to_dict(),
             "records_reason": self.records_reason,
             "homes": [view.to_dict(label) for view in self.homes],
-            "placements": [row.to_dict(pin, show, label) for row in rows],
+            "placements": [row.to_dict(pin, show, label, written) for row in rows],
             "summary": {
                 "placements": len(rows),
                 "kinds": dict(sorted(Counter(row.kind for row in rows).items())),
@@ -147,22 +182,8 @@ class Inventory:
         }
 
 
-def _listing(folder: Path, *, names: bool = True) -> dict[str, bool] | None:
-    """The one pass over a home: each name and whether it is a link. None if the folder is not there.
-
-    Names and listed types only, so an entry the harness does not know costs no
-    further look. With ``names=False`` the folder is only opened, to tell an
-    absent home from one that is there.
-    """
-    with ExitStack() as stack:
-        try:
-            fd = stack.enter_context(tree.directory(folder))
-        except FileNotFoundError:
-            return None
-        if not names:
-            return {}
-        with os.scandir(fd) as entries:
-            return {entry.name: entry.is_symlink() for entry in entries}
+def _ident(info: os.stat_result) -> Identity:
+    return info.st_dev, info.st_ino
 
 
 def _key(folder: Path, state: Path, name: str) -> str:
@@ -178,19 +199,6 @@ def _standing(held: Receipt, obj: ownership.Identity | None) -> Record:
     return "current" if held.identity.copy_id is not None else "equal_unproven"
 
 
-def _named(written: Path) -> Path:
-    """The place a link's text names, found as the system finds it.
-
-    Every step before the last is followed, and ``..`` goes up from where a
-    step led. Tidying a path by its letters is not that: after a step that is a
-    link it names another place. The last name is kept as written, so a place
-    that is itself a link can be told from the place it leads on to.
-    """
-    if written.name in ("", ".."):
-        return Path(os.path.realpath(written))
-    return Path(os.path.realpath(written.parent)) / written.name
-
-
 def _plain(name: str) -> bool:
     try:
         safe_name(name, what="skill")
@@ -199,8 +207,110 @@ def _plain(name: str) -> bool:
     return True
 
 
+def _names(text: str) -> list[str]:
+    """The names in a link's text, as the system counts them: empty ones between slashes are none."""
+    return [part for part in text.split("/") if part]
+
+
+def _without(text: str, count: int) -> str:
+    """A link's text without its last ``count`` names, letter for letter.
+
+    What is left is handed to the system as it stands. Nothing in it is tidied.
+    """
+    rest = text.rstrip("/")
+    for _ in range(count):
+        rest = rest[: rest.rfind("/") + 1].rstrip("/") if "/" in rest else ""
+    return rest or ("/" if text.startswith("/") else ".")
+
+
+def _own_form(text: str, name: str) -> bool:
+    """True for a text in the form the harness writes: ``<tree>/skills/<name>``.
+
+    After the first ``skills`` nothing may go back up. The system would then
+    go up from wherever ``skills`` led, and the tree would no longer be the
+    one the text seems to name.
+    """
+    names = _names(text)
+    return (
+        len(names) >= 2
+        and names[-1] == name
+        and names[-2] == "skills"
+        and ".." not in names[names.index("skills") :]
+    )
+
+
+def _recorded(held: Receipt | None, text: str) -> bool:
+    """True if the record of this very placement names a link by this text."""
+    if held is None:
+        return False
+    return held.identity.target == text or (
+        held.pending is not None
+        and held.pending.old is not None
+        and held.pending.old.target == text
+    )
+
+
+def _lost(failure: OSError) -> Verdict:
+    """What the row says where the system itself finds nothing through a link."""
+    if isinstance(failure, FileNotFoundError):
+        return "target_missing", None
+    if failure.errno in (errno.ENOTDIR, errno.ENAMETOOLONG):
+        return "target_missing", "skill_target_path"
+    if failure.errno == errno.ELOOP:
+        return "target_missing", "skill_target_loop"
+    return "unreadable", "skill_tree_unreadable"
+
+
+def _unproved(failure: BaseException) -> Verdict:
+    """What the row says where the walk without links did not reach the folder."""
+    if isinstance(failure, tree.Refused):
+        steps: dict[str, Verdict] = {
+            "link": ("not_compared", "skill_target_relinked"),
+            "not_folder": ("not_compared", "skill_tree_type"),
+            # The system saw a folder there a moment ago.
+            "missing": ("not_compared", "skill_tree_changed"),
+            "owner": ("not_compared", "skill_tree_owner"),
+            "name": ("not_compared", "skill_tree_path"),
+        }
+        return steps.get(failure.why, ("unreadable", "skill_tree_unreadable"))
+    if isinstance(failure, HarnessError):
+        return "not_compared", failure.code
+    if isinstance(failure, FileNotFoundError | NotADirectoryError):
+        # The path proposed for the walk is not made of the folders themselves.
+        return "not_compared", "skill_tree_changed"
+    return "unreadable", "skill_tree_unreadable"
+
+
+class _Unproved(Exception):
+    def __init__(self, verdict: Verdict) -> None:
+        super().__init__(*verdict)
+        self.verdict = verdict
+
+
+def _records_linked(state_dir: Path) -> bool:
+    """True if the records folder is reached through a link.
+
+    The writers refuse such a folder (`presence.check`). The walk that follows
+    no link must reach the folder the system finds at that path.
+    """
+    state = state_dir.absolute()
+    top = os.open("/", tree.DIR)
+    try:
+        with tree.below(top, state.parts[1:]) as fd:
+            walked = _ident(os.fstat(fd))
+    except tree.Refused as refusal:
+        # Missing, or something that is no folder: the pass over the records says so itself.
+        return refusal.why in ("link", "name")
+    finally:
+        os.close(top)
+    try:
+        return _ident(os.stat(state_dir)) != walked
+    except OSError:
+        return True
+
+
 class _Survey:
-    """One inventory run: the comparison cache and the two file walks it may need."""
+    """One inventory run: what the system was asked, the folders kept open and the comparison cache."""
 
     def __init__(
         self,
@@ -218,12 +328,25 @@ class _Survey:
         self.unread: set[str] = set()
         self.spec: Manifest | None = reference.manifest
         self.visits = {False: Visit(), True: Visit(checkout=True)}
-        self.compared: dict[tuple[Path, str, bool], tuple[Match, str | None]] = {}
+        # One comparison per folder, however many placements reach it.
+        self.compared: dict[tuple[int, int, str, bool], Verdict] = {}
         # Per digest: the manifest of the store's bundle of that name, or why the
         # folder of that name is not that bundle.
         self.bundles: dict[str, Manifest | str] = {}
-        # The real place of each tree root that a recorded link's text names.
-        self.roots: dict[Path, Path] = {}
+        # Folders walked from the top and kept open, with what closes each and
+        # the identity of the tree root the walk passed.
+        # A folder may be reached both ways, as a listed home and as the
+        # ``skills`` of a tree. Each way is walked and kept on its own.
+        self.kept: OrderedDict[
+            tuple[str, Path], tuple[int, ExitStack, Identity | None]
+        ] = OrderedDict()
+        # Why a walk refused a folder, so it is not walked again for every row.
+        self.refused: dict[tuple[str, Path], Verdict] = {}
+        # What the system finds for a piece of a link's text, from the link's folder.
+        self.found: dict[tuple[Path | None, str], Identity | None] = {}
+        # The tree root each root text proposes for the walk.
+        self.proposed: dict[tuple[Path | None, str], Path | None] = {}
+        self.releases: Identity | None | Literal[False] = False
         if (
             reference.manifest is not None
             and reference.release_id is not None
@@ -231,6 +354,13 @@ class _Survey:
         ):
             # The reference was verified whole before this run began.
             self.bundles[reference.release_id] = reference.manifest
+
+    def close(self) -> None:
+        while self.kept:
+            _, (_, closing, _) = self.kept.popitem()
+            closing.close()
+
+    # --- what the harness knows, by name -------------------------------------------------------------------------
 
     def bundle_of(self, path: Path, name: str) -> str | None:
         """The digest a path names, if it has the form of a bundle's folder for this skill.
@@ -252,16 +382,20 @@ class _Survey:
         """The manifest of the store's bundle under this digest, or why the folder is not that bundle.
 
         A bundle is what its manifest says, and its manifest must hash to the
-        folder's name. One small read per digest and run, through handles that
-        follow no link.
+        folder's name. A release's folder is a real folder: one that is a link
+        is no bundle, whatever it leads to. One look and one small read per
+        digest and run, through handles that follow no link.
         """
         if release_id not in self.bundles:
+            root = self.store.root(release_id)
             try:
-                self.bundles[release_id] = manifest.load(
-                    self.store.root(release_id), release_id
-                )
+                if stat.S_ISLNK(os.lstat(root).st_mode):
+                    raise HarnessError("skill_bundle_linked")
+                self.bundles[release_id] = manifest.load(root, release_id)
             except HarnessError as failure:
                 self.bundles[release_id] = failure.code
+            except OSError:
+                self.bundles[release_id] = "skill_manifest_missing"
         return self.bundles[release_id]
 
     def shipped_by(self, release_id: str, name: str) -> str | None:
@@ -284,118 +418,273 @@ class _Survey:
             and where == found.root / "skills" / name
         )
 
-    def named_place(self, written: Path) -> tuple[Path | None, str | None]:
-        """The folder a recorded link's text names, or why nothing there is read.
+    # --- what the system is asked ----------------------------------------------------------------------------------
 
-        ``written`` is the text as the system reads it, from the link's own
-        folder. A record names a link by its text, so it vouches for the place
-        the text names and not for wherever that place leads on to. The tree
-        the text names may itself be reached through links: its root, the
-        folder above ``skills``, is found as the system finds it and resolved
-        once. Below the root, ``skills`` and the skill's folder must be the
-        folders themselves.
+    def finds(self, fd: int, folder: Path, piece: str) -> Identity | None:
+        """The folder the system finds for a piece of a link's text, from the link's own folder."""
+        key = (None if piece.startswith("/") else folder, piece)
+        if key not in self.found:
+            try:
+                self.found[key] = _ident(os.stat(piece, dir_fd=fd))
+            except OSError:
+                self.found[key] = None
+        return self.found[key]
+
+    def store_at(self) -> Identity | None:
+        """The store's releases folder as the system finds it. None while there is none."""
+        if self.releases is False:
+            try:
+                self.releases = _ident(os.stat(self.store.releases))
+            except OSError:
+                self.releases = None
+        return self.releases
+
+    def proposes(self, folder: Path, root: str) -> Path | None:
+        """The path to walk for the tree root a text names. A proposal: the walk and the system decide."""
+        key = (None if root.startswith("/") else folder, root)
+        if key not in self.proposed:
+            try:
+                self.proposed[key] = Path(
+                    os.path.realpath(os.path.join(folder, root), strict=True)
+                )
+            except OSError:
+                self.proposed[key] = None
+        return self.proposed[key]
+
+    @staticmethod
+    def names(written: Path) -> Path:
+        """The place the text of a link that leads nowhere names: its folder where that is found, then its last name."""
+        try:
+            return Path(os.path.realpath(written.parent, strict=True)) / written.name
+        except OSError:
+            return written
+
+    @staticmethod
+    def leads(path: Path) -> Path | None:
+        """Where a link leads, as a path to show and to propose from. Asked only where the system found a folder."""
+        try:
+            return Path(os.path.realpath(path, strict=True))
+        except OSError:
+            return None
+
+    # --- which kind of link, and where to walk to prove it --------------------------------------------------------
+
+    def by_text(
+        self, written: Path, name: str, text: str, held: Receipt | None
+    ) -> tuple[Kind, str | None, str | None]:
+        """The kind of a link that leads nowhere: read from its text and its record alone.
+
+        Nothing is opened for it and it never reads as matching. Its folder may
+        still be found, so the text is read from there.
         """
-        tree_root = (
-            written.parent.parent if written.parent.name == "skills" else written.parent
-        )
-        if tree_root not in self.roots:
-            self.roots[tree_root] = Path(os.path.realpath(tree_root))
-        at = self.roots[tree_root]
-        for part in written.relative_to(tree_root).parts:
-            at = at / part
-            if os.path.islink(at):
-                return None, "skill_target_relinked"
-        return at, None
+        named = self.names(written)
+        release_id = self.bundle_of(named, name)
+        if release_id is not None:
+            # A bundle that is gone altogether is named by the link's text alone.
+            # While its folder is there its manifest is asked.
+            if not os.path.lexists(self.store.root(release_id)):
+                return "release_link", release_id, None
+            issue = self.shipped_by(release_id, name)
+            if issue is None:
+                return "release_link", release_id, None
+            return "other_link", None, issue
+        if named.parent in self.folders:
+            return "other_link", None, None
+        if _recorded(held, text):
+            if _own_form(text, name):
+                return "checkout_link", None, None
+            return "other_link", None, "skill_target_form"
+        if self.previewed(named, name):
+            return "checkout_link", None, None
+        return "other_link", None, None
 
     def origin(
         self,
-        where: Path,
-        written: Path,
+        fd: int,
+        folder: Path,
         name: str,
         text: str,
         held: Receipt | None,
-        present: bool,
-    ) -> tuple[Kind, str | None, str | None, Path | None]:
-        """Where a link comes from, decided before anything it leads to is opened.
+    ) -> tuple[Kind, str | None, str | None, Proposal | None]:
+        """Where a link comes from, and where to walk to prove it, before anything it leads to is opened.
 
-        ``where`` is the place the link finally leads to and ``written`` its
-        text as the system reads it. Returns the kind, the bundle's digest, for a link
-        that is not read the reason, and the folder to read if there is one. A
-        release link leads into a verified bundle of the store. A checkout link
-        is one that a record for this very destination names by its text, or one
-        into the tree given as the reference. What a place looks like proves
-        nothing, so every other link is some other link.
+        Returns the kind, the bundle's digest, for a link that is not read the
+        reason, and the proposal to prove. A text that names the store's own
+        folder for a release is judged first, by that name. Then the record of
+        this very placement, by the text it names. Then where the link leads:
+        a verified bundle, the tree given as the reference, another listed
+        folder. What a place looks like proves nothing, so every other link is
+        some other link.
         """
-        release_id = self.bundle_of(where, name)
-        if release_id is not None:
-            # A bundle that is gone altogether is named by the link's text alone.
-            # While the bundle is there its manifest is asked, also for a link
-            # whose own folder in it is missing.
-            there = present or os.path.lexists(self.store.root(release_id))
-            issue = self.shipped_by(release_id, name) if there else None
-            if issue is None:
-                return "release_link", release_id, None, where
-            return "other_link", None, issue, None
-        if where.parent in self.folders:
-            # Another listed folder's own entry. Under this skill's name it is a
-            # placement the listing compares in its own right.
-            return "other_link", None, None, where if where.name == name else None
-        if written.name == name and held is not None:
-            if held.identity.target == text or (
-                held.pending is not None
-                and held.pending.old is not None
-                and held.pending.old.target == text
-            ):
-                at, issue = self.named_place(written)
-                return "checkout_link", None, issue, at
-        if self.previewed(where, name):
-            return "checkout_link", None, None, where
+        if _own_form(text, name):
+            names = _names(text)
+            piece = _without(text, 2)
+            root: Path | None = None
+            if len(names) >= 3 and DIGEST.fullmatch(names[-3]):
+                store = self.store_at()
+                if store is not None and store == self.finds(
+                    fd, folder, _without(text, 3)
+                ):
+                    # The text names the store's folder for that release, however
+                    # it gets to the store. That folder has to be the release itself.
+                    root = self.store.root(names[-3])
+            if root is None and _recorded(held, text):
+                root = self.proposes(folder, piece)
+                if root is None:
+                    return "checkout_link", None, "skill_tree_changed", None
+            if root is not None:
+                seen = self.finds(fd, folder, piece)
+                if seen is None:
+                    # The system found the folder through the link and not its tree.
+                    return "checkout_link", None, "skill_tree_changed", None
+                proposal: Proposal = ("tree", root, seen, name)
+                # The kind follows the folders the walk will pass, not the letters of the text.
+                if root.parent == self.store.releases and DIGEST.fullmatch(root.name):
+                    issue = self.shipped_by(root.name, name)
+                    if issue is not None:
+                        return "other_link", None, issue, None
+                    return "release_link", root.name, None, proposal
+                if root / "skills" in self.folders:
+                    return "other_link", None, None, proposal
+                return "checkout_link", None, None, proposal
+        where = self.leads(folder / name)
+        if where is not None:
+            release_id = self.bundle_of(where, name)
+            if release_id is not None:
+                issue = self.shipped_by(release_id, name)
+                if issue is not None:
+                    return "other_link", None, issue, None
+                root = self.store.root(release_id)
+                return "release_link", release_id, None, ("tree", root, None, name)
+            if where.parent in self.folders:
+                # Another listed folder's own entry. Under this skill's name it is a
+                # placement the listing compares in its own right.
+                if where.name != name:
+                    return "other_link", None, None, None
+                return "other_link", None, None, ("home", where.parent, None, name)
+            if self.previewed(where, name):
+                root = where.parent.parent
+                return "checkout_link", None, None, ("tree", root, None, name)
+        if _recorded(held, text):
+            return "other_link", None, "skill_target_form", None
         return "other_link", None, None, None
 
-    def known_link(self, path: Path, name: str) -> bool:
-        """True if a link under a name nothing else knows leads to that skill in a verified bundle or the reference tree."""
-        where = Path(os.path.realpath(path))
+    def known_link(self, fd: int, folder: Path, name: str) -> bool:
+        """True if a link under a name nothing else knows leads to that skill in a verified bundle or the reference tree.
+
+        The system is asked first. A manifest is read only for a bundle whose
+        folder is there.
+        """
+        try:
+            text = os.readlink(name, dir_fd=fd)
+        except OSError:
+            return False
+        there = True
+        try:
+            os.stat(name, dir_fd=fd)
+        except OSError:
+            there = False
+        where = self.leads(folder / name) if there else self.names(folder / text)
+        if where is None:
+            return False
         release_id = self.bundle_of(where, name)
         if release_id is not None:
+            if not there and not os.path.lexists(self.store.root(release_id)):
+                return False
             return self.shipped_by(release_id, name) is None
         return self.previewed(where, name)
 
-    def compare(
-        self, real: Path, name: str, checkout: bool
-    ) -> tuple[Match, str | None]:
+    # --- the walk without links, and the comparison through it -----------------------------------------------------
+
+    def keeps(
+        self, kind: Literal["tree", "home"], at: Path, root_seen: Identity | None
+    ) -> int:
+        """The open folder to step down from: a tree's ``skills`` or a listed home, walked from the top.
+
+        Every folder on the way is the user's or root's and none is a link. A
+        tree's root has to be the root the system finds for the text that
+        names it, and nothing below a root that is not is opened.
+        """
+        key = kind, at
+        changed: Verdict = ("not_compared", "skill_tree_changed")
+        if key in self.kept:
+            self.kept.move_to_end(key)
+            fd, _, passed = self.kept[key]
+            if root_seen is not None and passed != root_seen:
+                raise _Unproved(changed)
+            return fd
+        if key in self.refused:
+            raise _Unproved(self.refused[key])
+        closing = ExitStack()
+        passed: Identity | None = None
+        try:
+            if kind == "home":
+                fd = closing.enter_context(tree.directory(at, owned=True))
+            else:
+                with tree.directory(at, owned=True) as root:
+                    passed = _ident(os.fstat(root))
+                    if root_seen is not None and passed != root_seen:
+                        # This text's own matter: another text may name this root rightly.
+                        raise _Unproved(changed)
+                    fd = closing.enter_context(tree.below(root, ["skills"], owned=True))
+        except (tree.Refused, HarnessError, OSError) as failure:
+            closing.close()
+            verdict = _unproved(failure)
+            if verdict[0] == "not_compared":
+                # What the folders are stays so for this run. A failure of the
+                # system may pass, so the next row tries again.
+                self.refused[key] = verdict
+            raise _Unproved(verdict) from None
+        self.kept[key] = fd, closing, passed
+        while len(self.kept) > KEPT:
+            _, (_, oldest, _) = self.kept.popitem(last=False)
+            oldest.close()
+        return fd
+
+    def proves(
+        self, proposal: Proposal, seen: Identity, name: str, checkout: bool
+    ) -> tuple[Verdict, Path | None]:
+        """Reach the proposed folder without following a link, and compare it if it is the folder that was seen.
+
+        Returns what the row says and, where the folder was reached and is the
+        one seen, its place.
+        """
+        kind, at, root_seen, leaf = proposal
+        try:
+            parent = self.keeps(kind, at, root_seen)
+            with tree.below(parent, [leaf], owned=True) as folder:
+                if _ident(os.fstat(folder)) != seen:
+                    # Not the folder the system finds through the link.
+                    return ("not_compared", "skill_tree_changed"), None
+                place = (at / "skills" if kind == "tree" else at) / leaf
+                return self.compare(folder, place, name, checkout), place
+        except _Unproved as failure:
+            return failure.verdict, None
+        except (tree.Refused, HarnessError, OSError) as failure:
+            return _unproved(failure), None
+
+    def compare(self, at: int, place: Path, name: str, checkout: bool) -> Verdict:
+        """Compare the folder that is open at ``at``. Everything is read below that descriptor."""
         spec = self.spec
         assert spec is not None
-        key = real, name, checkout
+        key = (*_ident(os.fstat(at)), name, checkout)
         if key not in self.compared:
-            self.compared[key] = self._compare(real, spec, name, checkout)
+            # Bounded: a folder larger than the release stops the walk where that is certain.
+            issue = self.visits[checkout].compare(
+                place, spec.release_id, spec.skills[name], bounded=True, at=at
+            )
+            verdict: Verdict
+            if issue is None:
+                verdict = "match", None
+            elif issue == "skill_tree_unreadable":
+                verdict = "unreadable", issue
+            elif issue == "skill_tree_leftovers":
+                # Stopped before the end, so whether it matches is not known.
+                verdict = "not_compared", issue
+            else:
+                verdict = "differs", issue
+            self.compared[key] = verdict
         return self.compared[key]
-
-    def _compare(
-        self, real: Path, spec: Manifest, name: str, checkout: bool
-    ) -> tuple[Match, str | None]:
-        try:
-            with tree.directory(real, owned=True):
-                pass
-        except FileNotFoundError:
-            return "target_missing", None
-        except NotADirectoryError:
-            return "not_compared", "skill_tree_type"
-        except HarnessError as failure:
-            return "not_compared", failure.code
-        except OSError:
-            return "unreadable", "skill_tree_unreadable"
-        # Bounded: a folder larger than the release stops the walk where that is certain.
-        issue = self.visits[checkout].compare(
-            real, spec.release_id, spec.skills[name], bounded=True
-        )
-        if issue is None:
-            return "match", None
-        if issue == "skill_tree_unreadable":
-            return "unreadable", issue
-        if issue == "skill_tree_leftovers":
-            # Stopped before the end, so whether it matches is not known.
-            return "not_compared", issue
-        return "differs", issue
 
     def held(self, dest: Destination) -> tuple[Receipt | None, str | None]:
         """The receipt of a destination from the one pass, or why it cannot be used.
@@ -414,14 +703,14 @@ class _Survey:
         return found, None
 
     def place(
-        self, index: int, home: Home, folder: Path, name: str, present: bool
+        self, index: int, home: Home, folder: Path, name: str, present: bool, fd: int
     ) -> Placement:
         dest = Destination(
             folder / name, self.state, folder / name, self.store.releases, home.mode
         )
         unreadable = False
         try:
-            obj = identify(dest.path) if present else None
+            obj = identify(dest.path, dir_fd=fd) if present else None
         except OSError:
             obj, unreadable = None, True
         receipt, record_reason = self.held(dest)
@@ -429,41 +718,55 @@ class _Survey:
         if receipt is not None:
             record = _standing(receipt, obj)
 
+        spec = self.spec
+        compared = spec is not None and name in spec.skills
         kind: Kind
         target: Path | None = None
-        real: Path | None = None
+        text: str | None = None
+        where: Path | None = None
         release_id: str | None = None
-        unread: str | None = None
-        # The folder to compare, where the link or folder may be read at all.
-        at: Path | None = None
+        # What the row says where nothing is compared, and the folder to prove where something is.
+        verdict: Verdict | None = None
+        proposal: Proposal | None = None
+        seen: Identity | None = None
         if unreadable:
             kind = "other"
         elif obj is None:
             kind = "missing"
         elif obj.target is not None:
-            written = folder / obj.target
-            target = _named(written)
-            resolved = Path(os.path.realpath(dest.path))
-            real = resolved if os.path.lexists(resolved) else None
-            kind, release_id, unread, at = self.origin(
-                real or target, written, name, obj.target, receipt, real is not None
-            )
-            if at is not None and real is not None and at != real:
-                # The folder compared is exactly the folder the link leads to.
-                # The two were looked up apart. Where they disagree, something
-                # changed between the looks, and neither place is opened.
-                at, unread = None, "skill_tree_changed"
+            text = obj.target
+            target = folder / text
+            issue: str | None
+            try:
+                # The system follows the link. Its answer stands, whatever the text looks like.
+                found = os.stat(name, dir_fd=fd)
+            except OSError as failure:
+                kind, release_id, issue = self.by_text(target, name, text, receipt)
+                lost = _lost(failure)
+                verdict = lost[0], lost[1] or issue
+            else:
+                kind, release_id, issue, proposal = self.origin(
+                    fd, folder, name, text, receipt
+                )
+                seen = _ident(found)
+                if proposal is None:
+                    # Not ours to open, and the reason says why.
+                    verdict = "not_compared", issue or "skill_target_foreign"
+                elif not stat.S_ISDIR(found.st_mode):
+                    verdict = "not_compared", "skill_tree_type"
+                if verdict is not None or not compared:
+                    where = self.leads(dest.path)
         elif obj.mode == "copy":
-            real = at = dest.path
             kind = (
                 "copy" if receipt and receipt.identity.mode == "copy" else "directory"
             )
+            seen = obj.dev, obj.ino
+            proposal = ("home", folder, None, name)
         else:
             kind = "other"
 
         match: Match
         reason: str | None = None
-        spec = self.spec
         if unreadable:
             match, reason = "unreadable", "skill_tree_unreadable"
         elif spec is None:
@@ -474,25 +777,28 @@ class _Survey:
             match = "absent"
         elif kind == "other":
             match, reason = "not_compared", "skill_tree_type"
-        elif real is None:
-            match, reason = "target_missing", unread
-        elif at is None:
-            # Not ours to open, and the reason says why.
-            match, reason = "not_compared", unread or "skill_target_foreign"
+        elif verdict is not None:
+            match, reason = verdict
         else:
-            match, reason = self.compare(at, name, kind == "checkout_link")
+            assert proposal is not None and seen is not None
+            (match, reason), proved = self.proves(
+                proposal, seen, name, kind == "checkout_link"
+            )
+            if text is not None:
+                where = proved or self.leads(dest.path)
         return Placement(
             index,
             name,
             kind,
             target,
-            real if target is not None else None,
+            where,
             release_id,
             match,
             reason,
             record,
             record_reason,
             receipt,
+            text,
         )
 
 
@@ -525,18 +831,14 @@ def inventory(
     passed: Mapping[str, Receipt] | None = None
     unread: set[str] = set()
     try:
-        linked = state != state_dir.resolve()
-    except OSError, RuntimeError:
-        linked = True
-    if linked:
-        records_reason = "skill_locations_invalid"
-    elif census:
-        try:
+        if _records_linked(state_dir):
+            records_reason = "skill_locations_invalid"
+        elif census:
             passed = ownership.records(state, unread=unread)
-        except HarnessError as failure:
-            records_reason = failure.code
-        except OSError:
-            records_reason = "skill_io_error"
+    except HarnessError as failure:
+        records_reason = failure.code
+    except OSError:
+        records_reason = "skill_io_error"
     index: Mapping[str, Receipt] = passed or {}
     recorded = {record.skill for record in index.values()}
     shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
@@ -558,44 +860,75 @@ def inventory(
     views: list[HomeView] = []
     rows: list[Placement] = []
     listed = 0
-    for position, (home, folder, issue) in enumerate(located):
-        if folder is None:
-            views.append(HomeView(home, "unreadable", issue))
-            continue
-        try:
-            entries = _listing(folder, names=census)
-        except HarnessError as failure:
-            views.append(HomeView(home, "unreadable", failure.code))
-            continue
-        except OSError:
-            views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
-            continue
-        if entries is None:
-            views.append(HomeView(home, "absent"))
-            continue
-        if not census:
-            for name in sorted(shipped):
-                rows.append(survey.place(position, home, folder, name, True))
-            views.append(HomeView(home, "ok", None, len(shipped), None))
-            continue
-        listed += len(entries)
-        names = set(shipped)
-        names.update(name for name in recorded if _key(folder, state, name) in index)
-        for name, link in entries.items():
-            if name in names or not _plain(name):
+    try:
+        for position, (home, folder, issue) in enumerate(located):
+            if folder is None:
+                views.append(HomeView(home, "unreadable", issue))
                 continue
-            key = _key(folder, state, name)
-            if (
-                name in recorded
-                or key in index
-                or key in unread
-                or (link and survey.known_link(folder / name, name))
-            ):
-                names.add(name)
-        for name in sorted(names):
-            rows.append(survey.place(position, home, folder, name, name in entries))
-        named = sum(1 for name in names if name in entries)
-        views.append(HomeView(home, "ok", None, len(names), len(entries) - named))
+            with ExitStack() as opened:
+                # The folder's place was worked out above, once. That is a
+                # proposal too: the walk without links has to reach the folder
+                # the system finds at the home's own path.
+                try:
+                    seen = _ident(os.stat(home.skills_dir))
+                except FileNotFoundError:
+                    views.append(HomeView(home, "absent"))
+                    continue
+                except OSError:
+                    views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
+                    continue
+                try:
+                    fd = opened.enter_context(tree.directory(folder))
+                    if _ident(os.fstat(fd)) != seen:
+                        raise HarnessError("skill_tree_changed")
+                except FileNotFoundError:
+                    # The system finds the home and the walk does not: not the same place.
+                    views.append(HomeView(home, "unreadable", "skill_tree_changed"))
+                    continue
+                except HarnessError as failure:
+                    views.append(HomeView(home, "unreadable", failure.code))
+                    continue
+                except OSError:
+                    views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
+                    continue
+                if not census:
+                    for name in sorted(shipped):
+                        rows.append(
+                            survey.place(position, home, folder, name, True, fd)
+                        )
+                    views.append(HomeView(home, "ok", None, len(shipped), None))
+                    continue
+                # The one pass over a home: each name and whether it is a link.
+                # Names and listed types only, so an entry the harness does not
+                # know costs no further look.
+                with os.scandir(fd) as found:
+                    entries = {entry.name: entry.is_symlink() for entry in found}
+                listed += len(entries)
+                names = set(shipped)
+                names.update(
+                    name for name in recorded if _key(folder, state, name) in index
+                )
+                for name, link in entries.items():
+                    if name in names or not _plain(name):
+                        continue
+                    key = _key(folder, state, name)
+                    if (
+                        name in recorded
+                        or key in index
+                        or key in unread
+                        or (link and survey.known_link(fd, folder, name))
+                    ):
+                        names.add(name)
+                for name in sorted(names):
+                    rows.append(
+                        survey.place(position, home, folder, name, name in entries, fd)
+                    )
+                named = sum(1 for name in names if name in entries)
+                views.append(
+                    HomeView(home, "ok", None, len(names), len(entries) - named)
+                )
+    finally:
+        survey.close()
     hashed = sum(visit.hashed_files for visit in survey.visits.values())
     return Inventory(
         reference,

@@ -84,19 +84,43 @@ reads past at most 64 ignored leftovers in a working copy's skill, such as a
 cache folder or an editor's swap file. Beyond that the skill is shown as not
 compared (`skill_tree_leftovers`).
 
-What a link leads to is identified before it is opened. It is a link into a
-release only if it leads into a bundle whose manifest matches the digest in the
-bundle's name. It is a link into a checkout only if an installation record for
-that placement names it, or if it leads into the tree given with
+Where a link leads is the system's answer. The listing looks through each link
+once and takes what the system finds there, or the reason nothing can be
+reached: the target is gone, a step on the way is not a folder
+(`skill_target_path`), or there are more links in a row than the system follows
+(`skill_target_loop`). A folder is compared only after it was reached a second
+time without following any link, from the top of the disk down, and found to be
+the very folder the system saw. Everything compared is then read through that
+open folder.
+
+It is a link into a release only if it leads into a bundle whose manifest
+matches the digest in the bundle's name, and the store's folder of that name is
+the folder itself: one that is a link is no release, whatever it leads to
+(`skill_bundle_linked`). It is a link into a checkout only if an installation
+record for that placement names it, or if it leads into the tree given with
 `--release-root`. Every other link is shown as a link elsewhere with its path
-and is not opened. A record names a link by its text, so the folder that text
-names is the one compared: if it has since become a link to somewhere else,
-the row says so and nothing there is opened. The folder above `skills` in that
-text is the tree's own folder: it may be reached through a link and is then
-followed, so only `skills` and the skill's folder below it have to be the
-folders themselves. An older record made with the
+and is not opened.
+
+A record names a link by its text, and the harness writes that text as
+`<tree>/skills/<name>`. The tree may be reached through links, also where the
+tree's own folder is one: the system follows them. Below it, `skills` and the
+skill's folder have to be the folders themselves. If one has since become a
+link, the row says so and nothing there is opened, also where that link leads
+into a release. A recorded link whose text is not in that form, or goes back up
+with `..` after `skills`, and that leads to nothing the harness knows, is shown
+as a link elsewhere (`skill_target_form`). An older record made with the
 `--releases-root` option is listed as a link into a checkout and compared that
 way.
+
+Each link's row has the place its text names and, where that differs, the
+place the system finds. A row that does not match also shows the text exactly
+as the link holds it where that says more, and `--json` has it for every link
+as `link_text`.
+
+The same holds for each agent's folder, the folder of installation records
+and the harness data folder. Where each is, is worked out once, and nothing
+there is read unless the walk that follows no link reaches the folder the
+system finds at that path.
 
 For a link the record reads `record matches but cannot prove it is the same
 link` (`equal_unproven` in the document). A link's record holds its text, its
