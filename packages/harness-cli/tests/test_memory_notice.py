@@ -59,6 +59,13 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     return made
 
 
+def agree(checkout: Path, table: str) -> None:
+    """The policy file as a team has it: committed, so that the checkout is clean."""
+    (checkout / ".harness.toml").write_text(table)
+    for argv in (("add", ".harness.toml"), ("commit", "-q", "-m", "policy")):
+        subprocess.run(["git", "-C", str(checkout), *argv], check=True)
+
+
 def said(checkout: Path, provider: str = "claude") -> dict[str, str]:
     """What each command says about this workspace, as a whole."""
     config = paths.resolve()
@@ -139,7 +146,7 @@ def test_a_session_hears_at_its_start_how_to_ask_only_where_the_table_is_set(
         return text.splitlines()
 
     assert at_the_start() == []
-    (checkout / ".harness.toml").write_text(SET)
+    agree(checkout, SET)
     assert at_the_start()[1:] == [notice.HINT]
 
 
@@ -149,7 +156,7 @@ def test_where_the_table_is_set_each_says_its_one_thing(
     checkout, folder = repo("work/app")
     plain = said(checkout)
     code, was = swept(capsys)
-    (checkout / ".harness.toml").write_text(SET)
+    agree(checkout, SET)
     now = said(checkout)
     assert notice.HINT in now["brief"].splitlines()
     assert len(now["brief"].splitlines()) == len(plain["brief"].splitlines()) + 1

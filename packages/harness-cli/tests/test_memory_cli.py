@@ -1232,11 +1232,10 @@ def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
     assert code == 1 and "memory_private_list_required" in err
     # A folder that would be passed over is refused, not passed over in silence.
     for argv in (("find", "cache"), (*ADD, "Keep the pool at 20")):
-        with pytest.raises(SystemExit) as usage:
-            run(capsys, *argv, "--scope", "machine", "--dir", str(world.folder))
-        assert (
-            usage.value.code == 2 and "--dir names a project" in capsys.readouterr().err
+        code, _, err = run(
+            capsys, *argv, "--scope", "machine", "--dir", str(world.folder)
         )
+        assert code == 2 and "--dir names a project" in err
 
 
 def test_other_projects_are_for_a_claude_session_or_a_person(

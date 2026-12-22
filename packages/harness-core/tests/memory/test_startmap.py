@@ -281,6 +281,7 @@ def test_a_note_is_recorded_even_if_the_map_cannot_follow(
     newer = write.Draft("cache-rule-2", "Keep the cache on the fast disk", "feedback")
     done = write.add(config, store, newer, OPTED, replaces="cache-rule")
     assert done.archived is not None and done.map_failed == "memory_map_unwritable"
+    assert (store.real / "MEMORY.md").is_symlink()
 
 
 def test_a_note_is_recorded_even_if_the_disk_has_no_room_for_the_map(
@@ -296,7 +297,6 @@ def test_a_note_is_recorded_even_if_the_disk_has_no_room_for_the_map(
     done = write.add(config, store, draft, OPTED)
     assert done.path.is_file() and done.map_failed == "memory_map_unwritable"
     assert (store.real / "MEMORY.md").read_text() == HAND
-    assert (store.real / "MEMORY.md").is_symlink()
 
 
 def test_nothing_is_written_without_the_opt_in_or_through_a_link_or_with_nothing_kept(
