@@ -89,7 +89,7 @@ class Run:
     state: str
     result: str
     alive: bool
-    age: float
+    age: float  # Zero until its supervisor has said that it is ready.
     cpu_ns: int
 
     @property
@@ -192,6 +192,8 @@ class UserServices:
             "MemoryMax": size.memory,
             "MemorySwapMax": 0,
             "CPUQuota": f"{size.cores * 100}%",
+            # A service is a group of its own, and niceness counts only inside a group.
+            "CPUWeight": "idle",
             "Nice": 19,
             "WatchdogSec": SILENCE_S,
             "WatchdogSignal": "SIGKILL",
@@ -459,7 +461,9 @@ def _outcome(
     result = mine.result if mine is not None else ""
     if result == "oom-kill":
         return {"outcome": "out_of_memory"}
-    if result == "timeout" and run.listed:
+    if result == "timeout" and mine is not None:
+        if not mine.age:
+            return {"outcome": "not_started", "reason": "no_start_in_time"}
         return {"outcome": "timed_out", "reason": "last_stop"}
     if cancelled:
         return {"outcome": "cancelled"}

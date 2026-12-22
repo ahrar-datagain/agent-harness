@@ -315,12 +315,61 @@ def test_the_limits_hold(world: World) -> None:
     out = world.folder / "limits"
     script = (
         "g=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup);"
-        f"cat $g/cpu.max $g/memory.max $g/memory.swap.max > {out}; nice >> {out}"
+        f"cat $g/cpu.max $g/memory.max $g/memory.swap.max $g/cpu.idle > {out}; nice >> {out}"
     )
     assert world.run(["sh", "-c", script], size=Size(2, GIB // 4, 0)).exit_code == 0
     assert out.read_text().split() == [
-        "200000", "100000", str(GIB // 4), "0", "19",
+        "200000", "100000", str(GIB // 4), "0", "1", "19",
     ]  # fmt: skip
+
+
+@real
+def test_a_run_gives_way_to_other_work_of_this_user(world: World) -> None:
+    """Both want one core. Niceness alone gave each of them half, because a service is a group of its own."""
+    core, up = max(os.sched_getaffinity(0)), world.folder / "up"
+    pin = f"import os,pathlib,time\nos.sched_setaffinity(0,{{{core}}})\n"
+    ours = f"{pin}pathlib.Path({str(up)!r}).touch()\nwhile True: pass"
+    other = f"{pin}end=time.monotonic()+3\nwhile time.monotonic()<end: pass\nprint(time.process_time())"
+    share: list[float] = []
+
+    def used(unit: str) -> float:
+        run = run_service.find(world.services, unit)
+        assert run is not None
+        return run.cpu_ns / 1e9
+
+    def compete(started: run_service.Started, stop: threading.Event) -> None:
+        wait_for(up.exists)
+        before = used(started.unit)
+        done = subprocess.run(
+            ["systemd-run", "--user", "--quiet", "--pipe", "--wait", "--collect"]
+            + [sys.executable, "-I", "-c", other],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        share.append((used(started.unit) - before) / float(done.stdout))
+        stop.set()
+
+    assert (
+        world.run([sys.executable, "-I", "-c", ours], during=compete).outcome
+        == "cancelled"
+    )
+    assert share[0] < 0.5
+
+
+@real
+def test_a_run_that_could_not_begin_in_time_is_not_started(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command never ran, so this is no time limit of the command."""
+    slow = world.folder / "slow"
+    slow.write_text("#!/bin/sh\nsleep 30\n")
+    slow.chmod(0o700)
+    monkeypatch.setattr(sys, "executable", str(slow))
+    monkeypatch.setattr(run_service, "START_S", 1)
+    done = world.run(["true"])
+    assert (done.outcome, done.reason) == ("not_started", "no_start_in_time")
+    clean(world)
 
 
 @real
