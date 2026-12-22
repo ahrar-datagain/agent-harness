@@ -1302,3 +1302,34 @@ def test_unavailable_committed_blob_is_not_an_absent_setting(repo: Path) -> None
     )
     git(repo, "update-ref", "refs/heads/main", commit.decode().strip())
     assert proof_plan.settings_issue(repo, digest) == "unknown"
+
+
+def test_a_receipt_of_all_a_source_changed_counts_after_a_part_of_it_landed(
+    repo: Path,
+) -> None:
+    from harness_core import land
+
+    cfg, actor = paths.resolve(), radar.current_actor()
+    git(repo, "branch", "-M", "main")
+    linked = repo.parent / "task"
+    git(repo, "worktree", "add", "-qb", "topic", str(linked))
+    if (repo / ".venv").exists():
+        (linked / ".venv").symlink_to((repo / ".venv").resolve())
+    (linked / "one.py").write_text("ONE = 1\n")
+    git(linked, "add", "--", "one.py")
+    git(linked, "commit", "-qm", "one")
+    (repo / "other.txt").write_text("the root goes on\n")
+    git(repo, "add", "--", "other.txt")
+    git(repo, "commit", "-qm", "other")
+    first = land.land_branch(cfg, repo, actor, "topic", apply=True, cleanup=False)
+    assert first["applied"], first
+    (linked / "service.py").write_text("value = 1  # two\n")
+    git(linked, "add", "--", "service.py")
+    git(linked, "commit", "-qm", "two")
+    # The writer checks everything the branch ever changed, as every build asks for.
+    row = _run(linked, "one.py", "service.py")
+    report = land.land_branch(cfg, repo, actor, "topic", run_tests=True)
+    assert report["verdict"] == "READY", report["reasons"]
+    assert report["receipt"]["receipt_id"] == row["receipt_id"]
+    # Shown is only what comes in.
+    assert report["changed_files"] == ["service.py"] and report["ahead"] == 1

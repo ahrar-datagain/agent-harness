@@ -205,7 +205,7 @@ def test_diverged_root_preserves_comparison_and_local_bindings(
     (warning,) = header["warnings"]
     assert (
         warning["code"] == "line_diverged"
-        and "Landing is blocked" in warning["message"]
+        and "--apply, wait until the root is reconciled" in warning["message"]
     )
     command = warning["next_command"]
     assert command == f"git rev-list --left-right --abbrev-commit {local}...{cached} --"

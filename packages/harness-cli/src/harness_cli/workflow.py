@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import sqlite3
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -887,9 +888,10 @@ def run_migration(argv: Sequence[str]) -> int:
 
 
 def _applied(report: Mapping[str, Any]) -> str:
-    """The first line of every landing that put its commit on the root checkout."""
+    """The first line of every landing that put its commit on the root checkout, now or before."""
+    before = "ALREADY " if report.get("already_applied") else ""
     return (
-        f"APPLIED, do not re-apply: commit {report['landed_sha']} is on the root"
+        f"{before}APPLIED, do not re-apply: commit {report['landed_sha']} is on the root"
         f" checkout of {report['repo']}."
     )
 
@@ -1037,7 +1039,8 @@ def _close_after_apply(
             ],
             "After that, close it:",
         )
-    if report["line_source"] != "no_remote":
+    # A second try can come after the push. An unknown distance is not a pushed commit.
+    if report["line_source"] != "no_remote" and report["root_ahead"] != 0:
         return still_open(
             "parity_ahead",
             ["it closes once the commit is pushed."],
@@ -1080,6 +1083,43 @@ def _close_after_apply(
         "When they are settled, close it:",
     )
     return {**closed, **refused, "reasons": closed["reasons"]}
+
+
+def _closed_already(
+    config: paths.HarnessPaths, ws: Path, actor: radar.Actor, work_id: str
+) -> str:
+    """How the item was closed, if it was. A second try of a landing leaves it alone then."""
+    try:
+        item = work.get_contract_spec(config, ws, actor, work_id=work_id)["item"]
+    except HarnessError, sqlite3.Error:
+        # The close reads the item again, and says why it cannot.
+        return ""
+    return str(item["status"]) if work.is_closed(item) else ""
+
+
+def _print_after_apply(report: Mapping[str, Any]) -> None:
+    """What the lead does next. The line before it, `_applied`, is on the screen already."""
+    for line in report.get("work_update", {}).get("not_closed", [])[1:]:
+        print(line)
+    if report.get("work_closed"):
+        print(f"Its work item is closed already ({report['work_closed']}).")
+    if report["push_command"]:
+        print(
+            f"Root ahead by {report['root_ahead']} commit(s). Lead runs {report['push_command']}"
+        )
+
+
+def _print_finished(report: Mapping[str, Any]) -> None:
+    """The item that a landing closed, and the source that it removed."""
+    if (closed := report.get("work_update")) and closed["ok"]:
+        _print_closed("land", closed)
+    cln = cast(dict[str, Any] | None, report.get("cleanup"))
+    if cln is not None:
+        rem_wt = len(cast(list[Any], cln.get("removed_worktrees", [])))
+        del_br = len(cast(list[Any], cln.get("deleted_branches", [])))
+        print(
+            f"  Post-land cleanup: removed {rem_wt} merged worktree(s), deleted {del_br} merged branch(es)."
+        )
 
 
 @private_list.with_report
@@ -1276,10 +1316,13 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     )
     if elsewhere := _judged_elsewhere(args_list, opts, report):
         report["reasons"].extend(elsewhere)
-    if report["applied"] and not opts.json:
+    again = bool(report.get("already_applied"))
+    if (report["applied"] or again) and not opts.json:
         # Said before anything else is tried: nothing that follows can take it back.
         print(_applied(report), flush=True)
-    if report["applied"] and opts.work_id:
+    if again and opts.work_id:
+        report["work_closed"] = _closed_already(config, ws, actor, opts.work_id)
+    if (report["applied"] or again) and opts.work_id and not report.get("work_closed"):
         update = _close_after_apply(config, ws, actor, opts, report, ruleset)
         report["work_update"] = update
         report["ok"] = update["ok"]
@@ -1289,6 +1332,14 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     if "source" not in report:
         if opts.json:
             print(json.dumps(report))
+        elif again:
+            _print_after_apply(report)
+            print(f"land ({report['repo']}): {report['verdict']}")
+            for reason in report["reasons"]:
+                print(f"  - {reason}")
+            for warn in report["warnings"]:
+                print(f"  [warning] {warn}")
+            _print_finished(report)
         else:
             print(f"{report['repo']} {report['verdict']} {report['apply_error']}")
             if report["push_command"]:
@@ -1298,13 +1349,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         print(json.dumps(report, indent=2))
     else:
         if report["applied"]:
-            # Its first line is `_applied`, which is on the screen already.
-            for line in report.get("work_update", {}).get("not_closed", [])[1:]:
-                print(line)
-            if report["push_command"]:
-                print(
-                    f"Root ahead by {report['root_ahead']} commit(s). Lead runs {report['push_command']}"
-                )
+            _print_after_apply(report)
         rcpt = cast(dict[str, Any] | None, report.get("receipt"))
         rcpt_s = f", receipt={rcpt['receipt_id']}" if rcpt else ""
         print(
@@ -1338,15 +1383,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(
                 f"  Applied {len(report['commits'])} commit(s); rechained={len(report['rechained'])}."
             )
-            if (closed := report.get("work_update")) and closed["ok"]:
-                _print_closed("land", closed)
-            cln = cast(dict[str, Any] | None, report.get("cleanup"))
-            if cln is not None:
-                rem_wt = len(cast(list[Any], cln.get("removed_worktrees", [])))
-                del_br = len(cast(list[Any], cln.get("deleted_branches", [])))
-                print(
-                    f"  Post-land cleanup: removed {rem_wt} merged worktree(s), deleted {del_br} merged branch(es)."
-                )
+            _print_finished(report)
         drift = cast(dict[str, Any] | None, report.get("caller_drift"))
         if drift is not None and not drift.get("ok", True):
             print(f"  {routes.format_caller_drift_text(drift)}")

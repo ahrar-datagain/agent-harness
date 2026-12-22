@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import ast
 import io
-import json
 import os
 import re
 import shlex
+import sqlite3
 import stat
 import subprocess
 import tarfile
@@ -30,8 +30,10 @@ from harness_core import (
     consult,
     fs,
     gc,
+    landings,
     leak,
     locks,
+    merge_preview,
     parity,
     paths,
     radar,
@@ -121,12 +123,16 @@ def _resolve_source(repo: Path, source: str) -> tuple[str, str, Path | None]:
 
 
 def _merge_tree_preview(
-    repo: Path, into_sha: str, source_sha: str
+    repo: Path, into_sha: str, source_sha: str, base: str
 ) -> tuple[str, list[str], str]:
     """Run read-only `git merge-tree --write-tree` returning `(predicted_tree_oid, conflicting_paths, error)`."""
     proc = _run_git(
         repo,
-        ["merge-tree", "--write-tree", "--name-only", into_sha, source_sha],
+        [
+            *("merge-tree", "--write-tree", "--name-only"),
+            *([f"--merge-base={base}"] if base else []),
+            *(into_sha, source_sha),
+        ],
         timeout=30,
     )
     lines = proc.stdout.splitlines()
@@ -215,41 +221,76 @@ def _rechain_text(path: Path, text: str, old_rev: str, new_rev: str) -> str | No
     return new_text
 
 
-def _replay(
+type Step = tuple[str, str]
+
+
+def _steps(
     repo: Path,
     base: str,
     target: str,
-    source: str,
-    commits: list[str],
+    commits: list[tuple[str, str]],
     predicted: str,
-) -> str:
+) -> tuple[list[Step], list[str], str]:
+    """The commits a replay onto `target` adds, each with the tree it leaves there.
+
+    `commits` are the incoming ones in their order, each with its own tree. The change of
+    the source up to each of them is merged with the target, all in one Git call. A commit
+    that then changes nothing is on the target already: it is in the second list. The
+    third answer names the first commit that cannot be merged, although the tip can.
+    """
+    trees = [predicted]
+    if earlier := [commit for commit, _ in commits[:-1]]:
+        data = "".join(f"{base} -- {target} {commit}\n" for commit in earlier)
+        raw = parity.read(
+            repo,
+            *("merge-tree", "--stdin", "--write-tree", "--name-only"),
+            *("--no-messages", "-z"),
+            data=data.encode("ascii"),
+        )
+        try:
+            merged = merge_preview.parse_previews(raw, len(earlier))
+        except ValueError:
+            raise HarnessError("land_merge_unreadable") from None
+        trees = [*(preview.tree for preview in merged), predicted]
+    before, own = (
+        parity.read(repo, "rev-parse", f"{target}^{{tree}}", f"{base}^{{tree}}")
+        .decode()
+        .split()
+    )
+    steps: list[Step] = []
+    there: list[str] = []
+    for (commit, tree), left in zip(commits, trees, strict=True):
+        if not left:
+            return [], [], commit
+        # A commit that its author made empty is one they wanted, as it is for Git.
+        if left == before and tree != own:
+            there.append(commit)
+        else:
+            steps.append((commit, left))
+        before, own = left, tree
+    return steps, there, ""
+
+
+def _replay(repo: Path, target: str, source: str, steps: list[Step]) -> str:
     """Prepare a linear integration without changing any ref, working file or the index."""
-    if target == base:
-        return source
-    # Merge the cumulative change at each tip against the same target. Refuse
-    # intermediate conflicts before publishing even the first commit.
     history = parity.read(
         repo,
         "log",
-        "--reverse",
+        "--no-show-signature",
         "-z",
-        "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B",
+        "--format=%H%x00%an%x00%ae%x00%aI%x00%B",
         f"{target}..{source}",
         "--",
     ).split(b"\0")
-    if len(history) != 6 * len(commits) + 1 or history[-1]:
+    if len(history) % 5 != 1 or history.pop():
         raise HarnessError("land_invalid_history")
+    told = {
+        history[at].decode(): history[at + 1 : at + 5]
+        for at in range(0, len(history), 5)
+    }
     parent = target
-    previous = base
-    for index, commit in enumerate(commits):
-        ident, parents, name, email, date, message = history[6 * index : 6 * index + 6]
-        if ident.decode() != commit or parents.decode() != previous:
-            raise HarnessError("land_non_linear_history")
-        tree = predicted
-        if commit != source:
-            tree, conflicts, error = _merge_tree_preview(repo, target, commit)
-            if conflicts or error or not tree:
-                raise HarnessError("land_intermediate_conflict")
+    for commit, tree in steps:
+        name, email, date, message = told[commit]
         env = {
             **os.environ,
             "GIT_AUTHOR_NAME": os.fsdecode(name),
@@ -261,7 +302,6 @@ def _replay(
             .decode()
             .strip()
         )
-        previous = commit
     return parent
 
 
@@ -356,14 +396,14 @@ def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -
 
 def _prepare_candidate(
     repo: Path,
-    base: str,
     target: str,
     source: str,
-    commits: list[str],
+    steps: list[Step] | None,
     predicted: str,
     migrations: dict[str, Any],
 ) -> tuple[str, str]:
-    tip = _replay(repo, base, target, source, commits, predicted)
+    """The commit that a landing puts on the root. Without steps it is the source itself."""
+    tip = source if steps is None else _replay(repo, target, source, steps)
     if receipts.git_tree_sha_for_commit(repo, tip) != predicted:
         raise HarnessError("land_integrated_tree_mismatch")
     if migrations["rechain_needed"]:
@@ -768,21 +808,38 @@ def _preserved(repo: Path, before: Edits) -> bool:
     return not _disturbed(repo, before)
 
 
+def _contains(repo: Path, at: str, commit: str) -> bool | None:
+    """Whether the first commit holds the second. None is "Git did not say"."""
+    if at == commit:
+        return True
+    said = _run_git(repo, ["merge-base", "--is-ancestor", commit, at]).returncode
+    # One is Git's no. Any other status is a question it could not answer.
+    return said == 0 if said in (0, 1) else None
+
+
 def _root_holds(repo: Path, tip: str) -> tuple[bool | None, str]:
-    """Whether the root holds this commit, and the commit it is at. None is "Git did not say"."""
+    """Whether the root holds this commit, and the commit it is at. Asked twice for an answer."""
     for _ in range(2):
         try:
             head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
             at = head.decode().strip()
-            if at == tip:
-                return True, at
-            # One is Git's no. Any other status is a question it could not answer.
-            said = _run_git(repo, ["merge-base", "--is-ancestor", tip, at]).returncode
-            if said in (0, 1):
-                return said == 0, at
+            if (held := _contains(repo, at, tip)) is not None:
+                return held, at
         except HarnessError, OSError, UnicodeError, subprocess.SubprocessError:
             continue
     return None, ""
+
+
+def _counts(repo: Path, at: str, landing: landings.Landing) -> bool:
+    """Whether a record means anything: it does while this commit holds what was landed."""
+    held = _contains(repo, at, landing.commit)
+    if held is None:
+        there = ["cat-file", "-e", landing.commit + "^{commit}"]
+        if _run_git(repo, there).returncode == 0:
+            raise HarnessError("land_history_unreadable")
+        # A landing that never reached the root. Git has dropped its commit since.
+        return False
+    return held
 
 
 def _named(names: list[str]) -> str:
@@ -968,50 +1025,222 @@ def fast_forward(
     )
 
 
-def _last_apply(
+def _spellings(
     config: paths.HarnessPaths,
     ws: Path,
     repo: Path,
     source: str,
-    head: str,
-    source_oid: str = "",
-    *,
-    save: bool = False,
-    branch: str = "",
-    checkout: Path | None = None,
-) -> bool:
-    """One bounded replay marker per target, independent of the removed source."""
-    key = "last_apply:" + repo.name
-    spellings = {source}
+    branch: str,
+    checkout: Path | None,
+) -> list[str]:
+    """Every way to name this source, also once its branch and its folders are gone."""
+    names = {source}
     if branch:
-        spellings.update((branch, "refs/heads/" + branch))
+        names.update((branch, "refs/heads/" + branch))
     if checkout:
-        spellings.add(str(checkout))
+        names.add(str(checkout))
         if (
             ws != repo
             and checkout.name == repo.name
             and parity.task_folder(checkout.parent, config)
         ):
-            spellings.add(str(checkout.parent))
-    value = json.dumps([source, head, source_oid, sorted(spellings)])
-    with radar.open_db(config, ws, write=save) as conn:
-        if conn is None:
-            return False
-        if save:
-            conn.execute(
-                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, value)
+            names.add(str(checkout.parent))
+    return sorted(names)
+
+
+def _landed(
+    config: paths.HarnessPaths, ws: Path, repo: Path, head: str, names: set[str]
+) -> tuple[landings.Landing | None, bool]:
+    """The latest landing of a source that the root holds, and whether a record is damaged."""
+    with radar.open_db(config, ws) as db:
+        if db is None:
+            return None, False
+        records = landings.read(db, [repo.name])[repo.name]
+    latest = next((x for x in records.of(names) if _counts(repo, head, x)), None)
+    return latest, records.damaged
+
+
+def _why_kept(repo: Path, report: dict[str, Any]) -> str:
+    """The first thing that kept a source, and the way on."""
+    kept = [*report["skipped_worktrees"], *report["skipped_branches"]]
+    if not kept:
+        for issue in report["issues"]:
+            return (
+                f"{parity.describe(issue, full=True)}. Run `{issue['next_command']}`."
             )
-            return True
-        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-        if not row:
-            return False
-        saved = json.loads(row["value"])
-        names = saved[3] if len(saved) > 3 else [saved[0]]
+        return "Inspect with checkout-audit."
+    row = kept[0]
+    where, reason = row.get("path") or row["branch"], row["skip_reason"]
+    if row.get("locked"):
+        unlock = shlex.join(["git", "-C", str(repo), "worktree", "unlock", where])
+        return f"{where!r} is locked. Unlock it with `{unlock}`."
+    if row["protected"]:
+        return f"{where!r} is on a protected branch. Land it with --keep."
+    if row["owners"]:
+        return f"{where!r} is claimed by {', '.join(row['owners'])}."
+    if reason == "dirty_or_current_worktree":
         return (
-            saved[1] == head
-            and (source in names or os.path.abspath(source) in names)
-            and (not source_oid or saved[2] == source_oid)
+            f"{where!r} is the folder this command runs in."
+            if row["clean"]
+            else f"{where!r} has uncommitted changes."
         )
+    if row.get("retained_paths"):
+        return f"{where!r} holds files outside Git: {_named(row['retained_paths'])}."
+    said = {
+        "busy_worktree": "has a Git operation in progress",
+        "source_advanced": "is at another commit now",
+    }.get(reason, f"cannot be judged ({reason})")
+    return f"{where!r} {said}."
+
+
+def _clean_up(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo: Path,
+    unit: parity.UnitRefs,
+    state: dict[str, Any],
+    edits: Edits,
+    branch: str,
+    oid: str,
+    warnings: list[str],
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Remove a source whose commit the root holds, and say what is left of it.
+
+    A landing and every later try of it do this, with the same guards and the same words.
+    """
+    source = next(b for b in state["branches"] if b["branch"] == branch)
+    checkout = Path(source["path"]) if source["path"] else None
+    report = gc.cleanup_worktrees_and_branches(
+        ws,
+        config=config,
+        include_worktrees=checkout is not None,
+        include_branches=True,
+        apply=True,
+        only_repo=repo,
+        only_worktree=checkout,
+        only_branch=branch,
+        landed_branch_oid=oid,
+        landed_head_oid=state["head_oid"],
+    )
+    # What was kept is in the answer, once. The rest of the report is for the reader.
+    told: dict[str, Any] = {
+        **report,
+        **dict.fromkeys(
+            ("skipped_worktrees", "skipped_branches", "skipped_folders", "issues"), ()
+        ),
+    }
+    warnings += gc.cleanup_details(told)
+    after = _state(config, ws, repo, unit)
+    if any(b["branch"] == branch for b in after["branches"]) or (
+        checkout and os.path.lexists(checkout)
+    ):
+        return (
+            after,
+            report,
+            f"The source is still here: {_why_kept(repo, report)}"
+            " Then run the same landing again.",
+        )
+    if report["skipped_folders"]:
+        return (
+            after,
+            report,
+            f"The task folder {_named(report['skipped_folders'])} is still here."
+            " Review it with checkout-audit.",
+        )
+    if moved := _changed_refs(after):
+        return after, report, moved
+    if (
+        after["head_oid"] != state["head_oid"]
+        or after["line_oid"] != state["line_oid"]
+        or not parity.checkout_idle(repo)
+        or not _preserved(repo, edits)
+    ):
+        return after, report, "The root changed during the cleanup of the source."
+    return after, report, ""
+
+
+def _already_applied(
+    config: paths.HarnessPaths,
+    ws: Path,
+    actor: radar.Actor,
+    repo: Path,
+    repo_key: str,
+    into: str,
+    state: dict[str, Any],
+    landing: landings.Landing,
+    source: dict[str, Any] | None,
+    decide: Callable[[str], dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Finish a landing whose commit the root holds. `source` is the branch to remove."""
+    report: dict[str, Any] | None = None
+    decision: dict[str, Any] | None = None
+    warnings: list[str] = []
+    try:
+        locks.close_migration_slots(
+            config,
+            ws,
+            actor,
+            landing.revisions,
+            repo_rel=repo_key,
+            status="landed",
+            force=True,
+        )
+        left = _root_error(repo, state) if source else ""
+        place = Path(source["path"]) if source and source["path"] else None
+        if (
+            source
+            and place
+            and os.path.lexists(place)
+            and parity.registration(place) != landing.registration
+        ):
+            # Somebody can be about to work there, or be reading.
+            with radar.open_db(config, ws, write=True) as db:
+                landings.forget(db, repo.name, source["branch"])
+            left = ""
+            warnings.append(
+                (
+                    f"{str(place)!r} is not the checkout that was landed"
+                    if landing.registration
+                    else f"The record does not say if {str(place)!r} was landed"
+                )
+                + f", so it and its branch {source['branch']!r} stay."
+                " Review them with checkout-audit."
+            )
+        elif source and not left:
+            state, report, left = _clean_up(
+                config,
+                ws,
+                repo,
+                parity.UnitRefs(
+                    source="refs/heads/" + source["branch"],
+                    checkout=place,
+                    into=into,
+                ),
+                state,
+                _peer_edits(repo),
+                source["branch"],
+                landing.source_oid,
+                warnings,
+            )
+    except Exception as exc:
+        # The commit is on the root. An error that left here would hide that.
+        left = f"The landing stopped ({_reason(exc)}). Inspect with checkout-audit."
+    if decide:
+        try:
+            decision = decide(landing.commit)
+        except HarnessError:
+            # An item that cannot be judged is not an unfinished landing. Its close
+            # reads the item again, and says why it cannot.
+            decision = None
+    return {
+        **_result(state, "ALREADY_APPLIED", left),
+        "repo": repo_key,
+        "already_applied": True,
+        "landed_sha": landing.commit,
+        "cleanup": report,
+        "warnings": warnings,
+        "completion_decision": decision,
+    }
 
 
 @workspace_policy.reader_scope()
@@ -1057,6 +1286,26 @@ def land_branch(
         )
     if state["config_errors"]:
         return _result(state, "BLOCKED", ", ".join(state["config_errors"]))
+
+    def judged(commit: str) -> dict[str, Any]:
+        """Whether the item could be closed by this commit, before any deployment."""
+        return work.evaluate_completion_decision(
+            config,
+            ws,
+            actor,
+            work_id=work_id.strip(),
+            landed={repo_key: commit},
+            before_deployment=True,
+            require_proof=require_proof,
+            require_walkthrough=require_walkthrough,
+            require_evaluator=require_evaluator,
+            expected_environment=expected_environment,
+            expected_frontend_sha=expected_frontend_sha,
+            expected_backend_sha=expected_backend_sha,
+            expected_deployment_id=expected_deployment_id,
+            allow_cross_thread=True,
+        )
+
     target_ref = into_ref or state["line"] or locks.resolve_default_base_ref(repo)
     target_sha_p = _run_git(
         repo, ["rev-parse", "--verify", "--end-of-options", target_ref + "^{commit}"]
@@ -1069,18 +1318,32 @@ def land_branch(
         target_sha = integration_tip
         if target_sha == state["head_oid"] and state["ahead"]:
             target_ref = "HEAD"
+    asked = {source, os.path.abspath(source)}
     try:
         source_sha, source_label, source_wt = _resolve_source(repo, source)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
     except HarnessError:
-        if (
-            apply
-            and _last_apply(config, ws, repo, source, state["head_oid"])
-            and not _root_error(repo, state)
-        ):
-            return _result(state, "ALREADY_APPLIED")
-        raise
+        # A checkout or a branch that a landing removed. What it became says the rest.
+        gone = _landed(config, ws, repo, state["head_oid"], asked)[0] if apply else None
+        rest = gone and next(
+            (b for b in state["branches"] if b["branch"] in gone.names), None
+        )
+        # New commits on what is left of it were not landed. They need a name that is there.
+        if gone is None or (rest and rest["oid"] != gone.source_oid):
+            raise
+        return _already_applied(
+            config,
+            ws,
+            actor,
+            repo,
+            repo_key,
+            into_ref,
+            state,
+            gone,
+            rest if cleanup else None,
+            judged if work_id.strip() else None,
+        )
     local_source = next(
         (
             b
@@ -1107,17 +1370,26 @@ def land_branch(
             checkout=cleanup_wt,
             into=into_ref,
         )
+    landed, damaged = _landed(
+        config,
+        ws,
+        repo,
+        state["head_oid"],
+        asked | ({local_source["branch"]} if local_source else set()),
+    )
     if apply:
-        if _last_apply(
-            config, ws, repo, source, state["head_oid"], source_sha
-        ) and not _root_error(repo, state):
-            return _result(
+        if landed and landed.source_oid == source_sha:
+            return _already_applied(
+                config,
+                ws,
+                actor,
+                repo,
+                repo_key,
+                into_ref,
                 state,
-                "ALREADY_APPLIED",
-                "The commit is on the root and the source is still here."
-                " Inspect harness gc --worktrees --branches."
-                if cleanup and local_source
-                else "",
+                landed,
+                local_source if cleanup else None,
+                judged if work_id.strip() else None,
             )
         # Preserve all proof diagnostics even if the cached line is unavailable.
         if state["line_oid"] and state["behind"] and into_ref == state["branch"]:
@@ -1158,15 +1430,21 @@ def land_branch(
     # A single best base can leave other shared commits in the range.
     # Ask for parents in the same walk so preview can enforce replay's rule.
     incoming = f"{target_sha}..{source_sha}"
-    commits_p = _run_git(repo, ["rev-list", "--reverse", "--parents", incoming])
-    commits: list[str] = []
+    commits_p = _run_git(
+        repo,
+        [
+            *("rev-list", "--reverse", "--no-commit-header"),
+            *("--format=%H %T %P", incoming),
+        ],
+    )
+    commits: list[tuple[str, str]] = []
     previous = merge_base
     linear = True
     for row in commits_p.stdout.splitlines():
-        commit, _, parents = row.partition(" ")
-        if parents != previous:
+        commit, tree, *parents = row.split()
+        if parents != [previous]:
             linear = False
-        commits.append(commit)
+        commits.append((commit, tree))
         previous = commit
 
     files_p = _run_git(
@@ -1186,10 +1464,55 @@ def land_branch(
         )
     changed_files = [f for f in files_p.stdout.split("\x00") if f]
 
+    # What a replay leaves out: commits that are on the target already. Up to the last
+    # landing of this source its record says so. The root can have changed the same lines
+    # since then, so what comes in is merged against that commit, not against the fork.
+    replayed = ahead > 0 and linear and target_sha != merge_base
+    base, there = merge_base, list[str]()
+    if replayed:
+        order = [commit for commit, _ in commits]
+        if landed and landed.source_oid in order and _counts(repo, target_sha, landed):
+            there = order[: order.index(landed.source_oid) + 1]
+            base = landed.source_oid
+    fresh = commits[len(there) :]
     predicted_tree_sha, conflicts, merge_tree_error = (
-        _merge_tree_preview(repo, target_sha, source_sha) if ahead > 0 else ("", [], "")
+        _merge_tree_preview(repo, target_sha, source_sha, base if there else "")
+        if fresh
+        else ("", [], "")
     )
-    migrations = _inspect_range_migrations(repo, merge_base, source_sha, target_sha)
+    steps: list[Step] | None = None
+    clashing = ""
+    if replayed and predicted_tree_sha:
+        try:
+            steps, more, clashing = _steps(
+                repo, base, target_sha, fresh, predicted_tree_sha
+            )
+        except HarnessError as exc:
+            merge_tree_error = (
+                f"The commits could not be merged one by one ({exc.code})."
+            )
+        else:
+            there += more
+            left_out = set(there)
+            fresh = [entry for entry in fresh if entry[0] not in left_out]
+            for commit, _ in commits:
+                if commit not in left_out:
+                    break
+                base = commit
+    new = len(fresh)
+    shown_files = changed_files if new else []
+    if new and predicted_tree_sha and target_sha != merge_base:
+        # The receipts of the source stay bound to `changed_files`, all it ever changed.
+        shown_files = [
+            os.fsdecode(name)
+            for name in parity.read(
+                repo,
+                *("diff-tree", "-r", "--no-renames", "--name-only", "-z"),
+                *(target_sha, predicted_tree_sha),
+            ).split(b"\0")
+            if name
+        ]
+    migrations = _inspect_range_migrations(repo, base, source_sha, target_sha)
 
     # Use commit objects, including intermediate revisions and their before-images.
     leak_hits: list[dict[str, Any]] = []
@@ -1324,6 +1647,16 @@ def land_branch(
             warnings.append(
                 f"land.environments.{env}.repos.{repo_key} explicitly waives deployed proof for this member."
             )
+    if there and new:
+        warnings.append(
+            f"{len(there)} of the {ahead} incoming commits are on {target_ref} already"
+            " and are not added again."
+        )
+    if damaged:
+        warnings.append(
+            "The record of earlier landings here cannot be read, so it is left out."
+            " The next landing writes a new one."
+        )
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
     if unowned:
@@ -1374,25 +1707,6 @@ def land_branch(
             require_review=require_visual_review,
         )
         warnings.extend(cast(list[str], visual_gate.get("warnings", [])))
-
-    def judged(commit: str) -> dict[str, Any]:
-        """Whether the item could be closed by this commit, before any deployment."""
-        return work.evaluate_completion_decision(
-            config,
-            ws,
-            actor,
-            work_id=work_id.strip(),
-            landed={repo_key: commit},
-            before_deployment=True,
-            require_proof=require_proof,
-            require_walkthrough=require_walkthrough,
-            require_evaluator=require_evaluator,
-            expected_environment=expected_environment,
-            expected_frontend_sha=expected_frontend_sha,
-            expected_backend_sha=expected_backend_sha,
-            expected_deployment_id=expected_deployment_id,
-            allow_cross_thread=True,
-        )
 
     completion_decision: dict[str, Any] | None = None
     missing_work_id_error = ""
@@ -1459,7 +1773,7 @@ def land_branch(
     integrated_tree_drift_error = ""
     if (
         apply
-        and ahead > 0
+        and new
         and not conflicts
         and predicted_tree_sha
         and source_tree_sha
@@ -1483,9 +1797,13 @@ def land_branch(
 
     verdict = "READY"
     reasons: list[str] = []
-    if ahead == 0:
+    if not new:
         verdict = "UP_TO_DATE"
-        reasons.append(f"{source_label} has 0 commits ahead of {target_ref}.")
+        reasons.append(
+            f"All {ahead} incoming commit(s) of {source_label} are on {target_ref} already."
+            if ahead
+            else f"{source_label} has 0 commits ahead of {target_ref}."
+        )
     elif target_sha != merge_base and not linear:
         verdict = "BLOCKED"
         reasons.append(
@@ -1499,6 +1817,13 @@ def land_branch(
     if merge_tree_error:
         verdict = "BLOCKED"
         reasons.append(merge_tree_error)
+    if clashing:
+        verdict = "BLOCKED"
+        reasons.append(
+            f"Commit {clashing[:12]} conflicts with {target_ref}, although the tip of"
+            " the source does not. In the source checkout, run"
+            f" git rebase {target_sha}, verify again and retry the landing."
+        )
     if leak_hits:
         verdict = "BLOCKED"
         reasons.append(f"{len(leak_hits)} secret/private leak hit(s) in range diff.")
@@ -1559,24 +1884,30 @@ def land_branch(
                 if cleanup_wt:
                     parity.checked_checkout(cleanup_wt, main=repo)
                 # Refuse known overlaps and protected files before moving even a behind root.
-                if ahead and (error := _overlap(repo, state, commits)):
+                if new and (
+                    error := _overlap(repo, state, [commit for commit, _ in fresh])
+                ):
                     return _result(state, "BLOCKED", error)
                 if state["behind"] and (error := _overlap(repo, state)):
                     return _result(state, "BLOCKED", error)
-                if not ahead:
+                if not new:
                     holds, remark = _catch_up(repo, state)
                     if holds is None:
                         return _unknown(state, remark)
                     if not holds:
                         return _result(state, "BLOCKED", remark)
+                    if cleanup and local_source and not local_source["protected"]:
+                        warnings.append(
+                            f"No landing of {source_label} is recorded here, so it"
+                            " stays. Review it with checkout-audit."
+                        )
                 else:
                     original_edits = _peer_edits(repo)
                     candidate, candidate_tree = _prepare_candidate(
                         repo,
-                        merge_base,
                         target_sha,
                         source_sha,
-                        commits,
+                        steps,
                         predicted_tree_sha,
                         migrations,
                     )
@@ -1616,28 +1947,31 @@ def land_branch(
                                 ),
                                 "completion_decision": completion_decision,
                             }
-                    holds, remark = _advance(repo, state, candidate, original_edits)
-                    if holds is None:
-                        kept = "The source and its migration numbers are as they were."
-                        try:
-                            # Read only while HEAD is this commit: true either way.
-                            _last_apply(
-                                config,
-                                ws,
-                                repo,
+                    branch = local_source["branch"] if local_source else ""
+                    with radar.open_db(config, ws, write=True) as db:
+                        landings.remember(
+                            db,
+                            repo.name,
+                            landings.Landing(
                                 source,
                                 candidate,
                                 source_sha,
-                                save=True,
-                                branch=local_source["branch"] if local_source else "",
-                                checkout=cleanup_wt,
-                            )
-                        except Exception as exc:
-                            # It helps the next try. It is not the answer to this one.
-                            kept += (
-                                f" This try could not be noted ({_reason(exc)}), so the"
-                                " same landing can apply it again."
-                            )
+                                _spellings(
+                                    config, ws, repo, source, branch, cleanup_wt
+                                ),
+                                [item["revision"] for item in migrations["added"]],
+                                parity.registration(cleanup_wt)
+                                if cleanup_wt and os.path.lexists(cleanup_wt)
+                                else "",
+                            ),
+                            branch=branch,
+                            branches={b["branch"] for b in state["branches"]},
+                            before=landed,
+                        )
+                    holds, remark = _advance(repo, state, candidate, original_edits)
+                    if holds is None:
+                        # The record is there. It counts once the root can be read.
+                        kept = "The source and its migration numbers are as they were."
                         if work_id.strip():
                             kept += f" Work {work_id.strip()} is still open."
                         return {
@@ -1670,6 +2004,7 @@ def land_branch(
                 OSError,
                 UnicodeError,
                 SyntaxError,
+                sqlite3.Error,
                 subprocess.SubprocessError,
             ) as exc:
                 return _result(
@@ -1680,22 +2015,8 @@ def land_branch(
 
     cleanup_report: dict[str, Any] | None = None
     if applied:
-        expected_line = state["line_oid"]
         try:
-            # Both say only that the commit is on the root, so they come first. Whatever
-            # is left to do, a second try must not apply it again, and its migration
-            # numbers are taken.
-            _last_apply(
-                config,
-                ws,
-                repo,
-                source,
-                landed_sha,
-                source_sha,
-                save=True,
-                branch=local_source["branch"] if local_source else "",
-                checkout=cleanup_wt,
-            )
+            # Their migrations are on the root, whatever is left to do.
             locks.close_migration_slots(
                 config,
                 ws,
@@ -1706,67 +2027,32 @@ def land_branch(
                 force=True,
             )
             after = _state(config, ws, repo, unit)
-            if remark:
-                apply_error = "Applied locally. " + remark
+            moved = _changed_refs(after)
+            left = remark or moved
+            if left:
                 if cleanup and local_source:
-                    apply_error += " The source was not cleaned up. Inspect harness gc --worktrees --branches."
-            elif moved := _changed_refs(after):
-                apply_error = "Applied locally. " + moved
+                    left += " The source was not cleaned up. Then run the same landing again."
             elif (
-                not landed_sha
-                or after["head_oid"] != landed_sha
-                or not landed_tree_sha
-                or after["line_oid"] != expected_line
-                or after["behind"]
-                or parity.read(
-                    repo, "rev-list", "--count", target_sha + ".." + landed_sha
-                ).strip()
-                != str(len(commits) + int(bool(rechained))).encode()
+                after["head_oid"] != landed_sha
+                or after["line_oid"] != state["line_oid"]
                 or not parity.checkout_idle(repo)
                 or not _preserved(repo, original_edits)
-                or (not rechained and landed_tree_sha != predicted_tree_sha)
             ):
-                apply_error = "Applied locally but the root, line or integrated tree changed. Inspect before retry."
+                left = "The root or its line changed after that. Inspect with checkout-audit."
             elif cleanup and local_source:
-                cleanup_report = gc.cleanup_worktrees_and_branches(
+                after, cleanup_report, left = _clean_up(
+                    config,
                     ws,
-                    config=config,
-                    include_worktrees=cleanup_wt is not None,
-                    include_branches=True,
-                    apply=True,
-                    only_repo=repo,
-                    only_worktree=cleanup_wt,
-                    only_branch=local_source["branch"],
-                    landed_branch_oid=source_sha,
-                    landed_head_oid=landed_sha,
+                    repo,
+                    unit,
+                    after,
+                    original_edits,
+                    local_source["branch"],
+                    source_sha,
+                    warnings,
                 )
-                warnings.extend(gc.cleanup_details(cleanup_report))
-                if (
-                    not cleanup_report["deleted_branches"]
-                    or any(
-                        cleanup_report[k]
-                        for k in (
-                            "skipped_branches",
-                            "skipped_worktrees",
-                            "skipped_folders",
-                            "issues",
-                        )
-                    )
-                    or (cleanup_wt and cleanup_wt.exists())
-                ):
-                    apply_error = "Applied locally. Source cleanup incomplete. Inspect harness gc --worktrees --branches."
-            state = _state(config, ws, repo, unit)
-            if remark:
-                pass  # Said already, and nothing was cleaned up since.
-            elif moved := _changed_refs(state):
-                apply_error = "Applied locally. " + moved
-            elif (
-                state["head_oid"] != landed_sha
-                or state["line_oid"] != expected_line
-                or not parity.checkout_idle(repo)
-                or not _preserved(repo, original_edits)
-            ):
-                apply_error = "Applied locally. Root changed during cleanup."
+            state = after
+            apply_error = "Applied locally. " + left if left else ""
         except Exception as exc:
             # The commit is on the root. An error that left here would hide that.
             apply_error = apply_error or (
@@ -1780,7 +2066,7 @@ def land_branch(
         else:
             apply_error = _changed_refs(state)
     if apply_error:
-        verdict = "BLOCKED"
+        verdict = "APPLIED_INCOMPLETE" if applied else "BLOCKED"
 
     failed_steps: list[dict[str, Any]] = (
         cast(list[dict[str, Any]], verify_report.get("steps", []))
@@ -1839,10 +2125,11 @@ def land_branch(
         "landed_sha": landed_sha,
         "landed_tree_sha": landed_tree_sha,
         "tree_changed_on_land": tree_changed_on_land,
-        "ahead": ahead,
+        "ahead": new,
         "behind": behind,
-        "commits": [c[:12] for c in commits],
-        "changed_files": changed_files,
+        "commits": [commit[:12] for commit, _ in fresh],
+        "already_there": [commit[:12] for commit in there],
+        "changed_files": shown_files,
         "conflicts": conflicts,
         "migrations": migrations,
         "leak_hits": leak_hits,

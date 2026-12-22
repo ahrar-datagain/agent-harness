@@ -13,9 +13,10 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from harness_core import (
+    landings,
     merge_preview,
     parity,
     paths,
@@ -209,7 +210,8 @@ def _comparison(
                         "Reconcile that line before landing on it."
                         if fallback
                         else "Local and cached lines have diverged. "
-                        "Landing is blocked until the root is reconciled."
+                        "A preview can still say READY. Landing with --apply, and "
+                        "--ff-only --apply, wait until the root is reconciled."
                     ),
                     next_command=f"git rev-list --left-right --abbrev-commit {local}...{remote_tip} --",
                 )
@@ -600,6 +602,40 @@ def _closed_work(board: _Board, db: sqlite3.Connection) -> None:
         board.work_ids.add(row["id"])
 
 
+def _landed(board: _Board, ws: Path, landed: dict[str, landings.Records]) -> None:
+    """Mark each source whose tip was landed, while the local line holds that landing."""
+    for header in board.repos:
+        name, head = header["repo"], header["head"]
+        found = [
+            (unit, landing.commit)
+            for unit in board.units
+            if head and unit.row["repo"] == name and unit.row.get("branch")
+            for landing in landed[name].of([unit.row["branch"]])
+            if landing.source_oid == unit.row.get("tip")
+        ]
+        away: set[str] = set()
+        if elsewhere := sorted({commit for _, commit in found if commit != head}):
+            repo = ws if len(board.repos) == 1 and ws.name == name else ws / name
+            try:
+                # What the line does not reach, for all of them in one walk.
+                away = set(
+                    parity.read(
+                        repo,
+                        "rev-list",
+                        "--stdin",
+                        data=lines([*elsewhere, "^" + head]),
+                    )
+                    .decode("ascii")
+                    .split()
+                )
+            except _READ_ERRORS:
+                # A landing that never reached the root can be gone from Git by now.
+                away = set(elsewhere)
+        for unit, commit in found:
+            if commit not in away:
+                unit.row["applied"] = True
+
+
 def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
     with radar.open_db(config, ws) as db:
         if db is None:
@@ -614,15 +650,12 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                              WHERE updated_at>=? ORDER BY thread_id,path""",
             (cutoff,),
         ).fetchall()
-        markers = {
-            r[0]: r[1]
-            for r in db.execute(
-                """SELECT key,value FROM meta
-            WHERE key IN (SELECT value FROM json_each(?))""",
-                (json.dumps(["last_apply:" + r["repo"] for r in board.repos]),),
-            )
-        }
+        landed = landings.read(db, [r["repo"] for r in board.repos])
     repos = {r["repo"]: r for r in board.repos}
+    for name, records in landed.items():
+        if records.damaged:
+            board.issue("landing", "invalid_marker", repos[name])
+    _landed(board, ws, landed)
     line_paths = {
         (member, path): branch
         for (member, branch), registrations in board.line_checkouts.items()
@@ -633,20 +666,6 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
         name = u.row["repo"]
         if u.checkout:
             checkouts[name, u.checkout] = u
-        marker = markers.get("last_apply:" + name)
-        if marker and u.row.get("tip"):
-            try:
-                saved = json.loads(marker)
-                if (
-                    isinstance(saved, list)
-                    and len(cast(list[Any], saved)) >= 4
-                    and saved[1] == repos[name]["head"]
-                    and saved[2] == u.row["tip"]
-                    and u.row["branch"] in saved[3]
-                ):
-                    u.row["applied"] = True
-            except _READ_ERRORS:
-                board.issue("landing", "invalid_marker", u.row)
     grouped: dict[tuple[str, str], list[int]] = defaultdict(list)
     for thread, path, checkout, stamp in claims:
         if not thread or not checkout:
@@ -1063,7 +1082,7 @@ def render(board: Row) -> str:
             if row.get("conflicts"):
                 parts.append(json.dumps(row["conflicts"]))
             if row.get("applied"):
-                parts.append("application recorded")
+                parts.append("landed, source kept")
             if row.get("locked"):
                 parts.append("locked")
         if row["kind"] == "claim":

@@ -155,6 +155,20 @@ def _pointer(path: Path, *, prefix: str = "", allow_missing: bool = False) -> Pa
     )
 
 
+def registration(checkout: Path) -> str:
+    """Names this registration of a linked checkout, and none that is made in its place later.
+
+    Git writes the way back to a checkout when it registers or moves it, and leaves that
+    file alone otherwise. A file number alone is given out again.
+    """
+    back = _pointer(checkout / ".git", prefix="gitdir: ") / "gitdir"
+    try:
+        written = back.lstat()
+    except OSError as exc:
+        raise UnsafeCheckout(back) from exc
+    return f"{written.st_ino}-{written.st_mtime_ns}"
+
+
 def worktree_registrations(repo: Path) -> dict[Path, Path]:
     """Git permits a checked-out directory to vanish while its index survives."""
     slots: dict[Path, Path] = {}

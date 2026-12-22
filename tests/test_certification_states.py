@@ -869,6 +869,9 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
         f" `{walk} --env stage --flow <flow.json>`.",
         f"After that, close it: `{close}`.",
     ]
+    # The landing is finished, and the item waits. The same landing again says both.
+    again = f"ALREADY {said[0]}"
+    assert types(3, *asked, "--apply")[:4] == [again, *said[1:4]]
     # Everything that lists open items lists it, with what it waits for.
     assert stored() == "awaiting_deployment"
     assert [
@@ -908,6 +911,11 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
         "  - deployment_shown: the walkthrough it rests on saw this running: api at"
         f" {landed[:12]}."
     )
+    # Closed is closed: another try of the landing does not make it wait again.
+    assert types(0, *asked, "--apply")[:2] == [
+        again,
+        "Its work item is closed already (landed).",
+    ]
     assert stored() == "landed"
 
 
@@ -3219,8 +3227,8 @@ STILL_OPEN = {
     ),
     "the source is not cleaned up": (
         "landing_not_finished",
-        "the landing is not finished. Applied locally. Source cleanup incomplete."
-        " Inspect harness gc --worktrees --branches.",
+        "the landing is not finished. Applied locally. The source is still here:"
+        " 'feat' is at another commit now. Then run the same landing again.",
     ),
 }
 

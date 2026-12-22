@@ -21,6 +21,7 @@ from harness_core import (
     colophon_tickets,
     gc,
     land,
+    landings,
     locks,
     parity,
     paths,
@@ -1601,15 +1602,12 @@ def _once_moved(happens: Callable[[], object], *, seconds: int = 60) -> Generato
 
 
 def _again(cfg: paths.HarnessPaths, repo: Path) -> None:
-    """A second try applies nothing, and says that the source it should remove is there."""
+    """A second try applies nothing, and finishes what the first one left."""
+    head = git(repo, "rev-parse", "HEAD")
     again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
-    assert again["verdict"] == "ALREADY_APPLIED" and not again["ok"], again
-    assert again["apply_error"] == (
-        "The commit is on the root and the source is still here. Inspect harness gc"
-        " --worktrees --branches."
-    )
-    kept = land.land_branch(cfg, repo, ACTOR, "topic", apply=True, cleanup=False)
-    assert kept["verdict"] == "ALREADY_APPLIED" and kept["ok"], kept
+    assert again["verdict"] == "ALREADY_APPLIED" and again["ok"], again
+    assert not again["applied"] and git(repo, "rev-parse", "HEAD") == head
+    assert not git(repo, "branch", "--list", "topic")
 
 
 # What else can be different in the root once its commit is there, and what is said of it.
@@ -1690,17 +1688,32 @@ def test_a_landing_that_moved_the_root_is_applied_whatever_else_changed(
     assert landed != before and git(repo, "merge-base", landed, head) == landed
     assert result["apply_error"] == (
         f"Applied locally. {BESIDE[case].format(repo=repo, head=head[:12])}"
-        " The source was not cleaned up. Inspect harness gc --worktrees --branches."
+        " The source was not cleaned up. Then run the same landing again."
     )
+    assert result["verdict"] == "APPLIED_INCOMPLETE"
     assert topic.is_dir() and git(repo, "branch", "--list", "topic")
     # The migration is on the root, so its number is taken.
     assert not locks.list_migrations(cfg, repo)
-    if head == landed:
-        _again(cfg, repo)
-        assert git(repo, "rev-parse", "HEAD") == head
+    _again(cfg, repo)
 
 
-@pytest.mark.parametrize("step", ["record", "slots", "first look", "cleanup"])
+def test_a_landing_that_cannot_be_recorded_leaves_the_root_alone(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    before = git(repo, "rev-parse", "HEAD")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    commit(tmp_path / "feature", "b", "feature")
+    locked = sqlite3.OperationalError("locked")
+    with patch.object(landings, "remember", side_effect=locked):
+        report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert (report["verdict"], report["applied"]) == ("BLOCKED", False)
+    assert "OperationalError" in report["apply_error"]
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert land.land_branch(cfg, repo, ACTOR, "topic", apply=True)["ok"]
+
+
+@pytest.mark.parametrize("step", ["slots", "first look", "cleanup"])
 def test_a_step_that_fails_after_the_commit_does_not_hide_it(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
@@ -1712,7 +1725,6 @@ def test_a_step_that_fails_after_the_commit_does_not_hide_it(
     git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
     tip = commit(tmp_path / "feature", "b", "feature")
     owner, name = {
-        "record": (land, "_last_apply"),
         "slots": (locks, "close_migration_slots"),
         "first look": (land, "_state"),
         "cleanup": (gc, "cleanup_worktrees_and_branches"),
@@ -1738,8 +1750,7 @@ def test_a_step_that_fails_after_the_commit_does_not_hide_it(
     ) in said.out
     assert "another-agents-draft" not in said.out + said.err
     assert git(repo, "rev-parse", "HEAD") == tip
-    if step != "record":
-        _again(cfg, repo)
+    _again(cfg, repo)
 
 
 def test_a_landing_that_moved_a_submodule_prints_the_commands_that_finish_it(
@@ -1862,47 +1873,6 @@ def test_a_landing_that_cannot_see_the_root_says_that_it_does_not_know(
         again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True, cleanup=False)
         assert (again["verdict"] == "ALREADY_APPLIED") == moved, again
         assert again["applied"] is not moved and git(repo, "rev-parse", "HEAD") == tip
-
-
-@pytest.mark.parametrize("known", [False, True], ids=["unknown", "applied"])
-def test_a_note_that_cannot_be_written_does_not_take_the_answer_with_it(
-    cfg: paths.HarnessPaths,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    known: bool,
-) -> None:
-    repo = init(tmp_path / "repo")
-    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
-    tip = commit(tmp_path / "feature", "b", "feature")
-    if not known:
-        _hook(repo, "git symbolic-ref HEAD refs/heads/fresh")
-    note = land._last_apply  # pyright: ignore[reportPrivateUsage]
-
-    def fails(*args: Any, **more: Any) -> bool:
-        if more.get("save"):
-            raise sqlite3.OperationalError("locked by another-agents-draft")
-        return note(*args, **more)
-
-    monkeypatch.chdir(repo)
-    typed = ["land", "topic", "--apply", "--keep", "--workspace", str(repo), "--json"]
-    capsys.readouterr()
-    with patch.object(land, "_last_apply", fails):
-        assert harness_cli.main(typed) == 3
-    said = capsys.readouterr()
-    assert "another-agents-draft" not in said.out + said.err
-    report = json.loads(said.out)
-    assert git(repo, "rev-parse", "main") == tip
-    assert "OperationalError" in report["apply_error"]
-    if known:
-        assert report["applied"] is True and report["landed_sha"] == tip
-        return
-    assert (report["verdict"], report["applied"]) == ("APPLY_UNKNOWN", None), report
-    assert report["candidate_sha"] == tip
-    assert report["apply_error"].endswith(
-        "The source and its migration numbers are as they were. This try could not be"
-        " noted (OperationalError), so the same landing can apply it again."
-    )
 
 
 @pytest.mark.parametrize("fails", ["the read", "the ancestry"])

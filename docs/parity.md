@@ -149,11 +149,10 @@ pass for the result. Re-chained migrations change the result once more. The prev
 says that it cannot know that tree, and the landing judges it before the root moves.
 
 Something else in the root can change at the same moment: a Git hook writes a
-file, or somebody edits one. A step after the commit can fail too. The commit
-is on the root all the same, so the landing says `APPLIED`, names what else
-changed or failed, and exits 3. The migration numbers of the commit count as
-landed. Landing the same source again answers `ALREADY_APPLIED` while the root
-is at that commit, and exits 3 as long as a source it should clean up is there.
+file, or somebody edits one. A step after the commit can fail too, or the source
+is locked and cannot be removed. The commit is on the root all the same, so the
+landing says `APPLIED`, its verdict is `APPLIED_INCOMPLETE`, it names the first
+thing that is left with the way on, and exits 3.
 A landing moves the pointer of a submodule and leaves the submodule's files as
 they are. It prints the `git submodule update` command that brings them along.
 `--ff-only --apply` answers `FAST_FORWARDED` in these cases, and exits 3 too.
@@ -164,6 +163,27 @@ the landing exits 3. It names the commit and prints the `git branch --contains`
 command that shows whether the root's branch holds it. That says nothing about HEAD:
 it can stand on another branch, and has to be put back before anything is landed.
 The landing removes no source, closes no migration number and no item.
+The same landing, run again once HEAD is back, knows and finishes it.
+
+**To finish a landing, run the same command again.** Its first line is then
+`ALREADY APPLIED, do not re-apply`. It adds no commit and runs no gate again. It
+removes the source with the same guards as the first time, and with `--work` it
+closes the item, or says what the item still waits for. It exits 0 when nothing
+is left. An unfinished landing does not stop another one.
+
+Each landing records which commit its source becomes, before the root moves. The
+record counts only while the root holds that commit, so a landing that was refused
+or killed before that is an ordinary landing the next time. Each local branch keeps
+its last landing and the one before it. The next landing in the repository drops
+the records of branches that are gone. A source whose tip is on the root without a
+record stays, and the landing says so. The same command removes only the checkout
+that was landed. One that was made later in the same place, or in another one, stays
+with its branch: somebody can be about to work there.
+
+With `--keep`, the writer can go on in the same branch. The next landing leaves out
+what is on the target already, and says how many commits that are. `commits`,
+`ahead` and `changed_files` name only what comes in, and `already_there` names the
+rest. The receipts of the source still cover every file it ever changed.
 
 `doctor --workspace . --fix` can remove unused branches and clean linked
 checkouts already contained in the cached line. Patch equivalence alone
@@ -217,9 +237,9 @@ comparison unknown.
 
 When both counts are positive, the local and cached lines have diverged.
 The board still measures each topic against the cached remote tip.
-**Landing is blocked until the root is reconciled**, even for a clean
-preview or fast-forward. Run the command printed under the warning in
-that repository. It marks local-only commits with `<` and remote-only
+A preview can still say `READY`. **`--apply` and `--ff-only --apply` are blocked
+until the root is reconciled**, even for a clean preview or fast-forward. Run
+the command printed under the warning in that repository. It marks local-only commits with `<` and remote-only
 commits with `>`. Applied markers still use the sampled local head,
 and work on the line stays bound to its local branch and checkout.
 Refresh the comparison after reconciliation.
