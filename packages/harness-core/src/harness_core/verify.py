@@ -383,6 +383,8 @@ def verify_changed(
             plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
         )
         gaps = unmapped.import_gaps(config, ws, grouped, plans, policy)
+    from harness_core import proof_plan
+
     expected = [plan for batch in plans.values() for plan in batch]
     fingerprint = receipts.compute_tree_fingerprint(ws, targets)
     if not whole_tree:
@@ -432,10 +434,9 @@ def verify_changed(
                 "receipt_id": cached["receipt_id"],
                 "tree_sha": fingerprint.tree_sha,
                 "receipt": cached,
+                "verification_proof": proof_plan.recorded(cached, targets),
                 "duration_ms": duration_ms,
             }
-
-    from harness_core import proof_plan
 
     subjects = group_by_repo(ws, targets, include_missing=True) if expected else {}
     before = proof_plan.observe(subjects, plans, fingerprint, ws) if expected else {}
@@ -708,5 +709,6 @@ def verify_changed(
         "receipt_id": saved_receipt["receipt_id"],
         "tree_sha": fingerprint.tree_sha,
         "receipt": saved_receipt,
+        "verification_proof": proof_plan.recorded(saved_receipt, targets),
         "duration_ms": duration_ms,
     }

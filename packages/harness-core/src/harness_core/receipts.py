@@ -1198,38 +1198,60 @@ def source_proof(
     repo: str,
     tree_sha: str,
     targets_hash: str,
+    diagnostic: dict[str, Any] | None = None,
+    targets: Sequence[str] = (),
     now: int | None = None,
 ) -> dict[str, Any] | None:
     """Evidence for a branch, never permission to cache a run in this checkout."""
     from harness_core import proof_plan, verify
 
+    record = None
+    reason = "proof_missing"
     with open_db(config, workspace) as conn:
-        if conn is None:
-            return None
-        # A later failure under any policy supersedes a passing attempt.
-        row = conn.execute(
-            """SELECT * FROM receipts
-               WHERE repo=? AND tree_sha=? AND targets_hash=?
-                 AND (ok=0 OR run_tests=1)
-               ORDER BY rowid DESC LIMIT 1""",
-            (repo, tree_sha, targets_hash),
-        ).fetchone()
-        if row is None or not row["ok"]:
-            return None
-        record = _row_to_receipt(row)
-    ts = int(time.time()) if now is None else now
-    if not 0 <= ts - record["created_at"] <= DEFAULT_RECEIPT_MAX_AGE_S:
-        return None
-    reason = verify.proof_refusals(workspace, [(record, True)])[
-        (record["receipt_id"], True)
-    ]
-    if reason not in ("", proof_plan.LOCAL, "proof_identity_missing"):
+        if conn is not None:
+            # A later failure under any policy supersedes a passing attempt.
+            row = conn.execute(
+                """SELECT * FROM receipts
+                   WHERE repo=? AND tree_sha=? AND targets_hash=?
+                     AND (ok=0 OR run_tests=1)
+                   ORDER BY rowid DESC LIMIT 1""",
+                (repo, tree_sha, targets_hash),
+            ).fetchone()
+            if row is not None:
+                record = _row_to_receipt(row)
+            elif (
+                diagnostic is not None
+                and conn.execute(
+                    """SELECT 1 FROM receipts WHERE repo=? AND tree_sha=?
+                   AND (ok=0 OR run_tests=1) LIMIT 1""",
+                    (repo, tree_sha),
+                ).fetchone()
+            ):
+                reason = "proof_other_targets"
+
+    if record:
+        ts = int(time.time()) if now is None else now
+        if not record["ok"]:
+            reason = "failed_later"
+        elif not 0 <= ts - record["created_at"] <= DEFAULT_RECEIPT_MAX_AGE_S:
+            reason = "proof_stale"
+        else:
+            reason = verify.proof_refusals(workspace, [(record, True)])[
+                (record["receipt_id"], True)
+            ]
+    if diagnostic is not None:
+        diagnostic.update(
+            proof_plan.describe(
+                reason, record, targets=targets, command="harness verify --no-cache"
+            )
+        )
+    if record is None or reason not in ("", proof_plan.LOCAL, proof_plan.LEGACY):
         return None
     return {
         **record,
         "portable_proof": True,
         "local_surroundings": reason == proof_plan.LOCAL,
-        "legacy_proof": reason == "proof_identity_missing",
+        "legacy_proof": reason == proof_plan.LEGACY,
     }
 
 

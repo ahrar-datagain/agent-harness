@@ -400,12 +400,18 @@ def test_branch_proof_ignores_later_landing_edits(repo: Path, staged: bool) -> N
         and ready["receipt"]["receipt_id"] == source["receipt_id"]
     )
     assert ready["receipt"]["portable_proof"] and not ready["receipt"]["cached"]
+    assert (
+        ready["verification_proof"]["grade"]
+        == ready["receipt"]["proof_grade"]
+        == "exact_tree"
+    )
     assert not git(repo, "status", "--porcelain").strip().endswith(b"service.py")
     with receipts.open_db(paths.resolve(), repo, write=True) as db:
         db.execute("UPDATE receipts SET created_at=created_at-7200")
     blocked = preview()
     assert blocked["verdict"] == "BLOCKED" and not blocked["receipt"]
     assert "source checkout" in " ".join(blocked["reasons"])
+    assert blocked["verification_proof"]["code"] == "proof_stale"
 
 
 def test_plain_and_git_steps_get_their_own_input_notes(repo: Path) -> None:

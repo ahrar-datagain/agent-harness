@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import stat
 from collections import defaultdict
 from collections.abc import Sequence
@@ -19,6 +20,7 @@ from harness_core import (
     verify,
     verify_plan,
     verify_policy,
+    workspace_policy,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID
@@ -52,21 +54,95 @@ def _names(python: list[str], node: list[str]) -> set[str]:
     return names.union(python, node)
 
 
-def _live_blob(path: Path, tree: str) -> Object | None:
-    """Compare the bytes actually supplied to the runner, even with Git filters."""
+def _live_file(path: Path) -> os.stat_result | None:
+    # hash-object follows links, including links in place of a directory.
+    if path.resolve() != path:
+        raise ValueError("linked proof input")
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(info.st_mode) or path.resolve() != path:
-        raise ValueError("unbound proof input")
-    digest = hashlib.new("sha1" if len(tree) == 40 else "sha256", usedforsecurity=False)
-    digest.update(f"blob {info.st_size}\0".encode())
-    with path.open("rb") as stream:
-        if not os.path.samestat(info, os.fstat(stream.fileno())):
-            raise ValueError("replaced proof input")
-        hashlib.file_digest(stream, lambda: digest)
-    return ("100755" if info.st_mode & stat.S_IXUSR else "100644", digest.hexdigest())
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("non-file proof input")
+    return info
+
+
+def _index_modes(repo: Path, names: set[str]) -> dict[str, str] | None:
+    value = parity.read(
+        repo, "config", "--bool", "--default=true", "--get", "core.fileMode"
+    ).strip()
+    if value == b"true":
+        return None
+    if value != b"false":
+        raise ValueError("invalid Git file mode setting")
+    modes: dict[str, str] = {}
+    for entry in parity.read(repo, "ls-files", "--stage", "-z").split(b"\0"):
+        if entry:
+            header, _, raw = entry.partition(b"\t")
+            name = os.fsdecode(raw)
+            if name in names:
+                mode, _, stage = header.split()
+                modes[name] = mode.decode("ascii") if stage == b"0" else "conflict"
+    return modes
+
+
+def _stdin_path(name: str) -> bytes:
+    # Git's --stdin-paths accepts C-quoted names, but has no NUL mode.
+    raw = os.fsencode(name).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
+    return b'"' + raw.replace(b"\n", b"\\n").replace(b"\r", b"\\r") + b'"\n'
+
+
+def _live_blobs(repo: Path, names: set[str]) -> dict[str, Object | None]:
+    """Apply Git's clean filters to the whole selection without writing objects."""
+    files: dict[str, Object | None] = {}
+    present: dict[str, os.stat_result] = {}
+    for name in sorted(names):
+        files[name] = _UNREADABLE
+        try:
+            info = _live_file(repo / name)
+        except OSError, ValueError:
+            continue
+        if info is None:
+            files[name] = None
+        else:
+            present[name] = info
+    if not present:
+        return files
+    try:
+        modes = _index_modes(repo, names)
+        output = (
+            parity.read(
+                repo,
+                "hash-object",
+                "--stdin-paths",
+                data=b"".join(map(_stdin_path, present)),
+            )
+            .decode("ascii")
+            .splitlines()
+        )
+        if len(output) != len(present) or not all(map(OID.fullmatch, output)):
+            return files
+    except HarnessError, ValueError:
+        return files
+    for (name, initial), oid in zip(present.items(), output, strict=True):
+        try:
+            final = _live_file(repo / name)
+        except OSError, ValueError:
+            continue
+        if (
+            final is None
+            or not os.path.samestat(initial, final)
+            or initial.st_ctime_ns != final.st_ctime_ns
+            or initial.st_mtime_ns != final.st_mtime_ns
+            or initial.st_size != final.st_size
+            or initial.st_mode != final.st_mode
+        ):
+            continue
+        mode = "100755" if initial.st_mode & stat.S_IXUSR else "100644"
+        if modes is not None:
+            mode = modes.get(name, "100644")
+        files[name] = (mode, oid)
+    return files
 
 
 def _plan_key(
@@ -80,6 +156,127 @@ def _plan_key(
 type Observation = dict[Path, dict[str, Object | None]]
 _UNREADABLE: Object = ("unreadable", "")
 LOCAL = "proof_surroundings_local"
+GIT_UNAVAILABLE = "proof_git_unavailable"
+POLICY_DIRTY = "proof_policy_dirty"
+LEGACY = "proof_identity_missing"
+GIT_DETAIL = (
+    "Cannot read the source tree. Check repository access and git --version. "
+    f"Portable proof needs Git {MINIMUM_GIT} or newer for "
+    "git cat-file --batch-check with %(objectmode) and -Z."
+)
+
+
+def _plan(row: Row) -> Row:
+    raw = row.get("proof_plan")
+    return cast(Row, raw) if isinstance(raw, dict) else {}
+
+
+def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> list[str]:
+    if reason == POLICY_DIRTY:
+        return [".harness.toml"]
+    plan = _plan(receipt)
+    if reason == LOCAL or (reason in (UNBOUND, GIT_UNAVAILABLE) and "reason" in plan):
+        sample = plan.get("paths")
+        if isinstance(sample, list):
+            names = [
+                name for name in cast(list[object], sample) if isinstance(name, str)
+            ]
+            if names:
+                return names
+    return list(targets or receipt.get("targets") or ())
+
+
+def explain(
+    reason: str,
+    receipt: Row | None = None,
+    *,
+    targets: Sequence[str] = (),
+    command: str = "harness work verify --no-cache",
+) -> str:
+    """One local explanation for verification, landing and certification."""
+    if not reason:
+        return ""
+    row = receipt or {}
+    plan = _plan(row)
+    paths = _paths(reason, row, targets)
+    names = ", ".join(repr(p) for p in paths)
+    detail = str(plan.get("detail", "")) if "reason" in plan else ""
+    rerun = f"Run {command}"
+    if targets:
+        if command.startswith("harness work verify"):
+            rerun += " " + shlex.join(f"--files={p}" for p in targets)
+        else:
+            rerun += " -- " + shlex.join(targets)
+        rerun += " in the source checkout"
+    rerun += "."
+    if reason == LOCAL:
+        return (
+            "The tests ran with uncommitted files or incomplete information about them. "
+            "There is no run on the exact tree in this proof."
+        )
+    if reason == LEGACY:
+        return (
+            f"This proof was recorded before portable test identities existed. {rerun}"
+        )
+    if reason == GIT_UNAVAILABLE:
+        return f"{detail or GIT_DETAIL} Affected paths include {names}. {rerun}"
+    if reason == POLICY_DIRTY:
+        return (
+            "The required test plan changed. The effective .harness.toml has uncommitted changes. "
+            f"Commit or revert that file in the settings checkout first. {rerun}"
+        )
+    if reason == UNBOUND:
+        if plan.get("scope") == "plain":
+            return f"No Git tree covers {names}. Verify these paths in a Git checkout."
+        if plan.get("scope") == "unbound":
+            return (
+                f"The run could not match {names} to the tree. "
+                f"Check that they are readable regular files and commit or revert changes. {rerun}"
+            )
+        return f"{detail or 'The proof identity is missing or incomplete.'} Check {names}. {rerun}"
+    if reason == "failed_later":
+        failed = row.get("failed_later") or row.get("receipt_id")
+        return f"The latest check of the same paths and tree failed ({failed}). Fix the failure. {rerun}"
+    if reason == CHANGED:
+        return f"The required tests or runner changed for {names}. {rerun}"
+    if reason == "proof_stale":
+        return f"The proof expired or its timestamp is in the future. Check the clock. {rerun}"
+    if reason == NO_TESTS:
+        return f"This run lacks executed tests for {names}. Check the test mappings. {rerun}"
+    if reason == "proof_other_targets":
+        return f"The proof covers different paths. {rerun}"
+    if reason == "proof_missing":
+        return f"No tested receipt covers this tree and these paths. {rerun}"
+    return f"The proof cannot count ({reason}). {rerun}"
+
+
+def describe(
+    reason: str,
+    receipt: Row | None = None,
+    *,
+    targets: Sequence[str] = (),
+    command: str = "harness work verify --no-cache",
+) -> Row:
+    """Local only. Never include these paths in a ticket or a sync payload."""
+    grade = None
+    if receipt and receipt.get("run_tests"):
+        grade = {"": "exact_tree", LOCAL: "surroundings", LEGACY: "legacy"}.get(reason)
+    return {
+        "code": reason,
+        "paths": _paths(reason, receipt or {}, targets),
+        "message": explain(reason, receipt, targets=targets, command=command),
+        "grade": grade,
+    }
+
+
+def recorded(row: Row, targets: Sequence[str]) -> Row | None:
+    """Report the original run's grade without doing another proof lookup."""
+    if not row.get("ok") or not row.get("run_tests"):
+        return None
+    reason = _precheck(row, True)
+    if reason is None:
+        reason = "" if row["proof_plan"]["scope"] == "tree" else LOCAL
+    return describe(reason, row, targets=targets, command="harness verify --no-cache")
 
 
 def observe(
@@ -111,12 +308,7 @@ def observe(
                 if path and path.is_relative_to(repo):
                     names.add(path.relative_to(repo).as_posix())
         tree = fingerprint.repo_trees.get(receipts.canonical_repo_key(repo, ws), "")
-        files = observations[repo] = {}
-        for name in names:
-            try:
-                files[name] = _live_blob(repo / name, tree)
-            except OSError, ValueError:
-                files[name] = _UNREADABLE
+        observations[repo] = _live_blobs(repo, names) if tree else {}
     return observations
 
 
@@ -184,12 +376,9 @@ def record(
             return {
                 "version": 1,
                 "scope": "unknown",
-                "reason": "mismatch",
-                "detail": (
-                    "Cannot read the source tree. Check repository access and git --version. "
-                    f"Portable proof needs Git {MINIMUM_GIT} or newer for "
-                    "git cat-file --batch-check with %(objectmode) and -Z."
-                ),
+                "reason": GIT_UNAVAILABLE,
+                "detail": GIT_DETAIL,
+                **_sample({(Path(owner) / name).as_posix() for name in targets}),
             }
         for path, observed in files.items():
             if (
@@ -279,7 +468,9 @@ def _precheck(row: Row, need: bool) -> str | None:
             )
         ):
             return NO_TESTS
-        return "proof_identity_missing"
+        return LEGACY
+    if isinstance(plan, dict) and cast(Row, plan).get("reason") == GIT_UNAVAILABLE:
+        return GIT_UNAVAILABLE
     if not isinstance(plan, dict) or "reason" in plan:
         return UNBOUND
     version = cast(Row, plan).get("version")
@@ -465,6 +656,25 @@ def _check(
     return "" if row["proof_plan"]["scope"] == "tree" else LOCAL
 
 
+def _changed_reason(ws: Path) -> str:
+    """Check the owning settings file once, only when a plan actually differs."""
+    location = workspace_policy.location(ws)
+    roots = (location.path.parent,) if location.path else location.roots
+    for root in roots:
+        if (root / ".git").exists() and parity.read(
+            root,
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".harness.toml",
+        ):
+            return POLICY_DIRTY
+    return CHANGED
+
+
 def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
     if not asks:
         return {}
@@ -495,16 +705,32 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
                 _candidates(member, policy)
             )
     inventory: dict[tuple[str, str], dict[str, Object]] = {}
+    unavailable: set[str] = set()
     for owner, trees in requests.items():
         try:
             objects = _inventory(roots[owner], trees)
-        except HarnessError, ValueError:
+        except HarnessError:
+            unavailable.add(owner)
+            continue
+        except ValueError:
             # Missing or incomplete object data cannot be replaced by working files.
             objects = {}
         inventory.update({(owner, tree): files for tree, files in objects.items()})
     for key, (row, members) in pending.items():
+        if any(m["owner"] in unavailable for m in members):
+            results[key] = GIT_UNAVAILABLE
+            continue
         try:
             results[key] = _check(ws, row, members, inventory, policy)
         except KeyError, ValueError, TypeError, IndexError, AttributeError:
             results[key] = UNBOUND
+    if CHANGED in results.values():
+        try:
+            changed = _changed_reason(ws)
+        except HarnessError:
+            changed = GIT_UNAVAILABLE
+        return {
+            key: changed if reason == CHANGED else reason
+            for key, reason in results.items()
+        }
     return results

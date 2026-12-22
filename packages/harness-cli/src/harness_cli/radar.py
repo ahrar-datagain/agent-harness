@@ -742,6 +742,12 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             f"verify: {status}{cache_tag} status={report['status']} ({len(report['targets'])} path(s), "
             f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms{rcpt_tag})"
         )
+        proof = report.get("verification_proof")
+        if proof and proof["grade"] is None:
+            print(
+                "  The verification result stands, but it cannot prove this tree. "
+                + proof["message"]
+            )
         _print_comparison(report)
         for hit in report["leak_hits"]:
             print(

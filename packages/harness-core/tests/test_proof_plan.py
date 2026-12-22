@@ -86,11 +86,11 @@ def test_relevant_policy_and_command_only(repo: Path) -> None:
     policy.write_text('[verify.mappings]\n"elsewhere.py" = ["other.py"]\n')
     assert _reason(repo, row) == ""
     policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
-    assert _reason(repo, row) == "test_plan_changed"
+    assert _reason(repo, row) == "proof_policy_dirty"
     policy.write_text(
         '[verify.commands."."]\npytest = [".venv/bin/python", "-m", "pytest", "-x"]\n'
     )
-    assert _reason(repo, row) == "test_plan_changed"
+    assert _reason(repo, row) == "proof_policy_dirty"
 
 
 @pytest.mark.parametrize("filename", ["test_service.py", "conftest.py", "pytest.ini"])
@@ -324,6 +324,11 @@ def test_source_from_older_client_before_or_after_upgrade(repo: Path) -> None:
         ready["verdict"] == "READY"
         and ready["receipt"]["receipt_id"] == row["receipt_id"]
     )
+    assert (
+        ready["verification_proof"]["grade"]
+        == ready["receipt"]["proof_grade"]
+        == "legacy"
+    )
     assert "before" in str(ready["warnings"]) and "--no-cache" in str(ready["warnings"])
     with receipts.open_db(cfg, repo, write=True) as db:
         db.execute("UPDATE receipts SET created_at=?", (now - 7200,))
@@ -490,6 +495,11 @@ def test_landing_surroundings_and_later_failure(repo: Path) -> None:
         ready["verdict"] == "READY"
         and ready["receipt"]["receipt_id"] == row["receipt_id"]
     )
+    assert (
+        ready["verification_proof"]["grade"]
+        == ready["receipt"]["proof_grade"]
+        == "surroundings"
+    )
     assert "uncommitted" in str(ready["warnings"])
     assert "no run on the exact tree" in str(ready["warnings"])
     with receipts.open_db(paths.resolve(), repo, write=True) as db:
@@ -498,7 +508,10 @@ def test_landing_surroundings_and_later_failure(repo: Path) -> None:
         SELECT 'later',repo,tree_sha,targets_hash,files_digest,'other-policy',0,0,created_at-50 FROM receipts WHERE receipt_id=?""",
             (row["receipt_id"],),
         )
-    assert preview()["verdict"] == "BLOCKED"
+    failed = preview()
+    assert failed["verdict"] == "BLOCKED"
+    assert failed["verification_proof"]["code"] == "failed_later"
+    assert "later" in " ".join(failed["reasons"])
     git(repo, "switch", "-q", "feature")
     (repo / "service.py").write_text("value = 1  # newer\n")
     git(repo, "commit", "-qm", "another change", "--", "service.py")
@@ -590,29 +603,179 @@ def test_source_proof_seeks_latest_attempt_without_sorting(
 
 
 def test_unsupported_object_mode_names_the_required_git(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    import harness_cli
     from harness_core import parity, proof_plan
+
+    valid = _run(repo)
 
     read = parity.read
     attempted: list[int] = []
 
-    def unsupported(root: Path, *args: str, data: bytes = b"") -> bytes:
+    def unsupported(
+        root: Path, *args: str, data: bytes = b"", missing: bool = False
+    ) -> bytes:
         if "cat-file" in args and any("%(objectmode)" in arg for arg in args):
             attempted.append(1)
             # Exercise the actual Git command failure for an unsupported format.
             args = tuple(
                 arg.replace("%(objectmode)", "%(unknown-mode)") for arg in args
             )
-        return read(root, *args, data=data)
+        return read(root, *args, data=data, missing=missing)
 
     monkeypatch.setattr(parity, "read", unsupported)
     row = _run(repo)
     assert attempted == [1]
-    assert _reason(repo, row) == "proof_inputs_unbound"
+    assert _reason(repo, row) == "proof_git_unavailable"
+    assert _reason(repo, valid) == "proof_git_unavailable"
     detail = row["proof_plan"]["detail"]
     assert "Git" in detail and "objectmode" in detail
     requirement = f"Git {proof_plan.MINIMUM_GIT}"
     assert requirement in detail
     doc = Path(__file__).resolve().parents[3] / "docs/mapped-verification.md"
     assert requirement in doc.read_text()
+    assert (
+        harness_cli.main(
+            ["verify", "--workspace", str(repo), "--no-cache", "service.py"]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "cannot prove" in output and requirement in output and "service.py" in output
+
+
+@pytest.mark.parametrize("conversion", ["crlf", "filter", "filemode"])
+def test_git_normalized_inputs_still_detect_real_edits(
+    repo: Path, conversion: str
+) -> None:
+    name = "test_service.py"
+    test = repo / name
+    if conversion == "filemode":
+        git(repo, "config", "core.fileMode", "false")
+        test.chmod(0o755)
+    else:
+        test.write_text("# clean\n" + test.read_text())
+        rule = "text eol=crlf"
+        if conversion == "filter":
+            git(repo, "config", "filter.sample.clean", "sed s/smudged/clean/g")
+            git(repo, "config", "filter.sample.smudge", "sed s/clean/smudged/g")
+            rule = "filter=sample"
+        (repo / ".gitattributes").write_text(f"{name} {rule}\n")
+        git(repo, "add", "--", name, ".gitattributes")
+        git(repo, "commit", "-qm", "conversion")
+        test.unlink()
+        git(repo, "checkout-index", "-u", "--", name)
+        assert test.read_bytes() != git(repo, "show", f"HEAD:{name}")
+    assert git(repo, "status", "--porcelain") == b""
+    row = _run(repo)
+    assert row["proof_plan"]["scope"] == "tree"
+    assert _reason(repo, row) == ""
+    test.write_bytes(b"# genuine new edit\n" + test.read_bytes())
+    changed = _run(repo)
+    assert _reason(repo, changed) == "proof_inputs_unbound"
+    assert changed["proof_plan"]["paths"] == [name]
+
+
+def test_verify_explains_unbound_on_new_run_and_cache_hit(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import harness_cli
+
+    test = repo / "test_service.py"
+    test.write_text("# uncommitted\n" + test.read_text())
+    args = ["verify", "--workspace", str(repo), "service.py"]
+    for cached in (False, True):
+        assert harness_cli.main(args) == 0
+        output = capsys.readouterr().out
+        assert ("[receipt cached]" in output) == cached
+        assert "cannot prove" in output and "test_service.py" in output
+        assert "commit or revert" in output.lower()
+    assert harness_cli.main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)["verification_proof"]
+    assert data["code"] == "proof_inputs_unbound" and data["grade"] is None
+    assert data["paths"] == ["test_service.py"]
+
+
+def test_branch_explains_which_settings_or_paths_to_fix(repo: Path) -> None:
+    from harness_core import land
+
+    def preview():
+        result = land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            "feature",
+            into_ref="main",
+            run_tests=True,
+        )
+        assert result["verdict"] == "BLOCKED"
+        refusal = result["verification_proof"]
+        assert refusal["message"] in " ".join(result["reasons"])
+        assert refusal["grade"] is None
+        return refusal
+
+    git(repo, "switch", "-qc", "feature")
+    (repo / "service.py").write_text("value = 1  # edit\n")
+    git(repo, "commit", "-qm", "edit", "--", "service.py")
+    _run(repo, "service.py", "test_service.py")
+    git(repo, "switch", "-q", "main")
+    other = preview()
+    assert other["code"] == "proof_other_targets" and other["paths"] == ["service.py"]
+    assert "harness verify --no-cache -- service.py" in other["message"]
+    git(repo, "switch", "-q", "feature")
+    test = repo / "test_service.py"
+    original = test.read_text()
+    test.write_text("# changed\n" + original)
+    _run(repo)
+    test.write_text(original)
+    git(repo, "switch", "-q", "main")
+    unbound = preview()
+    assert unbound["code"] == "proof_inputs_unbound"
+    assert unbound["paths"] == ["test_service.py"]
+    assert "commit or revert" in unbound["message"].lower()
+    git(repo, "switch", "-q", "feature")
+    _run(repo)
+    git(repo, "switch", "-q", "main")
+    policy = repo / ".harness.toml"
+    policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    dirty = preview()
+    assert dirty["code"] == "proof_policy_dirty" and dirty["paths"] == [policy.name]
+    assert (
+        "commit or revert" in dirty["message"].lower()
+        and policy.name in dirty["message"]
+    )
+    git(repo, "add", "--", policy.name)
+    assert preview()["code"] == "proof_policy_dirty"
+    git(repo, "commit", "-qm", "different plan")
+    changed = preview()
+    assert changed["code"] == "test_plan_changed"
+    assert "harness verify --no-cache" in changed["message"]
+
+
+def test_hash_batch_quotes_paths_and_excludes_links(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import parity, proof_plan
+
+    odd = 'snow 雪"\n\\.py'
+    (repo / odd).write_text("value = 1\n")
+    (repo / "linked.py").symlink_to(odd)
+    (repo / "linked-dir").symlink_to(repo, target_is_directory=True)
+    names = {odd, "linked.py", "linked-dir/service.py"}
+    git(repo, "add", "--", odd)
+    read = parity.read
+    batches: list[bytes] = []
+
+    def spy(root: Path, *args: str, data: bytes = b"", missing: bool = False) -> bytes:
+        if "hash-object" in args:
+            batches.append(data)
+        return read(root, *args, data=data, missing=missing)
+
+    monkeypatch.setattr(parity, "read", spy)
+    fp = receipts.compute_tree_fingerprint(repo, [odd])
+    files = proof_plan.observe({repo: sorted(names)}, {}, fp, repo)[repo]
+    assert files[odd] == ("100644", git(repo, "rev-parse", ":" + odd).decode().strip())
+    assert len(batches) == 1 and b"linked" not in batches[0]
+    for name in names - {odd}:
+        assert files[name] == ("unreadable", "")

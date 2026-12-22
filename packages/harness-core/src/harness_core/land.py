@@ -1047,6 +1047,9 @@ def land_branch(
     cached_receipt: dict[str, Any] | None = None
     review_receipt: dict[str, Any] | None = None
     verify_report: dict[str, Any] | None = None
+    from harness_core import proof_plan
+
+    verification_proof: dict[str, Any] = {}
     missing_tests_error = ""
     source_tree_sha = receipts.git_tree_sha_for_commit(repo, source_sha)
     if source_tree_sha:
@@ -1101,14 +1104,23 @@ def land_branch(
                     repo=repo_key,
                     tree_sha=source_tree_sha,
                     targets_hash=expected_targets_hash,
+                    targets=changed_files,
+                    diagnostic=verification_proof,
                 )
         if cached_receipt is None:
+            if not verification_proof:
+                verification_proof = proof_plan.describe(
+                    proof_plan.GIT_UNAVAILABLE,
+                    targets=changed_files,
+                    command="harness verify --no-cache",
+                )
             missing_tests_error = (
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
                 f"with executed tests covering {len(changed_files)} changed file(s) for "
-                f"{source_label} ({source_sha[:12]}). Verify these paths in the source checkout "
-                "with harness verify --no-cache, then retry."
+                f"{source_label} ({source_sha[:12]}). {verification_proof['message']}"
             )
+    if cached_receipt and not verification_proof:
+        verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
     if work_id.strip() and cached_receipt:
         work.note_evidence_producer(config, ws, work_id.strip(), cached_receipt)
@@ -1121,16 +1133,8 @@ def land_branch(
     )
     consult_target, advice = consult.reviewer_suggestion(ws, actor, prefixed_changed)
     warnings: list[str] = [advice] if advice else []
-    if cached_receipt and cached_receipt.get("local_surroundings"):
-        warnings.append(
-            "The source tests ran with uncommitted files or incomplete information about them. "
-            "There is no run on the exact tree in this proof."
-        )
-    if cached_receipt and cached_receipt.get("legacy_proof"):
-        warnings.append(
-            "This proof was recorded before portable test identities existed. "
-            "Run harness verify --no-cache on the changed paths in the source checkout to renew it."
-        )
+    if cached_receipt and verification_proof.get("message"):
+        warnings.append(verification_proof["message"])
     for env, profile in workspace_policy.landing_profiles(ws).items():
         if profile.repos.get(repo_key) == ():
             warnings.append(
@@ -1559,8 +1563,10 @@ def land_branch(
         "review_receipt": review_receipt,
         "same_provider_review_warning": same_provider_warning,
         "consult_target": consult_target,
+        "verification_proof": verification_proof or None,
         "receipt": (
             {
+                "proof_grade": verification_proof.get("grade"),
                 "receipt_id": cached_receipt["receipt_id"],
                 "tree_sha": cached_receipt["tree_sha"],
                 "run_tests": cached_receipt["run_tests"],
