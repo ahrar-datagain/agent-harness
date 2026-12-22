@@ -310,10 +310,12 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
     }
 
 
-def reads(world: World, *homes: skills.Home) -> tuple[placements.Inventory, set[Path]]:
+def reads(
+    world: World, *homes: skills.Home, reference: bundle.Reference | None = None
+) -> tuple[placements.Inventory, set[Path]]:
     """One listing, and every file it read."""
     with mock.patch.object(tree, "read", wraps=tree.read) as read:
-        result = world.list(*homes)
+        result = world.list(*homes, reference=reference)
     return result, {Path(call.args[0]) for call in read.call_args_list}
 
 
@@ -447,6 +449,123 @@ def test_a_checkout_link_is_one_by_its_record_also_when_the_checkout_is_gone(
         )
         assert row.target == world.checkout / "skills" / name
         assert row.resolves_to is None
+
+
+def test_a_record_vouches_for_the_place_its_text_names_and_no_further(
+    world: World,
+) -> None:
+    """The folder a recorded link names is replaced by a link to another folder of the same name."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    named = world.checkout / "skills/example"
+    private = world.base / "private/example"
+    shutil.copytree(named, private)
+    shutil.rmtree(named)
+    named.symlink_to(private)
+
+    result, read = reads(world, home)
+    row = rows(result)["linked", "example"]
+    # Still the harness's recorded link. What its text names now leads on, and that is not read.
+    assert facts(row) == (
+        "checkout_link",
+        "not_compared",
+        "skill_target_relinked",
+        "equal_unproven",
+    )
+    assert (row.target, row.resolves_to) == (named, private)
+    assert not {path for path in read if private in path.parents}
+    assert facts(rows(result)["linked", "second"])[:2] == ("checkout_link", "match")
+
+    # One step up: the tree's own `skills` folder replaced by a link to another one.
+    named.unlink()
+    shutil.copytree(private, named)
+    assert facts(rows(world.list(home))["linked", "example"])[:2] == (
+        "checkout_link",
+        "match",
+    )
+    moved = world.base / "private-skills"
+    (world.checkout / "skills").rename(moved)
+    (world.checkout / "skills").symlink_to(moved)
+    result, read = reads(world, home)
+    for name in ("example", "second"):
+        assert facts(rows(result)["linked", name])[:3] == (
+            "checkout_link",
+            "not_compared",
+            "skill_target_relinked",
+        )
+    assert not {path for path in read if moved in path.parents}
+
+
+def test_a_tree_reached_through_a_linked_parent_is_still_compared(
+    world: World,
+) -> None:
+    """A checkout under a linked folder, a home on a linked mount: a root is resolved once."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    # The tree's root itself becomes a link to where the tree really is.
+    disk = world.base / "disk"
+    disk.mkdir()
+    world.checkout.rename(disk / "checkout")
+    world.checkout.symlink_to(disk / "checkout")
+    row = rows(world.list(home))["linked", "example"]
+    assert facts(row) == ("checkout_link", "match", None, "equal_unproven")
+    assert row.target == world.checkout / "skills/example"
+    assert row.resolves_to == disk / "checkout/skills/example"
+
+    # A folder above the root becomes a link, and the agent's folder is itself one.
+    inner = world.base / "area/tree"
+    shutil.copytree(disk / "checkout", inner)
+    above = world.home("above")
+    (world.base / "mount/above").mkdir(parents=True)
+    above.skills_dir.symlink_to(world.base / "mount/above")
+    placed = skills.check(
+        inner,
+        [above],
+        pin=seal(inner),
+        state_dir=world.state,
+        checkout=True,
+        repair=True,
+    )
+    assert placed.ok, placed.to_dict()
+    (world.base / "area").rename(world.base / "area-real")
+    (world.base / "area").symlink_to(world.base / "area-real")
+    found = rows(world.list(home, above))
+    for key in (("linked", "example"), ("above", "example"), ("above", "second")):
+        assert facts(found[key]) == ("checkout_link", "match", None, "equal_unproven")
+
+
+def test_the_tree_given_as_the_reference_is_read_only_where_it_really_is(
+    world: World,
+) -> None:
+    home = world.home("previewed")
+    home.skills_dir.mkdir(parents=True)
+    named = bundle.candidate(world.checkout, seal(world.checkout))
+    # Through a linked parent the link still leads into the tree itself.
+    alias = world.base / "alias"
+    alias.symlink_to(world.checkout)
+    (home.skills_dir / "example").symlink_to(alias / "skills/example")
+    # A place that only leads on to another folder of the skill's name is not the tree.
+    private = world.base / "private/second"
+    shutil.copytree(world.checkout / "skills/second", private)
+    hop = world.base / "hop/skills"
+    hop.mkdir(parents=True)
+    (hop / "second").symlink_to(private)
+    (home.skills_dir / "second").symlink_to(hop / "second")
+    result, read = reads(world, home, reference=named)
+    found = rows(result)
+    assert facts(found["previewed", "example"]) == (
+        "checkout_link",
+        "match",
+        None,
+        "none",
+    )
+    assert facts(found["previewed", "second"]) == (
+        "other_link",
+        "not_compared",
+        "skill_target_foreign",
+        "none",
+    )
+    assert not {path for path in read if private in path.parents}
 
 
 def test_a_record_that_cannot_tell_a_link_from_an_equal_one_is_not_called_current(

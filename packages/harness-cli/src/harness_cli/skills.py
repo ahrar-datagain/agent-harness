@@ -954,6 +954,7 @@ _WHY = {
     "skill_tree_owner": "another user owns it",
     "skill_target_foreign": "no record and no bundle says what the link leads to, so it was not opened",
     "skill_tree_leftovers": "it holds more ignored leftovers than a comparison reads past",
+    "skill_target_relinked": "the folder its record names is now a link, so what that leads to was not opened",
     "skill_manifest_missing": "the folder it leads into has a bundle's name and no manifest, so it was not opened",
     "skill_manifest_pin": "the folder it leads into has a bundle's name that its manifest does not match, so it was not opened",
     "skill_manifest_invalid": "the folder it leads into has a bundle's name and an unreadable manifest, so it was not opened",

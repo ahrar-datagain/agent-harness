@@ -208,6 +208,8 @@ class _Survey:
         self.compared: dict[tuple[Path, str, bool], tuple[Match, str | None]] = {}
         # Per digest: why the store's folder of that name is not that bundle, or None if it is.
         self.bundles: dict[str, str | None] = {}
+        # The real place of each tree root that a recorded link's text names.
+        self.roots: dict[Path, Path] = {}
         if (
             reference.manifest is not None
             and reference.release_id is not None
@@ -257,39 +259,68 @@ class _Survey:
             and where == found.root / "skills" / name
         )
 
+    def named_place(self, target: Path) -> tuple[Path | None, str | None]:
+        """The folder a recorded link's text names, or why nothing there is read.
+
+        A record names a link by its text, so it vouches for the place the text
+        names and not for wherever that place leads on to. The tree the text
+        names may itself be reached through links: its root, the folder above
+        ``skills``, is resolved once. Below the root, ``skills`` and the skill's
+        folder must be the folders themselves.
+        """
+        tree_root = (
+            target.parent.parent if target.parent.name == "skills" else target.parent
+        )
+        if tree_root not in self.roots:
+            self.roots[tree_root] = Path(os.path.realpath(tree_root))
+        at = self.roots[tree_root]
+        for part in target.relative_to(tree_root).parts:
+            at = at / part
+            if os.path.islink(at):
+                return None, "skill_target_relinked"
+        return at, None
+
     def origin(
-        self, where: Path, name: str, text: str, held: Receipt | None, present: bool
-    ) -> tuple[Kind, str | None, str | None]:
+        self,
+        where: Path,
+        target: Path,
+        name: str,
+        text: str,
+        held: Receipt | None,
+        present: bool,
+    ) -> tuple[Kind, str | None, str | None, Path | None]:
         """Where a link comes from, decided before anything it leads to is opened.
 
-        Returns the kind, the bundle's digest, and for a link that is not read
-        the reason. A release link leads into a verified bundle of the store. A
-        checkout link is one that a record for this very destination names by
-        its text, or one into the tree given as the reference. What a place
-        looks like proves nothing, so every other link is some other link.
+        ``where`` is the place the link finally leads to and ``target`` the
+        place its text names. Returns the kind, the bundle's digest, for a link
+        that is not read the reason, and the folder to read if there is one. A
+        release link leads into a verified bundle of the store. A checkout link
+        is one that a record for this very destination names by its text, or one
+        into the tree given as the reference. What a place looks like proves
+        nothing, so every other link is some other link.
         """
         release_id = self.bundle_of(where, name)
         if release_id is not None:
             # A bundle that is gone is named by the link's text alone. Nothing is read.
             issue = self.unverified(release_id) if present else None
             if issue is None:
-                return "release_link", release_id, None
-            return "other_link", None, issue
+                return "release_link", release_id, None, where
+            return "other_link", None, issue, None
         if where.parent in self.folders:
-            # Another listed folder's own entry. That placement is listed in its own right.
-            return "other_link", None, None
-        if where.name == name:
-            named = held is not None and (
-                held.identity.target == text
-                or (
-                    held.pending is not None
-                    and held.pending.old is not None
-                    and held.pending.old.target == text
-                )
-            )
-            if named or self.previewed(where, name):
-                return "checkout_link", None, None
-        return "other_link", None, None
+            # Another listed folder's own entry. Under this skill's name it is a
+            # placement the listing compares in its own right.
+            return "other_link", None, None, where if where.name == name else None
+        if target.name == name and held is not None:
+            if held.identity.target == text or (
+                held.pending is not None
+                and held.pending.old is not None
+                and held.pending.old.target == text
+            ):
+                at, issue = self.named_place(target)
+                return "checkout_link", None, issue, at
+        if self.previewed(where, name):
+            return "checkout_link", None, None, where
+        return "other_link", None, None, None
 
     def known_link(self, path: Path, name: str) -> bool:
         """True if a link under a name nothing else knows leads to that skill in a verified bundle or the reference tree."""
@@ -373,6 +404,8 @@ class _Survey:
         real: Path | None = None
         release_id: str | None = None
         unread: str | None = None
+        # The folder to compare, where the link or folder may be read at all.
+        at: Path | None = None
         if unreadable:
             kind = "other"
         elif obj is None:
@@ -381,11 +414,11 @@ class _Survey:
             target = Path(os.path.normpath(folder / obj.target))
             resolved = Path(os.path.realpath(dest.path))
             real = resolved if os.path.lexists(resolved) else None
-            kind, release_id, unread = self.origin(
-                real or target, name, obj.target, receipt, real is not None
+            kind, release_id, unread, at = self.origin(
+                real or target, target, name, obj.target, receipt, real is not None
             )
         elif obj.mode == "copy":
-            real = dest.path
+            real = at = dest.path
             kind = (
                 "copy" if receipt and receipt.identity.mode == "copy" else "directory"
             )
@@ -407,14 +440,11 @@ class _Survey:
             match, reason = "not_compared", "skill_tree_type"
         elif real is None:
             match = "target_missing"
-        elif kind == "other_link" and (
-            unread is not None or real.parent not in self.folders or real.name != name
-        ):
-            # Not ours to open. Only another listed home's own entry of this
-            # name is read: a placement the listing compares in its own right.
+        elif at is None:
+            # Not ours to open, and the reason says why.
             match, reason = "not_compared", unread or "skill_target_foreign"
         else:
-            match, reason = self.compare(real, name, kind == "checkout_link")
+            match, reason = self.compare(at, name, kind == "checkout_link")
         return Placement(
             index,
             name,
