@@ -51,6 +51,16 @@ def _history_removals(repo: Path, unknown: set[str]) -> set[str]:
     )
 
 
+def _shallow(repo: Path) -> bool:
+    dot = radar.canonical_workspace(repo) / ".git"
+    if not dot.is_file():
+        return (dot / "shallow").is_file()
+    answer = parity.read(repo, "rev-parse", "--is-shallow-repository").strip()
+    if answer not in (b"true", b"false"):
+        raise HarnessError("parity_scan_failed")
+    return answer == b"true"
+
+
 def classify_missing(
     ws: Path, missing: list[str], repos: list[radar.RepoStatus]
 ) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
@@ -99,10 +109,7 @@ def classify_missing(
                     message = "No non-merge commit in this checkout's history removed this file."
                     if missing_line:
                         message += f" The configured landing line {missing_line!r} is missing locally."
-                    if (
-                        unknown - tracked
-                        and (radar.canonical_workspace(repo) / ".git/shallow").is_file()
-                    ):
+                    if unknown - tracked and _shallow(repo):
                         message = "This shallow checkout has incomplete history. Git could not confirm the removal."
                         fix = "Fetch the missing history and retry with the exact file path."
             except HarnessError as exc:

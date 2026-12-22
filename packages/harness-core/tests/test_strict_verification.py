@@ -1270,7 +1270,9 @@ def test_signature_output_cannot_hide_a_deletion(
 @pytest.mark.parametrize(
     "layout", ["ordinary", "linked", "submodule", "bare", "separate"]
 )
-@pytest.mark.parametrize("change", ["unstaged", "staged", "committed", "typo"])
+@pytest.mark.parametrize(
+    "change", ["unstaged", "staged", "committed", "typo", "shallow"]
+)
 def test_strict_deletions_across_git_layouts(
     repo: Path, capsys: pytest.CaptureFixture[str], layout: str, change: str
 ) -> None:
@@ -1305,9 +1307,19 @@ def test_strict_deletions_across_git_layouts(
         (repo / "gone.py").unlink()
     elif change != "typo":
         git(repo, "rm", "-q", "--", "gone.py")
-        if change == "committed":
+        if change in ("committed", "shallow"):
             git(repo, "commit", "-qm", "remove")
-    if change == "typo":
+    if change == "shallow":
+        common = Path(
+            git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            .decode()
+            .strip()
+        )
+        (common / "shallow").write_bytes(git(repo, "rev-parse", "HEAD"))
+        result = _invoke(capsys, repo, "land-check", "--strict", "gone.py", expected=3)
+        (issue,) = result["actionable_failures"]
+        assert "shallow" in issue["message"] and "fetch" in issue["fix"].lower()
+    elif change == "typo":
         result = _invoke(capsys, repo, "land-check", "--strict", "gnoe.py", expected=3)
         (issue,) = result["actionable_failures"]
         assert (
@@ -1316,3 +1328,103 @@ def test_strict_deletions_across_git_layouts(
     else:
         result = _invoke(capsys, repo, "land-check", "--strict", "gone.py", expected=0)
         assert result["missing"] == ["gone.py"] and result["ok"]
+
+
+def test_module_inside_linked_checkout_has_independent_identity(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "test@example.org")
+    git(repo, "commit", "-qm", "root", "--allow-empty")
+    task = repo.parent / "task"
+    git(repo, "worktree", "add", "-qb", "feature", str(task))
+    module = task / "component"
+    git(task, "init", "-q", "-b", "main", str(module))
+    git(module, "config", "user.name", "Fixture")
+    git(module, "config", "user.email", "test@example.org")
+    (module / "service.py").write_text("value = 1\n")
+    (module / "test_service.py").write_text("def test_local():\n    pass\n")
+    (module / "gone.py").touch()
+    (module / "pytest.ini").touch()
+    git(module, "add", "--", "service.py", "test_service.py", "gone.py", "pytest.ini")
+    git(module, "commit", "-qm", "independent module")
+    (task / ".gitmodules").write_text(
+        '[submodule "component"]\npath = component\nurl = ../component\n'
+    )
+    git(task, "add", "--", ".gitmodules", "component")
+    git(task, "submodule", "absorbgitdirs", "--", "component")
+    git(task, "commit", "-qm", "add module")
+    store = Path(os.fsdecode(git(module, "rev-parse", "--absolute-git-dir").strip()))
+    slot = Path(os.fsdecode(git(task, "rev-parse", "--absolute-git-dir").strip()))
+    assert store == slot / "modules" / module.name
+    (store / "info/exclude").write_text(".venv\n")
+    (module / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (module / "service.py").write_text("value = 2\n")
+    monkeypatch.chdir(module)
+    checked = _invoke(capsys, module, "verify", "service.py", expected=0)
+    assert checked["receipt"]["run_tests"]
+    assert checked["verification_proof"]["grade"] == "exact_tree"
+    assert receipts.get_receipt(paths.resolve(), repo, checked["receipt_id"]) is None
+    again = _invoke(capsys, module, "verify", "service.py", expected=0)
+    assert again["cached"] and again["receipt_id"] == checked["receipt_id"]
+    assert radar.canonical_workspace(task) == repo
+    assert radar.workspace_id(task) == radar.workspace_id(repo)
+    assert radar.canonical_workspace(module) == module
+    assert radar.workspace_id(module) != radar.workspace_id(task)
+    git(module, "rm", "-q", "--", "gone.py")
+    assert _invoke(capsys, module, "land-check", "--strict", "gone.py", expected=0)[
+        "ok"
+    ]
+    git(module, "commit", "-qm", "remove file")
+    assert _invoke(capsys, module, "land-check", "--strict", "gone.py", expected=0)[
+        "ok"
+    ]
+    git(module, "commit", "-qm", "edit", "--", "service.py")
+    (store / "shallow").write_bytes(git(module, "rev-parse", "HEAD"))
+    result = _invoke(
+        capsys, module, "land-check", "--strict", "gone.py", "unknown.py", expected=3
+    )
+    assert len(result["actionable_failures"]) == 2
+    assert all("shallow" in issue["message"] for issue in result["actionable_failures"])
+
+
+def test_separate_git_dir_shallow_lookup_is_batched(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import parity, strict_verification
+
+    store = repo.parent / "store"
+    git(repo, "init", "-q", "--separate-git-dir", str(store))
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "test@example.org")
+    (repo / "gone.py").touch()
+    git(repo, "add", "--", "gone.py")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "rm", "-q", "--", "gone.py")
+    git(repo, "commit", "-qm", "remove")
+    (store / "shallow").write_bytes(git(repo, "rev-parse", "HEAD^"))
+    status = radar.git_repo_status(repo, repo)
+    read = parity.read
+    calls: list[str] = []
+
+    def spy(root: Path, *args: str, **kwargs: Any) -> bytes:
+        calls.append(args[0])
+        return read(root, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", spy)
+    for count in (0, 1, 1000):
+        names = ["gone.py", *[f"missing-{i}.py" for i in range(count)]]
+        calls.clear()
+        removed, errors = strict_verification.classify_missing(repo, names, [status])
+        assert removed[repo] == {"gone.py"}
+        assert len(errors) == count and all(
+            "shallow" in issue["message"] for issue in errors
+        )
+        assert calls.count("log") == 1
+        assert calls.count("rev-parse") == int(count > 0)

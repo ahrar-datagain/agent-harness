@@ -271,11 +271,9 @@ def _main_repo_from_gitdir(repo: Path) -> Path | None:
     else:
         gitdir = gitdir.resolve()
     parts = gitdir.parts
-    for idx in range(len(parts) - 2, -1, -1):
-        if parts[idx] == ".git" and parts[idx + 1] == "worktrees":
-            if idx == 0:
-                return None
-            return Path(*parts[:idx]).resolve()
+    # A submodule's Git directory can be under the slot, in modules/<name>.
+    if len(parts) > 3 and parts[-3:-1] == (".git", "worktrees"):
+        return Path(*parts[:-3]).resolve()
     return None
 
 
