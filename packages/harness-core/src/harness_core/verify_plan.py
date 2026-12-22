@@ -15,6 +15,7 @@ from harness_core.verify_policy import VerifyPolicy
 
 PYTEST = "pytest-mapped"
 NODE = "node-test"
+PYTEST_LOCAL_DOMAIN = "mapped-pytest-v3"
 PRIVATE_HOME_PROTOCOL = "private-home-v1"
 _PY_MANIFESTS = (
     "pytest.ini",
@@ -25,6 +26,11 @@ _PY_MANIFESTS = (
     "setup.cfg",
     "tox.ini",
 )
+
+
+def _local_domain(step: str) -> str:
+    # Expire passes that could have inherited disabled assertions from the caller.
+    return PYTEST_LOCAL_DOMAIN if step == PYTEST else verify_inputs.DOMAIN
 
 
 def _pytest_declared(repo: Path) -> bool:
@@ -107,7 +113,7 @@ class Plan:
 
     @property
     def signature(self) -> str:
-        return self.inputs.bind(self.runner_hash)
+        return self.inputs.bind(self.runner_hash, domain=_local_domain(self.name))
 
     def execute(self) -> mapped_runner.StepResult:
         if not self.command:
@@ -157,7 +163,7 @@ def resolve(
         digest = hashlib.sha256(
             json.dumps(
                 [
-                    verify_inputs.DOMAIN,
+                    _local_domain(step),
                     owner,
                     step,
                     cmd,

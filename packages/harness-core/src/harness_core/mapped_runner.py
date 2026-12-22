@@ -287,6 +287,8 @@ def run_pytest(
     idle: float,
 ) -> StepResult:
     env = project_env(repo, command[0])
+    for key in ("PYTHONOPTIMIZE", "PYTHONWARNINGS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+        env.pop(key, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     plugin_dir = str(Path(__file__).with_name("_verify_plugins"))
     env["PYTHONPATH"] = plugin_dir

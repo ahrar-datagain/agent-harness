@@ -28,11 +28,11 @@ class Snapshot:
     issue: str = ""
     path: str = ""
 
-    def bind(self, runner: str) -> str:
+    def bind(self, runner: str, *, domain: str = DOMAIN) -> str:
         if not runner:
             return ""
         key = hashlib.sha256((runner + self.digest).encode()).hexdigest()
-        return f"{DOMAIN}:{self.scope}:{key}"
+        return f"{domain}:{self.scope}:{key}"
 
     def changes(self, other: Snapshot) -> set[str]:
         return {

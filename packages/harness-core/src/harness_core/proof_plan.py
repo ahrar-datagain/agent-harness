@@ -121,8 +121,9 @@ def _live_blobs(repo: Path, names: set[str]) -> dict[str, Object | None]:
             .splitlines()
         )
         if len(output) != len(present) or not all(map(OID.fullmatch, output)):
-            return files
+            raise ValueError("incomplete Git hash batch")
     except HarnessError, ValueError:
+        files.update(dict.fromkeys(present, _BATCH_FAILED))
         return files
     for (name, initial), oid in zip(present.items(), output, strict=True):
         try:
@@ -155,6 +156,7 @@ def _plan_key(
 
 type Observation = dict[Path, dict[str, Object | None]]
 _UNREADABLE: Object = ("unreadable", "")
+_BATCH_FAILED: Object = ("batch_failed", "")
 LOCAL = "proof_surroundings_local"
 GIT_UNAVAILABLE = "proof_git_unavailable"
 POLICY_DIRTY = "proof_policy_dirty"
@@ -171,9 +173,9 @@ def _plan(row: Row) -> Row:
     return cast(Row, raw) if isinstance(raw, dict) else {}
 
 
-def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> list[str]:
+def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
     if reason == POLICY_DIRTY:
-        return [".harness.toml"]
+        return [".harness.toml"], 1
     plan = _plan(receipt)
     if reason == LOCAL or (reason in (UNBOUND, GIT_UNAVAILABLE) and "reason" in plan):
         sample = plan.get("paths")
@@ -181,9 +183,13 @@ def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> list[str]:
             names = [
                 name for name in cast(list[object], sample) if isinstance(name, str)
             ]
-            if names:
-                return names
-    return list(targets or receipt.get("targets") or ())
+            if names or reason == LOCAL:
+                total = plan.get("path_count")
+                if type(total) is int and total >= len(names):
+                    return names, total
+                return names, len(names)
+    names = list(targets or receipt.get("targets") or ())
+    return names, len(names)
 
 
 def explain(
@@ -198,8 +204,10 @@ def explain(
         return ""
     row = receipt or {}
     plan = _plan(row)
-    paths = _paths(reason, row, targets)
+    paths, count = _paths(reason, row, targets)
     names = ", ".join(repr(p) for p in paths)
+    if count > len(paths):
+        names += f" and {count - len(paths)} more"
     detail = str(plan.get("detail", "")) if "reason" in plan else ""
     rerun = f"Run {command}"
     if targets:
@@ -213,6 +221,7 @@ def explain(
         return (
             "The tests ran with uncommitted files or incomplete information about them. "
             "There is no run on the exact tree in this proof."
+            + (f" Affected paths include {names}." if names else "")
         )
     if reason == LEGACY:
         return (
@@ -229,6 +238,12 @@ def explain(
         if plan.get("scope") == "plain":
             return f"No Git tree covers {names}. Verify these paths in a Git checkout."
         if plan.get("scope") == "unbound":
+            if plan.get("batch_failed"):
+                return (
+                    f"Git could not hash the input batch containing {names}. "
+                    "The failing file is unknown. Check file access and clean filters. "
+                    + rerun
+                )
             return (
                 f"The run could not match {names} to the tree. "
                 f"Check that they are readable regular files and commit or revert changes. {rerun}"
@@ -261,9 +276,11 @@ def describe(
     grade = None
     if receipt and receipt.get("run_tests"):
         grade = {"": "exact_tree", LOCAL: "surroundings", LEGACY: "legacy"}.get(reason)
+    paths, count = _paths(reason, receipt or {}, targets)
     return {
         "code": reason,
-        "paths": _paths(reason, receipt or {}, targets),
+        "paths": paths,
+        "path_count": count,
         "message": explain(reason, receipt, targets=targets, command=command),
         "grade": grade,
     }
@@ -333,6 +350,7 @@ def record(
     """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
     unbound: set[str] = set()
+    batch_failed = False
     scope = "tree"
     detail = ""
     members: list[Row] = []
@@ -381,8 +399,10 @@ def record(
                 **_sample({(Path(owner) / name).as_posix() for name in targets}),
             }
         for path, observed in files.items():
+            if _BATCH_FAILED in (observed, after[repo][path]):
+                batch_failed = True
             if (
-                observed == _UNREADABLE
+                observed in (_UNREADABLE, _BATCH_FAILED)
                 or observed != after[repo][path]
                 or observed != objects.get(path)
             ):
@@ -404,6 +424,7 @@ def record(
             "version": 1,
             "scope": "unbound",
             "reason": "mismatch",
+            "batch_failed": batch_failed,
             **_sample(unbound),
         }
     if detail:

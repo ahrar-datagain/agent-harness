@@ -779,3 +779,36 @@ def test_hash_batch_quotes_paths_and_excludes_links(
     assert len(batches) == 1 and b"linked" not in batches[0]
     for name in names - {odd}:
         assert files[name] == ("unreadable", "")
+
+
+def test_proof_description_distinguishes_samples_from_all_paths(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    for number in range(7):
+        (repo / f"private-{number}").touch()
+    row = _run(repo)
+    description = proof_plan.describe(_reason(repo, row), row)
+    assert description["path_count"] == 7 and len(description["paths"]) == 3
+    assert "and 4 more" in description["message"] and "private-3" not in str(
+        description
+    )
+    failed = proof_plan.describe("failed_later", row)
+    assert failed["path_count"] == 1 and failed["paths"] == ["service.py"]
+
+
+def test_failed_clean_filter_describes_the_batch(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    (repo / ".gitattributes").write_text("test_service.py filter=sample\n")
+    for name in (".python-version", "uv.lock"):
+        (repo / name).touch()
+    git(repo, "add", "--", ".gitattributes", ".python-version", "uv.lock")
+    git(repo, "commit", "-qm", "add inputs")
+    git(repo, "config", "filter.sample.clean", "false")
+    git(repo, "config", "filter.sample.required", "true")
+    row = _run(repo)
+    info = proof_plan.describe(_reason(repo, row), row)
+    assert info["code"] == "proof_inputs_unbound" and info["grade"] is None
+    assert "batch" in info["message"] and "clean filter" in info["message"]
+    assert "test_service.py" not in info["paths"]
+    assert info["path_count"] == 5 and "and 2 more" in info["message"]

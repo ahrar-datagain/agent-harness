@@ -486,3 +486,100 @@ os.write(fd, b'["finished",""]' + bytes([10]))
         assert step.execution["attempts"][0]["complete"]
         assert "observed_indexes" not in step.execution["attempts"][0]
         assert json.dumps(step.to_dict()).count("tests/test_") == count
+
+
+def test_mapped_pytest_keeps_source_assertions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONOPTIMIZE", "1")
+    (tmp_path / "service.py").write_text(
+        "def check():\n    assert False, 'source assertion still runs'\n"
+    )
+    (tmp_path / "test_service.py").write_text(
+        "import service\n\n\ndef test_contract():\n    service.check()\n"
+    )
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-m", "pytest"], ["test_service.py"], 30
+    )
+    assert result.status == "failed"
+    assert "source assertion still runs" in result.output
+
+
+def test_mapped_pytest_uses_declared_warning_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    (tmp_path / "test_warning.py").write_text(
+        "import warnings\n\n\ndef test_warning():\n    warnings.warn('sample warning')\n"
+    )
+    command = [sys.executable, "-m", "pytest"]
+    files = ["test_warning.py"]
+    default = mapped_runner.run_pytest(tmp_path, "sample", command, files, 30)
+    assert default.status == "passed" and "sample warning" in default.output
+    declared = mapped_runner.run_pytest(
+        tmp_path, "sample", [*command, "-Werror"], files, 30
+    )
+    assert (
+        declared.status == "failed" and "UserWarning: sample warning" in declared.output
+    )
+
+
+def test_mapped_pytest_uses_declared_plugin_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    metadata = tmp_path / "sample-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: sample\nVersion: 1.0\n"
+    )
+    (metadata / "entry_points.txt").write_text(
+        "[pytest11]\nsample_plugin = sample_plugin\n"
+    )
+    (tmp_path / "sample_plugin.py").write_text(
+        "import pytest\n\n\ndef pytest_configure():\n    pytest.sample_plugin = True\n"
+    )
+    (tmp_path / "test_plugin.py").write_text(
+        "import pytest\n\n\ndef test_plugin():\n    assert hasattr(pytest, 'sample_plugin'), 'plugin missing'\n"
+    )
+    command = [sys.executable, "-m", "pytest"]
+    files = ["test_plugin.py"]
+    normal = mapped_runner.run_pytest(tmp_path, "sample", command, files, 30)
+    assert normal.status == "passed", normal.output
+    disabled = mapped_runner.run_pytest(
+        tmp_path, "sample", [*command, "--disable-plugin-autoload"], files, 30
+    )
+    assert disabled.status == "failed" and "plugin missing" in disabled.output
+
+
+def test_mapped_pytest_environment_upgrade_misses_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import verify_inputs
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "sample"
+    repo.mkdir()
+    (repo / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (repo / "pytest.ini").touch()
+    (repo / "test_service.py").write_text("def test_local():\n    pass\n")
+
+    def check() -> dict[str, Any]:
+        result = verify.verify_changed(
+            paths.resolve(), repo, radar.current_actor(), ["test_service.py"]
+        )
+        assert result["ok"]
+        return result
+
+    with monkeypatch.context() as old:
+        old.setattr(
+            verify_plan, "PYTEST_LOCAL_DOMAIN", verify_inputs.DOMAIN, raising=False
+        )
+        previous = check()
+    assert previous["steps"][-1]["plan_hash"].startswith("mapped-v2:")
+    renewed = check()
+    assert not renewed["cached"] and renewed["receipt_id"] != previous["receipt_id"]
+    assert renewed["steps"][-1]["plan_hash"].startswith("mapped-pytest-v3:")
+    again = check()
+    assert again["cached"] and again["receipt_id"] == renewed["receipt_id"]

@@ -1,4 +1,4 @@
-"""Per-target execution evidence for callers opting into strict land-check."""
+"""Strict checks match test files to targets without observing calls to the changed code."""
 
 from __future__ import annotations
 
@@ -251,7 +251,7 @@ class StrictCheck:
                         "A deletion without a surviving mapped test requires no test."
                     )
         if not self.required and not self.note:
-            self.note = "no code source among the targets"
+            self.note = "The current strict rules require no test for these targets."
         self.failures: list[dict[str, Any]] = []
         self.selected_imports: dict[str, set[str]] = {}
         self.satisfied = not self.required
@@ -282,6 +282,13 @@ class StrictCheck:
             return False
         self._assess(observed, gaps)
         self.satisfied = valid and not self.failures
+        if self.satisfied and self.required:
+            self.note = (
+                self.note
+                + " For each target requiring a test, a selected test file ran and passed "
+                "in the recorded attempt. A match by name, mapping or import does not show "
+                "that the test called the changed code."
+            ).strip()
         return True
 
     def gaps(self) -> dict[str, Any]:
@@ -325,7 +332,7 @@ class StrictCheck:
                 fix = "Run it through its mapped source or use a recognized test filename."
             elif chosen:
                 rule = "strict.not_observed"
-                message = "No executed test was observed for this file."
+                message = "No selected test file for this target was observed running."
                 fix = (
                     "Check the runner, collection, filters and skips for "
                     + shlex.join(sorted(chosen))
@@ -333,7 +340,7 @@ class StrictCheck:
                 )
             else:
                 rule = "strict.no_test"
-                message = "No test was run for this file."
+                message = "No matching test file was observed running for this target."
                 names = gaps["sources"].get(source, {}).get("tests", [])
                 runnable: list[str] = []
                 other: list[str] = []

@@ -271,10 +271,13 @@ def test_strict_no_code_and_plain_modes(
     args = ["land-check", "--strict", "notes.md", "options.toml", "script.sh"]
     assert (
         _invoke(capsys, repo, *args, expected=0)["strict_note"]
-        == "no code source among the targets"
+        == "The current strict rules require no test for these targets."
     )
     assert harness_cli.main([*args, "--workspace", str(repo)]) == 0
-    assert "no code source among the targets" in capsys.readouterr().out
+    assert (
+        "The current strict rules require no test for these targets."
+        in capsys.readouterr().out
+    )
     for name in ("worker.py", "client.ts"):
         (repo / name).touch()
     regular = _invoke(capsys, repo, "verify", "worker.py", "client.ts", expected=0)
@@ -917,3 +920,25 @@ def test_removed_member_source_keeps_owning_workspace_mapping(
     assert redirected["actionable_failures"][0]["rule"] == "strict.owner_mapping"
     checked = _invoke(capsys, repo, "land-check", "--strict", "api/a.txt", expected=0)
     assert checked["receipt"]["run_tests"]
+
+
+@pytest.mark.parametrize("submit", [False, True])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_strict_describes_what_the_test_file_result_proves(
+    repo: Path, capsys: pytest.CaptureFixture[str], submit: bool, as_json: bool
+) -> None:
+    (repo / "service.py").write_text('raise AssertionError("not called")\n')
+    (repo / "test_service.py").write_text("def test_local():\n    pass\n")
+    if submit:
+        _work_item(repo, ["service.py"])
+        args = ["work", "submit", "sample", "--strict"]
+    else:
+        args = ["land-check", "--strict", "service.py"]
+    if as_json:
+        result = _invoke(capsys, repo, *args, expected=0)
+        note = (result["land_check"] if submit else result)["strict_note"]
+    else:
+        assert harness_cli.main([*args, "--workspace", str(repo)]) == 0
+        note = capsys.readouterr().out
+    assert "test file ran and passed" in note
+    assert "does not show that the test called the changed code" in note

@@ -17,7 +17,11 @@ prove the tree. Check `git --version` and repository access, then rerun
 After this update every cached verification misses once. Run verification
 again to produce a current receipt. An older installation cannot repair
 proof it already accepted by receipt ID. Mapped pytest runs no longer
-write bytecode into the checkout.
+write bytecode into the checkout. The local pytest signature changes from
+`mapped-v2` to `mapped-pytest-v3` in the same update. Mapped pytest drops
+`PYTHONOPTIMIZE`, `PYTHONWARNINGS` and `PYTEST_DISABLE_PLUGIN_AUTOLOAD`
+from the caller's environment. Source assertions stay enabled. Set warning
+and plugin options in the project configuration or declared pytest command.
 
 The verifier checks uncommitted changes outside the selected paths, including
 staged entries, deletions and untracked files. A change to a document also
@@ -38,7 +42,46 @@ and Node package.json files from each selected test up to the repository
 root. Other ignored files, installed packages behind a lockfile and files
 outside the repository are outside this check. Without Git, only the targets,
 selected tests and loader filenames are bound. Use `--no-cache` to check a
-change outside those boundaries.
+change outside those boundaries. For Python, only the repository root's
+`uv.lock` is a bound lockfile. Uncommitted changes to other Python lockfiles
+or a nested `uv.lock` count as surroundings when Git reports them. Node
+binds the root `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock`.
+
+## Reading the verification proof
+
+The `verification_proof` object in `harness verify --json` and landing
+JSON gives the `code`, `paths`, `path_count`, `message` and `grade`.
+For a sample, `paths` contains up to three names and `path_count` gives
+the total. If Git cannot hash a batch, the sample identifies inputs to
+that batch. The failing file may be outside the sample.
+
+A tested result with an empty code and grade `exact_tree` means the
+bound inputs matched the tree under Git's conversion rules and Git
+reported no other file differences during the checks. Git can miss an
+ignored helper or edits to a file marked `skip-worktree`. Dependencies,
+interpreter switches and other state outside the tree can also change
+the result. Only running on a clean export isolates the run from extra
+checkout files. The execution environment still matters.
+
+The grade from `proof_plan.recorded` describes the original run. Reading
+it does not recheck the proof or look for a later failure. In particular,
+a landing that reuses a cached pass can miss a later failed run. A null
+grade gives no tested proof. The proof object itself can be null when
+there is no tested result to describe.
+
+| Code | Meaning | Grade |
+| --- | --- | --- |
+| `proof_git_unavailable` | Git could not read the proof inventory. Check Git and repository access. | null |
+| `proof_policy_dirty` | The required plan changed and the effective settings have uncommitted changes. | null |
+| `proof_inputs_unbound` | The run could not establish that its inputs matched the tree. | null |
+| `proof_surroundings_local` | Inputs matched, but other files differed or their state was uncertain. | `surroundings` |
+| `proof_identity_missing` | A historical tested run predates portable identities. | `legacy` |
+| `test_plan_changed` | Today's settings require different tests or a different runner. | null |
+| `no_executed_tests` | The receipt lacks evidence of the required test run. | null |
+| `failed_later` | A later check of the same paths and tree failed. | null |
+| `proof_stale` | The proof expired or its timestamp is in the future. | null |
+| `proof_other_targets` | The recorded check covered a different set of paths. | null |
+| `proof_missing` | No tested receipt was found for this tree and selection. | null |
 
 ## Deleted paths in strict checks
 
@@ -201,16 +244,26 @@ An import alone does not show that a test exercised the changed behavior.
 
 ## Strict landing and submission
 
-`harness land-check --strict` and `harness work submit --strict` require
-evidence for each source, explicitly targeted test and input declared in
-the owning workspace's test mappings. A source without a selected test
-could previously pass strict checks. It now blocks with exit 3 in both
-text and JSON. Plain verification and ordinary land-check keep their
-existing behavior. Documentation and settings alone need no test unless
-mapped. All other safety checks still apply.
+`harness land-check --strict` and `harness work submit --strict` check
+which selected test files ran and passed in the recorded attempt. A
+matching filename, workspace mapping or import does not show that the
+test called the changed code. For example, a test with the same name in
+another package might call a different module.
 
-An observed test counts for a source if the selector chose it for that
-source or if the Python test imports it directly in the same repository.
+Strict mode requires a match for the supported Python and JavaScript or
+TypeScript sources, explicitly targeted tests and mapped inputs. Missing
+evidence blocks with exit 3 in text and JSON. Paths such as conftest.py,
+shell scripts, SQL and Go files require no test unless explicitly mapped.
+For a confirmed deletion, surviving mapped tests still run. All other
+safety checks still apply.
+
+A test with an unrelated name can import a removed module and fail at
+collection even after strict checks pass. Include that test explicitly
+or declare a mapping so the verifier selects it.
+
+A passing test file counts if the selector chose it for that source or
+if the scanner found a direct Python import of it in the same repository.
+That import may be conditional or used only during type checking.
 For example, if `tests/test_delivery.py` imports `queue.py`, use
 `harness land-check --strict queue.py tests/test_delivery.py`. Strict mode
 never starts importers automatically. For a test with an unrecognized
@@ -219,8 +272,9 @@ the member checkout cannot select, rerun from the owning workspace.
 
 An explicit test must itself run. A skipped or filtered-out file cannot
 supply evidence. A cached result missing current file evidence triggers
-one fresh verification. A strict submission refused for missing evidence
-leaves the work item, receipt history and outbound queue untouched.
+one fresh verification. If the run passed but evidence is missing, a strict
+submission leaves the work item, receipt history and outbound queue untouched.
+Failed, timed-out and unverified attempts still enter verification history.
 
 ## Repository commands
 
