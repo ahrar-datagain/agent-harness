@@ -285,7 +285,10 @@ def test_correction_statement_count(
     assert len(calls) == 69
 
 
-@pytest.mark.parametrize("models", [["not a name"], [NEON, 4], "text", 7, {"a": NEON}])
+@pytest.mark.parametrize(
+    "models",
+    [["not a name"], [NEON, 4], "text", 7, {"a": NEON}, json.dumps([NEON])],
+)
 def test_an_unreadable_list_of_models_credits_nobody(host: Path, models: Any) -> None:
     """The run stays, so that a person can still record what they saw of it."""
     add(host, "n-1", NEON, NEON, models)
@@ -294,6 +297,99 @@ def test_an_unreadable_list_of_models_credits_nobody(host: Path, models: Any) ->
     assert stored("executed_model", "line") == {"n-1": (NEON, None)}
     selection.handback("n-1", clean=True, kind="review")
     assert selection.report()["uncredited"] == 1
+
+
+_RUNS = "orchestration_v2_projection_runs"
+_TURNS = "orchestration_v2_projection_provider_turns"
+_ERROR = """INSERT INTO orchestration_v2_projection_turn_items
+  VALUES('n','n-2',NULL,'error','failed','2026-01-06',1,'i','{');"""
+
+
+@pytest.mark.parametrize(
+    ("broken", "whole"),
+    [
+        (
+            f"UPDATE {_TURNS} SET payload_json='{{' WHERE run_attempt_id='an-2'",
+            f"UPDATE {_TURNS} SET payload_json='{{}}' WHERE run_attempt_id='an-2'",
+        ),
+        (
+            f"UPDATE {_RUNS} SET payload_json=payload_json||'{{' WHERE run_id='n-2'",
+            f"UPDATE {_RUNS} SET payload_json=rtrim(payload_json,'{{') WHERE run_id='n-2'",
+        ),
+        (
+            f"UPDATE {_RUNS} SET status='failed' WHERE run_id='n-2';" + _ERROR,
+            "UPDATE orchestration_v2_projection_turn_items SET payload_json='{}'",
+        ),
+        (
+            f"""UPDATE {_RUNS} SET payload_json=json_set(payload_json,
+              '$.modelSelection.options','[') WHERE run_id='n-2'""",
+            f"""UPDATE {_RUNS} SET payload_json=json_set(payload_json,
+              '$.modelSelection.options',json('[]')) WHERE run_id='n-2'""",
+        ),
+    ],
+    ids=["turn", "run", "failure", "options"],
+)
+def test_one_broken_payload_leaves_out_its_own_run(
+    host: Path, broken: str, whole: str
+) -> None:
+    for run in ("n-1", "n-2", "n-3", "m-1"):
+        add(host, run, NEON, NEON, [NEON])
+    with closing(sqlite3.connect(host)) as db:
+        db.executescript(broken)
+    result = selection.sync()
+    assert (result["runs"], result["rows_not_accepted"]) == (3, 1)
+    kept = {run: ("gemini-neon", "completed") for run in ("n-1", "n-3", "m-1")}
+    assert stored("line", "status") == kept
+    # What asks for a model at a moment reads the same rows. Only this run is unknown.
+    when = NOW - timedelta(days=3) + timedelta(minutes=1)
+    found = t3_runs.models_at([("m", when)])
+    assert found["m", when.timestamp()] == ("antigravity", NEON, "executed")
+    # It comes in as soon as it can be read.
+    with closing(sqlite3.connect(host)) as db:
+        db.executescript(whole)
+    result = selection.sync()
+    assert (result["runs"], result["rows_not_accepted"]) == (4, 0)
+
+
+def test_a_broken_thread_leaves_out_its_runs_and_not_the_others(host: Path) -> None:
+    """Whether a run belongs to another thread is not known then, and is never taken as no."""
+    add(host, "n-1", NEON, NEON, [NEON])
+    add(host, "m-1", NEON, NEON, [NEON])
+    with closing(sqlite3.connect(host)) as db:
+        db.executescript("""INSERT INTO orchestration_v2_projection_threads VALUES
+          ('n','p','{'),('m','p','{"worktreePath":"/work"}')""")
+    result = selection.sync()
+    assert (result["runs"], result["rows_not_accepted"]) == (1, 1)
+    assert list(stored("line")) == ["m-1"]
+    assert t3_runs.folders(["n", "m"]) == {"m": "/work"}
+
+
+def test_a_broken_payload_changes_nothing_that_was_recorded(host: Path) -> None:
+    for run in ("n-1", "n-2"):
+        add(host, run, NEON, NEON + "-high", [NEON + "-high"])
+    drain()
+    selection.handback("n-1", clean=True, kind="writer")
+    kept = stored("line", "status", "started_at", "clean", "switched")
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(f"UPDATE {_TURNS} SET payload_json='{{' WHERE run_attempt_id='an-1'")
+        db.commit()
+    for _ in range(2):
+        assert selection.sync()["rows_not_accepted"] == 1
+        assert stored("line", "status", "started_at", "clean", "switched") == kept
+    assert selection.report()["refused"]["count"] == 0
+
+
+def test_only_an_option_can_name_the_effort(host: Path) -> None:
+    add(host, "n-1", NEON, NEON, [NEON])
+    options = ["x", '{"id":"effort","value":"low"}', {"id": "effort", "value": "high"}]
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(
+            f"UPDATE {_RUNS} SET payload_json=json_set(payload_json,'$.modelSelection.options',json(?))",
+            (json.dumps(options),),
+        )
+        db.commit()
+    assert selection.sync()["rows_not_accepted"] == 0
+    assert stored("effort") == {"n-1": "high"}
 
 
 @pytest.mark.parametrize("marks", [True, False])

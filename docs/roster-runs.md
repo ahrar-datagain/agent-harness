@@ -63,8 +63,9 @@ from monthly totals.
 
 Both sync and report show how many individual rows the last sync page
 could not accept. Malformed identifiers, selectors or timestamps are skipped
-without keeping their values. A changed required schema
-still rejects the entire page.
+without keeping their values. So is a run whose own record, thread, last turn or
+failure holds broken JSON. What was recorded of it stays, and it comes in once
+it can be read. A changed required schema still rejects the entire page.
 
 A run belongs to one thread and was asked for once. One that started and ended
 also keeps its place in the thread, its start and what it was asked to run on. It

@@ -63,11 +63,12 @@ def _authorize(
     if (
         action == sqlite3.SQLITE_READ
         and name == "json_each"
-        and column in ("value", "key")
+        and column in ("value", "key", "type")
     ):
         return sqlite3.SQLITE_OK
     if action == sqlite3.SQLITE_SELECT or (
-        action == sqlite3.SQLITE_FUNCTION and column in ("json_extract", "julianday")
+        action == sqlite3.SQLITE_FUNCTION
+        and column in ("json_extract", "json_valid", "julianday")
     ):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
@@ -181,25 +182,32 @@ def table_reader(
         yield db
 
 
-def _turn(path: str) -> str:
+def _field(row: str, path: str) -> str:
+    # One broken payload would stop the whole statement. It reads as an empty
+    # text, which is no valid name, ID or time, so only its own run is left out.
+    return f"""CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json,'{path}')
+      WHEN {row}.payload_json IS NOT NULL THEN '' END"""
+
+
+def _turn(field: str) -> str:
     # Mirrors T3's latestProviderTurnForAttempt. A later turn without a
     # reported model invalidates the previous turn's model for this lookup.
-    return f"""(SELECT json_extract(p.payload_json,'{path}')
+    return f"""(SELECT {field}
        FROM {_TURNS} p INDEXED BY {_TURNS}_attempt_idx
-      WHERE p.run_attempt_id=json_extract(r.payload_json,'$.activeAttemptId')
+      WHERE p.run_attempt_id={_field("r", "$.activeAttemptId")}
         AND p.thread_id=r.thread_id ORDER BY p.ordinal DESC LIMIT 1)"""
 
 
 _MODEL = f"""
-    json_extract(r.payload_json,'$.modelSelection.instanceId'),
-    json_extract(r.payload_json,'$.modelSelection.model'),
-    {_turn("$.model")}
+    {_field("r", "$.modelSelection.instanceId")},
+    {_field("r", "$.modelSelection.model")},
+    {_turn(_field("p", "$.model"))}
 """
 _AT = f"""
     SELECT pairs.key, {_MODEL}
       FROM json_each(?1) pairs CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
      WHERE r.thread_id=json_extract(pairs.value,'$[0]') AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
-       AND julianday(json_extract(r.payload_json,'$.startedAt')) <= julianday(json_extract(pairs.value,'$[1]'))
+       AND julianday({_field("r", "$.startedAt")}) <= julianday(json_extract(pairs.value,'$[1]'))
        AND ((r.status IN ('running','waiting') AND r.completed_at IS NULL)
          OR julianday(r.completed_at) >= julianday(json_extract(pairs.value,'$[1]')))
 """
@@ -318,11 +326,11 @@ def folders(threads: Collection[str]) -> dict[str, str]:
         with reader() as db:
             db.set_authorizer(_sync_authorize)
             rows = db.execute(
-                f"""SELECT t.thread_id, json_extract(t.payload_json,'$.worktreePath')
+                f"""SELECT t.thread_id, {_field("t", "$.worktreePath")}
                       FROM json_each(?1) asked CROSS JOIN {_THREADS} t
                      WHERE t.thread_id=asked.value
-                       AND json_extract(t.payload_json,'$.archivedAt') IS NULL
-                       AND json_extract(t.payload_json,'$.deletedAt') IS NULL""",
+                       AND {_field("t", "$.archivedAt")} IS NULL
+                       AND {_field("t", "$.deletedAt")} IS NULL""",
                 (json.dumps(sorted(threads)),),
             )
             return {
@@ -430,7 +438,7 @@ def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
     return dict(
         db.execute(
             f"""
-        SELECT r.run_id, (SELECT CASE
+        SELECT r.run_id, (SELECT CASE WHEN NOT json_valid(e.payload_json) THEN 'unreadable'
           WHEN json_extract(e.payload_json,'$.failure.class')='usage_limit' THEN 'rate_limit'
           WHEN json_extract(e.payload_json,'$.failure.class')='transport_error' THEN 'transport'
           WHEN json_extract(e.payload_json,'$.failure.code') IN (SELECT value FROM json_each(?2)) THEN 'content_filter'
@@ -438,7 +446,7 @@ def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
           FROM {_ERRORS} e INDEXED BY {_FAILED}
           WHERE e.type='error' AND e.status='failed'
             AND e.thread_id=r.thread_id AND e.run_id=r.run_id
-            AND e.node_id IS json_extract(r.payload_json,'$.rootNodeId')
+            AND e.node_id IS {_field("r", "$.rootNodeId")}
           ORDER BY e.updated_at DESC,e.ordinal DESC,e.turn_item_id DESC LIMIT 1)
         FROM {_RUNS} r WHERE r.run_id IN (SELECT value FROM json_each(?1))
           AND r.status='failed'""",
@@ -447,17 +455,25 @@ def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
     )
 
 
+# A text can hold what looks like a list. Anything but a list reads as 0 here,
+# which is a list that this build cannot read.
+_LISTED = """CASE WHEN json_valid(p.payload_json) THEN CASE
+    WHEN json_type(p.payload_json,'$.turnTokenUsage.models')='array'
+      THEN json_extract(p.payload_json,'$.turnTokenUsage.models')
+    WHEN json_type(p.payload_json,'$.turnTokenUsage.models')<>'null' THEN '0' END END"""
+_WHOLE = "CASE WHEN json_valid(r.payload_json) THEN r.payload_json ELSE '{}' END"
 # Only the selected option's scalar value leaves SQLite. Both T3 encodings
 # (legacy object and an array of id/value pairs) are accepted.
 _ROWS = f"""
-SELECT r.run_id, r.thread_id, r.ordinal, json_extract(t.payload_json,'$.lineage.parentThreadId'),
-       workspace_digest(t.project_id), {_MODEL}, {_turn("$.turnTokenUsage.models")},
-       (SELECT CASE WHEN typeof(o.key)='integer' THEN json_extract(o.value,'$.value') ELSE o.value END
-          FROM json_each(r.payload_json,'$.modelSelection.options') o
-         WHERE CASE WHEN typeof(o.key)='integer' THEN json_extract(o.value,'$.id') ELSE o.key END
+SELECT r.run_id, r.thread_id, r.ordinal, {_field("t", "$.lineage.parentThreadId")},
+       workspace_digest(t.project_id), {_MODEL}, {_turn(_LISTED)},
+       (SELECT CASE o.type WHEN 'object' THEN json_extract(o.value,'$.value') ELSE o.value END
+          FROM json_each({_WHOLE},'$.modelSelection.options') o
+         WHERE CASE WHEN typeof(o.key)='text' THEN o.key
+                    WHEN o.type='object' THEN json_extract(o.value,'$.id') END
                IN (SELECT value FROM json_each(?2)) LIMIT 1),
-       r.requested_at,json_extract(r.payload_json,'$.startedAt'),r.completed_at,r.status,
-       json_type(r.payload_json,'$.startedAt'),json_type(r.payload_json,'$.modelSelection.options')
+       r.requested_at,{_field("r", "$.startedAt")},r.completed_at,r.status,
+       json_type({_WHOLE},'$.startedAt'),json_type({_WHOLE},'$.modelSelection.options')
   FROM {_RUNS} r LEFT JOIN {_THREADS} t ON t.thread_id=r.thread_id
  WHERE r.run_id IN (SELECT value FROM json_each(?1))
 """
@@ -518,6 +534,7 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         or not valid_selector(instance, declared, effort)
         or (executed is not None and not valid_selector(instance, executed))
         or requested is None
+        or failures.get(run) == "unreadable"
     ):
         raise HarnessError("t3_run_schema")
     if state not in FINISHED + _ACTIVE:
