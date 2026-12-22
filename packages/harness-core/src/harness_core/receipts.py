@@ -1411,9 +1411,17 @@ def receipt_refusal(
     )
     if not matches:
         return "test_plan_changed"
-    if verify_plan.tree_bound(rec):
-        # A newly committed requirement can invalidate an unchanged live plan.
-        return verify.proof_refusals(workspace, [(rec, True)])[rec["receipt_id"], True]
+    plan: dict[str, Any] = rec.get("proof_plan") or {}
+    if plan.get("members"):
+        # A file outside the run may lower the grade, but must never
+        # disable the check against the currently required tests.
+        from harness_core import proof_plan
+
+        answer = verify.proof_refusals(workspace, [(rec, True)])[
+            rec["receipt_id"], True
+        ]
+        return "" if answer == proof_plan.LOCAL else answer
+
     return ""
 
 

@@ -902,10 +902,10 @@ def test_linked_verification_reports_dirty_owner_on_run_hit_and_landing(
     if staged:
         git(repo, "add", "--", policy.name)
     assert git(linked, "status", "--porcelain") == b""
-    for cached in (False, True):
+    for _ in range(2):
         assert harness_cli.main(args) == 0
         output = capsys.readouterr().out
-        assert ("[receipt cached]" in output) == cached
+        assert "[receipt cached]" not in output
         assert ".harness.toml" in output and "owning workspace" in output
         assert (
             "commit or revert" in output.lower()
@@ -1812,3 +1812,87 @@ def test_missing_line_test_is_never_proof(
     monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
     source, files = _gap_case(repo, case)
     _check_gaps_at_gate(repo, source, files, gate)
+
+
+@pytest.mark.parametrize("gate", ["verify", "submit", "close", "land"])
+def test_a_local_receipt_must_still_meet_new_requirements(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, gate: str
+) -> None:
+    from harness_core import land, proof_plan
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    path = _approved_root(repo, settings="[verify]\n")
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    note = task / "notes.txt"
+    note.touch()
+    files = ["service.py"]
+
+    def check():
+        return verify.verify_changed(cfg, task, actor, files, whole_tree=gate == "land")
+
+    first = check()
+    assert first["ok"] and first["verification_proof"]["grade"] == "surroundings"
+    assert check()["cached"]
+    wid = ""
+    if gate in ("submit", "close"):
+        wid = work.start_work(
+            cfg, task, actor, title="Local", raw_files=files, offline=True
+        )["item"]["id"]
+    if gate == "close":
+        note.unlink()
+        work.define_contract(
+            cfg,
+            task,
+            actor,
+            work_id=wid,
+            criteria=[{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}],
+        )
+        work.record_proof_attempt(
+            cfg,
+            task,
+            actor,
+            work_id=wid,
+            criterion_codes=["AC-1"],
+            evidence_kind="receipt",
+            evidence_ref=first["receipt_id"],
+        )
+    _commit_settings(repo, _REQUIRES_OTHER)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    path.write_text("[verify]\n")
+    if gate == "verify":
+        again = check()
+        assert not again["cached"] and again["receipt_id"] != first["receipt_id"]
+        assert "other.py" in again["verification_proof"]["message"]
+    elif gate == "submit":
+        submitted = work.submit_work(
+            cfg, task, actor, work_id=wid, strict=True, publish_comment=False
+        )
+        assert not submitted["ok"] and "other.py" in str(
+            submitted["land_check"]["actionable_failures"]
+        )
+    elif gate == "land":
+        before = git(repo, "rev-parse", "HEAD")
+        result = land.land_branch(
+            cfg,
+            repo,
+            actor,
+            str(task),
+            into_ref="main",
+            run_tests=True,
+            apply=True,
+            cleanup=False,
+        )
+        assert result["verdict"] == "BLOCKED" and not result["applied"]
+        assert "other.py" in str(result["reasons"])
+        assert git(repo, "rev-parse", "HEAD") == before
+    else:
+        closed = work.done_work(
+            cfg, task, actor, work_id=wid, release_resources=False, on_screen=True
+        )
+        assert not closed["ok"]
+        assert (
+            closed["decision"]["verification_proof"]["AC-1"]["code"]
+            == proof_plan.POLICY_DIRTY
+        )
