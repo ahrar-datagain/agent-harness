@@ -24,7 +24,7 @@ import subprocess
 import time
 import warnings
 import zlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -565,11 +565,19 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
         return None
 
 
-def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
-    """Read the exact git tree SHA of a committed ref (e.g. a branch or worktree HEAD)."""
+def _git_object_id(repo: Path, ref: str, kind: str) -> str | None:
+    """The ID of the commit or tree a ref names here. A ref is never read as an option."""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--verify", f"{ref}^{{tree}}"],
+            [
+                "git",
+                "-C",
+                str(repo),
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                f"{ref}^{{{kind}}}",
+            ],
             capture_output=True,
             text=True,
             timeout=5,
@@ -580,6 +588,16 @@ def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
     except OSError, subprocess.SubprocessError:
         return None
     return None
+
+
+def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
+    """Read the exact git tree SHA of a committed ref (e.g. a branch or worktree HEAD)."""
+    return _git_object_id(repo, ref, "tree")
+
+
+def git_commit_id(repo: Path, ref: str = "HEAD") -> str | None:
+    """The full ID of the commit that a ref or a shortened ID names in this repository."""
+    return _git_object_id(repo, ref, "commit")
 
 
 def targets_hash_for(targets: Sequence[str]) -> str:
@@ -768,17 +786,8 @@ def compute_tree_fingerprint(
     )
 
 
-def workspace_live_repo_trees(
-    workspace: Path,
-    raw_paths: Sequence[str] = (),
-) -> tuple[str, str, dict[str, str]]:
-    """Return live `(repo_key, tree_sha, repo_trees)` bound to full live working-tree state.
-
-    Expands directory targets and always overlays ALL dirty/untracked files (`git status -uall`)
-    in every scoped repository so edits outside declared `item.files` and new untracked
-    directories immediately invalidate stale proofs.
-    """
-    ws = workspace.resolve()
+def _touched(ws: Path, raw_paths: Sequence[str]) -> dict[Path, set[str]]:
+    """Each repository these paths lie in, with its own paths. Every repository, with none, when they lie in none."""
     repos_by_depth = sorted(
         radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True
     )
@@ -796,22 +805,44 @@ def workspace_live_repo_trees(
                 continue
         if owner is not None:
             grouped.setdefault(owner, set()).add(full.relative_to(owner).as_posix())
+    return grouped or {repo: set() for repo in repos_by_depth}
 
-    target_repos = (
-        sorted(grouped.keys(), key=lambda p: str(p))
-        if grouped
-        else sorted(repos_by_depth, key=lambda p: str(p))
-    )
+
+def touched_repos(workspace: Path, raw_paths: Sequence[str] = ()) -> dict[str, Path]:
+    """The repositories `workspace_live_repo_trees` reads for these paths, by key."""
+    ws = workspace.resolve()
+    return {canonical_repo_key(repo, ws): repo for repo in _touched(ws, raw_paths)}
+
+
+def workspace_live_repo_trees(
+    workspace: Path,
+    raw_paths: Sequence[str] = (),
+    *,
+    skip: Collection[str] = (),
+) -> tuple[str, str, dict[str, str]]:
+    """Return live `(repo_key, tree_sha, repo_trees)` bound to full live working-tree state.
+
+    Expands directory targets and always overlays ALL dirty/untracked files (`git status -uall`)
+    in every scoped repository so edits outside declared `item.files` and new untracked
+    directories immediately invalidate stale proofs.
+
+    A repository whose key is in `skip` is not read at all and is not in the answer:
+    a caller that judges it by a commit takes nothing from its checkout.
+    """
+    ws = workspace.resolve()
+    grouped = _touched(ws, raw_paths)
     repo_trees: dict[str, str] = {}
-    for repo in target_repos:
+    for repo in sorted(grouped, key=lambda p: str(p)):
         label = canonical_repo_key(repo, ws)
+        if label in skip:
+            continue
         ok_dirty, dirty_paths = _git_all_dirty_paths(repo)
         if not ok_dirty:
             raise HarnessError(
                 "live_tree_resolution_failed",
                 detail={"repo": label, "reason": "git_status_failed"},
             )
-        merged_paths = sorted(grouped.get(repo, set()) | set(dirty_paths))
+        merged_paths = sorted(grouped[repo] | set(dirty_paths))
         tsha = _git_tree_sha_for_paths(repo, merged_paths)
         if not tsha and (repo / ".git").exists():
             # Never silently fall back to committed HEAD when live tree resolution fails!
@@ -5255,7 +5286,8 @@ def deployment_matches(
     matches: dict[str, dict[str, Any]] = {}
     if not expected_repo_commits or record["repo"] not in expected_repo_commits:
         return {}, [
-            "deployment_expected_revision_missing: supply the landed commit for every affected repository."
+            f"deployment_commit_missing: no commit names the tree of {record['repo']}"
+            " being closed, so its walkthrough cannot be shown to run it."
         ]
     observed = {
         role: str(record.get(f"deployed_{role}_sha") or "").strip().lower()

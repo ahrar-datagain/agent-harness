@@ -11,6 +11,25 @@
 A flag such as `--require-walkthrough` or `--require-evaluator` decides only whether a missing part
 stops the close. It never makes a part hold.
 
+## Which tree and which commit a close is about
+
+A close judges one tree for every repository the item touches.
+
+- `harness work done` judges each of them as it lies in the checkout: its checked-out commit and
+  every uncommitted file.
+- `harness work land --sha <commit>` judges that commit's tree in the repository of the item that
+  has the commit, and reads nothing from that checkout. Every other repository the item touches is
+  judged as it lies. A commit that no repository of the item has is refused. So is one that several
+  have while none has it checked out, because nothing says which was meant.
+
+Where a deployment has to be shown (a walkthrough is required by a flag or by the settings), it is
+the deployment of the commit that names each of those trees: the landed commit, or the commit
+checked out in a repository with nothing uncommitted. A repository with uncommitted changes has a
+tree and no commit, so nothing deployed can be shown to run it. The close says which repository
+that is: commit the changes, then close with `harness work land --sha <commit>`. Where no
+walkthrough is required, a walkthrough still proves its criterion on the tree it was made on and no
+deployment is looked for.
+
 ## Who is independent of an item
 
 There are two levels, and every check uses the same one read of the item to decide them.

@@ -5,6 +5,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,11 @@ import harness_cli
 from harness_core import (
     consult,
     context_pack,
+    land,
     paths,
     radar,
     receipts,
+    ui_proof,
     verify,
     verify_policy,
     work,
@@ -558,9 +561,13 @@ def _walked(
 
 
 def _evaluated(
-    cfg: paths.HarnessPaths, group: Path, walked: dict[str, Any], now: int
+    cfg: paths.HarnessPaths,
+    group: Path,
+    walked: dict[str, Any],
+    now: int,
+    verdict: str = "pass",
 ) -> dict[str, Any]:
-    """The evaluator's assigned pass of a walkthrough."""
+    """The evaluator's assigned verdict on a walkthrough: a pass unless said otherwise."""
     assignment = receipts.create_review_dispatch(
         cfg,
         group,
@@ -589,7 +596,7 @@ def _evaluated(
         caller_provider="claude",
         dispatch_id=assignment["dispatch_id"],
         require_independent=True,
-        verdict="pass",
+        verdict=verdict,
         now=now,
     )
 
@@ -661,21 +668,48 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
         " item shows its landed commit running there. Capture one against the"
         " deployment: `harness ui walkthrough --url <url> --flow <flow.json>`."
     )
-    # The caller says the line requires a deployment and does not say which commit landed.
+    # The caller says the line requires a deployment. The close reads which commit the
+    # repository is on. Nothing shows that commit deployed.
     bare = _decide(cfg, group, wid, 1007, require_deployed=True)
     assert not bare["ok"] and _state(bare) == "unverified"
-    assert bare["reasons"][:2] == [
-        "deployment_expected_revision_missing: supply the landed commit for each"
-        " affected repository.",
-        unproven,
-    ]
-    # It says which commit landed. Nothing shows it deployed.
+    assert bare["reasons"][0] == unproven
+    # Saying the commit by hand changes nothing: it is the one the close read.
     landed: dict[str, Any] = dict(
         require_deployed=True, expected_repo_commits={"api": commit}
     )
     absent = _decide(cfg, group, wid, 1008, **landed)
-    assert not absent["ok"] and absent["reasons"][0] == unproven
+    assert not absent["ok"] and absent["reasons"] == bare["reasons"]
     assert absent["certification"]["basis"]["deployment"]["required"] == "by_caller"
+    # A caller that names a tree and no commit for it is told which repository lacks one.
+    tree = receipts.git_tree_sha_for_commit(group / "api")
+    unnamed = _decide(
+        cfg,
+        group,
+        wid,
+        1008,
+        expected_repo="api",
+        expected_tree_sha=tree,
+        require_deployed=True,
+    )
+    assert unnamed["reasons"][:2] == [
+        "deployment_commit_missing: no commit was named for api, so no deployment can"
+        " be shown to run the tree being closed. Close by commit: `harness work land"
+        " --sha <commit>`.",
+        unproven,
+    ]
+    # A commit named for a repository the close does not judge is refused by name.
+    stray = _decide(
+        cfg,
+        group,
+        wid,
+        1008,
+        require_deployed=True,
+        expected_repo_commits={"api": commit, "web": commit},
+    )
+    assert stray["reasons"][0] == (
+        "deployment_commit_unrelated: a commit is named for web, and this close does"
+        " not judge that repository (api)."
+    )
     # A walkthrough of another commit's deployment is a mismatch, said as one.
     other = _walked(cfg, group, wid, "f" * 40, 1010)
     wrong = _decide(cfg, group, wid, 1011, **landed)
@@ -1578,6 +1612,528 @@ def test_an_old_items_way_to_certified_is_a_new_walkthrough_and_its_evaluation(
     }
 
 
+def _head(group: Path, member: str = "api") -> str:
+    return _git(group / member, "rev-parse", "HEAD")
+
+
+def test_a_close_that_requires_a_walkthrough_reads_each_repositorys_commit_itself(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid, commit, _ = _walked_item(cfg, group, 1000)
+    # Nobody passes a commit. The close reads which commit the item's repository is on.
+    decided = _decide(cfg, group, wid, 1005, require_walkthrough=True)
+    assert decided["ok"], decided["reasons"]
+    deployment = decided["certification"]["basis"]["deployment"]
+    assert deployment["matches"]["frontend"]["landed_commit"] == commit
+    # Nobody has evaluated the walkthrough: that is verified, not a refusal.
+    assert _state(decided) == "verified"
+    closed = work.done_work(
+        cfg, group, WRITER, work_id=wid, require_walkthrough=True, now=1006
+    )
+    assert closed["ok"] and closed["status"] == "done"
+
+
+def test_a_landing_that_requires_a_walkthrough_uses_the_commit_it_names(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid, commit, _ = _walked_item(cfg, group, 1000)
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        # Named the way a person types it: the close resolves it to the full ID.
+        landed_sha=commit[:12],
+        require_walkthrough=True,
+        release_resources=False,
+        now=1005,
+    )
+    assert landed["ok"], landed["reasons"]
+    matches = landed["decision"]["certification"]["basis"]["deployment"]["matches"]
+    assert matches["frontend"]["landed_commit"] == commit
+
+
+def test_an_item_walked_on_the_installed_build_closes_where_a_walkthrough_is_required(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid, _, _ = _walked_item(cfg, group, 1000)
+    _as_the_installed_build_left_it(cfg, group)
+    closed = work.done_work(
+        cfg, group, WRITER, work_id=wid, require_walkthrough=True, now=1010
+    )
+    assert closed["ok"], closed["reasons"]
+    assert _state(closed["decision"]) == "verified"
+
+
+def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_what_to_do(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HOME", str(group.parent))
+    monkeypatch.setenv("XDG_STATE_HOME", str(group.parent / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(group.parent / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    (group / "api/a.txt").write_text("changed")
+    wid = work.start_work(
+        cfg,
+        group,
+        radar.current_actor(),
+        title="Uncommitted",
+        offline=True,
+        raw_files=TARGET,
+        now=1000,
+    )["item"]["id"]
+    work.define_contract(
+        cfg, group, radar.current_actor(), work_id=wid, criteria=WALKED, now=1000
+    )
+    # A walkthrough of the tree as it lies there, against the deployment of the old commit.
+    _attached(cfg, group, wid, _head(group), 1001)
+    refused = _decide(cfg, group, wid, 1005, require_walkthrough=True)
+    assert not refused["ok"]
+    assert refused["reasons"][0] == (
+        "deployment_commit_missing: api has uncommitted changes, so no commit names the"
+        " tree being closed and no deployment can be shown to run it. Commit them, then"
+        " close with `harness work land --sha <commit>`."
+    )
+    assert not [r for r in refused["reasons"] if "supply" in r]
+    # The printed way out, run as printed: commit, walk that commit's deployment, close.
+    _git(group / "api", "add", "--", "a.txt")
+    _git(group / "api", "commit", "-qm", "change")
+    commit = _head(group)
+    # The command reads the clock itself, so this walkthrough is made now.
+    _attached(cfg, group, wid, commit, int(time.time()))
+    told = ["work", "land", wid, "--sha", commit, "--require-walkthrough"]
+    assert harness_cli.main([*told, "--workspace", str(group), "--keep-resources"]) == 0
+    assert f"work land ({wid}): OK [VERIFIED" in capsys.readouterr().out
+
+
+def test_a_landing_judges_every_repository_the_item_touches(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _proved(cfg, group, 1000, files=BOTH)
+    # A rejection stands on the other repository's tree.
+    rejected = _review(cfg, group, ["web/b.txt"], 1005, verdict="fail")
+
+    def landing(now: int) -> dict[str, Any]:
+        return work.land_work(
+            cfg,
+            group,
+            WRITER,
+            work_id=wid,
+            landed_sha=_head(group),
+            release_resources=False,
+            now=now,
+        )
+
+    blocked = landing(1010)
+    assert not blocked["ok"]
+    assert [r for r in blocked["reasons"] if rejected["review_id"] in r]
+    _review(cfg, group, ["web/b.txt"], 1011)
+    landed = landing(1012)
+    assert landed["ok"], landed["reasons"]
+    # The named commit's tree, the other repository's tree, and the item as a whole.
+    assert sorted(landed["decision"]["certification"]["basis"]["trees"]) == [
+        "api",
+        "api,web",
+        "web",
+    ]
+
+
+def test_the_other_repository_of_an_item_is_read_and_the_named_one_is_not(
+    group: Path,
+) -> None:
+    _second_member(group)
+    commit = _head(group)
+    # Somebody's file appears in the repository the landing names. It names a commit there.
+    (group / "api/note.txt").write_text("somebody else's note")
+    named = work.close_subject(group, BOTH, {"api": commit})
+    assert named.commits == {"api": commit, "web": _head(group, "web")}
+    assert named.trees["api"] == receipts.git_tree_sha_for_commit(group / "api", commit)
+    assert named.repo == "api,web"
+    # In the other repository the item is judged as it lies there: a change there counts,
+    (group / "web/b.txt").write_text("changed")
+    live = work.close_subject(group, BOTH, {"api": commit})
+    assert live.trees["web"] != named.trees["web"] and "web" not in live.commits
+    # and a close without a landing reads both.
+    both = work.close_subject(group, BOTH)
+    assert both.commits == {} and both.trees["api"] != named.trees["api"]
+    # Leaving nothing unread is the default, and it is what every caller had.
+    assert receipts.workspace_live_repo_trees(group, BOTH) == (
+        both.repo,
+        both.tree_sha,
+        both.trees,
+    )
+    assert receipts.workspace_live_repo_trees(group, BOTH, skip=()) == (
+        receipts.workspace_live_repo_trees(group, BOTH)
+    )
+    assert receipts.workspace_live_repo_trees(group, BOTH, skip={"api"})[2] == {
+        "web": both.trees["web"]
+    }
+
+
+def test_a_landing_by_branch_that_requires_a_walkthrough_names_the_branchs_commit(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    api = group / "api"
+    _git(api, "checkout", "-q", "-b", "feat")
+    (api / "a.txt").write_text("feature")
+    _git(api, "commit", "-qam", "feature")
+    tip = _head(group)
+    # The landing reads the clock itself, so this walkthrough is made now.
+    now = int(time.time())
+    wid = work.start_work(
+        cfg, group, WRITER, title="Branch", offline=True, raw_files=TARGET, now=now
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=now)
+    # Walked while the branch is checked out: its tree, and the deployment of its commit.
+    _attached(cfg, group, wid, tip, now)
+    _git(api, "checkout", "-q", "main")
+    result = land.land_branch(
+        cfg,
+        group,
+        WRITER,
+        "feat",
+        into_ref="main",
+        repo_rel="api",
+        work_id=wid,
+        require_walkthrough=True,
+    )
+    assert result["walkthrough_proof"]["ok"], result["walkthrough_proof"]["reasons"]
+    assert not [r for r in result["reasons"] if "deployment_" in r], result["reasons"]
+    assert result["verdict"] != "BLOCKED", result["reasons"]
+
+
+@pytest.mark.parametrize("commit", ["HEAD", "f" * 40])
+def test_the_commit_that_names_the_tree_binds_a_required_deployment_as_one_bound_by_hand(
+    cfg: paths.HarnessPaths, group: Path, commit: str
+) -> None:
+    wid, deployed, _ = _walked_item(cfg, group, 1000)
+    named = {"api": deployed if commit == "HEAD" else commit}
+    tree = receipts.git_tree_sha_for_commit(group / "api")
+    asked: dict[str, Any] = dict(
+        expected_repo="api", expected_tree_sha=tree, require_walkthrough=True
+    )
+    by_tree = _decide(cfg, group, wid, 1005, tree_commits=named, **asked)
+    by_hand = _decide(cfg, group, wid, 1005, expected_repo_commits=named, **asked)
+    # The same reasons, the same record of what was matched, the same everything.
+    assert json.dumps(by_tree, sort_keys=True) == json.dumps(by_hand, sort_keys=True)
+    assert by_tree["ok"] == (commit == "HEAD"), by_tree["reasons"]
+    assert bool(by_tree["deployment_matches"]) == (commit == "HEAD")
+    # The gate a landing asks says the same of the two.
+    gate: dict[str, Any] = dict(
+        repo_key="api", tree_sha=tree or "", work_id=wid, require_walkthrough=True
+    )
+    assert ui_proof.evaluate_walkthrough_gate(
+        cfg, group, tree_commits=named, now=1005, **gate
+    ) == ui_proof.evaluate_walkthrough_gate(
+        cfg, group, expected_repo_commits=named, now=1005, **gate
+    )
+
+
+def test_a_commit_bound_by_hand_stands_whole_beside_what_the_trees_commits_say(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _by_hand(cfg, group, BOTH, 1000)
+    commits = {"api": _head(group), "web": _head(group, "web")}
+    assert work.close_subject(group, BOTH).commits == commits
+    # The caller binds one of the two repositories by hand. The other's commit is known
+    # from its tree and is not put in for it: what a binding leaves out, nobody named.
+    refused = _decide(
+        cfg,
+        group,
+        wid,
+        1005,
+        require_deployed=True,
+        tree_commits=commits,
+        expected_repo_commits={"api": commits["api"]},
+    )
+    assert refused["reasons"][0] == (
+        "deployment_commit_missing: no commit was named for web, so no deployment can"
+        " be shown to run the tree being closed. Close by commit: `harness work land"
+        " --sha <commit>`."
+    )
+    # Without a binding by hand both commits come from the trees and none is missing.
+    read = _decide(cfg, group, wid, 1005, require_deployed=True)
+    assert not [r for r in read["reasons"] if "deployment_commit_missing" in r]
+
+
+def test_a_rejection_that_stands_gains_no_deployment_line_where_none_is_required(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid, _, _ = _walked_item(cfg, group, 1000)
+    # A newer walkthrough, of another commit's deployment, is rejected by the evaluator.
+    other = _attached(cfg, group, wid, "f" * 40, 1005)
+    _evaluated(cfg, group, other, 1006, verdict="fail")
+    tree = receipts.git_tree_sha_for_commit(group / "api")
+    gate: dict[str, Any] = dict(repo_key="api", tree_sha=tree or "", work_id=wid)
+    plain = ui_proof.evaluate_walkthrough_gate(cfg, group, now=1010, **gate)
+    told = ui_proof.evaluate_walkthrough_gate(
+        cfg, group, tree_commits={"api": _head(group)}, now=1010, **gate
+    )
+    # Nobody requires a walkthrough: the rejection blocks, and that is all it says.
+    assert not plain["ok"] and not plain["required"]
+    assert told == plain
+    assert not [r for r in told["reasons"] if "deployment_" in r], told["reasons"]
+    # Bound by hand, the same rejection comes with the deployment's mismatch.
+    bound = ui_proof.evaluate_walkthrough_gate(
+        cfg, group, expected_repo_commits={"api": _head(group)}, now=1010, **gate
+    )
+    assert [r for r in bound["reasons"] if "deployment_" in r]
+
+
+@pytest.mark.parametrize("by_commit", [False, True])
+def test_a_close_that_requires_no_walkthrough_binds_no_deployment(
+    cfg: paths.HarnessPaths, group: Path, by_commit: bool
+) -> None:
+    wid = work.start_work(
+        cfg, group, WRITER, title="Walked", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    # Walked on a developer's machine: no application address is set, and what it
+    # ran against is not this commit's deployment.
+    _attached(cfg, group, wid, "f" * 40, 1001)
+    closed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=_head(group) if by_commit else "",
+        target_status="landed" if by_commit else "done",
+        release_resources=False,
+        now=1005,
+    )
+    # The close knows its commit either way. Nobody asked for a deployment.
+    assert closed["ok"], closed["reasons"]
+    assert closed["decision"]["certification"]["basis"]["deployment"] == {
+        "required": "not_asked",
+        "environment": "",
+        "matches": {},
+    }
+
+
+def test_a_landing_by_branch_that_requires_no_walkthrough_binds_no_deployment(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    _git(api, "checkout", "-q", "-b", "feat")
+    (api / "a.txt").write_text("feature")
+    _git(api, "commit", "-qam", "feature")
+    now = int(time.time())
+    wid = work.start_work(
+        cfg, group, WRITER, title="Branch", offline=True, raw_files=TARGET, now=now
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=now)
+    # Walked on a developer's machine: no application address is set, and what it
+    # ran against is not this commit's deployment.
+    _attached(cfg, group, wid, "f" * 40, now)
+    _git(api, "checkout", "-q", "main")
+    result = land.land_branch(
+        cfg, group, WRITER, "feat", into_ref="main", repo_rel="api", work_id=wid
+    )
+    # The walkthrough proves its criterion on that tree, as it did before a landing
+    # knew its commit. Nobody asked for a deployment, so none is looked for.
+    decided = result["completion_decision"]
+    assert decided["ok"], decided["reasons"]
+    assert not [r for r in result["reasons"] if "deployment_" in r], result["reasons"]
+
+
+def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.txt").write_text("content")
+    wid = _by_hand(cfg, plain, ["a.txt"], 1000)
+    refused = _decide(cfg, plain, wid, 1005, require_walkthrough=True)
+    assert refused["reasons"][0] == (
+        "deployment_commit_missing: plain is not a git repository, so no commit names"
+        " the tree being closed and no deployment can be shown to run it. To close the"
+        " item as it is: `harness work done --unverified-close --reason ...`."
+    )
+    # The printed way out, run as printed.
+    told = ["work", "done", wid, "--unverified-close", "--reason", "nothing deployed"]
+    here = ["--require-walkthrough", "--workspace", str(plain), "--keep-resources"]
+    assert harness_cli.main([*told, *here]) == 0
+    assert f"work done ({wid}): OK [CLOSED-UNVERIFIED]" in capsys.readouterr().out
+
+
+def _twins(root: Path) -> str:
+    """Two repositories whose first commits are the same bytes, and so the same commit ID."""
+    for member in ("api", "docs"):
+        repo = root / member
+        repo.mkdir(parents=True)
+        _git(repo, "init", "-q", "-b", "main")
+        (repo / "a.txt").write_text("content")
+        _git(repo, "add", "--", "a.txt")
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-qm", "base"],
+            check=True,
+            capture_output=True,
+            timeout=60,
+            env={
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+                "HOME": str(root.parent),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.test",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.test",
+                "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+                "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+            },
+        )
+    commit = _head(root, "docs")
+    assert commit == _head(root, "api")
+    return commit
+
+
+def _by_hand(cfg: paths.HarnessPaths, root: Path, files: list[str], now: int) -> str:
+    """An item whose one criterion is met by an entry made by hand."""
+    wid = work.start_work(
+        cfg,
+        root,
+        WRITER,
+        title=f"By hand {now}",
+        offline=True,
+        raw_files=files,
+        now=now,
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        root,
+        WRITER,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Looked at", "proof_class": "manual"}],
+        now=now,
+    )
+    work.record_proof_attempt(
+        cfg,
+        root,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="manual",
+        note="Read it through",
+        # An entry by hand says which tree it was made for: the item's, as it lies there.
+        candidate_sha=receipts.workspace_live_repo_trees(root, files)[1],
+        ok=True,
+        now=now,
+    )
+    return wid
+
+
+def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "twins"
+    commit = _twins(root)
+    # The item lies in the second repository. The first one has the same commit.
+    wid = _by_hand(cfg, root, ["docs/a.txt"], 1000)
+    landed = work.land_work(
+        cfg,
+        root,
+        WRITER,
+        work_id=wid,
+        landed_sha=commit,
+        release_resources=False,
+        now=1001,
+    )
+    assert landed["ok"], landed["reasons"]
+    assert sorted(landed["decision"]["certification"]["basis"]["trees"]) == ["docs"]
+    # An item in both: the commit is the one checked out in each, so it names both.
+    both = _by_hand(cfg, root, ["api/a.txt", "docs/a.txt"], 1002)
+    whole = work.land_work(
+        cfg,
+        root,
+        WRITER,
+        work_id=both,
+        landed_sha=commit,
+        release_resources=False,
+        now=1003,
+    )
+    assert whole["ok"], whole["reasons"]
+    assert sorted(whole["decision"]["certification"]["basis"]["trees"]) == [
+        "api",
+        "api,docs",
+        "docs",
+    ]
+    # A commit that lies in neither of the item's repositories is refused by name,
+    other = _by_hand(cfg, root, ["docs/a.txt"], 1004)
+    (root / "api/a.txt").write_text("moved on")
+    _git(root / "api", "commit", "-qam", "only here")
+    with pytest.raises(HarnessError) as outside:
+        work.land_work(
+            cfg, root, WRITER, work_id=other, landed_sha=_head(root), now=1005
+        )
+    assert outside.value.code == "invalid_landed_sha"
+    # A name that starts like an option is read as a name, and names no commit.
+    with pytest.raises(HarnessError) as optionlike:
+        work.land_work(cfg, root, WRITER, work_id=other, landed_sha="--all", now=1005)
+    assert optionlike.value.code == "invalid_landed_sha"
+    # and one that both have while neither is on it cannot be told apart.
+    (root / "docs/a.txt").write_text("moved on too")
+    _git(root / "docs", "commit", "-qam", "and here")
+    pair = _by_hand(cfg, root, ["api/a.txt", "docs/a.txt"], 1006)
+    with pytest.raises(HarnessError) as unclear:
+        work.land_work(cfg, root, WRITER, work_id=pair, landed_sha=commit, now=1007)
+    assert unclear.value.code == "ambiguous_landed_sha"
+    assert unclear.value.detail["repositories"] == "api:docs"
+    # At the command line each refusal says what to do, and that is a command it takes.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    here = ["--workspace", str(root), "--keep-resources"]
+    capsys.readouterr()
+    assert harness_cli.main(["work", "land", other, "--sha", _head(root), *here]) == 1
+    said = capsys.readouterr()
+    assert "error code=invalid_landed_sha" in said.err
+    assert said.out.strip() == (
+        "No repository this item touches (docs) has this commit. Name a commit of one"
+        " of them, or close the item as it lies: `harness work done`."
+    )
+    assert harness_cli.main(["work", "land", pair, "--sha", commit, *here]) == 1
+    said = capsys.readouterr()
+    assert "error code=ambiguous_landed_sha" in said.err
+    unclear_said = (
+        "More than one of this item's repositories has this commit (api, docs) and none"
+        " has it checked out. Check it out in the repository it landed in and run the"
+        " command again, or close the item as it lies: `harness work done`."
+    )
+    assert said.out.strip() == unclear_said
+    # Asked for as data, everything the command prints for a reader of it is one object.
+    # A value that only looks like the option does not turn it on.
+    typed = ["work", "land", pair, "--sha", commit, "--note=--json", *here]
+    assert harness_cli.main(typed) == 1
+    assert capsys.readouterr().out.strip() == unclear_said
+    assert harness_cli.main([*typed, "--json"]) == 1
+    said = capsys.readouterr()
+    assert json.loads(said.out) == {
+        "ok": False,
+        "code": "ambiguous_landed_sha",
+        "hint": unclear_said,
+    }
+    assert "error code=ambiguous_landed_sha" in said.err
+    assert harness_cli.main(["work", "done", pair, *here]) == 0
+    assert f"work done ({pair}): OK [VERIFIED" in capsys.readouterr().out
+
+
 def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1632,7 +2188,7 @@ def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_ar
     # The item's tree is read from the working copy: keep that part as it was.
     live = receipts.workspace_live_repo_trees(group, TARGET)
 
-    def unchanged(*_: object) -> tuple[str, str, dict[str, str]]:
+    def unchanged(*_: object, **__: object) -> tuple[str, str, dict[str, str]]:
         return live
 
     monkeypatch.setattr(receipts, "workspace_live_repo_trees", unchanged)

@@ -1363,6 +1363,9 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 if command:
                     print(f"  {command}")
                     print("  Keep the other options of the command you ran.")
+        elif exc.code in ("invalid_landed_sha", "ambiguous_landed_sha"):
+            hint = work.landing_remedy(exc)
+            print(_refusal_object(exc.code, hint) if as_json else hint)
         raise
 
 

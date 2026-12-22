@@ -4966,6 +4966,7 @@ def evaluate_walkthrough_gate(
     contract_gen: int | None = None,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
+    tree_commits: Mapping[str, str] | None = None,
     expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
@@ -4976,12 +4977,19 @@ def evaluate_walkthrough_gate(
 ) -> dict[str, Any]:
     """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`.
 
+    `tree_commits` is the commit that names the tree, by repository. Where the
+    walkthrough is required it is the commit whose deployment must be shown, unless
+    the caller binds one by hand with `expected_repo_commits`. Where it is not
+    required it binds nothing.
+
     `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree.
     """
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     eff_eval = bool(require_evaluator or policy.require_evaluator)
     eff_req = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
+    if expected_repo_commits is None and eff_req:
+        expected_repo_commits = tree_commits
     if eff_req and not tree_sha.strip():
         return {
             "required": True,

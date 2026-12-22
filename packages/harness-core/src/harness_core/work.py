@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     colophon_tickets,
@@ -2432,6 +2432,113 @@ def _format_receipt_comment(
     return "\n".join(lines)
 
 
+class CloseSubject(NamedTuple):
+    """What one close is about: a tree for every repository the item touches.
+
+    `trees` has each repository's tree. `commits` has the commit that names that tree,
+    where one does: the commit a landing names, or the commit checked out where nothing
+    is uncommitted. A repository with uncommitted changes has a tree and no commit.
+    `repo` and `tree_sha` name the whole (`receipts.tree_subject`).
+    """
+
+    repo: str
+    tree_sha: str
+    trees: dict[str, str]
+    commits: dict[str, str]
+
+
+def close_subject(
+    workspace: Path, files: Sequence[str], landed: Mapping[str, str] | None = None
+) -> CloseSubject:
+    """The subject of a close of an item with these files.
+
+    `landed` names a commit for some of the item's repositories. Each of those is judged
+    by that commit's tree, and nothing is read from its checkout. Every other repository
+    the item touches is judged as it lies there (HEAD and every uncommitted file), the
+    way `receipts.workspace_live_repo_trees` reads it. With nothing named this is that
+    read, and the commits it finds.
+    """
+    ws = workspace.resolve()
+    repos = {receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)}
+    trees: dict[str, str] = {}
+    commits: dict[str, str] = {}
+    for member, ref in (landed or {}).items():
+        repo = repos.get(member)
+        if repo is None:
+            raise HarnessError("unknown_landed_member", detail={"repository": member})
+        commit = receipts.git_commit_id(repo, ref)
+        tree = receipts.git_tree_sha_for_commit(repo, commit) if commit else None
+        if not commit or not tree:
+            raise HarnessError(
+                "invalid_landed_sha",
+                detail={"landed_sha": ref, "repositories": member},
+            )
+        trees[member], commits[member] = tree, commit
+    whole, whole_tree, live = receipts.workspace_live_repo_trees(
+        ws, files, skip=trees.keys()
+    )
+    for member, tree in live.items():
+        # The checked-out commit names this tree only where nothing is uncommitted.
+        head = receipts.git_commit_id(repos[member]) if member in repos else None
+        if head and receipts.git_tree_sha_for_commit(repos[member], head) == tree:
+            commits[member] = head
+    if not trees:
+        return CloseSubject(whole, whole_tree, live, commits)
+    trees.update(live)
+    return CloseSubject(*receipts.tree_subject(trees), trees, commits)
+
+
+def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str, str]:
+    """Which of the item's repositories a landed commit belongs to, each with its full ID.
+
+    Only a repository the item touches is asked. Two repositories can hold the same
+    commit: it then belongs to each one that has it checked out, and to none when
+    none has.
+    """
+    ref = landed_sha.strip()
+    touched = receipts.touched_repos(ws, files)
+    found: dict[str, str] = {}
+    for member, repo in touched.items():
+        commit = receipts.git_commit_id(repo, ref)
+        if commit:
+            found[member] = commit
+    if not found:
+        raise HarnessError(
+            "invalid_landed_sha",
+            detail={"landed_sha": ref, "repositories": ":".join(sorted(touched))},
+        )
+    if len(found) == 1:
+        return found
+    checked_out = {
+        member: commit
+        for member, commit in found.items()
+        if receipts.git_commit_id(touched[member]) == commit
+    }
+    if not checked_out:
+        raise HarnessError(
+            "ambiguous_landed_sha",
+            detail={"landed_sha": ref, "repositories": ":".join(sorted(found))},
+        )
+    return checked_out
+
+
+def landing_remedy(error: HarnessError) -> str:
+    """What to do about a commit a landing cannot place, as a person reads it."""
+    named = str(error.detail.get("repositories") or "")
+    # Error text carries tokens only: a name that is not one does not survive in it.
+    where = "" if named in ("", "redacted") else f" ({named.replace(':', ', ')})"
+    if error.code == "ambiguous_landed_sha":
+        return (
+            f"More than one of this item's repositories has this commit{where} and none"
+            " has it checked out. Check it out in the repository it landed in and run"
+            " the command again, or close the item as it lies: `harness work done`."
+        )
+    return (
+        f"No repository this item touches{where} has this commit. Name a commit of one"
+        " of them, or close the item as it lies: `harness work done`."
+    )
+
+
 def submit_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2530,9 +2637,10 @@ def submit_work(
     cand_repo = ""
     cand_tree = ""
     live_repo_trees: dict[str, str] | None = None
+    live_commits: dict[str, str] | None = None
     live_tree_err = ""
     try:
-        cand_repo, cand_tree, live_repo_trees = receipts.workspace_live_repo_trees(
+        cand_repo, cand_tree, live_repo_trees, live_commits = close_subject(
             ws, all_scope_paths
         )
     except HarnessError as exc:
@@ -2563,6 +2671,7 @@ def submit_work(
                 expected_repo=cand_repo,
                 expected_tree_sha=cand_tree,
                 allowed_repo_trees=live_repo_trees,
+                tree_commits=live_commits,
                 require_proof=require_proof,
                 require_walkthrough=require_walkthrough,
                 require_evaluator=require_evaluator,
@@ -2814,43 +2923,32 @@ def land_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
 
-    # Resolve landed tree SHA if landed_sha was provided (reject unresolvable SHAs loudly!),
-    # otherwise bind to the live candidate tree of the item's files / workspace repos.
+    # The close is about every repository the item touches: the commit `--sha` names
+    # (an unresolvable one is refused loudly) where it names one, and each other
+    # repository as it lies there.
+    item_files = cast(list[str], item.get("files") or [])
+    landed = _landed_members(ws, item_files, landed_sha) if landed_sha.strip() else {}
+    subject: CloseSubject | None = None
+    live_tree_err = ""
+    try:
+        subject = close_subject(ws, item_files, landed)
+    except HarnessError as exc:
+        if exc.code == "live_tree_resolution_failed":
+            live_tree_err = f"live_tree_resolution_failed: {exc.detail}"
+        else:
+            raise
+    # What the comment and the release below name: the one landed repository, else the whole.
     landed_tree_sha = ""
     landed_repo_key = ""
-    live_repo_trees: dict[str, str] | None = None
-    live_tree_err = ""
-    if landed_sha.strip():
-        for r in radar.discover_repos(ws):
-            l_tree = receipts.git_tree_sha_for_commit(r, landed_sha.strip())
-            if l_tree:
-                landed_tree_sha = l_tree
-                landed_repo_key = receipts.canonical_repo_key(r, ws)
-                break
-        if not landed_tree_sha:
-            raise HarnessError(
-                "invalid_landed_sha",
-                detail={
-                    "landed_sha": landed_sha.strip(),
-                    "hint": "Provide a valid git commit SHA in this workspace or omit --sha.",
-                },
-            )
-    else:
-        try:
-            landed_repo_key, landed_tree_sha, live_repo_trees = (
-                receipts.workspace_live_repo_trees(
-                    ws, cast(list[str], item.get("files") or [])
-                )
-            )
-        except HarnessError as exc:
-            if exc.code == "live_tree_resolution_failed":
-                live_tree_err = f"live_tree_resolution_failed: {exc.detail}"
-            else:
-                raise
+    if subject is not None:
+        landed_repo_key, landed_tree_sha = subject.repo, subject.tree_sha
+        if len(landed) == 1:
+            landed_repo_key = next(iter(landed))
+            landed_tree_sha = subject.trees[landed_repo_key]
 
     # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
     decision: dict[str, Any]
-    if live_tree_err:
+    if subject is None:
         decision = _undecided(
             str(item["id"]), int(item.get("active_contract_gen", 0)), [live_tree_err]
         )
@@ -2860,9 +2958,10 @@ def land_work(
             ws,
             actor,
             work_id=str(item["id"]),
-            expected_tree_sha=landed_tree_sha,
-            expected_repo=landed_repo_key,
-            allowed_repo_trees=live_repo_trees,
+            expected_tree_sha=subject.tree_sha,
+            expected_repo=subject.repo,
+            allowed_repo_trees=subject.trees,
+            tree_commits=subject.commits,
             expected_environment=expected_environment,
             expected_frontend_sha=expected_frontend_sha,
             expected_backend_sha=expected_backend_sha,
@@ -3049,10 +3148,10 @@ def land_work(
 
     owner_thread = str(item.get("thread_id") or "").strip()
     release_repos: list[str]
-    if landed_sha.strip() and landed_repo_key:
-        release_repos = [landed_repo_key]
-    elif live_repo_trees:
-        release_repos = sorted(live_repo_trees.keys())
+    if landed:
+        release_repos = sorted(landed)
+    elif subject is not None and subject.trees:
+        release_repos = sorted(subject.trees)
     elif landed_repo_key:
         release_repos = [landed_repo_key]
     elif str(item.get("repo") or "").strip():
@@ -5349,6 +5448,28 @@ def _review_shortfall(review: receipts.TreeVerdict | None, files: Sequence[str])
     )
 
 
+def _no_commit(member: str, unnamed: bool, repo_trees: Mapping[str, str] | None) -> str:
+    """Why no commit names the tree of this repository, and what to do about it."""
+    if unnamed:
+        return (
+            f"deployment_commit_missing: no commit was named for {member}, so no"
+            " deployment can be shown to run the tree being closed. Close by commit:"
+            " `harness work land --sha <commit>`."
+        )
+    if repo_trees is not None and member not in repo_trees:
+        return (
+            f"deployment_commit_missing: {member} is not a git repository, so no commit"
+            " names the tree being closed and no deployment can be shown to run it."
+            " To close the item as it is: `harness work done --unverified-close"
+            " --reason ...`."
+        )
+    return (
+        f"deployment_commit_missing: {member} has uncommitted changes, so no commit"
+        " names the tree being closed and no deployment can be shown to run it. Commit"
+        " them, then close with `harness work land --sha <commit>`."
+    )
+
+
 def evaluate_completion_decision(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5358,6 +5479,7 @@ def evaluate_completion_decision(
     expected_repo: str = "",
     expected_tree_sha: str = "",
     allowed_repo_trees: Mapping[str, str] | None = None,
+    tree_commits: Mapping[str, str] | None = None,
     expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
@@ -5384,6 +5506,13 @@ def evaluate_completion_decision(
     deployment: the close is then refused until one is shown. `environment` names the
     deployment by its profile; `expected_environment` is the same value under its
     older name.
+
+    The trees judged are the caller's (`close_subject`), or the item's as it lies in
+    the checkout when the caller names none. `tree_commits` is the commit that names
+    each of those trees, where one does. Where a deployment has to be shown it is the
+    commit that must be running, for every repository judged. `expected_repo_commits`
+    is a caller binding the deployment by hand: it is checked whether or not a
+    deployment has to be shown, and it replaces `tree_commits`.
     """
     from harness_core import ui_proof
 
@@ -5459,7 +5588,7 @@ def evaluate_completion_decision(
     eff_repo_trees: Mapping[str, str] | None = allowed_repo_trees
     if not eff_tree:
         try:
-            live_r, live_t, live_rt = receipts.workspace_live_repo_trees(
+            live_r, live_t, live_rt, live_commits = close_subject(
                 ws, cast(list[str], item.get("files") or [])
             )
         except HarnessError as exc:
@@ -5484,15 +5613,26 @@ def evaluate_completion_decision(
                     )
         else:
             eff_repo, eff_tree, eff_repo_trees = live_r, live_t, live_rt
+        if tree_commits is None:
+            tree_commits = live_commits
 
     commits = expected_repo_commits
     if gate_wt:
-        commits = commits or {}
+        # A deployment has to be shown: of one commit for every repository judged.
         affected = set(eff_repo_trees or {eff_repo: eff_tree})
-        if not commits or set(commits) != affected:
-            reasons.append(
-                "deployment_expected_revision_missing: supply the landed commit for each affected repository."
-            )
+        # A binding by hand stands whole: what it leaves out, nobody named.
+        unnamed = commits is not None or tree_commits is None
+        if commits is None:
+            commits = {m: c for m, c in (tree_commits or {}).items() if m in affected}
+        reasons.extend(
+            _no_commit(member, unnamed, eff_repo_trees)
+            for member in sorted(affected - set(commits))
+        )
+        reasons.extend(
+            f"deployment_commit_unrelated: a commit is named for {member}, and this"
+            f" close does not judge that repository ({', '.join(sorted(affected))})."
+            for member in sorted(set(commits) - affected)
+        )
     if require_proof and not req_criteria:
         reasons.append(
             f"empty_acceptance_inventory: work item {wid} has 0 required acceptance criteria."
