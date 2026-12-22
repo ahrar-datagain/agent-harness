@@ -46,8 +46,12 @@ def _set(workspace: Path) -> dict[Path, MemoryPolicy]:
 
 def hint(workspace: Path) -> str:
     """One line on how to ask and record, or nothing. It holds nothing from a note, so it is the same for every
-    reader. Where project notes are for some of them only, it says for whom."""
-    rules = list(_set(workspace).values())
+    reader. Where project notes are for some of them only, it says for whom. A table that is not valid is said here and
+    stops neither the brief nor the handoff."""
+    try:
+        rules = list(_set(workspace).values())
+    except (OSError, HarnessError) as exc:
+        return "Notes warning · " + render(exc)
     if not rules:
         return ""
     narrowed = {r.project_readers for r in rules if "any" not in r.project_readers}

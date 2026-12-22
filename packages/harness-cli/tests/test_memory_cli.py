@@ -1034,6 +1034,78 @@ def test_while_the_notes_are_read_for_the_first_time_nobody_hears_that_there_are
     )
 
 
+def held(path: Path) -> sqlite3.Connection:
+    """Another process in the middle of reading notes into this cache."""
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    return holder
+
+
+def test_what_was_retired_is_told_when_another_folder_has_to_wait(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
+    other = tmp_path / "work" / "shop"
+    (other / ".git").mkdir(parents=True)
+    folder = world.home / ".claude/projects" / stores.folder_name(other) / "memory"
+    folder.mkdir(parents=True)
+    (folder / "shop.md").write_text("The shop\n")
+    old = aged(world, "old-status", 100, kind="project")
+    config = paths.resolve({"HOME": str(world.home)})
+    found, _ = stores.project_stores(
+        config, tmp_path / "work", policy.MemoryPolicy(), env={}
+    )
+    (shop,) = [store for store in found if store.checkout == other]
+    with index.Index(
+        folder, stores.state_dir(config, shop), max_note_bytes=4096
+    ) as cache:
+        world.patch.chdir(tmp_path / "work")
+        holder = held(cache.path)
+        try:
+            code, out, err = run(capsys, "retire", "--apply")
+            assert code == 75 and not old.exists()
+            assert "to bring it back: harness memory retire --undo" in out
+            assert "Nothing was changed" not in out + err
+            assert f"reading these notes now (memory_cache_busy): {folder}" in err
+            code, out, _ = run(capsys, "retire", "--json")
+            answer = json.loads(out)
+            assert code == 75 and answer["not_looked_at"] == [str(folder)]
+            assert [r["folder"] for r in answer["stores"]] == [str(world.folder)]
+        finally:
+            holder.close()
+    code, out, _ = run(capsys, "retire", "--json")
+    assert code == 0 and json.loads(out)["not_looked_at"] == []
+
+
+def test_notes_that_were_found_are_given_while_the_replaced_index_is_being_read(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    (world.folder / notes.INDEX_NAME).write_text("- The cache was moved in May\n")
+    assert run(capsys, "map", "--write")[0] == 0
+    config = paths.resolve({"HOME": str(world.home)})
+    (store,), _ = stores.project_stores(
+        config, world.checkout, policy.MemoryPolicy(generated_map=True), env={}
+    )
+    kept = startmap.kept_index(config, store, store.rules)
+    assert kept is not None
+    with kept:
+        holder = held(kept.path)
+        try:
+            code, out, _ = run(capsys, "find", "cache", "--json")
+        finally:
+            holder.close()
+    answer = json.loads(out)
+    assert code == 75 and not answer["complete"] and not answer["kept_index"]
+    assert "build-cache" in [r["name"] for r in answer["results"]]
+    code, out, _ = run(capsys, "find", "cache", "--json")
+    assert code == 0 and json.loads(out)["kept_index"]
+
+
 def test_where_the_map_is_generated_retire_and_undo_write_it_again_instead_of_editing_it(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1158,6 +1230,13 @@ def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
     assert code == 0 and not err and json.loads(out)["project"] is None
     code, _, err = run(capsys, *ADD, "Keep the pool at 20", "--scope", "machine")
     assert code == 1 and "memory_private_list_required" in err
+    # A folder that would be passed over is refused, not passed over in silence.
+    for argv in (("find", "cache"), (*ADD, "Keep the pool at 20")):
+        with pytest.raises(SystemExit) as usage:
+            run(capsys, *argv, "--scope", "machine", "--dir", str(world.folder))
+        assert (
+            usage.value.code == 2 and "--dir names a project" in capsys.readouterr().err
+        )
 
 
 def test_other_projects_are_for_a_claude_session_or_a_person(

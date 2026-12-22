@@ -1711,12 +1711,8 @@ def build_brief(
 
     from harness_core.memory import notice
 
-    if not policy_error:
-        try:
-            if asking := notice.hint(workspace):
-                reminders.append(asking)
-        except (OSError, HarnessError) as exc:
-            reminders.append("Notes warning · " + render(exc))
+    if not policy_error and (asking := notice.hint(workspace)):
+        reminders.append(asking)
 
     if (
         quiet_if_clean

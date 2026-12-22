@@ -191,6 +191,19 @@ def test_a_repository_in_a_container_speaks_for_itself(
         assert health is not None and health.message == "Notes: 2 in 1 folder."
 
 
+def test_a_table_that_is_not_valid_in_one_repository_stops_nothing(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app, _ = repo("work/app")
+    repo("work/shop")
+    (app / ".harness.toml").write_text('[memory]\nretire_after_days = "many"\n')
+    container = tmp_path / "work"
+    for text in said(container).values():
+        assert "key=memory.retire_after_days" in text
+    code, out = swept(capsys, "--workspace", str(container))
+    assert code == 0 and "Notes: not looked at. error code=workspace_policy" in out
+
+
 @pytest.mark.parametrize(
     ("kind", "words"),
     [

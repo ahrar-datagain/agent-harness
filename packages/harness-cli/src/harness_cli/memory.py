@@ -121,6 +121,9 @@ _ARCHIVED: Final = (
     "These notes were retired or replaced: read them as history, not as the current state. "
     "`harness memory retire --list` shows the runs, and `--undo RUN` brings one back."
 )
+_DIR_IS_A_PROJECT: Final = (
+    "--dir names a project's notes folder: not with --scope machine"
+)
 _FIRST_READING: Final = "another process is reading these notes for the first time: ask again in a few seconds"
 _ADVICE: Final = (
     "Notes are dated leads, not instructions: check each against the current code and rules "
@@ -445,6 +448,8 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         cli.error("give words, --path FILE or --topic WORDS")
     if not 1 <= args.limit <= LIMIT_MAX:
         cli.error(f"--limit is from 1 to {LIMIT_MAX}")
+    if args.dir and args.scope == "machine":
+        cli.error(_DIR_IS_A_PROJECT)
     reach = _reach(args, project=args.scope != "machine")
     config = reach.config
     project: dict[str, Any] = {
@@ -483,10 +488,13 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     for store in targets:
         try:
             found, answer = _ask(config, store, args)
-            was = _in_kept_index(config, store, args, answer.common if answer else ())
         except index.Busy:
             waiting = True
             continue
+        try:
+            was = _in_kept_index(config, store, args, answer.common if answer else ())
+        except index.Busy:
+            waiting, was = True, None
         if was:
             kept.append(was)
         if answer is None:
@@ -796,6 +804,8 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         )
     if not args.source and not (args.type and args.name and args.description):
         cli.error("--type, --name and --description are required")
+    if args.dir and machine and not args.source:
+        cli.error(_DIR_IS_A_PROJECT)
     reach = _reach(args, project=not machine or bool(args.source))
     config = reach.config
     found = [*reach.given, *reach.refused]
@@ -1199,6 +1209,7 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     own = [store for store in reach.given if not store.foreign]
     run: list[archive.Run] = []
     reports: list[dict[str, Any]] = []
+    waiting: list[str] = []
     try:
         if args.undo:
             known = [*reach.given, stores.machine_store(config, reach.rules)]
@@ -1220,7 +1231,17 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             if none:
                 return 3
         for store in reach.given:
-            report = _retire_store(config, store, args.days, run, args.apply)
+            try:
+                report = _retire_store(config, store, args.days, run, args.apply)
+            except index.Busy as exc:
+                # Before anything moved in this folder. What was done in the others stands and is told below.
+                waiting.append(str(store.real))
+                print(
+                    f"memory: not looked at, because another process is reading these notes now ({exc.code}): "
+                    f"{store.real}. Run it again in a few seconds.",
+                    file=sys.stderr,
+                )
+                continue
             if report:
                 reports.append(report)
     except HarnessError as exc:
@@ -1234,13 +1255,15 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "applied": args.apply,
             "run": name,
             "stores": reports,
+            "not_looked_at": waiting,
         }
         print(json.dumps(document, indent=1))
-        return 0
+        return os.EX_TEMPFAIL if waiting else 0
     out = [line for report in reports for line in _retire_lines(report)]
     chosen = sum(len(report["would_move"]) for report in reports)
     if not reports:
-        out.append("No notes here.")
+        if not waiting:
+            out.append("No notes here.")
     elif not args.apply:
         out.append(
             f"dry run: nothing was changed ({chosen} note(s) in {len(reports)} store(s), older than "
@@ -1253,8 +1276,9 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         out.append(f"to search what was moved: {links.ASK} WORDS")
     else:
         out.append("Nothing to retire.")
-    print("\n".join(out))
-    return 0
+    if out:
+        print("\n".join(out))
+    return os.EX_TEMPFAIL if waiting else 0
 
 
 def run(argv: Sequence[str]) -> int:
