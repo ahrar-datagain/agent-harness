@@ -1312,6 +1312,51 @@ def test_repositories_side_by_side_are_held_by_the_thread_of_their_task_folder(
         areas.reasons("stopped", at=task)
 
 
+@pytest.mark.parametrize("held", ["api", "web"])
+def test_checkouts_of_one_name_in_two_repositories_are_held_each_by_its_own_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "outgoing")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    box = tmp_path / "box"
+    folder = {name: tmp_path / "areas" / name / "task" for name in ("api", "web")}
+    for name, linked in folder.items():
+        (box / name).mkdir(parents=True)
+        init(box / name)
+        git(box / name, "worktree", "add", "-qb", "topic", str(linked))
+        (linked / "new.md").write_text("nobody claimed this")
+    areas = _Areas.__new__(_Areas)
+    areas.ws, areas.area, areas.cfg = box, folder[held], paths.resolve()
+    areas.store = tmp_path / "t3" / "userdata" / "statev2.sqlite"
+    areas.store.parent.mkdir(parents=True)
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
+    with closing(sqlite3.connect(areas.store)) as db:
+        db.executescript(T3_STORE)
+    areas.records("stopped", folder[held])
+    (other,) = folder.keys() - {held}
+    left = {("unowned_leftover", f"{other}@topic")}
+    assert areas.reasons("stopped") == left
+    # The packet names both checkouts alike. It is judged as the check is.
+    packet = context_pack.build_work_handoff(
+        areas.cfg,
+        box,
+        radar.current_actor(),
+        mode="lead",
+        in_flight=["stopped"],
+        notes=dict.fromkeys(handoff.NOTES, "none"),
+    )
+    named = {
+        checkout["path"]
+        for repo in packet["context"]["parity"]["repos"]
+        for checkout in repo["worktrees"]
+    }
+    assert named == {"worktree:1:task"}
+    verdict = packet["safe_point"]
+    assert {(r["code"], r["subject"]) for r in verdict["reasons"]} == left
+    assert not verdict["safe"] and packet["draft"] and not packet["ok"]
+
+
 def test_t3_is_asked_once_however_many_threads_there_are(
     areas: _Areas, monkeypatch: pytest.MonkeyPatch
 ) -> None:

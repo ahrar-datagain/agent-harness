@@ -97,6 +97,9 @@ a named scope for any non-empty `require_deployed_on` list.
 
 A listed line requires a deployment: an item in that repository closes only once
 one is shown ([work-close.md](work-close.md#a-required-walkthrough-and-a-deployment)).
+Set it only once every machine that shares the project runs a version from 22 December
+2026 or later: an older build knows `awaiting_deployment` only as an open item, and its
+`harness work done` closes the item without asking for a deployment.
 
 A missing scope blocks landing and the close of an item. An unavailable declared
 remote line blocks landing, UI operations and terminal work commands. Other readers

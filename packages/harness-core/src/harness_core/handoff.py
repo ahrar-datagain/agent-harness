@@ -128,8 +128,10 @@ def safe_point(
     holders = {
         r["owner_thread"] for r in (*state["locks"], *state["migrations"])
     } - own_ids
-    areas: dict[str, Row] = {
-        checkout["path"]: checkout
+    # A packet names a checkout by a label that starts again in each repository, so two
+    # repositories can have one of the same name.
+    areas: dict[tuple[str, str], Row] = {
+        (repo["repo"], checkout["path"]): checkout
         for repo in parity["repos"]
         for checkout in repo.get("worktrees", [])
         if "holders" in checkout
@@ -214,7 +216,7 @@ def safe_point(
             if row.get("leftover") and not row["owners"]
         ]
         for folder in set(unowned):
-            area = areas.get(folder or "", {})
+            area = areas.get((key, folder or ""), {})
             if named.isdisjoint(area.get("holders", ())):
                 at = "@" + (area["branch"] or Path(area["path"]).name) if area else ""
                 problems.add(("unowned_leftover", key + at))
