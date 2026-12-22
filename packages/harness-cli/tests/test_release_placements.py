@@ -913,11 +913,13 @@ def real_launcher() -> Path | None:
     return launcher if managed and os.access(real, os.X_OK) else None
 
 
-def older(launcher: Path, scratch: Path, *argv: str) -> tuple[int, str]:
+def older(
+    launcher: Path, scratch: Path, *argv: str, checkout: str = "checkout"
+) -> tuple[int, str]:
     """Run the installed build with nothing of this session in its environment."""
     process = subprocess.Popen(
         [str(launcher), *argv],
-        cwd=scratch / "checkout",
+        cwd=scratch / checkout,
         env={
             "HOME": str(scratch / "home"),
             "PATH": "/usr/bin:/bin",

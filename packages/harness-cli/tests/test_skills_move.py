@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -915,3 +916,51 @@ def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
         code, out = older(launcher, tmp_path, *argv)
         assert code in (0, 3), out
         assert surface(*watched) == before, (argv, out)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Runs the installed build.")
+def test_a_link_the_older_build_points_elsewhere_while_its_move_is_stopped_is_left(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before the exchange the link is still the older build's own, and it may place it from another checkout."""
+    launcher = real_launcher()
+    if launcher is None:
+        pytest.skip("No managed installed build on this machine.")
+    if older(launcher, tmp_path, "skills", "move", "--help")[0] == 0:
+        pytest.skip("The installed build already knows the move.")
+    agent(home, "claude")
+    from_checkout(capsys)
+    release(tmp_path, REV_A)
+
+    def stopped(*args: object, **kwargs: object) -> None:
+        raise OSError(5, "stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", stopped)
+        assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 1
+
+    scratch_launcher = home / ".local/bin/harness"
+    leads = os.readlink(scratch_launcher)
+    scratch_launcher.unlink()
+    shutil.copytree(tmp_path / "checkout", tmp_path / "other")
+    code, out = older(launcher, tmp_path, "skills", "install", checkout="other")
+    assert code == 0, out
+    scratch_launcher.symlink_to(leads)
+    folder = folders(home)["claude"]
+    placed = {link.name: os.readlink(link) for link in folder.iterdir()}
+    assert {Path(text).parents[1] for text in placed.values()} == {tmp_path / "other"}
+
+    # The move finds another link than the one it had prepared for, and touches nothing.
+    before = surface(folder)
+    code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
+    assert code == 3 and out.count("[skill_move_conflict]") == len(placed), out
+    code, out, _ = run(capsys, "skills", "move", "--undo", "--all")
+    assert code == 0 and out.count("its move is given up.") == len(placed), out
+    assert surface(folder) == before
+    # Then it is a checkout link like any other, and the move takes it.
+    assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
+    assert run(capsys, "skills", "move", "--undo", "--all")[0] == 0
+    assert surface(folder) == before

@@ -1303,7 +1303,7 @@ def test_two_moves_started_together_move_each_placement_once(
 def measured(
     base: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> dict[str, dict[str, int]]:
-    """Move and then close ``count`` recorded checkout links, counting the work of each run."""
+    """Move ``count`` recorded checkout links, take them back, move and close them, counting the work of each run."""
     release = base / "release"
     names = [f"skill-{number:04d}" for number in range(count)]
     for name in names:
@@ -1335,7 +1335,11 @@ def measured(
     work: Counter[str] = Counter()
     listings: Counter[tuple[int, int]] = Counter()
     real_read, real_state = placements.tree.read, files.read_state
-    real_listdir, real_scandir = os.listdir, os.scandir
+    real_listdir, real_scandir, real_open = os.listdir, os.scandir, os.open
+
+    def opened(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        work["opens"] += 1
+        return real_open(path, flags, mode, **kwargs)
 
     def read(path: Path, *args: Any, **kwargs: Any) -> Any:
         work["files_hashed"] += bool(kwargs.get("digest"))
@@ -1361,7 +1365,12 @@ def measured(
         return real_scandir(target)
 
     found: dict[str, dict[str, int]] = {}
-    for direction, action in (("move", "moved"), ("close", "closed")):
+    for direction, action in (
+        ("move", "moved"),
+        ("undo", "undone"),
+        ("move", "moved"),
+        ("close", "closed"),
+    ):
         work.clear()
         listings.clear()
         with monkeypatch.context() as patch:
@@ -1370,6 +1379,7 @@ def measured(
             patch.setattr(os, "fsync", fsync)
             patch.setattr(os, "listdir", listdir)
             patch.setattr(os, "scandir", scandir)
+            patch.setattr(os, "open", opened)
             result = move.run(
                 [home],
                 state_dir=state,
@@ -1402,7 +1412,7 @@ def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
     one, two, many = (
         measured(tmp_path / str(count), monkeypatch, count) for count in (1, 2, 1000)
     )
-    for direction in ("move", "close"):
+    for direction in ("move", "undo", "close"):
         first, second, thousand = one[direction], two[direction], many[direction]
         for what in (
             "home_listings",
@@ -1412,11 +1422,16 @@ def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
             # Each folder is listed once before the writes and once after them,
             # whatever the number of placements.
             assert first[what] == second[what] == thousand[what] <= 2, (direction, what)
-        for what in ("files_hashed", "receipt_reads", "forced_to_disk"):
+        for what in ("files_hashed", "receipt_reads", "forced_to_disk", "opens"):
             # What a second placement adds is what each of a thousand adds.
             each = second[what] - first[what]
             fixed = first[what] - each
-            assert each > 0 and fixed >= 0, (direction, what, first, second)
+            assert (each > 0 or what == "files_hashed") and fixed >= 0, (
+                direction,
+                what,
+                first,
+                second,
+            )
             assert thousand[what] == fixed + 1000 * each, (direction, what, thousand)
     # The numbers themselves, so a change in the transaction's cost is seen here.
     assert (one["move"]["files_hashed"], one["close"]["files_hashed"]) == (4, 3)
