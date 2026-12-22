@@ -13,6 +13,7 @@ target (e.g. `origin/qa`) without mutating the working tree during preflight:
 from __future__ import annotations
 
 import ast
+import errno
 import functools
 import io
 import os
@@ -49,7 +50,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import Repository, git, lines
+from harness_core.leak.repository import OID, Repository, git, lines
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
@@ -202,51 +203,110 @@ def _resolve_target_repo(
             f"{ws.name} has no repository {repo_rel!r}. It has {there or 'none'}.",
         )
     if len(repos) > 1 and ws in repos:
+        held, unsure = _having(config, ws, repos, source) if source else ([], [])
+        if unsure or held not in ([], [ws]):
+            raise _choose(ws, held, source, unsure)
         # Where nobody has the source, the landing says that it cannot find it.
-        repos = (_having(config, ws, repos, source) if source else []) or [ws]
-        if repos != [ws]:
-            raise _choose(ws, repos, source)
+        repos = [ws]
     if len(repos) == 1:
         r = repos[0]
         return r, receipts.canonical_repo_key(r, ws)
     raise _choose(ws, repos, "")
 
 
+def _knows(repo: Path, source: str) -> bool | None:
+    """Whether a repository has this source. None is "it could not say"."""
+    path = parity.checked_path(Path(source), allow_missing=True)
+    if path.is_dir():
+        # A checkout is registered in one repository, and says itself in which.
+        if os.path.lexists(path / ".git"):
+            return radar.canonical_workspace(parity.checked_checkout(path)) == repo
+        try:
+            part = parity.checked_path(path / repo.name, allow_missing=True)
+            if os.path.lexists(part / ".git"):
+                return radar.canonical_workspace(parity.checked_checkout(part)) == repo
+        except parity.UnsafeCheckout:
+            return None
+    # An ID that is written out stands for itself, here or not.
+    name = source + "^{commit}" if OID.fullmatch(source) else source
+    try:
+        said = _run_git(
+            repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", name]
+        )
+        if said.returncode == 0:
+            return True
+        if said.returncode != 1 or said.stderr.strip():
+            return None
+        return None if _closed(repo, source) else False
+    except HarnessError, OSError, subprocess.SubprocessError:
+        return None
+
+
+def _closed(repo: Path, source: str) -> bool:
+    """Whether a branch of this name has a file that cannot be opened. Git keeps quiet about it."""
+    name = re.split(r"[~^:]|@\{", source, maxsplit=1)[0]
+    store = repo / ".git"
+    if not store.is_dir():
+        asked = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        store = Path(os.fsdecode(parity.read(repo, *asked)).removesuffix("\n"))
+    kinds = ("",) if name.startswith("refs/") else ("refs/heads", "refs/tags", "refs")
+    for kind in (*kinds, "refs/remotes"):
+        try:
+            (store / kind / name).lstat()
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                continue
+            return True
+        if not os.access(store / kind / name, os.R_OK):
+            return True
+    return False
+
+
 def _having(
     config: paths.HarnessPaths, ws: Path, repos: list[Path], source: str
-) -> list[Path]:
-    """The repositories that know this source, or that a landing removed it from.
+) -> tuple[list[Path], list[Path]]:
+    """The repositories that know this source, or that a landing removed it from, and
+    those that could not say.
 
-    Each has a store of its own, so no one call can ask them all. A path is asked only
-    where it is registered.
+    Each has a store of its own, so no one call can ask them all.
     """
-    held: list[Path] = []
-    for repo in repos:
-        try:
-            _resolve_source(repo, source)
-        except HarnessError, OSError, subprocess.SubprocessError:
-            continue
-        held.append(repo)
+    known = [(repo, _knows(repo, source)) for repo in repos]
+    held = [repo for repo, has in known if has]
+    unsure = [repo for repo, has in known if has is None]
     if held:
-        return held
+        return held, unsure
     asked = {source, os.path.abspath(source)}
     with radar.open_db(config, ws) as db:
         if db is None:
-            return []
-        known = landings.read(db, [repo.name for repo in repos])
-    return [repo for repo in repos if any(known[repo.name].of(asked))]
+            return [], unsure
+        records = landings.read(db, [repo.name for repo in repos])
+    had = [repo for repo in repos if any(records[repo.name].of(asked))]
+    return had, [repo for repo in unsure if repo not in had]
 
 
-def _choose(ws: Path, repos: list[Path], source: str) -> RepositoryUnclear:
-    names = [receipts.canonical_repo_key(repo, ws) for repo in repos]
+def _choose(
+    ws: Path, repos: list[Path], source: str, unsure: Sequence[Path] = ()
+) -> RepositoryUnclear:
+    held, silent = (
+        [receipts.canonical_repo_key(repo, ws) for repo in found]
+        for found in (repos, unsure)
+    )
+    names = held + silent
     if not names:
         return RepositoryUnclear("repo_required", "No Git repository is here.", [])
-    if len(names) == 1:
-        said = f"{source!r} is in {names[0]}, and not in {ws.name}."
-    elif source:
-        said = f"{source!r} is in {', '.join(names)}, and a landing is of one."
-    else:
+    if silent:
+        said = f"Git could not say whether {source!r} is in {', '.join(silent)}"
+        if held:
+            said += f", and it is in {', '.join(held)}"
+        elif ws not in unsure:
+            said += f", and it is not in {ws.name}"
+        said += "."
+    elif not source:
         said = f"This folder has several repositories: {', '.join(names)}."
+    elif len(names) == 1:
+        said = f"{source!r} is in {names[0]}, and not in {ws.name}."
+    else:
+        said = f"{source!r} is in {', '.join(names)}, and a landing is of one."
     options = " or ".join(f"`{shlex.quote(f'--repo={name}')}`" for name in names)
     return RepositoryUnclear("repo_required", f"{said} Name it with {options}.", names)
 
@@ -2313,7 +2373,16 @@ def land_branch(
         reasons.append(f"AST sensor scan failed: {sensor_scan_error}")
     if sensor_findings:
         verdict = "BLOCKED"
-        reasons.append(f"{len(sensor_findings)} architectural sensor finding(s).")
+        merged = left and left != source_tree_sha and left != source_sha
+        reasons.append(
+            f"{len(sensor_findings)} architectural sensor finding(s)"
+            + (
+                " in the files as they would stand on the root, merged with what is there."
+                " So one can come from the root and not from the source."
+                if merged
+                else "."
+            )
+        )
     if missing_tests_error:
         verdict = "BLOCKED"
         reasons.append(missing_tests_error)

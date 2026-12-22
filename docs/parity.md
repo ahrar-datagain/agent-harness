@@ -131,8 +131,16 @@ repository that only lies below another one is its own. Where the workspace is a
 repository itself, a landing without `--repo` means that one if the source is there and
 in no repository below it. A source that is only below is refused with the command that
 lands it there, and one that is in several is refused with all their names. Each
-repository below the workspace is asked once for this. `--ff-only --apply` without
-`--repo` means the workspace.
+repository below the workspace is asked once for this. One that cannot answer, because
+Git is too slow or a branch file cannot be read, is never taken for one without the
+source: the landing asks for `--repo` then. With `--repo` no other repository is asked.
+`--ff-only --apply` without `--repo` means the workspace.
+
+The sensors read each file as it would stand on the root, merged with what is there. A
+finding that somebody else brought onto the root in a file that this source changed too
+stops the landing as well, and the reason says that it can come from there. Tests,
+callers and screens are asked about every file that changes on the root. That includes
+what a source takes back after it was landed.
 
 A landing looks only at its own repository. What is wrong in another repository of the
 workspace neither stops it nor is reported by it: damage, a store in an unusual place,

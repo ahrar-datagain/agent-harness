@@ -1485,6 +1485,7 @@ def test_what_a_source_takes_back_is_judged_like_all_that_changes_on_the_root(
     found = land.land_branch(cfg, repo, actor, "topic")
     assert found["changed_files"] == comes and found["verdict"] == "BLOCKED", found
     assert {row["path"] for row in found["sensor_findings"]} == {"reader.py"}
+    assert "as they would stand on the root" in " ".join(found["reasons"])
 
     (linked / "reader.py").write_text("def read(db, rows):\n    return rows\n")
     git(linked, "commit", "-qm", "fixed", "--", "reader.py")

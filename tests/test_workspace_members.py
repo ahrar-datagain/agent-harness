@@ -5,11 +5,13 @@ another one is its own, and a landing says so where both can be meant.
 """
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -198,6 +200,63 @@ def test_without_a_name_the_root_is_meant_only_where_the_source_is_there_alone(
     if where == "comp":
         assert harness_cli.main(shlex.split(report["next_command"])[1:]) == 0
         assert (comp / "topic.py").exists() and not (root / "topic.py").exists()
+
+
+@pytest.mark.parametrize("where", ["both", "root", "neither"])
+@pytest.mark.parametrize(
+    "wrong",
+    ["no answer in time", "not started", "branch file", "closed branch file", "store"],
+)
+def test_a_repository_that_does_not_answer_is_never_taken_for_one_without_the_source(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+    wrong: str,
+) -> None:
+    comp = below(root, "clone")
+    tasks = [topic(repo) for repo in (root, comp) if where in (repo.name, "both")]
+    before = [git(repo, "rev-parse", "HEAD") for repo in (root, comp)]
+    asked = land._run_git  # pyright: ignore[reportPrivateUsage]
+    ref = comp / ".git/refs/heads/topic"
+    if wrong == "branch file":
+        ref.write_text("damaged\n")
+    elif wrong == "closed branch file":
+        ref.write_text(before[1] + "\n")
+        ref.chmod(0)
+        if os.access(ref, os.R_OK):
+            pytest.skip("This user can open every file.")
+    elif wrong == "store":
+        (comp / ".git/packed-refs").write_text("damaged damaged\n")
+
+    def fails(repo: Path, args: list[str], **more: Any) -> Any:
+        if repo == comp and "topic" in " ".join(args):
+            if wrong == "no answer in time":
+                raise subprocess.TimeoutExpired(["git", "-C", str(repo), *args], 15)
+            if wrong == "not started":
+                raise OSError("no more processes")
+        return asked(repo, args, **more)
+
+    monkeypatch.setattr(land, "_run_git", fails)
+    report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+    assert not report["applied"] and report.get("code") == "repo_required", report
+    unsure = "Git could not say whether 'topic' is in comp"
+    if where == "neither":
+        assert report["repos"] == ["comp"]
+        assert report["apply_error"] == (
+            f"{unsure}, and it is not in root. Name it with `--repo=comp`."
+        )
+    else:
+        assert report["repos"] == ["root", "comp"]
+        assert report["apply_error"] == (
+            f"{unsure}, and it is in root. Name it with `--repo=root` or `--repo=comp`."
+        )
+    monkeypatch.undo()
+    if ref.exists():
+        ref.unlink()
+    (comp / ".git/packed-refs").unlink(missing_ok=True)
+    assert [git(repo, "rev-parse", "HEAD") for repo in (root, comp)] == before
+    assert all(task.exists() for task in tasks)
 
 
 def test_a_plain_folder_asks_for_the_name_and_says_which_there_are(
