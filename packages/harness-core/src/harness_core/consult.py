@@ -1067,16 +1067,25 @@ def _judged_apart(
             " of them together. The close looks for one about the item's own files. Ask"
             f" for a review of those alone: {ask}.",
         )
-    apart = ", ".join(
-        sorted(r for r, tree in asked.trees.items() if own.repo_trees.get(r) != tree)
+    apart = sorted(
+        r for r, tree in asked.trees.items() if own.repo_trees.get(r) != tree
     )
+    if len(apart) > 1:
+        # A landing names the commit of one repository. The others are judged as they lie.
+        return (
+            "other_files_in_several_repositories",
+            f"{' and '.join(apart)} each hold other uncommitted files, and a close"
+            " judges the item with them. A close by commit leaves them out of one"
+            " repository only. A pass of this review counts once they are gone from all"
+            " of these but one. Or make each repository's part an item of its own.",
+        )
     return (
         "other_files_uncommitted",
-        f"A pass counts as the evaluation of work item {work_id} at a close by commit,"
-        f" and not at a close of the checkout while {apart} holds other uncommitted"
-        " files: that one judges the item with them. Commit the item's files and not"
-        f" those, then close by that commit: `harness work land {work_id} --sha"
-        " <commit>`.",
+        f"A pass counts as the evaluation of work item {work_id} at a close by a commit"
+        f" of {apart[0]}, and not at a close of the checkout while {apart[0]} holds other"
+        " uncommitted files: that one judges the item with them. Commit the item's"
+        f" files in {apart[0]} and not those, then close by that commit: `harness work"
+        f" land {work_id} --sha <commit>`.",
     )
 
 

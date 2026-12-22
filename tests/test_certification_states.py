@@ -1639,6 +1639,8 @@ PATHS: dict[str, tuple[list[str], list[str]]] = {
     "one file under two spellings": (TARGET, [*TARGET, "./api//a.txt"]),
     "an item in two repositories": (BOTH, BOTH),
     "an item in two repositories, one given": (BOTH, TARGET),
+    "somebody else's file in one of two repositories": (BOTH, BOTH),
+    "somebody else's files in two repositories": (BOTH, BOTH),
     "an item that names the folder": (["api"], ["api"]),
     "an old item with a file in no repository": (
         [*TARGET, "notes.md"],
@@ -1665,6 +1667,11 @@ PATHS: dict[str, tuple[list[str], list[str]]] = {
         ("a file in no repository too", "paths_reach_beyond_item"),
         ("a folder that holds an ignored file", "paths_reach_beyond_item"),
         ("somebody else's uncommitted file", "other_files_uncommitted"),
+        ("somebody else's file in one of two repositories", "other_files_uncommitted"),
+        (
+            "somebody else's files in two repositories",
+            "other_files_in_several_repositories",
+        ),
         ("one file under two spellings", ""),
         ("an item in two repositories", ""),
         ("an item in two repositories, one given", "paths_do_not_cover_item"),
@@ -1710,6 +1717,10 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
             (group / "api/kept.log").write_text("what a run left behind\n")
             with (group / "api/.git/info/exclude").open("a") as ignored:
                 ignored.write("kept.log\n")
+    elif case.startswith("somebody else's file"):
+        (group / "web/note.txt").write_text("somebody else's note\n")
+        if case == "somebody else's files in two repositories":
+            _others_note(group)
     elif case == "somebody else's uncommitted file":
         _others_note(group)
     elif "notes.md" in given:
@@ -1761,18 +1772,32 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
     # the pass exactly where the router said that it can.
     _answered(cfg, group, packet, given)
     closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
-    if code == "other_files_uncommitted":
-        # It counts at the close by commit that the line names, and at no other.
-        assert not closed["certified"]
-        closed = work.land_work(
+
+    def landed(member: str) -> bool:
+        """Whether a close by this repository's commit certifies the item."""
+        return work.land_work(
             cfg,
             group,
             WRITER,
             work_id=wid,
-            landed_sha=_head(group),
+            landed_sha=_head(group, member),
             release_resources=False,
-        )
+        )["certified"]
+
+    if code == "other_files_uncommitted":
+        # It counts at the close by commit that the line names, and at no other.
+        at, other = ("web", "api") if files == BOTH else ("api", "")
+        assert f"a commit of {at}," in said["note"] and said["can_count"]
+        assert not closed["certified"] and not (other and landed(other))
+        assert landed(at)
+        return
     assert closed["certified"] == said["can_count"], closed["decision"]
+    if code == "other_files_in_several_repositories":
+        # One commit leaves the other repository as it lies. With one of them clean the
+        # same pass counts, as the line says.
+        assert not landed("api") and not landed("web")
+        (group / "web/note.txt").unlink()
+        assert landed("api")
 
 
 def test_no_review_is_said_to_count_for_an_item_outside_every_repository(

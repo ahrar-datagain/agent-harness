@@ -143,7 +143,9 @@ or where they name a folder that also holds files Git ignores. The command names
 Two passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
 For a closed item (`item_closed`) it is the item's next close. Where other uncommitted files lie beside
 the item's own (`other_files_uncommitted`) it is a close by commit, `harness work land <ID> --sha
-<commit>`: `harness work done` judges the checkout with those files in it.
+<commit>`: `harness work done` judges the checkout with those files in it. A landing names the commit of
+one repository, so where two or more of the item's repositories hold such files a pass is not counted
+until all but one are free of them (`other_files_in_several_repositories`).
 
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside
