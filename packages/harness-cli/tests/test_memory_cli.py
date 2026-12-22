@@ -931,7 +931,7 @@ def test_going_back_says_from_which_day_the_index_is_and_keeps_an_edited_map(
 
 
 def test_the_replaced_index_is_found_and_never_takes_the_place_of_a_note(
-    world: World, capsys: pytest.CaptureFixture[str]
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secret = "Summer" + "2026" + "zq"
     index_file = world.folder / notes.INDEX_NAME
@@ -974,6 +974,15 @@ def test_the_replaced_index_is_found_and_never_takes_the_place_of_a_note(
     for argv in (("numbat",), ("wombat", "--archived"), ("wombat", "--type", "user")):
         code, out, _ = run(capsys, "find", *argv, "--json")
         assert code == 0 and json.loads(out)["kept_index"] == []
+    # A word that most notes hold leads to no index either.
+    with monkeypatch.context() as patched:
+        patched.setattr(index, "COMMON_FLOOR", 3)
+        assert json.loads(run(capsys, "find", "cache", "--json")[1])["kept_index"] == []
+        code, out, _ = run(capsys, "find", "cache", "wombat", "--json")
+        assert [k["words"] for k in json.loads(out)["kept_index"]] == [["wombat"]]
+    # Switched off again, the index is on its way back to its place.
+    (world.checkout / ".harness.toml").write_text("[memory]\ngenerated_map = false\n")
+    assert json.loads(run(capsys, "find", "wombat", "--json")[1])["kept_index"] == []
 
 
 def test_a_map_that_cannot_follow_is_said_and_fails_nothing(
@@ -1078,6 +1087,27 @@ def test_what_was_retired_is_told_when_another_folder_has_to_wait(
             holder.close()
     code, out, _ = run(capsys, "retire", "--json")
     assert code == 0 and json.loads(out)["not_looked_at"] == []
+
+
+def test_a_note_is_replaced_while_another_process_reads_the_notes(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the search for links to the old note needs the cache. That it was left out is said."""
+    monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
+    assert run(capsys, "find", "cache")[0] == 0
+    config = paths.resolve({"HOME": str(world.home)})
+    (store,), _ = stores.project_stores(
+        config, world.checkout, policy.MemoryPolicy(), env={}
+    )
+    holder = held(stores.state_dir(config, store) / index.FILENAME)
+    try:
+        code, out, _ = run(
+            capsys, *ADD, "Keep the pool at 20", "--replaces", "build-cache"
+        )
+    finally:
+        holder.close()
+    assert code == 0 and not (world.folder / "build-cache.md").exists()
+    assert "other notes were not searched for links to the old note" in out
 
 
 def test_notes_that_were_found_are_given_while_the_replaced_index_is_being_read(
@@ -1272,6 +1302,12 @@ def test_other_projects_are_for_a_claude_session_or_a_person(
         # Its own project's notes it gets as before.
         assert run(capsys, "find", "cache")[0] == 0
         assert run(capsys, "retire")[0] == 0
+        # And it takes back what it did to them itself.
+        mine = aged(world, f"plan-of-{provider}", 100)
+        own_run = json.loads(run(capsys, "retire", "--apply", "--json")[1])["run"]
+        assert not mine.exists()
+        assert run(capsys, "retire", "--undo", own_run, "--apply")[0] == 0
+        assert mine.exists()
     for provider in ("shell", "claude"):
         world.be(provider)
         assert run(capsys, "status", "--all-projects")[0] == 0

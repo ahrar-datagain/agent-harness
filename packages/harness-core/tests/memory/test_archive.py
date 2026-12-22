@@ -43,6 +43,8 @@ def test_a_removal_leaves_whatever_took_the_name(tmp_path: Path) -> None:
     os.link(moved, other)
     with pytest.raises(HarnessError):
         archive.drop(moved, seen)
+    with pytest.raises(HarnessError):
+        archive.drop(moved, seen, kept_as=path)  # that is another file
     archive.drop(moved, seen, kept_as=other)
     assert not moved.exists() and other.read_text() == "ours"
 

@@ -264,9 +264,13 @@ def test_an_index_file_that_is_a_link_or_too_large_is_left_alone(
     index_file.unlink()
     index_file.write_text("x" * 5000)
     small = policy.MemoryPolicy(generated_map=True, max_note_bytes=4096)
-    with pytest.raises(HarnessError):
+    history = stores.state_dir(config, store) / startmap.HISTORY
+    kept = sorted(history.iterdir())
+    with pytest.raises(HarnessError) as caught:
         startmap.regenerate(config, store, small)
-    assert index_file.read_text() == "x" * 5000
+    assert caught.value.code == "memory_map_unwritable"
+    # Not kept in part either.
+    assert index_file.read_text() == "x" * 5000 and sorted(history.iterdir()) == kept
 
 
 def test_a_note_is_recorded_even_if_the_map_cannot_follow(
