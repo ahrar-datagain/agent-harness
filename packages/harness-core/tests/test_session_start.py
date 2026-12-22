@@ -313,3 +313,46 @@ def test_unrelated_interrupt_is_a_real_read_error(tmp_path: Path) -> None:
         text, data = automatic(store)
     assert data["team_error"] == "open_count_unavailable"
     assert "Team board open count unavailable." in text and "not computed" not in text
+
+
+def test_deferred_counts_do_not_displace_brief_warnings(tmp_path: Path) -> None:
+    cfg = paths.resolve({"HOME": str(tmp_path)})
+    root = tmp_path / "work"
+    root.mkdir()
+    data = radar.snapshot(cfg, root, include_scratch=False, compare_topics=False)
+    data["leftovers"]["issues"] = []
+    data.update(
+        collisions=[dict(path="shared.py", holders=[dict(thread_id="peer")])],
+        alembic_warnings=[dict(rule="migration", message="missing parent")],
+        locks=[dict(name="deploy", owner_thread="peer", remaining_s=600)],
+        migrations=[
+            dict(repo="work", revision="2", parent_revision="1", owner_thread="peer")
+        ],
+        threads=[dict(thread_id="peer", paths=["shared.py"], is_self=False)],
+        unclaimed_dirty_count=22,
+        unclaimed_top_areas=[dict(area="src", count=22)],
+        stuck_threads=[dict(thread_id="peer", consecutive_failures=3)],
+        stale_worktrees=[{}],
+        scratch_warnings=[dict(path="old", size_mb=512, age_hours=9)],
+    )
+
+    def brief() -> list[str]:
+        with patch.object(radar, "snapshot", return_value=data):
+            return radar.build_brief(cfg, root, quiet_if_clean=True, advisory=True)[
+                0
+            ].splitlines()
+
+    warnings = brief()
+    assert (
+        len(warnings) == 10
+        and "22 unclaimed" in warnings[6]
+        and "Scratch warning" in warnings[-1]
+    )
+    data.update(team_deferred=True, tasks_deferred=True)
+    assert brief() == warnings
+    data.update(locks=[], migrations=[])
+    lines = brief()
+    assert len(lines) == 10
+    assert "22 unclaimed" in lines[4]
+    assert lines[5:7] == [radar.TEAM_DEFERRED, radar.TASKS_DEFERRED]
+    assert lines[7:] == warnings[7:]

@@ -1669,10 +1669,6 @@ def build_brief(
     reminders: list[str] = []
     if data.get("team_error"):
         reminders.append("Team board open count unavailable.")
-    if data.get("team_deferred"):
-        reminders.append(TEAM_DEFERRED)
-    if data.get("tasks_deferred"):
-        reminders.append(TASKS_DEFERRED)
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:
@@ -1729,6 +1725,8 @@ def build_brief(
         and not stale_wts
         and unclaimed < 20
         and not (team and (advisory or team["decisions"]))
+        and not data.get("team_deferred")
+        and not data.get("tasks_deferred")
         and not task_summary
         and not work_summary
         and not contract_pointer
@@ -1799,6 +1797,8 @@ def build_brief(
         )
         for dec in cast(list[dict[str, Any]], team["decisions"])[:2]:
             lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
+    elif data.get("team_deferred"):
+        lines.append(TEAM_DEFERRED)
     if task_summary:
         next_ready = cast(list[dict[str, Any]], task_summary.get("next_ready", []))
         nxt = (
@@ -1810,6 +1810,8 @@ def build_brief(
             f"Tasks: {task_summary['open']} open, {task_summary['ready']} ready{nxt}, "
             f"{task_summary['in_progress']} in progress."
         )
+    elif data.get("tasks_deferred"):
+        lines.append(TASKS_DEFERRED)
     if contract_pointer:
         lines.append(
             f"Active contract {contract_pointer['work_id']} v{contract_pointer['generation']}: "
@@ -1841,6 +1843,10 @@ def build_brief(
         lines.append(
             f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old)."
         )
+    # A missing count must not evict even a warning that follows its slot.
+    for deferred in (TASKS_DEFERRED, TEAM_DEFERRED):
+        if len(lines) > 10 and deferred in lines:
+            lines.remove(deferred)
     return "\n".join(lines[:10]), data
 
 
