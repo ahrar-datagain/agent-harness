@@ -5990,6 +5990,24 @@ def _certification(
     }
 
 
+def deployment_said(certification: Mapping[str, Any]) -> str:
+    """What a certified close says about a deployment. One of the two is true of every one."""
+    deployment = cast(dict[str, Any], certification["basis"]["deployment"])
+    if not deployment["shown"]:
+        return (
+            "deployment_not_checked: this certifies the code. Whether it is deployed was"
+            " not checked."
+        )
+    seen = {
+        f"{match['repo']} at {match['landed_commit'][:12]}"
+        for match in cast(dict[str, dict[str, Any]], deployment["matches"]).values()
+    }
+    return (
+        "deployment_shown: the walkthrough it rests on saw this running:"
+        f" {', '.join(sorted(seen))}."
+    )
+
+
 def _undecided(
     work_id: str, gen: int, reasons: Sequence[str], required: int = 0
 ) -> dict[str, Any]:
@@ -6872,16 +6890,17 @@ def evaluate_completion_decision(
             _review_shortfall(review, files, after, members if whole else ())
         )
     matches: dict[str, Any] = {}
+    shown = False
     if walked is not None:
         # The close rests on a walkthrough. Whether that shows the deployment decides
         # what the close is worth: where one is required, it was not accepted without.
         fact = cast(dict[str, Any], wt_gate["deployment"])
         matches = cast(dict[str, Any], fact["matches"])
-        missing.extend(
-            deployment_not_shown(
-                cast(list[str], fact["not_shown"]), str(walked["repo"]), subject, wid
-            )
+        not_shown = deployment_not_shown(
+            cast(list[str], fact["not_shown"]), str(walked["repo"]), subject, wid
         )
+        missing.extend(not_shown)
+        shown = not not_shown
     certification = _certification(
         ok,
         len(reasons),
@@ -6902,6 +6921,7 @@ def evaluate_completion_decision(
                 else "not_asked",
                 "environment": expected_environment.strip(),
                 "matches": matches,
+                "shown": shown,
             },
             "trees": judged,
         },

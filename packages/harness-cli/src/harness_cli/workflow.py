@@ -894,6 +894,33 @@ def _applied(report: Mapping[str, Any]) -> str:
     )
 
 
+def _print_closed(action: str, res: Mapping[str, Any]) -> None:
+    """An item that was closed, and what the close is worth."""
+    rel = res["released"]
+    tr = f", transition={res['transitioned_to']}" if res.get("transitioned_to") else ""
+    # What the close is worth: certified, with what it says of a deployment, verified
+    # with the first part it lacks, or closed without verification, with what was not.
+    lacks: list[str] = []
+    if res.get("unverified_close"):
+        cert_s = " [CLOSED-UNVERIFIED]"
+        lacks = list(cast(list[str], res["reasons"]))
+    elif res.get("certified"):
+        cert_s = " [CERTIFIED]"
+        lacks = [work.deployment_said(res["decision"]["certification"])]
+    else:
+        dec = cast(dict[str, Any], res.get("decision") or {})
+        stated = cast(dict[str, Any], dec.get("certification") or {})
+        lacks = list(cast(list[str], stated.get("reasons", [])))
+        first = lacks[0].split(":", 1)[0] if lacks else "not_stated"
+        cert_s = f" [VERIFIED, not certified: {first}]"
+    print(
+        f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
+        f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
+    )
+    for reason in lacks:
+        print(f"  - {reason}")
+
+
 def _judged_elsewhere(
     typed: Sequence[str], opts: argparse.Namespace, report: Mapping[str, Any]
 ) -> list[str]:
@@ -1277,6 +1304,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(
                 f"  Applied {len(report['commits'])} commit(s); rechained={len(report['rechained'])}."
             )
+            if (closed := report.get("work_update")) and closed["ok"]:
+                _print_closed("land", closed)
             cln = cast(dict[str, Any] | None, report.get("cleanup"))
             if cln is not None:
                 rem_wt = len(cast(list[Any], cln.get("removed_worktrees", [])))
@@ -2568,32 +2597,7 @@ def _run_work(
                     print(f"  - {reason}")
                 _print_proof(res)
             else:
-                rel = res["released"]
-                tr = (
-                    f", transition={res['transitioned_to']}"
-                    if res.get("transitioned_to")
-                    else ""
-                )
-                # What the close is worth: certified, verified with the first part it
-                # lacks, or closed without verification, with what was not verified.
-                lacks: list[str] = []
-                if res.get("unverified_close"):
-                    cert_s = " [CLOSED-UNVERIFIED]"
-                    lacks = list(cast(list[str], res["reasons"]))
-                elif res.get("certified"):
-                    cert_s = " [CERTIFIED]"
-                else:
-                    dec = cast(dict[str, Any], res.get("decision") or {})
-                    stated = cast(dict[str, Any], dec.get("certification") or {})
-                    lacks = list(cast(list[str], stated.get("reasons", [])))
-                    first = lacks[0].split(":", 1)[0] if lacks else "not_stated"
-                    cert_s = f" [VERIFIED, not certified: {first}]"
-                print(
-                    f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
-                    f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
-                )
-                for reason in lacks:
-                    print(f"  - {reason}")
+                _print_closed(action, res)
                 _print_proof(res)
                 _print_ticket_warnings(res)
         return 0 if res.get("ok", True) else 3

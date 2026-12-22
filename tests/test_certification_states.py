@@ -293,7 +293,12 @@ def test_a_close_on_the_writers_own_test_run_is_verified_not_certified(
     assert decided["certification"]["basis"] == {
         "proof": {"machine": 1, "manual": 0, "waived": 0, "not_counted_waivers": 0},
         "evaluation": {"kind": "", "id": "", "identity_source": "none"},
-        "deployment": {"required": "not_asked", "environment": "", "matches": {}},
+        "deployment": {
+            "required": "not_asked",
+            "environment": "",
+            "matches": {},
+            "shown": False,
+        },
         "trees": {"api": tree.tree_sha},
     }
     assert decided["evaluator_identity_source"] == "none"
@@ -755,6 +760,7 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
         "required": "not_asked",
         "environment": "",
         "matches": {},
+        "shown": False,
     }
     unproven = (
         "deployment_unproven: api: a deployment is required and no walkthrough of this"
@@ -898,7 +904,10 @@ def test_the_close_prints_the_state_and_what_is_missing(
     if state == "certified":
         assert said == [
             f"work done ({wid}): OK [CERTIFIED]"
-            f" evaluator_identity_source=self_declared {released}"
+            f" evaluator_identity_source=self_declared {released}",
+            # A code review saw the code. It says nothing of what is deployed.
+            "  - deployment_not_checked: this certifies the code. Whether it is deployed"
+            " was not checked.",
         ]
     elif state == "verified":
         assert said == [
@@ -2647,6 +2656,7 @@ def test_a_close_that_requires_no_walkthrough_binds_no_deployment(
         "required": "not_asked",
         "environment": "",
         "matches": {},
+        "shown": False,
     }
 
 
@@ -3038,6 +3048,9 @@ def test_a_landing_that_closes_its_item_and_one_without_an_item_say_the_same_fir
         )
         assert said[1].startswith("land (api): APPLIED_LOCALLY")
         assert "still open" not in str(said)
+        # What the close of its item is worth, as a close by hand prints it.
+        closed = [line for line in said if line.startswith(f"work land ({wid}): OK [")]
+        assert len(closed) == int(with_item)
         (group / "api/a.txt").write_text("content")
         _git(group / "api", "commit", "-qam", "back")
 
@@ -5145,6 +5158,12 @@ def test_a_close_that_rests_on_a_walkthrough_is_certified_only_where_it_shows_th
     assert _state(shown) == "certified" and _why(shown) == []
     matched = shown["certification"]["basis"]["deployment"]["matches"]
     assert matched["frontend"]["landed_commit"] == commit
+    assert shown["certification"]["basis"]["deployment"]["shown"]
+    assert not other["certification"]["basis"]["deployment"]["shown"]
+    assert work.deployment_said(shown["certification"]) == (
+        "deployment_shown: the walkthrough it rests on saw this running: api at"
+        f" {commit[:12]}."
+    )
     assert shown["deployment_matches"] == matched
 
 

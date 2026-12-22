@@ -8,6 +8,11 @@
 | `VERIFIED, not certified: <reason>` | The close decision passed and a part of that is missing. Each missing part is one line with the command that supplies it. |
 | `CLOSED-UNVERIFIED` | The decision did not pass and the item was closed anyway with `--unverified-close --reason ...`. |
 
+A certified close says one thing more: `deployment_shown`, with the commits the walkthrough saw
+running, or `deployment_not_checked`. The second is every close that rests on a code review. It says
+that the code was proved and reviewed, and not that it is deployed anywhere. With `--json` it is
+`decision.certification.basis.deployment.shown`.
+
 A flag such as `--require-walkthrough` or `--require-evaluator` decides only whether a missing part
 stops the close. It never makes a part hold.
 
