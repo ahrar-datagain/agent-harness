@@ -76,7 +76,8 @@ of the bundle. A bundle that an earlier version published is closed the same
 way by the first command that places or moves something, before anything links
 to it, and that command says so in one line. If the permission cannot be taken,
 nothing is placed (`skill_bundle_writable`). A copied skill stays its owner's to
-change. To delete a bundle by hand, run `chmod -R u+w` on its folder first.
+change. Nothing deletes a bundle: a link, a record or an open move of any agent
+can still need it. To delete one by hand, run `chmod -R u+w` on its folder first.
 
 Nothing published is ever replaced. Run the command again after an
 interruption and it finishes the work. Exit 3 means it refused: the tree holds
@@ -153,12 +154,6 @@ link` (`equal_unproven` in the document). A link's record holds its text, its
 owner and its inode number, and a link made later by hand can have all three.
 `record current` is said only where the record holds an identity that no other
 object can have, which today is a copied folder on Linux.
-
-The same listing names every bundle in the store and what still needs it: the
-installed release, links that lead into it, records that pin it and unfinished
-records. A bundle that an unfinished record names is in use, because both
-finishing and undoing that change read it. Nothing deletes a bundle today. A
-step that ever does must take its list from this listing.
 
 ## Skills on a machine with an installed release
 

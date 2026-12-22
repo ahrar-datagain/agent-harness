@@ -1192,7 +1192,7 @@ def test_a_newer_release_installed_while_a_move_is_open(
         newer.root / "skills/example"  # type: ignore[operator]
     )
 
-    # An open one is closed by the bundle its receipt names, which is still there.
+    # An open one is closed as it stands, on the bundle its receipt names.
     closed = run(world, home, direction="close", reference=newer)
     assert {step.action for step in closed.steps} == {"closed"}
     assert os.readlink(home.skills_dir / "second") == str(world.root / "skills/second")
@@ -1207,70 +1207,6 @@ def test_a_newer_release_installed_while_a_move_is_open(
     )
     assert repaired.ok
     assert os.readlink(home.skills_dir / "second") == str(newer.root / "skills/second")
-
-
-def test_a_bundle_named_by_an_unfinished_receipt_counts_as_in_use(
-    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """What a later pruning step must read before it takes any bundle away."""
-    home, away = world.home("linked"), world.home("not-listed")
-    world.from_checkout(home)
-    world.from_checkout(away)
-
-    def uses(*homes: skills.Home) -> dict[str, tuple[bool, int, int, int, bool]]:
-        result = placements.inventory(
-            homes,
-            state_dir=world.state,
-            release_state_dir=records(world),
-            store=world.store,
-            reference=world.reference,
-            installed=world.pin,
-        )
-        assert result.bundles_reason is None and result.bundles_certain
-        return {
-            use.release_id: (
-                use.installed,
-                use.links,
-                use.receipts,
-                use.pending,
-                use.in_use,
-            )
-            for use in result.bundles or ()
-        }
-
-    assert uses(home) == {world.pin: (True, 0, 0, 0, True)}
-    newer = next_release(world, tmp_path)
-    assert newer.release_id is not None
-    assert uses(home)[newer.release_id] == (False, 0, 0, 0, False)
-
-    # Stopped before the exchange: no link leads into the bundle yet. Only the receipt names it.
-    with monkeypatch.context() as patch:
-        failing(patch, install, "publish", 1)
-        run(world, home, reference=newer, names={"example"})
-    assert uses(home)[newer.release_id] == (False, 0, 0, 1, True)
-    # The receipts are read from their one folder, whichever homes are listed.
-    assert uses(away)[newer.release_id] == (False, 0, 0, 1, True)
-    run(world, home, direction="undo", names={"example"})
-    assert uses(home)[newer.release_id] == (False, 0, 0, 0, False)
-
-    # Open: the link and the unfinished receipt both need it.
-    run(world, home, reference=newer, names={"example"})
-    assert uses(home)[newer.release_id] == (False, 1, 0, 1, True)
-    assert uses(away)[newer.release_id] == (False, 0, 0, 1, True)
-    run(world, home, direction="close", names={"example"})
-    assert uses(home)[newer.release_id] == (False, 1, 1, 0, True)
-
-    # A receipt that cannot be read may name any bundle: the listing says it is not certain.
-    pair(world, home, "example")[1].receipt.write_text("{")
-    unsure = placements.inventory(
-        [home],
-        state_dir=world.state,
-        release_state_dir=records(world),
-        store=world.store,
-        reference=world.reference,
-    )
-    assert not unsure.bundles_certain
-    assert unsure.to_dict(str, str)["bundles"]["certain"] is False  # type: ignore[index]
 
 
 def test_open_moves_are_counted_with_the_time_of_the_oldest(world: World) -> None:

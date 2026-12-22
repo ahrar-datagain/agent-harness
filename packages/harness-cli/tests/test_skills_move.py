@@ -709,39 +709,17 @@ def test_a_placement_keeps_its_kind_whatever_the_home_option_says(
     assert (folder / "second").is_dir() and not (folder / "second").is_symlink()
 
 
-def test_the_inventory_names_each_bundle_and_what_still_needs_it(
+def test_a_close_names_the_record_that_it_cannot_read(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agent(home, "claude")
     from_checkout(capsys)
-    first = release(tmp_path, REV_A)
-    assert (
-        run(capsys, "skills", "move", "--accept-links", "--all", "--skill", "second")[0]
-        == 0
-    )
-    # A newer release is installed while that move is not closed.
-    second = release(tmp_path, REV_B, "Text of the next release.")
-
-    code, out, _ = run(capsys, "skills", "inventory")
-    lines = out.splitlines()
-    at = lines.index("Bundles in the store: 2.")
-    assert code == 0 and sorted(lines[at + 1 : -1]) == sorted(
-        [
-            # Its link leads there, and finishing or undoing the move reads it.
-            f"  {first[:12]}  in use: 1 link, 1 unfinished record",
-            f"  {second[:12]}  in use: the installed release",
-        ]
-    )
+    release(tmp_path, REV_A)
+    only = ("--all", "--skill", "second")
+    assert run(capsys, "skills", "move", "--accept-links", *only)[0] == 0
     document = json.loads(run(capsys, "skills", "inventory", "--json")[1])
-    assert document["bundles"]["certain"] is True
-    assert {
-        use["release_id"]: (use["installed"], use["pending"], use["in_use"])
-        for use in document["bundles"]["listed"]
-    } == {first: (False, 1, True), second: (True, 0, True)}
-    assert document["open_moves"]["count"] == 1
+    assert document["open_moves"]["count"] == 1 and "bundles" not in document
 
-    # A record that cannot be read: the move says which file, and the listing
-    # no longer vouches for "not in use".
     _, new = receipts(folders(home)["claude"], "second")
     new.receipt.write_text("{")
     code, out, _ = run(capsys, "skills", "move", "--all", "--close")
@@ -751,11 +729,6 @@ def test_the_inventory_names_each_bundle_and_what_still_needs_it(
         f"~/.local/state/agent-harness/skills-release/{new.key}/receipt.json. "
         "Delete that file and run harness doctor for the next step. [skill_receipt_invalid]"
     ) in out
-    code, out, _ = run(capsys, "skills", "inventory")
-    assert (
-        "Something could not be read, so a bundle shown as not in use may still be needed."
-        in out
-    )
 
 
 def test_every_way_to_the_moves_lock_starts_at_a_command_a_person_types() -> None:

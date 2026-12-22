@@ -383,17 +383,6 @@ def records_dir(config: paths.HarnessPaths, root: Path) -> Path:
     return config.skills_dir
 
 
-def installed_id(config: paths.HarnessPaths, store: Store) -> str | None:
-    """The digest the installed release's record names, without reading the bundle. None if unknown."""
-    revision = installation.installed(config).revision
-    if revision is None:
-        return None
-    try:
-        return recorded(store, revision)
-    except HarnessError:
-        return None
-
-
 def candidate(source: Path, pin: str) -> Reference:
     """A tree to compare with before it is installed, verified exactly as `emit` verifies its source."""
     root = source.resolve()

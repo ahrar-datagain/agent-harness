@@ -9,9 +9,6 @@ for placements made from an installed release. A placement can have a receipt
 in both only while it is being moved from the first kind to the second, and
 `phase` reads from the two where that move stands.
 
-The same pass says which bundles in the store are needed. A step that prunes
-bundles takes its list from `Inventory.bundles` and from nowhere else.
-
 Where a link leads is the system's answer and is never worked out here. One
 look through the link says what is there, or why nothing can be reached. A
 folder is compared only after it was reached again without following any
@@ -243,39 +240,6 @@ class Placement:
 
 
 @dataclass(frozen=True)
-class BundleUse:
-    """One bundle's place in the store and everything known to need it."""
-
-    release_id: str
-    installed: bool
-    # Links in the listed homes that lead into it.
-    links: int
-    # Settled receipts that need it, whichever homes are listed: a release
-    # receipt that pins it, and any receipt whose link leads into it.
-    receipts: int
-    # Unfinished receipts that name it: a placement in flight, or a move not yet
-    # closed, whose way on and way back both need the bundle.
-    pending: int
-    # False where that name in the store is a link or a file: no bundle at all.
-    folder: bool = True
-
-    @property
-    def in_use(self) -> bool:
-        return self.installed or bool(self.links or self.receipts or self.pending)
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "release_id": self.release_id,
-            "installed": self.installed,
-            "links": self.links,
-            "receipts": self.receipts,
-            "pending": self.pending,
-            "folder": self.folder,
-            "in_use": self.in_use,
-        }
-
-
-@dataclass(frozen=True)
 class HomeView:
     home: Home
     state: HomeState
@@ -311,12 +275,6 @@ class Inventory:
     records_read: int | None = None
     # Why the receipts of placements made from a release could not be read.
     release_records_reason: str | None = None
-    # Every bundle's name in the store. None where only the release's skills were asked about.
-    bundles: tuple[BundleUse, ...] | None = None
-    bundles_reason: str | None = None
-    # False when a receipt, a folder of receipts or a home could not be read:
-    # a bundle listed as not in use may then still be needed.
-    bundles_certain: bool = True
 
     @property
     def open_moves(self) -> tuple[int, float | None]:
@@ -348,13 +306,6 @@ class Inventory:
                 ),
             },
             "open_moves": {"count": count, "oldest": stamp(oldest)},
-            "bundles": None
-            if self.bundles is None
-            else {
-                "reason": self.bundles_reason,
-                "certain": self.bundles_certain,
-                "listed": [use.to_dict() for use in self.bundles],
-            },
             "census": None
             if self.entries_listed is None
             else {
@@ -683,11 +634,8 @@ class _Survey:
 
     # --- what the system is asked ----------------------------------------------------------------------------------
 
-    def finds(self, fd: int | None, folder: Path, piece: str) -> Identity | None:
-        """The folder the system finds for a piece of a link's text, from the link's own folder.
-
-        ``fd`` is that folder, open. A piece that starts at the root needs none.
-        """
+    def finds(self, fd: int, folder: Path, piece: str) -> Identity | None:
+        """The folder the system finds for a piece of a link's text, from the link's own folder."""
         key = (None if piece.startswith("/") else folder, piece)
         if key not in self.found:
             try:
@@ -1065,88 +1013,6 @@ class _Survey:
             moved_at,
         )
 
-    # --- what still needs a bundle --------------------------------------------------------------------------------
-
-    def names_bundle(self, target: str, name: str) -> str | None:
-        """The bundle a recorded link leads into, by its text: the store's folder for it, however the text gets there.
-
-        The harness writes a text from the root. One that starts elsewhere
-        belongs to a folder a receipt does not name, and is no text of ours.
-        """
-        names = _names(target)
-        if (
-            not target.startswith("/")
-            or not _own_form(target, name)
-            or len(names) < 3
-            or not DIGEST.fullmatch(names[-3])
-        ):
-            return None
-        store = self.store_at()
-        found = self.finds(None, Path("/"), _without(target, 3))
-        return names[-3] if store is not None and store == found else None
-
-    def needed(self, record: Receipt, pins: bool) -> set[str]:
-        """Every bundle a receipt needs: the one it pins, the one its link leads
-        into and, while it is unfinished, what going back would restore.
-
-        ``pins``: the receipt was made from a release. One made from a checkout
-        carries that checkout's digest, which names no bundle even when equal.
-        """
-        ids = {record.release_id} if pins else set[str]()
-        targets = [record.identity.target]
-        plan = record.pending
-        if plan is not None:
-            if pins and plan.previous_pin is not None:
-                ids.add(plan.previous_pin)
-            for earlier in (plan.old, plan.previous_identity):
-                if earlier is not None:
-                    targets.append(earlier.target)
-        for target in targets:
-            found = self.names_bundle(target, record.skill) if target else None
-            if found is not None:
-                ids.add(found)
-        return ids
-
-    def uses(
-        self, rows: Sequence[Placement], installed: str | None
-    ) -> tuple[tuple[BundleUse, ...], str | None]:
-        """Each bundle in the store with what needs it. One listing of the store."""
-        try:
-            with (
-                tree.directory(self.store.releases, owned=True) as fd,
-                os.scandir(fd) as found,
-            ):
-                folders = {
-                    entry.name: entry.is_dir(follow_symlinks=False)
-                    for entry in found
-                    if DIGEST.fullmatch(entry.name)
-                }
-        except FileNotFoundError:
-            return (), None
-        except HarnessError as failure:
-            return (), failure.code
-        except OSError:
-            return (), "skill_tree_unreadable"
-        links = Counter(row.release_id for row in rows if row.release_id)
-        settled: Counter[str] = Counter()
-        pending: Counter[str] = Counter()
-        for records, pins in ((self.records, False), (self.release_records, True)):
-            for record in (records.index or {}).values():
-                (pending if record.pending else settled).update(
-                    self.needed(record, pins)
-                )
-        return tuple(
-            BundleUse(
-                name,
-                name == installed,
-                links[name],
-                settled[name],
-                pending[name],
-                folders[name],
-            )
-            for name in sorted(folders)
-        ), None
-
 
 def inventory(
     homes: Sequence[Home],
@@ -1155,7 +1021,6 @@ def inventory(
     store: bundle.Store,
     reference: bundle.Reference,
     release_state_dir: Path | None = None,
-    installed: str | None = None,
     census: bool = True,
 ) -> Inventory:
     """List every placement of every known skill in the given homes, changing nothing.
@@ -1174,10 +1039,7 @@ def inventory(
     that a later release dropped: that folder holds one for each placement the
     harness made from a release and nothing else. So the work is that of the
     release's skills and of those placements, whatever else lies in a home.
-    Nothing else is named or counted then, and the store is not listed.
-
-    ``installed`` is the digest of the installed release's bundle when the
-    reference is another tree. It only marks that bundle as in use.
+    Nothing else is named or counted then.
     """
     both = (
         _Records(state_dir, whole=census),
@@ -1202,8 +1064,6 @@ def inventory(
     views: list[HomeView] = []
     rows: list[Placement] = []
     listed = 0
-    uses: tuple[BundleUse, ...] | None = None
-    uses_reason: str | None = None
     try:
         for position, (home, folder, issue) in enumerate(located):
             if folder is None:
@@ -1275,10 +1135,6 @@ def inventory(
                 views.append(
                     HomeView(home, "ok", None, len(names), len(entries) - named, folder)
                 )
-        if census:
-            if installed is None and reference.source == "installed":
-                installed = reference.release_id
-            uses, uses_reason = survey.uses(rows, installed)
     finally:
         survey.close()
     hashed = sum(visit.hashed_files for visit in survey.visits.values())
@@ -1291,9 +1147,4 @@ def inventory(
         listed if census else None,
         both[0].read + both[1].read if census else None,
         both[1].reason,
-        uses,
-        uses_reason,
-        uses_reason is None
-        and all(records.index is not None and not records.unread for records in both)
-        and all(view.state != "unreadable" for view in views),
     )

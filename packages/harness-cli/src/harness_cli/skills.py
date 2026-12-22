@@ -2047,9 +2047,6 @@ def _listing(args: argparse.Namespace) -> int:
         release_state_dir=config.skill_release_records_dir,
         store=store,
         reference=found,
-        installed=None
-        if found.source == "installed"
-        else bundle.installed_id(config, store),
     )
     # The key that names an outside path is created on first use. Never create it here.
     shown = _Shown(config.roots(), scanner.display)
@@ -2129,36 +2126,11 @@ def _listing(args: argparse.Namespace) -> int:
     if pin:
         same = sum(1 for row in result.placements if row.match == "match")
         print(f"{same} of {total} match what they were compared with.")
-    if result.bundles_reason:
-        print(f"The bundle store could not be read. [{result.bundles_reason}]")
-    elif result.bundles:
-        count = len(result.bundles)
-        print(f"Bundles in the store: {count}.")
-        for use in result.bundles:
-            needs = [
-                *(["the installed release"] if use.installed else []),
-                *_counted(use.links, "link"),
-                *_counted(use.receipts, "record"),
-                *_counted(use.pending, "unfinished record"),
-            ]
-            print(
-                f"  {use.release_id[:12]}  "
-                + ("in use: " + ", ".join(needs) if needs else "not in use")
-                + ("" if use.folder else ". It is not a folder, so it is no bundle")
-            )
-        if not result.bundles_certain:
-            print(
-                "Something could not be read, so a bundle shown as not in use may still be needed."
-            )
     print(
         f"This listing looked at {result.entries_listed} entries in the agents' folders "
         f"and read {result.records_read} installation records."
     )
     return 0
-
-
-def _counted(count: int, what: str) -> list[str]:
-    return [f"{count} {what}{'s' if count != 1 else ''}"] if count else []
 
 
 def _move(args: argparse.Namespace) -> int:
