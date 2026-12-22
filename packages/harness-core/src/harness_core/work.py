@@ -1425,7 +1425,7 @@ def _identified(actor: radar.Actor) -> radar.Actor:
 
     A caller with no usable ID (`_usable_id`) acts on no work item and starts none, with or without the
     override. Every command that acts on an item as someone begins here: the two starts, the check, the
-    hand-in, the contract, the proof and the two closes. Each goes on with the caller this returns, so an
+    hand-in, the contract, the proof, the waiver and the two closes. Each goes on with the caller this returns, so an
     ID is never stored empty, padded or unreadable: not as an owner, a submitter, a contract's author or a
     prover, and not as the author of a receipt an item can later rest on. `sync_work` is not one of them:
     it sends what every owner queued and stores no caller. The code is its own: the override does not help
@@ -4325,7 +4325,6 @@ def _validate_reference_uri(kind: str, uri: str) -> tuple[str, str]:
 
 # What an approver's refusal says. Error text carries tokens only: a script reads the
 # token, and `approver_remedy` gives a person the sentence.
-_NO_THREAD: Final = "a_caller_without_a_thread_id"
 _APPROVER_REMEDY: Final = {
     "approver": "a_thread_that_has_not_worked_on_this_item_in_any_role",
     "qualifies": "a_reviewer_or_evaluator_that_only_judged_it_or_another_lead",
@@ -4370,17 +4369,12 @@ def approver_remedy(error: HarnessError) -> str:
         )
         changed = f"{subject}: this change {what}{classes}. "
     roles = str(error.detail.get("caller_roles") or "")
-    if roles:
-        was = (
-            "This caller is recorded on this item, now or earlier, under one of its IDs,"
-            f" as: {roles.replace('.', ', ')}."
-        )
-    else:
-        was = (
-            "This caller has no thread ID."
-            if error.detail.get("caller_was") == _NO_THREAD
-            else ""
-        )
+    was = (
+        "This caller is recorded on this item, now or earlier, under one of its IDs,"
+        f" as: {roles.replace('.', ', ')}."
+        if roles
+        else ""
+    )
     return (
         f"{changed}{was} A waiver or a weaker contract needs a thread that has not worked on this"
         " item in any role: the group's reviewer, an evaluator that only judged it, or"
@@ -4462,11 +4456,10 @@ def _approver_conflict(
     """Why this caller cannot approve a waiver or a weaker contract for the item. Empty when it can.
 
     The approver has had no hand in the item under any ID, in any role
-    (`_item_parties`): the same set whose passes clear nothing for the item.
+    (`_item_parties`): the same set whose passes clear nothing for the item. Its IDs are
+    read as every command reads them. A caller without one is refused.
     """
-    ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
-    if not ids:
-        return {"caller_was": _NO_THREAD, **_APPROVER_REMEDY}
+    ids = _ids_of(_identified(actor))
     roles = sorted(
         {role for thread, role in _hands(_item_parties(conn, wid)) if thread in ids}
     )
@@ -5455,6 +5448,7 @@ def grant_waiver(
     Free-text `--approved-by` NEVER authorizes a waiver from a thread that has worked on the
     item in any role; waivers are also excluded from `certified=True` completion status.
     """
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_label = approved_by.strip()

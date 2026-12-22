@@ -376,7 +376,7 @@ def test_another_thread_is_refused_on_an_open_item(env: Env, command: str) -> No
 
 @pytest.mark.parametrize("override", [False, True], ids=["plain", "with_the_override"])
 @pytest.mark.parametrize("state", ["open", "closed", "with_no_owner"])
-@pytest.mark.parametrize("command", WITH_OVERRIDE)
+@pytest.mark.parametrize("command", CHANGING)
 def test_a_caller_without_a_thread_id_changes_no_item(
     env: Env, command: str, state: str, override: bool
 ) -> None:
@@ -406,7 +406,7 @@ NOT_AN_ID = {
 }
 
 
-@pytest.mark.parametrize("command", ["start", *WITH_OVERRIDE])
+@pytest.mark.parametrize("command", ["start", *CHANGING])
 def test_an_id_of_characters_nobody_can_see_is_no_id_in_any_command(
     env: Env, command: str
 ) -> None:
@@ -512,15 +512,6 @@ def test_who_is_let_in_and_who_is_recorded_never_disagree(
     else:
         _run(env, command, SOMEONE_ELSE, work_id)
         assert _overrides(env, work_id) == []
-
-
-@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
-def test_a_waiver_asked_for_as_a_partys_own_is_refused_to_a_caller_without_a_thread_id(
-    env: Env, closed: bool
-) -> None:
-    _refused(
-        env, "waive_as_a_party", NOBODY, _item(env, "waive_as_a_party", closed=closed)
-    )
 
 
 @pytest.mark.parametrize(

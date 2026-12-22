@@ -1408,8 +1408,45 @@ def test_the_approver_check_reads_once_however_many_ids_are_recorded(
     # Any of the thousand has a hand in the item, under whichever ID it comes back.
     with pytest.raises(HarnessError, match="self_waiver_rejected"):
         _approve(cfg, tmp_path, radar.Actor("alias-999", "codex", True), wid, "waive")
-    with pytest.raises(HarnessError, match="self_waiver_rejected"):
+    with pytest.raises(HarnessError, match="work_caller_unidentified"):
         _approve(cfg, tmp_path, radar.Actor("", "codex", False), wid, "waive")
+
+
+@pytest.mark.parametrize("action", ["waive", "weaken"])
+@pytest.mark.parametrize(
+    "typed, refused",
+    [
+        ("owner ", ""),
+        ("\towner\n", ""),
+        ("owner\u200b", "work_caller_unidentified"),
+        ("own\u200ber", "work_caller_unidentified"),
+        ("\ufeffowner", "work_caller_unidentified"),
+    ],
+    ids=["a_space", "a_tab_and_a_line", "unseen_after", "unseen_inside", "byte_order"],
+)
+def test_an_owner_is_the_owner_however_its_id_is_spelled(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    action: str,
+    typed: str,
+    refused: str,
+) -> None:
+    wid = _approval_item(cfg, tmp_path, "owner", radar.Actor("owner", "codex", True))
+
+    def waivers() -> list[str]:
+        with work.open_db(cfg, tmp_path) as db:
+            assert db is not None
+            return [r[0] for r in db.execute("SELECT approved_by FROM proof_waivers")]
+
+    with pytest.raises(HarnessError) as said:
+        _approve(cfg, tmp_path, radar.Actor(typed, "codex", True), wid, action)
+    assert said.value.code == (refused or _REFUSAL[action])
+    assert waivers() == []
+    # A thread that has not worked on the item approves, and is recorded as it is read.
+    padded = radar.Actor(" lead ", "claude", True)
+    assert _approve(cfg, tmp_path, padded, wid, action)
+    assert waivers() == (["lead"] if action == "waive" else [])
 
 
 _TOTALS = {
