@@ -259,7 +259,7 @@ def test_run_part_rejects_drift_and_failed_protocol(project: Path, change: str) 
 
 
 def test_partition_covers_many_ids_and_separates_browser_groups() -> None:
-    from harness_core.pytest_parts import assign
+    from harness_core.pytest_parts import assign, split
 
     for size in (1, 1000, 10592):
         nodes = [f"test_data.py::test_case[{i}]" for i in range(size)]
@@ -267,6 +267,10 @@ def test_partition_covers_many_ids_and_separates_browser_groups() -> None:
         nodes += [f"{file}::test_{i}" for i in range(3) for file in files]
         assigned = assign(nodes, set(), files, 4)
         assert assign(list(reversed(nodes)), set(), files, 4) == assigned
+        named = split(nodes, set(), files, 4)
+        assert assigned == [
+            [hashlib.sha256(n.encode()).hexdigest() for n in group] for group in named
+        ]
         assert sorted(k for group in assigned for k in group) == sorted(
             hashlib.sha256(n.encode()).hexdigest() for n in nodes
         )

@@ -81,7 +81,7 @@ def _selection(raw: Row) -> list[str]:
     return sorted(paths)
 
 
-def assign(
+def split(
     nodes: list[str],
     whole: set[str],
     separate: list[str],
@@ -97,7 +97,7 @@ def assign(
     together = whole.union(separate)
     for node in sorted(nodes):
         path = node.partition("::")[0]
-        groups.setdefault(path if path in together else node, []).append(_key(node))
+        groups.setdefault(path if path in together else node, []).append(node)
     _require(set(separate) <= groups.keys(), "Missing separate file")
     parts: list[list[str]] = [[] for _ in range(min(count, len(groups)))]
     for i, path in enumerate(separate):
@@ -109,6 +109,18 @@ def assign(
         parts[i].extend(group)
         heapreplace(heap, (len(parts[i]), i))
     return parts
+
+
+def assign(
+    nodes: list[str],
+    whole: set[str],
+    separate: list[str],
+    count: int,
+) -> list[list[str]]:
+    """The same parts with keys in place of the names."""
+    return [
+        [_key(node) for node in part] for part in split(nodes, whole, separate, count)
+    ]
 
 
 def _outcome(phases: list[str]) -> str:
