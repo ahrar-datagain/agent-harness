@@ -1,0 +1,256 @@
+"""Which repositories of a workspace are landed in, cleaned up and listed.
+
+A submodule is a part of the repository that names it. A repository that only lies below
+another one is its own, and a landing says so where both can be meant.
+"""
+
+import json
+import shlex
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+import harness_cli
+from harness_core import gc, land, parity, paths, radar, unit_board, verify
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+LINE = "refs/remotes/origin/main"
+ACTOR = radar.Actor("writer", "codex", True)
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "protocol.file.allow=always", *args],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    ).stdout.strip()
+
+
+def commit(repo: Path, path: str, value: str) -> str:
+    (repo / path).write_text(value + "\n")
+    git(repo, "add", "--", path)
+    git(repo, "commit", "-qm", f"{path} {value}")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def init(repo: Path) -> Path:
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "user@example.org")
+    git(repo, "config", "user.name", "Writer")
+    commit(repo, "a.py", "A = 1")
+    return repo
+
+
+@pytest.fixture
+def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "writer")
+    return paths.resolve()
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return init(tmp_path / "root")
+
+
+def below(root: Path, shape: str) -> Path:
+    """Another repository below the root, in one of the shapes that people have."""
+    comp = init(root.parent / "source")
+    at = root / ("libs/comp" if shape == "deeper submodule" else "comp")
+    if shape == "clone":
+        git(root, "clone", "-q", str(comp), "comp")
+        (root / ".git/info/exclude").write_text("/comp\n")
+    else:
+        if shape == "older submodule":
+            git(root, "clone", "-q", str(comp), "comp")
+        git(root, "submodule", "add", "-q", str(comp), str(at.relative_to(root)))
+        git(root, "commit", "-qm", "component")
+        assert (at / ".git").is_dir() == (shape == "older submodule")
+    git(at, "config", "user.email", "user@example.org")
+    git(at, "config", "user.name", "Writer")
+    return at
+
+
+def topic(repo: Path, name: str = "topic") -> Path:
+    """A branch with one commit, in a checkout beside the root."""
+    checkout = repo.parent / f"task-{repo.name}-{name}"
+    if repo.parent.name == "root":
+        checkout = repo.parent.parent / checkout.name
+    git(repo, "worktree", "add", "-qb", name, str(checkout))
+    commit(checkout, f"{name}.py", "X = 1")
+    return checkout
+
+
+SHAPES = ["new submodule", "older submodule", "deeper submodule", "clone"]
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_root_with_another_repository_below_it_is_landed_in(
+    cfg: paths.HarnessPaths, root: Path, shape: str
+) -> None:
+    below(root, shape)
+    task = topic(root)
+    if shape != "clone":
+        git(task, "submodule", "update", "-q", "--init")
+    # Neither the branch nor its folder needs the name of the repository.
+    preview = land.land_branch(cfg, root, ACTOR, str(task))
+    assert preview["verdict"] == "READY" and preview["repo"] == "root", preview
+    named = land.land_branch(cfg, root, ACTOR, "topic", repo_rel="root")
+    assert named["verdict"] == "READY", named
+    report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+    assert report["applied"] and (root / "topic.py").exists(), report
+    if shape != "clone":
+        # Commits can be in the submodule of that checkout alone. Git keeps it.
+        remove = shlex.join(["git", "-C", str(root), "worktree", "remove", "--force"])
+        said = report["apply_error"]
+        assert not report["ok"] and said == (
+            f"Applied locally. The source is still here: {str(task)!r} has submodules"
+            " with stores of their own, and Git removes no such checkout by itself. Push"
+            f" the commits that are only there, then run `{remove} {task}`. Then run the"
+            " same landing again."
+        )
+        subprocess.run(shlex.split(said.split("`")[1]), check=True, timeout=20)
+        report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+    assert report["ok"] and not task.exists(), report
+    assert not git(root, "branch", "--list", "topic")
+    # Its source is gone, and the same landing still knows where it was.
+    again = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+    assert again["verdict"] == "ALREADY_APPLIED" and again["ok"], again
+
+
+def test_a_submodule_is_looked_after_in_the_repository_that_names_it(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    comp = below(root, "new submodule")
+    git(root, "remote", "add", "origin", str(root.parent / "offline"))
+    git(root, "update-ref", LINE, "HEAD")
+    (root / ".harness.toml").write_text('[parity.repos]\ncomp = "origin/main"\n')
+    git(root, "add", ".harness.toml")
+    git(root, "commit", "-qm", "settings")
+    git(root, "update-ref", LINE, "HEAD")
+    snap = parity.leftovers_snapshot(cfg, root)
+    # A setting for a submodule stays a valid one.
+    assert [r["path"] for r in snap["repos"]] == [str(root)] and snap["ready"], snap
+    assert land.fast_forward(cfg, root)["verdict"] == "UP_TO_DATE"
+    cleaned = gc.cleanup_worktrees_and_branches(root, config=cfg, apply=True)
+    assert cleaned["issues"] == []
+    board = unit_board.observe(cfg, root, now=int(time.time()))
+    assert [repo["warnings"] for repo in board["repos"]] == [[]], board
+    refused = land.land_branch(cfg, root, ACTOR, "main", repo_rel="comp")
+    assert (refused["verdict"], refused["code"]) == ("BLOCKED", "repo_is_submodule")
+    assert refused["apply_error"] == (
+        "comp is a submodule of root and a part of it. Land its commits in its own"
+        " repository, then land the commit that moves the pointer in this one."
+    )
+    # A path in it still belongs to it.
+    assert radar.discover_repos(root) == [root, comp]
+    (comp / "a.py").write_text("A = 2\n")
+    checked = verify.verify_changed(cfg, root, ACTOR, ["comp/a.py"], run_tests=False)
+    assert checked["ok"], checked
+
+
+@pytest.mark.parametrize("where", ["root", "comp", "both"])
+def test_without_a_name_the_root_is_meant_only_where_the_source_is_there_alone(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: str,
+) -> None:
+    comp = below(root, "clone")
+    for repo in (root, comp):
+        if where in (repo.name, "both"):
+            topic(repo)
+    before = [git(repo, "rev-parse", "HEAD") for repo in (root, comp)]
+    monkeypatch.chdir(root)
+    typed = ["land", "topic", "--apply", "--keep", "--workspace", str(root)]
+    capsys.readouterr()
+    status = harness_cli.main(typed)
+    said = capsys.readouterr().out
+    moved = [git(repo, "rev-parse", "HEAD") for repo in (root, comp)]
+    if where == "root":
+        assert status == 0 and moved[0] != before[0] and moved[1] == before[1], said
+        return
+    assert status == 3 and moved == before
+    if where == "both":
+        assert said == (
+            "root BLOCKED 'topic' is in root, comp, and a landing is of one. Name it"
+            " with `--repo=root` or `--repo=comp`.\n"
+        )
+    else:
+        command = shlex.join(["harness", "land", "--repo=comp", *typed[1:]])
+        assert said == (
+            "root BLOCKED 'topic' is in comp, and not in root. Name it with"
+            f" `--repo=comp`.\nTo land it there: `{command}`.\n"
+        )
+    assert harness_cli.main([*typed, "--json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["code"] == "repo_required" and not report["applied"]
+    assert report["repos"] == (["root", "comp"] if where == "both" else ["comp"])
+    if where == "comp":
+        assert harness_cli.main(shlex.split(report["next_command"])[1:]) == 0
+        assert (comp / "topic.py").exists() and not (root / "topic.py").exists()
+
+
+def test_a_plain_folder_asks_for_the_name_and_says_which_there_are(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    folder = tmp_path / "group"
+    folder.mkdir()
+    for name in ("api", "web"):
+        git(init(folder / name), "branch", "topic")
+    for report in (
+        land.land_branch(cfg, folder, ACTOR, "topic"),
+        land.fast_forward(cfg, folder),
+    ):
+        assert (report["verdict"], report["code"]) == ("BLOCKED", "repo_required")
+        assert report["apply_error"] == (
+            "This folder has several repositories: api, web. Name it with `--repo=api`"
+            " or `--repo=web`."
+        )
+
+
+def test_the_list_of_members_costs_one_call_and_a_choice_one_for_each_store(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    commit(root, "b.py", "B = 1")
+    git(root, "branch", "topic")
+    empty = init(root.parent / "empty")
+    head = git(root, "rev-parse", "HEAD")
+    counts: list[tuple[int, int, int]] = []
+    for size in (1, 50):
+        for n in range(size):
+            part = root / f"part-{size}-{n}"
+            part.mkdir()
+            (part / ".git").write_text(f"gitdir: ../.git/modules/{part.name}\n")
+            entry = f"160000,{head},{part.name}"
+            git(root, "update-index", "--add", "--cacheinfo", entry)
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+            assert parity.members(root) == [root]
+            listed = started.call_count
+            assert land._resolve_target_repo(  # pyright: ignore[reportPrivateUsage]
+                cfg, root, "", "topic"
+            ) == (root, "root")
+            alone = started.call_count - listed
+        clones = [root / f"clone-{size}-{n}" for n in range(size)]
+        for clone in clones:
+            shutil.copytree(empty, clone)
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+            assert land._resolve_target_repo(  # pyright: ignore[reportPrivateUsage]
+                cfg, root, "", "topic"
+            ) == (root, "root")
+            chosen = started.call_count
+        counts.append((listed, alone, chosen))
+        for clone in clones:
+            shutil.rmtree(clone)
+    print("Git processes: members, no choice, a choice", counts)
+    # One list of the index. Where there is a choice, one question to the root and each.
+    assert counts == [(1, 1, 1 + 2), (1, 1, 1 + 51)]

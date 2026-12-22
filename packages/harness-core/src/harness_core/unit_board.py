@@ -949,7 +949,7 @@ def observe(
     board = _Board(int(time.time()) if now is None else now)
     try:
         ws = radar.canonical_workspace(parity.checked_workspace(workspace))
-        repos = radar.discover_repos(ws)
+        repos = parity.members(ws)
         settings = parity.policy(ws)
     except _READ_ERRORS as exc:
         board.issue(

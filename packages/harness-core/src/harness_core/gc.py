@@ -474,6 +474,8 @@ def cleanup_worktrees_and_branches(
                     ):
                         wt = {**wt, "retained_paths": contents[1]}
                         reason = "ignored_or_dirty_content"
+                    elif not missing and parity.holds_submodules(path):
+                        reason = "holds_submodules"
                     elif parity.read(
                         root, "rev-parse", "HEAD" if landed else repo["line"]
                     ).decode().strip() != (

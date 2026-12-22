@@ -118,6 +118,16 @@ local branch or its linked checkout. Cleanup is the default. `--cleanup`
 remains accepted. Use `--keep` to land the committed work while its author
 continues in the source checkout.
 
+A submodule is a part of the repository whose index names it. It is not landed in,
+cleaned up or listed by itself, whatever its `.git` looks like, and `--repo` refuses it
+with the reason. Paths in it still belong to it for `verify`, claims and reviews. A
+repository that only lies below another one is its own. Where the workspace is a
+repository itself, a landing without `--repo` means that one if the source is there and
+in no repository below it. A source that is only below is refused with the command that
+lands it there, and one that is in several is refused with all their names. Each
+repository below the workspace is asked once for this. `--ff-only --apply` without
+`--repo` means the workspace.
+
 A behind root catches up by fast-forward if the update leaves local edits intact. Use
 `harness land --ff-only --apply` to catch up without a source. Resolve
 divergence, staged edits and operations in progress before applying. Other
@@ -156,6 +166,9 @@ landing says `APPLIED`, its verdict is `APPLIED_INCOMPLETE`, it names the first
 thing that is left with the way on, and exits 3.
 A landing moves the pointer of a submodule and leaves the submodule's files as
 they are. It prints the `git submodule update` command that brings them along.
+A source checkout whose submodules were initialised stays after the landing: commits
+can be in those submodules alone, and Git does not remove such a checkout by itself.
+The landing prints the command that does.
 `--ff-only --apply` answers `FAST_FORWARDED` in these cases, and exits 3 too.
 
 Where the root is decides the answer, never how the merge ended. If Git cannot say

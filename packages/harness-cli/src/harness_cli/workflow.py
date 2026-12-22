@@ -1200,7 +1200,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "--repo",
         default="",
-        help="Sub-repository name or relative path (required for multi-repo workspaces).",
+        help="Sub-repository name or relative path (required where more than one can be meant).",
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
@@ -1370,6 +1370,9 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         )
         if elsewhere := _judged_elsewhere(args_list, opts, report):
             report["reasons"].extend(elsewhere)
+        if len(only := report.get("repos", [])) == 1:
+            named = ["harness", "land", f"--repo={only[0]}", *args_list]
+            report["next_command"] = shlex.join(named)
         again = bool(report.get("already_applied"))
         if (report["applied"] or again) and not opts.json:
             # Said before anything else is tried: nothing that follows can take it back.
@@ -1409,6 +1412,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             _print_finished(report)
         else:
             print(f"{report['repo']} {report['verdict']} {report['apply_error']}")
+            if report.get("next_command"):
+                print(f"To land it there: `{report['next_command']}`.")
             if report["push_command"]:
                 print(report["push_command"])
         return 0 if report["ok"] else 3

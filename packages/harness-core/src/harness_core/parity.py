@@ -169,6 +169,15 @@ def registration(checkout: Path) -> str:
     return f"{written.st_ino}-{written.st_mtime_ns}"
 
 
+def holds_submodules(checkout: Path) -> bool:
+    """Whether Git keeps stores of submodules for this linked checkout.
+
+    They go when it goes, with every commit that is only there. So Git removes no such
+    checkout, unless it is told to with --force.
+    """
+    return (_pointer(checkout / ".git", prefix="gitdir: ") / "modules").is_dir()
+
+
 def worktree_registrations(repo: Path) -> dict[Path, Path]:
     """Git permits a checked-out directory to vanish while its index survives."""
     slots: dict[Path, Path] = {}
@@ -273,6 +282,27 @@ def checked_workspace(workspace: Path) -> Path:
     for child in radar.discover_repos(ws):
         checked_checkout(child)
     return ws
+
+
+def members(workspace: Path) -> list[Path]:
+    """The repositories here to land in, to clean up and to list.
+
+    What the index of the workspace names as a submodule is a part of it, however its
+    `.git` looks. `radar.discover_repos` has it too, and answers another question: which
+    repository a path belongs to.
+    """
+    ws = workspace.resolve()
+    found = radar.discover_repos(ws)
+    if ws not in found or len(found) == 1:
+        return found
+    names = [repo.name for repo in found if repo != ws]
+    listed = read(ws, "--literal-pathspecs", "ls-files", "-s", "-z", "--", *names)
+    parts = {
+        os.fsdecode(entry.partition(b"\t")[2])
+        for entry in listed.split(b"\0")
+        if entry.startswith(b"160000 ")
+    }
+    return [repo for repo in found if repo == ws or repo.name not in parts]
 
 
 def git_environment(repo: Path) -> dict[str, str]:
@@ -1156,18 +1186,17 @@ def leftovers_snapshot(
             "repos": [],
         }
     ts = int(time.time()) if now is None else now
-    repos = radar.discover_repos(ws)
+    try:
+        repos = members(ws)
+    except HarnessError:
+        # The scan of the workspace itself says what Git cannot read there.
+        repos = radar.discover_repos(ws)
     issues: list[Row] = []
     try:
         settings: Row = policy(ws)
-        # A member's inherited policy may configure other members too.
+        # A member's inherited policy may configure other members too, and submodules.
         source = workspace_policy.discover_policy(ws)
-        members = (
-            radar.discover_repos(source.parent)
-            if source and source.parent != ws
-            else repos
-        )
-        names = {r.name for r in members}
+        names = {r.name for r in radar.discover_repos(source.parent if source else ws)}
         for key in settings["repos"]:
             if key not in names:
                 raise HarnessError(

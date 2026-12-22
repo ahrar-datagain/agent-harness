@@ -21,7 +21,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -72,9 +72,24 @@ def _run_git(
     )
 
 
-def _resolve_target_repo(workspace: Path, repo_rel: str) -> tuple[Path, str]:
+class RepositoryUnclear(work.LocalRefusal):
+    """A landing needs the name of a repository, or another one. `repos` can be meant."""
+
+    def __init__(self, code: str, said: str, repos: Sequence[str]) -> None:
+        super().__init__(code, said)
+        self.repos = list(repos)
+
+
+def _resolve_target_repo(
+    config: paths.HarnessPaths, workspace: Path, repo_rel: str, source: str = ""
+) -> tuple[Path, str]:
+    """The repository to land in. Without a name it is the one that is no choice.
+
+    A workspace that is a repository itself is meant where the source is there and in no
+    repository below it. One piece of work often has the same branch name in several.
+    """
     ws = parity.checked_workspace(workspace)
-    repos = radar.discover_repos(ws)
+    repos = parity.members(ws)
     if repo_rel:
         for r in repos:
             rel = "" if r == ws else r.relative_to(ws).as_posix()
@@ -84,16 +99,65 @@ def _resolve_target_repo(workspace: Path, repo_rel: str) -> tuple[Path, str]:
         cand = parity.checked_path(ws / repo_rel, allow_missing=True)
         if cand in repos:
             return cand, receipts.canonical_repo_key(cand, ws)
+        if cand in radar.discover_repos(ws):
+            raise RepositoryUnclear(
+                "repo_is_submodule",
+                f"{cand.name} is a submodule of {ws.name} and a part of it. Land its"
+                " commits in its own repository, then land the commit that moves the"
+                " pointer in this one.",
+                [],
+            )
         raise HarnessError(
             "repo_not_found", detail={"repo": repo_rel, "workspace": str(ws)}
         )
+    if len(repos) > 1 and ws in repos:
+        # Where nobody has the source, the landing says that it cannot find it.
+        repos = (_having(config, ws, repos, source) if source else []) or [ws]
+        if repos != [ws]:
+            raise _choose(ws, repos, source)
     if len(repos) == 1:
         r = repos[0]
         return r, receipts.canonical_repo_key(r, ws)
-    raise HarnessError(
-        "repo_required",
-        detail={"repos": [r.name for r in repos]},
-    )
+    raise _choose(ws, repos, "")
+
+
+def _having(
+    config: paths.HarnessPaths, ws: Path, repos: list[Path], source: str
+) -> list[Path]:
+    """The repositories that know this source, or that a landing removed it from.
+
+    Each has a store of its own, so no one call can ask them all. A path is asked only
+    where it is registered.
+    """
+    held: list[Path] = []
+    for repo in repos:
+        try:
+            _resolve_source(repo, source)
+        except HarnessError:
+            continue
+        held.append(repo)
+    if held:
+        return held
+    asked = {source, os.path.abspath(source)}
+    with radar.open_db(config, ws) as db:
+        if db is None:
+            return []
+        known = landings.read(db, [repo.name for repo in repos])
+    return [repo for repo in repos if any(known[repo.name].of(asked))]
+
+
+def _choose(ws: Path, repos: list[Path], source: str) -> RepositoryUnclear:
+    names = [receipts.canonical_repo_key(repo, ws) for repo in repos]
+    if not names:
+        return RepositoryUnclear("repo_required", "No Git repository is here.", [])
+    if len(names) == 1:
+        said = f"{source!r} is in {names[0]}, and not in {ws.name}."
+    elif source:
+        said = f"{source!r} is in {', '.join(names)}, and a landing is of one."
+    else:
+        said = f"This folder has several repositories: {', '.join(names)}."
+    options = " or ".join(f"`{shlex.quote(f'--repo={name}')}`" for name in names)
+    return RepositoryUnclear("repo_required", f"{said} Name it with {options}.", names)
 
 
 def _resolve_source(repo: Path, source: str) -> tuple[str, str, Path | None]:
@@ -634,22 +698,21 @@ def _result(state: dict[str, Any], verdict: str, error: str = "") -> dict[str, A
     }
 
 
+def _unread(repo: str, error: str, issues: list[dict[str, Any]]) -> dict[str, Any]:
+    """The refusal of a landing that has looked at no repository yet."""
+    unknown = dict.fromkeys(("line", "line_oid", "ahead", "behind"))
+    return _result({"repo": repo, **unknown, "issues": issues}, "BLOCKED", error)
+
+
 def unsafe_result(exc: parity.UnsafeCheckout) -> dict[str, Any]:
     issue = exc.issue()
-    report = _result(
-        {
-            "repo": issue["repo"],
-            "line": None,
-            "line_oid": None,
-            "ahead": None,
-            "behind": None,
-            "issues": [issue],
-        },
-        "BLOCKED",
-        parity.describe(issue),
-    )
-    report["issues"] = [issue]
-    return report
+    report = _unread(issue["repo"], parity.describe(issue), [issue])
+    return {**report, "issues": [issue]}
+
+
+def _unnamed(ws: Path, exc: RepositoryUnclear) -> dict[str, Any]:
+    """The refusal where the repository has to be named, or another one."""
+    return {**_unread(ws.name, exc.said, []), "code": exc.code, "repos": exc.repos}
 
 
 def _root_dirty(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -997,10 +1060,12 @@ def fast_forward(
     config: paths.HarnessPaths, workspace: Path, *, repo_rel: str = ""
 ) -> dict[str, Any]:
     try:
-        repo, _ = _resolve_target_repo(workspace, repo_rel)
+        repo, _ = _resolve_target_repo(config, workspace, repo_rel)
         state = _state(config, workspace, repo)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
+    except RepositoryUnclear as exc:
+        return _unnamed(workspace, exc)
     moved = False
     error = _root_error(repo, state) or (
         "Root ahead. Fast-forward is unavailable."
@@ -1159,7 +1224,7 @@ def interrupted(
     said |= {"applied": None, "landed_sha": ""}
     try:
         ws = parity.checked_workspace(workspace)
-        repo, said["repo"] = _resolve_target_repo(ws, repo_rel)
+        repo, said["repo"] = _resolve_target_repo(config, ws, repo_rel, source)
         head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
         landed, damaged = _landed(config, ws, repo, head.decode().strip(), {source})
         try:
@@ -1206,6 +1271,13 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
         )
     if row.get("retained_paths"):
         return f"{where!r} holds files outside Git: {_named(row['retained_paths'])}."
+    if reason == "holds_submodules":
+        remove = ["git", "-C", str(repo), "worktree", "remove", "--force", where]
+        return (
+            f"{where!r} has submodules with stores of their own, and Git removes no such"
+            " checkout by itself. Push the commits that are only there, then run"
+            f" `{shlex.join(remove)}`."
+        )
     said = {
         "busy_worktree": "has a Git operation in progress",
         "source_advanced": "is at another commit now",
@@ -1394,11 +1466,13 @@ def land_branch(
     """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree."""
     try:
         ws = parity.checked_workspace(workspace)
-        repo, repo_key = _resolve_target_repo(ws, repo_rel)
+        repo, repo_key = _resolve_target_repo(config, ws, repo_rel, source)
         unit = parity.UnitRefs(source=source, into=into_ref)
         state = _state(config, ws, repo, unit)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
+    except RepositoryUnclear as exc:
+        return _unnamed(workspace, exc)
     if moved := _changed_refs(state):
         return _result(state, "BLOCKED", moved)
     if not state["head_oid"]:
