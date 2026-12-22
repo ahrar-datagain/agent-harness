@@ -31,8 +31,10 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     colophon_tickets,
     files,
+    landings,
     leak,
     locks,
+    parity,
     paths,
     proof_plan,
     radar,
@@ -3430,6 +3432,11 @@ def submit_work(
     binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
     subject = close_subject(ws, all_scope_paths, only_here=True)
+    # Only a committed hand-in can stand for a checkout that disappears.
+    for member, sources in binding.items():
+        if commit := subject.commits.get(member):
+            for source in sources:
+                source["commit"] = commit
     absent = receipts.repositories_not_here(ws, all_scope_paths)
     required = ui_proof.deployments_required(ws, purpose="inspect")
     pending = deployment_pending(
@@ -3682,6 +3689,64 @@ def _release_thread_resources(
     }
 
 
+def remember_integrated(
+    config: paths.HarnessPaths,
+    ws: Path,
+    decision: Mapping[str, Any],
+    *,
+    repo: str,
+    source: str,
+    commit: str,
+) -> bool:
+    """An applied landing can outlive both its branch and its landing record.
+
+    Pin only the exact result of this command to the item it judged. A retry
+    can find it there after cleanup, even if another branch has since landed.
+    """
+    with radar.open_db(config, ws) as db:
+        records = (
+            landings.read(db, [repo])[repo] if db is not None else landings.Records()
+        )
+    applied = next((r for r in records.of([source]) if r.commit == commit), None)
+    if not applied:
+        raise HarnessError("parity_source_unknown")
+    branch = next(
+        (
+            n.removeprefix("refs/heads/")
+            for n in applied.names
+            if n.startswith("refs/heads/")
+        ),
+        "",
+    )
+    root = ws if ws.name == repo else ws / repo
+    # A task can be named by its parent folder as well as by the member.
+    checkout = max(
+        (n for n in applied.names if Path(n).is_absolute()), key=len, default=str(root)
+    )
+    binding: work_scope.Scope = {}
+    work_scope.add_source(binding, repo, checkout, branch, commit)
+    wid = decision["work_id"]
+    with open_db(config, ws, write=True) as conn:
+        row = conn.execute(
+            "SELECT status, version, scope_json FROM work_items WHERE id=?", (wid,)
+        ).fetchone()
+        if row is None:
+            raise HarnessError("work_item_not_found")
+        if row["status"] in _TERMINAL_STATUSES:
+            return False
+        if row["version"] != decision["item_version"]:
+            raise _changed_meanwhile(wid, "land")
+        scope = work_scope.extend(row["scope_json"], binding)
+        if scope != row["scope_json"]:
+            updated = conn.execute(
+                "UPDATE work_items SET scope_json=?, version=version+1 WHERE id=? AND version=?",
+                (scope, wid, row["version"]),
+            )
+            if not updated.rowcount:
+                raise _changed_meanwhile(wid, "land")
+        return True
+
+
 def await_deployment(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -3912,8 +3977,42 @@ def land_work(
     # The subject was worked out from the first read, and the decision made its own.
     if decision["item_version"] != item["version"]:
         raise changed
+    parity_codes: list[str] = []
+    mandatory = False
+    if decision["ok"] and not is_closed(item):
+        proved = decision.get("tested_item_files", False)
+        projection = work_scope.close_projection(
+            config,
+            ws,
+            item,
+            now=ts,
+            commits=subject.commits,
+            landed=subject.landed,
+            proved=proved,
+        )
+        mandatory = projection["mandatory"]
+        # A terminal result can name this item's files. Other people's paths
+        # and the full checkout inventory stay out of it and out of telemetry.
+        decision["parity"] = {
+            **projection,
+            "warnings": [
+                i
+                for i in projection["warnings"]
+                if i["code"] == "parity_source_retained"
+            ],
+        }
+        if not projection["ok"]:
+            decision["ok"] = False
+            for issue in projection["issues"]:
+                parity_codes.append(issue["code"])
+                decision["reasons"].append(
+                    f"{parity.describe(issue, full=True)} Run `{issue['next_command']}`."
+                )
+            without_certification(decision, parity_codes)
+        elif not projection["enforce"]:
+            without_certification(decision, ["parity_not_enforced"])
     if not decision["ok"]:
-        if not unverified_close:
+        if not unverified_close or mandatory:
             telemetry.record(
                 config,
                 ws,
@@ -3922,7 +4021,7 @@ def land_work(
                 ok=False,
                 meta={
                     "work_id": item["id"],
-                    "reasons": decision["reasons"][:4],
+                    "reasons": (parity_codes or decision["reasons"])[:4],
                 },
                 now=ts,
             )
@@ -7677,6 +7776,8 @@ def evaluate_completion_decision(
         "evaluator_receipt": evaluator_receipt,
         "deployment_matches": matches,
         "files_not_tested": left_out,
+        "tested_item_files": bool(files and tested)
+        and not (left_out or never_tested or local_runs),
         "verification_proof": {
             code: said if isinstance(said, dict) else _proof_said(run_after, *said)
             for code, said in receipt_said.items()

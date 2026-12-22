@@ -6,11 +6,11 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import parity, paths, radar, receipts
+from harness_core import landings, parity, paths, radar, receipts
 from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
@@ -119,8 +119,6 @@ def add_source(
         source = {"checkout": checkout, "branch": branch, "commit": ""}
         sources.append(source)
     if commit:
-        for item in sources:
-            item["commit"] = ""
         source["commit"] = commit
 
 
@@ -129,12 +127,14 @@ def extend(previous: str, additions: Scope) -> str:
     saved = decode(previous)
     for name, sources in additions.items():
         current = saved.setdefault(name, [])
-        known = {(s["checkout"], s["branch"]) for s in current}
-        current.extend(
-            source
-            for source in sources
-            if (source["checkout"], source["branch"]) not in known
-        )
+        known = {(s["checkout"], s["branch"]): s for s in current}
+        for source in sources:
+            key = source["checkout"], source["branch"]
+            if key not in known:
+                current.append(source)
+                known[key] = source
+            elif source["commit"]:
+                known[key]["commit"] = source["commit"]
     return json.dumps(saved, sort_keys=True)
 
 
@@ -157,145 +157,305 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
     }
 
 
-def close_projection(
-    config: paths.HarnessPaths, workspace: Path, item: Row, *, now: int | None = None
-) -> Row:
-    """One snapshot of the participating refs. Other owners' work is advisory outside the participating paths."""
-    snap = parity.unit_snapshot(
-        config, workspace, now=now, unit=parity.UnitRefs(item=item)
+def _member_issues(
+    snap: Row,
+    repo: Row,
+    files: set[str],
+    sources: Sequence[dict[str, str]],
+    records: landings.Records,
+    *,
+    selected: str,
+    named: bool,
+    proved: bool,
+    wid: str,
+    issues: list[Row],
+    warnings: list[Row],
+) -> None:
+    name = repo["repo"]
+    path = repo["path"]
+    line, head = repo["line_oid"], repo["head_oid"]
+    label = repo["line"] or "the unpublished line"
+    status = shlex.join(
+        ["git", "-C", path, "status", "--short", "--untracked-files=all"]
     )
-    root = Path(snap["canonical_workspace"])
-    members = {repo["repo"]: Path(repo["path"]) for repo in snap["repos"]}
+    inspect = shlex.join(
+        ["git", "-C", path, "log", "--all", "--reflog", "--oneline", "--decorate"]
+    )
+    unknown = f"Find the commit and name it with --sha, or abandon {wid} with --unverified-close and a reason."
+
+    def refuse(
+        code: str, message: str, command: str, paths: Sequence[str] = ()
+    ) -> None:
+        issues.append({**_issue(code, name, paths, command), "message": message})
+
+    branches: dict[str, Row] = {b["branch"]: b for b in repo["branches"]}
+    checkouts: dict[str, Row] = {t["path"]: t for t in repo["worktrees"]}
+    here = parity.own_checkout(snap, repo)
+    owned = {path, here, *(s["checkout"] for s in sources)}
+    # An unrelated edit leaves the live tree without a commit. Its checkout
+    # still has a tip, which need not be the root's.
+    live = head if here == path else checkouts.get(here, {}).get("oid")
+    if not head or not head.strip("0") or not live or not live.strip("0"):
+        refuse(
+            "parity_source_unknown",
+            "The checkout commit is unreadable. " + unknown,
+            inspect,
+        )
+        return
+    if not named and selected and selected != live:
+        refuse("parity_changed_during_scan", "The checkout moved. Check again.", status)
+        return
+    selected = selected or live
+    if not line and repo["line_source"] != "line_unpublished":
+        refuse(
+            "parity_line_missing",
+            "The cached target cannot be read. " + unknown,
+            inspect,
+        )
+        return
+
+    # A submission can outlive its branch. Check both the saved and current
+    # source. A record for X -> Y can answer only for X, never for a later tip.
+    candidates: dict[str, set[str]] = {selected: {selected}}
+    labels = {selected: "selected commit"}
+    for source in sources:
+        branch, checkout, pin = source["branch"], source["checkout"], source["commit"]
+        row = branches.get(branch) if branch else checkouts.get(checkout)
+        linked = row.get("path") if row else None
+        if linked:
+            owned.add(linked)
+        current = row.get("oid") if row else None
+        if checkout == path and branch == (repo["branch"] or ""):
+            current = head
+        description = branch or "detached source"
+        known = list(records.of([branch or checkout]))
+        tips = {x for x in (current, pin) if x and x.strip("0")}
+        if not tips:
+            if len(known) == 1 and (
+                checkout in ("", path) or checkout in known[0].names
+            ):
+                tips.add(known[0].source_oid)
+            elif named and proved:
+                continue
+            else:
+                refuse(
+                    "parity_source_unknown",
+                    f"No known tip for {description!r}. " + unknown,
+                    inspect,
+                )
+                continue
+        if current and (linked or branch != (repo["branch"] or "")):
+            warnings.append(
+                {
+                    **_issue("parity_source_retained", name, [description], inspect),
+                    "message": "Source retained. Review with checkout-audit.",
+                }
+            )
+        for tip in sorted(tips):
+            alternatives = candidates.setdefault(tip, {tip})
+            labels[tip] = description
+            for record in known:
+                if record.source_oid != tip:
+                    continue
+                if linked and (
+                    not record.registration
+                    or linked not in record.names
+                    or parity.registration(Path(linked)) != record.registration
+                ):
+                    continue
+                alternatives.add(record.commit)
+
+    prefix = "" if path == snap["canonical_workspace"] else name + "/"
+    dirty: dict[str, list[str]] = {}
+    for entry in repo["dirty"]:
+        if entry["checkout"] in owned and _matches(
+            files, entry["path"].removeprefix(prefix)
+        ):
+            dirty.setdefault(entry["checkout"], []).append(entry["path"])
+    for folder, changed in dirty.items():
+        refuse(
+            "parity_item_dirty",
+            "Commit or set aside these item edits before closing.",
+            shlex.join(
+                ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
+            ),
+            changed,
+        )
+
+    trees: dict[str, str] = {}
+    tips_to_read = {
+        value for alternatives in candidates.values() for value in alternatives
+    }
+    published = parity.reached(Path(path), line or head, tips_to_read, trees=trees)
+    if not line:
+        published.clear()
+    # Naming an older published commit does not hide later local work on
+    # these files. Nor should a later, unrelated commit prevent the retry.
+    if named and selected in published and head in candidates and head not in published:
+        changed = parity.read(
+            Path(path), "diff", "--name-only", "--no-renames", "-z", line, head, "--"
+        )
+        if not any(_matches(files, os.fsdecode(f)) for f in changed.split(b"\0") if f):
+            del candidates[head]
+    can_push = repo["ahead"] and not repo["behind"] and repo.get("push_command")
+    carried = {head}
+    if (
+        can_push
+        and selected != head
+        and selected in trees
+        and selected not in published
+    ):
+        base = parity.read(Path(path), "merge-base", head, selected, missing=True)
+        if base.strip() == selected.encode("ascii"):
+            carried.add(selected)
+    for tip, alternatives in candidates.items():
+        if not alternatives.isdisjoint(published):
+            continue
+        # A squash or an external rebase must be named explicitly. An
+        # unrelated ancestor alone is no evidence for the original source.
+        if (
+            named
+            and selected in published
+            and (proved or trees.get(tip) == trees[selected])
+        ):
+            continue
+        if tip not in trees:
+            refuse(
+                "parity_source_unknown",
+                f"Cannot read {labels[tip]} {tip}. " + unknown,
+                inspect,
+            )
+            continue
+        if can_push and not carried.isdisjoint(alternatives):
+            refuse(
+                "parity_ahead",
+                f"{labels[tip]} {tip} landed here, not pushed yet. As of the last fetch or push, {label} does not contain it.",
+                repo["push_command"],
+            )
+            issues[-1]["commit"] = tip
+        else:
+            refuse(
+                "parity_item_unpublished",
+                f"As of the last fetch or push, {label} does not contain {labels[tip]} {tip}.",
+                inspect,
+            )
+    refs = ["HEAD"] + ([repo["line"]] if line else [])
+    if parity.read(Path(path), "rev-parse", *refs).decode().splitlines() != [head] + (
+        [line] if line else []
+    ):
+        refuse(
+            "parity_changed_during_scan",
+            "The root or cached line moved. Check again.",
+            status,
+        )
+
+
+def close_projection(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    item: Row,
+    *,
+    now: int | None = None,
+    commits: Mapping[str, str] | None = None,
+    landed: Collection[str] = (),
+    proved: bool = False,
+) -> Row:
+    """Current item paths and reachability on the cached line. Never remove a source."""
+    root = radar.canonical_workspace(workspace)
     files: list[str] = item["files"]
     scope: Scope = item.get("scope", {})
     issues: list[Row] = []
     warnings: list[Row] = []
     doctor = shlex.join(["harness", "doctor", "--workspace", str(root)])
-    repair = shlex.join(
-        [
-            "harness",
-            "gc",
-            "--workspace",
-            str(root),
-            "--worktrees",
-            "--branches",
-            "--fix",
-        ]
-    )
+    members: dict[str, Path] = {}
     try:
-        grouped = _members(root, members, files)
+        members = {
+            receipts.canonical_repo_key(repo, root): repo
+            for repo in parity.members(root)
+        }
+        grouped = _members(root, members, files) if members else {}
     except HarnessError:
         grouped = {}
         issues.append(_issue("parity_scope_unknown", root.name, files, doctor))
     keys = set(grouped) | set(scope)
-    for name in keys - members.keys():
+    # Older bindings may call a submodule a member. Its gitlink is
+    # published by the containing repository, not a second landing.
+    if root in members.values() and keys - members.keys():
+        submodules = {
+            p.name for p in radar.discover_repos(root) if p not in members.values()
+        }
+        keys.difference_update(submodules)
+    for name in sorted(keys - members.keys()):
         issues.append(_issue("parity_scope_unknown", name, files, doctor))
+    snap = parity.unit_snapshot(
+        config,
+        workspace,
+        now=now,
+        unit=parity.UnitRefs(item=item, checkout=workspace),
+        only=[members[k] for k in sorted(keys & members.keys())],
+    )
     for issue in snap["issues"]:
-        code = issue["code"]
-        if (
-            parity.is_config_error(code)
-            or code in {"parity_no_repositories", "parity_unsafe_checkout"}
-            or (
-                issue["repo"] in keys
-                and code
-                not in {
-                    "parity_patch_unavailable",
-                    "parity_unowned_dirty",
-                    "parity_branch_leftover",
-                    "parity_worktree_leftover",
-                }
-            )
-        ):
-            issues.append(issue)
-        else:
+        if issue["code"] == "parity_no_repositories" and not keys:
+            continue
+        # Only known, unrelated physical state is advisory. New or
+        # unreadable states must never silently admit a close.
+        if issue["code"] in {
+            "parity_ahead",
+            "parity_behind",
+            "parity_stash",
+            "parity_unowned_dirty",
+            "parity_branch_leftover",
+            "parity_worktree_leftover",
+            "parity_patch_unavailable",
+        }:
             warnings.append(issue)
-    commits: dict[str, str] = {}
+        else:
+            issues.append(issue)
+    with radar.open_db(config, root) as db:
+        history = landings.read(db, sorted(keys)) if db is not None else {}
     for repo in snap["repos"]:
         name = repo["repo"]
-        if name not in keys:
+        if repo.get("line_source") == "no_remote":
             continue
-        path = members[name]
-        names = grouped.get(name, set())
         sources = scope.get(name, [])
-        if not sources and item.get("checkout", "root") != "root":
-            # Legacy rows lack the checkout path. A single recorded branch is
-            # usable for one repository only, never for a sibling by inference.
+        if not sources and (
+            item.get("checkout", "root") != "root" or item.get("branch")
+        ):
             if not item.get("branch") or len(keys) != 1:
                 issues.append(_issue("parity_scope_unknown", name, files, doctor))
-            else:
-                sources = [
-                    {"checkout": "", "branch": str(item["branch"]), "commit": ""}
-                ]
-        links = {s["checkout"] for s in sources if s["checkout"] != str(path)}
-        branches = {
-            s["branch"] for s in sources if s["branch"] and s["checkout"] in links
-        }
-        remaining = [
-            t["path"]
-            for t in repo["worktrees"]
-            if t["path"] in links or t["branch"] in branches
-        ]
-        heads = [b["branch"] for b in repo["branches"] if b["branch"] in branches]
-        if remaining:
-            issues.append(_issue("parity_item_worktree", name, remaining, repair))
-        if heads:
-            issues.append(_issue("parity_item_branch", name, heads, repair))
-        prefix = "" if root == path else name + "/"
-        command = shlex.join(
-            ["git", "-C", str(path), "status", "--short", "--untracked-files=all"]
-        )
-        checkouts = links | {str(path)}
-        dirty = [
-            d["path"]
-            for d in repo["dirty"]
-            if d["checkout"] in checkouts
-            and _matches(names, d["path"].removeprefix(prefix))
-        ]
-        if dirty:
-            issues.append(_issue("parity_item_dirty", name, dirty, command))
-        head, base = repo["head_oid"], repo["line_oid"]
-        if head:
-            commits[name] = next((s["commit"] for s in sources if s["commit"]), head)
-        if not head or not base:
-            continue
+                continue
+            checkout = repo["path"] if item.get("checkout") == "root" else ""
+            sources = [
+                {"checkout": checkout, "branch": str(item["branch"]), "commit": ""}
+            ]
         try:
-            changed: set[str] = set()
-            for tip in sorted({head, commits[name]} - {base}):
-                diff = parity.read(
-                    path, "diff", "--no-renames", "--name-only", "-z", base, tip, "--"
-                )
-                changed.update(os.fsdecode(f) for f in diff.split(b"\0") if f)
-            affected = [prefix + rel for rel in changed if _matches(names, rel)]
-            if affected:
-                follow = (
-                    repo.get("push_command")
-                    if repo["ahead"] and not repo["behind"]
-                    else ""
-                )
-                issues.append(
-                    _issue(
-                        "parity_item_diff",
-                        name,
-                        affected,
-                        follow
-                        or shlex.join(
-                            ["git", "-C", str(path), "diff", repo["line"], "HEAD"]
-                        ),
-                    )
-                )
-            if parity.read(
-                path, "rev-parse", "HEAD", repo["line"]
-            ).decode().splitlines() != [head, base]:
-                issues.append(_issue("parity_changed_during_scan", name, [], command))
-        except HarnessError, OSError:
-            issues.append(_issue("parity_scan_failed", name, [], command))
+            _member_issues(
+                snap,
+                repo,
+                grouped.get(name, set()),
+                sources,
+                history.get(name, landings.Records()),
+                selected=(commits or {}).get(name, ""),
+                named=name in landed,
+                proved=proved,
+                wid=item.get("id", "this item"),
+                issues=issues,
+                warnings=warnings,
+            )
+        except HarnessError, OSError, UnicodeError, ValueError:
+            issues.append(_issue("parity_scan_failed", name, [], doctor))
     mandatory = any(parity.is_config_error(i["code"]) for i in issues)
+    uncertain = any(
+        i["code"]
+        not in {"parity_item_dirty", "parity_item_unpublished", "parity_ahead"}
+        for i in issues
+    )
     return {
-        "ok": not issues or (not snap["enforce"] and not mandatory),
+        "ok": not issues or (not snap["enforce"] and not uncertain),
         "enforce": snap["enforce"],
         "issues": issues,
         "warnings": warnings,
-        "commits": commits,
+        "commits": dict(commits or {}),
         "repos": sorted(keys),
         "mandatory": mandatory,
     }

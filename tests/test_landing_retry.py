@@ -609,12 +609,26 @@ def test_a_second_try_closes_the_item_after_the_push_and_leaves_a_closed_one_alo
                 db.execute("SELECT count(*) FROM work_events").fetchone()[0],
             )
 
-    waits = f"Work {item} is still open: it closes once the commit is pushed."
-    assert types(3)[1] == waits
+    waits = f"Work {item} is still open: landed here, not pushed yet."
+    first = types(3)
+    assert first[1] == waits
+    assert "As of the last fetch or push" in first[2]
+    assert (
+        shlex.join(["git", "-C", str(root), "push", "origin", "HEAD:refs/heads/main"])
+        in first[3]
+    )
+    assert shlex.join(["harness", *typed]) in first[4]
+    assert sum("push origin" in line for line in first) == 1
+    state = work.get_contract_spec(cfg, root, ACTOR, work_id=item)["item"]
+    assert {s["branch"]: s["commit"] for s in state["scope"]["repo"]}["topic"] == git(
+        root, "rev-parse", "HEAD"
+    )
     # The landing is finished. The item is not, so the command says so again.
     again = types(3)
     assert again[0].startswith("ALREADY APPLIED") and again[1] == waits
     git(root, "update-ref", LINE, "HEAD")
+    # Someone else has landed here since the push. Our own result is already on the line.
+    commit(root, "unrelated", "newer")
     closed = types(0)
     assert closed[0] == again[0]
     assert [x for x in closed if x.startswith(f"work land ({item}): OK [")]

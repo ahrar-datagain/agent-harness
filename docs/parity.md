@@ -91,6 +91,25 @@ in the workspace replaces the defaults. Add a directory only if **all** its
 ignored contents can be regenerated. Use an empty list to preserve all ignored
 content. Arbitrary patterns and paths are rejected.
 
+## Closing a work item
+
+`harness work done`, `harness work land` and the close after `harness land --apply --work`
+check each repository the item touches. With a remote, the line must contain the
+item's commit as of the last fetch or push. The check runs offline. It also checks
+the item's own source tips and changed or new files, including those in a linked
+checkout. Another person's unrelated edits do not keep the item open.
+A published branch may stay. The close names it and removes nothing.
+Without a remote, a local close still needs no submission.
+
+A submission saves its committed tip. A landing with `--work` saves the result even
+if the source disappears. For a replay the exact recorded source and result count
+together. For a squash elsewhere, use `harness work land ID --repo NAME --sha COMMIT`
+with the published commit. Its tree must match the source or fresh tests must cover
+the item's files on that result. If the source is gone and the tip is unknown, look
+for it in the reflog and recover the evidence. To abandon the work, use
+`harness work done ID --unverified-close --reason "why the work was abandoned"`.
+This records an unverified close.
+
 ## Deployment lines
 
 A deployment profile applies only to its named repositories. Explicit entries
@@ -204,6 +223,10 @@ commit is not pushed yet, that the landing is not finished, that the close
 refused the item, or an error. An item that is closed already is said to be, without
 a command, and one that nobody can read is called not known. With `--json` the same
 is in `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
+
+When the landing says `landed here, not pushed yet`, the item is open.
+After the authorized push, repeat the original landing command, including
+`--work`. It recognizes the applied commit and retries the close.
 
 With `--work`, the item is judged for the tree that will stand on the root, not only
 for the source. Where the target has moved on, these are two trees: a rejection of

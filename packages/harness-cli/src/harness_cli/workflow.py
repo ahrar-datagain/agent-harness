@@ -928,6 +928,9 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
     _print_settings_warning(res)
     for reason in lacks:
         print(f"  - {reason}")
+    for issue in res.get("decision", {}).get("parity", {}).get("warnings", []):
+        if issue["code"] == "parity_source_retained":
+            print(f"  [warning] {parity.describe(issue, full=True)}")
 
 
 def _judged_elsewhere(
@@ -965,6 +968,7 @@ def _close_after_apply(
     opts: argparse.Namespace,
     report: Mapping[str, Any],
     ruleset: leak.Ruleset | None,
+    original: Sequence[str],
 ) -> dict[str, Any]:
     """Close the item by the commit that was just applied, or say why it is still open.
 
@@ -1032,13 +1036,35 @@ def _close_after_apply(
             ]
         return answer
 
+    judged = cast(dict[str, Any], report["completion_decision"] or {})
+    repeat = shlex.join(["harness", "land", *original])
+    if report["applied"] and judged:
+        try:
+            still_open = work.remember_integrated(
+                config,
+                ws,
+                judged,
+                repo=report["repo"],
+                source=opts.source,
+                commit=report["landed_sha"],
+            )
+            if not still_open and report["ok"] and report.get("root_ahead"):
+                return not_closed(
+                    "work_item_closed", ["the item was already closed."], "If open, run"
+                )
+        except Exception as exc:
+            close = repeat
+            return not_closed(
+                exc.code if isinstance(exc, HarnessError) else "internal_error",
+                [f"the applied commit could not be recorded: `{render(exc)}`."],
+                "Check the item and repeat",
+            )
     if not report["ok"]:
         return not_closed(
             "landing_not_finished",
             [f"the landing is not finished. {report['apply_error']}"],
             "When that is settled, close it:",
         )
-    judged = cast(dict[str, Any], report["completion_decision"] or {})
     stated = cast(dict[str, Any], judged.get("certification") or {})
     waits = [r for r in stated.get("reasons", ()) if r.startswith("deployment_pending")]
     if waits:
@@ -1068,13 +1094,6 @@ def _close_after_apply(
                 f" `{shlex.join(walk)} <flow.json>`.",
             ],
             "After that, close it:",
-        )
-    # A second try can come after the push. An unknown distance is not a pushed commit.
-    if report["line_source"] != "no_remote" and report["root_ahead"] != 0:
-        return not_closed(
-            "parity_ahead",
-            ["it closes once the commit is pushed."],
-            "After the push, run",
         )
     try:
         closed = work.land_work(
@@ -1107,6 +1126,33 @@ def _close_after_apply(
         )
     if closed["ok"]:
         return closed
+    issues = closed["decision"].get("parity", {}).get("issues", [])
+    ahead = next(
+        (
+            i
+            for i in issues
+            if i["code"] == "parity_ahead"
+            and i["repo"] == report["repo"]
+            and i["commit"] == report["landed_sha"]
+        ),
+        None,
+    )
+    if ahead:
+        close = repeat
+        return not_closed(
+            "parity_ahead",
+            [
+                "landed here, not pushed yet.",
+                f"As of the last fetch or push, {report['repo']} lacks {report['landed_sha']} on its remote line.",
+                f"Root ahead by {report['root_ahead']} commit(s). Lead runs `{ahead['next_command']}`.",
+                *(
+                    f"{parity.describe(i, full=True)} Run `{i['next_command']}`."
+                    for i in issues
+                    if i["code"] != "parity_ahead" or i["repo"] != report["repo"]
+                ),
+            ],
+            "After the push, repeat",
+        )
     refused = not_closed(
         "close_refused",
         ["the close refused it, for the reasons below."],
@@ -1134,7 +1180,10 @@ def _print_after_apply(report: Mapping[str, Any]) -> None:
         print(line)
     if report.get("work_closed"):
         print(f"Its work item is closed already ({report['work_closed']}).")
-    if report["push_command"]:
+    if (
+        report["push_command"]
+        and report.get("work_update", {}).get("code") != "parity_ahead"
+    ):
         print(
             f"Root ahead by {report['root_ahead']} commit(s). Lead runs {report['push_command']}"
         )
@@ -1395,7 +1444,9 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             and opts.work_id
             and not report.get("work_closed")
         ):
-            update = _close_after_apply(config, ws, actor, opts, report, ruleset)
+            update = _close_after_apply(
+                config, ws, actor, opts, report, ruleset, args_list
+            )
             report["work_update"] = update
             report["ok"] = update["ok"]
             report["reasons"].extend(update["reasons"])

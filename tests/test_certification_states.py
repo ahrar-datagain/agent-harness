@@ -3882,7 +3882,7 @@ STILL_OPEN = {
     ),
     "the commit is not pushed": (
         "parity_ahead",
-        "it closes once the commit is pushed.",
+        "landed here, not pushed yet.",
     ),
     "the source is not cleaned up": (
         "landing_not_finished",
@@ -3963,7 +3963,8 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     else:
         lines = said.out.splitlines()
         assert lines[:2] == [first, second] and lines.count(first) == 1
-        close = next(x for x in lines if "`harness work land " in x).split("`")[-2]
+        start = "`harness land " if code == "parity_ahead" else "`harness work land "
+        close = next(x for x in lines if start in x).split("`")[-2]
     assert any(text.endswith(f"`{close}`.") for text in lines)
     assert ("Move it by hand first." in lines) == (code == "issue_move_failed")
     if code == "close_refused":
@@ -3972,7 +3973,12 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     if code == "close_refused":
         _review(cfg, group, ["web/b.txt"], int(time.time()) + 1)
     typed = shlex.split(close)
-    assert typed[:5] == ["harness", "work", "land", wid, "--sha"]
+    if code == "parity_ahead":
+        assert typed == ["harness", *asked, *(["--json"] if as_json else [])]
+        assert "push origin" in lines[3]
+        _git(group / "api", "update-ref", "refs/remotes/origin/main", landed)
+    else:
+        assert typed[:5] == ["harness", "work", "land", wid, "--sha"]
     assert harness_cli.main(typed[1:]) == 0, capsys.readouterr()
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
     assert item["status"] == "landed"

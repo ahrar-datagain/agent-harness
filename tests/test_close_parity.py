@@ -63,8 +63,7 @@ def test_projection_reads_bound_members_after_one_link_is_gone(
     result = work_scope.close_projection(config, ws, {"files": files, "scope": scope})
     assert not result["ok"], result
     assert [(issue["code"], issue["repo"]) for issue in result["issues"]] == [
-        ("parity_item_worktree", "web"),
-        ("parity_item_branch", "web"),
+        ("parity_source_unknown", "api"),
         ("parity_item_dirty", "web"),
     ], result
     assert result["issues"][-1]["paths"] == ["web/item"]
@@ -74,26 +73,52 @@ def test_projection_reads_bound_members_after_one_link_is_gone(
 def test_projection_cost_for_one_and_a_thousand_paths(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
+    import sqlite3
     import subprocess
+    from typing import Any
 
     from harness_core import work_scope
 
-    counts: list[int] = []
-    for count in (1, 1000):
-        repo = init(tmp_path / f"repo-{count}")
-        names = [f"file-{i}" for i in range(count)]
-        for name in names:
-            (repo / name).write_text(name)
-        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
-            scope = work_scope.bind(repo, names)
-            result = work_scope.close_projection(
-                config, repo, {"files": names, "scope": scope}
-            )
-        assert not result["ok"]
-        assert result["issues"][0]["paths"] == sorted(names)
-        counts.append(runs.call_count)
-    assert counts[0] == counts[1]
-    print(f"Git subprocess counts for 1 and 1000 item paths = {counts}")
+    counts: dict[tuple[int, int], int] = {}
+    statements: list[str] = []
+    sizes: set[int] = set()
+    connect = sqlite3.connect
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    ws = tmp_path / "group"
+    for size in (1, 10):
+        for i in range(0 if size == 1 else 1, size):
+            init(ws / f"member-{i}")
+        with radar.open_db(config, ws, write=True):
+            pass
+        for count in (1, 1000):
+            names = [f"member-{i}/file-{j}" for i in range(size) for j in range(count)]
+            for name in names:
+                (ws / name).write_text(name)
+            statements.clear()
+            with (
+                patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs,
+                patch.object(sqlite3, "connect", trace),
+            ):
+                scope = work_scope.bind(ws, names)
+                result = work_scope.close_projection(
+                    config, ws, {"files": names, "scope": scope}
+                )
+            assert not result["ok"]
+            assert sorted(
+                p for issue in result["issues"] for p in issue["paths"]
+            ) == sorted(names)
+            counts[size, count] = runs.call_count
+            sizes.add(len(statements))
+    print("SQL statements per projection", sizes)
+    assert len(sizes) == 1 and 0 not in sizes
+    print("Git calls by repository count and paths per repository", counts)
+    assert counts[1, 1] == counts[1, 1000]
+    assert counts[10, 1] == counts[10, 1000] == 10 * counts[1, 1]
 
 
 def test_stats_show_unverified_even_without_other_work_activity(
@@ -235,3 +260,231 @@ def test_verification_and_submission_expand_scope_without_rebinding(
     final = work.status_work(config, ws, WRITER, include_remote=False)["local_items"][0]
     assert final["files"] == ["api/item", "web/submitted.md", "web/verified.md"]
     assert final["scope"] == first["scope"]
+
+
+def change(repo: Path, text: str, name: str = "item") -> str:
+    (repo / name).write_text(text)
+    git(repo, "add", "--", name)
+    git(repo, "commit", "-qm", text)
+    return git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+def remote(tmp_path: Path) -> Path:
+    root = init(tmp_path / "repo")
+    git(root, "remote", "add", "origin", str(tmp_path / "offline"))
+    return root
+
+
+def saved(config: paths.HarnessPaths, root: Path) -> tuple[object, ...]:
+    with work.open_db(config, root) as db:
+        item = tuple(db.execute("SELECT * FROM work_items").fetchone())
+        events = db.execute("SELECT count(*) FROM work_events").fetchone()[0]
+    return item, events, radar.active_claims(config, root)[0]
+
+
+def test_a_missing_unsubmitted_source_is_not_the_root(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    tip = change(linked, "lost")
+    git(root, "worktree", "remove", "--", str(linked))
+    git(root, "branch", "-D", "topic")
+    assert git(root, "rev-parse", LINE).decode().strip() != tip
+    before = saved(config, root)
+    result = work.done_work(config, root, WRITER, work_id=wid, on_screen=True)
+    assert not result["ok"], result["status"]
+    assert "parity_source_unknown" in str(result["reasons"]) and "topic" in str(
+        result["reasons"]
+    )
+    assert saved(config, root) == before
+
+
+def test_a_topic_created_in_the_root_is_still_the_source(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    wid = start(config, root, "item")
+    tip = change(root, "only local")
+    git(root, "switch", "-q", "main")
+    result = work.done_work(config, root, WRITER, work_id=wid, on_screen=True)
+    assert not result["ok"], result["status"]
+    assert tip in str(result["reasons"]) and "feature" in str(result["reasons"])
+    assert "push origin" not in str(result["decision"]["parity"])
+    git(root, "merge", "--ff-only", "feature")
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    assert git(root, "branch", "--list", "feature")
+
+
+def test_a_peers_edit_neither_hides_nor_blocks_publication(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    tip = change(root, "not published")
+    (root / "unrelated").write_text("another owner")
+    before = saved(config, root)
+    result = work.done_work(config, root, WRITER, work_id=wid, on_screen=True)
+    assert not result["ok"], result["status"]
+    assert saved(config, root) == before
+    assert tip in str(result["reasons"]) and "push origin" in str(
+        result["decision"]["parity"]
+    )
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    assert (root / "unrelated").read_text() == "another owner"
+
+
+def test_a_retained_replay_needs_the_exact_landed_pair(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import land
+
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    source = change(linked, "feature")
+    change(root, "advance", "other")
+    git(root, "update-ref", LINE, "HEAD")
+    result = land.land_branch(config, root, WRITER, "topic", apply=True, cleanup=False)
+    assert result["ok"], result
+    tip = result["landed_sha"]
+    assert source != tip and git(root, "rev-parse", "HEAD").decode().strip() == tip
+    assert not work.land_work(config, root, WRITER, work_id=wid, landed_sha=tip)["ok"]
+    git(root, "update-ref", LINE, tip)
+    closed = work.land_work(
+        config, root, WRITER, work_id=wid, landed_sha=tip, on_screen=True
+    )
+    assert closed["ok"], closed["reasons"]
+    assert linked.exists() and git(root, "branch", "--list", "topic")
+
+
+def test_an_old_sha_cannot_mask_an_unpublished_root_commit(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    old = git(root, "rev-parse", "HEAD").decode().strip()
+    tip = change(root, "first")
+    refused = work.land_work(
+        config, root, WRITER, work_id=wid, landed_sha=old, on_screen=True
+    )
+    assert not refused["ok"] and tip in str(refused["reasons"])
+    # The result on the line can be a squash. Only the matching named tree counts.
+    squash = (
+        git(root, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "squashed")
+        .decode()
+        .strip()
+    )
+    git(root, "update-ref", LINE, squash)
+    assert not work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    assert work.land_work(config, root, WRITER, work_id=wid, landed_sha=squash)["ok"]
+
+
+def test_a_submission_outlives_the_source_and_rejects_an_older_sha(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    tip = change(linked, "submitted")
+    assert work.submit_work(config, linked, WRITER, work_id=wid, raw_paths=["item"])[
+        "ok"
+    ]
+    git(root, "worktree", "remove", "--", str(linked))
+    git(root, "branch", "-D", "topic")
+    old = git(root, "rev-parse", "HEAD").decode().strip()
+    refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=old)
+    assert not refused["ok"] and tip in str(refused["reasons"])
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+def test_only_the_item_paths_block_and_no_resource_is_released(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import locks
+
+    root = remote(tmp_path)
+    wid = work.start_work(
+        config,
+        root,
+        WRITER,
+        title="move",
+        raw_files=["item", "new"],
+        ticket_key="EX-1",
+        offline=True,
+    )["item"]["id"]
+    git(root, "mv", "item", "new")
+    (root / "elsewhere").write_text("held")
+    locks.acquire_lock(config, root, WRITER, "test-slot")
+    before = saved(config, root)
+    with patch.object(
+        colophon_tickets,
+        "whoami",
+        side_effect=AssertionError("contacted a ticket service"),
+    ):
+        result = work.done_work(config, root, WRITER, work_id=wid, on_screen=True)
+    assert not result["ok"] and saved(config, root) == before
+    assert locks.list_locks(config, root)
+    (issue,) = result["decision"]["parity"]["issues"]
+    assert issue["code"] == "parity_item_dirty" and issue["paths"] == ["item", "new"]
+    assert "status --short" in issue["next_command"]
+    abandoned = work.done_work(
+        config,
+        root,
+        WRITER,
+        work_id=wid,
+        unverified_close=True,
+        unverified_reason="discarded experiment",
+    )
+    assert abandoned["status"] == "closed_unverified" and not abandoned["certified"]
+
+
+def test_a_later_commit_on_the_retained_source_is_not_the_one_that_landed(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import land
+
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    change(linked, "feature")
+    applied = land.land_branch(config, root, WRITER, "topic", apply=True, cleanup=False)
+    assert applied["ok"], applied
+    git(root, "update-ref", LINE, "HEAD")
+    tip = change(linked, "second")
+    result = work.land_work(
+        config, root, WRITER, work_id=wid, landed_sha=applied["landed_sha"]
+    )
+    assert not result["ok"] and tip in str(result["reasons"])
+
+
+def test_an_unrelated_path_in_a_linked_caller_does_not_hide_its_tip(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    tip = change(linked, "linked")
+    (linked / "other").write_text("other")
+    result = work.done_work(config, linked, WRITER, work_id=wid)
+    assert not result["ok"] and tip in str(result["reasons"])
+
+
+def test_local_only_close_still_needs_no_submit(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = init(tmp_path / "local")
+    git(root, "update-ref", "-d", LINE)
+    wid = start(config, root, "item")
+    change(root, "local")
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
