@@ -1299,7 +1299,10 @@ def _override_command(action: str, work_id: str) -> str:
 def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
     """What a person can do at a closed work item: the sentence, then each way on with its command.
 
-    The commands carry the item's own ID and ticket key and nothing that was typed.
+    The commands carry the item's own ID and ticket key and nothing that was typed. Each is one that
+    works for the item as it is: proof is for a criterion, so an item with no contract is told how to give
+    it one; an item is started again from its ticket, so one whose ticket was never made is told how to
+    give it the ticket first, and only an item with neither is told to start a new one.
     """
     work_id = str(exc.detail.get("work_id", ""))
     ticket = str(exc.detail.get("ticket", ""))
@@ -1308,22 +1311,46 @@ def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
             "To add proof to it, with the criterion's code and one of --receipt ID, "
             "--walkthrough ID, --visual ID or --manual",
             f"harness work prove {work_id} --ac CODE",
-        ),
-        (
-            "To work on it again (this reopens it and makes you its owner)",
-            f"harness work start --ticket {ticket}",
         )
-        if ticket
+        if exc.detail.get("contract")
         else (
-            "It has no ticket to reopen it from. For more work, start a new item",
-            'harness work start "TITLE"',
-        ),
+            "It has no criterion to add proof to. To give it one, with a code, the class of proof "
+            "it needs (test, visual, walkthrough, api_calc or manual) and its text",
+            f'harness work spec {work_id} --ac "CODE|CLASS|TEXT"',
+        )
     ]
+    if ticket:
+        ways.append(
+            (
+                "To work on it again (this reopens it and makes you its owner)",
+                f"harness work start --ticket {ticket}",
+            )
+        )
+    elif exc.detail.get("pending_create"):
+        ways += [
+            (
+                "Its ticket was never made. To work on it again, first give it the key of a ticket "
+                "that exists",
+                f"harness work start --work {work_id} --ticket KEY",
+            ),
+            (
+                "then start from that ticket (this reopens it and makes you its owner)",
+                "harness work start --ticket KEY",
+            ),
+        ]
+    else:
+        ways.append(
+            (
+                "It has no ticket to reopen it from. For more work, start a new item",
+                'harness work start "TITLE"',
+            )
+        )
     return "This work item is closed, so the command did not run.", ways
 
 
 def _refusal_object(code: str, hint: str, **commands: object) -> str:
-    """A refusal that has a way on, for `--json`: the same four members whatever the action."""
+    """A refusal for `--json`: `ok`, `code` and `hint` whatever the action, and the way on as a
+    command or commands where there is one to give."""
     return json.dumps({"ok": False, "code": code, "hint": hint, **commands}, indent=2)
 
 
@@ -2110,9 +2137,15 @@ def _run_work(
 
     if action == "waive":
         if opts.allow_cross_thread:
-            print(
+            refused = (
                 "A waiver is always another thread's act, so --allow-cross-thread has nothing "
                 "to allow here. Run the command without it."
+            )
+            # One object under --json, like every other refusal of these commands.
+            print(
+                _refusal_object("work_waive_takes_no_override", refused)
+                if as_json
+                else refused
             )
             return 2
         if opts.revoke:

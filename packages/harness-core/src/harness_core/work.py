@@ -12,6 +12,7 @@ Lifecycle:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -786,10 +787,52 @@ _CALLER_OWNS: Final = (
 )
 
 
+def _usable_id(text: str) -> str:
+    """A thread ID in the form every comparison in this module reads, or empty when it cannot be one.
+
+    Padding is not part of an ID. What is left has to be something a person can read and tell apart: an ID
+    that holds a control or format character (a null, a bell, a zero-width space, a byte-order mark) can
+    pass for another ID, or for none, wherever it is shown. This is the one place that decides, for every
+    command that acts on an item as its caller: each reads the caller through `_identified`, `_as_read` or
+    `_ids_of`, and none strips or tests an ID itself.
+    """
+    clean = text.strip()
+    return clean if clean.isprintable() else ""
+
+
+def _as_read(actor: radar.Actor) -> radar.Actor:
+    """The caller with each of its IDs in the usable form. Its thread ID is empty when it has none."""
+    seen = actor.observed
+    if seen is not None:
+        seen = frozenset(one for one in map(_usable_id, seen) if one)
+    return dataclasses.replace(
+        actor, thread_id=_usable_id(actor.thread_id), observed=seen
+    )
+
+
+def _ids_of(actor: radar.Actor) -> frozenset[str]:
+    """Every usable ID the caller is known under. None for a caller without a usable thread ID."""
+    caller = _as_read(actor)
+    if not caller.thread_id:
+        return frozenset()
+    return frozenset(one for one in map(_usable_id, radar.actor_ids(caller)) if one)
+
+
+def _stored_owner(stored: object) -> str:
+    """An item's owner as it is compared: the stored thread exactly, or empty when the item has none.
+
+    `_record_other_thread` reads it the same way in SQL (`trim(w.thread_id) != ''`, then the stored value
+    itself), so the check that lets a caller in and the record of who came in cannot disagree. Every
+    command stores an owner in its usable form. A row that code outside the commands left with padding or
+    an unseen character is owned by an ID no caller has: it is reached with the override, and recorded.
+    """
+    owner = str(stored or "")
+    return owner if owner.strip(" ") else ""
+
+
 def _caller_ids(actor: radar.Actor) -> str:
     """Every ID the caller is known under, as the JSON list `_CALLER_OWNS` reads; empty for a caller without one."""
-    ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
-    return json.dumps(sorted(one for one in ids if one.strip()))
+    return json.dumps(sorted(_ids_of(actor)))
 
 
 def _caller_owns_sql(conn: sqlite3.Connection) -> str:
@@ -1186,18 +1229,22 @@ def _latest_active_row(
     ).fetchone()
 
 
-def _refuse_caller_without_id(actor: radar.Actor) -> None:
-    """A caller with no thread ID acts on no work item and starts none, with or without the override.
+def _identified(actor: radar.Actor) -> radar.Actor:
+    """The caller as a command reads and stores it, or a refusal when it has no usable thread ID.
 
-    Every command that acts on an item as someone begins here: the two starts, the check, the hand-in, the
-    contract, the proof and the two closes. So a caller's ID is never stored empty: not as an owner, a
-    submitter, a contract's author or a prover, and not as the author of a receipt an item can later rest
-    on. `sync_work` is not one of them: it sends what every owner queued and stores no caller. The code is
-    its own: the override does not help this caller, so nothing may point it there. Only code that builds
-    a caller by hand has no ID; a command's caller always has one.
+    A caller with no usable ID (`_usable_id`) acts on no work item and starts none, with or without the
+    override. Every command that acts on an item as someone begins here: the two starts, the check, the
+    hand-in, the contract, the proof and the two closes. Each goes on with the caller this returns, so an
+    ID is never stored empty, padded or unreadable: not as an owner, a submitter, a contract's author or a
+    prover, and not as the author of a receipt an item can later rest on. `sync_work` is not one of them:
+    it sends what every owner queued and stores no caller. The code is its own: the override does not help
+    this caller, so nothing may point it there. Only code that builds a caller by hand has no usable ID;
+    a command's caller always has one.
     """
-    if not actor.thread_id.strip():
+    caller = _as_read(actor)
+    if not caller.thread_id:
         raise HarnessError("work_caller_unidentified")
+    return caller
 
 
 def _resolve_active_item(
@@ -1219,6 +1266,7 @@ def _resolve_active_item(
     close an item, change its contract or record proof for it do not yet, because that is the road from
     landed to done and its callers have no way to pass ownership on.
     """
+    actor = _as_read(actor)
     if work_id.strip():
         key = work_id.strip()
         row = conn.execute(
@@ -1226,12 +1274,12 @@ def _resolve_active_item(
             (key, key.upper()),
         ).fetchone()
         if row is not None and not allow_cross_thread:
-            owner_thread = str(row["thread_id"]).strip()
+            owner_thread = _stored_owner(row["thread_id"])
             open_to_all = (
                 not closed_items_too and str(row["status"]) in _TERMINAL_STATUSES
             )
             if owner_thread and (
-                not actor.thread_id.strip()
+                not actor.thread_id
                 or not (
                     open_to_all
                     or radar.owns_thread(actor, owner_thread)
@@ -1298,7 +1346,18 @@ def _record_other_thread(
 def _refuse_closed(item: Mapping[str, Any]) -> None:
     """A hand-in and a verification are for open work: at a closed item they end before anything runs."""
     if str(item["status"]) in _TERMINAL_STATUSES:
-        detail = {"work_id": str(item["id"]), "status": str(item["status"])}
+        detail: dict[str, Any] = {
+            "work_id": str(item["id"]),
+            "status": str(item["status"]),
+            # What the ways on depend on: proof needs a criterion to be for, and an item whose create
+            # still waits can be given the ticket it is started again from.
+            "contract": int(item.get("active_contract_gen") or 0) > 0,
+            "pending_create": any(
+                isinstance(queued, dict)
+                and cast(dict[str, Any], queued).get("op") in _CREATE_OPS
+                for queued in cast(list[Any], item.get("pending_sync") or [])
+            ),
+        }
         if item["colophon_key"]:
             # The key the item is reopened from, for the command that says how to go on.
             detail["ticket"] = str(item["colophon_key"])
@@ -1464,7 +1523,7 @@ def start_work(
     Once a create has been sent the work item is saved whatever the answer, because only the item's own
     idempotency key makes a retry safe. Before that (a bad flag, a leak, a missing required field) nothing is saved.
     """
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_ticket = ticket_key.strip().upper()
@@ -1965,7 +2024,7 @@ def complete_pending_create(
     Like every other item command it acts for the item's owner, under any of its IDs; anyone else passes
     ``allow_cross_thread`` on purpose. The event records who did it either way.
     """
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_id = work_id.strip()
@@ -2263,7 +2322,7 @@ def verify_work(
 ) -> dict[str, Any]:
     """Run Tree-SHA verified checks and attach the verification receipt to the active work item."""
     # Also with no item to attach to: the receipt names its author, and a later hand-in can rest on it.
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     item: dict[str, Any] | None = None
@@ -2361,6 +2420,8 @@ def verify_work(
                             ok=bool(rep["ok"]),
                             note="auto-attached by harness work verify",
                             allow_cross_thread=allow_cross_thread,
+                            # The write above left this command's record, under its own name.
+                            already_recorded=True,
                             now=ts,
                         )
                         auto_proof_attempts.append(att)
@@ -2565,7 +2626,7 @@ def submit_work(
     Never records an author-supplied review verdict before or during `submit_work`; only inspects
     already-authenticated independent review receipts after `land_check` passes!
     """
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -2911,7 +2972,7 @@ def land_work(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Record landed commit + receipt on Colophon ticket after passing the shared completion decision."""
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     workspace_policy.validate(ws, purpose="environment")
     ts = int(time.time()) if now is None else now
@@ -3446,13 +3507,13 @@ def sync_work(
     error_details: list[dict[str, Any]] = []
     # At most one configuration read per project per command, and only after Colophon named missing fields.
     requirements_seen: dict[str, colophon_tickets.ProjectRequirements | None] = {}
-    own_ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
+    own_ids = _ids_of(actor)
 
     def another_threads(item: Mapping[str, Any]) -> bool:
         """True when the printed command needs the cross-thread option: the item's stored thread is not the
         caller. Read from the page in memory; an owner known only by an earlier ID is told the option too,
         which it may always pass."""
-        owner = str(item.get("thread_id") or "").strip()
+        owner = _stored_owner(item.get("thread_id"))
         return bool(owner) and owner not in own_ids
 
     def fail(scope: str, code: str, **detail: Any) -> None:
@@ -4045,7 +4106,7 @@ def define_contract(
     constant number of SQL statements. Prevents an author from weakening or deleting required
     criteria from a previously approved contract generation without distinct re-approval.
     """
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_approver = approved_by.strip()
@@ -4526,6 +4587,7 @@ def record_proof_attempt(
     ok: bool = True,
     note: str = "",
     allow_cross_thread: bool = False,
+    already_recorded: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
     """Append an immutable proof attempt strictly bound to verified receipt metadata.
@@ -4534,8 +4596,11 @@ def record_proof_attempt(
     (`candidate_sha`, `environment`, deployed SHAs, `deployment_id`, `manifest_sha`) are derived
     strictly from the verified receipt itself — author-typed overrides that disagree with the
     receipt are rejected loudly (`proof_binding_mismatch`).
+
+    ``already_recorded`` is for `verify_work` alone, which attaches proof as part of a check: its own
+    write has left the record of another thread's command, and one command leaves one record.
     """
-    _refuse_caller_without_id(actor)
+    actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_kind = evidence_kind.strip().lower()
@@ -4925,7 +4990,8 @@ def record_proof_attempt(
             )
         # Attaching evidence is taking part, whoever made the evidence.
         _note_producer(conn, wid, "prover", actor=actor, model=model, seen_at=ts)
-        _record_other_thread(conn, wid, actor, "prove", allow_cross_thread, ts)
+        if not already_recorded:
+            _record_other_thread(conn, wid, actor, "prove", allow_cross_thread, ts)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )

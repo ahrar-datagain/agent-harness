@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, radar, work
+from harness_core import paths, radar, receipts, verify, work
 from harness_core.errors import HarnessError
 
 Env = tuple[paths.HarnessPaths, Path, radar.Actor, Path]
@@ -392,6 +392,124 @@ def test_a_caller_without_a_thread_id_changes_no_item(
     assert _producers(env) == recorded
 
 
+NOT_AN_ID = {
+    "a_zero_width_space": "\u200b",
+    "a_null": "\x00",
+    "a_byte_order_mark": "\ufeff",
+    "a_bell_inside": "thread\x07one",
+    "a_zero_width_space_inside": "thread\u200bone",
+    "padding_around_nothing_visible": " \u200b\t",
+}
+
+
+@pytest.mark.parametrize("command", ["start", *WITH_OVERRIDE])
+def test_an_id_of_characters_nobody_can_see_is_no_id_in_any_command(
+    env: Env, command: str
+) -> None:
+    cfg, ws, _actor, state_file = env
+    unseen = radar.Actor(NOT_AN_ID["a_zero_width_space"], "codex", True)
+    work_id = _item(env, "verify" if command == "start" else command)
+    before, recorded = _everything(env, work_id), _producers(env)
+    sent = state_file.read_text(encoding="utf-8")
+    with pytest.raises(HarnessError) as caught:
+        if command == "start":
+            work.start_work(
+                cfg, ws, unseen, title="By nobody", project_key="DEMO", now=3000
+            )
+        else:
+            _run(env, command, unseen, work_id, override=True)
+    assert caught.value.code == "work_caller_unidentified"
+    assert _everything(env, work_id) == before
+    assert _producers(env) == recorded
+    assert state_file.read_text(encoding="utf-8") == sent
+
+
+@pytest.mark.parametrize("raw", NOT_AN_ID.values(), ids=NOT_AN_ID.keys())
+def test_what_is_not_a_usable_id(env: Env, raw: str) -> None:
+    cfg, ws, _actor, _state_file = env
+    _start(env, waiting=True)
+    recorded = _producers(env)
+    with pytest.raises(HarnessError) as caught:
+        work.start_work(
+            cfg,
+            ws,
+            radar.Actor(raw, "codex", True),
+            title="By nobody",
+            project_key="DEMO",
+            offline=True,
+            now=3000,
+        )
+    assert caught.value.code == "work_caller_unidentified"
+    assert _producers(env) == recorded
+
+
+def test_a_padded_id_is_read_in_one_cleaned_form_by_every_comparison(env: Env) -> None:
+    cfg, ws, actor, _state_file = env
+    work_id = _item(env, "prove")
+    # The owner, with padding around its ID: still the owner, so no option is needed and no record is left.
+    padded_owner = radar.Actor(
+        f"  {actor.thread_id}\t", actor.provider, actor.steerable
+    )
+    _run(env, "prove", padded_owner, work_id)
+    assert _overrides(env, work_id) == []
+    # Another thread, padded: recorded under its cleaned ID.
+    padded_other = radar.Actor("  someone-else \n", "codex", True)
+    _run(env, "prove", padded_other, work_id, override=True)
+    assert _overrides(env, work_id) == _others("prove", override=True)
+    # A start stores the cleaned form as the owner, and as every party it notes.
+    started = work.start_work(
+        cfg,
+        ws,
+        radar.Actor("  a-new-thread  ", "codex", True),
+        title="Started with padding",
+        project_key="DEMO",
+        offline=True,
+        now=3000,
+    )
+    assert started["item"]["thread_id"] == "a-new-thread"
+    stored = [str(row[1]) for row in _producers(env)]
+    assert stored and all(one == one.strip() for one in stored)
+    assert "a-new-thread" in stored
+
+
+# A stored owner, and whether SOMEONE_ELSE needs the option to change the item. No command stores an owner
+# in the last three forms; code outside the commands could have, before IDs were cleaned on the way in.
+STORED_OWNERS = {
+    "none": ("", False),
+    "only_spaces": ("   ", False),
+    "the_callers_own_id": ("someone-else", False),
+    "the_callers_id_with_padding": ("  someone-else  ", True),
+    "only_a_tab": ("\t", True),
+    "a_zero_width_space": ("\u200b", True),
+}
+
+
+@pytest.mark.parametrize(
+    ("stored", "needs_the_option"), STORED_OWNERS.values(), ids=STORED_OWNERS.keys()
+)
+@pytest.mark.parametrize("command", ["prove", "spec"])
+def test_who_is_let_in_and_who_is_recorded_never_disagree(
+    env: Env, command: str, stored: str, needs_the_option: bool
+) -> None:
+    cfg, ws, _actor, _state_file = env
+    work_id = _item(env, command)
+    with work.open_db(cfg, ws, write=True) as conn:
+        assert conn is not None
+        conn.execute("UPDATE work_items SET thread_id=? WHERE id=?", (stored, work_id))
+    # The owner is compared as stored, by the check that lets a caller in and by the record alike: nobody
+    # comes in without the option and is then recorded as a stranger, and nobody needs it and leaves none.
+    if needs_the_option:
+        with pytest.raises(HarnessError) as caught:
+            _run(env, command, SOMEONE_ELSE, work_id)
+        assert caught.value.code == "work_item_thread_mismatch"
+        assert _overrides(env, work_id) == []
+        _run(env, command, SOMEONE_ELSE, work_id, override=True)
+        assert _overrides(env, work_id) == _others(command, override=True)
+    else:
+        _run(env, command, SOMEONE_ELSE, work_id)
+        assert _overrides(env, work_id) == []
+
+
 @pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
 def test_a_waiver_asked_for_as_a_partys_own_is_refused_to_a_caller_without_a_thread_id(
     env: Env, closed: bool
@@ -676,6 +794,56 @@ def test_a_hand_in_that_stops_after_changing_the_item_has_left_its_record(
     assert _overrides(env, work_id) == _others("submit", override=True)
 
 
+def test_one_check_leaves_one_record_whatever_it_attaches(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _state_file = env
+    work_id = _start(env, waiting=False)
+    work.define_contract(
+        cfg,
+        ws,
+        actor,
+        work_id=work_id,
+        criteria=[{"code": "AC-1", "text": "The tests pass", "proof_class": "test"}],
+        now=1300,
+    )
+    # A check that failed: the command attaches a failing proof attempt for every `test` criterion itself.
+    failed: dict[str, Any] = {
+        "receipt_id": "rcpt-made-up-1",
+        "repo": ".",
+        "tree_sha": "2" * 40,
+        "ok": False,
+        "run_tests": True,
+        "author_model": "some-model",
+        "author_provider": "codex",
+        "author_ids": ["someone-else"],
+    }
+
+    def the_check(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "receipt_id": failed["receipt_id"],
+            "tree_sha": failed["tree_sha"],
+            "targets": ["note"],
+            "cached": False,
+            "duration_ms": 1,
+            "receipt": failed,
+        }
+
+    def its_receipt(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        return failed
+
+    monkeypatch.setattr(verify, "verify_changed", the_check)
+    monkeypatch.setattr(receipts, "get_receipt", its_receipt)
+    checked = work.verify_work(
+        cfg, ws, SOMEONE_ELSE, work_id=work_id, allow_cross_thread=True, now=2000
+    )
+    assert len(checked["auto_proof_attempts"]) == 1
+    assert _everything(env, work_id)[2].count("proof_attempt") == 1
+    # One command, one record, named after the command that was typed.
+    assert _overrides(env, work_id) == _others("verify", override=True)
+
+
 def test_a_hand_in_that_goes_through_leaves_one_record_not_two(env: Env) -> None:
     cfg, ws, _actor, _state_file = env
     work_id = _item(env, "submit")
@@ -829,9 +997,10 @@ def test_the_printed_command_names_the_action_that_was_parsed(
         assert f"harness work {other} " not in said
 
 
+@pytest.mark.parametrize("as_json", [False, True], ids=["in_words", "as_json"])
 @pytest.mark.parametrize("revoking", [False, True], ids=["granting", "revoking"])
 def test_a_waiver_refuses_the_override_out_loud(
-    env: Env, capsys: pytest.CaptureFixture[str], revoking: bool
+    env: Env, capsys: pytest.CaptureFixture[str], revoking: bool, as_json: bool
 ) -> None:
     _cfg, ws, _actor, _state_file = env
     work_id = _item(env, "waive_as_a_party")
@@ -842,73 +1011,148 @@ def test_a_waiver_refuses_the_override_out_loud(
         if revoking
         else ["waive", work_id, "--ac", "AC-1", "--reason", "An exception"]
     )
-    assert (
-        harness_cli.main(
-            ["work", "--workspace", str(ws), *typed, "--allow-cross-thread"]
-        )
-        == 2
-    )
+    typed = [*typed, "--allow-cross-thread", *(["--json"] if as_json else [])]
+    assert harness_cli.main(["work", "--workspace", str(ws), *typed]) == 2
     said = capsys.readouterr()
     # An option that is accepted is honoured or refused; it is never taken and ignored.
-    assert "--allow-cross-thread" in said.out and "waiver" in said.out
+    if as_json:
+        # Under --json a refusal is one object, like every other refusal of these commands.
+        refusal = json.loads(said.out)
+        assert sorted(refusal) == ["code", "hint", "ok"]
+        assert (refusal["ok"], refusal["code"]) == (
+            False,
+            "work_waive_takes_no_override",
+        )
+        words = str(refusal["hint"])
+    else:
+        words = said.out
+    assert "--allow-cross-thread" in words and "waiver" in words
     assert _everything(env, work_id) == before
 
 
+CLOSED_STATES = [
+    "with_a_ticket_and_a_contract",
+    "with_a_ticket_and_no_contract",
+    "waiting_for_its_ticket",
+    "with_no_ticket_and_no_create",
+]
+
+
+def _closed_item(env: Env, state: str) -> tuple[str, str]:
+    """A closed item in one of the states the refusal has to tell apart, and its ticket key if it has one."""
+    cfg, ws, _actor, _state_file = env
+    work_id = _start(env, waiting=not state.startswith("with_a_ticket"))
+    _close(env, work_id)
+    if state == "with_a_ticket_and_a_contract":
+        # Given after the close, as `_item` does: a criterion nobody has proved stops the hand-in a close needs.
+        _contract(env, work_id)
+    if state == "with_no_ticket_and_no_create":
+        with work.open_db(cfg, ws, write=True) as conn:
+            assert conn is not None
+            conn.execute(
+                "UPDATE work_items SET pending_sync_json='[]' WHERE id=?", (work_id,)
+            )
+    return work_id, str(_everything(env, work_id)[0]["colophon_key"])
+
+
+def _ways_on(work_id: str, key: str, state: str) -> list[str]:
+    """The commands the refusal prints for an item in that state, in the order it prints them."""
+    first = (
+        f"harness work prove {work_id} --ac CODE"
+        if state == "with_a_ticket_and_a_contract"
+        else f'harness work spec {work_id} --ac "CODE|CLASS|TEXT"'
+    )
+    if key:
+        return [first, f"harness work start --ticket {key}"]
+    if state == "waiting_for_its_ticket":
+        return [
+            first,
+            f"harness work start --work {work_id} --ticket KEY",
+            "harness work start --ticket KEY",
+        ]
+    return [first, 'harness work start "TITLE"']
+
+
 @pytest.mark.parametrize("as_json", [False, True], ids=["in_words", "as_json"])
-@pytest.mark.parametrize(
-    "with_a_ticket", [True, False], ids=["with_a_ticket", "without"]
-)
+@pytest.mark.parametrize("state", CLOSED_STATES)
 @pytest.mark.parametrize("action", ["submit", "verify"])
-def test_the_refusal_at_a_closed_item_says_the_ways_on(
+def test_the_refusal_at_a_closed_item_says_the_ways_on_that_are_true_for_it(
     env: Env,
     capsys: pytest.CaptureFixture[str],
     action: str,
-    with_a_ticket: bool,
+    state: str,
     as_json: bool,
 ) -> None:
     _cfg, ws, _actor, _state_file = env
-    work_id = _start(env, waiting=not with_a_ticket)
-    _close(env, work_id)
-    key = str(_everything(env, work_id)[0]["colophon_key"])
-    assert bool(key) is with_a_ticket
+    work_id, key = _closed_item(env, state)
+    assert bool(key) is state.startswith("with_a_ticket")
     capsys.readouterr()
     typed = [action, work_id, *(["--json"] if as_json else [])]
     assert harness_cli.main(["work", "--workspace", str(ws), *typed]) == 1
     said = capsys.readouterr()
     assert said.err.strip().startswith("error code=work_item_closed")
-    prove = f"harness work prove {work_id} --ac CODE"
-    again = (
-        f"harness work start --ticket {key}" if key else 'harness work start "TITLE"'
-    )
+    commands = _ways_on(work_id, key, state)
     if as_json:
         refusal = json.loads(said.out)
         assert sorted(refusal) == ["code", "commands", "hint", "ok"]
         assert (refusal["ok"], refusal["code"]) == (False, "work_item_closed")
-        assert refusal["commands"] == [prove, again]
+        assert refusal["commands"] == commands
         words = str(refusal["hint"])
     else:
-        assert prove in said.out and again in said.out
+        assert all(command in said.out for command in commands)
         words = said.out
     assert "closed" in words
-    # Starting from the ticket hands the item to whoever does it; an item with no ticket cannot be reopened.
-    assert ("makes you its owner" in words) is with_a_ticket
-    assert ("start a new item" in words) is not with_a_ticket
+    # Proof needs a criterion: an item with no contract is told how to give it one, not to prove.
+    assert ("harness work prove" in words) is (state == "with_a_ticket_and_a_contract")
+    # Starting from the ticket hands the item to whoever does it. An item whose create still waits gets
+    # its ticket first; only one with neither cannot be started again.
+    assert ("makes you its owner" in words) is (state != "with_no_ticket_and_no_create")
+    assert ("start a new item" in words) is (state == "with_no_ticket_and_no_create")
 
 
-def test_the_two_ways_on_from_a_closed_item_are_commands_that_work(
+def test_the_ways_on_from_a_closed_item_are_commands_that_work(
     env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _cfg, ws, _actor, _state_file = env
-    work_id = _item(env, "prove", closed=True)
-    key = str(_everything(env, work_id)[0]["colophon_key"])
-    proved = ["prove", work_id, "--ac", "AC-1", "--manual", "--note", "seen again"]
-    assert harness_cli.main(["work", "--workspace", str(ws), *proved]) == 0
-    assert _everything(env, work_id)[0]["status"] in CLOSED
-    assert (
-        harness_cli.main(["work", "--workspace", str(ws), "start", "--ticket", key])
-        == 0
-    )
-    assert _everything(env, work_id)[0]["status"] == "in_progress"
+    _cfg, ws, _actor, state_file = env
+
+    def typed(*argv: str) -> int:
+        return harness_cli.main(["work", "--workspace", str(ws), *argv])
+
+    def status(work_id: str) -> str:
+        return str(_everything(env, work_id)[0]["status"])
+
+    # With a contract: proof is added to the closed item, and starting from its ticket reopens it.
+    work_id, key = _closed_item(env, "with_a_ticket_and_a_contract")
+    proof = ("--ac", "AC-1", "--manual", "--note", "seen again")
+    assert typed("prove", work_id, *proof) == 0
+    assert status(work_id) in CLOSED
+    assert typed("start", "--ticket", key) == 0
+    assert status(work_id) == "in_progress"
+
+    # With no contract: the first way gives it one, and then there is something to prove.
+    bare, _bare_key = _closed_item(env, "with_a_ticket_and_no_contract")
+    assert typed("spec", bare, "--ac", "AC-1|manual|The page loads") == 0
+    assert typed("prove", bare, *proof) == 0
+    assert status(bare) in CLOSED
+
+    # Waiting for its ticket: bound to the ticket it was made for, then started again from it.
+    waiting, _none = _closed_item(env, "waiting_for_its_ticket")
+    sent = json.loads(state_file.read_text(encoding="utf-8"))
+    sent["issues"]["DEMO-90"] = {
+        "key": "DEMO-90",
+        "project": "DEMO",
+        "summary": "Whose is it",
+        "status": "in_progress",
+        "status_category": "in_progress",
+        "version": 1,
+        "transitions": [],
+    }
+    state_file.write_text(json.dumps(sent), encoding="utf-8")
+    assert typed("start", "--work", waiting, "--ticket", "DEMO-90") == 0
+    assert status(waiting) in CLOSED
+    assert typed("start", "--ticket", "DEMO-90") == 0
+    reopened = _everything(env, waiting)[0]
+    assert (reopened["status"], reopened["colophon_key"]) == ("in_progress", "DEMO-90")
     capsys.readouterr()
 
 
