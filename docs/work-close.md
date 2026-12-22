@@ -39,6 +39,10 @@ The commit that names each of those trees is the landed commit, or the commit ch
 repository with nothing uncommitted. A repository with uncommitted changes has a tree and no
 commit.
 
+A folder that is no Git repository has no tree a change would show in. Only an entry made by hand
+proves a criterion of an item there, it still counts after the files change, and the item is
+verified at most.
+
 ## A required walkthrough and a deployment
 
 A required walkthrough and a required deployment are two requirements. A close that requires a

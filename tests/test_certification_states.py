@@ -2709,6 +2709,17 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
         " or an empty one. Only a commit can be shown deployed. To close the item as it"
         f" is: `harness work done {wid} --unverified-close --reason ...`."
     )
+    # No tree shows a change there: the entry made by hand still counts after one, and a
+    # code review of the file certifies nothing.
+    (plain / "a.txt").write_text("changed since")
+    _review(cfg, plain, ["a.txt"], 1006)
+    kept = _decide(cfg, plain, wid, 1007)
+    assert kept["ok"] and _state(kept) == "verified"
+    # What a run recorded there is for no tree the item could be closed at.
+    fp = receipts.compute_tree_fingerprint(plain, ["a.txt"])
+    assert work.close_subject(plain, ["a.txt"]).other_tree(
+        {"repo": fp.repo, "tree_sha": fp.tree_sha}
+    )
     # The printed way out, run as printed.
     told = ["work", "done", wid, "--unverified-close", "--reason", "nothing deployed"]
     here = ["--require-walkthrough", "--workspace", str(plain), "--keep-resources"]
@@ -2858,7 +2869,6 @@ def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _second_member(group)
-    landed = _landed(group)
     find: Any = radar.discover_repos
     run: Any = subprocess.run
 
@@ -2880,12 +2890,9 @@ def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
         with monkeypatch.context() as patch:
             patch.setattr(radar, "discover_repos", counted_find)
             patch.setattr(subprocess, "run", counted_run)
+            # As a landing asks it: it names its commit, and the rest is worked out here.
             refused = _decide(
-                cfg,
-                group,
-                wid,
-                int(time.time()),
-                subject=landed,
+                cfg, group, wid, int(time.time()), landed={"api": _head(group)}
             )
         assert "landing_repository_unrelated" in refused["reasons"][0]
         return len(found), len(ran)
