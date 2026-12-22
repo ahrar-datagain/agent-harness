@@ -31,6 +31,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
+- `harness history [write|find|status|forget]` — What was said in T3 as daily text with secrets replaced, one file per thread and day, and a search over it
 - `harness t3-sync [--check | --apply]` — Self-healing T3 delivery bridge for the installed T3 version
 
 ## Where Code Lives
@@ -51,6 +52,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
+- `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its per-thread lists of digests, and search (`history_rules.py`: what stays out, secrets)
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)
@@ -68,6 +70,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - T3 delivery bridge: [integrations/t3-delivery/README.md](integrations/t3-delivery/README.md)
 - Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
+- Daily text of what was said: [docs/history.md](docs/history.md)
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
 - Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
 - What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)

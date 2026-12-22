@@ -33,6 +33,7 @@ _UTILITY_COMMANDS = {
     "t3-sync": ("harness_cli.t3_sync", "run"),
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "run"),
+    "history": ("harness_cli.history", "run"),
 }
 
 _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
@@ -91,6 +92,7 @@ def _usage() -> str:
         f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
         f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
         f"  rules       Verify shared rule files\n"
+        f"  history     Keep what was said in T3 as daily text and find it again (write, find, status, forget)\n"
         f"\n"
         f"Compatibility / opt-in: {{{compat}}}"
     )

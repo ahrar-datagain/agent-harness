@@ -1,0 +1,214 @@
+"""Keep what was said in T3 as plain text, and find it again."""
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+
+from harness_core import history
+from harness_core.errors import HarnessError
+
+_HINTS = {
+    "history_zone_unset": 'Set the time zone that ends your day, for example time_zone = "Europe/Berlin", in history.toml '
+    "in the harness's configuration folder. See docs/history.md.",
+    "history_config_invalid": "history.toml accepts time_zone (an IANA name) and dir (an absolute path). See docs/history.md.",
+    "history_zone_changed": "The text already written ends its days in another time zone. Set time_zone back, or choose a "
+    "new dir and write it again with --since.",
+    "history_dir_not_empty": "The folder named by dir in history.toml holds other things. Choose a new or an empty one.",
+    "history_since_invalid": "--since lies in the future.",
+    "history_words_missing": "Give at least one word to look for.",
+    "history_source_busy": "T3's file is busy. Nothing was lost: the next run covers the same days.",
+    "t3_run_source_missing": "T3's file was not found, or it is not a plain file of this user.",
+    "t3_run_schema": "This T3 version stores messages in another shape. Nothing was written, and the text so far is untouched.",
+    "state_lock_busy": "Another history run is at work.",
+}
+_SNIPPET = 220
+
+
+def _day(text: str) -> date:
+    if m := re.fullmatch(r"(\d{1,5})d", text):
+        return datetime.now(UTC).date() - timedelta(int(m[1]))
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "use a number of days such as 30d, or a date such as 2026-01-31"
+        ) from None
+
+
+def _positive(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError("use a whole number from 1")
+    return int(text)
+
+
+def _parse(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="harness history", description=__doc__, allow_abbrev=False
+    )
+    actions = parser.add_subparsers(dest="action", required=True)
+    write = actions.add_parser(
+        "write", help="write the days that may have changed", allow_abbrev=False
+    )
+    write.add_argument(
+        "--since", type=_day, metavar="DAY", help="start earlier: 30d or 2026-01-31"
+    )
+    find = actions.add_parser(
+        "find", help="find messages that hold every given word", allow_abbrev=False
+    )
+    find.add_argument("words", nargs="+", metavar="WORD", help='quote a "whole phrase"')
+    find.add_argument("--owner", action="store_true", help="only what the owner typed")
+    find.add_argument("--since", type=_day, metavar="DAY")
+    find.add_argument("--project", metavar="NAME")
+    find.add_argument("--limit", type=_positive, default=20)
+    status = actions.add_parser(
+        "status", help="show the folder, the days it covers and the last run"
+    )
+    forget = actions.add_parser(
+        "forget", help="remove one thread's text for good", allow_abbrev=False
+    )
+    forget.add_argument("thread", metavar="THREAD", help="a thread id or link")
+    forget.add_argument(
+        "--apply", action="store_true", help="remove it; without this, only list"
+    )
+    for sub in (write, find, status):
+        sub.add_argument("--json", action="store_true")
+    return parser.parse_args(argv)
+
+
+def _snippet(text: str, words: Sequence[str]) -> str:
+    flat = " ".join(text.split())
+    low = flat.casefold()
+    at = min(
+        (i for w in words if (i := low.find(" ".join(w.split()).casefold())) >= 0),
+        default=0,
+    )
+    start = max(0, at - 60) if len(flat) > _SNIPPET else 0
+    cut = flat[start : start + _SNIPPET]
+    return ("…" if start else "") + cut + ("…" if start + _SNIPPET < len(flat) else "")
+
+
+def _write(args: argparse.Namespace) -> int:
+    report = history.write(since=args.since)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": report.ok,
+                    "days": report.days,
+                    "pieces": report.pieces,
+                    "written": report.written,
+                    "unchanged": report.unchanged,
+                    "unfinished": report.unfinished,
+                    "broken_rows": report.broken_rows,
+                    "unknown": report.unknown,
+                    "kept": [
+                        {"path": str(k.path), "text": k.text, "t3": k.t3}
+                        for k in report.kept
+                    ],
+                    "unreadable": [str(p) for p in report.unreadable],
+                    "secrets": report.secrets,
+                }
+            )
+        )
+        return 0 if report.ok else 1
+    print(
+        f"{report.days} days, {report.pieces} pieces: {report.written} files written, {report.unchanged} unchanged."
+    )
+    if report.secrets:
+        kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(report.secrets.items()))
+        print(f"Secrets replaced: {kinds}.")
+    for kept in report.kept:
+        print(
+            f"Kept: T3 now has {kept.t3} of {kept.text} pieces, the text keeps all: {kept.path}"
+        )
+    if report.unfinished:
+        print(
+            f"{report.unfinished} messages are still being written. The next run takes them."
+        )
+    for path in report.unreadable:
+        print(f"Changed by something else, left as it is: {path}", file=sys.stderr)
+    if report.broken_rows:
+        print(f"{report.broken_rows} rows in T3 cannot be read.", file=sys.stderr)
+    for kind, n in sorted(report.unknown.items()):
+        print(
+            f"T3 now stores {n} pieces of a kind this version does not know: {kind}. They are not in the text.",
+            file=sys.stderr,
+        )
+    return 0 if report.ok else 1
+
+
+def _find(args: argparse.Namespace) -> int:
+    page = history.find(
+        args.words,
+        owner=args.owner,
+        since=args.since,
+        project=args.project,
+        limit=args.limit,
+    )
+    if args.json:
+        hits = [{**hit._asdict(), "path": str(hit.path)} for hit in page.hits]
+        print(
+            json.dumps({"note": history.CONTENT_NOTE, "more": page.more, "hits": hits})
+        )
+        return 0
+    print(history.CONTENT_NOTE)
+    for hit in page.hits:
+        print(f"\n{hit.day} {hit.clock}  {hit.who}  {hit.where}")
+        print(f"  {_snippet(hit.text, args.words)}")
+        print(f"  {hit.path}:{hit.line}  thread {hit.thread}")
+    if page.more:
+        print(
+            "\nThere are more. Add a word, --since, --project or --owner, or raise --limit."
+        )
+    elif not page.hits:
+        span = f"{page.days[0]} to {page.days[-1]}" if page.days else "no days yet"
+        print(
+            f"\nNothing found in the text ({span}). For the last hours ask T3 itself: t3_thread_search."
+        )
+    return 0
+
+
+def _status(args: argparse.Namespace) -> int:
+    state = history.status()
+    if args.json:
+        print(json.dumps(state))
+        return 0
+    print(f"{state['dir']} ({state['time_zone']})")
+    if not state["days"]:
+        print("No text yet. Run: harness history write")
+        return 0
+    print(f"{state['days']} days, {state['first']} to {state['newest']}")
+    if last := state["last"]:
+        print(
+            f"Last run {last['at']}: {last['pieces']} pieces in {last['days']} days, {last['kept']} kept, "
+            f"{last['unreadable']} unreadable files, {last['broken_rows']} unreadable rows, {last['unknown']} of an unknown kind."
+        )
+    print(f"The next run starts from {state['next']}.")
+    return 0
+
+
+def _forget(args: argparse.Namespace) -> int:
+    found = history.forget(args.thread, apply=args.apply)
+    for path in found:
+        print(path)
+    if args.apply:
+        print(f"Removed {len(found)} files. This thread is never written again.")
+    else:
+        print(f"{len(found)} files would be removed for good. Add --apply to do it.")
+    return 0
+
+
+def run(argv: Sequence[str]) -> int:
+    args = _parse(argv)
+    try:
+        return {"write": _write, "find": _find, "status": _status, "forget": _forget}[
+            args.action
+        ](args)
+    except HarnessError as exc:
+        if exc.code not in _HINTS:
+            raise
+        print(f"{exc.code}: {_HINTS[exc.code]}", file=sys.stderr)
+        return 1

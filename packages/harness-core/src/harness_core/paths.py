@@ -157,6 +157,11 @@ class HarnessPaths:
         return self.config / "host.toml"
 
     @property
+    def history_toml(self) -> Path:
+        """Where the daily text of what was said is kept, and the time zone that ends a day."""
+        return self.config / "history.toml"
+
+    @property
     def leak_denylist(self) -> Path:
         return self.config / "leak-denylist.txt"
 

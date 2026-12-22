@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from itertools import batched
@@ -22,6 +22,9 @@ class ModelAt(NamedTuple):
     model: str
     source: Literal["executed", "declared"]
 
+
+type _Columns = Mapping[str, Mapping[str, str]]
+type _Indexes = Mapping[str, tuple[str, ...]]
 
 _RUNS = "orchestration_v2_projection_runs"
 _TURNS = "orchestration_v2_projection_provider_turns"
@@ -70,14 +73,14 @@ def _authorize(
     return sqlite3.SQLITE_DENY
 
 
-def _check_shape(db: sqlite3.Connection, ledger: bool) -> None:
-    for table, columns in (_SYNC_COLUMNS if ledger else _COLUMNS).items():
+def _check_shape(db: sqlite3.Connection, columns: _Columns, indexes: _Indexes) -> None:
+    for table, wanted in columns.items():
         # harness: allow-loop-io fixed schema, independent of the number of runs
         info = db.execute(f"PRAGMA main.table_info({table})")
         shape = {row[1]: row[2].upper() for row in info}
-        if not columns.items() <= shape.items():
+        if not wanted.items() <= shape.items():
             raise HarnessError("t3_run_schema")
-    for index, keys in (_SYNC_INDEXES if ledger else _INDEXES).items():
+    for index, keys in indexes.items():
         # harness: allow-loop-io fixed schema, independent of the number of runs
         info = db.execute(f"PRAGMA main.index_info({index})")
         if tuple(row[2] for row in info) != keys:
@@ -109,8 +112,7 @@ def _source() -> tuple[Path, os.stat_result]:
 
 
 @contextmanager
-def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
-    """Deny even allowlisted columns outside the adapter's fixed statements."""
+def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]:
     path, info = _source()
     with closing(
         sqlite3.connect(
@@ -123,12 +125,59 @@ def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _check_shape(db, ledger)
+        _check_shape(db, columns, indexes)
         # Initialize the built-in virtual table before denying DDL.
         db.execute("PRAGMA main.table_info(json_each)")
+        yield db
+
+
+@contextmanager
+def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
+    """Deny even allowlisted columns outside the adapter's fixed statements."""
+    columns, indexes = (
+        (_SYNC_COLUMNS, _SYNC_INDEXES) if ledger else (_COLUMNS, _INDEXES)
+    )
+    with _open(columns, indexes) as db:
         if ledger:
             _check_sync(db)
         db.set_authorizer(_deny)
+        yield db
+
+
+@contextmanager
+def table_reader(
+    columns: _Columns,
+    indexes: _Indexes,
+    *,
+    functions: Collection[str],
+    rowids: Collection[str] = (),
+    queries: Collection[str] = (),
+) -> Generator[sqlite3.Connection]:
+    """A reader for another module's fixed statements: these columns and functions, the row numbers of ``rowids``, and
+    reads made inside a WITH query named in ``queries``. Nothing else, so never through a view."""
+    allowed = {**columns, "json_each": ("value",)}
+
+    def authorize(
+        action: int,
+        name: str | None,
+        column: str | None,
+        schema: str | None,
+        origin: str | None,
+    ) -> int:
+        if (origin is None or origin in queries) and schema in (None, "main"):
+            if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE):
+                return sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_READ and (
+                (name in allowed and column in allowed[name])
+                or (name in rowids and column in ("ROWID", ""))
+            ):
+                return sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_FUNCTION and column in functions:
+                return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    with _open(columns, indexes) as db:
+        db.set_authorizer(authorize)
         yield db
 
 
