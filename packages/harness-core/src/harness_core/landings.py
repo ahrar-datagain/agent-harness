@@ -30,12 +30,14 @@ class Landing:
     revisions: list[str] = field(default_factory=list[str])
     # Of the checkout it was landed from. Empty when there was none, or it is not known.
     registration: str = ""
+    # Where the root was put on. The commits from there to `commit` are this landing.
+    onto: str = ""
 
     def row(self) -> list[object]:
         """An older build reads the first four and leaves the rest."""
         return [
             *(self.source, self.commit, self.source_oid, self.names),
-            *(self.revisions, self.registration),
+            *(self.revisions, self.registration, self.onto),
         ]
 
 
@@ -44,12 +46,12 @@ def _landing(row: object) -> Landing:
         raise ValueError
     source, commit, oid, *rest = cast(list[Any], row)
     # The oldest records end here, and name their source in one way only.
-    told: list[Any] = [*rest, *([source], [], "")[len(rest) :]]
-    names, revisions, registration = told[:3]
-    found = Landing(source, commit, oid, list(names), list(revisions), registration)
+    told: list[Any] = [*rest, *([source], [], "", "")[len(rest) :]]
+    names, revisions, *more = told[:4]
+    found = Landing(source, commit, oid, list(names), list(revisions), *more)
     if not all(
         isinstance(text, str)
-        for text in (source, commit, oid, registration, *found.names, *found.revisions)
+        for text in (source, commit, oid, *more, *found.names, *found.revisions)
     ):
         raise ValueError
     return found

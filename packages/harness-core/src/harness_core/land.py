@@ -842,9 +842,13 @@ def _counts(repo: Path, at: str, landing: landings.Landing) -> bool:
     return held
 
 
+def _few(shown: list[str]) -> str:
+    more = f" and {len(shown) - 5} more" if len(shown) > 5 else ""
+    return ", ".join(shown[:5]) + more
+
+
 def _named(names: list[str]) -> str:
-    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-    return ", ".join(map(repr, names[:5])) + more
+    return _few([repr(name) for name in names])
 
 
 def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[str]:
@@ -1060,6 +1064,88 @@ def _landed(
     return latest, records.damaged
 
 
+# Git's own sentence in the message of a revert, and for a merge the side that stayed.
+_REVERTS = re.compile(
+    r"^This reverts commit ([0-9a-f]{7,64})"
+    r"(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,64}))?",
+    re.MULTILINE,
+)
+
+
+def _taken_back(
+    repo: Path,
+    at: str,
+    landing: landings.Landing,
+    *,
+    fork: str = "",
+    left_out: bool = True,
+) -> str:
+    """The sentence for a landing that later commits took back. Empty where none did.
+
+    `at` still holds the commits, so Git and a second try both take them for landed. One
+    call reads all of them and all that came after. A source that goes on has seen what
+    its `fork` holds. `left_out` is whether a replay leaves the landed commits out. A
+    source can also hold them itself.
+    """
+    if at == landing.commit:
+        return ""
+    since = landing.onto or landing.commit + "^@"
+    try:
+        raw = parity.read(
+            repo,
+            *("rev-list", "--topo-order", "--no-commit-header"),
+            *("--format=%H %P%n%B%x00", at, "--not", since, "--"),
+        )
+    except HarnessError:
+        return (
+            "Git could not say whether a later commit took back what was landed as"
+            f" {landing.commit[:12]}."
+        )
+    parents: dict[str, list[str]] = {}
+    messages: dict[str, str] = {}
+    for entry in raw.decode(errors="replace").split("\0\n")[:-1]:
+        ids, _, message = entry.partition("\n")
+        commit, *above = ids.split()
+        parents[commit], messages[commit] = above, message
+
+    def reach(start: str) -> set[str]:
+        found: set[str] = set()
+        ahead = [start]
+        while ahead:
+            if (commit := ahead.pop()) in parents and commit not in found:
+                found.add(commit)
+                ahead += parents[commit]
+        return found
+
+    def full(name: str) -> str:
+        return next((x for x in parents if x.startswith(name)), "")
+
+    landed, seen = reach(landing.commit), reach(fork)
+    if not left_out and landing.commit not in seen:
+        return ""
+    # The newest first, so a revert that was itself taken back takes nothing back.
+    undone: dict[str, str] = {}
+    for commit, message in messages.items():
+        if commit in landed or commit in seen or commit in undone:
+            continue
+        for name, side in _REVERTS.findall(message):
+            gone = reach(full(name)) - reach(full(side)) if side else {full(name)}
+            undone.update(dict.fromkeys(gone - undone.keys(), commit))
+    lost = [commit for commit in parents if commit in landed and commit in undone]
+    if not lost:
+        return ""
+    by = [commit for commit in parents if commit in {undone[x] for x in lost}]
+    whole = landing.onto and len(lost) == len(landed)
+    what = "" if whole else f"{_few([x[:12] for x in reversed(lost)])} of "
+    return (
+        f"Commit{'s' if by[1:] else ''} {_few([x[:12] for x in by])} took back {what}what"
+        f" this source landed as {landing.commit[:12]}. Landing the source does not bring"
+        " that in again. For that, make a checkout from the root and run"
+        f" `{shlex.join(['git', 'revert', '--no-edit', *by])}` in it, or write the change"
+        " anew there, and land that."
+    )
+
+
 def interrupted(
     config: paths.HarnessPaths, workspace: Path, source: str, *, repo_rel: str = ""
 ) -> dict[str, Any]:
@@ -1208,7 +1294,8 @@ def _already_applied(
     """Finish a landing whose commit the root holds. `source` is the branch to remove."""
     report: dict[str, Any] | None = None
     decision: dict[str, Any] | None = None
-    warnings: list[str] = []
+    back = _taken_back(repo, state["head_oid"], landing)
+    warnings = [back] if back else []
     try:
         locks.close_migration_slots(
             config,
@@ -1508,6 +1595,11 @@ def land_branch(
         if landed and landed.source_oid in order and _counts(repo, target_sha, landed):
             there = order[: order.index(landed.source_oid) + 1]
             base = landed.source_oid
+    back = (
+        _taken_back(repo, target_sha, landed, fork=merge_base, left_out=bool(there))
+        if landed
+        else ""
+    )
     fresh = commits[len(there) :]
     predicted_tree_sha, conflicts, merge_tree_error = (
         _merge_tree_preview(repo, target_sha, source_sha, base if there else "")
@@ -1681,6 +1773,8 @@ def land_branch(
             warnings.append(
                 f"land.environments.{env}.repos.{repo_key} explicitly waives deployed proof for this member."
             )
+    if back:
+        warnings.append(back)
     if there and new:
         warnings.append(
             f"{len(there)} of the {ahead} incoming commits are on {target_ref} already"
@@ -1997,6 +2091,7 @@ def land_branch(
                                 parity.registration(cleanup_wt)
                                 if cleanup_wt and os.path.lexists(cleanup_wt)
                                 else "",
+                                target_sha,
                             ),
                             branch=branch,
                             branches={b["branch"] for b in state["branches"]},

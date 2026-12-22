@@ -21,6 +21,7 @@ from harness_core import (
     land,
     landings,
     locks,
+    parity,
     paths,
     radar,
     unit_board,
@@ -652,6 +653,128 @@ def test_an_interrupted_landing_says_if_the_root_moved_and_can_be_finished(
     assert not task(root).exists()
     spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
     assert spec["item"]["status"] == "landed"
+
+
+def taken_back(report: dict[str, Any]) -> list[str]:
+    assert report["ok"], report
+    return [said for said in report["warnings"] if said.startswith("Commit")]
+
+
+@pytest.mark.parametrize("ahead", [False, True], ids=["fast-forward", "replay"])
+def test_a_landing_that_was_taken_back_is_said_until_it_is_brought_in_again(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ahead: bool,
+) -> None:
+    commit(task(root), "b", "feature")
+    commit(task(root), "d", "feature")
+    if ahead:
+        commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["applied"]
+    landed = git(root, "rev-parse", "HEAD")
+    assert taken_back(lands(cfg, root, cleanup=False)) == []
+    commit(root, "e", "the root goes on")
+    assert taken_back(lands(cfg, root, cleanup=False)) == []
+    git(root, "revert", "--no-edit", landed, landed + "~1")
+    second, first = git(root, "rev-list", "-2", "HEAD").split()
+    monkeypatch.chdir(root)
+    capsys.readouterr()
+    typed = ["land", "topic", "--apply", "--keep", "--workspace", str(root)]
+    assert harness_cli.main(typed) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"ALREADY APPLIED, do not re-apply: commit {landed} is on")
+    command = f"git revert --no-edit {second} {first}"
+    said = (
+        f"Commits {second[:12]}, {first[:12]} took back what this source landed as"
+        f" {landed[:12]}. Landing the source does not bring that in again. For that, make"
+        f" a checkout from the root and run `{command}` in it, or write the change anew"
+        " there, and land that."
+    )
+    assert f"  [warning] {said}\n" in out
+    # The writer goes on in the same branch, and only the new commit comes in.
+    commit(task(root), "f", "more")
+    preview = land.land_branch(cfg, root, ACTOR, "topic")
+    assert taken_back(preview) == [said] and preview["ahead"] == 1
+    # The way that is named does bring it in, and then there is nothing left to say.
+    anew = root.parent / "anew"
+    git(root, "worktree", "add", "-qb", "anew", str(anew))
+    git(anew, *shlex.split(command)[1:])
+    assert lands(cfg, root, "anew")["applied"]
+    assert (root / "b").exists() and (root / "d").exists()
+    assert taken_back(land.land_branch(cfg, root, ACTOR, "topic")) == []
+    assert taken_back(lands(cfg, root)) == [] and (root / "f").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["one of two", "a merge", "short ID", "older record", "seen", "by hand", "silent"],
+)
+def test_what_took_a_landing_back_is_found_by_the_sentence_that_git_writes(
+    cfg: paths.HarnessPaths, root: Path, case: str
+) -> None:
+    commit(task(root), "b", "feature")
+    commit(task(root), "d", "feature")
+    before = commit(root, "c", "local")
+    first = lands(cfg, root, cleanup=False)
+    landed = git(root, "rev-parse", "HEAD")
+    part = git(root, "rev-parse", "HEAD~1")
+    if case == "a merge":
+        # Somebody merges the root into another line, and that merge is taken back.
+        git(root, "checkout", "-q", "-B", "main", before)
+        commit(root, "e", "the root goes on")
+        git(root, "merge", "-q", "--no-edit", landed)
+        git(root, "revert", "--no-edit", "-m", "1", "HEAD")
+    elif case == "one of two":
+        git(root, "revert", "--no-edit", part)
+    elif case == "by hand":
+        git(root, "rm", "-q", "b", "d")
+        git(root, "commit", "-qm", "take the feature out again")
+    elif case == "short ID":
+        git(root, "revert", "--no-commit", landed, part)
+        said = "".join(f"\nThis reverts commit {x[:9]} (b).\n" for x in (landed, part))
+        git(root, "commit", "-qm", "Out again\n" + said)
+    else:
+        git(root, "revert", "--no-edit", landed, part)
+    back = git(root, "rev-parse", "HEAD")
+    if case == "older record":
+        with radar.open_db(cfg, root, write=True) as db:
+            row = records(cfg, root).last
+            assert row is not None and row.onto == before
+            db.execute(
+                "UPDATE meta SET value=? WHERE key='last_apply:repo'",
+                (json.dumps(row.row()[:4]),),
+            )
+            db.execute("DELETE FROM meta WHERE key='landed_sources:repo'")
+    elif case == "seen":
+        git(task(root), "rebase", "-q", "main")
+    commit(task(root), "f", "more")
+    read = parity.read
+
+    def silent(repo: Path, *args: str, **named: Any) -> bytes:
+        if args[0] == "rev-list" and "--topo-order" in args:
+            raise HarnessError("leak_git_failed")
+        return read(repo, *args, **named)
+
+    with patch.object(parity, "read", silent if case == "silent" else read):
+        report = lands(cfg, root, cleanup=False)
+    assert first["ok"] and report["applied"] and report["ahead"] == 1, report
+    said = taken_back(report)
+    starts = {
+        "one of two": f"Commit {back[:12]} took back {part[:12]} of what this source",
+        "a merge": f"Commit {back[:12]} took back what this source landed as",
+        "short ID": f"Commit {back[:12]} took back what this source landed as",
+        # Which commits a landing had is not in it. The last one is known.
+        "older record": f"Commit {git(root, 'rev-parse', back + '~1')[:12]} took back"
+        f" {landed[:12]} of what this source landed as",
+    }
+    if case in starts:
+        assert len(said) == 1 and said[0].startswith(starts[case]), said
+    else:
+        assert said == []
+    unread = "Git could not say whether a later commit took back what was landed as"
+    assert any(x.startswith(unread) for x in report["warnings"]) == (case == "silent")
 
 
 def test_the_board_marks_each_landed_source_and_says_when_a_landing_waits(
