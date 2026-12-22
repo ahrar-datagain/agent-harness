@@ -1750,6 +1750,17 @@ def start_work(
                 )
                 | set(norm_files)
             )
+            # An owner that gives an item up stays one of its parties. Where only the
+            # item's own row names it (`_item_parties` reads it from there), the row
+            # is about to be written over, so it is kept as a producer first.
+            conn.execute(
+                """INSERT INTO work_producers(work_id,thread_id,provider,model,role,actor_thread,seen_json)
+                   SELECT w.id, w.thread_id, w.provider, '', 'owner', '', '[]' FROM work_items w
+                   WHERE w.id=?1 AND w.thread_id NOT IN ('', ?2)
+                     AND NOT EXISTS (SELECT 1 FROM work_producers p WHERE p.work_id=w.id
+                                     AND p.role='owner' AND p.thread_id=w.thread_id)""",
+                (work_id, actor.thread_id),
+            )
             conn.execute(
                 """UPDATE work_items
                    SET title=?, status='in_progress', certified=0, thread_id=?, provider=?,

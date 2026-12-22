@@ -46,7 +46,8 @@ not help and is not suggested.
 
 An item made by a build that did not record producers is judged by what its store says: its owner
 and the host named on the item, and its contract authors. Where that host belongs to one vendor the
-family is known and the item is judged like any other.
+family is known and the item is judged like any other. When another thread takes such an item
+over, its stored owner is first written down as a producer, so the earlier owner stays barred.
 
 - A walkthrough of such an item still proves its criterion. A pass it was given before a reviewer's
   identity was recorded is nobody's evaluation, so the item closes as verified.

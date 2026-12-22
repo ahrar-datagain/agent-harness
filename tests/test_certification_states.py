@@ -1480,6 +1480,34 @@ def _attached(
     return walked
 
 
+def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # The lead started and proved it on a build that kept no record of producers.
+    wid = _proved(cfg, group, 1000, owner=LEAD, ticket="DEMO-1")
+    _as_the_installed_build_left_it(cfg, group)
+    # Nothing names the lead but the item's own row, and a takeover writes over that.
+    work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=1001)
+    hands = {
+        (party["thread_id"], party["role"], party["provider"])
+        for party in work.producer_history(cfg, group, wid, 1)
+    }
+    assert {("lead", "owner", "claude"), ("writer", "owner", "codex")} <= hands
+    # A reviewer of the earlier owner's family is no independent judge of the item.
+    _review(cfg, group, TARGET, 1005)
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [NO_EVALUATION]
+    # The same owner starting it again writes nothing about an earlier one.
+    work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=1011)
+    again = [
+        (party["thread_id"], party["role"])
+        for party in work.producer_history(cfg, group, wid, 1)
+        if party["role"] == "owner"
+    ]
+    assert sorted(again) == [("lead", "owner"), ("writer", "owner")]
+
+
 def test_an_item_walked_and_passed_on_the_installed_build_still_closes(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
