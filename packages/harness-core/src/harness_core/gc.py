@@ -273,9 +273,20 @@ def cleanup_worktrees_and_branches(
     """General repairs require line ancestry. Apply can also prove one exact integrated source."""
     cfg = config or paths.resolve()
     exact = bool(only_repo and only_branch and landed_branch_oid and landed_head_oid)
-    snap = snapshot or parity.leftovers_snapshot(
-        cfg, workspace, topics="ancestry" if exact else "requested"
-    )
+    if snapshot is not None:
+        parity.require_workspace(snapshot)
+        snap = snapshot
+    elif exact:
+        snap = parity.unit_snapshot(
+            cfg,
+            workspace,
+            unit=parity.UnitRefs(
+                source="refs/heads/" + only_branch, checkout=only_worktree
+            ),
+        )
+    else:
+        snap = parity.leftovers_snapshot(cfg, workspace)
+        parity.require_workspace(snap)
     report: dict[str, Any] = {
         "applied": apply,
         "stale_worktrees": [],
@@ -327,6 +338,7 @@ def cleanup_worktrees_and_branches(
         and parity.task_folder(only_worktree.parent, cfg)
         else None
     )
+    sufficient = parity.full_inventory(snap, require_patches=not exact)
     for repo in snap["repos"]:
         root = Path(repo["path"])
         sibling = target is not None and root != target
@@ -387,7 +399,7 @@ def cleanup_worktrees_and_branches(
         hold = ""
         if not snap["complete"]:
             hold = "inventory_incomplete"
-        elif not parity.full_inventory(snap, require_patches=not exact):
+        elif not sufficient:
             hold = "topic_evidence_required"
         elif unknown or repo.get("unknown_claims"):
             hold = "unknown_claim"
@@ -593,6 +605,7 @@ def run_gc(
         config, ws, include_scratch=True, shm_root=shm_root, now=int(ts)
     )
 
+    parity.require_workspace(snap["leftovers"])
     if any(
         i["code"] == "parity_unsafe_checkout" or parity.is_config_error(i["code"])
         for i in snap["leftovers"]["issues"]

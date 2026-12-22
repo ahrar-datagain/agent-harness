@@ -529,8 +529,13 @@ def _scan_commit_sensors(
         return [f.to_dict() for f in sensors.scan_paths(root, existing_scannable)], ""
 
 
-def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
-    snap = parity.unit_snapshot(config, ws)
+def _state(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo: Path,
+    unit: parity.UnitRefs = parity.UnitRefs(),
+) -> dict[str, Any]:
+    snap = parity.unit_snapshot(config, ws, unit=unit)
     for issue in snap["issues"]:
         if issue["code"] == "parity_unsafe_checkout":
             raise parity.UnsafeCheckout(Path(issue["paths"][0]), issue["message"])
@@ -644,6 +649,13 @@ def _overlap(
     )
 
 
+def _changed_refs(state: dict[str, Any]) -> str:
+    for issue in state["issues"]:
+        if issue["code"] == "parity_changed_during_scan":
+            return f"{parity.describe(issue)} Run {issue['next_command']}"
+    return ""
+
+
 def _root_error(repo: Path, state: dict[str, Any]) -> str:
     try:
         parity.checked_checkout(repo, main=repo)
@@ -662,9 +674,10 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         return "parity_line_missing or unknown HEAD. Inspect with harness radar."
     if state["branch"] is None:
         return "Detached root. Select the integration branch first."
+    if moved := _changed_refs(state):
+        return moved
     if any(
-        i["code"]
-        in ("parity_scan_failed", "parity_changed_during_scan", "parity_line_missing")
+        i["code"] in ("parity_scan_failed", "parity_line_missing")
         for i in state["issues"]
     ):
         return "Cannot verify the root or cached line."
@@ -782,8 +795,10 @@ def fast_forward(
         if state["line_oid"] and state["ahead"]
         else _catch_up(repo, state)
     )
+    after = _state(config, workspace, repo)
+    error = error or _changed_refs(after)
     return _result(
-        _state(config, workspace, repo),
+        after,
         "BLOCKED"
         if error
         else "LINE_UNPUBLISHED"
@@ -874,9 +889,12 @@ def land_branch(
     try:
         ws = parity.checked_workspace(workspace)
         repo, repo_key = _resolve_target_repo(ws, repo_rel)
-        state = _state(config, ws, repo)
+        unit = parity.UnitRefs(source=source, into=into_ref)
+        state = _state(config, ws, repo, unit)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
+    if moved := _changed_refs(state):
+        return _result(state, "BLOCKED", moved)
     if not state["head_oid"]:
         return _result(
             state, "BLOCKED", "Root inventory incomplete. Run harness radar."
@@ -1377,8 +1395,10 @@ def land_branch(
     cleanup_report: dict[str, Any] | None = None
     if applied:
         expected_line = state["line_oid"]
-        after = _state(config, ws, repo)
-        if (
+        after = _state(config, ws, repo, unit)
+        if moved := _changed_refs(after):
+            apply_error = "Applied locally. " + moved
+        elif (
             not landed_sha
             or after["head_oid"] != landed_sha
             or not landed_tree_sha
@@ -1421,8 +1441,10 @@ def land_branch(
                 or (cleanup_wt and cleanup_wt.exists())
             ):
                 apply_error = "Applied locally. Source cleanup incomplete. Inspect harness gc --worktrees --branches."
-        state = _state(config, ws, repo)
-        if (
+        state = _state(config, ws, repo, unit)
+        if moved := _changed_refs(state):
+            apply_error = "Applied locally. " + moved
+        elif (
             state["head_oid"] != landed_sha
             or state["line_oid"] != expected_line
             or not parity.checkout_idle(repo)
@@ -1453,7 +1475,8 @@ def land_branch(
         else:
             verdict = "BLOCKED"
     elif apply and verdict == "UP_TO_DATE":
-        state = _state(config, ws, repo)
+        state = _state(config, ws, repo, unit)
+        apply_error = _changed_refs(state)
     if apply_error:
         verdict = "BLOCKED"
 

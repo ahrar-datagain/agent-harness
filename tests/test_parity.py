@@ -868,6 +868,210 @@ def test_ancestry_preserves_retirement_facts(
         assert [r["repo"] for r in plan["pending_siblings"]] == ["web"]
 
 
+def moving_ref(repo: Path, name: str, tip: str, *, every: bool = False) -> Any:
+    """Change one input after the first bulk read, before the second."""
+    original = getattr(parity, "_refs")
+    reads = 0
+
+    def change(root: Path) -> bytes:
+        nonlocal reads
+        data = original(root)
+        if root == repo:
+            reads += 1
+            if reads == 1 or (every and reads % 2):
+                suffix = str(reads) if every else ""
+                git(repo, "update-ref", name + suffix, tip)
+        return data
+
+    return patch.object(parity, "_refs", change)
+
+
+def test_unit_decisions_ignore_busy_peer_refs(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import work_scope
+
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD")
+    new = git(repo, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "advance")
+    git(repo, "update-ref", LINE, new)
+    wt = tmp_path / "topic"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "topic", "feature")
+    with moving_ref(repo, "refs/heads/peer", old, every=True):
+        assert land.fast_forward(cfg, repo)["ok"]
+        assert work_scope.close_projection(cfg, repo, {"files": ["a"]})["ok"]
+        assert not snapshot(cfg, repo)["complete"]
+        result = land.land_branch(cfg, repo, ACTOR, str(wt), apply=True)
+        assert result["ok"] and not wt.exists(), result
+    assert (repo / "topic").read_text() == "feature\n"
+    with moving_ref(repo, "refs/heads/peer1", new):
+        assert parity.unit_snapshot(cfg, repo)["complete"]
+
+
+@pytest.mark.parametrize(
+    "event",
+    ["source", "removed", "occupied", "root", "line", "preferred", "into", "ambiguous"],
+)
+def test_unit_recheck_reports_affected_names(
+    cfg: paths.HarnessPaths, tmp_path: Path, event: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    root = git(repo, "rev-parse", "HEAD")
+    tip = git(repo, "commit-tree", "HEAD^{tree}", "-p", root, "-m", "topic")
+    git(repo, "branch", "topic", tip)
+    ref = {
+        "source": "refs/heads/topic",
+        "removed": "refs/heads/topic",
+        "occupied": "refs/heads/topic",
+        "root": "refs/heads/main",
+        "line": LINE,
+        "preferred": "refs/remotes/origin/qa",
+        "into": "refs/heads/target",
+        "ambiguous": "refs/heads/unused",
+    }[event]
+    # Move after both initial reads so an arriving checkout is genuinely new.
+    original = parity.worktrees
+    first = True
+
+    def move(path: Path) -> list[dict[str, str]]:
+        nonlocal first
+        data = original(path)
+        if first:
+            first = False
+            if event == "occupied":
+                git(repo, "worktree", "add", "-q", str(tmp_path / "new"), "topic")
+            elif event == "removed":
+                git(repo, "update-ref", "-d", ref, tip)
+            else:
+                git(repo, "update-ref", ref, root if event == "source" else tip)
+        return data
+
+    with patch.object(parity, "worktrees", move):
+        result = land.land_branch(
+            cfg,
+            repo,
+            ACTOR,
+            "topic~0" if event == "ambiguous" else "topic",
+            into_ref="target" if event == "into" else "",
+            apply=True,
+        )
+    assert not result["ok"] and not result["applied"]
+    assert ref in str(result["reasons"]) and "harness radar --check" in str(
+        result["reasons"]
+    ), result
+
+
+def test_close_rechecks_absent_refs_and_every_member(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import work_scope
+
+    ws = tmp_path / "group"
+    api, web = (init(ws / name) for name in ("api", "web"))
+    for repo in (api, web):
+        for name in ("feature", "other"):
+            item = {
+                "files": ["api/a", "web/a"],
+                "scope": {
+                    key: [
+                        {
+                            "checkout": str(tmp_path / "task" / key),
+                            "branch": branch,
+                            "commit": "",
+                        }
+                        for branch in ("feature", "other")
+                    ]
+                    for key in ("api", "web")
+                },
+            }
+            ref = "refs/heads/" + name
+            with moving_ref(repo, ref, "HEAD"):
+                status = work_scope.close_projection(cfg, ws, item)
+            assert any(
+                i["code"] == "parity_changed_during_scan" and ref in i["paths"]
+                for i in status["issues"]
+            ), status
+            git(repo, "update-ref", "-d", ref)
+    for ref in ("refs/heads/legacy", "refs/stash"):
+        with moving_ref(api, ref, "HEAD"):
+            status = work_scope.close_projection(
+                cfg, api, {"files": ["a"], "checkout": "linked", "branch": "legacy"}
+            )
+        assert any(
+            i["code"] == "parity_changed_during_scan" and ref in i["paths"]
+            for i in status["issues"]
+        ), status
+
+
+def test_scoped_recheck_cannot_authorize_workspace(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import handoff
+    from harness_core.errors import HarnessError
+
+    repo = init(tmp_path / "repo")
+    inventory = parity.unit_snapshot(cfg, repo)
+    assert inventory["ready"] and inventory["complete"]
+    for apply in (False, True):
+        with pytest.raises(HarnessError, match="parity_workspace_evidence_required"):
+            gc.cleanup_worktrees_and_branches(
+                repo, config=cfg, snapshot=inventory, apply=apply
+            )
+    with patch.object(parity, "leftovers_snapshot", return_value=inventory):
+        with pytest.raises(HarnessError, match="parity_workspace_evidence_required"):
+            onboarding.workspace_checks(repo, cfg)
+        with pytest.raises(HarnessError, match="parity_workspace_evidence_required"):
+            gc.run_gc(cfg, repo, check_parity=True)
+        assert harness_cli.main(["radar", "--check", "--workspace", str(repo)]) != 0
+    state = dict(
+        thread_id="writer",
+        unavailable=[],
+        threads=[],
+        locks=[],
+        migrations=[],
+        work=[],
+        parity=inventory,
+    )
+    assert not handoff.safe_point(state)["safe"]
+
+
+def test_recheck_cost_depends_on_reads_not_refs(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    radar.configure(cfg, repo, enabled=True)
+    tip = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other")
+    counts: list[tuple[int, int]] = []
+    calls: list[str] = []
+    connect = sqlite3.connect
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(calls.append)
+        return db
+
+    for n in (1, 1000):
+        git(
+            repo,
+            "update-ref",
+            "--stdin",
+            data="".join(f"update refs/heads/more-{i} HEAD\n" for i in range(n)),
+        )
+        calls.clear()
+        with (
+            patch("sqlite3.connect", side_effect=trace),
+            patch("subprocess.Popen", wraps=subprocess.Popen) as proc,
+            moving_ref(repo, "refs/heads/more-0", tip),
+        ):
+            scan = parity.unit_snapshot(cfg, repo)
+        counts.append((proc.call_count - 1, len(calls)))
+        assert scan["complete"] and LINE in scan["repos"][0]["ref_scope"]["refs"]
+    print("unit recheck at 1 and 1000 refs (Git, SQL)", counts)
+    assert min(counts[0]) > 0
+    assert counts[0] == counts[1]
+
+
 def test_distinct_patch_comparisons_are_batched(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

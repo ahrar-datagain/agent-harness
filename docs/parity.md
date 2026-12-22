@@ -19,6 +19,14 @@ check real ancestry, ownership and registrations without computing patch
 IDs. Only a pinned landing can use this level to retire its source and
 independently proven siblings. A patch match never authorizes removal.
 
+Each unit scan records the refs and checkout paths it rechecked in the
+repository’s `ref_scope`. Unrelated branch activity can continue while a
+unit lands. A change to the selected line, root, source or a participating
+registration stops the operation and identifies the moved input. Inspect
+the reported state before rerunning. Ambiguous revisions and workspace
+checks keep the full comparison. A scoped inventory cannot authorize
+general cleanup or lead handoff.
+
 If Git cannot compare patches, the full scan reports
 `parity_patch_unavailable` with the affected names and a retry command.
 Those topics stay in place. The scan still reports dirty paths and owners,

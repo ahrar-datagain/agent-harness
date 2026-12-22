@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -10,6 +11,7 @@ import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any, Literal, cast
@@ -503,6 +505,109 @@ def dirty_entries(
     return [(os.fsdecode(r[3:]), r[:2].decode("ascii")) for r in raw.split(b"\0") if r]
 
 
+@dataclass(frozen=True)
+class UnitRefs:
+    """The operation's named inputs. No paths or ref names come from display rows."""
+
+    source: str = ""
+    into: str = ""
+    checkout: Path | None = None
+    item: Row | None = None
+
+    def dependencies(
+        self, repo: Path, trees: list[dict[str, str]]
+    ) -> tuple[set[str], set[str]] | None:
+        names: set[str] = set()
+        paths = {str(repo)}
+        if self.item is not None:
+            names.add("refs/stash")
+            for source in self.item.get("scope", {}).get(repo.name, ()):
+                paths.add(source["checkout"])
+                if source["branch"]:
+                    names.add("refs/heads/" + source["branch"])
+            if self.item.get("branch"):
+                names.add("refs/heads/" + self.item["branch"])
+        if self.checkout is not None:
+            paths.update((str(self.checkout), str(self.checkout.parent / repo.name)))
+        for is_source, spelling in ((True, self.source), (False, self.into)):
+            if not spelling:
+                continue
+            if is_source:
+                candidate = Path(os.path.abspath(spelling))
+                options = (str(candidate), str(candidate / repo.name))
+                paths.update(options)
+                if any(t["worktree"] in options for t in trees):
+                    continue
+            # Revision expressions, abbreviated IDs and names outside the
+            # inventoried namespaces cannot be reduced to a local branch.
+            if (
+                not re.fullmatch(r"[\w./-]+", spelling)
+                or ".." in spelling
+                or re.fullmatch(r"[a-fA-F0-9]{4,64}", spelling)
+            ):
+                return None
+            if spelling.startswith(("refs/heads/", REMOTE)):
+                names.add(spelling)
+            elif spelling.startswith("refs/"):
+                return None
+            else:
+                names.update(("refs/heads/" + spelling, REMOTE + spelling))
+        for t in trees:
+            if t["worktree"] in paths and t.get("branch"):
+                names.add(t["branch"])
+            if t.get("branch") in names:
+                paths.add(t["worktree"])
+        return names, paths
+
+
+def _recheck(
+    repo: Path,
+    inventory: bytes,
+    trees: list[dict[str, str]],
+    override: str,
+    unit: UnitRefs | None,
+    result: Row,
+) -> list[str]:
+    """Two bulk reads even when many local refs or participants are present."""
+    current, live = _refs(repo), worktrees(repo)
+    selected = unit.dependencies(repo, trees) if unit is not None else None
+    names, paths = selected if selected is not None else (set[str](), set[str]())
+    if selected is not None:
+        # A new upstream or higher-priority fallback can change which line wins.
+        branch = trees[0].get("branch", "")
+        if result["line"]:
+            names.add(result["line"])
+        if inventory != current:
+            refs, upstreams = ref_inventory(repo, current)
+            line, _ = _line(refs, upstreams.get(branch, ""), override)
+            if line:
+                names.add(line)
+        result["ref_scope"] = {"refs": sorted(names), "worktrees": sorted(paths)}
+    if current == inventory and trees == live:
+        return []
+
+    def facts(raw: bytes, registrations: list[dict[str, str]]) -> Row:
+        rows: Row = {}
+        for record in raw.splitlines():
+            _, raw_name, _, _ = record.split(b"\0")
+            name = os.fsdecode(raw_name)
+            if selected is None or name in names:
+                rows[name] = record
+        for t in registrations:
+            path = t["worktree"]
+            if selected is None or path in paths or t.get("branch") in names:
+                rows[path] = t
+        return rows
+
+    before, after = facts(inventory, trees), facts(current, live)
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    for registrations in (trees, live):
+        for t in registrations:
+            if t["worktree"] in changed and t.get("branch"):
+                changed.add(t["branch"])
+    return sorted(changed)
+
+
 def topic_retry(workspace: Path | str) -> str:
     return shlex.join(["harness", "radar", "--check", "--workspace", str(workspace)])
 
@@ -516,6 +621,7 @@ def _scan(
     now: int,
     advisory: bool,
     comparison: TopicComparison,
+    unit: UnitRefs | None,
 ) -> Row:
     name = repo.name
     prefix = "" if repo == ws else name + "/"
@@ -890,8 +996,14 @@ def _scan(
                     leftovers,
                     message="Review with checkout-audit.",
                 )
-        if not advisory and (_refs(repo) != inventory or worktrees(repo) != trees):
-            issue("changed_during_scan", status)
+        changed = _recheck(repo, inventory, trees, override, unit, result)
+        if changed:
+            issue(
+                "changed_during_scan",
+                topic_retry(ws),
+                changed,
+                message="Ref or registration changed. Retry after checking the new state.",
+            )
     except UnsafeCheckout as exc:
         result["issues"].append(exc.issue())
     except (HarnessError, OSError, ValueError, KeyError) as exc:
@@ -912,7 +1024,10 @@ def leftovers_snapshot(
     lease_minutes: int | None = None,
     advisory: bool = False,
     topics: TopicComparison = "requested",
+    unit: UnitRefs | None = None,
 ) -> Row:
+    if unit is not None and (topics != "ancestry" or advisory):
+        raise HarnessError("parity_invalid_unit_scope")
     if topics not in ("not_requested", "ancestry", "requested"):
         raise HarnessError("parity_invalid_topic_comparison")
     # Hooks never walk topic history, even if a caller requests comparisons.
@@ -972,7 +1087,9 @@ def leftovers_snapshot(
     records = claims
 
     def scan(repo: Path) -> Row:
-        return _scan(repo, ws, settings, records, cutoff, ts, advisory, comparison)
+        return _scan(
+            repo, ws, settings, records, cutoff, ts, advisory, comparison, unit
+        )
 
     if len(repos) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
@@ -1026,18 +1143,33 @@ def _supports_topics(snapshot: Row, *, require_patches: bool) -> bool:
     )
 
 
+def _scoped(snapshot: Row) -> bool:
+    return any("ref_scope" in repo for repo in snapshot["repos"])
+
+
+def require_workspace(snapshot: Row) -> None:
+    if _scoped(snapshot):
+        raise HarnessError("parity_workspace_evidence_required")
+
+
 def full_inventory(snapshot: Row, *, require_patches: bool = True) -> bool:
     """Check physical completeness and the decision's required topic evidence."""
-    return snapshot["complete"] and _supports_topics(
-        snapshot, require_patches=require_patches
+    return (
+        snapshot["complete"]
+        and (not require_patches or not _scoped(snapshot))
+        and _supports_topics(snapshot, require_patches=require_patches)
     )
 
 
 def unit_snapshot(
-    config: paths.HarnessPaths, workspace: Path, *, now: int | None = None
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    now: int | None = None,
+    unit: UnitRefs = UnitRefs(),
 ) -> Row:
     """Verify the level here. Callers handle physical issues for the affected members."""
-    snap = leftovers_snapshot(config, workspace, now=now, topics="ancestry")
+    snap = leftovers_snapshot(config, workspace, now=now, topics="ancestry", unit=unit)
     if not _supports_topics(snap, require_patches=False):
         raise HarnessError("parity_topic_evidence_required")
     return snap

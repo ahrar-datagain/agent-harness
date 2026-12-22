@@ -161,8 +161,10 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
 def close_projection(
     config: paths.HarnessPaths, workspace: Path, item: Row, *, now: int | None = None
 ) -> Row:
-    """One full snapshot. Other owners' work is advisory outside the participating paths."""
-    snap = parity.unit_snapshot(config, workspace, now=now)
+    """One snapshot of the participating refs. Other owners' work is advisory outside the participating paths."""
+    snap = parity.unit_snapshot(
+        config, workspace, now=now, unit=parity.UnitRefs(item=item)
+    )
     root = Path(snap["canonical_workspace"])
     members = {repo["repo"]: Path(repo["path"]) for repo in snap["repos"]}
     files: list[str] = item["files"]

@@ -552,6 +552,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     # 4. Stale/merged linked worktrees
     checks.append(_worktree_check(ws, config, project))
     inventory = parity.leftovers_snapshot(config, ws)
+    parity.require_workspace(inventory)
     for repo in inventory["repos"]:
         if repo.get("line_source") == "no_remote":
             checks.append(
