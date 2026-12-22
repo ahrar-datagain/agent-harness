@@ -645,7 +645,9 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
     tip = commit(topic, "change", "topic")
     git(repo, "branch", "alias", tip)
     git(repo, "branch", "integrated")
-    head = commit(repo, "line", "upstream")
+    commit(repo, "line", "upstream")
+    git(repo, "cherry-pick", "topic")
+    head = git(repo, "rev-parse", "HEAD")
     git(repo, "update-ref", LINE, head)
     (repo / "unrelated").write_text("held")
     radar.claim_paths(cfg, repo, ACTOR, ["unrelated"])
@@ -687,26 +689,40 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
         with patch.object(parity, "leftovers_snapshot", return_value=snap):
             close = work_scope.close_projection(cfg, repo, {"files": ["a"]})
         assert close["ok"] and warning in close["warnings"]
-        for name in ("alias", "topic"):
-            report = gc.cleanup_worktrees_and_branches(
-                repo,
-                config=cfg,
-                snapshot=snap,
-                apply=True,
-                only_repo=repo,
-                only_branch=name,
-                landed_branch_oid=tip,
-                landed_head_oid=head,
-            )
-            assert not report["removed_worktrees"] and not report["deleted_branches"]
-            assert report["skipped_branches"][0]["skip_reason"] == "patch_unavailable"
         cleanup = gc.cleanup_worktrees_and_branches(repo, config=cfg, apply=True)
         assert [b["name"] for b in cleanup["deleted_branches"]] == ["integrated"]
         assert not cleanup["removed_worktrees"]
-    assert topic.is_dir() and git(repo, "rev-parse", "alias", "topic").splitlines() == [
-        tip,
-        tip,
-    ]
+        assert {b["skip_reason"] for b in cleanup["skipped_branches"]} == {
+            "patch_unavailable"
+        }
+        assert topic.is_dir() and git(
+            repo, "rev-parse", "alias", "topic"
+        ).splitlines() == [tip, tip]
+
+        def retire(name: str, expected: str) -> dict[str, Any]:
+            return gc.cleanup_worktrees_and_branches(
+                repo,
+                config=cfg,
+                snapshot=snapshot(cfg, repo),
+                apply=True,
+                only_repo=repo,
+                only_branch=name,
+                landed_branch_oid=expected,
+                landed_head_oid=head,
+            )
+
+        stale = retire("alias", head)
+        assert not stale["deleted_branches"]
+        assert [b["name"] for b in retire("alias", tip)["deleted_branches"]] == [
+            "alias"
+        ]
+        assert topic.is_dir()
+        report = retire("topic", tip)
+        assert [w["path"] for w in report["removed_worktrees"]] == [str(topic)]
+        assert [b["name"] for b in report["deleted_branches"]] == ["topic"]
+        assert stale["skipped_branches"][0]["skip_reason"] == "source_advanced"
+    assert not topic.exists() and not git(repo, "branch", "--list", "alias", "topic")
+    assert (repo / "change").read_text() == "topic\n"
     assert (repo / "unrelated").read_text() == "held"
 
 
@@ -721,6 +737,8 @@ def test_patch_warning_does_not_hide_changed_refs(
         git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "topic"),
     )
 
+    git(repo, "branch", "integrated")
+
     def change(*args: Any) -> None:
         git(repo, "branch", "new")
         raise OSError("comparison interrupted")
@@ -730,6 +748,13 @@ def test_patch_warning_does_not_hide_changed_refs(
     assert not result["complete"]
     assert {"parity_changed_during_scan", "parity_patch_unavailable"} <= {
         i["code"] for i in result["issues"]
+    }
+    cleanup = gc.cleanup_worktrees_and_branches(
+        repo, config=cfg, snapshot=result, apply=True
+    )
+    assert not cleanup["deleted_branches"]
+    assert {row["skip_reason"] for row in cleanup["skipped_branches"]} == {
+        "inventory_incomplete"
     }
 
 

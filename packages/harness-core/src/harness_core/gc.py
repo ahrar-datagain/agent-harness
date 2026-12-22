@@ -384,26 +384,29 @@ def cleanup_worktrees_and_branches(
         claims, _ = radar.active_claims(cfg, ws)
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
-        unsafe = (
-            unknown
-            or not parity.full_inventory(snap, require_patches=not exact)
-            or bool(repo.get("unknown_claims"))
-        )
-        # A prunable checkout still belongs to its branch. Missing remote
-        # lines, unlike failed comparisons, can have exact local landing proof.
+        hold = ""
+        if not snap["complete"]:
+            hold = "inventory_incomplete"
+        elif not parity.full_inventory(snap, require_patches=not exact):
+            hold = "topic_evidence_required"
+        elif unknown or repo.get("unknown_claims"):
+            hold = "unknown_claim"
+        # A patch failure cannot withdraw a verified landing. Siblings
+        # still need their own ancestry and registration checks.
         unjudged = {
             b["branch"]
             for b in repo["branches"]
-            if not unsafe and repo["line_oid"] and b["merge_kind"] == "unknown"
+            if not landed and repo["line_oid"] and b["merge_kind"] == "unknown"
         }
         registrations: dict[Path, Path] | None = None
         for wt in candidate_trees:
             path = Path(wt["path"])
             reason = ""
             missing = wt["merge_kind"] == "prunable"
-            if (
-                unsafe
-                or wt["protected"]
+            if hold:
+                reason = hold
+            elif (
+                wt["protected"]
                 or wt["locked"]
                 or not wt["branch"]
                 or wt["owners"]
@@ -497,14 +500,11 @@ def cleanup_worktrees_and_branches(
         deletions: list[dict[str, Any]] = []
         for item in candidates:
             reason = ""
-            if item["branch"] in unjudged:
+            if hold:
+                reason = hold
+            elif item["branch"] in unjudged:
                 reason = "patch_unavailable"
-            elif (
-                unsafe
-                or item["protected"]
-                or item["owners"]
-                or item["branch"] in occupied
-            ):
+            elif item["protected"] or item["owners"] or item["branch"] in occupied:
                 reason = "protected_or_active_worktree"
             elif landed and item["oid"] != landed_branch_oid:
                 reason = "source_advanced"
