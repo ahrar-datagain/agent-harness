@@ -67,10 +67,10 @@ without keeping their values. A changed required schema
 still rejects the entire page.
 
 A run belongs to one thread and was asked for once. One that started and ended
-also keeps its place in the thread, its start and what it was asked to run on. A
-run that carries a mark, or that a review, a check or a landing is linked to, keeps
-them too while T3 has it waiting again.
-Until its end the stored row follows T3, which settles the place of a waiting
+also keeps its place in the thread, its start and what it was asked to run on. It
+keeps them while T3 has it waiting again, so that a review that is read later still
+counts for the model it was about.
+Until its first end the stored row follows T3, which settles the place of a waiting
 run when it starts. After a restart T3 also puts a message that never reached
 the provider back into the queue, without its start.
 

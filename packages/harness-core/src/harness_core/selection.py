@@ -171,12 +171,13 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
       WHERE EXISTS(SELECT 1 FROM expired)""")
     if _has(db, "run_facts"):
         db.execute("DELETE FROM run_facts WHERE run_id IN expired")
+    db.execute("DELETE FROM ended WHERE run_id IN expired")
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
-# What somebody or a check recorded about a run. That needs a run that has ended, so it
-# also shows that this one ended once, when T3 has it waiting again. A review, a check or a
-# landing is linked to its run in a table of its own (`_merge`).
+# What somebody or a check recorded about a run. That needs a run that has ended. It shows
+# that this one ended once where an older build took the end off and did not note it in
+# `ended`. A review, a check or a landing is linked to its run in a table of its own (`_merge`).
 _MARKED = "coalesce(r.kind,r.recommended,r.handback_at,r.verdict,r.closed_by,r.verify_clean) IS NOT NULL"
 
 
@@ -202,13 +203,16 @@ def _merge(
         (json.dumps(rows, separators=(",", ":")),),
     )
     # A run belongs to one thread and was asked for once. One that started and
-    # ended, or that carries a mark or something a check linked to it, keeps its
-    # place, its start and what it was asked to run on. Until then T3 may change
-    # those: it settles the place of a waiting run when the run starts, and puts
-    # a message that never reached the provider back into the queue when it
-    # restarts, without its start. Any other difference means that the ID now
-    # stands for something else. Keep what was recorded then, and store the rest
-    # of the page.
+    # ended keeps its place, its start and what it was asked to run on, also
+    # while T3 has it waiting again: evidence about it may still be on its way
+    # here. Until then T3 may change those: it settles the place of a waiting
+    # run when the run starts, and puts a message that never reached the
+    # provider back into the queue when it restarts, without its start. Any
+    # other difference means that the ID now stands for something else. Keep
+    # what was recorded then, and store the rest of the page.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS ended(run_id TEXT PRIMARY KEY) STRICT,WITHOUT ROWID"
+    )
     linked = (
         "EXISTS(SELECT 1 FROM run_facts f WHERE f.run_id=r.run_id)"
         if _has(db, "run_facts")
@@ -221,7 +225,8 @@ def _merge(
          SELECT value->>0,value->>1,value->>2,0,NULL,NULL,NULL,NULL FROM json_each(?)),
        pairs AS (
          SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
-           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL OR {_MARKED} OR {linked} ran,
+           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL
+             OR r.run_id IN (SELECT run_id FROM ended) OR {_MARKED} OR {linked} ran,
            i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
            whole AND {_other_time("requested_at")} request,
            whole AND {_other_time("started_at")} start,
@@ -240,6 +245,11 @@ def _merge(
             """DELETE FROM incoming WHERE (run_id,thread_id,ordinal) IN
             (SELECT run_id,found_thread,found_ordinal FROM moved WHERE swapped)"""
         )
+    # The end leaves the row of a run that waits again. That it had one is kept.
+    db.execute(
+        """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
+        WHERE i.completed_at IS NULL AND r.started_at IS NOT NULL AND r.completed_at IS NOT NULL"""
+    )
     db.execute(
         """INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
          configured_model,executed_model,line,effort,requested_at,started_at,completed_at,status,stop_class,source)

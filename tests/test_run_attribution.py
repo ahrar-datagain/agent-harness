@@ -282,7 +282,7 @@ def test_correction_statement_count(
     assert not selection.sync(size=1001)["more"]
     monkeypatch.setattr(sqlite3, "connect", connect)
     assert set(stored("line").values()) == {"gemini-neon"}
-    assert len(calls) == 65
+    assert len(calls) == 69
 
 
 @pytest.mark.parametrize("models", [["not a name"], [NEON, 4], "text", 7, {"a": NEON}])
@@ -753,17 +753,28 @@ def test_a_run_that_waits_again_after_its_end_is_the_same_run(
     assert stored(*fields) == kept
 
 
-@pytest.mark.parametrize("mark", ["handback", "choice", "outcome", "review"])
+@pytest.mark.parametrize(
+    ("mark", "noted"),
+    [
+        ("", True),
+        *((mark, False) for mark in ("handback", "choice", "outcome", "review")),
+    ],
+)
 @pytest.mark.parametrize("change", ["all", "place", "start", "model", "no_start"])
-def test_a_marked_run_stays_fixed_while_it_waits_again(
-    host: Path, mark: str, change: str
+def test_a_run_that_ended_stays_fixed_while_it_waits_again(
+    host: Path, mark: str, noted: bool, change: str
 ) -> None:
-    """The end is gone from its row then. The mark shows that there was one."""
+    """The end is gone from its row then. It is noted, for evidence that is read only later. An older build notes
+    nothing. What was recorded about the run shows it then."""
     add(host, "n-1", NEON, NEON, [NEON])
     drain()
     _mark(mark)
     _set(host, "n-1", "status='waiting',completed_at=NULL")
     assert selection.sync()["refused"]["count"] == 0
+    if not noted:
+        with closing(sqlite3.connect(selection.db_path())) as db:
+            db.execute("DROP TABLE ended")
+            db.commit()
     fields = ("ordinal", "started_at", "configured_model", "executed_model", "clean")
     kept = stored(*fields, "verdict", "recommended")
     other = {
