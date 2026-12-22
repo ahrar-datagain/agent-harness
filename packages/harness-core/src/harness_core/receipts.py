@@ -1004,6 +1004,7 @@ def workspace_live_repo_trees(
     raw_paths: Sequence[str] = (),
     *,
     skip: Collection[str] = (),
+    uncommitted: set[str] | None = None,
 ) -> tuple[str, str, dict[str, str]]:
     """Return live `(repo_key, tree_sha, repo_trees)` bound to full live working-tree state.
 
@@ -1012,7 +1013,9 @@ def workspace_live_repo_trees(
     directories immediately invalidate stale proofs.
 
     A repository whose key is in `skip` is not read at all and is not in the answer:
-    a caller that judges it by a commit takes nothing from its checkout.
+    a caller that judges it by a commit takes nothing from its checkout. `uncommitted`
+    is given the key of each one where Git's own status is not empty. Its tree does not
+    tell: a change that is staged and then undone in the file is in no tree here.
     """
     ws = workspace.resolve()
     grouped = _touched(ws, raw_paths)
@@ -1027,6 +1030,8 @@ def workspace_live_repo_trees(
                 "live_tree_resolution_failed",
                 detail={"repo": label, "reason": "git_status_failed"},
             )
+        if dirty_paths and uncommitted is not None:
+            uncommitted.add(label)
         merged_paths = sorted(grouped[repo] | set(dirty_paths))
         tsha = _git_tree_sha_for_paths(repo, merged_paths)
         if not tsha and (repo / ".git").exists():

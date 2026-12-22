@@ -2840,6 +2840,38 @@ def test_an_item_walked_on_the_installed_build_closes_where_a_walkthrough_is_req
     assert _state(closed["decision"]) == "verified"
 
 
+def test_a_staged_change_that_the_file_no_longer_shows_is_still_uncommitted(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api, file = group / "api", group / "api/a.txt"
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    wid = work.start_work(
+        cfg, group, WRITER, title="Staged", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    _evaluated(cfg, group, _attached(cfg, group, wid, _head(group), 1001), 1002)
+    assert _state(_decide(cfg, group, wid, 1002, require_walkthrough=True)) == (
+        "certified"
+    )
+    file.write_text("changed")
+    _git(api, "add", "--", "a.txt")
+    file.write_text("content")
+    assert _git(api, "status", "--short") == "MM a.txt"
+    # The files are those of the commit and the next commit is not: no commit names it.
+    lies = work.close_subject(group, TARGET)
+    assert lies.trees["api"] == receipts.git_tree_sha_for_commit(api)
+    assert not lies.commits
+    passed = _decide(cfg, group, wid, 1003, require_walkthrough=True)
+    assert passed["ok"] and _state(passed) == "verified", passed["reasons"]
+    assert "api has uncommitted changes" in _why(passed)[-1]
+    _deployed_in_stage(group)
+    refused = _decide(cfg, group, wid, 1004)
+    assert "deployment_commit_missing: api has uncommitted" in refused["reasons"][0]
+    # Closed by the commit that was walked, what is staged since does not matter.
+    by_commit = work.close_subject(group, TARGET, _head(group))
+    assert _decide(cfg, group, wid, 1005, subject=by_commit)["ok"]
+
+
 def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_what_to_do(
     cfg: paths.HarnessPaths,
     group: Path,

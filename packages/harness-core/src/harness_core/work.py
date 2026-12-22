@@ -3017,12 +3017,14 @@ def _read_subject(
         if not commit or not tree:
             raise _no_such_commit(ref, [member])
         trees[member], commits[member] = tree, commit
+    uncommitted: set[str] = set()
     whole, whole_tree, live = receipts.workspace_live_repo_trees(
-        ws, files, skip=trees.keys()
+        ws, files, skip=trees.keys(), uncommitted=uncommitted
     )
     for member, tree in live.items():
         # The checked-out commit names this tree only where nothing is uncommitted.
-        head = receipts.git_commit_id(repos[member]) if member in repos else None
+        clean = member in repos and member not in uncommitted
+        head = receipts.git_commit_id(repos[member]) if clean else None
         if head and tree == receipts.git_tree_sha_for_commit(
             repos[member], head, must_answer=True
         ):
