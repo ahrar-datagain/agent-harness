@@ -137,22 +137,45 @@ temporary space as described below.
 This full view runs on demand. Each physical checkout needs a separate
 Git status read, so neither hooks nor `harness brief` run it. A plain folder
 of sibling repositories gets one header per repository. Each header shows
-the local integration branch, its checkout state and commits ahead of and
-behind the cached remote line. **BEHIND** warns that landing can choose a
-different target after catching up. The board does not fetch.
+the selected local branch, its checkout state and commits ahead of and
+behind the cached remote line. The board uses the same policy, root
+upstream and fallback order as landing (see Settings). It never fetches.
 
-Each topic has one row with its tip, number of commits outside local main,
-checkout state, ancestry and merge result. Detached worktrees keep separate
-rows. A contained source stays visible until removed. Cherry-pick matches
-are advisory. A clean merge says nothing about uncommitted changes or gate
-eligibility. Review all named conflict paths. A missing folder, incomplete
-history or failed preview is reported as unknown.
+The header names the tip used for topic comparisons. A root on a protected
+line such as `qa`, or on the line named by policy, supplies the local tip.
+When the local line is strictly behind, landing first catches up, so the
+board uses the cached remote tip. A known local line still works without
+a remote. A diverged line, shallow history or unresolved explicit policy
+leaves the comparison unknown.
+
+A topic or detached root remains a unit with a warning. A protected or
+configured line identified by the resolver can provide a comparison
+marked **fallback**. With no such evidence the comparison is unknown.
+Other protected lines appear under the repository header, including the
+state of their checkouts. They do not add topic rows.
+
+Each topic row shows its tip, number of commits outside the comparison
+tip, checkout state, ancestry and merge result. Detached worktrees keep
+separate rows. A contained source stays visible until removed. A
+fast-forward means the comparison tip is a strict ancestor of the topic.
+It requires no three-way merge. Cherry-pick matches are advisory. A clean
+preview says nothing about uncommitted changes or gate eligibility. Review
+all named conflict paths. Missing folders or failed previews are unknown.
+
+Checkout locations are relative to the workspace (`.` is its root).
+For an external checkout, **worktree #N** means the Nth entry in
+`git -C <repo> worktree list`, counting the root as 1. Read the folder
+from that entry and confirm its branch or detached tip before acting.
+Rerun the board if registrations changed. External paths stay private.
 
 The same work ID can appear under multiple sources and counts once. Work
 without a matching source gets its own row. An active claim on an integration
 checkout without a matching work item also has a row, with the number of
-paths and the age in seconds of the newest claim. Claims expire under Radar's
-usual lease. An owner, claimant and verifier can be different threads.
+paths and the age in seconds of the newest claim. A missing work store
+reports `work_store_missing`. A missing or unreadable count is `null`.
+Zero means the board read the store and found no matching work.
+Claims expire under Radar's usual lease. An owner, claimant and verifier
+can be different threads.
 
 Verification results identify the actual steps and distinguish evidence for
 the exact tip tree from an older tree. A later failed attempt for the same
@@ -169,11 +192,19 @@ The board never refreshes the ledger. A host without T3 gets a single availabili
 column. No host database or provider cache is queried.
 
 JSON schema 1 has `repos`, `units`, `work_count`, `observed_at`, `run_sync_at`,
-`unknowns` and `unknown_count`. Each source reports its `tip`, `tree`,
-`ahead` count and `based_on_main` when known. The board keeps the commit
-graph internal. To list the commits outside the sampled integration line,
-run `git rev-list <tip> ^<head>` in that repository using the unit's `tip`
-and the repository header's `head`. Each unknown names its scope, field
+`unknowns` and `unknown_count`. The header's `main` key names the selected
+local line, which can be `qa` or another branch. `head` is its local tip.
+`comparison_head` is the actual comparison commit, and `comparison_source`
+is `local`, `cached`, `fallback_local`, `fallback_cached` or `null`.
+`other_lines` describes the remaining local lines. A checkout's `location`
+is a relative string or the external entry number.
+
+Each source reports its `tip`, `tree`, `ahead` count and `based_on_main`
+relative to `comparison_head` when known. `fast_forward` is a separate
+boolean or `null`. The `merge` field remains `clean`, `conflict` or `null`.
+The board keeps the commit graph internal. To list the commits outside
+the comparison line, run `git rev-list <tip> ^<comparison_head>` in that
+repository using the sampled IDs. Each unknown names its scope, field
 and reason. Missing evidence is a successful observation (exit 0).
 No usable inventory exits 1 and invalid usage exits 2. Version 1 excludes
 pull request and CI state, hand-in cards, owner holds and active rulings.

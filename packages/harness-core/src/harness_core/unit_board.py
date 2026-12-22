@@ -65,6 +65,13 @@ class _Board:
     units: list[_Unit] = field(default_factory=list[_Unit])
     issues: list[Row] = field(default_factory=list[Row])
     work_ids: set[str] = field(default_factory=set[str])
+    work_read: bool = False
+    line_checkouts: dict[tuple[str, str], set[str]] = field(
+        default_factory=dict[tuple[str, str], set[str]]
+    )
+    line_owners: set[tuple[str, str, str]] = field(
+        default_factory=set[tuple[str, str, str]]
+    )
     synced: float | None = None
 
     def issue(self, field: str, reason: str, row: Row | None = None) -> None:
@@ -91,7 +98,7 @@ class _Board:
             observed_at=_utc(self.now),
             repos=self.repos,
             units=[u.row for u in self.units],
-            work_count=len(self.work_ids),
+            work_count=len(self.work_ids) if self.work_read else None,
             unknowns=self.issues,
             unknown_count=len(self.issues),
             run_sync_at=_utc(self.synced),
@@ -103,19 +110,13 @@ def _pin(repo: Path) -> Inventory:
     return refs, upstreams, parity.worktrees(repo)
 
 
-def _line(refs: dict[str, str], upstream: str, configured: str) -> str | None:
-    if configured:
-        return parity.REMOTE + configured.removeprefix(parity.REMOTE)
-    if upstream.startswith(parity.REMOTE) and upstream in refs:
-        return upstream
-    return next(
-        (
-            parity.REMOTE + k
-            for k in ("origin/qa", "origin/main", "origin/master")
-            if parity.REMOTE + k in refs
-        ),
-        None,
-    )
+def _location(path: Path, ws: Path, position: int) -> str | int:
+    """Keep external registrations findable without disclosing host paths."""
+    if path.is_relative_to(ws):
+        relative = path.relative_to(ws)
+        if ".." not in relative.parts:
+            return relative.as_posix()
+    return position
 
 
 def _graph(repo: Path, base: str, tips: set[str]) -> dict[str, Row]:
@@ -161,6 +162,57 @@ def _history(
     return commits, based
 
 
+def _comparison(
+    board: _Board,
+    repo: Path,
+    header: Row,
+    remote_tip: str | None,
+    *,
+    configured: bool,
+    fallback: bool,
+    shallow: bool,
+) -> None:
+    local = header["head"]
+    if not header["remote"] or (configured and not remote_tip):
+        board.issue(
+            "remote",
+            "invalid_remote_line" if configured else "tracking_unavailable",
+            header,
+        )
+    if shallow:
+        board.issue("history", "shallow_history", header)
+        return
+    if (configured and not remote_tip) or (not local and not fallback):
+        return
+    if local and remote_tip:
+        try:
+            header["ahead"], header["behind"] = map(
+                int,
+                parity.read(
+                    repo,
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    local + "..." + remote_tip,
+                    "--",
+                ).split(),
+            )
+        except _READ_ERRORS:
+            board.issue("remote", "tracking_failed", header)
+            return
+        if header["ahead"] and header["behind"]:
+            board.issue("comparison", "line_diverged", header)
+            return
+    # Landing catches up a behind root before applying a topic. Keep the
+    # sampled local head separate so applied markers still bind to it.
+    cached = not local or bool(header["behind"])
+    header["comparison_head"] = remote_tip if cached else local
+    if header["comparison_head"]:
+        header["comparison_source"] = ("fallback_" if fallback else "") + (
+            "cached" if cached else "local"
+        )
+
+
 def _inventory(
     board: _Board, ws: Path, repo: Path, name: str, policy: Row
 ) -> Inventory:
@@ -168,23 +220,29 @@ def _inventory(
     pinned = _pin(repo)
     refs, upstream, trees = pinned
     heads = {k[11:]: v for k, v in refs.items() if k.startswith("refs/heads/")}
-    root = trees[0].get("branch", "").removeprefix("refs/heads/")
-    setting = policy["repos"].get(repo.name, policy.get("line", ""))
-    target = (
-        "main"
-        if "main" in heads
-        else root
-        if root in parity.PROTECTED_BRANCHES or (root and setting.endswith("/" + root))
-        else ""
-    )
-    base = heads.get(target)
-    line = _line(refs, upstream.get("refs/heads/" + target, ""), setting)
+    root_ref = trees[0].get("branch", "")
+    root = root_ref.removeprefix("refs/heads/")
+    override = parity.line_override(policy, repo.name)
+    line, source = parity.resolve_line(refs, upstream, root_ref, override)
+    remote = line.removeprefix(parity.REMOTE) if line else ""
+    line_branch = remote.partition("/")[2]
+    line_names = parity.PROTECTED_BRANCHES
+    if source == "config" and line_branch:
+        line_names = line_names | {line_branch}
+    fallback = root not in line_names
+    target = line_branch if fallback else root
+    if target not in line_names:
+        target = ""
+    local = heads.get(target)
     header: Row = dict(
         id="repo/" + name,
         repo=name,
-        main=target or None,
-        head=base,
-        remote=line.removeprefix(parity.REMOTE) if line else None,
+        main=target if local else None,
+        head=local,
+        remote=remote or None,
+        comparison_head=None,
+        comparison_source=None,
+        other_lines=[],
         ahead=None,
         behind=None,
         checkout=None,
@@ -194,35 +252,24 @@ def _inventory(
     shallow = (
         parity.read(repo, "rev-parse", "--is-shallow-repository").strip() != b"false"
     )
-    if not base:
+    if fallback:
+        board.issue("checkout", "root_on_topic" if root else "root_detached", header)
+    if not local:
         board.issue("main", "main_unavailable", header)
-    if shallow:
-        board.issue("history", "shallow_history", header)
-    if not line or line not in refs:
-        board.issue(
-            "remote",
-            "invalid_remote_line" if setting else "tracking_unavailable",
-            header,
-        )
-    elif base and not shallow:
-        try:
-            header["ahead"], header["behind"] = map(
-                int,
-                parity.read(
-                    repo,
-                    "rev-list",
-                    "--left-right",
-                    "--count",
-                    base + "..." + refs[line],
-                    "--",
-                ).split(),
-            )
-        except _READ_ERRORS:
-            board.issue("remote", "tracking_failed", header)
+    _comparison(
+        board,
+        repo,
+        header,
+        refs.get(line or "") if target else None,
+        configured=source == "config",
+        fallback=fallback,
+        shallow=shallow,
+    )
+    base = header["comparison_head"]
 
     sources: list[_Unit] = []
     occupied: set[str] = set()
-    for wt in trees:
+    for position, wt in enumerate(trees, 1):
         path = Path(wt["worktree"])
         branch = wt.get("branch", "").removeprefix("refs/heads/")
         tip = wt.get("HEAD", "").strip()
@@ -246,10 +293,20 @@ def _inventory(
                 state = "dirty" if dirty else "clean"
             except _READ_ERRORS:
                 state = "unavailable"
-        if target and branch == target:
-            header["checkout"] = state
-            header["_integration"] = str(path)
-            row = header
+        row: Row
+        if branch in line_names:
+            board.line_checkouts.setdefault((name, branch), set()).add(str(path))
+            if branch == target and first:
+                row = header
+            else:
+                row = dict(
+                    id=f"{name}/line/{position}",
+                    branch=branch,
+                    tip=tip,
+                    locked="locked" in wt,
+                )
+                header["other_lines"].append(row)
+            row["checkout"] = state
         else:
             slot = _opaque(str(path))
             unit = board.add(
@@ -264,6 +321,7 @@ def _inventory(
             unit.checkout = str(path)
             sources.append(unit)
             row = unit.row
+        row["location"] = _location(path, ws, position)
         if state in ("missing", "unavailable"):
             board.issue(
                 "checkout",
@@ -274,9 +332,16 @@ def _inventory(
             )
         if branch and tip.strip("0") and heads.get(branch) != tip:
             raise HarnessError("changed_during_scan")
-    if target and header["checkout"] is None:
+    if local and header["checkout"] is None:
         board.issue("checkout", "main_not_checked_out", header)
-    for branch in sorted(heads.keys() - occupied - {target}):
+    for branch in sorted(heads.keys() - occupied):
+        if branch in line_names:
+            board.line_checkouts[name, branch] = set()
+            if branch != target:
+                header["other_lines"].append(
+                    dict(branch=branch, tip=heads[branch], checkout=None)
+                )
+            continue
         sources.append(
             board.add(
                 name,
@@ -295,6 +360,7 @@ def _inventory(
             tree=None,
             ahead=None,
             based_on_main=None,
+            fast_forward=None,
             patch_equivalent=None,
             merge=None,
             conflicts=[],
@@ -322,7 +388,7 @@ def _inventory(
         unit.row["tree"] = by_tip.get(unit.row["tip"])
         if unit.row["tip"] and not unit.row["tree"]:
             board.issue("tree", "object_missing", unit.row)
-    if not base or shallow:
+    if not base:
         return pinned
     graph = _graph(repo, base, set(by_tip))
     histories = {tip: _history(graph, tip, base) for tip in by_tip}
@@ -351,6 +417,7 @@ def _inventory(
         row.update(
             ahead=len(history),
             based_on_main=based,
+            fast_forward=based and bool(history),
             patch_equivalent=tip in matches if matches is not None else None,
         )
         preview = previews[tip]
@@ -429,12 +496,13 @@ def _work(board: _Board, db: sqlite3.Connection) -> None:
             for source in entries:
                 branch = source["branch"]
                 checkout = source["checkout"]
-                if (
-                    repo in repos
-                    and branch == repos[repo]["main"]
-                    and (not checkout or checkout == repos[repo].get("_integration"))
+                registrations = board.line_checkouts.get((repo, branch))
+                if registrations is not None and (
+                    not checkout or checkout in registrations
                 ):
                     bound_repos.add(repo)
+                    if item["thread_id"]:
+                        board.line_owners.add((repo, branch, item["thread_id"]))
                     continue
                 candidates = by_branch.get((repo, branch), [])
                 unit = by_checkout.get((repo, checkout))
@@ -543,11 +611,10 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
             )
         }
     repos = {r["repo"]: r for r in board.repos}
-    main_owners = {
-        (member, owner)
-        for u in board.units
-        for owner in u.owners
-        for member in u.row.get("members", ())
+    line_paths = {
+        (member, path): branch
+        for (member, branch), registrations in board.line_checkouts.items()
+        for path in registrations
     }
     checkouts: dict[tuple[str, str], _Unit] = {}
     for u in board.units:
@@ -583,8 +650,8 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
             if ws.name == member and len(repos) == 1
             else str(Path(checkout) / member)
         )
-        if physical == repos[member].get("_integration"):
-            if (member, thread) not in main_owners:
+        if branch := line_paths.get((member, physical)):
+            if (member, branch, thread) not in board.line_owners:
                 grouped[member, thread].append(stamp)
         elif (unit := checkouts.get((member, physical))) is not None:
             unit.claimants.add(thread)
@@ -880,7 +947,9 @@ def observe(
     with ExitStack() as stack:
         try:
             db = stack.enter_context(work.open_db(config, ws))
-            if db is not None:
+            if db is None:
+                board.issue("work", "work_store_missing")
+            else:
                 _work(board, db)
         except _READ_ERRORS:
             db = None
@@ -898,6 +967,7 @@ def observe(
         if db is not None:
             try:
                 _closed_work(board, db)
+                board.work_read = True
             except _READ_ERRORS:
                 board.issue("work", "terminal_work_unavailable")
     _threads(board)
@@ -909,6 +979,14 @@ def observe(
             board.issue("inventory", "recheck_failed", {"id": "repo/" + name})
         else:
             board.issue("inventory", "changed_during_scan", {"id": "repo/" + name})
+        for header in board.repos:
+            if header["repo"] == name:
+                header.update(
+                    comparison_head=None,
+                    comparison_source=None,
+                    ahead=None,
+                    behind=None,
+                )
         for u in board.units:
             if u.row["repo"] == name and "merge" in u.row:
                 for key in (
@@ -924,16 +1002,23 @@ def observe(
                     conflicts=[],
                     ahead=None,
                     based_on_main=None,
+                    fast_forward=None,
                     patch_equivalent=None,
                     receipts=[],
                 )
-    for header in board.repos:
-        header.pop("_integration", None)
     return board.result()
 
 
 def _text(value: object) -> str:
     return json.dumps(str(value), ensure_ascii=True)[1:-1]
+
+
+def _checkout_text(row: Row) -> str:
+    if not row.get("checkout"):
+        return "no checkout"
+    location = row["location"]
+    label = f"worktree #{location}" if isinstance(location, int) else _text(location)
+    return f"{row['checkout']} at {label}"
 
 
 def render(board: Row) -> str:
@@ -948,16 +1033,20 @@ def render(board: Row) -> str:
                 [
                     (row.get("tip") or "?")[:10],
                     f"+{row['ahead'] if row.get('ahead') is not None else '?'}",
-                    row.get("checkout") or "no checkout",
+                    _checkout_text(row),
                 ]
             )
             if row.get("ahead") == 0:
                 parts.append("contained")
             elif row.get("based_on_main") is not None:
-                parts.append("based on main" if row["based_on_main"] else "behind")
+                parts.append("based on line" if row["based_on_main"] else "behind")
             if row.get("patch_equivalent"):
                 parts.append("patch-equivalent (advisory)")
-            parts.append("merge " + (row.get("merge") or "?"))
+            parts.append(
+                "fast-forward"
+                if row.get("fast_forward") and row.get("merge") == "clean"
+                else "merge " + (row.get("merge") or "?")
+            )
             if row.get("conflicts"):
                 parts.append(json.dumps(row["conflicts"]))
             if row.get("applied"):
@@ -998,20 +1087,35 @@ def render(board: Row) -> str:
             )
         by_repo[row["repo"]].append("  " + " · ".join(parts))
     for repo in board["repos"]:
-        warnings = (
-            " · BEHIND cached line, landing target may differ" if repo["behind"] else ""
-        )
+        source = repo["comparison_source"]
+        comparison = "comparison unavailable"
+        if source:
+            tip = (
+                "cached " + _text(repo["remote"])
+                if source.endswith("cached")
+                else "local " + _text(repo["main"])
+            )
+            comparison = "units measured against " + tip
+            if source.startswith("fallback_"):
+                comparison += " (fallback)"
         out.append(
             f"{_text(repo['repo'])} · {_text(repo['main'] or '?')} · {_text(repo['remote'] or '?')} cached "
             f"+{repo['ahead'] if repo['ahead'] is not None else '?'}/-{repo['behind'] if repo['behind'] is not None else '?'}"
-            f" · {repo['checkout'] or '?'}{warnings}"
+            f" · {_checkout_text(repo)} · {comparison}"
         )
+        for line in repo["other_lines"]:
+            out.append(f"  line {_text(line['branch'])} · {_checkout_text(line)}")
         out.extend(by_repo.pop(repo["repo"], []))
     for rows in by_repo.values():
         out.extend(rows)
     if board["run_sync_at"]:
         out.append("Runs last recorded " + board["run_sync_at"])
-    out.append(f"{board['work_count']} work items · {board['unknown_count']} unknowns")
+    work_text = (
+        "work items unknown"
+        if board["work_count"] is None
+        else f"{board['work_count']} work items"
+    )
+    out.append(f"{work_text} · {board['unknown_count']} unknowns")
     for issue in board["unknowns"]:
         if issue["reason"] == "t3_run_source_missing":
             out.append("Thread details unavailable (no trusted local T3 source).")

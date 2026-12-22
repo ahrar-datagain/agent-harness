@@ -93,6 +93,260 @@ def test_two_repos(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert not paths.resolve().state.exists()
 
 
+def same_lines(root: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    """Exercise the CLI and the actual inventory used by landing and cleanup."""
+    from harness_core import parity
+
+    report = observe(root, capsys)
+    snapshot = parity.leftovers_snapshot(
+        paths.resolve(), root, claims=[], lease_minutes=30
+    )
+    assert [r["remote"] for r in report["repos"]] == [
+        r["line"].removeprefix(parity.REMOTE) if r["line"] else None
+        for r in snapshot["repos"]
+    ]
+    return report
+
+
+def test_qa_root_and_secondary_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import unit_board
+
+    repo = init(tmp_path / "repo")
+    git(repo, "remote", "add", "origin", str(tmp_path / "offline"))
+    git(repo, "branch", "--set-upstream-to", "origin/main")
+    git(repo, "switch", "-qc", "conflict")
+    commit(repo, "other")
+    git(repo, "switch", "-qc", "qa", "main")
+    qa = commit(repo, "integration")
+    git(repo, "update-ref", "refs/remotes/origin/qa", qa)
+    git(repo, "update-ref", "refs/remotes/origin/main", qa)
+    git(repo, "branch", "--set-upstream-to", "origin/qa")
+    git(repo, "branch", "at-qa")
+    git(repo, "branch", "production", "main")
+    git(
+        repo,
+        "branch",
+        "forward",
+        git(repo, "commit-tree", "HEAD^{tree}", "-p", qa, "-m", "next"),
+    )
+    report = same_lines(repo, capsys)
+    (header,) = report["repos"]
+    assert header["main"] == "qa" and header["remote"] == "origin/qa"
+    assert header["head"] == header["comparison_head"] == qa
+    assert header["checkout"] == "clean" and header["behind"] == 0
+    assert {line["branch"] for line in header["other_lines"]} == {"main", "production"}
+    topics = {u["branch"]: u for u in report["units"]}
+    assert set(topics) == {"at-qa", "forward", "conflict"}
+    assert topics["at-qa"]["ahead"] == 0 and not topics["at-qa"]["fast_forward"]
+    assert topics["forward"]["fast_forward"] and topics["forward"]["merge"] == "clean"
+    assert topics["conflict"]["merge"] == "conflict"
+    assert not topics["conflict"]["based_on_main"]
+    assert not any(i["reason"] == "main_not_checked_out" for i in report["unknowns"])
+    text = unit_board.render(report)
+    assert "local qa" in text and "based on main" not in text and "fast-forward" in text
+
+
+def test_policy_and_cached_landing_tip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import unit_board
+
+    root = tmp_path / "space"
+    first = init(root / "one")
+    second = init(root / "two")
+    git(first, "switch", "-qc", "releases/next")
+    local = git(first, "rev-parse", "HEAD")
+    git(first, "switch", "-qc", "incoming")
+    cached = commit(first, "incoming")
+    git(first, "update-ref", "refs/remotes/upstream/releases/next", cached)
+    git(first, "switch", "-qc", "topic", "releases/next")
+    commit(first, "topic")
+    git(first, "switch", "-q", "releases/next")
+    git(second, "branch", "topic")
+    (root / ".harness.toml").write_text(
+        '[parity]\nline="origin/main"\n[parity.repos]\none="refs/remotes/upstream/releases/next"\n'
+    )
+    report = same_lines(root, capsys)
+    one, two = report["repos"]
+    assert one["main"] == "releases/next" and one["head"] == local
+    assert one["behind"] == 1 and one["comparison_head"] == cached
+    assert two["main"] == "main" and two["remote"] == "origin/main"
+    assert two["comparison_head"] == two["head"]
+    topic = next(
+        u for u in report["units"] if u["repo"] == "one" and u["branch"] == "topic"
+    )
+    assert topic["merge"] == "conflict" and not topic["based_on_main"]
+    assert "cached upstream/releases/next" in unit_board.render(report)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "topic",
+        "detached",
+        "untracked",
+        "shallow",
+        "unresolved",
+        "no_line",
+        "tracked_topic",
+        "diverged",
+        "remote_only",
+    ],
+)
+def test_line_states(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    from harness_core import unit_board
+
+    repo = init(tmp_path / "root")
+    git(repo, "branch", "retained")
+    if state in ("topic", "detached"):
+        git(repo, "branch", "qa")
+        git(repo, "update-ref", "refs/remotes/origin/qa", "HEAD")
+        git(
+            repo,
+            "switch",
+            "--detach" if state == "detached" else "-c",
+            "HEAD" if state == "detached" else "topic",
+        )
+    elif state == "tracked_topic":
+        git(repo, "remote", "add", "origin", str(tmp_path / "offline"))
+        git(repo, "switch", "-qc", "feature")
+        git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        git(repo, "branch", "--set-upstream-to", "origin/feature")
+    elif state == "diverged":
+        git(
+            repo,
+            "update-ref",
+            "refs/remotes/origin/main",
+            git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote"),
+        )
+        commit(repo, "local")
+    elif state == "remote_only":
+        git(repo, "switch", "-qc", "feature")
+        git(repo, "update-ref", "refs/remotes/origin/qa", "HEAD")
+    elif state == "shallow":
+        (repo / ".git/shallow").write_text(git(repo, "rev-parse", "HEAD") + "\n")
+    elif state == "unresolved":
+        (repo / ".harness.toml").write_text('[parity]\nline="origin/unpublished"\n')
+    else:
+        git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+        if state == "no_line":
+            git(repo, "switch", "-qc", "topic")
+    report = same_lines(repo, capsys)
+    (header,) = report["repos"]
+    unit = next(u for u in report["units"] if u["branch"] == "retained")
+    reasons = {i["reason"] for i in report["unknowns"]}
+    if state in ("topic", "detached"):
+        assert header["main"] == "qa" and header["comparison_head"] == header["head"]
+        assert any(u["checkout"] == "clean" for u in report["units"])
+        assert ("root_detached" if state == "detached" else "root_on_topic") in reasons
+        assert "fallback" in unit_board.render(report)
+    elif state == "untracked":
+        assert "tracking_unavailable" in reasons
+        assert header["comparison_head"] == header["head"] and unit["ahead"] == 0
+    elif state == "remote_only":
+        assert header["main"] is None and header["remote"] == "origin/qa"
+        assert header["comparison_source"] == "fallback_cached" and unit["ahead"] == 0
+    elif state == "tracked_topic":
+        assert (
+            header["remote"] == "origin/feature"
+            and "tracking_unavailable" not in reasons
+        )
+        assert "root_on_topic" in reasons and header["comparison_head"] is None
+        assert {u["branch"] for u in report["units"]} == {"retained", "feature"}
+    else:
+        assert header["comparison_head"] is None and unit["ahead"] is None
+        assert unit["merge"] is None and unit["fast_forward"] is None
+        assert {
+            "shallow": "shallow_history",
+            "unresolved": "invalid_remote_line",
+            "no_line": "main_unavailable",
+            "diverged": "line_diverged",
+        }[state] in reasons
+
+
+def test_missing_empty_and_unreadable_work(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import unit_board, work
+
+    repo = init(tmp_path / "root")
+    cfg = paths.resolve()
+    missing = observe(repo, capsys)
+    assert missing["work_count"] is None
+    assert any(i["reason"] == "work_store_missing" for i in missing["unknowns"])
+    assert "work items unknown" in unit_board.render(missing)
+    assert not work.db_path(cfg, repo).exists()
+    with work.open_db(cfg, repo, write=True):
+        pass
+    empty = observe(repo, capsys)
+    assert empty["work_count"] == 0
+    assert not any(i["field"] == "work" for i in empty["unknowns"])
+    work.db_path(cfg, repo).write_bytes(b"not sqlite")
+    unreadable = observe(repo, capsys)
+    assert unreadable["work_count"] is None
+    assert any(i["reason"] == "work_unavailable" for i in unreadable["unknowns"])
+
+
+def test_checkout_locations(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from harness_core import unit_board
+
+    root = tmp_path / "space"
+    repo = init(root / "repo")
+    inside = root / "areas" / "inside"
+    outside = tmp_path / "never-display"
+    git(repo, "worktree", "add", "-qb", "topic", str(inside))
+    git(repo, "worktree", "add", "-q", "--detach", str(outside))
+    (inside / "a").write_text("dirty")
+    (outside / "a").write_text("dirty")
+    report = observe(root, capsys)
+    rows = {r["kind"]: r for r in report["units"]}
+    assert rows["branch"]["location"] == "areas/inside"
+    entries = git(repo, "worktree", "list", "--porcelain").split("\n\n")
+    number = next(
+        i
+        for i, entry in enumerate(entries, 1)
+        if entry.startswith(f"worktree {outside}\n")
+    )
+    assert rows["detached"]["location"] == number
+    text = unit_board.render(report)
+    assert "areas/inside" in text and f"worktree #{number}" in text
+    assert "never-display" not in text + json.dumps(report)
+    assert all(r["checkout"] == "dirty" for r in rows.values())
+
+
+def test_secondary_line_keeps_checkout_and_bound_work(tmp_path: Path) -> None:
+    from harness_core import radar, unit_board, work
+
+    repo = init(tmp_path / "root")
+    other = tmp_path / "outside-secondary"
+    git(repo, "worktree", "add", "-qb", "production", str(other))
+    (other / "a").write_text("dirty")
+    cfg = paths.resolve()
+    with work.open_db(cfg, repo, write=True) as db:
+        db.execute("""INSERT INTO work_items(id,title,status,repo,branch,thread_id,created_at,updated_at)
+            VALUES('W','hidden','submitted','root','production','writer',80,81)""")
+    with radar.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            """INSERT INTO claims(path,thread_id,claimed_at,updated_at,checkout)
+            VALUES('a','peer',90,96,?), ('b','writer',90,96,?), ('c','writer',90,96,?)""",
+            (str(other), str(other), str(repo)),
+        )
+    report = unit_board.observe(cfg, repo, now=100)
+    (line,) = report["repos"][0]["other_lines"]
+    assert line["branch"] == "production" and line["checkout"] == "dirty"
+    assert line["location"] == 2 and "outside-secondary" not in json.dumps(report)
+    # The writer's bound production work covers its claim there only.
+    assert sorted(u["kind"] for u in report["units"]) == ["claim", "claim", "work"]
+    assert report["work_count"] == 1
+    assert not any(
+        i["reason"] in ("scope_unresolved", "scope_unknown") for i in report["unknowns"]
+    )
+
+
 def stores(root: Path) -> None:
     import sqlite3
     from contextlib import closing
@@ -254,6 +508,7 @@ def test_legacy_and_additive(tmp_path: Path) -> None:
         db.executescript("""CREATE TABLE work_items(id TEXT,thread_id TEXT,status TEXT,repo TEXT,branch TEXT);
            INSERT INTO work_items VALUES('legacy','owner','submitted','root','topic');""")
         before = unit_board.observe(cfg, root)
+        assert before["work_count"] == 1
         assert before["units"][0]["work"][0]["id"] == "legacy"
         db.execute("ALTER TABLE work_items ADD COLUMN extra TEXT")
         assert unit_board.observe(cfg, root)["units"] == before["units"]
@@ -840,6 +1095,8 @@ def test_changed_pin_keeps_captured_key(
         assert (
             changed["merge"] is None
             and changed["ahead"] is None
+            and changed["fast_forward"] is None
+            and report["repos"][0]["comparison_head"] is None
             and changed["receipts"] == []
         )
 

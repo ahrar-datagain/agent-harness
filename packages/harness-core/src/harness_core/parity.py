@@ -477,9 +477,17 @@ def ref_inventory(
     return refs, upstreams
 
 
-def _line(refs: dict[str, str], upstream: str, setting: str) -> tuple[str | None, str]:
+def line_override(settings: Row, repo_name: str) -> str:
+    return settings["repos"].get(repo_name, settings.get("line", ""))
+
+
+def resolve_line(
+    refs: dict[str, str], upstreams: dict[str, str], root_ref: str, setting: str
+) -> tuple[str | None, str]:
+    """Resolve the cached line from a pinned root and the original policy override."""
     if setting:
         return REMOTE + setting.removeprefix(REMOTE), "config"
+    upstream = upstreams.get(root_ref, "")
     if upstream.startswith(REMOTE) and upstream in refs:
         return upstream, "upstream"
     for name in ("origin/qa", "origin/main", "origin/master"):
@@ -579,7 +587,7 @@ def _recheck(
             names.add(result["line"])
         if inventory != current:
             refs, upstreams = ref_inventory(repo, current)
-            line, _ = _line(refs, upstreams.get(branch, ""), override)
+            line, _ = resolve_line(refs, upstreams, branch, override)
             if line:
                 names.add(line)
         result["ref_scope"] = {"refs": sorted(names), "worktrees": sorted(paths)}
@@ -678,8 +686,8 @@ def _scan(
         result.update(
             branch=branch.removeprefix("refs/heads/") or None, head_oid=head or None
         )
-        override = settings["repos"].get(name, settings.get("line", ""))
-        line, source = _line(refs, upstreams.get(branch, ""), override)
+        override = line_override(settings, name)
+        line, source = resolve_line(refs, upstreams, branch, override)
         base = refs.get(line or "")
         result.update(line=line, line_source=source, line_oid=base)
         if not base or not line:
