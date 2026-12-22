@@ -2653,7 +2653,12 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
             ),
             {
                 "work_events": ("producers_recorded",),
-                "work_items": ("scope_json", "landed_on_json", "judged_version"),
+                "work_items": (
+                    "scope_json",
+                    "landed_on_json",
+                    "judged_version",
+                    "verify_start_digest",
+                ),
             },
             ("work_producers",),
         ),

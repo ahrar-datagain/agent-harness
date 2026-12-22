@@ -897,6 +897,11 @@ def _applied(report: Mapping[str, Any]) -> str:
     )
 
 
+def _print_settings_warning(result: Mapping[str, Any]) -> None:
+    if notice := result.get("settings_warning"):
+        print(f"  [warning] {notice}")
+
+
 def _print_closed(action: str, res: Mapping[str, Any]) -> None:
     """An item that was closed, and what the close is worth."""
     rel = res["released"]
@@ -920,6 +925,7 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
         f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
     )
+    _print_settings_warning(res)
     for reason in lacks:
         print(f"  - {reason}")
 
@@ -2770,6 +2776,7 @@ def _run_work(
                 if cd is not None:
                     for reason in cast(list[str], cd.get("reasons", [])):
                         print(f"  [proof] {reason}")
+            _print_settings_warning(res)
         return 0 if res["ok"] else 3
 
     if action in ("land", "done"):
@@ -2822,6 +2829,7 @@ def _run_work(
                             f"    Work in {main['uncommitted']} here is in no commit, and"
                             " that close does not see it. Commit it first."
                         )
+                _print_settings_warning(res)
                 _print_proof(res)
             else:
                 _print_closed(action, res)

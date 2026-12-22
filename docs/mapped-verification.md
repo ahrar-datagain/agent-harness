@@ -90,6 +90,13 @@ path-specific digest need a matching workspace settings digest or a fresh
 run. A change that was already present when work began and stays in place
 through verification and close cannot be detected this way.
 
+For settings outside Git, hand-in and close compare the effective workspace
+mappings and commands with the digest saved at work start. A change prints
+both digests and their observation times in one warning. This warning never
+blocks a hand-in or a close. Older items have no starting digest and get no warning. Resuming
+an existing item preserves its original observation. The warning records
+neither the contents of the file nor the exact moment it was edited.
+
 The grade from `proof_plan.recorded` describes the original run. Reading
 it does not recheck the proof or look for a later failure. In particular,
 a landing that reuses a cached pass can miss a later failed run. A null

@@ -54,7 +54,7 @@ def _parse_settings(body: bytes) -> verify_policy.VerifyPolicy:
     return verify_policy.validate_verify(cast(Row, table))
 
 
-def _settings_digest(policy: verify_policy.VerifyPolicy) -> str:
+def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
     policy = policy.original or policy
     # Idle limits cannot change which tests and command a finished run required.
     return _SETTINGS_VERSION + _digest(
@@ -733,7 +733,7 @@ def record(
             "batch_failed": batch_failed,
             **_sample(unbound),
         }
-    digest = _settings_digest(policy)
+    digest = settings_digest(policy)
     if settings:
         outside.add(".harness.toml")
     if detail:
@@ -1016,7 +1016,7 @@ def _check(
                     policy, owner, member["targets"]
                 ):
                     return CHANGED
-            elif row["proof_plan"].get("settings_digest") != _settings_digest(policy):
+            elif row["proof_plan"].get("settings_digest") != settings_digest(policy):
                 return CHANGED
         selected_by_kind = {kind: tests for kind, tests, _ in batches}
         names = _names(
@@ -1109,7 +1109,7 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
         except KeyError, ValueError, TypeError, IndexError, AttributeError:
             results[key] = UNBOUND
     if CHANGED in results.values():
-        current = _settings_digest(policy)
+        current = settings_digest(policy)
         changed = [
             key
             for key, (row, _) in pending.items()
@@ -1123,7 +1123,7 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
         different = {
             repo
             for repo, choice in approved.items()
-            if choice.policy and _settings_digest(choice.policy) != current
+            if choice.policy and settings_digest(choice.policy) != current
         }
         for key in changed:
             if any(roots[m["owner"]] in different for m in pending[key][1]):

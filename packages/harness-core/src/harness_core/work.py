@@ -38,6 +38,7 @@ from harness_core import (
     receipts,
     telemetry,
     verify,
+    verify_policy,
     work_scope,
     workspace_policy,
 )
@@ -262,7 +263,8 @@ CREATE TABLE IF NOT EXISTS work_items(
   pending_sync_json TEXT NOT NULL DEFAULT '[]',
   version INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  verify_start_digest TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS work_items_thread ON work_items(thread_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS work_items_colophon ON work_items(colophon_key);
@@ -476,6 +478,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             if "certified" not in cols:
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN certified INTEGER NOT NULL DEFAULT 0"
+                )
+            if "verify_start_digest" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN verify_start_digest TEXT"
                 )
             if "producers_recorded" not in {
                 r["name"] for r in conn.execute("PRAGMA table_info(work_events)")
@@ -777,6 +783,9 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
             for op in _load_list(row["pending_sync_json"])
         ],
         "version": int(row["version"]) if "version" in row.keys() else 1,
+        "verify_start_digest": row["verify_start_digest"]
+        if "verify_start_digest" in keys
+        else None,
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
     }
@@ -1793,6 +1802,7 @@ def start_work(
     # With a ticket the ticket decides the project, as in `complete_pending_create`.
     named_project = "" if clean_ticket else _named_project(project_key)
 
+    start_digest, _ = _observe_settings(ws)
     norm_files = work_scope.normalized(ws, raw_files)
     binding = work_scope.bind(ws, norm_files)
     repo_name, branch_name = _current_git_context(ws)
@@ -2218,8 +2228,8 @@ def start_work(
                 """INSERT INTO work_items(
                      id, colophon_key, colophon_workspace_id, project_key, title, status, thread_id, provider,
                      checkout, branch, repo, files_json, scope_json, synced, pending_sync_json,
-                     created_at, updated_at
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     created_at, updated_at, verify_start_digest
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     work_id,
                     colophon_key,
@@ -2238,6 +2248,7 @@ def start_work(
                     _ops_json(pending_sync),
                     ts,
                     ts,
+                    start_digest,
                 ),
             )
         _note_producer(conn, work_id, "owner", actor=actor, model=model, seen_at=ts)
@@ -3150,6 +3161,38 @@ def _landed_members(
     )
 
 
+def _observe_settings(ws: Path, before: str | None = None) -> tuple[str | None, bool]:
+    """Take a single, advisory observation before any write or external action."""
+    try:
+        current = proof_plan.settings_digest(verify_policy.load(ws))
+        if before is None or before == current:
+            return current, False
+        # A committed policy already has its own comparison at the proof gate.
+        source = proof_plan.approved_settings(ws, [ws])[ws]
+        live = workspace_policy.location(ws).path
+        return current, not (source.policy and live and live.parent == source.owner)
+    except HarnessError, OSError, ValueError, RecursionError, OverflowError:
+        # A failed observation is a null start or a warning. The independent
+        # checks that require a readable policy keep their own refusal.
+        return None, False
+
+
+def _settings_warning(ws: Path, item: Mapping[str, Any], now: int) -> dict[str, str]:
+    before = item.get("verify_start_digest")
+    if not before:
+        return {}
+    current, changed = _observe_settings(ws, before)
+    if current is None:
+        return {"settings_warning": "Verification settings could not be read."}
+    if not changed:
+        return {}
+    then = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(item["created_at"]))
+    observed = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(now))
+    return {
+        "settings_warning": f"Verification settings changed from {before} at start ({then}) to {current} observed at {observed}."
+    }
+
+
 # harness: commands-about reviewer
 def submit_work(
     config: paths.HarnessPaths,
@@ -3190,6 +3233,7 @@ def submit_work(
         )
     _refuse_closed(item)
 
+    settings_warning = _settings_warning(ws, item, ts)
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
     # Reject author-supplied review flags loudly instead of silently ignoring or self-certifying!
     if reviewer_provider.strip() or reviewer_model.strip():
@@ -3238,6 +3282,7 @@ def submit_work(
             "work_id": item["id"],
             "colophon_key": item["colophon_key"],
             "land_check": lc,
+            **settings_warning,
             "review_receipt": lc.get("review_receipt"),
             "consult_target": lc.get("consult_target"),
             "comment_posted": False,
@@ -3285,6 +3330,7 @@ def submit_work(
                 "work_id": item["id"],
                 "colophon_key": item["colophon_key"],
                 "land_check": lc,
+                **settings_warning,
                 "decision": decision,
                 "review_receipt": lc.get("review_receipt"),
                 "consult_target": lc.get("consult_target"),
@@ -3443,6 +3489,7 @@ def submit_work(
         "work_id": item["id"],
         "colophon_key": item["colophon_key"],
         "land_check": lc,
+        **settings_warning,
         "review_receipt": lc.get("review_receipt"),
         "consult_target": lc.get("consult_target"),
         "high_risk_paths": lc.get("high_risk_paths", []),
@@ -3668,6 +3715,7 @@ def land_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
 
+    settings_warning = _settings_warning(ws, item, ts)
     # The close is about every repository the item touches: the commit `--sha` gives the
     # ID of in the one that has it, and each other repository as it lies there.
     try:
@@ -3735,6 +3783,7 @@ def land_work(
             return {
                 "ok": False,
                 "certified": False,
+                **settings_warning,
                 "unverified_close": False,
                 "status": item["status"],
                 "work_id": item["id"],
@@ -3988,6 +4037,7 @@ def land_work(
     return {
         "ok": True,
         "certified": is_certified,
+        **settings_warning,
         "evaluator_identity_source": identity_source,
         "unverified_close": final_status == "closed_unverified",
         "status": final_status,
