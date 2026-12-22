@@ -4,6 +4,7 @@ this file is itself shaped like one."""
 import importlib.util
 import json
 import random
+import re
 import string
 import subprocess
 import sys
@@ -229,6 +230,94 @@ def test_a_value_beside_its_name_is_a_secret(line: str) -> None:
     assert lines(text) == {2}
 
 
+_FENCE = "`" * 3
+_NOTES = re.compile(r"\[[a-z ]+ removed\]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"api_key:\n{VALUE}",
+        f"API key:\r\n\r\n  {VALUE}\r\nand more",
+        f"**Password:**\n- `{VALUE}`",
+        f"The password is\n> {VALUE}.\n",
+        f"Token:\n{_FENCE}text\n{VALUE}\n{_FENCE}",
+        f"pwd =\n    '{VALUE}',",
+        f"Das Kennwort:\n{VALUE}",
+        f"contraseña: {VALUE}\nmot de passe:\n{VALUE}",
+        f"passcode -> {VALUE}",
+        f"| key | value |\n|---|---|\n| api_key | {VALUE} |",
+        f"| Key | Note |\n|:--|--:|\n| region | north |\n| deploy token | `{VALUE}` |",
+    ],
+)
+def test_a_value_below_its_name_or_in_its_row_is_a_secret(text: str) -> None:
+    out = clean(text)
+    assert VALUE not in out and _NOTES.sub(VALUE, out) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN:\n4829",
+        "Your pin is\n\n**4829**\nand no other",
+        "| PIN | 4829 |",
+        "| Gate | PIN |\n|---|---|\n| north | 4829 |",
+    ],
+)
+def test_a_code_below_its_name_or_in_a_table(text: str) -> None:
+    assert "4829" not in clean(text) and " removed]" in clean(text)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        f"{VALUE} north bed",
+        f"north bed {VALUE}",
+        "correct horse battery staple",
+        "Tulips by the barn",
+    ],
+)
+@pytest.mark.parametrize("marks", ['""', "''", "“”", "``", ("\\" + '"') * 2])
+def test_a_password_of_several_words_goes_whole(words: str, marks: str) -> None:
+    half = len(marks) // 2
+    before, after = f"the password is {marks[:half]}", f"{marks[half:]} for now"
+    out = clean(before + words + after)
+    assert out.startswith(before + "[") and out.endswith("]" + after)
+    assert out.count(" removed]") == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "please login as kim@seed.example today",
+        "sign in with kim.b+shed@mail.seed.example, then reload",
+        "ssh login root@192.0.2.4",
+        "login on Python3.15 and node-v26.1.0",
+        "The password is case sensitive.",
+        "passwords are case-sensitive, the password is case-insensitive",
+        'password: "must be at least 8 characters"',
+        "password: 'Please enter your password'",
+        'the password is "not set yet"',
+        "Password:\nUsername:\n",
+        "Tokens:\n128000 in, 4096 out",
+        f"Token:\n{VALUE} is the tag of a build",
+        "exit code:\n1234",
+        "Code:\n4829 lines",
+        "| code | 4829 |",
+        "| key | value |\n|---|---|\n| region | north-2026a |",
+    ],
+)
+def test_addresses_versions_and_descriptions_stay(text: str) -> None:
+    assert clean(text) == text
+
+
+def test_an_address_said_to_be_the_password_goes() -> None:
+    for text in ("password: kim@seed.example", "the password is kim@seed.example"):
+        assert "seed.example" not in clean(text)
+    out = clean(f"login kim@seed.example {VALUE}")
+    assert out == "login kim@seed.example [possible password removed]"
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -288,6 +377,9 @@ def test_what_agents_write_all_day_stays_as_it_is(line: str) -> None:
         ("| token | ok |", False),
         ("| token | ------ | :----: |", False),
         ("grep -c token notes.md | sort", False),
+        ("| pin | board nine |", False),
+        ("Token:\nsunflower\nand more", True),
+        ("Token:\nsee the vault", False),
     ],
 )
 def test_a_doubtful_place_is_named_and_never_called_sure(
@@ -361,6 +453,11 @@ _SAID = [
     "sign in with keeper and Tulip-time7",
     "commit a1b2c3d4e5 is in",
     "The token is expired.",
+    f"api_key:\n{VALUE}",
+    'the password is "correct horse battery staple"',
+    "PIN:\n4829",
+    f"| key | value |\n|---|---|\n| api_key | {VALUE} |",
+    "Token:",
 ]
 
 
@@ -391,7 +488,8 @@ r, n = random.Random(1), 400_000
 url = string.ascii_letters + string.digits + "-_"
 first = "-----BEGIN " + "PRIVATE KEY-----"
 for piece in ("a-", "word ", "key=", "key: abcdef ", "code ", "login ", first, first + " " + "aB3" * 20 + r"\\n", "-", "|key",
-              "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END")):
+              "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END"),
+              "token:\\n", "pin is\\n\\n", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d "):
     credential_text.find(piece * (n // len(piece)))
 for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3")):
     credential_text.find(start + rest * (n // len(rest)))
