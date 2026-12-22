@@ -258,7 +258,7 @@ def _status(args: argparse.Namespace) -> int:
     if last := state["last"]:
         print(
             f"Last run {last['at']}: {last['pieces']} pieces in {last['days']} days, {last['kept']} kept, "
-            f"{last['unreadable']} unreadable files, {last['broken_rows']} unreadable rows, {last['unknown']} of an unknown kind."
+            f"{last['unreadable']} unreadable files, {last['broken_rows']} unreadable rows, {sum(last['unknown'].values())} of an unknown kind."
         )
     print(f"The next run starts from {state['next']}.")
     if state["missing_days"]:
@@ -297,7 +297,7 @@ def _report(args: argparse.Namespace) -> int:
         )
         if args.send and found.state in ("look", "late", "died", "failed", "partly"):
             print("The lead is told." if told.sent else f"Nobody was told: {told.why}.")
-    return 1 if (found.bad and not told.sent) else 0
+    return 1 if found.state == "unknown" or (found.bad and not told.sent) else 0
 
 
 def _nightly(args: argparse.Namespace) -> int:

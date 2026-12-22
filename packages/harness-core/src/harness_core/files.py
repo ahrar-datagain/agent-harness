@@ -42,6 +42,7 @@ __all__ = [
     "atomic_write",
     "ensure_private_dir",
     "exclusive_lock",
+    "lock_is_held",
     "open_dir_below",
     "open_private_append",
     "read_state",
@@ -586,6 +587,27 @@ def _lock(
                 fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
+    """Whether somebody holds the exclusive lock at this moment, in this process or another. For a reader: it needs
+    no right to write, creates nothing, and a missing file means that nobody holds it. It takes a shared lock for an
+    instant, so whoever takes the exclusive one should wait a moment instead of trying once."""
+    try:
+        fd = os.open(lock_path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise os_error("state_lock", exc, paths=[lock_path]) from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError as exc:
+        raise os_error("state_lock", exc, paths=[lock_path]) from None
+    finally:
+        os.close(fd)  # releases it too
+    return False
 
 
 def _step_dir(name: str, shown: str, dir_fd: int | None) -> int | None:

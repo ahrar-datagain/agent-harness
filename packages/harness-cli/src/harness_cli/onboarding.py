@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from importlib import util
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from harness_core import (
     catalog,
@@ -268,10 +268,11 @@ def _history_checks() -> list[Check]:
     found = history_night.health()
     if found.state == "off":
         return []
+    states: dict[str, Literal["you", "unknown"]] = {"look": "you", "unknown": "unknown"}
     text = Check(
         "workspace",
         "workspace.history",
-        "fix" if found.bad else "you" if found.state == "look" else "ok",
+        states.get(found.state, "fix" if found.bad else "ok"),
         found.what or "The daily text of what was said is kept up.",
         "" if found.state in ("good", "running") else "Run harness history write.",
     )

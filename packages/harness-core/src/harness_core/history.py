@@ -39,12 +39,13 @@ from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
 from harness_core import fs, history_rules, history_sessions, paths, t3_runs
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, os_error
 from harness_core.files import (
     JSON,
     atomic_write,
     ensure_private_dir,
     exclusive_lock,
+    lock_is_held,
     read_state,
     update_state,
 )
@@ -266,7 +267,9 @@ def settings() -> Settings:
         doc = tomllib.loads(file.read_bytes().decode("utf-8"))
     except FileNotFoundError:
         doc = {}
-    except OSError, ValueError:
+    except OSError as exc:
+        raise os_error("history_config", exc, paths=[file]) from None
+    except ValueError:
         raise HarnessError("history_config_invalid", paths=[file]) from None
     name = doc.pop("time_zone", None)
     folder = doc.pop("dir", None)
@@ -1055,14 +1058,8 @@ def record(config: Settings) -> dict[str, Any]:
 
 
 def at_work(config: Settings) -> bool:
-    """Whether a run holds the folder at this moment."""
-    try:
-        with exclusive_lock(config.root / ".lock", timeout_s=0):
-            return False
-    except HarnessError as exc:
-        if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
-            raise
-        return True
+    """Whether a run holds the folder at this moment. A session that may only read can ask too."""
+    return lock_is_held(config.root / ".lock")
 
 
 def write(
@@ -1155,7 +1152,7 @@ def _run(
             "kept": len(report.kept),
             "unreadable": len(report.unreadable),
             "broken_rows": report.broken_rows,
-            "unknown": sum(report.unknown.values()),
+            "unknown": cast(JSON, report.unknown),
             "unfinished": report.unfinished,
         },
     )

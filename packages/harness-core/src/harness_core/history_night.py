@@ -18,6 +18,7 @@ from typing import Any, Final, Literal, NamedTuple, cast
 from harness_core import history, paths, t3_runs
 from harness_core.errors import HarnessError
 from harness_core.files import (
+    JSON,
     atomic_write,
     exclusive_lock,
     read_state,
@@ -46,9 +47,21 @@ _CHECKED: Final = timedelta(hours=8)
 # T3 keeps its messages. Claude deletes a session so long after its last use.
 _CLAUDE_KEEPS: Final = timedelta(days=30)
 
+# These say that the settings or the record are damaged. A run stops at them as well. Every other error is the reader's
+# own, a sandbox for example, and says nothing about the night.
+_DAMAGED: Final = (
+    "history_config_invalid",
+    "history_state_invalid",
+    "history_zone_unset",
+    "state_file_invalid",
+)
+# A finding that was away for so long is news when it is back.
+_FORGET: Final = timedelta(days=7)
+
 type State = Literal[
-    "off", "running", "good", "look", "late", "died", "failed", "partly"
+    "off", "running", "good", "look", "late", "died", "failed", "partly", "unknown"
 ]
+_BAD: Final = ("late", "died", "failed", "partly")
 
 
 class Health(NamedTuple):
@@ -57,11 +70,13 @@ class Health(NamedTuple):
     good: datetime | None = None
     since: datetime | None = None
     key: str = ""
+    # What a finding is about, without its numbers, which change from night to night.
+    kinds: tuple[str, ...] = ()
 
     @property
     def bad(self) -> bool:
         """The text is not kept up. ``look`` is not bad: the text goes on, and a person should look at something."""
-        return self.state in ("late", "died", "failed", "partly")
+        return self.state in _BAD
 
     @property
     def until(self) -> date | None:
@@ -79,7 +94,7 @@ def _set_up() -> datetime:
 
 
 def _time(value: object) -> datetime | None:
-    return datetime.fromisoformat(value) if isinstance(value, str) else None
+    return datetime.fromisoformat(value) if value and isinstance(value, str) else None
 
 
 def health(now: datetime | None = None) -> Health:
@@ -95,6 +110,9 @@ def health(now: datetime | None = None) -> Health:
             and not paths.resolve().history_toml.exists()
         ):
             return Health("off")
+        if exc.code not in _DAMAGED:
+            what = f"The record of the nightly run cannot be read from here: {exc.code}. This says nothing about the night."
+            return Health("unknown", what)
         what = f"The nightly run cannot start: {exc.code}."
         return Health("failed", what, since=now, key=f"failed {exc.code}")
 
@@ -135,15 +153,27 @@ def health(now: datetime | None = None) -> Health:
         else:
             what = "No run was whole yet."
         return bad("late", what, good + _LATE if good else _set_up())
-    counts = (
-        ("unreadable", "file", "cannot be read or was changed"),
-        ("broken_rows", "row or line", "cannot be read"),
-        ("unknown", "piece", "of an unknown kind"),
-    )
-    found = [f"{_many(last[k], one)} {what}" for k, one, what in counts if last.get(k)]
+    odd = cast(dict[str, int], last.get("unknown") or {})
+    found = [
+        f"{_many(n, one)} {what}"
+        for n, one, what in (
+            (last.get("unreadable", 0), "file", "cannot be read or was changed"),
+            (
+                last.get("broken_rows", 0),
+                "row",
+                "of T3 or of a session file cannot be read",
+            ),
+            (sum(odd.values()), "piece", "of an unknown kind"),
+        )
+        if n
+    ]
     if found:
         what = f"The text is up to date, except: {', '.join(found)}."
-        return Health("look", what, good.astimezone(config.zone), ended, "look " + what)
+        kinds = [name for name in ("unreadable", "broken_rows") if last.get(name)]
+        kinds += sorted(f"unknown {name}" for name in odd)
+        return Health(
+            "look", what, good.astimezone(config.zone), ended, "look", tuple(kinds)
+        )
     return Health("good", "", good.astimezone(config.zone), key="good")
 
 
@@ -154,7 +184,7 @@ _THREADS: Final = "orchestration_v2_projection_threads"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _COLUMNS: Final[dict[str, dict[str, str]]] = {
     _THREADS: dict.fromkeys(("thread_id", "deleted_at", "payload_json"), "TEXT"),
-    _REQUESTS: dict.fromkeys(("thread_id", "status"), "TEXT"),
+    _REQUESTS: dict.fromkeys(("thread_id", "kind", "status"), "TEXT"),
 }
 
 
@@ -204,23 +234,26 @@ def _lead(project: Path | None) -> tuple[str | None, str]:
             row = db.execute(
                 "SELECT r.thread FROM project p LEFT JOIN routes r ON r.actor=p.lead"
             ).fetchone()
-    except OSError, HarnessError:
-        return None, "the project named in history.toml has no project record"
+    except OSError, HarnessError, sqlite3.Error:
+        return (
+            None,
+            "the project named in history.toml has no project record that can be read",
+        )
     return (
         (row[0], "") if row and row[0] else (None, "the lead has no thread on record")
     )
 
 
 def _closed(thread: str) -> str:
-    """Why nothing may be sent to this thread now, or an empty text. A message wakes a thread that has ended, and T3
-    takes one to a thread that waits on a question as the answer."""
+    """Why nothing may be sent to this thread now, or an empty text. A message wakes a thread that has ended. And
+    `t3 thread send` answers the question a thread waits on with the message instead of sending it."""
     try:
         with t3_runs.table_reader(_COLUMNS, {}, functions=("json_extract",)) as db:
             row = db.execute(
                 f"""SELECT deleted_at IS NOT NULL,
                            json_extract(payload_json,'$.archivedAt') IS NOT NULL,
                            json_extract(payload_json,'$.settledAt') IS NOT NULL,
-                           EXISTS(SELECT 1 FROM {_REQUESTS} r WHERE r.thread_id=t.thread_id AND r.status='pending')
+                           EXISTS(SELECT 1 FROM {_REQUESTS} r WHERE r.thread_id=t.thread_id AND r.kind='user_input' AND r.status='pending')
                       FROM {_THREADS} t WHERE thread_id=?1""",
                 (thread,),
             ).fetchone()
@@ -241,6 +274,7 @@ def _send(text: str) -> str:
         return why
     if why := _closed(thread):
         return why
+    # A question asked in the moment after this look would still take the message. T3 has no send that refuses.
     try:
         done = subprocess.run(
             ["t3", "thread", "send", thread, "-"],
@@ -264,41 +298,50 @@ def _told() -> dict[str, Any]:
     return cast(dict[str, Any], found) if isinstance(found, dict) else {}
 
 
+def _away(told: Mapping[str, Any], kind: str, now: datetime) -> bool:
+    """Whether a finding of this kind was not there lately, so that it is news."""
+    seen = _time(cast(dict[str, Any], told.get("looked") or {}).get(kind))
+    return seen is None or now - seen > _FORGET
+
+
 def _due(found: Health, told: Mapping[str, Any], now: datetime) -> bool:
-    if found.state in ("off", "running"):
+    if found.state in ("off", "running", "unknown"):
         return False
-    was = str(told.get("key", "good"))
-    if found.state == "good":
-        # A finding ends by itself. That a night works again is worth a line.
-        return bool(told.get("sent")) and not was.startswith(("good", "look"))
-    if was != found.key or not told.get("sent"):
-        return True
+    if not found.bad:
+        # The lead heard of a failed night. That it works again is worth a line.
+        return bool(told.get("open")) or any(
+            _away(told, kind, now) for kind in found.kinds
+        )
     at = _time(told.get("at"))
-    return found.bad and (at is None or now - at >= _AGAIN)
+    if told.get("key") != found.key or not told.get("sent") or at is None:
+        return True
+    return now - at >= _AGAIN
 
 
 def report(*, send: bool, now: datetime | None = None) -> Told:
     """The answer, and with ``send`` a message to the lead if it is due: at once for something new, then once a day."""
     now = datetime.now(UTC) if now is None else now
     found = health(now)
-    if not send or found.state == "off":
+    if not send or found.state in ("off", "unknown"):
         return Told(found, False)
     notes = _notes()
     notes.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with exclusive_lock(notes.with_name(".history-report.lock"), timeout_s=120):
         told = _told()
-        if not _due(found, told, now):
-            if found.state == "good" and told.get("key", "good") != "good":
-                _note("good", now, False, "")
+        if found.state == "running":
             return Told(found, bool(told.get("sent")), str(told.get("why", "")))
-        why = _send(_text(found, now))
-        _note(found.key, now, not why, why)
-        return Told(found, not why, why)
-
-
-def _note(key: str, now: datetime, sent: bool, why: str) -> None:
-    at = now.astimezone(UTC).isoformat(timespec="seconds")
-    update_state(_notes(), lambda _: {"key": key, "at": at, "sent": sent, "why": why})
+        stamp = now.astimezone(UTC).isoformat(timespec="seconds")
+        first = {"at": "", "sent": False, "why": "", "open": False}
+        note: dict[str, Any] = {**first, **told}
+        if _due(found, told, now):
+            why = _send(_text(found, now))
+            note |= {"at": stamp, "sent": not why, "why": why}
+            if not why:
+                note["open"] = found.bad
+        seen = dict.fromkeys(found.kinds, stamp) if note["sent"] else {}
+        note |= {"key": found.key, "looked": {**(told.get("looked") or {}), **seen}}
+        update_state(notes, lambda _: cast(JSON, note))
+        return Told(found, note["sent"], note["why"])
 
 
 def drill() -> str:
@@ -318,25 +361,26 @@ def line(workspace: Path, thread: str | None, *, now: datetime | None = None) ->
 
     now = datetime.now(UTC) if now is None else now
     found = health(now)
-    if not found.bad:
+    if found.state != "unknown" and not found.bad:
         return ""
     try:
         project = history.settings().report_to
     except HarnessError:
         project = None
+    if project and canonical_workspace(workspace) != project.resolve():
+        return ""
+    if found.state == "unknown":
+        return f"History: {found.what} If other sessions say so too, tell the owner."
     if project is None:
         return f"History: {found.what} {_DO}"
-    if canonical_workspace(workspace) != project.resolve():
-        return ""
-    lead, why = _lead(project)
-    if lead is not None and lead == thread:
-        return f"History: {found.what} You lead: {_DO[0].lower()}{_DO[1:]}"
+    # What the last report wrote down, and not what this session can find out: it may have the right to read alone.
     told = _told()
-    same = told.get("key") == found.key
-    if same and told.get("sent"):
+    if thread is not None and _lead(project)[0] == thread:
+        return f"History: {found.what} You lead: {_DO[0].lower()}{_DO[1:]}"
+    if told.get("key") == found.key and told.get("sent"):
         return f"History: {found.what} The lead knows. Nothing for you to do."
-    if why := why or (str(told.get("why", "")) if same else ""):
-        return f"History: {found.what} Nobody could be told, because {why}. Tell the owner."
+    if told.get("key") == found.key and told.get("why"):
+        return f"History: {found.what} Nobody could be told, because {told['why']}. Tell the owner."
     if found.since is None or now - found.since > _CHECKED:
         return f"History: {found.what} Nobody was told, so the checks stopped too. Tell the owner."
     return f"History: {found.what} The lead is told at the next check. Nothing for you to do."

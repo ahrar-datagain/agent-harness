@@ -55,14 +55,18 @@ runs wrote down with the clock, so it also notices a timer that is off or a mach
 | failed | a run ended with a named reason |
 | partly | a run ended, and T3 still holds more than the text |
 | look | the text is kept up, but something could not be read or is of an unknown kind |
+| unknown | whoever asks cannot read the record. This says nothing about the night |
+
+Asking needs no right to write, so a session in a sandbox gets the same answer.
 
 Two ways carry it, and neither needs the other:
 
 - **A message to the lead** of the project in `report_to`, as `harness team` has it on record. It
-  comes at once for something new, then once a day while it lasts, and once when it is over. The
-  check runs after every run and four times a day. A thread that is settled, archived or deleted
-  gets nothing, because a message would wake it. A thread that waits for an answer gets nothing
-  either, because T3 would take the message as the answer.
+  comes at once for something new, then once a day while it lasts, and once when it is over. A
+  finding (look) is told once per kind, whatever its number, and again only after a week without it.
+  The check runs after every run and four times a day. A thread that is settled, archived or deleted
+  gets nothing, because a message would wake it. A thread that waits for the answer to a question
+  gets nothing either, because `t3 thread send` would answer the question with the message.
 - **A line at the start of every session** in that project. It says whether the lead knows. If
   nobody could be told it says why, and to tell the owner. Without `report_to` every session gets the
   line.

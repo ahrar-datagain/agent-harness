@@ -5,7 +5,8 @@ import os
 import sqlite3
 import stat
 import threading
-from contextlib import closing
+from collections.abc import Generator
+from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -267,6 +268,79 @@ def test_findings_need_a_look_but_the_text_goes_on(desk: Desk) -> None:
     assert "beans" not in found.what and path.name not in found.what
 
 
+# --- a reader without the right to write ----------------------------------------------------------------------------
+
+
+@contextmanager
+def _read_only(folder: Path) -> Generator[None]:
+    """What a session finds whose sandbox may read the state and write nothing."""
+    if os.geteuid() == 0:
+        pytest.skip("root may write everywhere")
+    before = {p: stat.S_IMODE(p.stat().st_mode) for p in (folder, *folder.rglob("*"))}
+    for path in before:
+        path.chmod(0o500 if path.is_dir() else 0o400)
+    try:
+        yield
+    finally:
+        for path, mode in before.items():
+            path.chmod(mode)
+
+
+@pytest.mark.parametrize("told", [False, True])
+@pytest.mark.parametrize("hours", [1, 27, 40])
+def test_a_session_that_can_only_read_says_the_same(
+    desk: Desk, hours: int, told: bool
+) -> None:
+    desk.lead()
+    desk.run()
+    now = NIGHT + hours * HOUR
+    if told:
+        desk.report(now)
+    full = history_night.health(now), desk.line(now)
+    state = desk.root.parent
+    there = {p for p in state.rglob("*")}
+    with _read_only(state):
+        assert (history_night.health(now), desk.line(now)) == full
+        assert {p for p in state.rglob("*")} == there
+    assert full[0].state == ("good" if hours == 1 else "late")
+    assert "record" not in full[1] and "cannot" not in full[1]
+
+
+def test_a_run_at_work_is_seen_with_the_right_to_read_alone(desk: Desk) -> None:
+    desk.run()
+    lock = desk.root / ".lock"
+    with files.exclusive_lock(lock), _read_only(desk.root):
+        assert files.lock_is_held(lock)
+        assert history_night.health(NIGHT + 40 * HOUR).state == "running"
+    assert not files.lock_is_held(lock)
+    assert not files.lock_is_held(desk.root / "no such file")
+
+
+def test_a_reader_that_fails_never_speaks_of_the_night(desk: Desk) -> None:
+    desk.lead()
+    desk.run()
+    if os.geteuid() == 0:
+        pytest.skip("root may read everything")
+    now = NIGHT + 27 * HOUR
+    for path in (desk.root / "state.json", desk.root / ".lock", desk.settings):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        found, line = history_night.health(now), desk.line(now)
+        other = history_night.line(desk.tmp, "x", now=now)
+        told = desk.report(now)
+        path.chmod(mode)
+        assert found.state == "unknown" and not found.bad, path
+        assert "says nothing about the night" in found.what
+        assert "says nothing about the night" in line and "lead" not in line
+        # Without the settings it is not known which project it is about.
+        assert (other == "") == (path != desk.settings)
+        assert not told.sent and desk.sent() == []
+    # A record that nobody can read is a failure of the night: the next run stops at it too.
+    (desk.root / "state.json").write_text("{")
+    found = history_night.health(now)
+    assert found.state == "failed" and "state_file_invalid" in found.what
+
+
 def test_where_it_is_not_set_up_nothing_is_said(desk: Desk) -> None:
     desk.settings.unlink()
     assert history_night.health(NIGHT).state == "off"
@@ -316,6 +390,26 @@ def test_another_reason_is_said_at_once_and_the_end_is_said_once(desk: Desk) -> 
     assert "t3_run_schema" in second and "whole again" in third and first != second
 
 
+def test_the_end_is_said_later_if_it_cannot_be_said_now(desk: Desk) -> None:
+    desk.lead()
+    now = _late(desk)
+    desk.report(now)
+    # Another failure that nobody could be told of does not make the lead forget the first.
+    desk.sql(f"ALTER TABLE {THREADS} RENAME COLUMN title TO name")
+    with pytest.raises(HarnessError):
+        desk.run(now + HOUR)
+    sender = (desk.bin / "t3").read_text()
+    desk.program("t3", "exit 1")
+    assert not desk.report(now + HOUR).sent
+    desk.sql(f"ALTER TABLE {THREADS} RENAME COLUMN name TO title")
+    desk.run(now + 2 * HOUR)
+    assert not desk.report(now + 2 * HOUR).sent and len(desk.sent()) == 1
+    (desk.bin / "t3").write_text(sender)
+    assert desk.report(now + 8 * HOUR).sent and "whole again" in desk.sent()[1]
+    desk.report(now + 14 * HOUR)
+    assert len(desk.sent()) == 2
+
+
 def test_a_finding_is_said_once_and_its_end_is_not(desk: Desk) -> None:
     desk.lead()
     desk.say("Water the beans.")
@@ -344,6 +438,57 @@ def _away(desk: Desk, how: str) -> None:
         desk.program("t3", "exit 1")
     else:
         desk.db.unlink()
+
+
+def _note_findings(desk: Desk, at: datetime, **found: Any) -> None:
+    path = desk.root / "state.json"
+    state = json.loads(path.read_text())
+    stamp = at.isoformat(timespec="seconds")
+    last = {"at": stamp, "whole": True, "stopped": False, **found}
+    path.write_text(
+        json.dumps({**state, "started": stamp, "good": stamp, "last": last})
+    )
+
+
+def test_a_finding_is_told_once_per_kind_and_not_per_number(desk: Desk) -> None:
+    desk.lead()
+    desk.run()
+    nights: list[tuple[dict[str, Any], int]] = [
+        ({"unknown": {"song": 12}}, 1),
+        ({"unknown": {"song": 15}}, 1),
+        ({}, 1),
+        ({"unknown": {"song": 3}}, 1),
+        ({"unknown": {"song": 3, "dance": 1}}, 2),
+        ({"unknown": {"dance": 4}, "broken_rows": 2}, 3),
+        ({"broken_rows": 9}, 3),
+    ]
+    for n, (found, messages) in enumerate(nights, 1):
+        at = NIGHT + n * 24 * HOUR
+        _note_findings(desk, at, **found)
+        desk.report(at + HOUR)
+        desk.report(at + 7 * HOUR)
+        assert len(desk.sent()) == messages, (n, found)
+    assert "12 pieces of an unknown kind" in desk.sent()[0]
+    assert (
+        "4 pieces" in desk.sent()[2]
+        and "2 rows of T3 or of a session file" in desk.sent()[2]
+    )
+    # After a week without it, it is news again.
+    at = NIGHT + 20 * 24 * HOUR
+    _note_findings(desk, at, broken_rows=1)
+    desk.report(at + HOUR)
+    assert len(desk.sent()) == 4
+
+
+def test_a_night_that_works_again_with_a_known_finding_is_said(desk: Desk) -> None:
+    desk.lead()
+    desk.run()
+    _note_findings(desk, NIGHT, unreadable=1)
+    desk.report(NIGHT + HOUR)
+    desk.report(NIGHT + 27 * HOUR)
+    _note_findings(desk, NIGHT + 28 * HOUR, unreadable=1)
+    desk.report(NIGHT + 29 * HOUR)
+    assert ["up to date, except" in m for m in desk.sent()] == [True, False, True]
 
 
 @pytest.mark.parametrize(
@@ -382,6 +527,15 @@ def test_a_question_that_waits_is_never_answered_by_a_report(desk: Desk) -> None
     )
     told = desk.report(now)
     assert not told.sent and "waits for an answer" in told.why and desk.sent() == []
+    # A permission request is no question. T3 keeps the message for the next turn.
+    desk.sql("UPDATE orchestration_v2_projection_runtime_requests SET kind='command'")
+    assert desk.report(now + HOUR / 2).sent
+    desk.outbox.unlink()
+    (desk.root.parent / "history-report.json").unlink()
+    desk.sql(
+        "UPDATE orchestration_v2_projection_runtime_requests SET kind='user_input'"
+    )
+    assert not desk.report(now + HOUR / 2).sent
     desk.sql(
         "UPDATE orchestration_v2_projection_runtime_requests SET status='resolved'"
     )
@@ -629,4 +783,11 @@ def test_the_record_of_reports_is_private(desk: Desk) -> None:
     desk.report(now)
     path = desk.tmp / "state" / "agent-harness" / "history-report.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert set(json.loads(path.read_text())) == {"key", "at", "sent", "why"}
+    assert set(json.loads(path.read_text())) == {
+        "key",
+        "at",
+        "sent",
+        "why",
+        "open",
+        "looked",
+    }
