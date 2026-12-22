@@ -32,6 +32,8 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/land.py" = [
   "tests/test_harness_v2.py", "tests/test_harness_v3.py", "tests/test_harness_v33.py",
   "tests/test_parity.py", "tests/test_landing_environments.py",
+  "tests/test_landing_retry.py",
+  "tests/test_workspace_members.py",
 ]
 "packages/harness-core/src/harness_core/workspace_policy.py" = [
   "tests/test_parity.py", "tests/test_landing_environments.py",
@@ -41,6 +43,10 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/work.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_work_ticket_reasons.py",
   "tests/test_work_ticket_fields.py", "tests/test_work_item_owners.py",
+  "tests/test_certification_integrity.py",
+  "tests/test_certification_states.py",
+  "tests/test_store_rules.py",
+  "tests/test_work_settings.py",
 ]
 "packages/harness-core/src/harness_core/colophon_tickets.py" = [
   "tests/test_work_ticket_reasons.py", "tests/test_work_ticket_fields.py",
@@ -49,21 +55,32 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/receipts.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",
   "packages/harness-core/tests/test_unmapped.py",
+  "tests/test_author_lineage.py",
+  "tests/test_certification_integrity.py",
+  "tests/test_stale_receipts.py",
+  "tests/test_standing_rejections.py",
+  "tests/test_store_rules.py",
 ]
 "packages/harness-core/src/harness_core/verify.py" = [
   "packages/harness-core/tests/test_unmapped.py",
 ]
 "packages/harness-core/src/harness_core/consult.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",
+  "tests/test_consult_author.py",
+  "tests/test_consult_roster.py",
+  "tests/test_review_policy.py",
 ]
 "packages/harness-cli/src/harness_cli/leak.py" = [
   "packages/harness-cli/tests/test_leak_cli.py",
 ]
 "packages/harness-cli/src/harness_cli/radar.py" = [
   "tests/test_parity.py", "tests/test_gc_scope.py", "tests/test_cleanup_links.py",
+  "packages/harness-cli/tests/test_track_b.py",
+  "packages/harness-core/tests/test_quick_paths.py",
 ]
 "packages/harness-cli/src/harness_cli/review_hooks.py" = [
   "packages/harness-cli/tests/test_runtime_hooks.py",
+  "tests/test_provider_hook_contracts.py",
 ]
 "packages/harness-cli/src/harness_cli/workflow.py" = [
   "tests/test_landing_environments.py", "tests/test_harness_v3.py", "tests/test_harness_v33.py",
@@ -83,9 +100,11 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/gc.py" = [
   "tests/test_gc_scope.py", "tests/test_cleanup_links.py", "packages/harness-core/tests/test_sensors_verify_gc.py",
+  "tests/test_removal_layer.py",
 ]
 "packages/harness-core/src/harness_core/leak/repository.py" = [
   "tests/test_land_range.py", "packages/harness-core/tests/leak/test_leak_git.py",
+  "tests/test_removal_candidates.py",
 ]
 "packages/harness-core/src/harness_core/leak/review.py" = [
   "tests/test_workspace_leak_policy.py", "tests/test_land_range.py",
@@ -98,6 +117,8 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/ui_proof.py" = [
   "tests/test_ui_policy.py", "tests/test_ui_visual_proof.py", "tests/test_harness_v33.py", "tests/test_landing_environments.py",
+  "tests/test_capture_preflight.py",
+  "tests/test_walkthrough_origins.py",
 ]
 "packages/harness-core/src/harness_core/watchdog.py" = [
   "tests/test_handoff_intervals.py", "tests/test_harness_v3.py",
@@ -222,6 +243,195 @@ effort = "xhigh"
 "packages/harness-cli/src/harness_cli/memory.py" = [
   "packages/harness-cli/tests/test_memory_cli.py",
 ]
+
+# Shared and nested tests without an adjacent source name.
+".harness.toml" = ["packages/harness-core/tests/test_verify_policy.py"]
+".github/workflows/ci.yml" = ["tests/test_ci_workflow.py"]
+"benchmarks/coding.py" = ["tests/test_role_benchmark.py"]
+"benchmarks/roles.py" = ["tests/test_role_benchmark.py"]
+"conftest.py" = ["tests/test_state_guard.py"]
+"custom/memory-sync/memory_files.py" = ["tests/test_memory_sync.py"]
+"custom/memory-sync/memory_link.py" = ["tests/test_memory_sync.py"]
+"custom/memory-sync/merge_seed.py" = ["tests/test_memory_sync.py"]
+"custom/memory-sync/st_config.py" = ["tests/test_memory_sync.py"]
+"custom/memory-sync/st_server.sh" = ["tests/test_memory_sync.py"]
+"packages/evidence/src/harness_evidence/__init__.py" = ["packages/evidence/tests/test_harness_evidence.py"]
+"packages/evidence/src/harness_evidence/pytest_events.py" = [
+  "packages/harness-cli/tests/test_check_hooks.py",
+  "packages/harness-cli/tests/test_check_witness.py",
+]
+"packages/evidence/src/harness_evidence/receipts.py" = [
+  "packages/evidence/tests/test_receipt_cost.py",
+  "packages/harness-cli/tests/test_check_results.py",
+]
+"packages/evidence/src/harness_evidence/run.py" = [
+  "packages/evidence/tests/test_check_controls.py",
+  "packages/evidence/tests/test_check_streams.py",
+  "packages/evidence/tests/test_source_roots.py",
+]
+"packages/evidence/src/harness_evidence/workspace.py" = [
+  "packages/evidence/tests/test_workspace_snapshot.py",
+  "packages/harness-cli/tests/test_check_imports.py",
+]
+"packages/harness-agentd/src/harness_agentd/__init__.py" = ["packages/harness-agentd/tests/test_harness_agentd.py"]
+"packages/harness-cli/src/harness_cli/__init__.py" = ["packages/harness-cli/tests/test_harness_cli.py"]
+"packages/harness-cli/src/harness_cli/check.py" = [
+  "packages/harness-cli/tests/test_check_controls.py",
+  "packages/harness-cli/tests/test_check_hooks.py",
+  "packages/harness-cli/tests/test_check_imports.py",
+  "packages/harness-cli/tests/test_check_outcomes.py",
+  "packages/harness-cli/tests/test_check_platform.py",
+  "packages/harness-cli/tests/test_check_results.py",
+  "packages/harness-cli/tests/test_check_witness.py",
+]
+"packages/harness-cli/src/harness_cli/hooks.py" = [
+  "packages/harness-cli/tests/test_ux_hooks.py",
+  "tests/test_provider_hook_contracts.py",
+]
+"packages/harness-cli/src/harness_cli/project.py" = [
+  "packages/harness-cli/tests/test_project_decisions.py",
+  "packages/harness-cli/tests/test_project_resolution.py",
+]
+"packages/harness-cli/src/harness_cli/room.py" = ["packages/harness-cli/tests/test_machine_room.py"]
+"packages/harness-cli/src/harness_cli/team.py" = [
+  "packages/harness-cli/tests/test_project_threads.py",
+  "packages/harness-cli/tests/test_team_graph.py",
+]
+"packages/harness-cli/src/harness_cli/team_hooks.py" = [
+  "packages/harness-cli/tests/test_continuity_and_conflict.py",
+  "packages/harness-cli/tests/test_session_budget.py",
+]
+"packages/harness-cli/src/harness_cli/ticket_hooks.py" = ["packages/harness-cli/tests/test_ticket_guard.py"]
+"packages/harness-core/src/harness_core/__init__.py" = ["packages/harness-core/tests/test_harness_core.py"]
+"packages/harness-core/src/harness_core/_verify_plugins/harness_mapped_pytest.py" = ["packages/harness-core/tests/test_runner_paths.py"]
+"packages/harness-core/src/harness_core/actor.py" = [
+  "tests/test_actor_resolution.py",
+  "tests/test_agent_environment.py",
+]
+"packages/harness-core/src/harness_core/changed_findings.py" = ["packages/harness-core/tests/test_project_diagnostics.py"]
+"packages/harness-core/src/harness_core/checks/assignment.py" = ["packages/harness-core/tests/checks/test_assignment.py"]
+"packages/harness-core/src/harness_core/checks/brief.py" = ["packages/harness-core/tests/checks/test_brief.py"]
+"packages/harness-core/src/harness_core/checks/calibration.py" = ["packages/harness-core/tests/checks/test_calibration.py"]
+"packages/harness-core/src/harness_core/checks/challenges.py" = [
+  "packages/harness-core/tests/checks/test_carry_model.py",
+  "packages/harness-core/tests/checks/test_challenges.py",
+  "packages/harness-core/tests/checks/test_challenges_matrix.py",
+]
+"packages/harness-core/src/harness_core/checks/claims.py" = ["packages/harness-core/tests/checks/test_claims.py"]
+"packages/harness-core/src/harness_core/checks/compatibility.py" = ["packages/harness-core/tests/checks/test_compatibility.py"]
+"packages/harness-core/src/harness_core/checks/corrections.py" = ["packages/harness-core/tests/checks/test_corrections.py"]
+"packages/harness-core/src/harness_core/checks/coverage.py" = ["packages/harness-core/tests/checks/test_coverage.py"]
+"packages/harness-core/src/harness_core/checks/freshness.py" = ["packages/harness-core/tests/checks/test_freshness.py"]
+"packages/harness-core/src/harness_core/checks/intake.py" = ["packages/harness-core/tests/checks/test_intake.py"]
+"packages/harness-core/src/harness_core/checks/journey.py" = [
+  "packages/harness-core/tests/checks/test_journey.py",
+  "packages/harness-core/tests/checks/test_ux_journey.py",
+]
+"packages/harness-core/src/harness_core/checks/leftovers.py" = ["packages/harness-core/tests/checks/test_leftovers.py"]
+"packages/harness-core/src/harness_core/checks/premise.py" = ["packages/harness-core/tests/checks/test_premise.py"]
+"packages/harness-core/src/harness_core/checks/review.py" = ["packages/harness-core/tests/checks/test_review.py"]
+"packages/harness-core/src/harness_core/checks/review_findings.py" = ["packages/harness-core/tests/checks/test_review_findings.py"]
+"packages/harness-core/src/harness_core/checks/review_forms.py" = ["packages/harness-core/tests/checks/test_review_forms.py"]
+"packages/harness-core/src/harness_core/checks/scope.py" = ["packages/harness-core/tests/checks/test_scope.py"]
+"packages/harness-core/src/harness_core/checks/stages.py" = ["packages/harness-core/tests/checks/test_stages.py"]
+"packages/harness-core/src/harness_core/checks/target.py" = ["packages/harness-core/tests/checks/test_target.py"]
+"packages/harness-core/src/harness_core/checks/watch.py" = ["packages/harness-core/tests/checks/test_watch.py"]
+"packages/harness-core/src/harness_core/coordination/board.py" = ["packages/harness-core/tests/test_open_review.py"]
+"packages/harness-core/src/harness_core/coordination/continuity.py" = ["packages/harness-cli/tests/test_continuity_and_conflict.py"]
+"packages/harness-core/src/harness_core/coordination/engine.py" = [
+  "packages/harness-cli/tests/test_project_threads.py",
+  "packages/harness-core/tests/test_team_pins.py",
+]
+"packages/harness-core/src/harness_core/coordination/store.py" = [
+  "packages/harness-core/tests/test_coordination.py",
+  "packages/harness-core/tests/test_team_pins.py",
+]
+"packages/harness-core/src/harness_core/coordination/view.py" = [
+  "packages/harness-core/tests/test_coordination_cost.py",
+  "packages/harness-core/tests/test_coordination_traversal.py",
+]
+"packages/harness-core/src/harness_core/decisions/contract.py" = ["packages/harness-core/tests/decisions/test_contract.py"]
+"packages/harness-core/src/harness_core/decisions/database.py" = ["packages/harness-core/tests/decisions/test_sqlite_store.py"]
+"packages/harness-core/src/harness_core/decisions/history.py" = [
+  "packages/harness-core/tests/decisions/test_pin_fate.py",
+  "packages/harness-core/tests/decisions/test_review_s.py",
+]
+"packages/harness-core/src/harness_core/decisions/model.py" = ["packages/harness-core/tests/decisions/test_codec.py"]
+"packages/harness-core/src/harness_core/decisions/store.py" = ["packages/harness-core/tests/decisions/test_store.py"]
+"packages/harness-core/src/harness_core/evals_api.py" = ["packages/harness-core/tests/test_autonomy_loops.py"]
+"packages/harness-core/src/harness_core/files.py" = ["packages/harness-core/tests/decisions/test_primitives.py"]
+"packages/harness-core/src/harness_core/guard/decision.py" = ["packages/harness-core/tests/guard/test_decision.py"]
+"packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-core/tests/guard/test_hook.py"]
+"packages/harness-core/src/harness_core/guard/settings.py" = ["packages/harness-core/tests/guard/test_settings.py"]
+"packages/harness-core/src/harness_core/leak/ac.py" = ["packages/harness-core/tests/leak/test_leak_perf.py"]
+"packages/harness-core/src/harness_core/leak/archive.py" = ["packages/harness-core/tests/leak/test_leak_scanners.py"]
+"packages/harness-core/src/harness_core/leak/builtins.py" = ["packages/harness-core/tests/leak/test_leak_patterns.py"]
+"packages/harness-core/src/harness_core/leak/denylist.py" = ["packages/harness-core/tests/leak/test_leak_denylist.py"]
+"packages/harness-core/src/harness_core/leak/model.py" = ["packages/harness-core/tests/leak/test_leak_evidence.py"]
+"packages/harness-core/src/harness_core/leak/scan.py" = ["packages/harness-core/tests/leak/test_leak_scanners.py"]
+"packages/harness-core/src/harness_core/mapped_runner.py" = [
+  "packages/harness-core/tests/test_mapped_bytecode.py",
+  "packages/harness-core/tests/test_runner_paths.py",
+  "packages/harness-core/tests/test_runner_signals.py",
+]
+"packages/harness-core/src/harness_core/markdown.py" = [
+  "packages/harness-core/tests/skills/test_markdown_links.py",
+  "packages/harness-core/tests/test_publication_cost.py",
+]
+"packages/harness-core/src/harness_core/matrix/__init__.py" = ["packages/harness-core/tests/decisions/test_matrix.py"]
+"packages/harness-core/src/harness_core/processes.py" = ["packages/harness-core/tests/test_runner_signals.py"]
+"packages/harness-core/src/harness_core/proof_plan.py" = [
+  "tests/test_stale_receipts.py",
+  "tests/test_work_settings.py",
+]
+"packages/harness-core/src/harness_core/publication.py" = [
+  "packages/harness-core/tests/test_board_append.py",
+  "packages/harness-core/tests/test_publication_corpus.py",
+  "packages/harness-core/tests/test_publication_cost.py",
+  "packages/harness-core/tests/test_publication_matrix.py",
+]
+"packages/harness-core/src/harness_core/radar.py" = [
+  "packages/harness-core/tests/test_session_start.py",
+  "tests/test_actor_resolution.py",
+  "tests/test_workspace_members.py",
+]
+"packages/harness-core/src/harness_core/read_budget.py" = [
+  "packages/harness-cli/tests/test_session_budget.py",
+  "packages/harness-core/tests/test_session_start.py",
+]
+"packages/harness-core/src/harness_core/selection.py" = ["tests/test_run_attribution.py"]
+"packages/harness-core/src/harness_core/sensors.py" = [
+  "tests/test_model_sensor.py",
+  "tests/test_thread_sensor.py",
+]
+"packages/harness-core/src/harness_core/skills/header.py" = ["packages/harness-core/tests/skills/test_skill_header.py"]
+"packages/harness-core/src/harness_core/skills/swap.py" = ["packages/harness-core/tests/skills/test_swap.py"]
+"packages/harness-core/src/harness_core/t3_runs.py" = ["tests/test_run_attribution.py"]
+"packages/harness-core/src/harness_core/tasks.py" = [
+  "packages/harness-core/tests/test_autonomy_loops.py",
+  "packages/harness-core/tests/test_open_review.py",
+]
+"packages/harness-core/src/harness_core/ux/release.py" = ["packages/harness-core/tests/checks/test_ux_journey.py"]
+"packages/harness-guardd/src/harness_guardd/__init__.py" = ["packages/harness-guardd/tests/test_harness_guardd.py"]
+"packages/harness-guardd/src/harness_guardd/ticket_gate.py" = ["packages/harness-guardd/tests/test_ticket_service.py"]
+"packages/harness-tickets/src/harness_tickets/__init__.py" = ["packages/harness-tickets/tests/test_harness_tickets.py"]
+"packages/host/src/harness_host/__init__.py" = ["packages/host/tests/test_harness_host.py"]
+"packages/host/src/harness_host/accounts/planner.py" = ["packages/host/tests/test_accounts_planner.py"]
+"packages/host/src/harness_host/accounts/policy.py" = ["packages/host/tests/test_accounts_policy.py"]
+"packages/host/src/harness_host/accounts/runner.py" = ["packages/host/tests/test_accounts_sources.py"]
+"packages/host/src/harness_host/accounts/sources/usage_command.py" = ["packages/host/tests/test_accounts_sources.py"]
+"skills/checkout-audit/scripts/audit.py" = ["tests/test_checkout_audit.py"]
+"skills/hook-adapter/scripts/adapt.py" = ["tests/test_hook_adapter.py"]
+"skills/query-cost/scripts/compare.py" = ["tests/test_query_cost.py"]
+"skills/scale-architect/scripts/capacity_budget.py" = ["tests/test_scale_architect.py"]
+"skills/scale-architect/scripts/complexity_checks.py" = ["tests/test_scale_architect.py"]
+"skills/scale-architect/scripts/evidence_check.py" = ["tests/test_scale_architect.py"]
+"skills/scale-architect/scripts/workload_analysis.py" = ["tests/test_scale_architect.py"]
+"skills/session-retro/scripts/report.py" = ["tests/test_session_retro.py"]
+"skills/video-walkthrough/scripts/browser_choice.py" = ["tests/test_video_walkthrough.py"]
+"skills/video-walkthrough/scripts/delivery.py" = ["tests/test_video_walkthrough.py"]
+"skills/video-walkthrough/scripts/frame_scan.py" = ["tests/test_video_walkthrough.py"]
+"skills/video-walkthrough/scripts/record.py" = ["tests/test_video_walkthrough.py"]
 
 [verify.commands."."]
 node = ["node", "--test"]

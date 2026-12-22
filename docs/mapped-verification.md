@@ -237,6 +237,17 @@ counts a pass only from the file's own summary. Without isolation it uses comple
 with source locations. Empty modules and skipped-only files do not qualify.
 Pyright may use its bundled Node independently of this selection.
 
+## Which changes select a test in this repository
+
+A test should run when a source file it exercises changes. Adjacent test
+names are automatic. For a shared test or one in a nested directory, add
+the paths of the real sources to `[verify.mappings]`. The reverse check
+in `test_verify_policy.py` catches a test that no source selects.
+
+One test runs only in the full suite unless explicitly selected.
+`packages/host/tests/test_accounts_grep.py` checks every package for
+parsers of human-readable tables, so no single source owns that rule.
+
 ## Mapping a source file to shared tests
 
 The workspace owner can map a source file to tests whose names differ.

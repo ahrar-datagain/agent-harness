@@ -135,3 +135,47 @@ def test_scoped_mapping_and_advice_keep_the_owners_prefix(
         result["sources"]["service.py"]["mapping"]
         == '"api/service.py" = ["api/contract.py", "api/test_extra.py"]'
     )
+
+
+def test_every_repository_test_has_a_source_trigger_or_an_explicit_reason() -> None:
+    """Discover the same tree in a checkout and in a release export."""
+    import tomllib
+
+    from harness_core import unmapped
+
+    root = Path(__file__).resolve().parents[3]
+    policy = verify_policy.validate_verify(
+        tomllib.loads((root / ".harness.toml").read_text())["verify"]
+    )
+    files: set[str] = set()
+    for folder, dirs, names in root.walk():
+        dirs[:] = [
+            name
+            for name in dirs
+            if name
+            not in {
+                ".git",
+                ".venv",
+                "venv",
+                "node_modules",
+                "__pycache__",
+                "build",
+                "dist",
+                ".tox",
+                ".nox",
+            }
+        ]
+        files.update((folder / name).relative_to(root).as_posix() for name in names)
+    tests = {name for name in files if verify.is_test_file(Path(name))}
+    declared = unmapped.declared_tests(policy)
+    sources = {name for name in files if unmapped.is_source(Path(name), declared)}
+    # Non-code owners (the workflow, for instance) can select tests too.
+    assert not (policy.mappings.keys() - files)
+    assert not (policy.mappings.keys() & tests)
+    selected = verify.select_tests(
+        root, root, sorted(sources | policy.mappings.keys()), policy, inventory=files
+    )
+    whole_suite_only = {
+        "packages/host/tests/test_accounts_grep.py": "Checks every package for attempts to parse a human-readable table. No one module owns that rule.",
+    }
+    assert tests.difference(selected.python, selected.node) == set(whole_suite_only)
