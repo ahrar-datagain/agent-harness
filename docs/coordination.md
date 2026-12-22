@@ -458,9 +458,17 @@ still count. A change to a watched input reopens its consumers, including
 those that depend on it through another task. The stored completion mark
 can stay set while a retired input edition makes the task active again.
 The brief, handoff, assignments and deadlines use that same result.
-Claims and delivery consider work that may be open, including retired
-editions, and still check the current role. Access to history alone does
-not qualify someone for a notice.
+The relay considers retired editions and still checks the current role.
+Access to history alone does not qualify someone for a notice.
+
+In conflict mode, reopening a watched result does not immediately
+reactivate its old path claims. They count again when the current owner
+refreshes beyond the last proof. A reviewer's refresh does not count.
+For a reopened task, the lead can coordinate with its owner and clear
+all claims by revising the task with
+`harness team correct TASK --generation G --version V --reason REASON --claims`.
+Leave the final list empty. This changes the task version and keeps the
+work open. Use `release` for completed work.
 
 Automatic summaries have a per-workspace setting, `session_step_budget`.
 The default allowance is 1,200,000 units. Each sampled SQLite step and

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from harness_core import handoff, locks, radar, tasks
-from harness_core.coordination import board, delivery, updates
+from harness_core.coordination import board, delivery, engine, updates
 from harness_core.coordination.store import Doc
 from harness_core.coordination.view import GraphError, View
 from harness_guardd import team_gate
@@ -127,12 +127,58 @@ def reopened(tmp_path: Path) -> Project:
     return p
 
 
-def test_reopened_claim_survives_verification(tmp_path: Path) -> None:
-    p = reopened(tmp_path)
-    message = team_gate.conflict_check(p.store, LEAD, ["src/app.py"], child="reader")
-    assert message and "base" in message
-    p.verify("base")
-    assert not team_gate.conflict_check(p.store, LEAD, ["src/app.py"], child="reader")
+@pytest.mark.parametrize("old_path", ["src", "src/app.py"], ids=["parent", "same"])
+def test_reopened_claim_waits_for_its_owner(
+    tmp_path: Path,
+    old_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    from harness_cli import team
+
+    p = Project(tmp_path)
+    topic = p.send("topic", "shape", version=0, source="record", note="first")
+    p.work("finished", needs=["shape"], claims=["path:" + old_path])
+    p.verify("finished")
+    # A later writer can hold a narrower claim. An exact historic key
+    # exercises the recheck inside the auto-claim writer transaction.
+    p.work("live", owner=NEXT, claims=["path:src/app.py"] if old_path == "src" else [])
+    p.apply("live", NEXT)
+    with p.store.open() as db:
+        instance = db.execute("SELECT instance FROM project").fetchone()[0]
+
+    def conflict() -> str | None:
+        return team_gate.conflict_check(
+            p.store, NEXT, ["src/app.py"], instance=instance
+        )
+
+    assert conflict() is None
+    version = p.send(
+        "topic", "shape", version=topic["version"], source="record", note="second"
+    )["version"]
+    assert p.task("finished")["status"] == "refresh"
+    assert conflict() is None
+    engine.refresh(p.store, JUDGE, "finished")
+    assert conflict() is None
+    engine.refresh(p.store, AUTHOR, "finished")
+    message = conflict()
+    assert message and "finished" in message and "harness team correct" in message
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
+    args = ["finished", "--generation", "1", "--version", str(version)]
+    workspace = ["--workspace", str(p.root)]
+    assert team.run([*workspace, "release", *args]) == 3
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "team_incomplete" and "--claims" in error["hint"]
+    assert (
+        team.run(
+            [*workspace, "correct", *args, "--reason", "Move ownership", "--claims"]
+        )
+        == 0
+    )
+    assert not p.task("finished")["claims"] and conflict() is None
 
 
 def test_reopen_delivers_to_each_role_once(tmp_path: Path) -> None:

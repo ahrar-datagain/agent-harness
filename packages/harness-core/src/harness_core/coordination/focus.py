@@ -164,6 +164,17 @@ def may_be_open(alias: str) -> str:
         WHERE w.task={alias}.id AND e.retired IS NOT NULL))"""
 
 
+def active_claim(alias: str) -> str:
+    """Reopening alone must not reclaim a path from another writer.
+
+    Only the current owner's refresh beyond the old proof reactivates
+    a watched claim. Ordinary unfinished assignments keep their claims.
+    """
+    return f"""{may_be_open(alias)} AND ({alias}.settled=0 OR EXISTS(
+        SELECT 1 FROM proofs p JOIN seen s ON s.task=p.task
+        WHERE p.task={alias}.id AND s.actor={alias}.owner AND s.version>p.version))"""
+
+
 def active(
     wide: bool,
     *,

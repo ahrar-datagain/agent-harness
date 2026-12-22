@@ -79,11 +79,13 @@ HELP = {
     "extend": "Extend the review window as the active lead (same generation) or operator.",
 }
 SUGGESTIONS = {
+    "incomplete": "Release requires completed work. " + team_gate.CLEAR_CLAIMS,
     "graph_cycle": "Prerequisites form a cycle. Ask the lead to check the affected tasks.",
     "graph_missing": "A prerequisite or task event is missing. Ask the lead to check the affected tasks.",
     "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
     "not_assigned": "Use team refresh to find your roles. In your own user-started T3 thread, use team take to claim separate work. Never ask the user to relay a task ID.",
-    "claim_conflict": "An active task holds a requested resource. Coordinate the overlap with its owner before editing. Unrelated work can continue.",
+    "claim_conflict": "Another task holds this resource. Unrelated work can continue. "
+    + team_gate.CLEAR_CLAIMS,
     "transport": "The local T3 client could not confirm the project, running role or assignment. Check the matching client version and the original start before retrying.",
     "thread_role": "Use TASK@VERSION for an unassigned worker, TASK@VERSION:reviewer for an independent reviewer, or TASK@VERSION:replace after a verified handback.",
     "role_changed": "The task has a different owner or reviewer. Recheck the assignment and reconcile its existing start.",

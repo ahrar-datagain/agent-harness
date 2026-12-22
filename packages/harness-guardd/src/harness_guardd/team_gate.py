@@ -22,6 +22,8 @@ from harness_core.errors import HarnessError
 from . import team_tools
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from harness_core import paths
     from harness_core.coordination.view import View
 
@@ -204,6 +206,40 @@ def _path_overlaps(claim_name: str, relpath: str) -> bool:
     return c == p or p.startswith(c + "/") or c.startswith(p + "/")
 
 
+CLEAR_CLAIMS = (
+    "After coordinating with the owner, the lead can revise the task and clear all its "
+    "claims with harness team correct TASK --generation G --version V --reason REASON --claims"
+)
+
+
+def _other_claims(db: sqlite3.Connection, who: str, now: int) -> sqlite3.Cursor:
+    """Use the same scope before and during auto-claim writer admission."""
+    return db.execute(
+        f"""SELECT r.name, t.id, t.owner, l.label, rt.thread
+        FROM resources r JOIN tasks t ON t.id=r.task
+        LEFT JOIN released rel ON rel.task=t.id
+        LEFT JOIN labels l ON l.actor=t.owner
+        LEFT JOIN routes rt ON rt.actor=t.owner
+        WHERE {focus.active_claim("t")} AND rel.task IS NULL
+          AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
+          AND (t.owner IS NULL OR t.owner != ?)""",
+        (now, AUTO_CLAIM_LEASE_SECONDS, who),
+    )
+
+
+def _conflict_message(path: str, row: sqlite3.Row) -> str:
+    owner = row["label"] or (row["owner"][:8] if row["owner"] else "unassigned")
+    steer = (
+        f" If thread {row['thread']} is running, coordinate via t3_thread_send(mode='steer')."
+        if row["thread"]
+        else ""
+    )
+    return (
+        f"Claim conflict on {path}: active task {row['id']} owned by {owner} "
+        f"holds {row['name']}.{steer} {CLEAR_CLAIMS}"
+    )
+
+
 def _auto_claim(
     s: Store, who: str, relpaths: list[str], *, instance: str, thread: str = ""
 ) -> str | None:
@@ -221,32 +257,10 @@ def _auto_claim(
         ts = v.effective_now
         # Recheck under writer lock in case another session claimed a path concurrently.
         # Auto-claimed paths expire after AUTO_CLAIM_LEASE_SECONDS of inactivity; explicit claims stay durable.
-        for row in db.execute(
-            f"""SELECT r.name, t.id, t.owner, l.label, rt.thread
-            FROM resources r
-            JOIN tasks t ON t.id = r.task
-            LEFT JOIN released rel ON rel.task = t.id
-            LEFT JOIN labels l ON l.actor = t.owner
-            LEFT JOIN routes rt ON rt.actor = t.owner
-            WHERE {focus.may_be_open("t")} AND rel.task IS NULL
-              AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
-              AND (t.owner IS NULL OR t.owner != ?)""",
-            (ts, AUTO_CLAIM_LEASE_SECONDS, who),
-        ):
+        for row in _other_claims(db, who, ts):
             for rel in relpaths:
                 if _path_overlaps(row["name"], rel):
-                    owner_name = row["label"] or (
-                        row["owner"][:8] if row["owner"] else "unassigned"
-                    )
-                    steer = (
-                        f" Steer thread {row['thread']} via t3_thread_send(mode='steer') to coordinate."
-                        if row["thread"]
-                        else ""
-                    )
-                    return (
-                        f"Claim conflict on {rel}: active task {row['id']} owned by {owner_name} "
-                        f"holds {row['name']}.{steer}"
-                    )
+                    return _conflict_message(rel, row)
         # Reclaim expired auto-claimed path locks cleanly so finished threads never block Day-2 peers.
         db.execute(
             """DELETE FROM resources WHERE name IN (SELECT value FROM json_each(?))
@@ -357,33 +371,11 @@ def conflict_check(
                     ):
                         raise HarnessError("team_" + row["status"])
         # Check actual resource/path conflicts against ALL other active non-expired tasks.
-        other_claims = db.execute(
-            f"""SELECT r.name, t.id, t.owner, l.label, rt.thread
-            FROM resources r
-            JOIN tasks t ON t.id = r.task
-            LEFT JOIN released rel ON rel.task = t.id
-            LEFT JOIN labels l ON l.actor = t.owner
-            LEFT JOIN routes rt ON rt.actor = t.owner
-            WHERE {focus.may_be_open("t")} AND rel.task IS NULL
-              AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
-              AND (t.owner IS NULL OR t.owner != ?)""",
-            (ts, AUTO_CLAIM_LEASE_SECONDS, who),
-        ).fetchall()
+        other_claims = _other_claims(db, who, ts).fetchall()
         for rel in relpaths:
             for oc in other_claims:
                 if _path_overlaps(oc["name"], rel):
-                    owner_name = oc["label"] or (
-                        oc["owner"][:8] if oc["owner"] else "unassigned"
-                    )
-                    steer = (
-                        f" Steer thread {oc['thread']} via t3_thread_send(mode='steer') to coordinate."
-                        if oc["thread"]
-                        else ""
-                    )
-                    return (
-                        f"Claim conflict on {rel}: active task {oc['id']} owned by {owner_name} "
-                        f"holds {oc['name']}.{steer}"
-                    )
+                    return _conflict_message(rel, oc)
         # Native child sessions without their own active task must not silently execute opaque workspace mutations
         # when another active participant holds claims in the checkout.
         if child and not relpaths and not external_publish and other_claims:
@@ -397,7 +389,7 @@ def conflict_check(
             owned_rows = db.execute(
                 f"""SELECT r.name, t.id, t.auto_claimed FROM resources r JOIN tasks t ON t.id=r.task
                 LEFT JOIN released rel ON rel.task=t.id
-                WHERE t.owner=? AND {focus.may_be_open("t")} AND rel.task IS NULL
+                WHERE t.owner=? AND {focus.active_claim("t")} AND rel.task IS NULL
                   AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)""",
                 (who, ts, AUTO_CLAIM_LEASE_SECONDS),
             ).fetchall()
