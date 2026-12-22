@@ -13,13 +13,17 @@ then, `recover` completes what was begun from the text itself.
 
 Nothing a source no longer has leaves the text. It is marked in the list, and that is neither a fault nor work. A piece
 leaves a text only if another one is proved to hold the same message, or if the owner asks to forget the thread.
+
+Secrets are the one exception. A value can become known as one after it was written, and a rule can get better. `clean`
+then puts a text in once more as it stands, with the secrets replaced, and what only the text still has is held against
+today's rule whenever its source is written.
 """
 
 import json
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -30,6 +34,7 @@ from zoneinfo import ZoneInfo
 from harness_core import fs, history_rules
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write, ensure_private_dir, read_state
+from harness_core.history_known import holds
 from harness_core.history_text import Day, Doc, Entry, Said, key_of, parse, render
 
 __all__ = [
@@ -140,6 +145,7 @@ class _Plan:
     before: dict[str, Any]
     after: dict[str, Any]
     was: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
+    names: dict[str, str] = field(default_factory=dict[str, str])
     texts: list[tuple[Path, bytes]] = field(default_factory=list[tuple[Path, bytes]])
     remove: list[Path] = field(default_factory=list[Path])
     owner: dict[date, list[Entry]] = field(default_factory=dict[date, list[Entry]])
@@ -156,18 +162,21 @@ class _Plan:
         return Placed(len(days), max(days, default=""))
 
     def between(self) -> dict[str, Any]:
-        """The list while the texts are replaced: both digests are right."""
-        days = {
-            n: {**day, "was": self.was[n]} if n in self.was else day
-            for n, day in self.after["days"].items()
-        }
+        """The list while the texts are replaced: both digests are right, and so are both names of a file."""
+        days: dict[str, dict[str, Any]] = {}
+        for n, day in self.after["days"].items():
+            old = {"was": self.was.get(n), "file_was": self.names.get(n)}
+            days[n] = {**day, **{k: v for k, v in old.items() if v}}
         return {**self.after, "days": days}
 
 
 class Store:
-    def __init__(self, root: Path, zone: ZoneInfo) -> None:
-        self.root, self.zone = root, zone
-        self.written = self.unchanged = self.gone = self.pieces = 0
+    def __init__(
+        self, root: Path, zone: ZoneInfo, redact: Callable[[str], str]
+    ) -> None:
+        self.root, self.zone, self.redact = root, zone, redact
+        self.written = self.unchanged = self.gone = self.pieces = self.cleaned = 0
+        self.cleaned_days: set[date] = set()
         self.unreadable: list[Path] = []
         found = read_state(root / _UNFINISHED)
         names = found.get("sources", []) if isinstance(found, dict) else None
@@ -183,13 +192,21 @@ class Store:
         for said in batch:
             with self._reporting():
                 plans.append(self._plan(said))
+        late = self._write(plans)
+        self.gone += sum(plan.gone for plan in plans)
+        self.pieces += sum(plan.pieces for plan in plans)
+        self.unchanged += sum(plan.unchanged for plan in plans)
+        return {plan.name: plan.placed() for plan in plans if plan.name not in late}
+
+    def _write(self, plans: Sequence[_Plan]) -> set[str]:
+        """Returns the sources that are not in the text completely."""
         busy = [plan for plan in plans if plan.changed]
         late: set[str] = set()
         if busy:
             names = {plan.name for plan in busy}
             self._note(self._unfinished | names)
             for plan in busy:
-                self._write_list(plan.key, plan.between() if plan.was else plan.after)
+                self._write_list(plan.key, plan.between())
             for plan in busy:
                 for path, data in plan.texts:
                     ensure_private_dir(path.parent, base=self.root)
@@ -198,13 +215,65 @@ class Store:
                 self._remove(plan.remove)
             late = self._owners({plan.name: plan.owner for plan in busy})
             for plan in busy:
-                if plan.was and plan.name not in late:
+                if (plan.was or plan.names) and plan.name not in late:
                     self._write_list(plan.key, plan.after)
             self._unfinished = self._unfinished - names | late
-        self.gone += sum(plan.gone for plan in plans)
-        self.pieces += sum(plan.pieces for plan in plans)
-        self.unchanged += sum(plan.unchanged for plan in plans)
-        return {plan.name: plan.placed() for plan in plans if plan.name not in late}
+        return late
+
+    def holding(self, values: Iterable[str] | None) -> Generator[str]:
+        """The keys of the texts that can hold one of ``values``, in what was said or in a list. ``None`` names all."""
+        forms: set[bytes] | None = None
+        if values is not None:
+            forms = {f.encode() for v in values for f in (v, json.dumps(v)[1:-1])}
+        found: set[str] = set()
+        for pattern in ("[0-9]*/*/*/*.md", f"{LISTS}/*/*.json"):
+            for path in sorted(self.root.glob(pattern)):
+                name = _NAME.fullmatch(path.name)
+                key = name[1] if name else path.stem
+                if key in found or path.name == OWNER_FILE:
+                    continue
+                if forms is None or holds(path.read_bytes(), forms):
+                    found.add(key)
+                    yield key
+
+    def clean(self, key: str) -> bool:
+        """Put one text in once more as it stands, with every secret replaced that is known by now. A secret in the title
+        is in the names of the files too, so they get new ones. Returns whether it could be done."""
+        with self._reporting():
+            said = self._as_written(key)
+            before = {e.key: e.digest() for d in said.days.values() for e in d.entries}
+            said.protect(self.redact)
+            for day, new in said.days.items():
+                if n := sum(e.digest() != before[e.key] for e in new.entries):
+                    self.cleaned += n
+                    self.cleaned_days.add(day)
+            return not self._write([self._plan(said)])
+        return False
+
+    def _as_written(self, key: str) -> Said:
+        """What the text holds, as if it were its own source."""
+        listed = read_list(self.root, key)
+        if not listed:
+            raise Unreadable(list_path(self.root, key))
+        said = Said(listed["thread"], listed["title"], listed["about"])
+        for number, told in listed["days"].items():
+            new = said.day(day := date.fromisoformat(number))
+            new.left_out.update(told["left_out"])
+            if not told["file"]:
+                continue
+            path = folder_of(self.root, day) / told["file"]
+            doc = self.read(path, day)
+            have = {e.key: e for e in doc.entries} if doc else {}
+            for row in told["entries"]:
+                entry = have.get(row["key"])
+                if entry is None or entry.digest() != row["digest"]:
+                    raise Unreadable(path)
+                entry.at = datetime.fromisoformat(row["at"]).astimezone(self.zone)
+                entry.kind, entry.origin = row["kind"], row["id"]
+                entry.open, entry.gone = "open" in row, "gone" in row
+                new.entries.append(entry)
+            new.files |= doc.files if doc else set()
+        return said
 
     def close(self) -> None:
         """What is still named after this could not be completed."""
@@ -219,7 +288,8 @@ class Store:
                 owner = self._settle(listed)
                 if not self._owners({name: owner}):
                     if listed:
-                        self._write_list(key, listed)
+                        # The heads can differ from file to file. The next to put it in goes through all of them.
+                        self._write_list(key, {**listed, "rules": ""})
                     self._unfinished -= {name}
 
     def _settle(self, listed: dict[str, Any]) -> dict[date, list[Entry]]:
@@ -227,9 +297,14 @@ class Store:
         owner: dict[date, list[Entry]] = {}
         for name, told in list(listed.get("days", {}).items()):
             day = date.fromisoformat(name)
-            was = told.pop("was", {})
+            was, before = told.pop("was", {}), told.pop("file_was", None)
             path = folder_of(self.root, day) / (told["file"] or "-")
             doc = self.read(path, day) if told["file"] else None
+            if before and doc:
+                self._remove([path.with_name(before)])
+            elif before:
+                told["file"], path = before, path.with_name(before)
+                doc = self.read(path, day)
             have = {e.key: e.digest() for e in doc.entries} if doc else {}
             rows: list[dict[str, Any]] = []
             for row in told["entries"]:
@@ -319,7 +394,7 @@ class Store:
         plan = _Plan(said.name, key, before, after)
         # A piece can move to another day, so what is gone is known only for the whole source.
         here = said.proved | {e.key for d in said.days.values() for e in d.entries}
-        same_head = all(before.get(k) == after[k] for k in ("title", "about"))
+        same_head = all(before.get(k) == after[k] for k in ("title", "about", "rules"))
         for day in sorted({*said.days, *map(date.fromisoformat, days)}):
             new, old = said.days.get(day) or Day(), days.get(str(day), {})
             plan.pieces += len(new.entries)
@@ -343,12 +418,19 @@ class Store:
                 after["days"][str(day)] = old
                 continue
             doc = Doc(said.title, {**said.about, "day": f"{day} {self.zone.key}"})
-            data = self._merge(doc, day, path, rows, fresh, old, plan)
+            data, named = self._merge(doc, day, path, rows, fresh, old, plan)
             doc.files |= new.files
             if doc.entries or doc.files:
-                if path is None:
-                    path = folder_of(self.root, day) / _file_name(doc, key)
+                if path is None or named:
+                    old_path, path = (
+                        path,
+                        folder_of(self.root, day) / _file_name(doc, key),
+                    )
                     told["file"] = path.name
+                    if old_path and old_path != path:
+                        plan.remove.append(old_path)
+                        plan.names[str(day)] = old_path.name
+                        data = None
                 if (text := render(doc)) != data:
                     plan.texts.append((path, text))
                     plan.owner[day] = _owners_part(doc)
@@ -372,8 +454,9 @@ class Store:
         fresh: Mapping[str, Entry],
         old: dict[str, Any],
         plan: _Plan,
-    ) -> bytes | None:
-        """Fill ``doc`` with what the source has and what only the text still has. Returns the file as it is.
+    ) -> tuple[bytes | None, bool]:
+        """Fill ``doc`` with what the source has and what only the text still has. Returns the file as it is, and whether
+        its title names a secret, which is then in the file's name too.
 
         A piece the source still has can have changed there. One that only the text has must be as it was written."""
         data = _bytes(path) if path else None
@@ -386,20 +469,23 @@ class Store:
             entry = fresh.get(row["key"])
             if entry is None:
                 entry = have.get(row["key"])
-                digest = entry.digest() if entry else None
-                if entry is None or digest not in (row["digest"], was.get(row["key"])):
+                before = entry.digest() if entry else ""
+                if entry is None or before not in (row["digest"], was.get(row["key"])):
                     raise Unreadable(path or list_path(self.root, plan.key))
-                row["digest"] = digest
+                entry.text = self.redact(entry.text)
+                row["digest"] = entry.digest()
+                if row["digest"] != before:
+                    plan.was.setdefault(str(day), {})[entry.key] = before
                 entry.at = datetime.fromisoformat(row["at"]).astimezone(self.zone)
             doc.entries.append(entry)
-        doc.files = set(text.files) if text else set()
+        doc.files = {self.redact(name) for name in text.files} if text else set()
         now = {row["key"]: row["digest"] for row in rows}
         replaced = {
             k: digest for k, e in have.items() if now.get(k) != (digest := e.digest())
         }
         if replaced:
-            plan.was[str(day)] = replaced
-        return data
+            plan.was.setdefault(str(day), {}).update(replaced)
+        return data, text is not None and self.redact(text.title) != text.title
 
     # --- files -----------------------------------------------------------------------------------------------------
 
@@ -492,7 +578,8 @@ def _row(entry: Entry) -> dict[str, Any]:
         "at": entry.at.astimezone(UTC).isoformat(timespec="milliseconds"),
         "digest": entry.digest(),
     }
-    return {**row, "open": True} if entry.open else row
+    marks = {"open": entry.open, "gone": entry.gone}
+    return row | {name: True for name, there in marks.items() if there}
 
 
 def _file_name(doc: Doc, key: str) -> str:

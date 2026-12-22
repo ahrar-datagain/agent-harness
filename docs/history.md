@@ -107,8 +107,37 @@ A false hit costs one word here and would block a push there, so these shapes ch
 push. A password that looks like an ordinary word, or stands far from any hint, can stay. Names,
 amounts, addresses and paths stay on purpose, because people search by them.
 
+### A secret named once is replaced everywhere
+
+People write "the password is …" once and later type only the value. So the text remembers what it
+replaced, and replaces it wherever else it stands, also in text written long before
+(`history_known.py`).
+
+- **What is remembered.** The text must have said that it is a secret, and the value must look like
+  one by itself: 8 to 200 characters without a blank, with three of these four: small letters,
+  capitals, digits, signs. `-`, `_`, `.`, `/` and `:` do not count as signs. Words, file names and the
+  ids of commits, threads and models have two at most. An e-mail or web address is never remembered.
+  It is only replaced where it stands behind a word such as "password".
+- **How it is found again.** Between two boundaries, which is every place not between two letters or
+  digits. That covers quotes, `user:VALUE@host`, a full stop behind it, the `-p` of a command, and a
+  line end in the middle.
+- **What is not found.** A value with a letter or digit directly beside it, in another spelling such
+  as `%40` for `@`, shortened, or cut by more than a line end. A value of only small letters and
+  digits is never remembered. Neither is one that only stood near a word such as "login".
+- **What it costs.** A run that learned something looks through all text once and rewrites only the
+  files that hold the value. A run that learned nothing reads no old text. If a run ends before that
+  is finished, the next one begins with it and goes through every text.
+
+`fingerprints.json` beside the text holds a random key, a keyed fingerprint (HMAC-SHA256) and the
+kind of each value, and which lengths occur. It holds no value. **But whoever has this file can test
+guesses, and will find a short password.** It has the protection of the text, and it must never be
+copied, not even into a backup of the text. A new machine starts a new one and learns again.
+
+### When the rules get better
+
 A new version of the rules makes the next run read every source again, so the whole text follows it.
-A text whose source is gone keeps what the rule of its time left.
+That takes as long as the first run. A text whose source is gone is held against the new rule too, but
+only for secrets that still stand in it.
 
 ## What goes in
 
@@ -167,7 +196,7 @@ that differ. At the end it reads `sources.json` back from the disk and counts wh
 - **Nothing is taken away.** What a source no longer holds stays in the text, and its list marks it.
   That is neither a fault nor work for a run. Only `forget` removes text.
 - **One file per thread and day.** The name is fixed when the file is first written. A new title
-  changes the text, never the name.
+  changes the text, never the name. Only a secret in the title changes the name too.
 - **A run that dies is made good.** The list of a source is written before its files, with the old
   and the new digest of each, so the next run knows what the last one was at. It needs no source for
   that.

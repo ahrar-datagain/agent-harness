@@ -54,7 +54,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/landings.py` — Which commit each landed source became, read by landing and the unit board
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
-- `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its runs and search (`history_t3.py`: what T3 holds; `history_sessions.py`: sessions T3 did not run; `history_store.py`: the text, its lists and which revision of each source is in it; `history_rules.py`: what stays out; `history_night.py`: is it kept up, who hears it, the timers)
+- `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its runs and search (`history_t3.py`: what T3 holds; `history_sessions.py`: sessions T3 did not run; `history_store.py`: the text, its lists and which revision of each source is in it; `history_rules.py`: what stays out; `history_known.py`: a secret named once goes everywhere; `history_night.py`: is it kept up, who hears it, the timers)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection

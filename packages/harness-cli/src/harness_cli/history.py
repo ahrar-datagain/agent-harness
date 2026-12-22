@@ -33,6 +33,8 @@ _HINTS = {
     "then every source is read again, and no text is lost.",
     "history_state_invalid": "A file with the state of the text's folder is damaged. Nothing was changed. Look at it first.",
     "history_file_unreadable": "A text that has to change is not as it was written. Nothing in it was changed.",
+    "history_known_invalid": "The file fingerprints.json in the text's folder is damaged. Nothing was written. Move it away to "
+    "start a new one: secrets already replaced stay replaced, and later ones are learned again.",
     "history_since_invalid": "--since lies in the future.",
     "history_words_missing": "Give at least one word to look for.",
     "history_source_busy": "T3's file is busy. Nothing was lost: the next run covers the same days.",
@@ -178,6 +180,9 @@ def _write(args: argparse.Namespace) -> int:
                     "checked": report.checked,
                     "wrong": report.wrong,
                     "secrets": report.secrets,
+                    "learned": report.learned,
+                    "cleaned": report.cleaned,
+                    "cleaned_days": report.cleaned_days,
                     "sessions": report.sessions,
                     "prompts": report.prompts,
                 }
@@ -199,6 +204,12 @@ def _write(args: argparse.Namespace) -> int:
         )
     if report.secrets:
         print(f"Secrets replaced: {_tally(report.secrets)}.")
+    if report.learned:
+        print(f"Secrets named for the first time: {report.learned}.")
+    if report.cleaned:
+        print(
+            f"Secrets known by now were replaced in {report.cleaned} older pieces on {report.cleaned_days} days."
+        )
     if report.gone:
         print(
             f"{report.gone} pieces are no longer in their source. They stay in the text."
@@ -287,6 +298,10 @@ def _status(args: argparse.Namespace) -> int:
     if state["behind"]:
         print(
             f"{state['behind']} threads of T3 have changed since. The next run takes them."
+        )
+    if state["remembered_secrets"]:
+        print(
+            f"{state['remembered_secrets']} secrets are remembered by fingerprint and replaced wherever they stand."
         )
     return 0
 

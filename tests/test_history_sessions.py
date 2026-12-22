@@ -16,13 +16,16 @@ import pytest
 
 import harness_cli
 from harness_core import (
+    credential_text,
     files,
     history,
+    history_rules,
     history_sessions,
     history_store,
     history_text,
     t3_runs,
 )
+from harness_core.history_known import Known
 from harness_core.history_sessions import Homes
 
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
@@ -400,6 +403,20 @@ def test_a_kind_nobody_knows_is_reported(desk: Desk) -> None:
     report = desk.run()
     assert report.unknown == {"Song": 1} and not report.ok
     assert "Go." in desk.text(f"codex:{_sid(1)}")
+
+
+def test_what_codex_repeats_elsewhere_is_left_out(desk: Desk) -> None:
+    review: dict[str, Any] = {"overall_explanation": "Sound.", "findings": []}
+    desk.codex(
+        1,
+        _item("UserMessage", "Review it."),
+        _item("EnteredReviewMode", user_facing_hint="current changes"),
+        _item("CollabAgentToolCall", tool="wait"),
+        _item("ExitedReviewMode", review_output=review),
+        _item("AgentMessage", "Sound."),
+    )
+    report = desk.run()
+    assert report.ok and desk.text(f"codex:{_sid(1)}").count("Sound.") == 1
 
 
 # --- Claude --------------------------------------------------------------------------------------------------------
@@ -991,6 +1008,194 @@ def test_secrets_are_replaced_here_too(desk: Desk) -> None:
     for path in desk.root.rglob("*"):
         assert "K7tulip" not in path.name
         assert path.is_dir() or "K7tulip" not in path.read_text()
+
+
+VALUE = "K7tulip@Rq2x"
+PRINTS = "fingerprints.json"
+
+
+def _spread(desk: Desk) -> None:
+    """One value: named once, and four times alone, in T3, a session, a title and a typed prompt of other days."""
+    desk.t3("t3-a", _sid(8), f"Use {VALUE} for the box.")
+    desk.codex(1, _item("UserMessage", f"{VALUE} again", id="i1", day="2026-02-01"))
+    desk.typed(2, f"kim:{VALUE}@seed", day="2026-01-05")
+    desk.typed(2, "Water the beds.", day="2026-01-05")
+
+
+def _in_the_clear(desk: Desk) -> list[str]:
+    parts = (VALUE.lower(), "k7tulip")
+    return [
+        str(path.relative_to(desk.root))
+        for path in desk.root.rglob("*")
+        if any(p in path.name.lower() for p in parts)
+        or path.is_file()
+        and any(p in path.read_text().lower() for p in parts)
+    ]
+
+
+def test_a_secret_named_once_is_replaced_in_all_that_was_written_before(
+    desk: Desk,
+) -> None:
+    _spread(desk)
+    desk.run()
+    # Named after its first prompt, the session's file even has the value in its name.
+    assert len(_in_the_clear(desk)) == 7
+    desk.typed(3, f"the password is {VALUE} ok")
+    report = desk.run()
+    assert (report.learned, report.cleaned, report.cleaned_days) == (1, 3, 3)
+    assert report.ok and _in_the_clear(desk) == []
+    assert _agree(desk) == 5
+    note = "[password removed]"
+    assert f"Use {note} for the box." in desk.text("t3-a")
+    assert desk.text(f"codex:{_sid(1)}", "2026-02-01").startswith(f"# {note} again\n")
+    assert f"kim:{note}@seed" in desk.owner("2026-01-05")
+    assert "Water the beds." in desk.owner("2026-01-05")
+    assert history.find([VALUE]).hits == [] and len(history.find(["box"]).hits) == 1
+    assert history.status()["remembered_secrets"] == 1
+    # What comes later, or is read from its source once more, stays clean and changes nothing.
+    desk.typed(4, f"{VALUE} it is", day="2026-03-09")
+    assert desk.run().learned == 0 and _in_the_clear(desk) == []
+    again = desk.run(since=date(2026, 1, 1))
+    assert (again.written, again.cleaned, again.learned) == (0, 0, 0)
+    assert _in_the_clear(desk) == [] and again.sessions["written"] == 1
+
+
+def test_a_run_that_learns_nothing_reads_no_old_text(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spread(desk)
+    desk.typed(3, f"the password is {VALUE} ok")
+    desk.run()
+    monkeypatch.setattr(history_store.Store, "holding", None)
+    desk.typed(3, "Water the beds.")
+    assert desk.run().ok
+
+
+def test_a_stop_at_any_step_is_made_good(desk: Desk, tmp_path: Path) -> None:
+    _spread(desk)
+    desk.run()
+    desk.typed(3, f"the password is {VALUE} ok")
+    shutil.copytree(desk.root, tmp_path / "before")
+    end, step = 0, 0
+    while True:
+        asked = iter(range(1000))
+        if not desk.run(stop=lambda: next(asked) >= end).stopped:
+            break
+        step += bool(_in_the_clear(desk)) and Known(desk.root / PRINTS).pending
+        assert desk.run().ok
+        assert _in_the_clear(desk) == [] and _agree(desk) == 5
+        shutil.rmtree(desk.root)
+        shutil.copytree(tmp_path / "before", desk.root)
+        end += 1
+    # Some of these stops came after the value was learned and before all text was clean.
+    assert step >= 3
+
+
+def test_what_a_run_learned_before_it_was_stopped_is_not_lost(desk: Desk) -> None:
+    """The thread that named the value is done and is not read again. So the value must be kept before that."""
+    _spread(desk)
+    desk.run()
+    desk.t3("t3-b", _sid(9), f"the password is {VALUE} ok")
+    stops = iter([False])
+    assert desk.run(stop=lambda: next(stops, True)).stopped
+    assert VALUE not in desk.text("t3-b") and len(_in_the_clear(desk)) > 3
+    assert desk.run().ok and _in_the_clear(desk) == []
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_cleaning_that_dies_at_any_write_is_made_good(
+    desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    """The file of the session gets a new name, because its title held the value. No write may lose its text."""
+    _spread(desk)
+    desk.run()
+    desk.typed(3, f"the password is {VALUE} ok")
+    shutil.copytree(desk.root, tmp_path / "before")
+    write = partial(files.atomic_write, durable=False)
+    sessions, last = desk.homes.codex / "sessions", 0
+    while True:
+        done = 0
+
+        def dies(path: Path, data: bytes) -> bool:
+            nonlocal done
+            if done == last:
+                raise OSError("no space")
+            done += 1
+            return write(path, data)
+
+        monkeypatch.setattr(history_store, "atomic_write", dies)
+        try:
+            desk.run()
+            break
+        except OSError:
+            pass
+        monkeypatch.setattr(history_store, "atomic_write", write)
+        if gone:
+            desk.sql("UPDATE orchestration_v2_projection_threads SET deleted_at='x'")
+            sessions.rename(tmp_path / "away")
+        assert desk.run().ok, last
+        assert _in_the_clear(desk) == [] and _agree(desk) == 5, last
+        if gone:
+            desk.sql("UPDATE orchestration_v2_projection_threads SET deleted_at=NULL")
+            (tmp_path / "away").rename(sessions)
+        shutil.rmtree(desk.root)
+        shutil.copytree(tmp_path / "before", desk.root)
+        last += 1
+    assert last >= 8
+
+
+def test_a_better_rule_reaches_text_whose_source_is_gone(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.t3("t1", "n1", "The word is sunflower.")
+    desk.t3("t2", "n2", "Say sunflower.", "Then wait.")
+    desk.codex(1, _item("UserMessage", "sunflower opens it", id="i1"))
+    desk.run()
+    desk.sql(
+        "UPDATE orchestration_v2_projection_threads SET deleted_at='x' WHERE thread_id='t1'"
+    )
+    desk.sql(
+        "DELETE FROM orchestration_v2_projection_messages WHERE payload_json LIKE '%Say%'"
+    )
+    shutil.rmtree(desk.homes.codex / "sessions")
+    desk.run()
+    find = credential_text.find
+
+    def better(text: str) -> list[credential_text.Found]:
+        at = text.find("sunflower")
+        more = [credential_text.Found(at, at + 9, "password", True)] if at >= 0 else []
+        return find(text) + more
+
+    monkeypatch.setattr(credential_text, "find", better)
+    monkeypatch.setattr(history_rules, "VERSION", "better")
+    report = desk.run()
+    assert report.ok and _agree(desk) == 4
+    for path in desk.root.rglob("*"):
+        assert "sunflower" not in path.name
+        assert path.is_dir() or "sunflower" not in path.read_text()
+    assert _count(desk, "The word is [password removed].") == 1
+    assert desk.run().written == 0
+
+
+def test_a_text_changed_by_hand_keeps_its_secret_and_is_named_every_night(
+    desk: Desk,
+) -> None:
+    _spread(desk)
+    desk.run()
+    path = next(p for p in desk.root.glob("2026/02/01/*.md") if p.name != "_owner.md")
+    path.write_text(path.read_text().replace("again", "AGAIN"))
+    desk.typed(3, f"the password is {VALUE} ok")
+    for _ in range(2):
+        report = desk.run()
+        assert report.unreadable == [path] and not report.ok
+        assert "AGAIN" in path.read_text()
+    # The rest of its source waits with it, and all others are clean.
+    left = {Path(name).name for name in _in_the_clear(desk)}
+    assert left == {
+        path.name,
+        "_owner.md",
+        f"{history_text.key_of(f'codex:{_sid(1)}')}.json",
+    }
 
 
 def test_without_the_two_programs_nothing_is_missed(desk: Desk) -> None:

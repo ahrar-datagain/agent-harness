@@ -44,6 +44,7 @@ from harness_core.files import (
     read_state,
     update_state,
 )
+from harness_core.history_known import Known
 from harness_core.history_rules import Redactor
 from harness_core.history_sessions import File, Homes, Session, Typed
 from harness_core.history_store import (
@@ -90,6 +91,8 @@ CONTENT_NOTE: Final = (
     "Use it here. Do not copy it into tickets, commits, pages or messages."
 )
 _STATE: Final = "state.json"
+# The keyed fingerprints of secrets. This file is never copied, not even into a backup of the text.
+_PRINTS: Final = "fingerprints.json"
 # The form of the lists, the inventory and the state. A folder of another form is not touched.
 _FORM: Final = 2
 _BY_T3: Final = "run by T3"
@@ -172,6 +175,10 @@ class Report:
     unknown: dict[str, int] = field(default_factory=dict[str, int])
     unreadable: list[Path] = field(default_factory=list[Path])
     secrets: dict[str, int] = field(default_factory=dict[str, int])
+    # Secrets that became known now, and the older pieces and days in which they were replaced.
+    learned: int = 0
+    cleaned: int = 0
+    cleaned_days: int = 0
     # Sources compared piece by piece, and those whose text was not what their revision promised.
     checked: int = 0
     wrong: list[str] = field(default_factory=list[str])
@@ -328,8 +335,9 @@ class _Run:
     ) -> None:
         self.config, self.number, self.stop = config, number, stop
         self.since = str(since) if since else None
-        self.report, self.redact = Report(), Redactor()
-        self.store = Store(config.root, config.zone)
+        self.report, self.secrets = Report(), Known(config.root / _PRINTS)
+        self.redact = Redactor(self.secrets)
+        self.store = Store(config.root, config.zone, self.redact)
         self.inventory = Inventory(config.root)
         self.forgotten = set(cast(list[str], _state(config.root).get("forgotten", [])))
         # The revision each source must have in the inventory when the run ends, and those that are named for a reason.
@@ -344,6 +352,10 @@ class _Run:
     def whole(self, homes: Homes | None, turns: int) -> Report:
         report, store = self.report, self.store
         store.recover()
+        # A run that ended early left older text with secrets that were known by then.
+        done = not self.secrets.pending or self._clean(None)
+        if self.secrets.pending and done:
+            self.secrets.done()
         self.counted = store.counted()
         threads = self._changed_threads()
         self._threads(threads)
@@ -351,15 +363,18 @@ class _Run:
             self.known = history_t3.known_sessions()
             self._sessions(homes)
         if not report.stopped:
-            secrets = self.redact.counts
+            self._catch_up(done)
+        if not report.stopped:
+            secrets, self.redact.counts = self.redact.counts, Counter()
             self.check(self.number % turns, turns)
             self.redact.counts = secrets
         store.close()
         report.unreadable = list(dict.fromkeys((*report.unreadable, *store.unreadable)))
         report.pieces, report.written = store.pieces, store.written
         report.gone, report.secrets = store.gone, dict(self.redact.counts)
+        report.cleaned, report.cleaned_days = store.cleaned, len(store.cleaned_days)
         # The run's own word is no proof. Ask the disk which revisions are in the text.
-        self.inventory.save()
+        self._save()
         stored = Inventory(self.config.root)
         report.sources = len(self.wanted)
         report.behind = sum(
@@ -383,6 +398,40 @@ class _Run:
         if self.since and entry.get("day", "") >= self.since:
             return False
         return not key or self.counted.get(key, 0) >= entry.get("files", 0)
+
+    def _save(self) -> None:
+        # A source that is done is not read again, so what it taught has to be on the disk before that is.
+        self.secrets.keep()
+        self.inventory.save()
+
+    def _catch_up(self, done: bool) -> None:
+        """Hold older text against what is known by now: the rule, for texts whose source is gone, and the secrets that
+        this run has seen named for the first time. ``done`` says that none known before is left in any text."""
+        for name, entry in self.inventory.entries.items():
+            if "gone" in entry and entry.get("files"):
+                if entry["rules"] != history_rules.VERSION:
+                    if self.stop():
+                        self.report.stopped = True
+                        return
+                    who = entry.get("id") or name.removeprefix(_THREAD)
+                    if self.store.clean(key_of(who)):
+                        entry["rules"] = history_rules.VERSION
+        self._save()
+        values = self.secrets.adopt()
+        self.report.learned = len(values)
+        if values and self._clean(values) and done:
+            self.secrets.done()
+
+    def _clean(self, values: Iterable[str] | None) -> bool:
+        """Replace secrets in all texts written before that can hold one of ``values``, or in all. Returns whether none
+        was left out."""
+        whole = True
+        for key in self.store.holding(values):
+            if self.stop():
+                self.report.stopped = True
+                return False
+            whole = self.store.clean(key) and whole
+        return whole
 
     def _gone(self, start: str | tuple[str, ...], there: Iterable[str]) -> None:
         """Mark the sources that are no more. Their text stays, and there is nothing to do for them."""
@@ -431,7 +480,7 @@ class _Run:
                     "files": place.files,
                     "day": place.day,
                 }
-            self.inventory.save()
+            self._save()
             self.report.read += len(found)
 
     def _names(self, group: Sequence[str]) -> dict[str, int]:
@@ -561,7 +610,7 @@ class _Run:
             if name.startswith("/"):
                 self.report.sessions[entry["is"] if place else "unreadable"] += 1
         self.waiting.clear()
-        self.inventory.save()
+        self._save()
 
     def _said(
         self, session: Session, prompts: Sequence[Typed]
@@ -652,7 +701,6 @@ class _Run:
         are compared with their lists, also those whose source is gone. What is wrong is named and written again."""
         entries = self.inventory.entries
         names = [n for n in sorted(entries) if int(key_of(n), 16) % turns == turn]
-        self.redact = Redactor()
         same = [n for n in names if _agrees(entries[n], self.wanted.get(n, {"": 1}))]
         tids = [n.removeprefix(_THREAD) for n in same if n.startswith(_THREAD)]
         for group in history_t3.batches(tids):
@@ -808,7 +856,7 @@ def forget(thread: str, *, apply: bool) -> list[Path]:
         return []
     with exclusive_lock(config.root / ".lock", timeout_s=2):
         threads = {thread} | _sessions_of(config, thread)
-        store = Store(config.root, config.zone)
+        store = Store(config.root, config.zone, Redactor())
         if not apply:
             return store.files_of(threads)
         known = set(cast(list[str], _state(config.root).get("forgotten", [])))
@@ -1012,4 +1060,5 @@ def status() -> dict[str, Any]:
         "gone": sum("gone" in entry for entry in inventory.entries.values()),
         "last": state.get("last"),
         "forgotten": len(forgotten),
+        "remembered_secrets": len(Known(config.root / _PRINTS)),
     }

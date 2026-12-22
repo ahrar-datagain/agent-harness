@@ -1,8 +1,8 @@
 """What the daily text takes from T3, what it leaves out, and which secrets it replaces.
 
 `VERSION` names these decisions. The list beside each thread's text stores it, so a later check knows which rules
-produced a digest. It is made from this file and `credential_text`, which says what a secret is: any change in either, or
-in the shared leak rules, is a new version.
+produced a digest. It is made from this file, `credential_text`, which says what a secret is, and `history_known`, which
+finds it again elsewhere: any change in them, or in the shared leak rules, is a new version.
 """
 
 import hashlib
@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import credential_text
+from harness_core import credential_text, history_known
 
 __all__ = [
     "CLAUDE_EDITS",
@@ -30,7 +30,9 @@ __all__ = [
 ]
 
 VERSION: Final = hashlib.sha256(
-    Path(__file__).read_bytes() + credential_text.VERSION.encode()
+    Path(__file__).read_bytes()
+    + credential_text.VERSION.encode()
+    + history_known.VERSION.encode()
 ).hexdigest()[:16]
 
 # T3 stores what an agent thinks aloud as a message with this mark in its id.
@@ -87,13 +89,17 @@ _TYPED_IN: Final = frozenset(
         "codex_vscode",
     }
 )
-# The kinds of item in a Codex session file, read or left out. One in neither list is reported.
+# The kinds of item in a Codex session file, read or left out. One in neither list is reported. What an agent told its
+# helper is in the helper's session, and what a review found is in the message that follows.
 CODEX_READ: Final = frozenset({"AgentMessage", "FileChange", "Plan", "UserMessage"})
 CODEX_OUT: Final = frozenset(
     {
+        "CollabAgentToolCall",
         "CommandExecution",
         "ContextCompaction",
         "DynamicToolCall",
+        "EnteredReviewMode",
+        "ExitedReviewMode",
         "Extension",
         "FunctionCallOutput",
         "ImageView",
@@ -145,10 +151,13 @@ def who(role: str, by: object, schedule: object) -> str:
 
 
 class Redactor:
-    """Replace each secret by a note that names its kind. ``counts`` holds how many of each kind were replaced."""
+    """Replace each secret by a note that names its kind. ``counts`` holds how many of each kind were replaced.
 
-    def __init__(self) -> None:
+    With ``known`` it also replaces values that a text named as a secret before, and remembers those of this text."""
+
+    def __init__(self, known: history_known.Known | None = None) -> None:
         self.counts: Counter[str] = Counter()
+        self.known = known
 
     def spans(self, text: str) -> list[tuple[int, int, str]]:
         """The places to replace and the kind of each. Only what is clearly a secret: this text is there to be read."""
@@ -156,6 +165,8 @@ class Redactor:
         for start, end, kind, sure in credential_text.find(text):
             if not sure:
                 continue
+            if self.known is not None:
+                self.known.learn(kind, text[start:end])
             if merged and start < merged[-1][1]:
                 first, last, kept = merged[-1]
                 merged[-1] = (first, max(last, end), kept)
@@ -170,4 +181,7 @@ class Redactor:
             self.counts[kind] += count
             out += (text[at:start], credential_text.note(kind))
             at = end
-        return "".join((*out, text[at:])) if out else text
+        text = "".join((*out, text[at:])) if out else text
+        if self.known is None:
+            return text
+        return self.known.clean(text, self.counts if count else None)

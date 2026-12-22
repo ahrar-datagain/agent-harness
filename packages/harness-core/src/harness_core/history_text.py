@@ -40,8 +40,9 @@ class Entry:
     line: int = 0
     kind: str = ""
     origin: str | None = None
-    # The source had not finished it.
+    # The source had not finished it, or no longer has it.
     open: bool = False
+    gone: bool = False
 
     def digest(self) -> str:
         return hashlib.sha256(self.text.encode("utf-8", "replace")).hexdigest()
