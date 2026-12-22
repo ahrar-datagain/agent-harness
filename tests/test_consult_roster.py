@@ -13,6 +13,7 @@ from harness_core import (
     catalog,
     consult,
     files,
+    line_versions,
     paths,
     radar,
     receipts,
@@ -202,12 +203,14 @@ def test_one_snapshot_for_routing_and_review_packet(
             author_provider="codex",
             include_visual=False,
         )
+    in_use = line_versions.places()
     reads = [
-        Path(c.args[0])
-        for c in read.call_args_list
-        if Path(c.args[0]).is_relative_to(review_catalog)
+        path
+        for path in (Path(c.args[0]) for c in read.call_args_list)
+        if path.is_relative_to(review_catalog) or path in in_use
     ]
-    assert len(set(reads)) == len(reads) == 4
+    # T3's settings and three lists, and the two files with the versions in use here.
+    assert len(set(reads)) == len(reads) == 6
     assert packet["delegate_task"]["target"] == packet["selection"]["target"]
     assert (
         packet["dispatch"]["target_model"]
@@ -233,11 +236,12 @@ def test_one_read_per_instance_for_many_lines(
         result["target"]["model"] == "claude-x0-1"
         and len(result["alternates"]) == size - 1
     )
+    in_use = line_versions.places()
     assert [
-        Path(c.args[0]).name
-        for c in read.call_args_list
-        if Path(c.args[0]).is_relative_to(review_catalog)
-    ] == ["settings.json", "claudeAgent.json"]
+        path.name
+        for path in (Path(c.args[0]) for c in read.call_args_list)
+        if path.is_relative_to(review_catalog) or path in in_use
+    ] == ["settings.json", "claudeAgent.json", *(path.name for path in in_use)]
 
 
 def test_converging_selectors_do_not_bypass_exclusions(

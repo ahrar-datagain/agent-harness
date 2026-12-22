@@ -6,16 +6,19 @@ in the projected catalog, diagnostics, receipts or telemetry.
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from harness_core import files
 from harness_core.errors import HarnessError
 from harness_core.files import JSON
+
+if TYPE_CHECKING:
+    from harness_core.line_versions import Record, State
 
 DEFAULT_MAX_AGE_HOURS: Final = 24
 # T3's unconfigured default instances. Other instances come from providerInstances.
@@ -36,6 +39,10 @@ _REFRESH = "In T3, open Settings → Providers and select Refresh provider statu
 _CHOOSE = "Choose a listed selector or check the provider in T3 if none are available."
 _SETTINGS = "Check T3CODE_HOME and the provider settings in T3."
 type Report = dict[str, Any]
+
+
+def clock() -> datetime:
+    return datetime.now(UTC)
 
 
 def _identifier(value: str) -> bool:
@@ -137,9 +144,24 @@ def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
     return (prefix + "/" if prefix else "") + "-".join(words), tuple(numbers), stamp
 
 
+def version_key(name: str) -> str:
+    """What makes two names one version. T3's own spelling is needed for a launch only."""
+    return name.lower()
+
+
 def model_line(slug: str) -> str:
     """Group an observed model ID by line without looking up today's catalog."""
     return _line(slug)[0]
+
+
+def _as_asked(name: str, asked: str) -> str:
+    """The name of a model that answered, without the effort that a provider added.
+
+    Antigravity appends the effort. T3 also lists models whose own name ends in
+    one, so only the name that was asked for settles which it is.
+    """
+    base, _, tier = name.lower().rpartition("-")
+    return asked if tier in _TIERS and base == asked.lower() else name
 
 
 def credited(
@@ -153,16 +175,10 @@ def credited(
     """
     if last is None:
         return None, None
-
-    def listed(name: str) -> str:
-        # Antigravity appends the effort. T3 also lists models whose own name
-        # ends in one, so only the name that was asked for settles which it is.
-        base, _, tier = name.lower().rpartition("-")
-        return asked if tier in _TIERS and base == asked.lower() else name
-
-    last = listed(last)
+    last = _as_asked(last, asked)
     wanted, *models = (
-        _line(name)[:2] for name in (asked, last, *map(listed, answered or ()))
+        _line(name)[:2]
+        for name in (asked, last, *(_as_asked(n, asked) for n in answered or ()))
     )
     line = models[0][0]
     if models[0] == wanted:
@@ -188,6 +204,10 @@ class _Model:
     aliases: tuple[str, ...]
     option: str | None
     efforts: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        return version_key(self.slug)
 
 
 def _model(value: JSON) -> _Model:
@@ -306,10 +326,79 @@ def _apply_effort(model: _Model, requested: str) -> str | None:
     return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
 
 
+def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
+    """The highest version of one line. More than one if T3's list cannot tell."""
+    if len(models) > 1 and (
+        all(m.version for m in models) or not any(m.version for m in models)
+    ):
+        best = max(m.version for m in models)
+        peers = [m for m in models if m.version == best]
+        rolling = [m for m in peers if not m.stamp]
+        if rolling:
+            return rolling, "version"
+        # Compare full dates only within a release. MM-DD alone cannot order years.
+        if all(len(m.stamp) == 8 for m in peers):
+            latest = max(m.stamp for m in peers)
+            peers = [m for m in peers if m.stamp == latest]
+        return peers, "snapshot"
+    return models, "line"
+
+
+@dataclass(frozen=True)
+class Listed:
+    """What T3 lists of one line on one instance. Versions go in and out by their key."""
+
+    models: tuple[_Model, ...]
+    checked_at: str = ""
+
+    def __contains__(self, key: object) -> bool:
+        return any(m.key == key for m in self.models)
+
+    def model(self, key: str) -> _Model | None:
+        return next((m for m in self.models if m.key == key), None)
+
+    def newest(self, without: Collection[str] = ()) -> str | None:
+        """A version that is still offered. None if there is none, or no single one."""
+        found, _ = _newest(
+            [m for m in self.models if not m.legacy and m.key not in without]
+        )
+        return found[0].key if len(found) == 1 else None
+
+    def fallback(self, without: Collection[str]) -> str | None:
+        """Something to go on with, also a version that T3 already calls old."""
+        if newest := self.newest(without):
+            return newest
+        left = [m for m in self.models if m.key not in without]
+        return (
+            max(left, key=lambda m: (m.version, m.stamp, m.key)).key if left else None
+        )
+
+    def is_newer(self, key: str, than: str) -> bool:
+        a, b = _line(key), _line(than)
+        # Only full dates order two builds of one version.
+        dated = len(a[2]) == len(b[2]) == 8
+        return a[1] > b[1] or (a[1] == b[1] and dated and a[2] > b[2])
+
+    def newer_than(self, key: str, without: Collection[str]) -> str | None:
+        newest = self.newest(without)
+        return newest if newest and self.is_newer(newest, key) else None
+
+
+@dataclass(frozen=True)
+class _Pick:
+    """What a name stands for. `line` is the line's own name, also when nothing is left."""
+
+    line: str
+    models: list[_Model]
+    method: str
+    notes: list[str] = field(default_factory=list[str])
+
+
 @dataclass
 class _Provider:
     instance: str
     limit: int | None
+    record: Callable[[], Record]
     age: int | None = None
     checked_at: str | None = None
     problem: Report | None = None
@@ -386,43 +475,114 @@ class _Provider:
             if current and any(m.line != line for m in aliases):
                 return list(dict.fromkeys(aliases + current)), "alias"
             return aliases, "alias"
-        if len(current) > 1 and (
-            all(m.version for m in current) or not any(m.version for m in current)
-        ):
-            best = max(m.version for m in current)
-            peers = [m for m in current if m.version == best]
-            rolling = [m for m in peers if not m.stamp]
-            if rolling:
-                return rolling, "version"
-            # Compare full dates only within a release. MM-DD alone cannot order years.
-            if all(len(m.stamp) == 8 for m in peers):
-                latest = max(m.stamp for m in peers)
-                peers = [m for m in peers if m.stamp == latest]
-            return peers, "snapshot"
-        return current, "line"
+        return _newest(current)
+
+    def state(self, line: str) -> State | None:
+        return self.record().lines.get((self.instance, line))
+
+    def _exact(self, name: str) -> _Model | None:
+        """The one model that is called this, by its own name or an alias of one version."""
+        aliases = self.version_aliases.get(name, [])
+        return self.by_slug.get(name) or (aliases[0] if len(aliases) == 1 else None)
+
+    def line_of(self, name: str) -> str | None:
+        """The one line that a name stands for: its own, an alias, `default` or a version."""
+        name = name.lower()
+        if exact := self._exact(name):
+            return exact.line
+        lines = {m.line for m in self._matches(name)[0]}
+        if len(lines) == 1:
+            return lines.pop()
+        return name if name in self.lines else None
+
+    def _pick(self, name: str, trial: bool = False) -> _Pick:
+        """The version in effect, by whatever name its line was asked for.
+
+        Without a recorded step the newest listed one answers, as it always did.
+        """
+        matches, method = self._matches(name)
+        lines = {m.line for m in matches} or {name}
+        if len(lines) > 1:
+            return _Pick(name, matches, method)
+        line = lines.pop()
+        listed = Listed(tuple(self.lines.get(line, [])))
+        if listed.models and self.record().unreadable:
+            return _Pick(line, [], "unreadable")
+        state = self.state(line)
+        if state is None or not listed.models:
+            return _Pick(line, matches, method)
+        if state.paused:
+            return _Pick(line, [], "paused")
+        model = listed.model(state.current(listed) or "")
+        if model is None:
+            return _Pick(line, [], "sent_back")
+        if trial and (tried := listed.model(state.trial(listed) or "")):
+            return _Pick(line, [tried], "trial")
+        notes = [state.trouble_text()] if state.trouble else []
+        chosen = state.chosen
+        if chosen is None:
+            # Nothing was in use before the first look, and only a refusal is on record.
+            return _Pick(line, [model], method)
+        if model.key != chosen.model:
+            gone = f"{chosen.model} is no longer listed. {model.slug} is used instead."
+            return _Pick(line, [model], "stand_in", [gone, *notes])
+        return _Pick(line, [model], "pinned" if state.pinned else "in_use", notes)
 
     @cached_property
     def selectors(self) -> tuple[str, ...]:
         """Only offer canonical lines with an unambiguous current target."""
-        names = {m.line for m in self.by_slug.values() if not m.legacy}
+        names = {
+            m.line for m in self.by_slug.values() if not m.legacy or self.state(m.line)
+        }
         return tuple(
             sorted(
-                name for name in names | {"default"} if len(self._matches(name)[0]) == 1
+                name
+                for name in names | {"default"}
+                if len(self._pick(name).models) == 1
             )
         )
 
-    def choose(self, line: str, effort: str | None) -> Report:
+    def _unanswered(self, pick: _Pick) -> Report:
+        """The record gives no version. Work goes on with one that somebody names."""
+        listed = Listed(tuple(self.lines[pick.line]))
+        named = ", ".join(m.slug for m in listed.models)
+        newest = listed.model(listed.fallback(()) or "")
+        name = f"{self.instance}/{newest.slug if newest else pick.line}"
+        way = (
+            f"Listed: {named}. Go on with one of them: harness roster resolve {name}. "
+            f'For reviews, set model = "{name.partition("/")[2]}" in review.allowed_models.'
+        )
+        state = self.state(pick.line)
+        if state and pick.method == "sent_back":
+            by = (
+                "owner"
+                if state.sent_back.get(newest.key if newest else "") == "owner"
+                else "lead"
+            )
+            why = f"Every listed version of {pick.line} was sent back. {way} To let the line use it again: harness roster allow {name} --by {by} --reason WHY"
+        elif state and pick.method == "paused":
+            why = f"{state.why_paused()} {way}"
+        else:
+            why = f"{' '.join(self.record().notes())} {way}"
+        return _error(f"line_versions_{pick.method}", why)
+
+    def choose(self, line: str, effort: str | None, trial: bool = False) -> Report:
         if self.problem:
             return self.problem
-        exact = self.by_slug.get(line)
+        exact = self._exact(line)
         version_aliases = self.version_aliases.get(line, [])
-        if exact is None and len(version_aliases) == 1:
-            exact = version_aliases[0]
-        if exact and (exact.version or exact.stamp or version_aliases):
-            members, _ = self._matches(exact.line)
+        # Only while the line gives no version by itself, an exact one is accepted here.
+        nobody = ("sent_back", "paused", "unreadable")
+        knowingly = exact is not None and self._pick(exact.line).method in nobody
+        if (
+            exact
+            and not knowingly
+            and (exact.version or exact.stamp or version_aliases)
+        ):
+            pick = self._pick(exact.line)
             current = (
-                members[0].slug
-                if len(members) == 1 and members[0].line == exact.line
+                pick.models[0].slug
+                if len(pick.models) == 1 and pick.models[0].line == exact.line
                 else None
             )
             kind = "a legacy version" if exact.legacy else "a version"
@@ -437,9 +597,14 @@ class _Provider:
                 "legacy": exact.legacy,
                 "current_model": current,
             }
-        matches, method = self._matches(line)
-        if len(version_aliases) > 1:
+        pick = self._pick(line, trial)
+        matches, method, notes = pick.models, pick.method, pick.notes
+        if exact and knowingly:
+            matches, method = [exact], "exact"
+        elif len(version_aliases) > 1:
             matches = version_aliases
+        elif method in nobody:
+            return self._unanswered(pick)
         group = self.lines.get(line, [])
         if not matches:
             if line == "default":
@@ -451,7 +616,7 @@ class _Provider:
             }
         model = matches[0]
         target: Report = {"providerInstanceId": self.instance, "model": model.slug}
-        warnings: list[str] = []
+        warnings = list(notes)
         applied = None
         details: Report = {
             "matched_via": method,
@@ -459,6 +624,14 @@ class _Provider:
             "efforts": list(model.efforts),
             "is_default": model.default,
         }
+        if (state := self.state(model.line)) and state.chosen:
+            listed = Listed(tuple(self.lines.get(model.line, [])))
+            details["version"] = {
+                "in_use": state.current(listed),
+                "trial": state.trial(listed),
+                "pinned": state.pinned,
+                "change": state.chosen.change,
+            }
         if effort is not None:
             applied = _apply_effort(model, effort)
             if applied is None:
@@ -484,7 +657,7 @@ class _Provider:
         if not self.problem:
             for line, members in sorted(self.lines.items()):
                 # The reserved selector only follows a provider's explicit flag.
-                if all(m.legacy for m in members):
+                if all(m.legacy for m in members) and not self.state(line):
                     rows.append(
                         {"line": line, "status": "retired", "ok": True, "target": None}
                     )
@@ -552,9 +725,14 @@ def _settings(home: Path) -> dict[str, str | None]:
 
 
 def _provider(
-    home: Path, instance: str, driver: str, limit: int | None, now: datetime
+    home: Path,
+    instance: str,
+    driver: str,
+    limit: int | None,
+    now: datetime,
+    record: Callable[[], Record],
 ) -> _Provider:
-    provider = _Provider(instance, limit)
+    provider = _Provider(instance, limit, record)
     try:
         data = _read(home / "caches" / f"{instance}.json")
         if data.get("instanceId") != instance or data.get("driver") != driver:
@@ -588,7 +766,8 @@ class Catalog:
         max_age_hours: int | None = None,
         now: datetime | None = None,
     ):
-        self.now = now or datetime.now(UTC)
+        self.now = now or clock()
+        self._given = now
         self.limit = max_age_hours
         self.home = home or Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
         self.providers: dict[str, _Provider] = {}
@@ -618,7 +797,15 @@ class Catalog:
         if instance not in self.providers:
             driver = self.instances.get(instance)
             if driver:
-                provider = _provider(self.home, instance, driver, self.limit, self.now)
+                provider = _provider(
+                    self.home,
+                    instance,
+                    driver,
+                    self.limit,
+                    # T3 may have looked again since this began, for example during a sync.
+                    self._given or clock(),
+                    lambda: self.record,
+                )
             else:
                 problem = self.problem
                 if not problem:
@@ -631,6 +818,7 @@ class Catalog:
                 provider = _Provider(
                     instance,
                     self.limit,
+                    lambda: self.record,
                     problem=problem,
                 )
             self.providers[instance] = provider
@@ -640,17 +828,79 @@ class Catalog:
         """Every line T3 lists here, retired ones included. None without a readable list."""
         return frozenset(self._get(instance).lines) or None
 
+    @cached_property
+    def record(self) -> Record:
+        """Which version of each line is in use here. Read once, when a line is asked for."""
+        from harness_core import line_versions
+
+        return line_versions.load()
+
+    def again(self) -> Catalog:
+        """The same lists, read once more. For whoever decides something under a lock."""
+        return Catalog(home=self.home, max_age_hours=self.limit)
+
+    def listed(self, instance: str, line: str) -> Listed | None:
+        """What T3 lists of a line. None if it lists nothing, or cannot be read."""
+        provider = self._get(instance)
+        models = provider.lines.get(line)
+        if provider.problem or not models:
+            return None
+        return Listed(tuple(models), provider.checked_at or "")
+
+    def list_trouble(self, instance: str, line: str) -> Report | None:
+        """Why nothing can be concluded from T3's list of a line now, in one sentence."""
+        provider = self._get(instance)
+        if problem := provider.problem:
+            what = f"T3's list for {instance} cannot be used ({problem['code']})."
+            return {"code": problem["code"], "text": f"{what} {problem['hint']}"}
+        if (age := provider.age or 0) > DEFAULT_MAX_AGE_HOURS * 3600:
+            what = f"T3's list for {instance} is {age // 3600} hours old."
+            return {"code": "catalog_stale", "text": f"{what} {_REFRESH}"}
+        if not provider.lines.get(line):
+            return {
+                "code": "line_not_found",
+                "text": f"T3 lists no version of {line} for {instance}.",
+            }
+        return None
+
+    def line_of(self, instance: str, name: str) -> str:
+        """The line that a name stands for here, whichever way somebody asked for it."""
+        return self._get(instance).line_of(name) or model_line(name)
+
+    def current(self, instance: str, model: str) -> str:
+        """The version in effect of a model that was copied from somewhere, not chosen."""
+        key = (instance, self.line_of(instance, model))
+        state = self.record.lines.get(key)
+        if state is None and not self.record.unreadable:
+            return model
+        if state and not state.paused and self._get(instance).problem:
+            # T3's list cannot be read now. The record still says what is in use.
+            if name := state.current(None):
+                return name
+        result = self.resolve(*key)
+        if result["ok"]:
+            return result["target"]["model"]
+        # Never the copied name: it may be the very version that was sent back.
+        raise HarnessError(result["code"])
+
     def usage_limits(self, instance: str) -> Report | None:
         """Return the projected windows for this same command's snapshot."""
         return self._get(instance).usage
 
-    def resolve(self, instance: str, line: str, effort: str | None = None) -> Report:
+    def resolve(
+        self,
+        instance: str,
+        line: str,
+        effort: str | None = None,
+        *,
+        trial: bool = False,
+    ) -> Report:
         if not valid_selector(instance, line, effort):
             return _error(
                 "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."
             )
         provider = self._get(instance)
-        result = provider.choose(line.lower(), effort)
+        result = provider.choose(line.lower(), effort, trial)
         # Share the immutable, sorted choices across failed lookups in this snapshot.
         if not result["ok"] and not provider.problem:
             result["candidates"] = provider.selectors
@@ -660,7 +910,9 @@ class Catalog:
             | {
                 "line": line,
                 "requested_effort": effort,
-                "warnings": provider.warnings + result.get("warnings", []),
+                "warnings": provider.warnings
+                + ([] if provider.problem else self.record.notes())
+                + result.get("warnings", []),
             }
         )
 

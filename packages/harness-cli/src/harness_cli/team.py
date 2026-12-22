@@ -82,6 +82,7 @@ SUGGESTIONS = {
     "incomplete": "Release requires completed work. " + team_gate.CLEAR_CLAIMS,
     "graph_cycle": "Prerequisites form a cycle. Ask the lead to check the affected tasks.",
     "graph_missing": "A prerequisite or task event is missing. Ask the lead to check the affected tasks.",
+    "model_refused": "No version of this thread's model line can be used here now. harness roster resolve INSTANCE/LINE says why and what settles it. An exact model in the project's settings is taken as written.",
     "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
     "not_assigned": "Use team refresh to find your roles. In your own user-started T3 thread, use team take to claim separate work. Never ask the user to relay a task ID.",
     "claim_conflict": "Another task holds this resource. Unrelated work can continue. "

@@ -25,6 +25,7 @@ from harness_core import (
     catalog,
     colophon_tickets,
     gc,
+    line_versions,
     parity,
     paths,
     proof_plan,
@@ -502,6 +503,30 @@ def run_sync_check() -> Check:
         )
     return Check(
         "t3", code, "ok", f"The last sync of model runs was {age} ago.", note=True
+    )
+
+
+def line_versions_check() -> Check:
+    """Tell when a person has to look after the record of the model versions in use."""
+    record = line_versions.load()
+    code = "t3.line_versions"
+    if notes := record.notes():
+        remedy = (
+            line_versions.REBUILD if record.unreadable else "harness roster upgrade"
+        )
+        return Check("t3", code, "you", " ".join(notes), f"Run {remedy}.")
+    paused = {k: s.why_paused() for k, s in record.lines.items() if s.paused}
+    if paused:
+        text = " ".join(f"{'/'.join(key)}: {why}" for key, why in paused.items())
+        return Check("t3", code, "you", text, "harness roster versions shows the rest.")
+    snapshot = catalog.Catalog()
+    tried = [k for k, s in record.lines.items() if s.trial(snapshot.listed(*k))]
+    return Check(
+        "t3",
+        code,
+        "ok",
+        f"Versions in use are recorded for {len(record.lines)} model lines, {len(tried)} new on trial.",
+        note=True,
     )
 
 
@@ -1359,6 +1384,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.append(run_sync_check())
         result.checks.append(run_names_check())
+        result.checks.append(line_versions_check())
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )

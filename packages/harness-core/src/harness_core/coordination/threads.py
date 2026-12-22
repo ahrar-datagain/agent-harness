@@ -10,7 +10,8 @@ import json
 import os
 import shlex
 
-from harness_core import files
+from harness_core import catalog, files
+from harness_core.errors import HarnessError
 
 from . import delivery, focus, updates
 from .store import (
@@ -250,7 +251,18 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
         if "model" not in target and target.get(
             "providerInstanceId", host.get("provider")
         ) == host.get("provider"):
-            target["model"] = host.get("model")
+            # Copied from the launching thread, which may still run an earlier version.
+            instance, copied = host.get("provider"), host.get("model")
+            try:
+                target["model"] = (
+                    catalog.Catalog().current(instance, copied)
+                    if instance and copied
+                    else copied
+                )
+            except HarnessError:
+                # The record knows this line, and none of its versions can be used. The
+                # copied one may be the very version that was sent back.
+                raise HarnessError("team_model_refused") from None
         target.setdefault("providerInstanceId", host.get("provider"))
         require(
             target.get("providerInstanceId") and target.get("model"), "single_target"

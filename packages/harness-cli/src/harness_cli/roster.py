@@ -59,7 +59,20 @@ def _line(row: Report) -> str:
     if row["effort_option"]:
         effort = f"{row['effort_option']} [{', '.join(row['efforts'])}]"
     default = " (default)" if row["is_default"] else ""
-    return f"{row['line']} → {row['target']['model']}{default} · {effort}"
+    return (
+        f"{row['line']} → {row['target']['model']}{default}{_version(row)} · {effort}"
+    )
+
+
+def _version(row: Report) -> str:
+    """Only what differs from the plain case of one version, in use and not pinned."""
+    version = row.get("version")
+    if not version:
+        return ""
+    if row["matched_via"] == "trial":
+        return f" (on trial, {version['in_use']} is in use)"
+    pinned = " (pinned)" if version["pinned"] else ""
+    return pinned + (f" ({version['trial']} is on trial)" if version["trial"] else "")
 
 
 def _facts(row: Report) -> None:
@@ -105,7 +118,7 @@ def _advice(result: Report) -> None:
             else "Excluded"
         )
         detail = (
-            entry["target"]["model"]
+            entry["target"]["model"] + _version(entry)
             if entry["ok"]
             else f"{entry['code']} · {entry['hint']}"
         )

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from harness_cli import main, team_hooks
-from harness_core import files, paths
+from harness_core import catalog, files, paths
 from harness_core.coordination import (
     commands,
     delivery,
@@ -727,6 +727,73 @@ def test_native_tool_forms_and_receipt_recovery(
     assert roster["tasks"][1]["owner_thread"] == name
     assert roster["tasks"][2]["pending_host"] == "unconfirmed"
     assert roster["tasks"][2]["next"] == "reconcile_launch"
+
+
+@pytest.mark.parametrize("written", [None, "chosen-1"])
+def test_a_launch_takes_the_version_in_use_only_for_a_copied_model(
+    host: Host, monkeypatch: pytest.MonkeyPatch, written: str | None
+) -> None:
+    asked: list[tuple[str, str]] = []
+
+    def current(_self: catalog.Catalog, instance: str, model: str) -> str:
+        asked.append((instance, model))
+        return "standard-2"
+
+    monkeypatch.setattr(catalog.Catalog, "current", current)
+    host.send(
+        "settings",
+        operator=True,
+        position=host.snapshot()["position"],
+        model_options={"effort": "high"},
+        **({"model": written} if written else {}),
+    )
+    response = intake.route(
+        host.store,
+        LEAD,
+        dict(
+            intent="new",
+            id="one",
+            generation=1,
+            request="request-one",
+            workflow="diagnosis",
+            parent="release",
+            objective="Review bill",
+            done_when="Proof provided",
+        ),
+    )
+    model = response["launch"]["arguments"]["modelSelection"]["model"]
+    assert model == (written or "standard-2")
+    assert asked == ([] if written else [("native", "standard")])
+
+
+def test_a_launch_never_copies_a_model_that_the_record_refuses(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def current(_self: catalog.Catalog, _instance: str, _model: str) -> str:
+        raise HarnessError("line_versions_sent_back")
+
+    monkeypatch.setattr(catalog.Catalog, "current", current)
+    host.send(
+        "settings",
+        operator=True,
+        position=host.snapshot()["position"],
+        model_options={"effort": "high"},
+    )
+    response = intake.route(
+        host.store,
+        LEAD,
+        dict(
+            intent="new",
+            id="one",
+            generation=1,
+            request="request-one",
+            workflow="diagnosis",
+            parent="release",
+            objective="Review bill",
+            done_when="Proof provided",
+        ),
+    )
+    assert response["pending"] == "model_refused" and "launch" not in response
 
 
 def test_durable_goal_budget_unavailable_and_resolved_target(
