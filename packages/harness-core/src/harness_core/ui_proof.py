@@ -1053,13 +1053,16 @@ def analyze_ui_impact(
 _ROUTES_IN_A_WORD: Final = 100
 
 
-def capture_command(pages: Sequence[Mapping[str, Any]], base_url: str) -> str:
+def capture_command(
+    pages: Sequence[Mapping[str, Any]], base_url: str, files: Sequence[str]
+) -> str:
     """The one capture that shows all of these pages, which are of one repository.
 
     `pages` are `affected_routes` of `analyze_ui_impact`. A gate reads the newest capture
     only, so every page is named, however many there are, and so is the repository: a
     capture of another one is not looked at. Of a route with a part to fill in, such as
-    `/orders/[id]`, the person names a page.
+    `/orders/[id]`, the person names a page. `files` are the changed files: the capture
+    is for the tree they make, as the gate's question is.
     """
     said = [
         f"<a page of {page['route']}>" if page["dynamic"] else str(page["route"])
@@ -1073,6 +1076,7 @@ def capture_command(pages: Sequence[Mapping[str, Any]], base_url: str) -> str:
         [
             *("harness", "ui", "capture", f"--repo={pages[0]['repo']}"),
             *(f"--url={base_url}", *(f"--routes={word}" for word in words)),
+            *("--", *files),
         ]
     )
 
@@ -2014,9 +2018,28 @@ def _route_to_slug(route: str, index: int = 0) -> str:
 
 
 def _resolve_repo_for_capture(
-    workspace: Path, repo_filter: str = ""
+    workspace: Path, repo_filter: str = "", files: Sequence[str] = ()
 ) -> tuple[Path, str]:
+    """The repository a capture is recorded for, and its key.
+
+    It is the one that is named, or else the one the screens among `files` lie in: a
+    gate looks only at captures of the repository it judges. Screens in several are
+    refused, since a capture is recorded for one. Where no file says it, it is the first
+    repository with a frontend.
+    """
     ws = workspace.resolve()
+    screens = [f for f in files if f.endswith(_UI_EXTENSIONS) or (ws / f).is_dir()]
+    if screens and not repo_filter:
+        own = receipts.files_by_repository(ws, screens).keys() - {""}
+        if len(own) > 1:
+            raise HarnessError(
+                "ui_files_in_several_repositories",
+                detail={
+                    "count": len(own),
+                    "hint": "one_capture_for_each_with_--repo",
+                },
+            )
+        repo_filter = "".join(own)
     repos = radar.discover_repos(ws)
     if repo_filter:
         for r in repos:
@@ -2173,10 +2196,10 @@ def capture_visual_proof(
         eff_spec_storage = str(ssp.resolve())
 
     # Compute git tree fingerprint on target repo (include dirty UI files when none explicitly passed)
-    target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter=repo_filter)
     fp_targets = list(raw_paths)
     if not fp_targets and impact is not None:
         fp_targets = list(cast(list[str], impact.get("ui_files_changed", [])))
+    target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter, fp_targets)
     if not fp_targets:
         st = radar.git_repo_status(target_repo, target_repo)
         prefix = (
@@ -2457,7 +2480,7 @@ def attach_visual_proof(
     else:
         vp_label = f"{main_w}x{main_h}"
 
-    target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter=repo_filter)
+    target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter, raw_paths)
     fp_targets = list(raw_paths)
     if not fp_targets:
         st = radar.git_repo_status(target_repo, target_repo)
@@ -2686,7 +2709,10 @@ def evaluate_visual_gate(
     req_spec_routes = [r for r in default_routes if r in route_specs_cfg]
     pages = cast(list[dict[str, Any]], impact["affected_routes"])
     base_hint = policy.base_url or "http://localhost:3000"
-    capture_cmd = capture_command(pages, base_hint) if pages else ""
+    # What is committed at `ref` is the same tree whichever of its files is named. What is
+    # not committed yet is part of the tree only where it is named.
+    judged = ui_changed[:1] if ref else changed_files
+    capture_cmd = capture_command(pages, base_hint, judged) if pages else ""
 
     valid_receipt: dict[str, Any] | None = None
     reasons: list[str] = []

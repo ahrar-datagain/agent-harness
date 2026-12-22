@@ -1779,7 +1779,7 @@ def build_consult_packet(
                     by_repo.setdefault(str(page["repo"]), []).append(page)
                 base = str(ui_impact["policy"]["base_url"]) or "<base-url>"
                 captures = " and ".join(
-                    f"`{ui_proof.capture_command(pages, base)}`"
+                    f"`{ui_proof.capture_command(pages, base, targets)}`"
                     for _, pages in sorted(by_repo.items())
                 )
                 _add_line(

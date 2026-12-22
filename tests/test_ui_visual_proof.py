@@ -2166,6 +2166,56 @@ def _a_browser_that_shows_every_page(
     return 0, json.dumps({"results": results}), ""
 
 
+@pytest.fixture
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Two repositories with screens, `admin` first, where proof of screens is required."""
+    for name in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+    ws = tmp_path / "box"
+    _pages(ws / "admin", ["/other"])
+    (ws / ".harness.toml").write_text("[ui]\nrequire_visual_proof = true\n")
+
+    def ready(*_given: Any, **_named: Any) -> dict[str, Any]:
+        found = dict.fromkeys(("playwright_module", "chrome_executable", "node"), "")
+        return {**found, "ready": True}
+
+    monkeypatch.setattr(ui_proof, "probe_browser_runtime", ready)
+    monkeypatch.setattr(ui_proof, "_run_capture", _a_browser_that_shows_every_page)
+    monkeypatch.chdir(ws)
+    return ws
+
+
+def _gate(ws: Path, changed: list[str], ref: str = "") -> dict[str, Any]:
+    """The gate about these files of `web`, as they lie there or as they are at `ref`."""
+    tree = (
+        _git(ws / "web", "rev-parse", f"{ref}^{{tree}}")
+        if ref
+        else receipts.compute_tree_fingerprint(ws, changed).repo_trees["web"]
+    )
+    return ui_proof.evaluate_visual_gate(
+        paths.resolve(),
+        ws,
+        repo_key="web",
+        tree_sha=tree,
+        changed_files=changed,
+        ref=ref,
+    )
+
+
+def _capture_as_printed(refused: dict[str, Any]) -> int:
+    """Run the one capture this refusal names, with a page for each part to fill in."""
+    assert not refused["ok"]
+    lines = [*refused["reasons"], *(i["fix"] for i in refused["visual_issues"])]
+    (command,) = {
+        named
+        for line in lines
+        for named in re.findall(r"`(harness ui capture [^`]+)`", line)
+    }
+    command = re.sub(r"<a page of [^>]*/\[id\][^>]*>", "/orders/42", command)
+    command = re.sub(r"<a page of [^>]*>", "/teams/blue/edit", command)
+    return harness_cli.main(shlex.split(command)[1:])
+
+
 @pytest.mark.parametrize(
     "routes",
     [
@@ -2178,47 +2228,63 @@ def _a_browser_that_shows_every_page(
     ids=["one", "eight", "many", "with a part to fill in", "only such"],
 )
 def test_the_capture_a_gate_prints_gets_through_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routes: list[str]
+    box: Path, routes: list[str]
 ) -> None:
-    """Two repositories with screens. The one the pages are in comes second."""
-    for name in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
-        monkeypatch.setenv(name, str(tmp_path / name.lower()))
-    cfg = paths.resolve()
-    ws = tmp_path / "box"
-    _pages(ws / "admin", ["/other"])
-    changed = _pages(ws / "web", routes)
-    (ws / ".harness.toml").write_text("[ui]\nrequire_visual_proof = true\n")
-    monkeypatch.chdir(ws)
-    tree = receipts.compute_tree_fingerprint(ws, changed).repo_trees["web"]
-
-    def gate() -> dict[str, Any]:
-        return ui_proof.evaluate_visual_gate(
-            cfg, ws, repo_key="web", tree_sha=tree, changed_files=changed
-        )
-
-    refused = gate()
-    assert not refused["ok"]
-    printed = {
-        command
-        for line in [
-            *refused["reasons"],
-            *(issue["fix"] for issue in refused["visual_issues"]),
-        ]
-        for command in re.findall(r"`(harness ui capture [^`]+)`", line)
-    }
-    (command,) = printed
-    typed = shlex.split(re.sub(r"<a page of [^>]*/\[id\][^>]*>", "/orders/42", command))
-    typed = [re.sub(r"<a page of [^>]*>", "/teams/blue/edit", word) for word in typed]
-
-    def ready(*_given: Any, **_named: Any) -> dict[str, Any]:
-        found = dict.fromkeys(("playwright_module", "chrome_executable", "node"), "")
-        return {**found, "ready": True}
-
-    monkeypatch.setattr(ui_proof, "probe_browser_runtime", ready)
-    monkeypatch.setattr(ui_proof, "_run_capture", _a_browser_that_shows_every_page)
-    assert harness_cli.main(typed[1:]) == 0
-    passed = gate()
+    changed = _pages(box / "web", routes)
+    assert _capture_as_printed(_gate(box, changed)) == 0
+    passed = _gate(box, changed)
     assert passed["ok"], passed["reasons"]
+
+
+@pytest.mark.parametrize("landing", [False, True], ids=["before the commit", "landing"])
+def test_the_capture_is_for_the_tree_the_gate_asks_about(
+    box: Path, landing: bool
+) -> None:
+    """The change has a file that is no screen, and somebody else's screen lies beside it."""
+    changed = [*_pages(box / "web", ["/one"]), "web/server.py"]
+    _pages(box / "web", ["/theirs"])
+    (box / changed[0]).write_text("export default function Page() { return 1 }\n")
+    (box / changed[1]).write_text("served = 1\n")
+    ref = ""
+    if landing:
+        _git(box / "web", "add", "app/one/page.tsx", "server.py")
+        _git(box / "web", "commit", "-q", "-m", "the change")
+        ref = _git(box / "web", "rev-parse", "HEAD")
+    (box / "web/app/theirs/page.tsx").write_text("export default () => 2\n")
+    assert _capture_as_printed(_gate(box, changed, ref)) == 0
+    passed = _gate(box, changed, ref)
+    assert passed["ok"], passed["reasons"]
+
+
+def test_a_capture_is_recorded_for_the_repository_its_pages_are_in(
+    box: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changed = _pages(box / "web", ["/one"])
+    auto = ["ui", "capture", "--url", "http://localhost:3000", "--auto-routes"]
+
+    def bound_to() -> str:
+        rec = receipts.latest_visual_receipt(paths.resolve(), box)
+        assert rec and rec["ok"]
+        return str(rec["repo"])
+
+    (box / changed[0]).write_text("export default function Page() { return 1 }\n")
+    assert harness_cli.main(auto) == 0
+    assert bound_to() == "web" and _gate(box, changed)["ok"]
+    # The files that are given say it as well, also where the routes are typed.
+    typed = ["ui", "capture", "--url", "http://localhost:3000", "--routes=/one"]
+    assert harness_cli.main([*typed, "--", *changed, "admin/server.py"]) == 0
+    assert bound_to() == "web"
+    # Changed screens in both: nothing is captured until one is named.
+    (box / "admin/app/other/page.tsx").write_text("export default () => 1\n")
+    capsys.readouterr()
+    assert harness_cli.main(auto) == 1
+    assert (
+        "error code=ui_files_in_several_repositories count=2"
+        " hint=one_capture_for_each_with_--repo\n"
+    ) in capsys.readouterr().err
+    for name in ("admin", "web"):
+        assert harness_cli.main([*auto, "--repo", name]) == 0
+        assert bound_to() == name
 
 
 @pytest.mark.usefixtures("review_catalog")
@@ -2238,10 +2304,12 @@ def test_a_brief_asks_for_one_capture_in_each_repository(tmp_path: Path) -> None
         line for line in packet["brief"].splitlines() if "MISSING VISUAL PROOF" in line
     ]
     pages = ",".join(f"/page-{n}" for n in range(8))
+    files = shlex.join(sorted(changed))
     assert (
         "Ask the author to run `harness ui capture --repo=admin '--url=<base-url>'"
-        " '--routes=/teams,<a page of /teams/[name]>'` and `harness ui capture"
-        f" --repo=web '--url=<base-url>' --routes={pages}` before sign-off."
+        f" '--routes=/teams,<a page of /teams/[name]>' -- {files}` and `harness ui"
+        f" capture --repo=web '--url=<base-url>' --routes={pages} -- {files}` before"
+        " sign-off."
     ) in line
     # The sentence is short all the same.
     assert "(/page-0, /page-1, /page-2, /page-3, /page-4, /page-5 and 3 more)" in line
@@ -2257,7 +2325,7 @@ def test_a_capture_of_very_many_pages_is_still_a_command_a_shell_takes(
 
     def runs() -> int:
         """The exit status of a real program that is started with these words."""
-        typed = ui_proof.capture_command(pages, "http://localhost:3000")
+        typed = ui_proof.capture_command(pages, "http://localhost:3000", ["web/a.tsx"])
         assert typed.count("/section") == len(pages)
         assert typed.startswith("harness ")
         return subprocess.run(
