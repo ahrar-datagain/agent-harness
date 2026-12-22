@@ -1144,16 +1144,29 @@ def test_effective_settings_in_subfolder_of_another_repository(repo: Path) -> No
     _init(member)
     (group / "t3.json").write_text("{}")
     settings = group / ".harness.toml"
-    settings.write_text("[verify]\n")
+    required = '[verify.mappings]\n"api/service.py" = ["api/other.py"]\n'
+    settings.write_text(required)
     git(repo, "add", "--", ":(literal)member [group]/.harness.toml")
     git(repo, "commit", "-qm", "record group settings")
     assert workspace_policy.location(member).path == settings
-    assert _reason(member, _run(member)) == ""
-    settings.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    # An unprefixed entry only applies at the group root.
+    unrelated = '"service.py" = ["other.py"]\n'
+    settings.write_text(required + unrelated)
+    complete = _run(member)
+    assert complete["steps"][-1]["command"][-3:] == [
+        "--",
+        "other.py",
+        "test_service.py",
+    ]
+    assert _reason(member, complete) == ""
+    # Remove only the member's requirement, leaving the group entry in place.
+    settings.write_text("[verify.mappings]\n" + unrelated)
     assert git(member, "status", "--porcelain") == b""
     row = _run(member)
+    assert row["steps"][-1]["command"][-2:] == ["--", "test_service.py"]
     proof = proof_plan.describe(_reason(member, row), row)
     assert proof["grade"] == "surroundings" and settings.name in proof["paths"]
+    assert "other.py" in proof["message"]
     assert "commit or revert" in proof["message"].lower()
     assert "harness work verify --no-cache" in proof["message"]
 
