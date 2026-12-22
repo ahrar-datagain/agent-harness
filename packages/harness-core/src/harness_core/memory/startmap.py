@@ -380,3 +380,6 @@ def follow(
         return None, exc.code
     except sqlite3.Error:
         return None, "memory_cache_failed"
+    except OSError:
+        # A full disk, or a folder that may not be written in.
+        return None, "memory_map_unwritable"

@@ -1,6 +1,7 @@
 """The generated start map: what it says, how much it may say, and that it never costs a hand-written file.
 Every note and name here is synthetic."""
 
+import errno
 import os
 from pathlib import Path
 
@@ -280,6 +281,21 @@ def test_a_note_is_recorded_even_if_the_map_cannot_follow(
     newer = write.Draft("cache-rule-2", "Keep the cache on the fast disk", "feedback")
     done = write.add(config, store, newer, OPTED, replaces="cache-rule")
     assert done.archived is not None and done.map_failed == "memory_map_unwritable"
+
+
+def test_a_note_is_recorded_even_if_the_disk_has_no_room_for_the_map(
+    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (store.real / "MEMORY.md").write_text(HAND)
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(archive, "swap_in", full)
+    draft = write.Draft("cache-rule", "Keep the cache outside", "feedback")
+    done = write.add(config, store, draft, OPTED)
+    assert done.path.is_file() and done.map_failed == "memory_map_unwritable"
+    assert (store.real / "MEMORY.md").read_text() == HAND
     assert (store.real / "MEMORY.md").is_symlink()
 
 
