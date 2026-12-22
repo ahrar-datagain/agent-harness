@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -230,10 +231,9 @@ def test_a_preview_says_what_each_placement_would_get_and_changes_nothing(
     assert "Claude Code / example  would move to the installed release" in out
     assert "Claude Code / second  would move to the installed release" in out
     if sys.platform == "linux":
-        # The same bytes as the release: the folder stays, only its record changes.
         assert (
-            "Antigravity / example  would be recorded as coming from the installed release: "
-            "its files already match"
+            "Antigravity / example  would move to the installed release. "
+            "Agents read the same files."
         ) in out
         assert "Antigravity / second  would move to the installed release" in out
     assert "Nothing was changed." in out
@@ -245,10 +245,7 @@ def test_a_preview_says_what_each_placement_would_get_and_changes_nothing(
     document = json.loads(out)
     assert code == 0 and document["schema"] == "agent-harness/skill-move/1"
     assert (document["direction"], document["dry_run"]) == ("move", True)
-    assert {step["action"] for step in document["steps"]} <= {
-        "would_move",
-        "would_record",
-    }
+    assert {step["action"] for step in document["steps"]} == {"would_move"}
     assert document["open"] == {"count": 0, "oldest": None}
     assert surface(home / ".claude", home / ".gemini", *state_folders()[:2]) == before
 
@@ -902,7 +899,6 @@ def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
             patch.setattr(placing, "publish", stopped)
             assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 1
     else:
-        # Open: links exchanged, the copy that matched recorded in both folders.
         assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
     if stop in ("going_back", "back_but_for_the_record"):
         real = swap.exchange_back
@@ -982,3 +978,79 @@ def test_a_link_the_older_build_points_elsewhere_while_its_move_is_stopped_is_le
     assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
     assert run(capsys, "skills", "move", "--undo", "--all")[0] == 0
     assert surface(folder) == before
+
+
+def edited_checkout(tmp_path: Path) -> None:
+    """The first skill, the same everywhere until now, gets another text in the checkout."""
+    root = tmp_path / "checkout"
+    text = root / "skills/example/SKILL.md"
+    text.write_text(text.read_text() + "Changed in the checkout after the move.\n")
+    raw = skills.build_manifest(root, harness_version=version("harness-core"))
+    (root / "skills/manifest.json").write_bytes(raw)
+
+
+@needs_copy
+@pytest.mark.parametrize("build", ["installed", "same_code"])
+def test_an_older_build_never_replaces_an_open_copy_that_equalled_the_release(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], build: str
+) -> None:
+    """It reads only the checkout's records. While a move is open none of them may name what stands there."""
+    launcher = real_launcher()
+    if build == "installed":
+        if launcher is None:
+            pytest.skip("No managed installed build on this machine.")
+        if older(launcher, tmp_path, "skills", "move", "--help")[0] == 0:
+            pytest.skip("The installed build already knows the move.")
+    agent(home, "agy")
+    from_checkout(capsys)
+    release(tmp_path, REV_A)
+    folder = folders(home)["antigravity"]
+    live, only = folder / "example", ("--home", f"agy={folder}", "--skill", "example")
+    first = live.stat().st_ino
+    assert run(capsys, "skills", "move", *only)[0] == 0
+    before = surface(folder)
+    edited_checkout(tmp_path)
+
+    # The older build knows no scratch launcher: under this home it sees a plain machine.
+    scratch = home / ".local/bin/harness"
+    leads = os.readlink(scratch)
+    scratch.unlink()
+    if build == "installed" and launcher is not None:
+        for argv in (("doctor", "--fix"), ("skills", "install")):
+            _, out = older(launcher, tmp_path, *argv)
+            assert "Changed in the checkout" not in (live / "SKILL.md").read_text(), out
+    else:
+        for argv in (("doctor", "--fix"), ("skills", "install")):
+            run(capsys, *argv)
+    assert surface(folder) == before
+    scratch.symlink_to(leads)
+    code, out, _ = run(capsys, "skills", "move", "--undo", *only)
+    assert code == 0 and "put back as it was." in out
+    assert live.stat().st_ino == first
+
+
+@needs_copy
+def test_a_take_that_was_undone_stays_a_persons_own_through_the_next_release(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Also where the folder held exactly the release's files, so that nothing seemed to change."""
+    agent(home, "agy")
+    pin = release(tmp_path, REV_A)
+    folder = folders(home)["antigravity"]
+    live, only = folder / "second", ("--home", f"agy={folder}", "--skill", "second")
+    shutil.copytree(store_root(pin) / "skills/second", live)
+    first, text = live.stat().st_ino, (live / "SKILL.md").read_text()
+
+    code, out, _ = run(capsys, "skills", "move", "--take", *only, "--dry-run")
+    assert code == 0 and "It holds exactly the installed release's files." in out
+    assert "It is kept whole, also after the move is closed." in out
+    assert run(capsys, "skills", "move", "--take", *only)[0] == 0
+    code, out, _ = run(capsys, "skills", "move", "--undo", *only)
+    assert code == 0 and "put back as it was." in out
+    assert live.stat().st_ino == first
+    assert not receipts(folder, "second")[1].receipt.exists()
+
+    release(tmp_path, REV_B, "Text of the next release.")
+    code, rows = doctor(capsys, "doctor", "--fix")
+    assert code == 3 and row(rows, "Antigravity / second")["state"] == "you"
+    assert live.stat().st_ino == first and (live / "SKILL.md").read_text() == text

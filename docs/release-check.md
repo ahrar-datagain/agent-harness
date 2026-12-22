@@ -245,7 +245,8 @@ Each placement is one exchange. At every moment the name leads to a complete
 skill: the one from the checkout or the one from the release. The link or
 folder that was there is not deleted. It is kept beside the placement's release
 record until you close the move. A copy whose files already equal the release
-is not touched at all. Only a record is written for it.
+is exchanged too. So nothing that reads the checkout's record, an older harness
+build included, takes the placement for its own while the move is open.
 
 A moved placement is open until you close it. While a placement in an agent's
 folder is open, doctor shows it as `[you]` with a count and the time of the
@@ -324,9 +325,8 @@ It is the same single exchange as any move, so an agent finds the skill at
 every moment. Do not move the old one aside by hand: the skill would be missing
 until something is placed. What stood there is kept whole, `--undo` puts it
 back, and `--close` leaves a folder [where it is kept](#folders-that-are-kept)
-and prints where. The new
-placement has the kind the agent needs. A folder that already holds exactly the
-release's files is only recorded.
+and prints where. The new placement has the kind the agent needs. After an undo
+the old one is somebody's own again, and no later release replaces it.
 
 `--take` needs one `--home` and one `--skill` (`skill_take_unchosen`).
 `--accept-links` never takes, and neither does `harness doctor --fix`.

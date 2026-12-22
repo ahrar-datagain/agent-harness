@@ -114,9 +114,7 @@ def phase(
 
     stopped   the release receipt is prepared and the home still shows the
               object that was there
-    open      moved, and the way back is whole: the displaced object is parked,
-              or one object is named by both receipts (a copy that already
-              matched the release)
+    open      moved, and the way back is whole: the displaced object is parked
     closing   the parked object is being discarded
     undoing   the way back was taken, and what the move had placed is still parked
     conflict  the home shows neither object
@@ -128,8 +126,6 @@ def phase(
     if plan is None:
         if old is None or old.pending is not None:
             return "none"
-        if old.identity == new.identity:
-            return "open" if obj == new.identity else "conflict"
         return "leftover" if obj == new.identity else "none"
     if plan.old is None or plan.previous_pin is not None:
         return "none"

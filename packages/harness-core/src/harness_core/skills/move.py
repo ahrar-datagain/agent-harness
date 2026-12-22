@@ -36,7 +36,7 @@ from harness_core import files
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 
-from . import bundle, install, manifest, ownership, placements, presence, tree
+from . import bundle, install, ownership, placements, presence, tree
 from .ownership import Destination, Identity, Receipt, identify
 from .placements import EQUAL, Match, Phase, Placement, Record, standing
 from .report import Home
@@ -51,9 +51,6 @@ LOCK_WAIT_S = 5.0
 type Direction = Literal["move", "undo", "close"]
 type Action = Literal[
     "moved",
-    "recorded",
-    # Taken without an exchange: a folder nobody recorded that already holds the release's files.
-    "adopted",
     "undone",
     # A move whose placement was replaced: its record goes, and what is there stays.
     "given_up",
@@ -62,8 +59,6 @@ type Action = Literal[
     "refused",
     "failed",
     "would_move",
-    "would_record",
-    "would_adopt",
     "would_undo",
     "would_give_up",
     "would_close",
@@ -229,8 +224,7 @@ class _Facts:
 
 def _way_out(dest: Destination, present: bool, new: Receipt | None) -> Out:
     if new is None or new.pending is None:
-        # Only a record was written.
-        return "drop"
+        raise HarnessError("skill_pending_conflict")
     if new.pending.quarantine is not None:
         return "ending"
     if install.kept(dest, new) != "displaced":
@@ -356,17 +350,15 @@ class _Run:
             go, reason = decision
             if not go:
                 return _step(row, "refused" if reason else "none", reason, facts.now)
-            if direction == "move" and self.taken(facts):
-                found = self.about(row, folder, obj)
-                action = self.accept(old_dest, new_dest, obj, old, name)
-                return replace(_step(row, action, None, facts.now), found=found)
             if direction == "move":
-                return _step(
-                    row, self.forward(new_dest, obj, new, name), None, facts.now
-                )
+                found = self.about(row, folder, obj) if self.taken(facts) else None
+                self.forward(new_dest, obj, new, name, taken=found is not None)
+                return replace(_step(row, "moved", None, facts.now), found=found)
+            if new is None:
+                raise HarnessError("skill_pending_conflict")
             found = None
             if direction == "undo":
-                backup = self.backward(new_dest, new)
+                backup = install.revert(new_dest, new)
             else:
                 found = self.edited(row, folder)
                 backup = self.finish(old_dest, new_dest, obj, old, new)
@@ -440,47 +432,35 @@ class _Run:
             tuple(path for path in rows if path not in there),
         )
 
-    def accept(
+    def forward(
         self,
-        old_dest: Destination,
         dest: Destination,
         obj: Identity | None,
-        old: Receipt | None,
+        new: Receipt | None,
         name: str,
-    ) -> Action:
-        """Give the place of an object no receipt names to the release, and keep that object whole."""
+        *,
+        taken: bool,
+    ) -> None:
+        """The one exchange, and nothing after it: what it displaced stays parked.
+
+        Every placement goes through it, a copy that holds the release's files
+        already as well. Then the record and the folder say the same to every
+        build that reads them: the folder a checkout's record names is not in
+        its place while the move is open.
+        """
         spec = self.reference.manifest
-        if spec is None or obj is None or self.take is None:
+        if spec is None or obj is None:
             raise HarnessError("skill_source_invalid")
         if name not in spec.skills:
             raise HarnessError("skill_not_shipped")
-        pin = spec.release_id
-        if (
-            obj.mode == self.take == "copy"
-            and obj.copy_id is not None
-            and self.holds(dest.path, obj, pin, spec.skills[name])
-        ):
-            # Nothing is exchanged, so nothing has to come back: the folder is
-            # the one that was there. A receipt of something gone goes with it.
-            self.still()
-            dest.save(Receipt(dest.key, name, obj, pin, 1, None))
-            if old is not None:
-                old_dest.forget()
-            return "adopted"
-        self.exchange(dest, obj, None, self.take, name)
-        return "moved"
-
-    def exchange(
-        self,
-        dest: Destination,
-        obj: Identity,
-        prepared: Receipt | None,
-        mode: str,
-        name: str,
-    ) -> None:
-        """The one exchange, and nothing after it: what it displaced stays parked."""
-        spec = self.reference.manifest
-        assert spec is not None
+        # A settled release receipt here names an object that is gone. It says
+        # nothing about this one, and a way back must not restore it.
+        prepared = new if new is not None and new.pending is not None else None
+        # The kind the placement has, the kind its prepared receipt already
+        # names, or for a taken one the kind its agent needs.
+        mode = prepared.identity.mode if prepared is not None else obj.mode
+        if taken and self.take is not None:
+            mode = self.take
         source = self.store.root(spec.release_id) / "skills" / name
         install.install(
             replace(dest, mode=mode, source=source),
@@ -494,68 +474,13 @@ class _Run:
             settle=False,
         )
 
-    def holds(
-        self, path: Path, obj: Identity, pin: str, rows: tuple[manifest.Entry, ...]
-    ) -> bool:
-        """True if the folder ``obj`` names holds exactly these files, all read through one handle.
-
-        What is recorded afterwards is that object. So the folder compared has
-        to be it, and it has to be the one in its place still.
-        """
-        with tree.directory(path, owned=True) as at:
-            found = os.fstat(at)
-            if (found.st_dev, found.st_ino) != (obj.dev, obj.ino):
-                raise HarnessError("skill_identity_changed")
-            same = self.visit.compare(path, pin, rows, bounded=True, at=at) is None
-        if identify(path) != obj:
-            raise HarnessError("skill_identity_changed")
-        return same
-
-    def forward(
-        self, dest: Destination, obj: Identity | None, new: Receipt | None, name: str
-    ) -> Action:
-        spec = self.reference.manifest
-        if spec is None or obj is None:
-            raise HarnessError("skill_source_invalid")
-        if name not in spec.skills:
-            raise HarnessError("skill_not_shipped")
-        pin = spec.release_id
-        # A settled release receipt here names an object that is gone. It says
-        # nothing about this one, and a way back must not restore it.
-        prepared = new if new is not None and new.pending is not None else None
-        if (
-            prepared is None
-            and obj.mode == "copy"
-            and self.holds(dest.path, obj, pin, spec.skills[name])
-        ):
-            # The folder an agent reads already holds the release's exact files.
-            # Nothing is exchanged: the release receipt names the same object.
-            if obj.copy_id is None:
-                raise HarnessError(ownership.identity_unavailable())
-            self.still()
-            dest.save(Receipt(dest.key, name, obj, pin, 1, None))
-            return "recorded"
-        # The kind the placement has, or the kind its prepared receipt already names.
-        mode = prepared.identity.mode if prepared is not None else obj.mode
-        self.exchange(dest, obj, prepared, mode, name)
-        return "moved"
-
-    def backward(self, dest: Destination, new: Receipt | None) -> Path | None:
-        """Take a move back. Returns where the folder is kept that it had placed."""
-        if new is None:
-            raise HarnessError("skill_pending_conflict")
-        if new.pending is None:
-            dest.forget()
-            return None
-        return install.revert(dest, new)
-
     def finish(
         self,
         old_dest: Destination,
         dest: Destination,
         obj: Identity | None,
         old: Receipt | None,
-        new: Receipt | None,
+        new: Receipt,
     ) -> Path | None:
         """End a move for good. Returns where the folder it replaced is kept, if it replaced one.
 
@@ -563,8 +488,6 @@ class _Run:
         bundle. Somebody can have written in the folder since, and that is
         judged afterwards, like the text of any settled placement.
         """
-        if new is None:
-            raise HarnessError("skill_pending_conflict")
         backup = None
         if new.pending is not None and obj != new.identity:
             # Its place was taken after the close had begun. What is there stays.
@@ -625,11 +548,9 @@ def _shows(step: Step, row: Placement | None, pin: str | None) -> bool:
         return row.move == "none"
     if row.kind == "missing":
         return False
-    if step.action in ("moved", "recorded"):
+    if step.action == "moved":
         named = row.release_receipt.release_id if row.release_receipt else None
         return row.move == "open" and row.match == "match" and named == pin
-    if step.action == "adopted":
-        return row.release_record in EQUAL and row.match == "match"
     if step.action == "closed":
         return row.move == "none" and row.release_record in EQUAL
     if step.action == "undone":
@@ -754,26 +675,19 @@ def run(
                 steps.append(_step(row, "refused", "skill_not_shipped"))
             elif not go:
                 steps.append(_step(row, "refused" if reason else "none", reason))
-            elif not write and direction == "move" and work.taken(facts):
-                found = work.about(row, folders[row.home], None)
-                stays = found.kind == "folder" and found.same and work.take == "copy"
-                steps.append(
-                    replace(
-                        _step(row, "would_adopt" if stays else "would_move"),
-                        found=found,
-                    )
-                )
             elif not write:
-                same = row.text is None and row.match == "match"
-                would: Action = (
-                    ("would_record" if same and row.move == "none" else "would_move")
-                    if direction == "move"
-                    else _WOULD[_ends(direction, facts)]
-                )
+                # What a person would give up, or what a close would leave behind.
                 found = (
-                    work.edited(row, folders[row.home])
+                    work.about(row, folders[row.home], None)
+                    if direction == "move" and work.taken(facts)
+                    else work.edited(row, folders[row.home])
                     if direction == "close"
                     else None
+                )
+                would: Action = (
+                    "would_move"
+                    if direction == "move"
+                    else _WOULD[_ends(direction, facts)]
                 )
                 steps.append(replace(_step(row, would), found=found))
             else:
@@ -786,15 +700,7 @@ def run(
                     step = replace(_step(row, "failed", _code(failure)), backup=kept)
                 if step is not None:
                     steps.append(step)
-        done = (
-            "moved",
-            "recorded",
-            "adopted",
-            "undone",
-            "given_up",
-            "closed",
-            "failed",
-        )
+        done = ("moved", "undone", "given_up", "closed", "failed")
         if any(step.action in done for step in steps):
             after = listed()
             shown = {(row.home, row.skill): row for row in after.placements}

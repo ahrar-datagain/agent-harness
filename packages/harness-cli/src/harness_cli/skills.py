@@ -407,15 +407,11 @@ _UNMOVED: dict[str, tuple[str, str]] = {
 }
 _MOVED = {
     "moved": "moved to the installed release. Not closed yet.",
-    "recorded": "recorded as coming from the installed release: its files already match. Not closed yet.",
-    "adopted": "recorded as coming from the installed release. The folder is the one that was there, so nothing has to come back.",
     "undone": "put back as it was.",
     "given_up": "its move is given up. What stands there now stays as it is. Run harness doctor for the next step.",
     "closed": "closed. Its way back has ended.",
     "none": "already moved.",
     "would_move": "would move to the installed release.",
-    "would_record": "would be recorded as coming from the installed release: its files already match. The folder is not touched.",
-    "would_adopt": "would be recorded as coming from the installed release. The folder is not touched, so nothing has to come back.",
     "would_undo": "would be put back as it was.",
     "would_give_up": "its move would be given up. What stands there now would stay as it is.",
     "would_close": "would be closed. Its way back would end.",
@@ -2332,7 +2328,7 @@ def _found_words(step: move.Step, found: move.Found, shown: _Shown) -> str:
         what += f" that {'led' if gone else 'leads'} to {shown.path(found.leads)}"
     kept = (
         " It is kept whole, also after the move is closed."
-        if found.kind == "folder" and step.action in ("moved", "would_move")
+        if found.kind == "folder"
         else ""
     )
     if found.reason is not None:

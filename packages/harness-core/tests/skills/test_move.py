@@ -379,45 +379,38 @@ def test_a_way_back_that_stops_half_way_is_finished_by_running_it_again(
 
 
 @needs_copy
-def test_a_copy_that_already_matches_is_recorded_and_never_touched(
+def test_a_copy_that_already_matches_goes_through_the_exchange_like_any_other(
     world: World,
 ) -> None:
+    """Else both records would name the folder, and a build that reads only the older one would replace it."""
     home = world.home("copies", "copy")
     copies_from_checkout(world, home)
     old, new = pair(world, home, "example")
-    folder = shape(home.skills_dir)
-    recorded = shape(old.private)
+    before, recorded = shape(home.skills_dir), shape(old.private)
+    original = (home.skills_dir / "example").lstat().st_ino
 
     result = run(world, home)
     assert done(result) == [
-        ("example", "none", "recorded", None),
-        ("second", "none", "recorded", None),
+        ("example", "none", "moved", None),
+        ("second", "none", "moved", None),
     ]
-    # Not one object in the home changed, and nothing was staged.
-    assert shape(home.skills_dir) == folder and shape(old.private) == recorded
-    assert parked(new) == []
-    assert stands(world, home, "example") == ("open", "current", "current")
-    held, earlier = new.read({}), old.read({})
-    assert held is not None and earlier is not None
-    assert held.identity == earlier.identity and held.release_id == world.pin
+    (stage,) = parked(new)
+    assert stage.lstat().st_ino == original and shape(old.private) == recorded
+    assert stands(world, home, "example") == ("open", "identity_changed", "pending")
     assert result.after.open_moves[0] == 2
 
-    back = run(world, home, direction="undo", names={"example"})
-    assert done(back) == [("example", "open", "undone", None)]
+    only = {"example"}
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "open", "undone", None)
+    ]
     assert new.read({}) is None and shape(old.private) == recorded
     assert stands(world, home, "example") == ("none", "current", "none")
-
-    closed = run(world, home, direction="close")
-    assert done(closed) == [("second", "open", "closed", None)]
-    assert shape(home.skills_dir) == folder
+    assert (home.skills_dir / "example").lstat().st_ino == original
+    assert run(world, home, direction="close", names={"second"}).ok
     assert stands(world, home, "second") == ("none", "none", "current")
-    check = skills.check(
-        world.root,
-        [home],
-        pin=world.pin,
-        state_dir=records(world),
-    )
-    assert [row.state for row in check.rows] == ["foreign", "ok"]
+    assert {k for k in before if "/example" in k} == {
+        k for k in shape(home.skills_dir) if "/example" in k
+    }
 
 
 @needs_copy
@@ -434,11 +427,8 @@ def test_a_copy_that_differs_is_exchanged_and_the_original_folder_comes_back_who
     before = shape(home.skills_dir, old.private)
     original = folder.lstat().st_ino
 
-    result = run(world, home)
-    assert done(result) == [
-        ("example", "none", "moved", None),
-        ("second", "none", "recorded", None),
-    ]
+    result = run(world, home, names={"example"})
+    assert done(result) == [("example", "none", "moved", None)]
     assert folder.lstat().st_ino != original
     assert (folder / "references/note.md").read_bytes() == (
         world.root / "skills/example/references/note.md"
@@ -671,34 +661,6 @@ def test_a_run_reports_what_the_listing_after_it_shows(
     assert not result.ok
 
 
-@needs_copy
-def test_a_matching_copy_that_is_replaced_while_it_is_read_is_not_recorded(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home = world.home("copies", "copy")
-    copies_from_checkout(world, home)
-    folder = home.skills_dir / "example"
-    real = ownership.identify
-    looks = 0
-
-    def identify(path: Path, *, dir_fd: int | None = None) -> ownership.Identity | None:
-        nonlocal looks
-        looks += 1
-        if looks == 2:
-            # The files were compared a moment ago. Somebody puts another folder there.
-            folder.rename(world.base / "aside")
-            folder.mkdir()
-            (folder / "SKILL.md").write_text("somebody else's\n")
-        return real(path, dir_fd=dir_fd)
-
-    monkeypatch.setattr(move, "identify", identify)
-    result = run(world, home, names={"example"})
-    assert looks == 2
-    assert done(result) == [("example", "none", "failed", "skill_identity_changed")]
-    assert pair(world, home, "example")[1].read({}) is None
-    assert (folder / "SKILL.md").read_text() == "somebody else's\n"
-
-
 def test_a_release_receipt_that_cannot_be_read_stops_every_direction_for_its_placement(
     world: World,
 ) -> None:
@@ -904,22 +866,29 @@ def test_a_close_that_had_begun_ends_also_where_the_placement_was_replaced(
 
 
 @needs_copy
-def test_a_recorded_copy_that_was_replaced_is_given_up_and_left(world: World) -> None:
-    """Agents copy an edited skill in by hand. That must not hold up the whole folder."""
+def test_a_moved_copy_that_was_replaced_is_left_until_its_place_is_free(
+    world: World,
+) -> None:
+    """Agents copy an edited skill in by hand. Neither that folder nor the first one is lost."""
     home = world.home("copies", "copy")
     copies_from_checkout(world, home)
     folder, only = home.skills_dir / "example", {"example"}
     _, new = pair(world, home, "example")
+    original = folder.lstat().st_ino
     run(world, home, names=only)
     folder.rename(world.base / "aside")
     folder.mkdir()
     (folder / "SKILL.md").write_text("edited and copied in by hand\n")
     theirs = shape(home.skills_dir)
-    assert stands(world, home, "example")[0] == "conflict"
     assert done(run(world, home, direction="undo", names=only)) == [
-        ("example", "conflict", "given_up", None)
+        ("example", "conflict", "refused", "skill_move_blocked")
     ]
-    assert shape(home.skills_dir) == theirs and new.read({}) is None
+    assert shape(home.skills_dir) == theirs
+    folder.rename(world.base / "theirs")
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "conflict", "undone", None)
+    ]
+    assert folder.lstat().st_ino == original and new.read({}) is None
 
 
 # --- what no receipt names, given to the release by a person ------------------------------------------------------
@@ -1037,13 +1006,14 @@ def test_a_folder_in_a_link_home_is_taken_kept_whole_and_can_come_back(
 
 
 @needs_copy
-def test_a_folder_that_holds_the_releases_files_is_taken_without_an_exchange(
+def test_a_folder_that_holds_the_releases_files_is_taken_by_the_exchange_too(
     world: World,
 ) -> None:
+    """A take that only wrote a record could not be taken back: the next release would replace the folder."""
     home = world.home("copies", "copy")
     copies_from_checkout(world, home)
     folder, only = home.skills_dir / "example", {"example"}
-    old, new = pair(world, home, "example")
+    _, new = pair(world, home, "example")
     # Copied in by hand again: the same files, another folder than the receipt's.
     shutil.copytree(folder, world.base / "again")
     folder.rename(world.base / "aside")
@@ -1052,14 +1022,18 @@ def test_a_folder_that_holds_the_releases_files_is_taken_without_an_exchange(
     before = shape(home.skills_dir)
 
     planned = run(world, home, names=only, take=True, write=False)
-    assert done(planned) == [("example", "none", "would_adopt", None)]
+    assert done(planned) == [("example", "none", "would_move", None)]
+    found = planned.steps[0].found
+    assert found is not None and (found.kind, found.same) == ("folder", True)
     taken = run(world, home, names=only, take=True)
-    assert done(taken) == [("example", "none", "adopted", None)]
-    assert shape(home.skills_dir) == before
-    # It is settled at once: the receipt of the folder that is gone went with it.
-    assert old.read({}) is None and new.read({}) is not None
-    assert stands(world, home, "example") == ("none", "none", "current")
-    assert run(world, home, direction="undo", names=only).steps == ()
+    assert done(taken) == [("example", "none", "moved", None)]
+    assert stands(world, home, "example")[0] == "open"
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "open", "undone", None)
+    ]
+    # The same folder, and nothing says that it is a release's.
+    assert shape(home.skills_dir) == before and new.read({}) is None
+    assert stands(world, home, "example") == ("none", "identity_changed", "none")
 
 
 def test_a_link_that_leads_somewhere_unknown_is_taken_without_being_opened(
@@ -1503,4 +1477,4 @@ def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
             )
             assert thousand[what] == fixed + 1000 * each, (direction, what, thousand)
     # The numbers themselves, so a change in the transaction's cost is seen here.
-    assert (one["move"]["files_hashed"], one["close"]["files_hashed"]) == (4, 3)
+    assert (one["move"]["files_hashed"], one["close"]["files_hashed"]) == (4, 2)
