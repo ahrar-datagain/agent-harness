@@ -201,14 +201,18 @@ def names(raw: object) -> list[str]:
     return sorted(result)
 
 
-def pins(raw: object, meta: Doc) -> str:
+def pins(raw: object, meta: Doc) -> list[object]:
+    """Keep the first occurrence of each scoped team input version."""
     require(type(raw) is list, "pins")
+    unique: dict[decisions.VersionRef, object] = {}
     for p in cast(list[object], raw):
-        ref = decisions.VersionRef.from_dict(p).ref.key
+        version = decisions.VersionRef.from_dict(p)
+        ref = version.ref.key
         require(
             (ref.tenant, ref.project) == (meta["tenant"], meta["project_key"]), "pins"
         )
-    return canonical(raw)
+        unique.setdefault(version, p)
+    return list(unique.values())
 
 
 def resources(meta: Doc, task: str, seq: int, items: object) -> list[str]:

@@ -177,6 +177,10 @@ class Change(View):
                 UNION ALL SELECT 1 FROM tasks WHERE id=? AND reviewer=?""",
                 (target, self.actor, target, self.actor),
             ).fetchone()
+        if "pins" in doc:
+            # Bind replay to the full request above. Only the stored event
+            # and task share the normalized inputs, never the caller's dict.
+            doc = {**doc, "pins": pins(doc["pins"], m)}
         params = (
             self.effective_now,
             self.actor,
@@ -634,7 +638,7 @@ class Change(View):
                 d["done_when"],
                 ticket,
                 deadline(d.get("due")),
-                pins(d.get("pins", []), self.meta),
+                canonical(d.get("pins", [])),
             ),
         )
         if owner:
@@ -734,7 +738,7 @@ class Change(View):
                         (changes["due"], name),
                     )
             if "pins" in d:
-                changes["input_pins"] = pins(d["pins"], self.meta)
+                changes["input_pins"] = canonical(d["pins"])
             require(changes or {"claims", "after", "needs"} & d.keys(), "fields")
             changes["seq"] = seq
             self.db.execute(

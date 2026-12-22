@@ -119,13 +119,17 @@ def when(seconds: int) -> str:
     return datetime.fromtimestamp(seconds, UTC).isoformat()
 
 
-def _input_pins(raw: str) -> list[object]:
-    try:
-        pins: object = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HarnessError("team_pins") from exc
-    require(type(pins) is list, "pins")
-    return cast(list[object], pins)
+# Old writers stored canonical JSON, sometimes repeating the same reference.
+# Reduce those pairs before Python decoding. Keep a bad list visible as a
+# non-object so it cannot silently turn into an empty set of dependencies.
+_PIN_PAIRS = """
+SELECT DISTINCT t.id, j.type, j.value
+  FROM json_each(?) p CROSS JOIN tasks t ON t.id=p.value
+  CROSS JOIN json_each(CASE
+    WHEN NOT json_valid(t.input_pins) THEN '[null]'
+    WHEN json_type(t.input_pins) != 'array' THEN '[null]'
+    ELSE t.input_pins END) j
+"""
 
 
 class View:
@@ -264,7 +268,7 @@ class View:
             if not focus.is_open(t) or (exempt_reported and t["status"] == "reported")
         ]
 
-    def _check_pins(self, pinned: dict[str, str]) -> set[str]:
+    def _check_pins(self, pinned: list[str]) -> set[str]:
         if not pinned:
             return set()
         from harness_core import decisions, leak
@@ -272,9 +276,12 @@ class View:
         # A reference may be pinned on several tasks. Check its current
         # decision exactly once, then propagate gaps through the graph.
         refs: dict[decisions.VersionRef, list[str]] = defaultdict(list)
-        for name, raw in pinned.items():
-            for value in _input_pins(raw):
-                refs[decisions.VersionRef.from_dict(value)].append(name)
+        decoded: dict[str, decisions.VersionRef] = {}
+        for name, kind, value in self.db.execute(_PIN_PAIRS, (canonical(pinned),)):
+            require(kind == "object", "pins")
+            if value not in decoded:
+                decoded[value] = decisions.VersionRef.from_dict(json.loads(value))
+            refs[decoded[value]].append(name)
         if not refs:
             return set()
         conf = self.store.config
@@ -317,7 +324,7 @@ class View:
         cur.row_factory = None
         nodes: dict[str, _Input] = {}
         parents: dict[str, list[str]] = defaultdict(list)
-        pinned: dict[str, str] = {}
+        pinned: list[str] = []
         page = canonical([t["id"] for t in rows])
         for name, version, publication, passed, pins, upstream in cur.execute(
             _INPUTS, {"page": page}
@@ -327,7 +334,7 @@ class View:
             else:
                 nodes[name] = _Input(version, publication, passed)
                 if self.meta["tenant"] and pins != "[]":
-                    pinned[name] = pins
+                    pinned.append(name)
 
         for child, inputs in parents.items():
             for upstream in inputs:
