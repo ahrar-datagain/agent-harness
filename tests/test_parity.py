@@ -682,7 +682,7 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
         assert len(diagnostics) == 1
         warning = diagnostics[0]
         assert warning["paths"] == ["alias", "topic"] and warning["count"] == 2
-        assert warning["message"] == cause
+        assert warning["message"].startswith(cause + ".")
         assert warning["next_command"] == shlex.join(
             ["harness", "radar", "--check", "--workspace", str(repo)]
         )
@@ -724,6 +724,29 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
     assert not topic.exists() and not git(repo, "branch", "--list", "alias", "topic")
     assert (repo / "change").read_text() == "topic\n"
     assert (repo / "unrelated").read_text() == "held"
+
+
+def test_missing_historical_blob_explains_local_prerequisite(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD:a")
+    topic = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    commit(topic, "a", "topic")
+    commit(repo, "a", "upstream")
+    git(repo, "update-ref", LINE, "HEAD")
+    git(repo, "config", "remote.origin.promisor", "true")
+    git(repo, "config", "remote.origin.partialclonefilter", "blob:none")
+    # Keep both checked-out trees intact, with only historical contents absent.
+    (repo / ".git/objects" / old[:2] / old[2:]).rename(tmp_path / "withheld")
+    state = snapshot(cfg, repo)
+    issue = next(i for i in state["issues"] if i["code"] == "parity_patch_unavailable")
+    assert (
+        "historical blobs" in issue["message"]
+        and "complete checkout" in issue["message"]
+    )
+    assert state["complete"] and topic.exists()
 
 
 def test_patch_warning_does_not_hide_changed_refs(
@@ -853,7 +876,9 @@ def test_ancestry_preserves_retirement_facts(
         work=[],
         parity=exact,
     )
-    assert "parity_unknown" in {r["code"] for r in handoff.safe_point(state)["reasons"]}
+    assert "parity_unknown" not in {
+        r["code"] for r in handoff.safe_point(state)["reasons"]
+    }
     for evidence in (full, exact):
         plan = gc.cleanup_worktrees_and_branches(
             ws,
@@ -1033,7 +1058,8 @@ def test_scoped_recheck_cannot_authorize_workspace(
         work=[],
         parity=inventory,
     )
-    assert not handoff.safe_point(state)["safe"]
+    with pytest.raises(HarnessError, match="parity_workspace_evidence_required"):
+        handoff.safe_point(state)
 
 
 def test_recheck_cost_depends_on_reads_not_refs(

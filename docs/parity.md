@@ -13,11 +13,14 @@ reports `topic_comparison="not_requested"`. An unexamined branch has
 `merge_kind="unknown"` and cannot authorize cleanup. A true `complete`
 means the requested inventory succeeded. Run `harness radar --check`
 for the full comparison (`topic_comparison="requested"`). Routine
-cleanup and lead handoff require the full scan. Landing, fast-forward and
-an individual work item's close use `topic_comparison="ancestry"`. They
+cleanup requires the full scan. Lead handoff checks ancestry across the
+whole workspace. Landing, fast-forward and an individual work item's close
+also use `topic_comparison="ancestry"`. They
 check real ancestry, ownership and registrations without computing patch
 IDs. Only a pinned landing can use this level to retire its source and
 independently proven siblings. A patch match never authorizes removal.
+For a held, cherry-picked topic the `leftover` display flag can differ
+between the ancestry and full scans. It affects display lists only.
 
 Each unit scan records the refs and checkout paths it rechecked in the
 repository’s `ref_scope`. Unrelated branch activity can continue while a

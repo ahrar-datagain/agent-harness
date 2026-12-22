@@ -823,13 +823,19 @@ def _scan(
                     if isinstance(exc, UnsafeCheckout):
                         raise
                     unknown = topics
+                    cause = (
+                        exc.code
+                        if isinstance(exc, HarnessError)
+                        else type(exc).__name__
+                    )
                     issue(
                         "patch_unavailable",
                         topic_retry(ws),
                         sorted(unknown),
-                        message=exc.code
-                        if isinstance(exc, HarnessError)
-                        else type(exc).__name__,
+                        message=(
+                            f"{cause}. Patch comparison needs historical blobs locally. "
+                            "If this clone omits them, use a complete checkout before retrying"
+                        ),
                     )
 
         def kind(b: str) -> str:

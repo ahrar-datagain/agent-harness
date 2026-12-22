@@ -104,6 +104,44 @@ def test_check_reads_only(workspace: Path, run: Callable[..., Row]) -> None:
         assert not (config.state / name).exists()
 
 
+def test_handoff_uses_workspace_ancestry(
+    workspace: Path, run: Callable[..., Row]
+) -> None:
+    from harness_core import parity
+
+    init(workspace)
+    git(
+        workspace,
+        "branch",
+        "topic",
+        git(workspace, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other"),
+    )
+    with patch.object(
+        parity, "patch_matches", side_effect=AssertionError("unexpected patch walk")
+    ):
+        result = run("--check", expected=3)
+        assert [r["code"] for r in result["reasons"]] == ["unowned_leftover"]
+        state = handoff.collect_state(
+            paths.resolve(), workspace, radar.current_actor(), full=True
+        )
+    assert state["parity"]["topic_comparison"] == "ancestry"
+    assert handoff.safe_point(state)["reasons"] == result["reasons"]
+
+
+def test_handoff_parity_reason_is_actionable(
+    workspace: Path, run: Callable[..., Row]
+) -> None:
+    init(workspace)
+    git(workspace, "switch", "--detach")
+    git(workspace, "update-ref", "-d", "refs/remotes/origin/main")
+    verdict = run("--check", expected=3)
+    reason = next(r for r in verdict["reasons"] if r["code"] == "parity_not_ready")
+    assert reason["cause"] == "parity_line_missing"
+    assert "remote -v" in reason["next_command"]
+    text = handoff.describe_verdict(verdict)
+    assert "parity_line_missing" in text and "remote -v" in text
+
+
 def test_all_reasons_and_explicit_carry() -> None:
     repo: Row = dict(
         repo="app",

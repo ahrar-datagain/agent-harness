@@ -84,7 +84,7 @@ def safe_point(
     carry: Sequence[str] = (),
 ) -> Row:
     """Evaluate the same collected snapshot for --check and --lead. No I/O."""
-    from harness_core.parity import full_inventory
+    from harness_core.parity import full_inventory, require_workspace
 
     me = state["thread_id"]
     problems: set[tuple[str, str]] = {
@@ -109,6 +109,7 @@ def safe_point(
     for row in state["migrations"]:
         problems.add(("migration_reserved", f"{row['repo']}:{row['revision']}"))
     parity = state["parity"]
+    require_workspace(parity)
     for repo in parity["repos"]:
         for checkout in repo.get("worktrees", []):
             peers.update(checkout["owners"])
@@ -129,11 +130,19 @@ def safe_point(
         for i in parity["issues"]
         if i["code"] not in ("no_repositories", "parity_no_repositories")
     ]
+    failures: list[Row] = []
     if parity["repos"] or issues:
-        if not full_inventory(parity):
+        if not full_inventory(parity, require_patches=False):
             problems.add(("parity_unknown", "workspace"))
         if not parity["ready"] and not issues:
-            problems.add(("parity_not_ready", "workspace"))
+            failures.append(
+                dict(
+                    code="parity_not_ready",
+                    subject="workspace",
+                    cause="missing_readiness_evidence",
+                    next_command="harness doctor --workspace .",
+                )
+            )
     for issue in issues:
         code = str(issue["code"]).removeprefix("parity_")
         repo = issue.get("repo") or "workspace"
@@ -142,7 +151,15 @@ def safe_point(
         elif code in ("ahead", "behind"):
             problems.add((code, repo))
         else:
-            problems.add(("parity_not_ready", repo))
+            failures.append(
+                dict(
+                    code="parity_not_ready",
+                    subject=repo,
+                    cause=issue["code"],
+                    next_command=issue.get("next_command")
+                    or "harness doctor --workspace .",
+                )
+            )
     for repo in parity["repos"]:
         key = repo["repo"]
         source = repo.get("line_source")
@@ -180,8 +197,8 @@ def safe_point(
                 elif owner not in peers:
                     problems.add(("state_changed", key))
     return {
-        "safe": not problems,
-        "reasons": [{"code": c, "subject": s} for c, s in sorted(problems)],
+        "safe": not problems and not failures,
+        "reasons": [{"code": c, "subject": s} for c, s in sorted(problems)] + failures,
         "scope": "local",
         "remote": state.get("remote", []),
     }
@@ -486,7 +503,7 @@ def collect_state(
     facts = read(
         "repositories",
         lambda: parity.leftovers_snapshot(
-            config, ws, now=ts, claims=claims, lease_minutes=lease
+            config, ws, now=ts, claims=claims, lease_minutes=lease, topics="ancestry"
         ),
         {"repos": [], "issues": [], "complete": False, "ready": False},
     )
