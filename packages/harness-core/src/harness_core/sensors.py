@@ -115,20 +115,24 @@ _TS_IO_RE: Final = re.compile(
 )
 
 
-# A command somebody is told to type, and the mark above the function that prints it.
+# A command somebody is told to type, and the mark above the function that prints it. A
+# mark carries one of these words: a test follows each command about an item.
+COMMANDS_ABOUT: Final[tuple[str, ...]] = ("item", "ticket", "reviewer", "run", "record")
 _NAMED_COMMAND: Final = re.compile(r"\bharness (?:work|verify|consult|ui|land) ")
-_COMMAND_MARK: Final = re.compile(r"^\s*# harness: commands-about (\w[\w-]*)", re.M)
+_COMMAND_MARK: Final = re.compile(
+    r"^[ \t]*# harness: commands-about\b[ \t]*(.*?)[ \t]*$", re.M
+)
 
 
 class NamedCommand(NamedTuple):
     """One text of a module that names a `harness` command.
 
     `about` is the word its function carries in `# harness: commands-about <word>`, on
-    the comment lines directly above it, and empty where it carries none. `parts` is the
-    text, with None for each value filled in when it is printed.
+    the comment lines directly above it, and None where it carries no such line. `parts`
+    is the text, with None for each value filled in when it is printed.
     """
 
-    about: str
+    about: str | None
     function: str
     line: int
     parts: tuple[str | None, ...]
@@ -151,7 +155,7 @@ def named_commands(
         above = min(
             [top.lineno, *(d.lineno for d in getattr(top, "decorator_list", ()))]
         )
-        about = ""
+        about = None
         while above > 1 and lines[above - 2].lstrip().startswith("#"):
             above -= 1
             if mark := _COMMAND_MARK.match(lines[above - 1]):
@@ -370,10 +374,22 @@ def _scan_python(
         and re.search(r"(?:^|/)src/harness_[a-z0-9_]+/", rel) is not None
     )
     if "arch.unmarked_command" not in cfg.disabled_rules and not in_test:
+        others = ", ".join(f"`{word}`" for word in COMMANDS_ABOUT[1:])
+        findings.extend(
+            SensorFinding(
+                rule="arch.unmarked_command",
+                path=rel,
+                line=text.count("\n", 0, mark.start()) + 1,
+                message=f"`commands-about {mark[1]}` says nothing a check knows.",
+                fix=f"Use one of the words `{COMMANDS_ABOUT[0]}`, {others}.",
+            )
+            for mark in _COMMAND_MARK.finditer(text)
+            if mark[1] not in COMMANDS_ABOUT
+        )
         # One line for each function, at the first command it names.
         unmarked: dict[str | int, NamedCommand] = {}
         for command in sorted(named_commands(text, tree), key=lambda c: c.line):
-            if not command.about:
+            if command.about is None:
                 unmarked.setdefault(command.function or command.line, command)
         findings.extend(
             SensorFinding(
@@ -381,9 +397,8 @@ def _scan_python(
                 path=rel,
                 line=command.line,
                 message=f"{command.function or 'This'} names a harness command and does not say what it is about.",
-                fix="Put `# harness: commands-about item` on the line above the function, and follow the command in"
-                " tests/test_certification_states.py. For a command about something else: `commands-about ticket`,"
-                " `reviewer` or `run`.",
+                fix=f"Put `# harness: commands-about {COMMANDS_ABOUT[0]}` on the line above the function, and follow the"
+                f" command in tests/test_certification_states.py. For a command about something else, use {others}.",
             )
             for command in unmarked.values()
         )

@@ -40,6 +40,23 @@ def test_a_new_function_that_names_a_command_is_asked_what_it_is_about(
         assert _found(tmp_path, MARKED + NEW.replace("def save(", marked)) == []
 
 
+def test_a_word_that_is_none_of_the_marks_is_named_with_the_ones_that_are(
+    tmp_path: Path,
+) -> None:
+    # The line that asks for a mark names every word, so each of them can be typed.
+    (asked,) = _found(tmp_path, MARKED + NEW)
+    for word in sensors.COMMANDS_ABOUT:
+        assert word in asked.fix
+        assert _found(tmp_path, MARKED.replace("item", word)) == []
+    # A word that is none of them is no answer, above a command or not.
+    for wrong in ("itme", "item, ticket", ""):
+        for below in (MARKED.split("\n", 1)[1], "def quiet() -> None: ...\n"):
+            source = f"# About it.\n# harness: commands-about {wrong}\n{below}"
+            (finding,) = _found(tmp_path, source)
+            assert finding.line == 2 and f"`commands-about {wrong}`" in finding.message
+            assert all(f"`{word}`" in finding.fix for word in sensors.COMMANDS_ABOUT)
+
+
 def test_a_module_without_a_mark_is_asked_nothing(tmp_path: Path) -> None:
     assert _found(tmp_path, NEW) == []
     assert sensors.named_commands(NEW) == ()
