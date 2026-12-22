@@ -4758,13 +4758,16 @@ def open_items_for_thread(
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return []
-        # The statuses are written out as the index `work_active_thread` has them, so
-        # that index answers this.
+        # One look-up in `work_active_thread` for each ID of the thread, so that its closed
+        # items are not walked. That index answers only where the statuses are written out
+        # as it has them. Asked for all IDs in one list, SQLite takes `work_items_thread`
+        # instead, which holds every item the thread ever had.
         rows = conn.execute(
-            """SELECT * FROM work_items
-               WHERE thread_id IN (SELECT value FROM json_each(?))
-                 AND status NOT IN ('done', 'landed', 'closed_unverified')
-               ORDER BY updated_at DESC, id DESC LIMIT ?""",
+            """SELECT w.* FROM json_each(?1) j CROSS JOIN work_items w ON w.id IN (
+                 SELECT id FROM work_items WHERE thread_id=j.value
+                   AND status NOT IN ('done', 'landed', 'closed_unverified')
+                 ORDER BY updated_at DESC, id DESC LIMIT ?2)
+               ORDER BY w.updated_at DESC, w.id DESC LIMIT ?2""",
             (json.dumps(sorted(radar.owner_ids(thread_id))), OPEN_ITEMS_READ + 1),
         ).fetchall()
     return [_row_to_item(row) for row in rows]

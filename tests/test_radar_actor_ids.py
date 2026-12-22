@@ -497,6 +497,86 @@ def test_recover_newest_aliased_item(
     assert work.read_recovery_pointer(aliases, project, "stranger") is None
 
 
+def test_open_items_are_found_without_walking_the_other_items(
+    aliases: paths.HarnessPaths, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work of the look-up follows the open items in the answer, and no others.
+
+    The thread goes by three IDs here. Its items stand under all of them.
+    """
+    from harness_core import work
+
+    names = ["host", "native", "session"]
+    connect = sqlite3.connect
+    asked: list[str] = []
+    steps = 0
+
+    def counted(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+
+        def step() -> int:
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.set_progress_handler(step, 1)
+        db.set_trace_callback(asked.append)
+        return db
+
+    def read() -> tuple[list[str], int, str]:
+        """The items, how many steps they took, and the one statement on them."""
+        nonlocal steps
+        steps = 0
+        asked.clear()
+        with monkeypatch.context() as patched:
+            patched.setattr(sqlite3, "connect", counted)
+            found = work.open_items_for_thread(aliases, project, "host")
+        (statement,) = [line for line in asked if "work_items" in line]
+        return [item["id"] for item in found], steps, statement
+
+    def add(prefix: str, owners: list[str], status: str, first: int) -> None:
+        """1,000 items, newer from one to the next, owned by these in turn."""
+        with work.open_db(aliases, project, write=True) as db:
+            db.execute(
+                """INSERT INTO work_items(id,thread_id,title,status,created_at,updated_at)
+                   SELECT ?1 || value, json_extract(?2, '$[' || (value % ?3) || ']'),
+                          'Item', ?4, 1, ?5 + value
+                     FROM json_each(?6)""",
+                (
+                    prefix,
+                    json.dumps(owners),
+                    len(owners),
+                    status,
+                    first,
+                    json.dumps(list(range(1000))),
+                ),
+            )
+
+    with work.open_db(aliases, project, write=True) as db:
+        db.execute(
+            """INSERT INTO work_items(id,thread_id,title,status,created_at,updated_at)
+               VALUES ('a','host','A','in_progress',1,1),
+                      ('b','session','B','submitted',1,2),
+                      ('c','native','C','landed_awaiting_deployment',1,3)"""
+        )
+    found, few, statement = read()
+    assert found == ["c", "b", "a"]
+    with work.open_db(aliases, project, write=False) as db:
+        plan = [str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + statement)]
+    assert any("work_items USING INDEX work_active_thread (" in at for at in plan)
+    assert not any(at.startswith("SCAN w") for at in plan), plan
+    # Items that are not in the answer cost nothing: closed ones, and those of others.
+    add("closed-", names, "done", 100)
+    add("others-", ["peer"], "in_progress", 100)
+    assert read()[:2] == (found, few)
+    # With more open items than are read, the newest are in the answer, and one more than
+    # can be told apart. For each ID as many are looked at as can be in it.
+    add("open-", names, "in_progress", 100)
+    many, more, _ = read()
+    assert many == [f"open-{n}" for n in range(999, 978, -1)]
+    assert len(many) == work.OPEN_ITEMS_READ + 1 and more < 20 * few
+
+
 def test_watchdog_uses_latest_aliased_pass(
     aliases: paths.HarnessPaths, project: Path
 ) -> None:
