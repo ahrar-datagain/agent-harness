@@ -1,6 +1,7 @@
 """Synthetic files only. No user home, installed settings or shared scratch area."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -274,3 +275,57 @@ def test_bad_temp_permissions_are_rejected_after_cleanup(
         pytest.fail("unsafe permissions accepted")
     assert err.value.code == "file_identity_changed"
     assert not list(tmp_path.glob("example-*"))
+
+
+def test_removal_never_deletes_a_folder_that_took_the_name(tmp_path: Path) -> None:
+    """Swap the folder before each file system call in turn, so no gap between a check and its use is missed."""
+    import os
+    from itertools import count
+
+    from harness_core import fs
+
+    calls = ("open", "stat", "lstat", "scandir", "unlink", "rmdir")
+    refused = 0
+    for turn in count(1):
+        case = tmp_path / str(turn)
+        ours, stranger, aside = case / "run", case / "stranger", case / "aside"
+        (ours / "deep/er").mkdir(parents=True)
+        for file in ("one", "deep/two", "deep/er/three"):
+            (ours / file).write_text("ours")
+        (ours / "link").symlink_to(tmp_path)
+        (stranger / "deep").mkdir(parents=True)
+        for file in ("one", "deep/two"):
+            (stranger / file).write_text("theirs")
+        seen: list[str] = []
+
+        def swapping(name: str, original: Any) -> Any:
+            def call(*args: Any, **kwargs: Any) -> Any:
+                seen.append(name)
+                if len(seen) == turn:
+                    ours.rename(aside)
+                    stranger.rename(ours)
+                return original(*args, **kwargs)
+
+            return call
+
+        with fs.SafeDir.open(case, root=case) as area:
+            expected = area.info("run", directory=True)
+            assert expected is not None
+            with pytest.MonkeyPatch.context() as patched:
+                for name in calls:
+                    patched.setattr(os, name, swapping(name, getattr(os, name)))
+                try:
+                    area.remove_tree("run", expected)
+                    removed = True
+                except HarnessError, OSError:
+                    removed = False
+        if len(seen) < turn:
+            # The removal ended before the swap, so every call has had its turn.
+            assert removed and not ours.exists() and stranger.exists()
+            break
+        assert not removed, f"swap before call {turn}, {seen[turn - 1]}"
+        kept = {p.relative_to(ours).as_posix() for p in ours.rglob("*")}
+        assert kept == {"one", "deep", "deep/two"}, seen[turn - 1]
+        assert (ours / "deep/two").read_text() == "theirs"
+        refused += 1
+    assert refused > 8

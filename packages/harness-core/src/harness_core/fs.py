@@ -109,9 +109,28 @@ class SafeDir:
         os.rmdir(_name(name), dir_fd=self.fd)
 
     def remove_tree(self, name: str, expected: os.stat_result) -> None:
-        self.check_folder(name, expected)
+        """Empty the folder through its own handle. Its name goes last, and only while it is still that folder's.
+
+        A folder that takes the name at any moment keeps its contents. Only an empty one could
+        go with the name, because no call removes a directory by its handle.
+        """
+        from harness_core.skills import tree
+
         _check(shutil.rmtree.avoids_symlink_attacks, self.path / name)
-        shutil.rmtree(_name(name), dir_fd=self.fd)
+        self.check_folder(name, expected)
+        fd = os.open(_name(name), tree.DIR, dir_fd=self.fd)
+        try:
+            _check(os.path.samestat(expected, os.fstat(fd)), self.path / name)
+            with os.scandir(fd) as entries:
+                children = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+            for child, folder in children:
+                if folder:
+                    shutil.rmtree(child, dir_fd=fd)
+                else:
+                    os.unlink(child, dir_fd=fd)
+        finally:
+            os.close(fd)
+        self.remove_empty(name, expected)
 
     def remove_file(
         self, name: str, expected: os.stat_result, *, published: str | None = None
