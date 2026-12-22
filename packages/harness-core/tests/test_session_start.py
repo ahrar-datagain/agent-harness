@@ -349,10 +349,21 @@ def test_deferred_counts_do_not_displace_brief_warnings(tmp_path: Path) -> None:
         and "Scratch warning" in warnings[-1]
     )
     data.update(team_deferred=True, tasks_deferred=True)
-    assert brief() == warnings
+    full = brief()
+    assert "team and task counts not computed" in full[0]
+    assert full[1:] == warnings[1:]
+    data.update(tasks_deferred=False)
+    assert "team count not computed" in brief()[0]
+    data.update(team_deferred=False, tasks_deferred=True)
+    assert "task count not computed" in brief()[0]
+    data.update(team_deferred=True, locks=[])
+    partial = brief()
+    assert "task count not computed" in partial[0] and radar.TEAM_DEFERRED in partial
+    assert partial[-1] == warnings[-1]
     data.update(locks=[], migrations=[])
     lines = brief()
     assert len(lines) == 10
+    assert lines[0] == warnings[0]
     assert "22 unclaimed" in lines[4]
     assert lines[5:7] == [radar.TEAM_DEFERRED, radar.TASKS_DEFERRED]
     assert lines[7:] == warnings[7:]

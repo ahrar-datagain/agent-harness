@@ -1844,9 +1844,14 @@ def build_brief(
             f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old)."
         )
     # A missing count must not evict even a warning that follows its slot.
-    for deferred in (TASKS_DEFERRED, TEAM_DEFERRED):
+    omitted: list[str] = []
+    for name, deferred in (("task", TASKS_DEFERRED), ("team", TEAM_DEFERRED)):
         if len(lines) > 10 and deferred in lines:
             lines.remove(deferred)
+            omitted.append(name)
+    if omitted:
+        counts = "team and task counts" if len(omitted) == 2 else f"{omitted[0]} count"
+        lines[0] = f"{lines[0].removesuffix('.')} ({counts} not computed)."
     return "\n".join(lines[:10]), data
 
 

@@ -654,10 +654,11 @@ requested. Do not edit trust records by hand.
   `harness team receipts` shows the processing and acknowledgement positions.
   A queue receipt remains pending. A lost response stays uncertain until
   the receiver catches up. The client never launches an idle recipient.
-  A ready notice for someone with unfinished work as an owner or reviewer
-  goes ahead of reminders for people whose work had already passed. If
-  a reminder finds no running thread, the relay drops that reminder.
-  It keeps retries for unfinished work and preserves uncertain attempts.
+  Ready notices for the lead, the successor and owners or reviewers of
+  unfinished work go first. If their threads are idle, the relay retries.
+  Topic editors and people whose work has reopened still receive relevant
+  reminders, but the relay drops an idle reminder unless the person also
+  has one of those priority roles. Uncertain attempts remain pending.
   An explicit delivery window returns exit 3 for remaining pages or if
   any target remains queued, deferred or uncertain. Follow `more` to
   drain fresh changes. For `pending`, reconcile the retained receipts.

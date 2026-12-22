@@ -59,11 +59,12 @@ def member(alias: str) -> str:
 
 
 def reminder_only(actor: str) -> str:
-    """A retired edition grants a notice, not priority over unfinished work.
+    """Editors are members. Only the lead, successor and unfinished assignees get priority and idle retries.
 
     Only substitute an internal actor expression or a named parameter.
     """
-    return f"""NOT EXISTS(SELECT 1 FROM tasks t
+    return f"""NOT EXISTS(SELECT 1 FROM project WHERE lead={actor} OR successor={actor})
+        AND NOT EXISTS(SELECT 1 FROM tasks t
         WHERE t.cancelled=0 AND t.settled=0 AND (t.owner={actor} OR t.reviewer={actor}))"""
 
 
