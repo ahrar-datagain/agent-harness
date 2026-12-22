@@ -1757,8 +1757,8 @@ def start_work(
                 """INSERT INTO work_producers(work_id,thread_id,provider,model,role,actor_thread,seen_json)
                    SELECT w.id, w.thread_id, w.provider, '', 'owner', '', '[]' FROM work_items w
                    WHERE w.id=?1 AND w.thread_id NOT IN ('', ?2)
-                     AND NOT EXISTS (SELECT 1 FROM work_producers p WHERE p.work_id=w.id
-                                     AND p.role='owner' AND p.thread_id=w.thread_id)""",
+                     AND NOT EXISTS (SELECT 1 FROM work_producers kept WHERE kept.work_id=w.id
+                                     AND kept.role='owner' AND kept.thread_id=w.thread_id)""",
                 (work_id, actor.thread_id),
             )
             conn.execute(
