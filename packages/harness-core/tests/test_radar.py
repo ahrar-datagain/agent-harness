@@ -73,6 +73,7 @@ def test_claim_collision_release_and_configurable_lease(tmp_path: Path) -> None:
         "lease_minutes": 30,
         "scratch_warn_mb": 128,
         "scratch_cache_seconds": radar.DEFAULT_SCRATCH_CACHE_SECONDS,
+        "session_step_budget": 1_200_000,
         "enabled": True,
         "whispers": True,
     }

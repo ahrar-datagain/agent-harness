@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from harness_core import inbox
+from harness_core import inbox, read_budget
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
@@ -583,7 +583,11 @@ class Store:
                 _upgrade_v4(db, preview=True)
             elif version == 4 and write:
                 _upgrade_v5(db)
-            yield db
+            if write:
+                yield db
+            else:
+                with read_budget.watch(db):
+                    yield db
             db.commit()
         finally:
             db.close()

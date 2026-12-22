@@ -8,11 +8,13 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager, nullcontext
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from harness_core import inbox
+from harness_core import inbox, read_budget
 from harness_core.coordination import store
 from harness_core.coordination.store import Doc, Store, digest, require, session
 from harness_core.errors import HarnessError
@@ -58,6 +60,7 @@ def runtime_stamp() -> str:
         "harness_core.coordination.delivery",
         "harness_guardd.team_gate",
         "harness_core.inbox",
+        "harness_core.read_budget",
         "harness_core.guard.shell",
         "harness_core.guard.ticket_tools",
         "harness_guardd.team_tools",
@@ -426,11 +429,29 @@ def conflict_check(
     return None
 
 
+@contextmanager
+def _notice_batch(
+    config: paths.HarnessPaths, roots: Iterable[Path]
+) -> Generator[list[Callable[[], None]]]:
+    """Keep hints, route registration and bindings behind the complete read."""
+    from harness_core import radar
+
+    pending: list[Callable[[], None]] = []
+    # One process can see overlapping policies. The tightest workspace
+    # allowance applies regardless of which registration was found first.
+    limit = min(radar.session_limit(config, root) for root in roots)
+    with read_budget.scope(limit):
+        yield pending
+    for apply in pending:
+        apply()
+
+
 def _notice(
     s: Store,
     who: str,
     event: str,
     *,
+    pending: list[Callable[[], None]],
     summary: bool = False,
     instance: str,
     guard: bool,
@@ -462,7 +483,7 @@ def _notice(
         task = v.current()
         row = v.one(task) if task else None
         if guard:
-            _remember(s, who, row)
+            pending.append(lambda: _remember(s, who, row))
         greeting = [f"Harness lead generation {v.meta['generation']}."]
         route = ""
         if v.lead and guard and not v.frozen and new_turn:
@@ -713,17 +734,20 @@ def _notice(
                     "The full brief exceeds the inline budget. Read harness team brief before acting."
                 )
         now_clock = v.effective_now
-    # Short write transaction only when hint cursor or route actually advances.
-    with s.open(write=True) as db:
-        v_w = View(s, db, who)
-        if show or cursor != position:
-            db.execute(
-                """INSERT INTO sessions(actor,hinted,last_hint,clock_seen) VALUES(?,?,?,?)
-                    ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint,clock_seen=excluded.clock_seen""",
-                (who, position, signature, now_clock),
-            )
-        if need_route:
-            updates.auto_register(v_w, thread)
+
+    def advance() -> None:
+        with s.open(write=True) as db:
+            v_w = View(s, db, who)
+            if show or cursor != position:
+                db.execute(
+                    """INSERT INTO sessions(actor,hinted,last_hint,clock_seen) VALUES(?,?,?,?)
+                        ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint,clock_seen=excluded.clock_seen""",
+                    (who, position, signature, now_clock),
+                )
+            if need_route:
+                updates.auto_register(v_w, thread)
+
+    pending.append(advance)
     if not show:
         return route
     return " ".join(greeting)
@@ -769,7 +793,15 @@ def before(
             )
 
 
-def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
+def handle(
+    s: Store,
+    event: Doc,
+    policy: Doc,
+    provider: str,
+    kind: str,
+    *,
+    pending: list[Callable[[], None]] | None = None,
+) -> Doc:
     from harness_core import files
 
     acp = provider == "antigravity"
@@ -837,20 +869,30 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             ).fetchone():
                 return {}
     if kind != "PreToolUse":
-        return inbox.context(
-            kind,
-            acp,
-            _notice(
-                s,
-                who,
-                kind,
-                summary=policy["context"] == "summary",
-                instance=policy["instance"],
-                guard=mode in ("guard", "conflict"),
-                new_turn=kind in ("SessionStart", "UserPromptSubmit")
-                or (kind == "PreInvocation" and event.get("invocationNum") == 0),
-            ),
-        )
+        try:
+            with (
+                _notice_batch(s.config, [s.root])
+                if pending is None
+                else nullcontext(pending) as batch
+            ):
+                message = _notice(
+                    s,
+                    who,
+                    kind,
+                    pending=batch,
+                    summary=policy["context"] == "summary",
+                    instance=policy["instance"],
+                    guard=mode in ("guard", "conflict"),
+                    new_turn=kind in ("SessionStart", "UserPromptSubmit")
+                    or (kind == "PreInvocation" and event.get("invocationNum") == 0),
+                )
+        except read_budget.Deferred:
+            if pending is not None:
+                raise
+            from harness_core import radar
+
+            message = radar.SESSION_DEFERRED
+        return inbox.context(kind, acp, message)
     try:
         if team_tools.launch(name):
             from harness_core.coordination import engine, threads
@@ -1041,22 +1083,28 @@ def _dispatch_main(provider: str, kind: str) -> None:
                     return
             print("{}")
             return
-        # Context events: emit context from the first matching origin policy.
         contexts: list[str] = []
-        for root, policy in matched:
-            res = handle(Store(conf, root), data, policy, provider, kind)
-            if not res:
-                continue
-            if acp:
-                for step in res.get("injectSteps", []):
-                    msg = step.get("systemMessage", {}).get("systemMessage", "")
+        with _notice_batch(conf, (root for root, _ in matched)) as pending:
+            for root, policy in matched:
+                res = handle(
+                    Store(conf, root), data, policy, provider, kind, pending=pending
+                )
+                if not res:
+                    continue
+                if acp:
+                    for step in res.get("injectSteps", []):
+                        msg = step.get("systemMessage", {}).get("systemMessage", "")
+                        if msg:
+                            contexts.append(msg)
+                else:
+                    msg = res.get("hookSpecificOutput", {}).get("additionalContext", "")
                     if msg:
                         contexts.append(msg)
-            else:
-                msg = res.get("hookSpecificOutput", {}).get("additionalContext", "")
-                if msg:
-                    contexts.append(msg)
         inbox.emit("team", data, inbox.context(kind, acp, "\n".join(contexts)))
+    except read_budget.Deferred:
+        from harness_core import radar
+
+        inbox.emit("team", data, inbox.context(kind, acp, radar.SESSION_DEFERRED))
     except Exception as exc:
         # Never deny unrelated workspaces or notify-mode policies.
         # In conflict mode, fail open with a stderr diagnostic instead of bricking edits.

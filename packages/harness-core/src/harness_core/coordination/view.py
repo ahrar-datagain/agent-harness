@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from graphlib import CycleError, TopologicalSorter
 from typing import cast
 
+from harness_core import read_budget
 from harness_core.errors import HarnessError
 
 from . import focus, measurement
@@ -290,6 +291,9 @@ class View:
             clock=self.store.timer,
         )
         views = ds.check_many(tuple(refs))
+        # A stopped decision read must never look like stale evidence.
+        if budget := read_budget.current():
+            budget.check()
         return {
             name
             for names, view in zip(refs.values(), views, strict=True)

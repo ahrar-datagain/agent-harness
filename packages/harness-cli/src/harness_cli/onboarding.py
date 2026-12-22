@@ -11,6 +11,7 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -557,6 +558,33 @@ def ui_policy_check(workspace: Path) -> Check:
         f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
         f"review={str(policy.require_visual_review).lower()} walkthrough={str(walk).lower()} "
         f"evaluator={str(policy.require_evaluator).lower()} version={version} assertions={len(policy.assertions)}",
+    )
+
+
+def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
+    code = "workspace.session_budget"
+    try:
+        meter = radar.measure_session(config, parity.checked_workspace(workspace))
+    except OSError, sqlite3.Error, HarnessError:
+        return Check(
+            "workspace",
+            code,
+            "unknown",
+            "Session read cost unavailable.",
+            "Run harness brief to check this workspace.",
+            note=True,
+        )
+    warning = meter.used * 5 >= meter.limit * 4
+    return Check(
+        "workspace",
+        code,
+        "you" if warning else "ok",
+        f"Automatic task summary uses {meter.steps} sampled SQLite steps and "
+        f"{meter.fetched_bytes} fetched bytes ({meter.used / meter.limit:.2%} of {meter.limit}).",
+        "Review the workload and harness radar config --session-step-budget."
+        if warning
+        else "",
+        note=True,
     )
 
 
@@ -1308,6 +1336,8 @@ def run(command: str, argv: Sequence[str]) -> int:
                     )
                 )
         result.checks.extend(workspace_checks(workspace_path, cfg))
+        if command == "doctor":
+            result.checks.append(session_budget_check(workspace_path, cfg))
     status = result.status()
     if json_mode:
         print(

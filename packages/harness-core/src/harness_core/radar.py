@@ -20,12 +20,12 @@ import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, inbox, paths
+from harness_core import files, inbox, paths, read_budget
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
@@ -40,6 +40,10 @@ DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
 DEFAULT_SCRATCH_CACHE_SECONDS: Final = 600
+SESSION_DEFERRED: Final = (
+    "Session summary not computed within the read budget. "
+    "Run harness brief for the full count or harness team catch-up for your assignments."
+)
 _MAX_SCRATCH_ENTRIES: Final = 2000
 _MAX_WHISPER_BYTES: Final = 512 * 1024
 _WHISPER_SUFFIXES: Final[frozenset[str]] = frozenset(
@@ -501,6 +505,12 @@ def _parse_int_setting(
     return max(minimum, min(maximum, val))
 
 
+def _session_limit(value: int) -> int:
+    if type(value) is not int or value < 1:
+        raise HarnessError("radar_setting_invalid")
+    return value
+
+
 def effective_settings(
     conn: sqlite3.Connection | None,
     env: Mapping[str, str] | None = None,
@@ -513,7 +523,8 @@ def effective_settings(
                 str(r["key"]): str(r["value"])
                 for r in conn.execute(
                     "SELECT key, value FROM meta WHERE key IN "
-                    "('enabled','whispers','lease_minutes','scratch_warn_mb','scratch_cache_seconds')"
+                    "('enabled','whispers','lease_minutes','scratch_warn_mb',"
+                    "'scratch_cache_seconds','session_step_budget')"
                 )
             }
         except sqlite3.Error:
@@ -547,7 +558,12 @@ def effective_settings(
         whispers = whisper_flag.strip().lower() not in ("0", "false", "off", "no")
     else:
         whispers = stored.get("whispers", "1") != "0"
+    try:
+        limit = int(stored.get("session_step_budget", str(read_budget.DEFAULT_LIMIT)))
+    except ValueError as exc:
+        raise HarnessError("radar_setting_invalid") from exc
     return {
+        "session_step_budget": _session_limit(limit),
         "lease_minutes": lease,
         "scratch_warn_mb": scratch_mb,
         "scratch_cache_seconds": scratch_cache_s,
@@ -562,6 +578,7 @@ def configure(
     *,
     lease_minutes: int | None = None,
     scratch_warn_mb: int | None = None,
+    session_step_budget: int | None = None,
     enabled: bool | None = None,
     whispers: bool | None = None,
 ) -> dict[str, Any]:
@@ -576,6 +593,8 @@ def configure(
         if scratch_warn_mb < 16 or scratch_warn_mb > 65_536:
             raise HarnessError("radar_setting_invalid")
         pairs.append(("scratch_warn_mb", str(scratch_warn_mb)))
+    if session_step_budget is not None:
+        pairs.append(("session_step_budget", str(_session_limit(session_step_budget))))
     if enabled is not None:
         pairs.append(("enabled", "1" if enabled else "0"))
     if whispers is not None:
@@ -1086,9 +1105,12 @@ def _read_team_context(
     from harness_core.coordination.store import Store
     from harness_core.coordination.view import View
 
-    with closing(
-        sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True, timeout=1.0)
-    ) as conn:
+    with (
+        closing(
+            sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        ) as conn,
+        read_budget.watch(conn),
+    ):
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
         if conn.execute("SELECT 1 FROM project WHERE singleton=1").fetchone() is None:
@@ -1120,6 +1142,37 @@ def _read_team_context(
             "open_tasks": int(open_tasks),
             "decisions": topics,
         }
+
+
+def session_limit(config: paths.HarnessPaths, workspace: Path) -> int:
+    with open_db(config, workspace) as db:
+        return int(effective_settings(db)["session_step_budget"])
+
+
+def _task_summaries(
+    config: paths.HarnessPaths, workspace: Path
+) -> tuple[dict[str, Any] | None, str | None, dict[str, Any] | None]:
+    from harness_core import tasks
+
+    error = None
+    try:
+        team = _read_team_context(config, workspace)
+    except read_budget.Deferred:
+        raise
+    except Exception:
+        # Never pass ledger contents or exception text to hooks.
+        team = None
+        error = "open_count_unavailable"
+    return team, error, tasks.read_summary(config, workspace)
+
+
+def measure_session(config: paths.HarnessPaths, workspace: Path) -> read_budget.Budget:
+    """Re-run only the metered reads on request, without storing a sample."""
+    with read_budget.scope(session_limit(config, workspace), counting=True) as meter:
+        _, error, _ = _task_summaries(config, workspace)
+        if error:
+            raise HarnessError(error)
+    return meter
 
 
 def _all_repo_statuses(
@@ -1340,21 +1393,13 @@ def snapshot(
         if include_scratch
         else []
     )
-    team_error = None
-    try:
-        team = _read_team_context(config, ws)
-    except Exception:
-        # This optional reader also runs inside SessionStart. Surface the
-        # failure without passing ledger contents or exception text to hooks.
-        team = None
-        team_error = "open_count_unavailable"
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
-    from harness_core import tasks as tasks_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
 
-    task_summary = tasks_mod.read_summary(config, ws)
+    with read_budget.scope(cfg["session_step_budget"]) if advisory else nullcontext():
+        team, team_error, task_summary = _task_summaries(config, ws)
     work_summary = work_mod.read_summary(config, ws)
     contract_pointer = work_mod.read_recovery_pointer(
         config, ws, thread_id=self_thread or ""
@@ -1566,17 +1611,20 @@ def build_brief(
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Produce a compact (<10 lines) situational brief for session start or handoff."""
-    data = snapshot(
-        config,
-        workspace,
-        self_thread=self_thread,
-        include_scratch=True,
-        compare_topics=False,
-        use_scratch_cache=use_scratch_cache,
-        advisory=advisory,
-        shm_root=shm_root,
-        now=now,
-    )
+    try:
+        data = snapshot(
+            config,
+            workspace,
+            self_thread=self_thread,
+            include_scratch=True,
+            compare_topics=False,
+            use_scratch_cache=use_scratch_cache,
+            advisory=advisory,
+            shm_root=shm_root,
+            now=now,
+        )
+    except read_budget.Deferred:
+        return SESSION_DEFERRED, {"team": None, "tasks": None}
     peers = [t for t in cast(list[dict[str, Any]], data["threads"]) if not t["is_self"]]
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
@@ -1649,7 +1697,7 @@ def build_brief(
         and not stuck_threads
         and not stale_wts
         and unclaimed < 20
-        and not (team and team["decisions"])
+        and not (team and (advisory or team["decisions"]))
         and not task_summary
         and not work_summary
         and not contract_pointer
@@ -2651,6 +2699,8 @@ def context(
                 use_scratch_cache=True,
                 advisory=True,
             )
+            if brief_text == SESSION_DEFERRED:
+                return brief_text
             return "\n".join(
                 filter(None, (f"Warning: {warning}" if warning else "", brief_text))
             )

@@ -8,7 +8,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-from harness_core import files
+from harness_core import files, read_budget
 from harness_core.errors import HarnessError
 
 from .contract import CAUSE, READ_BUDGET, GapReason, Store
@@ -212,7 +212,11 @@ def connection(
         )
         # A malformed UTF-8 field belongs to its record. Never decode the entire result set in sqlite3.
         db.text_factory = _text
-        yield db
+        if write:
+            yield db
+        else:
+            with read_budget.watch(db, blobs=True):
+                yield db
     finally:
         if os.getpid() == pid:
             db.close()

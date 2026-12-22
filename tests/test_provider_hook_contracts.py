@@ -295,7 +295,7 @@ def test_warm_post_tool_use_work(warm_edit: ClaudeEdit, linked: bool) -> None:
     ]
 
 
-@pytest.mark.parametrize("damage", ["cycle", "missing"])
+@pytest.mark.parametrize("damage", ["cycle", "missing", "budget"])
 def test_damaged_team_hooks_keep_edits_advisory(
     warm_edit: ClaudeEdit, damage: str
 ) -> None:
@@ -341,8 +341,11 @@ def test_damaged_team_hooks_keep_edits_advisory(
                 (lead,),
             )
             db.execute("INSERT INTO requires VALUES ('private-second','private-first')")
-        db.execute("INSERT INTO requires VALUES ('private-first','private-second')")
+        if damage != "budget":
+            db.execute("INSERT INTO requires VALUES ('private-first','private-second')")
         db.commit()
+    if damage == "budget":
+        radar.configure(cfg, root, session_step_budget=10)
 
     env = {
         "PATH": os.environ["PATH"],
@@ -373,7 +376,12 @@ def test_damaged_team_hooks_keep_edits_advisory(
         assert radar_result.returncode == 0, radar_result.stderr
         out = json.loads(radar_result.stdout)["hookSpecificOutput"]
         assert "permissionDecision" not in out
-        if event == "SessionStart":
+        if damage == "budget" and event == "SessionStart":
+            context = out["additionalContext"]
+            assert len(context.splitlines()) == 1 and "not computed" in context
+            assert "harness brief" in context and "harness team catch-up" in context
+            assert "unavailable" not in context and " open," not in context
+        elif event == "SessionStart":
             assert (
                 "Team board open count unavailable."
                 in out["additionalContext"].splitlines()
@@ -396,6 +404,9 @@ def test_damaged_team_hooks_keep_edits_advisory(
         assert result.returncode == 0, result.stderr
         notice = json.loads(result.stdout)["hookSpecificOutput"]
         assert "permissionDecision" not in notice
+        if damage == "budget":
+            assert notice["additionalContext"] == radar.SESSION_DEFERRED
+            continue
         assert (
             notice["additionalContext"]
             == f"{team_gate.UNAVAILABLE} team_graph_{damage}"

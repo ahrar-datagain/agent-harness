@@ -17,11 +17,11 @@ import sqlite3
 import subprocess
 import time
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, paths, radar, telemetry, verify
+from harness_core import files, paths, radar, read_budget, telemetry, verify
 from harness_core.errors import HarnessError
 
 _VALID_STATUSES: Final[frozenset[str]] = frozenset(
@@ -734,19 +734,33 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
     if not path.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.0)
-        conn.row_factory = sqlite3.Row
+        with (
+            closing(
+                sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+            ) as conn,
+            read_budget.watch(conn),
+        ):
+            conn.row_factory = sqlite3.Row
+            return _summary(conn)
     except sqlite3.Error:
+        if (budget := read_budget.current()) and budget.counting:
+            raise
         return None
-    try:
-        counts = {
-            str(r["status"]): int(r["n"])
-            for r in conn.execute(
-                "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status"
-            )
-        }
-        next_rows = conn.execute(
-            """SELECT t.id, t.title, t.priority FROM tasks t
+
+
+def _summary(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    # SessionStart shows open and in-progress work only. Seek both keys
+    # in tasks_status_prio without grouping every finished task.
+    automatic = read_budget.current() is not None
+    where = "WHERE status IN ('open','in_progress')" if automatic else ""
+    counts = {
+        str(r["status"]): int(r["n"])
+        for r in conn.execute(
+            f"SELECT status, COUNT(*) AS n FROM tasks {where} GROUP BY status"
+        )
+    }
+    next_rows = conn.execute(
+        """SELECT t.id, t.title, t.priority FROM tasks t
                WHERE t.status = 'open'
                  AND NOT EXISTS (
                    SELECT 1 FROM task_deps d
@@ -755,37 +769,32 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
                  )
                ORDER BY t.priority ASC, t.created_at ASC
                LIMIT 3"""
-        ).fetchall()
-        ready_count_row = conn.execute(
-            """SELECT COUNT(*) FROM tasks t
+    ).fetchall()
+    ready_count_row = conn.execute(
+        """SELECT COUNT(*) FROM tasks t
                WHERE t.status = 'open'
                  AND NOT EXISTS (
                    SELECT 1 FROM task_deps d
                    LEFT JOIN tasks dep ON dep.id = d.depends_on
                    WHERE d.task_id = t.id AND COALESCE(dep.status, 'missing') != 'done'
                  )"""
-        ).fetchone()
-        ready_count = int(ready_count_row[0]) if ready_count_row else 0
-        in_progress = counts.get("in_progress", 0)
-        open_total = counts.get("open", 0)
-        done_total = counts.get("done", 0)
-        if in_progress == 0 and open_total == 0:
-            return None
-        return {
-            "in_progress": in_progress,
-            "open": open_total,
-            "ready": ready_count,
-            "done": done_total,
-            "next_ready": [
-                {
-                    "id": str(r["id"]),
-                    "title": str(r["title"]),
-                    "priority": int(r["priority"]),
-                }
-                for r in next_rows
-            ],
-        }
-    except sqlite3.Error:
+    ).fetchone()
+    ready_count = int(ready_count_row[0]) if ready_count_row else 0
+    in_progress = counts.get("in_progress", 0)
+    open_total = counts.get("open", 0)
+    if in_progress == 0 and open_total == 0:
         return None
-    finally:
-        conn.close()
+    return {
+        "in_progress": in_progress,
+        "open": open_total,
+        "ready": ready_count,
+        **({} if automatic else {"done": counts.get("done", 0)}),
+        "next_ready": [
+            {
+                "id": str(r["id"]),
+                "title": str(r["title"]),
+                "priority": int(r["priority"]),
+            }
+            for r in next_rows
+        ],
+    }
