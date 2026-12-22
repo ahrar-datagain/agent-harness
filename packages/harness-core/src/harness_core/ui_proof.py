@@ -4977,10 +4977,12 @@ def evaluate_walkthrough_gate(
 ) -> dict[str, Any]:
     """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`.
 
-    `tree_commits` is the commit that names the tree, by repository. Where the
-    walkthrough is required it is the commit whose deployment must be shown, unless
-    the caller binds one by hand with `expected_repo_commits`. Where it is not
-    required it binds nothing.
+    A required walkthrough and a required deployment are two requirements. Only a
+    caller binds a deployment, with `expected_repo_commits`: the walkthrough is then
+    refused unless it shows those commits running. `tree_commits` is the commit that
+    names the tree, by repository. It binds nothing. Where the gate accepts a
+    walkthrough and no deployment is bound, `deployment` in the answer says as a fact
+    whether that walkthrough shows those commits running (`receipts.deployment_shown`).
 
     `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree.
     """
@@ -4988,13 +4990,12 @@ def evaluate_walkthrough_gate(
     policy = load_ui_policy(ws)
     eff_eval = bool(require_evaluator or policy.require_evaluator)
     eff_req = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
-    if expected_repo_commits is None and eff_req:
-        expected_repo_commits = tree_commits
     if eff_req and not tree_sha.strip():
         return {
             "required": True,
             "ok": False,
             "walkthrough_receipt": None,
+            "deployment": {},
             "reasons": [
                 f"Could not resolve candidate git tree SHA for {repo_key or ws.name} to validate walkthrough proof."
             ],
@@ -5039,6 +5040,7 @@ def evaluate_walkthrough_gate(
             "required": False,
             "ok": True,
             "walkthrough_receipt": latest_any,
+            "deployment": {},
             "reasons": [],
             "warnings": [],
         }
@@ -5049,9 +5051,7 @@ def evaluate_walkthrough_gate(
         tree_sha=tree_sha,
         work_id=work_id,
         contract_gen=contract_gen,
-        expected_repo_commits=(expected_repo_commits or {})
-        if eff_req
-        else expected_repo_commits,
+        expected_repo_commits=expected_repo_commits,
         policy_base_url=policy.base_url,
         frontend_repo=policy.frontend_repo,
         backend_repo=policy.backend_repo,
@@ -5069,10 +5069,21 @@ def evaluate_walkthrough_gate(
     if sticky_rej is not None and not any(sticky_rej.rejected_id in r for r in reasons):
         reasons = [f"Earlier {sticky_rej.reason()}", *reasons]
     blocking = (eff_req and valid is None) or explicitly_rejected
+    deployment: dict[str, Any] = {}
+    if valid is not None and expected_repo_commits is None and tree_commits is not None:
+        shown, lacking = receipts.deployment_shown(
+            valid,
+            tree_commits,
+            policy_base_url=policy.base_url,
+            frontend_repo=policy.frontend_repo,
+            backend_repo=policy.backend_repo,
+        )
+        deployment = {"matches": shown, "not_shown": lacking}
     return {
         "required": eff_req,
         "ok": not blocking,
         "walkthrough_receipt": valid or latest_any,
+        "deployment": deployment,
         "reasons": reasons if blocking else [],
         "warnings": reasons if not blocking else [],
     }

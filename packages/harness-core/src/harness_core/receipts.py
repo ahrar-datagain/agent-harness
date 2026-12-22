@@ -5365,6 +5365,43 @@ def deployment_matches(
     return matches, errors
 
 
+def _deployment_base_reasons(policy_base_url: str, captured_at: object) -> list[str]:
+    """Why a capture cannot be tied to the workspace's application address. Empty when it can."""
+    base = _deployment_base(policy_base_url)
+    if base is None:
+        return [
+            "deployment_base_missing: set [ui].base_url to the application address before certifying a deployment."
+        ]
+    if _deployment_base(str(captured_at or "")) != base:
+        return [
+            "deployment_base_mismatch: capture the application at [ui].base_url to certify this deployment."
+        ]
+    return []
+
+
+def deployment_shown(
+    record: Mapping[str, Any],
+    commits: Mapping[str, str],
+    *,
+    policy_base_url: str,
+    frontend_repo: str = "",
+    backend_repo: str = "",
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Whether this walkthrough shows these commits running at the workspace's application address.
+
+    The same checks a required deployment is refused on, asked as a fact: the matches,
+    and every reason the deployment is not shown. It reads nothing and refuses nothing.
+    """
+    matches, errors = deployment_matches(
+        record, commits, frontend_repo=frontend_repo, backend_repo=backend_repo
+    )
+    reasons = [
+        *_deployment_base_reasons(policy_base_url, record.get("base_url")),
+        *errors,
+    ]
+    return matches, reasons
+
+
 def latest_walkthrough_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5501,15 +5538,7 @@ def lookup_fresh_walkthrough_receipt(
         or expected_backend_sha
         or expected_deployment_id
     ):
-        base = _deployment_base(policy_base_url)
-        if base is None:
-            reasons.append(
-                "deployment_base_missing: set [ui].base_url to the application address before certifying a deployment."
-            )
-        elif _deployment_base(rec["base_url"]) != base:
-            reasons.append(
-                "deployment_base_mismatch: capture the application at [ui].base_url to certify this deployment."
-            )
+        reasons.extend(_deployment_base_reasons(policy_base_url, rec["base_url"]))
     if expected_repo_commits is not None:
         matches, errors = deployment_matches(
             rec,

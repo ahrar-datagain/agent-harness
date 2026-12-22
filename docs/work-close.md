@@ -4,7 +4,7 @@
 
 | State | It means |
 | --- | --- |
-| `CERTIFIED` | The close decision passed, every required criterion rests on machine evidence, and an independent judge passed the item's files on that exact tree. Where a deployment is required, it was shown. |
+| `CERTIFIED` | The close decision passed, every required criterion rests on machine evidence, and an independent judge passed the item's files on that exact tree. Where the close rests on a walkthrough, that walkthrough shows the commit of every repository judged running. |
 | `VERIFIED, not certified: <reason>` | The close decision passed and a part of that is missing. Each missing part is one line with the command that supplies it. |
 | `CLOSED-UNVERIFIED` | The decision did not pass and the item was closed anyway with `--unverified-close --reason ...`. |
 
@@ -22,13 +22,34 @@ A close judges one tree for every repository the item touches.
   judged as it lies. A commit that no repository of the item has is refused. So is one that several
   have while none has it checked out, because nothing says which was meant.
 
-Where a deployment has to be shown (a walkthrough is required by a flag or by the settings), it is
-the deployment of the commit that names each of those trees: the landed commit, or the commit
-checked out in a repository with nothing uncommitted. A repository with uncommitted changes has a
-tree and no commit, so nothing deployed can be shown to run it. The close says which repository
-that is: commit the changes, then close with `harness work land --sha <commit>`. Where no
-walkthrough is required, a walkthrough still proves its criterion on the tree it was made on and no
-deployment is looked for.
+The commit that names each of those trees is the landed commit, or the commit checked out in a
+repository with nothing uncommitted. A repository with uncommitted changes has a tree and no
+commit.
+
+## A required walkthrough and a deployment
+
+A required walkthrough and a required deployment are two requirements. A close that requires a
+walkthrough (`--require-walkthrough`, or `[ui] require_walkthrough` or `require_evaluator` in the
+settings) is never refused for a reason of deployment. It is refused for one only where the caller
+binds a deployment itself.
+
+What the walkthrough shows of the deployment decides what the close is worth. A close that rests on
+a walkthrough is `CERTIFIED` only where that walkthrough shows the commit of every repository
+judged running at the workspace's application address. Otherwise it is `VERIFIED`, with one line
+`deployment_not_shown: <reason>` for each thing that is missing. For a walkthrough close to be
+certified a workspace needs four things:
+
+| It needs | The line when it is missing |
+| --- | --- |
+| `[ui].base_url` set to the application's address, and the walkthrough captured there | `deployment_base_missing`, `deployment_base_mismatch` |
+| each service mapped to its repository: `[ui].frontend_repo`, `[ui].backend_repo` | `deployment_repo_mapping_required` |
+| the walkthrough run against a deployment of the commit being closed, one that reports the revision it runs | `deployment_revision_missing`, `deployment_revision_mismatch` |
+| a commit that names the tree: nothing uncommitted in the repository, and the item's files in one repository | `<repository> has uncommitted changes`, `deployment_commit_missing` |
+
+An item whose files lie in two repositories closes as `VERIFIED` by walkthrough: one walkthrough
+carries the two repositories' joined name, and no commit is named that way. A repository that no
+service is mapped to cannot yet be marked as never deployed. A code review certifies an item in a
+workspace that requires no walkthrough exactly as before: none of this applies to it.
 
 ## Which run counts as proof
 

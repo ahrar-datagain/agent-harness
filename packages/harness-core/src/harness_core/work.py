@@ -5653,9 +5653,10 @@ def _certification(
     """The named state of a close decision, and every part of certification it lacks.
 
     certified: the decision passes, every required criterion rests on machine evidence,
-    an independent evaluator passed the item's files on that tree and, where one was
-    asked for, the deployment was shown. verified: the decision passes and a part is
-    missing. unverified: the decision does not pass.
+    an independent evaluator passed the item's files on that tree and, where the close
+    rests on a walkthrough, that walkthrough shows the commit of every repository
+    judged running. verified: the decision passes and a part is missing. unverified:
+    the decision does not pass.
     """
     if not ok:
         said = "reason blocks" if blocking == 1 else "reasons block"
@@ -5792,6 +5793,62 @@ def _no_commit(member: str, unnamed: bool, repo_trees: Mapping[str, str] | None)
     )
 
 
+# What a person does about a reason the deployment check gives, where its own sentence
+# does not already say it.
+_TO_SHOW_IT: Final = {
+    "deployment_revision_missing": " Run the walkthrough against a deployment that"
+    " reports the revision it runs.",
+    "deployment_revision_mismatch": " Run the walkthrough against a deployment of that"
+    " commit.",
+    "deployment_commit_missing": " A walkthrough shows the deployment of one"
+    " repository: capture it for an item whose files lie in one.",
+    "deployment_repo_mapping_required: no service": " Name it as `[ui].frontend_repo`"
+    " or `[ui].backend_repo`. No setting says yet that a repository is never deployed.",
+}
+
+
+def deployment_not_shown(
+    lacking: Sequence[str],
+    walked_repo: str,
+    affected: set[str],
+    named: Mapping[str, str] | None,
+    repo_trees: Mapping[str, str] | None,
+) -> list[str]:
+    """What a close that rests on a walkthrough lacks for certification, where that walkthrough does not show what is deployed.
+
+    One line for each reason the deployment check gives and for each repository no
+    commit names, each ending with what a person does about it. `named` is None where
+    the caller named trees and no commits. Nothing here refuses: a deployment is
+    refused on only where a caller requires or binds one.
+    """
+    unnamed = sorted(affected - set(named or {}))
+    lines = [
+        f"no commit was named for {member}. Close by commit: `harness work land --sha"
+        " <commit>`."
+        if named is None
+        else f"{member} is not a git repository, so no commit names its tree. Only a"
+        " repository's commit can be shown deployed."
+        if repo_trees is not None and member not in repo_trees
+        else f"{member} has uncommitted changes, so no commit names the tree being"
+        " closed. Commit them, and run the walkthrough against a deployment of that"
+        " commit."
+        for member in unnamed
+    ]
+    for reason in lacking:
+        token = reason.split(":", 1)[0]
+        # Said above, with its cause, for a repository no commit names.
+        if token == "deployment_commit_missing" and walked_repo in unnamed:
+            continue
+        lines.append(
+            reason
+            + next(
+                (do for start, do in _TO_SHOW_IT.items() if reason.startswith(start)),
+                "",
+            )
+        )
+    return [f"deployment_not_shown: {line}" for line in lines]
+
+
 def evaluate_completion_decision(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5832,10 +5889,14 @@ def evaluate_completion_decision(
 
     The trees judged are the caller's (`close_subject`), or the item's as it lies in
     the checkout when the caller names none. `tree_commits` is the commit that names
-    each of those trees, where one does. Where a deployment has to be shown it is the
-    commit that must be running, for every repository judged. `expected_repo_commits`
-    is a caller binding the deployment by hand: it is checked whether or not a
-    deployment has to be shown, and it replaces `tree_commits`.
+    each of those trees, where one does. A required walkthrough and a required
+    deployment are two requirements: a close is refused for a deployment only under
+    `require_deployed`, where `tree_commits` is the commit that must be running for
+    every repository judged, or under `expected_repo_commits`, a caller binding the
+    deployment by hand, which replaces `tree_commits` whole. Everywhere else
+    `tree_commits` refuses nothing: where the close rests on a walkthrough, whether
+    that walkthrough shows those commits running decides only whether the close is
+    certified or verified (`deployment_not_shown`).
 
     `closing` says that the caller closes the item when this decision passes. What a
     passing decision lacks for certification is then said with the commands a closed
@@ -5944,13 +6005,15 @@ def evaluate_completion_decision(
             tree_commits = live_commits
 
     commits = expected_repo_commits
-    if gate_wt:
+    affected = set(eff_repo_trees or {eff_repo: eff_tree})
+    # The commit that names each tree judged, where one does.
+    named = {m: c for m, c in (tree_commits or {}).items() if m in affected}
+    if gate_wt and (commits is not None or require_deployed):
         # A deployment has to be shown: of one commit for every repository judged.
-        affected = set(eff_repo_trees or {eff_repo: eff_tree})
         # A binding by hand stands whole: what it leaves out, nobody named.
         unnamed = commits is not None or tree_commits is None
         if commits is None:
-            commits = {m: c for m, c in (tree_commits or {}).items() if m in affected}
+            commits = named
         reasons.extend(
             _no_commit(member, unnamed, eff_repo_trees)
             for member in sorted(affected - set(commits))
@@ -6343,6 +6406,7 @@ def evaluate_completion_decision(
 
     evaluator_receipt: dict[str, Any] | None = None
     walked: dict[str, Any] | None = None
+    wt_gate: dict[str, Any] = {}
     if gate_wt or eff_eval:
         gate_repo, gate_tree = eff_repo, eff_tree
         # A combined workspace tree has no capture of its own. Pin the gate to
@@ -6363,6 +6427,8 @@ def evaluate_completion_decision(
             ws,
             repo_key=gate[0],
             expected_repo_commits=commits,
+            # Bound by nobody, the commits are still a fact about what is deployed.
+            tree_commits=named if commits is None else None,
             tree_sha=gate[1],
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
@@ -6482,6 +6548,20 @@ def evaluate_completion_decision(
         if evaluator_receipt
         else {}
     )
+    if walked is not None and commits is None:
+        # The close rests on a walkthrough and nobody bound a deployment. Whether the
+        # walkthrough shows one decides only what the close is worth.
+        fact = cast(dict[str, Any], wt_gate.get("deployment") or {})
+        matches = cast(dict[str, Any], fact.get("matches") or {})
+        missing.extend(
+            deployment_not_shown(
+                cast(list[str], fact.get("not_shown") or []),
+                str(walked["repo"]),
+                affected,
+                None if tree_commits is None else named,
+                eff_repo_trees,
+            )
+        )
     certification = _certification(
         ok,
         len(reasons),

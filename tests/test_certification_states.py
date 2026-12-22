@@ -1998,7 +1998,18 @@ def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_w
     )
     # A walkthrough of the tree as it lies there, against the deployment of the old commit.
     _attached(cfg, group, wid, _head(group), 1001)
-    refused = _decide(cfg, group, wid, 1005, require_walkthrough=True)
+    # A required walkthrough is no required deployment. The close passes, and says
+    # what keeps it from being certified.
+    passed = _decide(cfg, group, wid, 1005, require_walkthrough=True)
+    assert passed["ok"], passed["reasons"]
+    assert _state(passed) == "verified"
+    assert _why(passed)[-1] == (
+        "deployment_not_shown: api has uncommitted changes, so no commit names the tree"
+        " being closed. Commit them, and run the walkthrough against a deployment of"
+        " that commit."
+    )
+    # Where the caller requires a deployment, the same checkout is refused.
+    refused = _decide(cfg, group, wid, 1005, require_deployed=True)
     assert not refused["ok"]
     assert refused["reasons"][0] == (
         "deployment_commit_missing: api has uncommitted changes, so no commit names the"
@@ -2116,30 +2127,55 @@ def test_a_landing_by_branch_that_requires_a_walkthrough_names_the_branchs_commi
 
 
 @pytest.mark.parametrize("commit", ["HEAD", "f" * 40])
-def test_the_commit_that_names_the_tree_binds_a_required_deployment_as_one_bound_by_hand(
+def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_caller_requires(
     cfg: paths.HarnessPaths, group: Path, commit: str
 ) -> None:
     wid, deployed, _ = _walked_item(cfg, group, 1000)
     named = {"api": deployed if commit == "HEAD" else commit}
     tree = receipts.git_tree_sha_for_commit(group / "api")
-    asked: dict[str, Any] = dict(
-        expected_repo="api", expected_tree_sha=tree, require_walkthrough=True
+    judged: dict[str, Any] = dict(expected_repo="api", expected_tree_sha=tree)
+    # The caller requires a deployment: the commit that names the tree binds it exactly
+    # as one bound by hand. The same reasons, the same record of what was matched.
+    by_tree = _decide(
+        cfg, group, wid, 1005, tree_commits=named, require_deployed=True, **judged
     )
-    by_tree = _decide(cfg, group, wid, 1005, tree_commits=named, **asked)
-    by_hand = _decide(cfg, group, wid, 1005, expected_repo_commits=named, **asked)
-    # The same reasons, the same record of what was matched, the same everything.
+    by_hand = _decide(
+        cfg,
+        group,
+        wid,
+        1005,
+        expected_repo_commits=named,
+        require_deployed=True,
+        **judged,
+    )
     assert json.dumps(by_tree, sort_keys=True) == json.dumps(by_hand, sort_keys=True)
     assert by_tree["ok"] == (commit == "HEAD"), by_tree["reasons"]
     assert bool(by_tree["deployment_matches"]) == (commit == "HEAD")
-    # The gate a landing asks says the same of the two.
+    # The caller requires a walkthrough and no deployment: the same commit refuses
+    # nothing. It decides only what the close is worth.
+    walked = _decide(
+        cfg, group, wid, 1005, tree_commits=named, require_walkthrough=True, **judged
+    )
+    assert walked["ok"], walked["reasons"]
+    assert not [r for r in walked["reasons"] if "deployment_" in r]
+    assert bool([r for r in _why(walked) if r.startswith("deployment_not_shown")]) == (
+        commit != "HEAD"
+    )
+    # The gate a landing asks: bound by hand it refuses a walkthrough of another
+    # commit's deployment. Told the tree's commit it refuses nothing and says the fact.
     gate: dict[str, Any] = dict(
         repo_key="api", tree_sha=tree or "", work_id=wid, require_walkthrough=True
     )
-    assert ui_proof.evaluate_walkthrough_gate(
+    told = ui_proof.evaluate_walkthrough_gate(
         cfg, group, tree_commits=named, now=1005, **gate
-    ) == ui_proof.evaluate_walkthrough_gate(
+    )
+    bound = ui_proof.evaluate_walkthrough_gate(
         cfg, group, expected_repo_commits=named, now=1005, **gate
     )
+    assert told["ok"] and not told["reasons"]
+    assert bound["ok"] == (commit == "HEAD")
+    assert bool(told["deployment"]["not_shown"]) == (commit != "HEAD")
+    assert bool(told["deployment"]["matches"]) == (commit == "HEAD")
 
 
 def test_a_commit_bound_by_hand_stands_whole_beside_what_the_trees_commits_say(
@@ -2264,7 +2300,10 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
     plain.mkdir()
     (plain / "a.txt").write_text("content")
     wid = _by_hand(cfg, plain, ["a.txt"], 1000)
-    refused = _decide(cfg, plain, wid, 1005, require_walkthrough=True)
+    # A walkthrough that is only required asks for no deployment.
+    walk_only = _decide(cfg, plain, wid, 1005, require_walkthrough=True)
+    assert not [r for r in walk_only["reasons"] if "deployment_" in r]
+    refused = _decide(cfg, plain, wid, 1005, require_deployed=True)
     assert refused["reasons"][0] == (
         "deployment_commit_missing: plain is not a git repository, so no commit names"
         " the tree being closed and no deployment can be shown to run it. To close the"
@@ -3119,6 +3158,181 @@ def test_the_later_failure_of_a_tree_is_found_through_its_own_index(
         "SEARCH f USING INDEX receipts_failed (repo=? AND tree_sha=? AND"
         " targets_hash=? AND rowid>?)"
     ], plan
+
+
+def test_a_close_that_rests_on_a_walkthrough_is_certified_only_where_it_shows_the_deployment(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    commit = _head(group)
+    wid = _proved(cfg, group, 1000)
+    asked: dict[str, Any] = dict(require_walkthrough=True, require_evaluator=True)
+
+    def closes(shows: str, now: int) -> dict[str, Any]:
+        """An evaluated walkthrough against a deployment of that revision, and the decision."""
+        _evaluated(cfg, group, _walked(cfg, group, wid, shows, now), now + 1)
+        decided = _decide(cfg, group, wid, now + 2, **asked)
+        # Whatever the walkthrough shows of the deployment, the close is not refused.
+        assert decided["ok"], decided["reasons"]
+        assert not [r for r in decided["reasons"] if "deployment_" in r]
+        return decided
+
+    # The workspace names no application address.
+    nowhere = closes(commit, 1010)
+    assert _state(nowhere) == "verified"
+    assert _why(nowhere) == [
+        "deployment_not_shown: deployment_base_missing: set [ui].base_url to the"
+        " application address before certifying a deployment."
+    ]
+    # It names one. The walkthrough observed no revision there.
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    unobserved = closes("", 1020)
+    assert _state(unobserved) == "verified"
+    assert _why(unobserved) == [
+        "deployment_not_shown: deployment_revision_missing: no revision observed. For a"
+        " separate API, list its trusted origin in [ui].allowed_origins. Run the"
+        " walkthrough against a deployment that reports the revision it runs."
+    ]
+    # It observed another commit running.
+    other = closes("f" * 40, 1030)
+    assert _state(other) == "verified"
+    assert _why(other) == [
+        "deployment_not_shown: deployment_revision_mismatch: deployed frontend revision"
+        f" mismatch for api against landed commit {commit}. Run the walkthrough against"
+        " a deployment of that commit."
+    ]
+    assert other["certification"]["basis"]["deployment"]["matches"] == {}
+    # It observed the commit that names the tree: certified.
+    shown = closes(commit, 1040)
+    assert _state(shown) == "certified" and _why(shown) == []
+    matched = shown["certification"]["basis"]["deployment"]["matches"]
+    assert matched["frontend"]["landed_commit"] == commit
+    assert shown["deployment_matches"] == matched
+
+
+def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
+    api, web, docs = "a" * 40, "b" * 40, "c" * 40
+    trees = {"api": "t1", "web": "t2", "docs": "t3"}
+
+    def lines(
+        record: dict[str, str], commits: dict[str, str], **roles: str
+    ) -> list[str]:
+        _, lacking = receipts.deployment_shown(
+            {"base_url": APP, **record}, commits, policy_base_url=APP, **roles
+        )
+        said = work.deployment_not_shown(
+            lacking, record["repo"], set(commits), commits, trees
+        )
+        assert all(line.startswith("deployment_not_shown: ") for line in said)
+        return [line.removeprefix("deployment_not_shown: ") for line in said]
+
+    both = {"deployed_frontend_sha": web, "deployed_backend_sha": api}
+    mapped = {"frontend_repo": "web", "backend_repo": "api"}
+    # One walkthrough for the files of two repositories carries their joined name.
+    assert lines({"repo": "api,web", **both}, {"api": api, "web": web}, **mapped) == [
+        "deployment_commit_missing: no commit names the tree of api,web being closed,"
+        " so its walkthrough cannot be shown to run it. A walkthrough shows the"
+        " deployment of one repository: capture it for an item whose files lie in one."
+    ]
+    # Two repositories and no service named for either.
+    assert lines({"repo": "api", **both}, {"api": api, "web": web}) == [
+        "deployment_repo_mapping_required: set frontend_repo and backend_repo for the"
+        " affected services."
+    ]
+    # A third repository that no service is mapped to.
+    assert lines(
+        {"repo": "api", **both}, {"api": api, "web": web, "docs": docs}, **mapped
+    ) == [
+        "deployment_repo_mapping_required: no service mapped to docs. Name it as"
+        " `[ui].frontend_repo` or `[ui].backend_repo`. No setting says yet that a"
+        " repository is never deployed."
+    ]
+    # A repository no commit names, and a folder that is no repository at all.
+    said = work.deployment_not_shown(
+        [], "api", {"api", "web", "plain"}, {"api": api}, {"api": "t1", "web": "t2"}
+    )
+    assert said == [
+        "deployment_not_shown: plain is not a git repository, so no commit names its"
+        " tree. Only a repository's commit can be shown deployed.",
+        "deployment_not_shown: web has uncommitted changes, so no commit names the tree"
+        " being closed. Commit them, and run the walkthrough against a deployment of"
+        " that commit.",
+    ]
+
+
+def test_whether_a_deployment_is_shown_is_asked_once_however_much_the_item_holds(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    wid = _proved(cfg, group, 1000)
+    _evaluated(cfg, group, _walked(cfg, group, wid, _head(group), 1010), 1011)
+    connect = sqlite3.connect
+    matcher = receipts.deployment_matches
+
+    def measure() -> tuple[dict[str, Any], tuple[int, int], int]:
+        opened: list[int] = []
+        statements: list[str] = []
+        asked: list[int] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        def count(*args: Any, **kwargs: Any) -> Any:
+            asked.append(1)
+            return matcher(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            patch.setattr(receipts, "deployment_matches", count)
+            decided = _decide(
+                cfg, group, wid, 2000, require_walkthrough=True, require_evaluator=True
+            )
+        return decided, (len(opened), len(statements)), len(asked)
+
+    one = measure()
+    assert _state(one[0]) == "certified" and one[2] == 1
+    # A thousand files on the item, a thousand more parties to it, and a thousand
+    # later runs of its check in the store.
+    files = sorted(f"api/src/m{n:04}.py" for n in range(1000))
+    numbers = json.dumps(list(range(1, 1001)))
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET files_json = ? WHERE id = ?",
+            (json.dumps([*TARGET, *files]), wid),
+        )
+        db.execute(
+            """INSERT INTO work_producers(work_id, thread_id, provider, model, role)
+               SELECT ?, 'helper-' || value, 'codex', 'gpt-test-1', 'helper'
+               FROM json_each(?)""",
+            (wid, numbers),
+        )
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,
+                 policy_hash,run_tests,ok,targets_json,steps_json,created_at)
+               SELECT 'later-'||n.value,repo,tree_sha,targets_hash,files_digest,
+                 policy_hash,0,1,targets_json,'[]',created_at+n.value
+               FROM receipts, json_each(?) n WHERE run_tests=1""",
+            (numbers,),
+        )
+    # The item's tree is read from the working copy: keep that part as it was.
+    live = receipts.workspace_live_repo_trees(group, TARGET)
+
+    def unchanged(*_: object, **__: object) -> tuple[str, str, dict[str, str]]:
+        return live
+
+    monkeypatch.setattr(receipts, "workspace_live_repo_trees", unchanged)
+    many = measure()
+    assert _state(many[0]) == "certified"
+    # The same connections and statements, and the deployment is still asked about once.
+    assert many[1] == one[1] and many[2] == 1
+    print(
+        "connections, statements and deployment checks at 1 and at 1,000:",
+        (*one[1], one[2]),
+        (*many[1], many[2]),
+    )
 
 
 def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(
