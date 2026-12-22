@@ -590,7 +590,7 @@ def _walked(
     wid: str,
     commit: str,
     now: int,
-    **reported: str,
+    **reported: Any,
 ) -> dict[str, Any]:
     """A passing walkthrough of the item against the deployment of this commit.
 
@@ -1813,7 +1813,7 @@ def _attached(
     wid: str,
     commit: str,
     now: int,
-    **reported: str,
+    **reported: Any,
 ) -> dict[str, Any]:
     walked = _walked(cfg, group, wid, commit, now, **reported)
     work.record_proof_attempt(
@@ -4218,7 +4218,8 @@ def test_what_a_caller_names_is_compared_and_the_address_decides_only_the_grade(
     assert len(lines) == 1 and lines[0].startswith(f"deployment_not_shown: {said}")
     # Anything else than it recorded is refused, and that is the only reason.
     other = "build-43" if option == "expected_deployment_id" else "f" * 40
-    refused = _decide(cfg, group, wid, 1003, **{**required, option: other})
+    wrong: dict[str, Any] = {**required, option: other}
+    refused = _decide(cfg, group, wid, 1003, **wrong)
     assert not refused["ok"]
     assert all("mismatch: got" in reason for reason in refused["reasons"])
     # Where the caller requires a deployment of what is judged, the address refuses.
