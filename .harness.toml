@@ -295,7 +295,10 @@ effort = "xhigh"
   "packages/harness-cli/tests/test_project_decisions.py",
   "packages/harness-cli/tests/test_project_resolution.py",
 ]
-"packages/harness-cli/src/harness_cli/room.py" = ["packages/harness-cli/tests/test_machine_room.py"]
+"packages/harness-cli/src/harness_cli/room.py" = [
+  "packages/harness-cli/tests/test_machine_room.py",
+  "packages/harness-cli/tests/test_machine_trip.py",
+]
 "packages/harness-cli/src/harness_cli/team.py" = [
   "packages/harness-cli/tests/test_project_threads.py",
   "packages/harness-cli/tests/test_team_graph.py",

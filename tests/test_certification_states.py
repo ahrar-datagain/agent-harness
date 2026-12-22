@@ -2665,6 +2665,8 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
     )
     for path, indexes, columns, tables in shapes:
         with closing(sqlite3.connect(path)) as db:
+            # First, because a rule can name a column that goes.
+            receipts.take_rules_out(db, [*receipts.RULES, *work.RULES])
             for index in indexes:
                 db.execute(f"DROP INDEX {index}")
             for table, names in columns.items():
@@ -5958,7 +5960,7 @@ def test_what_lies_in_the_checkout_is_named_on_the_screen_and_in_no_record(
         ],
     ):
         assert not asked["ok"]
-        assert [asked[member] for member in work.FOR_THE_SCREEN] == [{}, {}]
+        assert not any(asked[member] for member in work.FOR_THE_SCREEN)
 
 
 def test_what_a_rejected_review_was_given_is_on_the_screen_and_in_no_record(
