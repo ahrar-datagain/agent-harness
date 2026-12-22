@@ -211,6 +211,7 @@ def test_inventory_before_any_bundle_exists(
         "Codex  (no skills folder)",
         "Antigravity  (no skills folder)",
         "0 placements.",
+        "This listing looked at 0 entries in the agents' folders and read 0 installation records.",
     ]
     assert not err
 
@@ -309,6 +310,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "Antigravity  (no skills folder)",
         "4 placements: 2 links into a release, 1 directory, 1 link elsewhere.",
         "2 of 4 match what they were compared with.",
+        "This listing looked at 5 entries in the agents' folders and read 2 installation records.",
     ]
     assert str(home) not in human and "private-skill" not in human
     assert str(tmp_path) not in json.dumps(document)
@@ -357,7 +359,8 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "  second   link into a release   differs: a file has another size [skill_file_size]"
         in lines[4]
     )
-    assert lines[-1] == "1 of 4 match what they were compared with."
+    assert lines[-2] == "1 of 4 match what they were compared with."
+    assert lines[-1].startswith("This listing looked at 5 entries")
 
     # One folder chosen by hand, and a candidate that is not what its digest says.
     only = ["skills", "inventory", "--home", f"mine={codex}", "--json"]

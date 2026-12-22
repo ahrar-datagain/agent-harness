@@ -11,6 +11,11 @@ from pathlib import Path
 from harness_core.errors import HarnessError
 
 DIR = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+# The ignored leftovers a bounded walk accepts in one skill's tree before it
+# stops: a cache folder, an editor's swap file, a finder file per folder.
+# Measured on 22 Dec in this repository's working copy: none in any skill, and
+# the largest skill holds 23 entries in all.
+LEFTOVERS = 64
 
 
 @contextmanager
@@ -66,24 +71,41 @@ def allowance(paths: Iterable[str]) -> int:
     return count + len(folders)
 
 
-def _names(fd: int, lazy: bool) -> Generator[str]:
-    if not lazy:
-        # A complete listing first: a caller may remove entries while it iterates.
-        yield from os.listdir(fd)
-        return
-    with os.scandir(fd) as entries:
-        for entry in entries:
-            yield entry.name
+def _listed_type(entry: os.DirEntry[str]) -> int:
+    """An entry's type as the listing gives it, in the form `leftover` reads."""
+    if entry.is_dir(follow_symlinks=False):
+        return stat.S_IFDIR
+    if entry.is_file(follow_symlinks=False):
+        return stat.S_IFREG
+    return 0
 
 
 def children(
-    fd: int, *, checkout: bool, lazy: bool = False
+    fd: int, *, checkout: bool, lazy: bool = False, spare: list[int] | None = None
 ) -> Generator[tuple[str, os.stat_result]]:
-    """``lazy`` reads the folder as it goes, so a walk can stop inside a huge one."""
-    for name in _names(fd, lazy):
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if not checkout or not leftover(name, info.st_mode):
-            yield name, info
+    """``lazy`` reads the folder as it goes, so a walk can stop inside a huge one.
+
+    A lazy walk judges a leftover by its name and listed type before it looks
+    at the entry, and ``spare`` holds how many more leftovers the caller
+    accepts in all. Beyond that it stops (``skill_tree_leftovers``), so its work
+    follows what the caller expects and never what happens to lie in a folder.
+    """
+    if not lazy:
+        # A complete listing first: a caller may remove entries while it iterates.
+        for name in os.listdir(fd):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not checkout or not leftover(name, info.st_mode):
+                yield name, info
+        return
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            if checkout and leftover(entry.name, _listed_type(entry)):
+                if spare is not None:
+                    spare[0] -= 1
+                    if spare[0] < 0:
+                        raise HarnessError("skill_tree_leftovers")
+                continue
+            yield entry.name, os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
 
 
 def inventory(
@@ -97,16 +119,20 @@ def inventory(
     """Include dotfiles, refuse links/special files and ambiguous portable names.
 
     With a limit the walk stops at the first entry beyond it, however large the
-    tree is. Without one it visits every entry.
+    tree is, and at the first ignored leftover beyond `LEFTOVERS`. Without one
+    it visits every entry.
     """
     result: dict[str, os.stat_result] = {}
     remaining = limit
+    spare = [LEFTOVERS] if limit is not None else None
 
     def walk(fd: int, prefix: str) -> None:
         nonlocal remaining
         before = os.fstat(fd)
         names: set[str] = set()
-        for name, info in children(fd, checkout=checkout, lazy=limit is not None):
+        for name, info in children(
+            fd, checkout=checkout, lazy=limit is not None, spare=spare
+        ):
             if remaining is not None:
                 remaining -= 1
                 if remaining < 0:

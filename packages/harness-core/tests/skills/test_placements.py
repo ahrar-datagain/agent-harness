@@ -785,19 +785,18 @@ def test_a_home_changing_under_the_listing_and_an_entry_that_cannot_be_read(
         "identity_changed",
     )
 
-    def vanishing(fd: int, *, checkout: bool) -> Generator[tuple[str, os.stat_result]]:
-        raise FileNotFoundError(2, "gone")
-        yield "", os.stat(".")
+    # An entry that goes after the pass named it is simply not there any more.
+    def vanished(path: Path) -> ownership.Identity | None:
+        return None if path.name == "second" else real_identify(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(tree, "children", vanishing)
+        patch.setattr(placements, "identify", vanished)
         result = world.list(home, world.home("absent"))
-    # An entry that went during the pass is a home in motion, not an absent one.
     assert [(view.state, view.reason) for view in result.homes] == [
-        ("unreadable", "skill_tree_changed"),
+        ("ok", None),
         ("absent", None),
     ]
-    assert result.placements == ()
+    assert facts(rows(result)["released", "second"])[:2] == ("missing", "absent")
 
 
 def test_records_that_cannot_be_indexed_are_reported_not_hidden(
@@ -945,6 +944,163 @@ def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
         "none": count,
     }
     assert receipt_reads == count
+
+
+@pytest.mark.parametrize("count", [1, 1000])
+def test_work_follows_what_the_harness_knows_not_what_lies_in_a_folder(
+    world: World, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """Ignored leftovers in a skill's folder, other entries in an agent's folder, other placements' records."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    folder = home.skills_dir.resolve()
+    placed = ownership.identify(folder / "example")
+    assert placed is not None
+    for number in range(count):
+        (world.checkout / "skills/example" / f"left-{number}.pyc").touch()
+        (folder / f"plain-{number}").touch()
+        gone = world.base / f"gone-{number}" / "example"
+        other = ownership.Destination(gone, world.state, gone, None, "link", True)
+        other.private.mkdir(mode=0o700)
+        other.receipt.write_text(
+            json.dumps(
+                ownership.Receipt(
+                    other.key, "example", placed, world.pin, 1, None, True
+                ).document()
+            )
+        )
+        other.receipt.chmod(0o600)
+
+    looked: Counter[str] = Counter()
+    listed: Counter[tuple[int, int]] = Counter()
+    real_stat, real_lstat = os.stat, os.lstat
+    real_listdir, real_scandir, real_read_state = (
+        os.listdir,
+        os.scandir,
+        files.read_state,
+    )
+
+    def note(name: Any) -> None:
+        last = os.fsdecode(name).rsplit("/", 1)[-1] if not isinstance(name, int) else ""
+        looked["leftover"] += last.endswith(".pyc")
+        looked["plain"] += last.startswith("plain-")
+
+    def stat_(name: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        note(name)
+        return real_stat(name, *args, **kwargs)
+
+    def lstat_(name: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        note(name)
+        return real_lstat(name, *args, **kwargs)
+
+    def identity(target: Any) -> tuple[int, int]:
+        info = real_stat(target) if not isinstance(target, int) else os.fstat(target)
+        return info.st_dev, info.st_ino
+
+    def listdir(target: Any = ".") -> list[Any]:
+        listed[identity(target)] += 1
+        return cast("list[Any]", real_listdir(target))
+
+    def scandir(target: Any = ".") -> Any:
+        listed[identity(target)] += 1
+        return real_scandir(target)
+
+    def read_state(path: Any, **kwargs: Any) -> Any:
+        looked["record"] += str(path).endswith("receipt.json")
+        return real_read_state(path, **kwargs)
+
+    def run(**more: Any) -> placements.Inventory:
+        looked.clear()
+        listed.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "stat", stat_)
+            patch.setattr(os, "lstat", lstat_)
+            patch.setattr(os, "listdir", listdir)
+            patch.setattr(os, "scandir", scandir)
+            patch.setattr(files, "read_state", read_state)
+            return placements.inventory(
+                [home],
+                state_dir=world.state,
+                store=world.store,
+                reference=world.reference,
+                **more,
+            )
+
+    # The census lists each folder once and reads every record once, and says so.
+    census = run()
+    # Names and listed types only: no entry it does not know is looked at again,
+    # and no ignored leftover is looked at at all.
+    assert (looked["plain"], looked["leftover"]) == (0, 0)
+    # A working copy may hold a few leftovers. Beyond the allowance the folder is not
+    # compared, and that is said, instead of the walk going on for as long as there are any.
+    expected = (
+        ("checkout_link", "match", None)
+        if count <= tree.LEFTOVERS
+        else ("checkout_link", "not_compared", "skill_tree_leftovers")
+    )
+    found = rows(census)
+    assert facts(found["linked", "example"])[:3] == expected
+    assert facts(found["linked", "second"])[:3] == ("checkout_link", "match", None)
+    assert (census.entries_listed, census.records_read) == (2 + count, 2 + count)
+    assert census.homes[0].unnamed == count
+    assert listed[identity(folder)] == 1 and listed[identity(world.state)] == 1
+    assert looked["record"] == 2 + count
+
+    # Asked only about the release's skills, nothing is listed and each record is
+    # read by its own key: the same work at one and at a thousand.
+    known = run(census=False)
+    assert {key: facts(row) for key, row in rows(known).items()} == {
+        key: facts(row) for key, row in found.items()
+    }
+    assert listed[identity(folder)] == 0 and listed[identity(world.state)] == 0
+    assert (looked["plain"], looked["leftover"], looked["record"]) == (0, 0, 2)
+    assert (known.entries_listed, known.records_read) == (None, None)
+    assert (known.homes[0].placements, known.homes[0].unnamed) == (2, None)
+    document = known.to_dict(str, str)
+    assert document["census"] is None
+    assert census.to_dict(str, str)["census"] == {
+        "entries_listed": 2 + count,
+        "records_read": 2 + count,
+    }
+
+
+def test_the_allowance_for_leftovers_is_exact_and_only_bounds_a_bounded_walk(
+    world: World,
+) -> None:
+    home = world.home("linked")
+    world.from_checkout(home)
+    skill = world.checkout / "skills/example"
+    (skill / "__pycache__").mkdir()
+    for number in range(2_000):
+        (skill / "__pycache__" / f"deep-{number}.pyc").touch()
+    for number in range(tree.LEFTOVERS - 1):
+        (skill / "references" / f".note-{number}.swp").touch()
+    # A cache folder is one leftover however much it holds: it is never entered.
+    assert facts(rows(world.list(home))["linked", "example"])[:2] == (
+        "checkout_link",
+        "match",
+    )
+    (skill / ".DS_Store").touch()
+    assert facts(rows(world.list(home))["linked", "example"])[:3] == (
+        "checkout_link",
+        "not_compared",
+        "skill_tree_leftovers",
+    )
+    # A walk without a bound is the writers' and the validator's: it still sees all of the skill.
+    assert sorted(tree.inventory(skill, checkout=True)) == [
+        "SKILL.md",
+        "references/note.md",
+    ]
+    assert world.home("absent").skills_dir.exists() is False
+    absent = placements.inventory(
+        [world.home("absent")],
+        state_dir=world.state,
+        store=world.store,
+        reference=world.reference,
+        census=False,
+    )
+    assert [(view.state, view.placements) for view in absent.homes] == [("absent", 0)]
+    assert absent.placements == ()
 
 
 def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(

@@ -6,7 +6,6 @@ somewhere unrelated is reported and never opened.
 """
 
 import os
-import stat
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
@@ -97,7 +96,8 @@ class HomeView:
     state: HomeState
     reason: str | None = None
     placements: int = 0
-    unnamed: int = 0
+    # None where the folder was not listed, so nothing in it was counted.
+    unnamed: int | None = 0
 
     def to_dict(self, label: Label) -> dict[str, object]:
         return {
@@ -117,6 +117,10 @@ class Inventory:
     placements: tuple[Placement, ...]
     records_reason: str | None
     hashed_files: int
+    # What a census cost: every entry of every listed folder and every record
+    # read. None where only the release's skills were asked about.
+    entries_listed: int | None = None
+    records_read: int | None = None
 
     def to_dict(self, show: Show, label: Label) -> dict[str, object]:
         pin = self.reference.release_id if self.reference.manifest else None
@@ -133,26 +137,32 @@ class Inventory:
                 "bundle": dict(sorted(Counter(row.match for row in rows).items())),
                 "receipts": dict(sorted(Counter(row.record for row in rows).items())),
             },
+            "census": None
+            if self.entries_listed is None
+            else {
+                "entries_listed": self.entries_listed,
+                "records_read": self.records_read,
+            },
             "hashed_files": self.hashed_files,
         }
 
 
-def _listing(folder: Path) -> dict[str, os.stat_result] | None:
-    """The one pass over a home, or None if the folder is not there.
+def _listing(folder: Path, *, names: bool = True) -> dict[str, bool] | None:
+    """The one pass over a home: each name and whether it is a link. None if the folder is not there.
 
-    Every later lookup for that home uses this result.
+    Names and listed types only, so an entry the harness does not know costs no
+    further look. With ``names=False`` the folder is only opened, to tell an
+    absent home from one that is there.
     """
     with ExitStack() as stack:
         try:
             fd = stack.enter_context(tree.directory(folder))
         except FileNotFoundError:
             return None
-        try:
-            return dict(tree.children(fd, checkout=False))
-        except FileNotFoundError:
-            # An entry went between the listing and the look at it: the home is
-            # being changed right now. That is not an absent home.
-            raise HarnessError("skill_tree_changed") from None
+        if not names:
+            return {}
+        with os.scandir(fd) as entries:
+            return {entry.name: entry.is_symlink() for entry in entries}
 
 
 def _key(folder: Path, state: Path, name: str) -> str:
@@ -321,6 +331,9 @@ class _Survey:
             return "match", None
         if issue == "skill_tree_unreadable":
             return "unreadable", issue
+        if issue == "skill_tree_leftovers":
+            # Stopped before the end, so whether it matches is not known.
+            return "not_compared", issue
         return "differs", issue
 
     def held(self, dest: Destination) -> tuple[Receipt | None, str | None]:
@@ -423,23 +436,32 @@ def inventory(
     state_dir: Path,
     store: bundle.Store,
     reference: bundle.Reference,
+    census: bool = True,
 ) -> Inventory:
     """List every placement of every known skill in the given homes, changing nothing.
 
     A skill is known if the reference release ships it, if a receipt names it,
     or if a home entry links to it in a verified bundle or in the tree given as
     the reference. Everything else in a home is counted and never named.
+
+    That is a census: it lists each home and reads every record once, and says
+    how many of each. With ``census=False`` only the skills the reference ships
+    are asked about, each by its own name in each home and its record by its
+    own key. No folder is listed and no pass over the records is made, so the
+    work is that of the release's skills whatever else lies in a home or among
+    the records. Nothing else is named or counted then.
     """
     state = state_dir.resolve()
     records_reason: str | None = None
     passed: Mapping[str, Receipt] | None = None
     unread: set[str] = set()
-    try:
-        passed = ownership.records(state, unread=unread)
-    except HarnessError as failure:
-        records_reason = failure.code
-    except OSError:
-        records_reason = "skill_io_error"
+    if census:
+        try:
+            passed = ownership.records(state, unread=unread)
+        except HarnessError as failure:
+            records_reason = failure.code
+        except OSError:
+            records_reason = "skill_io_error"
     index: Mapping[str, Receipt] = passed or {}
     recorded = {record.skill for record in index.values()}
     shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
@@ -460,12 +482,13 @@ def inventory(
 
     views: list[HomeView] = []
     rows: list[Placement] = []
+    listed = 0
     for position, (home, folder, issue) in enumerate(located):
         if folder is None:
             views.append(HomeView(home, "unreadable", issue))
             continue
         try:
-            entries = _listing(folder)
+            entries = _listing(folder, names=census)
         except HarnessError as failure:
             views.append(HomeView(home, "unreadable", failure.code))
             continue
@@ -475,9 +498,15 @@ def inventory(
         if entries is None:
             views.append(HomeView(home, "absent"))
             continue
+        if not census:
+            for name in sorted(shipped):
+                rows.append(survey.place(position, home, folder, name, True))
+            views.append(HomeView(home, "ok", None, len(shipped), None))
+            continue
+        listed += len(entries)
         names = set(shipped)
         names.update(name for name in recorded if _key(folder, state, name) in index)
-        for name, info in entries.items():
+        for name, link in entries.items():
             if name in names or not _plain(name):
                 continue
             key = _key(folder, state, name)
@@ -485,10 +514,7 @@ def inventory(
                 name in recorded
                 or key in index
                 or key in unread
-                or (
-                    stat.S_ISLNK(info.st_mode)
-                    and survey.known_link(folder / name, name)
-                )
+                or (link and survey.known_link(folder / name, name))
             ):
                 names.add(name)
         for name in sorted(names):
@@ -496,4 +522,12 @@ def inventory(
         named = sum(1 for name in names if name in entries)
         views.append(HomeView(home, "ok", None, len(names), len(entries) - named))
     hashed = sum(visit.hashed_files for visit in survey.visits.values())
-    return Inventory(reference, tuple(views), tuple(rows), records_reason, hashed)
+    return Inventory(
+        reference,
+        tuple(views),
+        tuple(rows),
+        records_reason,
+        hashed,
+        listed if census else None,
+        len(index) + len(unread) if census else None,
+    )

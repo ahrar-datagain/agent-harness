@@ -77,6 +77,13 @@ entries in a folder are counted and never named. Add
 `--release-root CLEAN_TREE --pin DIGEST` to compare with a release before
 installing it, and `--json` for a versioned document.
 
+The listing is a census. It lists each agent's folder once and reads every
+installation record once, and its last line says how many entries and records
+that was. It looks no closer at an entry it does not know, and a comparison
+reads past at most 64 ignored leftovers in a working copy's skill, such as a
+cache folder or an editor's swap file. Beyond that the skill is shown as not
+compared (`skill_tree_leftovers`).
+
 What a link leads to is identified before it is opened. It is a link into a
 release only if it leads into a bundle whose manifest matches the digest in the
 bundle's name. It is a link into a checkout only if an installation record for
