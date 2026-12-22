@@ -854,11 +854,6 @@ class _Survey:
             return fd
         if key in self.refused:
             raise _Unproved(self.refused[key])
-        # Room is made before the walk opens anything, so the folders kept are
-        # never more than the stated number, also for a moment.
-        while len(self.kept) >= KEPT:
-            _, (_, oldest, _) = self.kept.popitem(last=False)
-            oldest.close()
         closing = ExitStack()
         passed: Identity | None = None
         try:
@@ -879,6 +874,11 @@ class _Survey:
                 # system may pass, so the next row tries again.
                 self.refused[key] = verdict
             raise _Unproved(verdict) from None
+        # Room is made only once the folder is reached, so a walk that is refused
+        # closes no folder that a later row steps down from.
+        while len(self.kept) >= KEPT:
+            _, (_, oldest, _) = self.kept.popitem(last=False)
+            oldest.close()
         self.kept[key] = fd, closing, passed
         return fd
 

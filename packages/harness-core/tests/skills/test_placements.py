@@ -2269,8 +2269,53 @@ def test_the_work_per_link_is_fixed_at_one_and_at_a_thousand(
     assert each == (many["opens"] - one["opens"]) // 999
     assert each <= (2 if layout == "one tree" else depth + 6) + depth + 3
     # A thousand trees never hold a thousand descriptors: the folders kept,
-    # and one more while a tree is walked or a skill's folder is read.
-    assert most <= placements.KEPT + 1
+    # and the two a walk holds while it steps from one to the next.
+    assert most <= placements.KEPT + 2
+
+
+def test_a_walk_that_is_refused_costs_no_folder_kept_for_later_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With as many trees kept as there is room for, a refused one is no reason to walk any of them again."""
+    trees = world.base / "trees"
+    good = [f"tree-{number}" for number in range(placements.KEPT)]
+    for name in (*good, "linked"):
+        shutil.copytree(world.checkout / "skills", trees / name / "skills")
+    # The system reads this tree through a link the walk does not follow.
+    (trees / "linked/skills").rename(world.base / "aside")
+    (trees / "linked/skills").symlink_to(world.base / "aside")
+    homes: list[skills.Home] = []
+    for turn, name in enumerate([*good, "linked", *good]):
+        home = world.home(f"{turn}-{name}")
+        home.skills_dir.mkdir(parents=True)
+        placed = home.skills_dir / "example"
+        placed.symlink_to(trees / name / "skills/example")
+        dest = world.dest(home, "example")
+        found = ownership.identify(dest.path)
+        assert found is not None
+        dest.private.mkdir(mode=0o700, parents=True)
+        dest.save(
+            ownership.Receipt(dest.key, "example", found, world.pin, 1, None, True)
+        )
+        homes.append(home)
+
+    walked: Counter[str] = Counter()
+    real = tree.directory
+
+    @contextmanager
+    def directory(path: Path, *, owned: bool = False) -> Generator[int]:
+        walked[str(path)] += 1
+        with real(path, owned=owned) as fd:
+            yield fd
+
+    monkeypatch.setattr(tree, "directory", directory)
+    listed = rows(world.list(*homes))
+    assert [listed[home.provider, "example"].match for home in homes] == [
+        *["match"] * len(good),
+        "not_compared",
+        *["match"] * len(good),
+    ]
+    assert {walked[str(trees / name)] for name in (*good, "linked")} == {1}
 
 
 def test_the_records_folder_is_judged_by_the_walk_that_follows_no_link(
