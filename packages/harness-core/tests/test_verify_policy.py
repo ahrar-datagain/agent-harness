@@ -85,3 +85,53 @@ def test_current_workspace_mapping_covers_shared_suites() -> None:
         "tests/test_parity.py",
         "tests/test_landing_environments.py",
     } <= set(selection.python)
+
+
+def test_owner_scope_rejects_sibling_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "api"
+    repo.mkdir()
+    raw = verify_policy.validate_verify(
+        {"mappings": {"api/a.py": ["api-other/test_a.py"]}}
+    )
+    with pytest.raises(HarnessError, match="workspace_policy_invalid"):
+        verify_policy.for_workspace(raw, repo, tmp_path)
+
+
+def test_scoped_mapping_and_advice_keep_the_owners_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import unmapped
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    group = tmp_path / "group"
+    repo = group / "api"
+    repo.mkdir(parents=True)
+    (repo / "service.py").touch()
+    (repo / "contract.py").write_text("def test_contract(): pass\n")
+    (repo / "test_extra.py").write_text("import service\n")
+    raw = verify_policy.validate_verify(
+        {
+            "mappings": {
+                "api/service.py": ["api/contract.py"],
+                "api-other/service.py": ["api-other/unrelated.py"],
+            },
+            "commands": {
+                ".": {"pytest": ["pytest", "-s"]},
+                "api": {"pytest": ["pytest", "-q"]},
+            },
+        }
+    )
+    policy = verify_policy.for_workspace(raw, repo, group)
+    assert policy.commands == {".": {"pytest": ("pytest", "-q")}}
+    assert policy.mappings == {"service.py": ("contract.py",)}
+    assert verify.select_tests(repo, repo, ["service.py"], policy).python == [
+        "contract.py"
+    ]
+    result = unmapped.import_gaps(
+        paths.resolve(), repo, {repo: ["service.py"]}, {}, policy
+    )
+    assert (
+        result["sources"]["service.py"]["mapping"]
+        == '"api/service.py" = ["api/contract.py", "api/test_extra.py"]'
+    )

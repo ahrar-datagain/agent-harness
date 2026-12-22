@@ -53,6 +53,7 @@ def _settings_digest(policy: verify_policy.VerifyPolicy | bytes) -> str:
         if not isinstance(table, dict):
             raise ValueError("invalid verification settings")
         policy = verify_policy.validate_verify(cast(Row, table))
+    policy = policy.original or policy
     # Idle limits cannot change which tests and command a finished run required.
     return _SETTINGS_VERSION + _digest(
         (

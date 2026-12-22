@@ -16,18 +16,8 @@ from harness_core import (
     verify,
     verify_plan,
     verify_policy,
-    workspace_policy,
 )
 from harness_core.errors import HarnessError
-
-
-def _policy_scope(ws: Path) -> tuple[Path, Path]:
-    """Return the mapping root and this checkout's location in that scope."""
-    policy_file = workspace_policy.location(ws).path
-    canonical = radar.canonical_workspace(ws)
-    if policy_file and canonical.is_relative_to(policy_file.parent):
-        return policy_file.parent, canonical
-    return ws, ws
 
 
 def _history_removals(repo: Path, unknown: set[str]) -> set[str]:
@@ -67,7 +57,6 @@ def classify_missing(
     """One membership listing per checkout, including committed deletions."""
     statuses = {repo.path: repo for repo in repos}
     policy = verify_policy.load(ws)
-    owner, canonical = _policy_scope(ws)
     removed: dict[Path, set[str]] = {}
     failures: list[dict[str, Any]] = []
     for repo, names in verify.group_by_repo(ws, missing, include_missing=True).items():
@@ -150,29 +139,12 @@ def classify_missing(
         selected = verify.select_tests(
             ws, repo, sources, policy, inventory=tracked, deleted=proven
         )
-        local = set(selected.python + selected.node)
-        required = local.copy()
-        if owner != canonical:
-            selected = verify.select_tests(
-                owner,
-                canonical / repo.relative_to(ws),
-                sources,
-                policy,
-                inventory=tracked,
-                deleted=proven,
-            )
-            required.update(selected.python, selected.node)
-        for test in sorted(required):
-            if not (repo / test).is_file():
-                rule = "strict.missing_test"
-                why = "A mapped test is missing from this checkout but still listed by Git."
-                advice = "Restore the test or include its deletion among the paths being checked."
-            elif test not in local:
-                rule = "strict.owner_mapping"
-                why = "Only the owning workspace selects this surviving test."
-                advice = "Run the strict check from the owning workspace with workspace-relative paths."
-            else:
+        for test in sorted(set(selected.python + selected.node)):
+            if (repo / test).is_file():
                 continue
+            rule = "strict.missing_test"
+            why = "A mapped test is missing from this checkout but still listed by Git."
+            advice = "Restore the test or include its deletion among the paths being checked."
             failures.append(
                 dict(
                     category="verify",
@@ -261,23 +233,17 @@ class StrictCheck:
         )
         self.expected = [plan for batch in self.plans.values() for plan in batch]
         declared = unmapped.declared_tests(self.policy)
-        owner, canonical = _policy_scope(ws)
-        prefix = canonical.relative_to(owner)
         self.required: dict[str, set[str]] = {}
-        self.owner_misses: dict[str, str] = {}
         for target in targets:
-            key = (prefix / target).as_posix()
-            explicit = can_name(target) or key in declared
-            if not (
+            explicit = can_name(target) or target in declared
+            if (
                 explicit
                 or unmapped.is_source(Path(target), declared)
-                or key in self.policy.mappings
+                or target in self.policy.mappings
             ):
-                continue
-            chosen = choices.get(target, set())
-            self.required[target] = {target} if explicit else chosen
-            if key != target and key in self.policy.mappings and not chosen:
-                self.owner_misses[target] = key
+                self.required[target] = (
+                    {target} if explicit else choices.get(target, set())
+                )
         self.note = ""
         for repo, removed in deleted.items():
             for name in removed:
@@ -354,15 +320,7 @@ class StrictCheck:
             if source in direct or not chosen.isdisjoint(observed):
                 continue
             command = ""
-            if source in self.owner_misses:
-                key = self.owner_misses[source]
-                rule = "strict.owner_mapping"
-                message = "A mapping in the owning workspace selected no tests from this checkout."
-                command = shlex.join(
-                    ["harness", "land-check", "--strict", "--workspace", ".", "--", key]
-                )
-                fix = "From the owning workspace run " + command
-            elif chosen and source in chosen and not can_name(source):
+            if chosen and source in chosen and not can_name(source):
                 rule = "strict.not_observed"
                 message = (
                     "This test was not observed. Its name does not select it directly."

@@ -3,7 +3,7 @@
 import math
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from importlib.resources import files as resources
 from pathlib import Path
 from typing import Any, cast
@@ -21,6 +21,8 @@ class VerifyPolicy:
     test_idle_seconds: float
     mappings: dict[str, tuple[str, ...]]
     commands: dict[str, dict[str, tuple[str, ...]]]
+    prefix: str = ""
+    original: VerifyPolicy | None = field(default=None, repr=False)
 
 
 def _invalid(key: str, reason: str) -> HarnessError:
@@ -133,5 +135,33 @@ def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
     )
 
 
+def for_workspace(policy: VerifyPolicy, workspace: Path, owner: Path) -> VerifyPolicy:
+    """Give every selector paths relative to its caller, including a linked member."""
+    from harness_core import radar
+
+    local = radar.canonical_workspace(workspace)
+    if local == owner or not local.is_relative_to(owner):
+        return policy
+    prefix = local.relative_to(owner).as_posix() + "/"
+    mappings: dict[str, tuple[str, ...]] = {}
+    for key, tests in policy.mappings.items():
+        if key.startswith(prefix):
+            if not all(name.startswith(prefix) for name in tests):
+                raise _invalid("mappings", "different_repository")
+            mappings[key.removeprefix(prefix)] = tuple(
+                name.removeprefix(prefix) for name in tests
+            )
+    commands = {
+        ("." if key == prefix[:-1] else key.removeprefix(prefix)): command
+        for key, command in policy.commands.items()
+        if key == prefix[:-1] or key.startswith(prefix)
+    }
+    return replace(
+        policy, mappings=mappings, commands=commands, prefix=prefix, original=policy
+    )
+
+
 def load(workspace: Path) -> VerifyPolicy:
-    return validate_verify(workspace_policy.load_section(workspace, "verify"))
+    policy = validate_verify(workspace_policy.load_section(workspace, "verify"))
+    path = workspace_policy.location(workspace).path
+    return for_workspace(policy, workspace, path.parent) if path else policy

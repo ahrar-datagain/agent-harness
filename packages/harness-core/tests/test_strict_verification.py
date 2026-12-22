@@ -74,7 +74,7 @@ def _state() -> dict[str, bytes]:
 
 
 @pytest.mark.parametrize("submit", [False, True])
-def test_owner_mapping_not_selected_from_member(
+def test_member_runs_the_owners_mapping_and_command(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -84,11 +84,13 @@ def test_owner_mapping_not_selected_from_member(
     assert verify.select_tests(
         repo, api, ["a.txt"], verify_policy.load(repo)
     ).python == ["common.py"]
-    assert (
-        verify.select_tests(api, api, ["a.txt"], verify_policy.load(api)).python == []
-    )
+    policy = verify_policy.load(api)
+    assert verify.select_tests(api, api, ["a.txt"], policy).python == ["common.py"]
+    assert policy.commands["."]["pytest"][-1] == "-q"
     regular = _invoke(capsys, api, "verify", "a.txt", expected=0)
-    assert regular["status"] == "untested" and not regular["receipt"]["run_tests"]
+    assert regular["receipt"]["run_tests"]
+    command = regular["steps"][-1]["command"]
+    assert "-q" in command and command[-2:] == ["--", "common.py"]
     assert _invoke(capsys, api, "land-check", "a.txt", expected=0)["ok"]
     if submit:
         _work_item(api, ["a.txt"])
@@ -97,44 +99,29 @@ def test_owner_mapping_not_selected_from_member(
         if submit
         else ["land-check", "--strict", "a.txt"]
     )
-    before = _state()
-    result = _invoke(capsys, api, *args, expected=3)
+    result = _invoke(capsys, api, *args, expected=0)
     if submit:
-        assert not result["comment_posted"] and _state() == before
         result = result["land_check"]
-    failures = result["actionable_failures"]
-    assert not result["ok"] and [(f["path"], f["rule"]) for f in failures] == [
-        ("a.txt", "strict.owner_mapping")
-    ]
-    assert failures[0]["category"] == "verify"
-    assert "api/a.txt" in failures[0]["command"]
-    assert failures[0]["command"] in failures[0]["fix"]
-    assert harness_cli.main([*args, "--workspace", str(api)]) == 3
-    text = capsys.readouterr().out
-    assert "api/a.txt" in text and "owning workspace" in text
-    if submit:
-        assert _state() == before
-    else:
-        import shlex
-
-        monkeypatch.chdir(repo)
-        command = shlex.split(failures[0]["command"])
-        assert command[0] == "harness" and harness_cli.main(command[1:]) == 0
+    assert result["ok"] and result["receipt"]["run_tests"]
+    (api / "common.py").write_text("def test_local(): assert False\n")
+    failed = _invoke(capsys, api, "land-check", "--strict", "a.txt", expected=3)
+    assert not failed["ok"]
 
 
-def test_a_passing_test_does_not_cover_another_mapped_input(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_passing_mapped_test_does_not_cover_another_source(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     api = _member(repo, monkeypatch)
     (api / "b.py").write_text("value = 1\n")
-    (api / "test_b.py").write_text("def test_b():\n    pass\n")
     regular = _invoke(capsys, api, "verify", "a.txt", "b.py", expected=0)
     assert (
         regular["receipt"]["run_tests"]
         and regular["steps"][-1]["execution"]["attempts"][-1]["complete"]
     )
     result = _invoke(capsys, api, "land-check", "--strict", "a.txt", "b.py", expected=3)
-    assert [r["path"] for r in result["actionable_failures"]] == ["a.txt"]
+    assert [r["path"] for r in result["actionable_failures"]] == ["b.py"]
     assert result["receipt"]["cached"]
     _work_item(api, ["a.txt", "b.py"])
     before = _state()
@@ -929,8 +916,8 @@ def test_removed_member_source_keeps_owning_workspace_mapping(
         )
         assert not both["receipt"]["run_tests"]
     (member / "common.py").write_text("def test_local():\n    pass\n")
-    redirected = _invoke(capsys, member, "land-check", "--strict", "a.txt", expected=3)
-    assert redirected["actionable_failures"][0]["rule"] == "strict.owner_mapping"
+    direct = _invoke(capsys, member, "land-check", "--strict", "a.txt", expected=0)
+    assert direct["receipt"]["run_tests"]
     checked = _invoke(capsys, repo, "land-check", "--strict", "api/a.txt", expected=0)
     assert checked["receipt"]["run_tests"]
 

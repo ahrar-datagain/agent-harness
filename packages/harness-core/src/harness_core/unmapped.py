@@ -232,11 +232,17 @@ def import_gaps(
     details: dict[str, Any] = {}
     for source in sorted({src for files in sources.values() for src in files}):
         sample = samples[source]
-        targets = list(dict.fromkeys((*policy.mappings.get(source, ()), *sample)))
+        key = policy.prefix + source
+        targets = list(
+            dict.fromkeys(
+                policy.prefix + name
+                for name in (*policy.mappings.get(source, ()), *sample)
+            )
+        )
         details[source] = {
             "count": counts[source],
             "tests": sample,
-            "mapping": f"{json.dumps(source, ensure_ascii=False)} = {json.dumps(targets, ensure_ascii=False)}"
+            "mapping": f"{json.dumps(key, ensure_ascii=False)} = {json.dumps(targets, ensure_ascii=False)}"
             if sample
             else "",
         }

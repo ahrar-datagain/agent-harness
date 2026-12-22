@@ -1068,6 +1068,49 @@ def test_member_branch_advice_names_the_working_checkout_route(
     assert ready["receipt"]["run_tests"]
 
 
+def test_linked_member_landing_runs_container_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import land
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ws, task = tmp_path / "group", tmp_path / "task"
+    ws.mkdir()
+    task.mkdir()
+    for name in ("alpha", "beta"):
+        _init(ws / name)
+        _linked_checkout(ws / name, task / name)
+    source = task / "alpha"
+    old = _run(source)
+    (ws / ".harness.toml").write_text(
+        '[verify.mappings]\n"alpha/service.py" = ["alpha/other.py"]\n'
+        '[verify.commands.alpha]\npytest=[".venv/bin/python", "-m", "pytest", "-q"]\n'
+    )
+    assert _reason(source, old) == "test_plan_changed"
+    row = _run(source)
+    assert _reason(source, row) == ""
+    assert row["steps"][-1]["command"][-3:] == ["--", "other.py", "test_service.py"]
+    assert row["proof_plan"]["members"][0]["targets"] == ["service.py"]
+    (source / "other.py").write_text("def test_extra(): assert False\n")
+    git(source, "commit", "-qm", "red mapping", "--", "other.py")
+    # Keep the failing mapped test outside the incoming paths.
+    git(ws / "alpha", "merge", "--ff-only", "feature")
+    (source / "service.py").write_text("value = 1  # only this source changes\n")
+    git(source, "commit", "-qm", "new feature", "--", "service.py")
+    for path in (task, source):
+        result = land.land_branch(
+            paths.resolve(),
+            ws,
+            radar.current_actor(),
+            str(path),
+            repo_rel="alpha",
+            into_ref="main",
+            run_tests=True,
+        )
+        assert result["verdict"] == "BLOCKED" and not result["applied"]
+        assert result["changed_files"] == ["service.py"]
+
+
 def test_effective_settings_in_subfolder_of_another_repository(repo: Path) -> None:
     from harness_core import proof_plan, workspace_policy
 

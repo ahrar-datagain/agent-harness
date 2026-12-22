@@ -118,9 +118,9 @@ For a repository inside a multi-repository workspace, a branch name
 can miss a receipt because the workspace records paths with the member
 prefix. Give `harness land --run-tests` the path to the clean task
 checkout as its source and keep the same `--repo` selection. That
-landing runs tests from the member checkout and skips the container's
-member-prefixed mappings. To apply those mappings, also run
-`harness verify` from the task folder with member-prefixed paths.
+landing runs the member's tests with the mappings and runner declared by
+the owning workspace. Use member-relative paths inside the checkout and
+member-prefixed paths from the container.
 
 ## Deleted paths in strict checks
 
@@ -311,8 +311,8 @@ That import may be conditional or used only during type checking.
 For example, if `tests/test_delivery.py` imports `queue.py`, use
 `harness land-check --strict queue.py tests/test_delivery.py`. Strict mode
 never starts importers automatically. For a test with an unrecognized
-filename, add a mapping. If the owning workspace declares a mapping that
-the member checkout cannot select, rerun from the owning workspace.
+filename, add a mapping in the owner's file. Keep the member prefix there
+even when running a strict check from the member checkout.
 
 An explicit test must itself run. A skipped or filtered-out file cannot
 supply evidence. A cached result missing current file evidence triggers
