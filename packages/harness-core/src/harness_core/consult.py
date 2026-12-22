@@ -1774,8 +1774,16 @@ def build_consult_packet(
                         f"  - *(+{extra_n} additional verified screenshot(s) omitted; inspect visual receipt `{visual_ctx['visual_id'] or 'attached'}` for full list)*"
                     )
             elif def_routes:
+                by_repo: dict[str, list[dict[str, Any]]] = {}
+                for page in aff_routes:
+                    by_repo.setdefault(str(page["repo"]), []).append(page)
+                base = str(ui_impact["policy"]["base_url"]) or "<base-url>"
+                captures = " and ".join(
+                    f"`{ui_proof.capture_command(pages, base)}`"
+                    for _, pages in sorted(by_repo.items())
+                )
                 _add_line(
-                    f"- **MISSING VISUAL PROOF:** Modified UI files affect bare default route(s) ({', '.join(def_routes[:6])}), but NO fresh visual receipt exists for this tree SHA. Ask the author to run `harness ui capture --url <base-url> --routes {','.join(def_routes[:6])}` before sign-off."
+                    f"- **MISSING VISUAL PROOF:** Modified UI files affect bare default route(s) ({ui_proof.routes_said(def_routes)}), but NO fresh visual receipt exists for this tree SHA. Ask the author to run {captures} before sign-off."
                 )
             elif force_visual:
                 _add_line(

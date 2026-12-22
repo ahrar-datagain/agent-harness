@@ -5,9 +5,12 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
+import shlex
 import stat
 import struct
 import subprocess
+import sys
 import threading
 import zlib
 from pathlib import Path
@@ -2115,3 +2118,158 @@ def test_real_browser_redirects_spec_403_and_distinct_route_slugs(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _pages(repo: Path, routes: list[str]) -> list[str]:
+    """One page for each route, committed. The paths of the pages in the workspace."""
+    if not (repo / ".git").is_dir():
+        _init_repo(repo)
+        (repo / "package.json").write_text("{}\n")
+    for route in routes:
+        page = repo / f"app{route}/page.tsx"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("export default function Page() { return null }\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "pages")
+    return [f"{repo.name}/app{route}/page.tsx" for route in routes]
+
+
+def _a_browser_that_shows_every_page(
+    _config: Any,
+    _node: str,
+    _script: str,
+    asked: dict[str, Any],
+    out: Path,
+    *_more: Any,
+) -> tuple[int, str, str]:
+    """What the browser run answers when each page it was asked for loads."""
+    results: list[dict[str, Any]] = []
+    for size in asked["viewports"]:
+        viewport = f"{size['width']}x{size['height']}"
+        picture = _make_png(size["width"], size["height"])
+        for target in asked["targets"]:
+            shot = out / f"{target['slug']}-{viewport}.png"
+            shot.write_bytes(picture)
+            results.append(
+                {
+                    "route": target["route"],
+                    "requested_url": target["url"],
+                    "final_url": target["url"],
+                    "status_code": 200,
+                    "viewport": viewport,
+                    "ok": True,
+                    "screenshots": [
+                        {"kind": "fold", "viewport": viewport, "path": str(shot)}
+                    ],
+                }
+            )
+    return 0, json.dumps({"results": results}), ""
+
+
+@pytest.mark.parametrize(
+    "routes",
+    [
+        ["/one"],
+        [f"/page-{n}" for n in range(8)],
+        [f"/a page/{n}" for n in range(150)],
+        ["/one", "/orders/[id]"],
+        ["/orders/[id]", "/teams/[name]/edit"],
+    ],
+    ids=["one", "eight", "many", "with a part to fill in", "only such"],
+)
+def test_the_capture_a_gate_prints_gets_through_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routes: list[str]
+) -> None:
+    """Two repositories with screens. The one the pages are in comes second."""
+    for name in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+    cfg = paths.resolve()
+    ws = tmp_path / "box"
+    _pages(ws / "admin", ["/other"])
+    changed = _pages(ws / "web", routes)
+    (ws / ".harness.toml").write_text("[ui]\nrequire_visual_proof = true\n")
+    monkeypatch.chdir(ws)
+    tree = receipts.compute_tree_fingerprint(ws, changed).repo_trees["web"]
+
+    def gate() -> dict[str, Any]:
+        return ui_proof.evaluate_visual_gate(
+            cfg, ws, repo_key="web", tree_sha=tree, changed_files=changed
+        )
+
+    refused = gate()
+    assert not refused["ok"]
+    printed = {
+        command
+        for line in [
+            *refused["reasons"],
+            *(issue["fix"] for issue in refused["visual_issues"]),
+        ]
+        for command in re.findall(r"`(harness ui capture [^`]+)`", line)
+    }
+    (command,) = printed
+    typed = shlex.split(re.sub(r"<a page of [^>]*/\[id\][^>]*>", "/orders/42", command))
+    typed = [re.sub(r"<a page of [^>]*>", "/teams/blue/edit", word) for word in typed]
+
+    def ready(*_given: Any, **_named: Any) -> dict[str, Any]:
+        found = dict.fromkeys(("playwright_module", "chrome_executable", "node"), "")
+        return {**found, "ready": True}
+
+    monkeypatch.setattr(ui_proof, "probe_browser_runtime", ready)
+    monkeypatch.setattr(ui_proof, "_run_capture", _a_browser_that_shows_every_page)
+    assert harness_cli.main(typed[1:]) == 0
+    passed = gate()
+    assert passed["ok"], passed["reasons"]
+
+
+@pytest.mark.usefixtures("review_catalog")
+def test_a_brief_asks_for_one_capture_in_each_repository(tmp_path: Path) -> None:
+    ws = tmp_path / "box"
+    changed = _pages(ws / "admin", ["/teams/[name]", "/teams"])
+    changed += _pages(ws / "web", [f"/page-{n}" for n in range(8)])
+    packet = consult.build_consult_packet(
+        _cfg(tmp_path),
+        ws,
+        radar.Actor("author", "codex", True),
+        raw_paths=changed,
+        author_provider="codex",
+        author_model="gpt-test",
+    )
+    (line,) = [
+        line for line in packet["brief"].splitlines() if "MISSING VISUAL PROOF" in line
+    ]
+    pages = ",".join(f"/page-{n}" for n in range(8))
+    assert (
+        "Ask the author to run `harness ui capture --repo=admin '--url=<base-url>'"
+        " '--routes=/teams,<a page of /teams/[name]>'` and `harness ui capture"
+        f" --repo=web '--url=<base-url>' --routes={pages}` before sign-off."
+    ) in line
+    # The sentence is short all the same.
+    assert "(/page-0, /page-1, /page-2, /page-3, /page-4, /page-5 and 3 more)" in line
+
+
+def test_a_capture_of_very_many_pages_is_still_a_command_a_shell_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pages = [
+        {"repo": "web", "route": f"/{'section' * 6}/{n}", "dynamic": False}
+        for n in range(5_000)
+    ]
+
+    def runs() -> int:
+        """The exit status of a real program that is started with these words."""
+        typed = ui_proof.capture_command(pages, "http://localhost:3000")
+        assert typed.count("/section") == len(pages)
+        assert typed.startswith("harness ")
+        return subprocess.run(
+            ["bash"],
+            input=typed.replace("harness", "/bin/true", 1),
+            text=True,
+            capture_output=True,
+            timeout=30,
+        ).returncode
+
+    assert runs() == 0
+    if sys.platform == "linux":
+        # In one word they are more than a program is handed.
+        monkeypatch.setattr(ui_proof, "_ROUTES_IN_A_WORD", len(pages))
+        assert runs() == 126

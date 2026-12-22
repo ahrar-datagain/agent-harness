@@ -23,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1045,6 +1046,41 @@ def analyze_ui_impact(
             "source": policy.source,
         },
     }
+
+
+# A program is handed no single word of 128 KiB or more (Linux). So the routes of a capture
+# are said in words of this many, and `--routes` takes one word after the other.
+_ROUTES_IN_A_WORD: Final = 100
+
+
+def capture_command(pages: Sequence[Mapping[str, Any]], base_url: str) -> str:
+    """The one capture that shows all of these pages, which are of one repository.
+
+    `pages` are `affected_routes` of `analyze_ui_impact`. A gate reads the newest capture
+    only, so every page is named, however many there are, and so is the repository: a
+    capture of another one is not looked at. Of a route with a part to fill in, such as
+    `/orders/[id]`, the person names a page.
+    """
+    said = [
+        f"<a page of {page['route']}>" if page["dynamic"] else str(page["route"])
+        for page in pages
+    ]
+    words = [
+        ",".join(said[start : start + _ROUTES_IN_A_WORD])
+        for start in range(0, len(said), _ROUTES_IN_A_WORD)
+    ]
+    return shlex.join(
+        [
+            *("harness", "ui", "capture", f"--repo={pages[0]['repo']}"),
+            *(f"--url={base_url}", *(f"--routes={word}" for word in words)),
+        ]
+    )
+
+
+def routes_said(routes: Sequence[str]) -> str:
+    """The first of these routes for a sentence, and how many more there are."""
+    more = len(routes) - 6
+    return ", ".join(routes[:6]) + (f" and {more} more" if more > 0 else "")
 
 
 def _route_tokens(route: str) -> set[str]:
@@ -2648,6 +2684,9 @@ def evaluate_visual_gate(
     )
     route_specs_cfg = policy.route_specs_map()
     req_spec_routes = [r for r in default_routes if r in route_specs_cfg]
+    pages = cast(list[dict[str, Any]], impact["affected_routes"])
+    base_hint = policy.base_url or "http://localhost:3000"
+    capture_cmd = capture_command(pages, base_hint) if pages else ""
 
     valid_receipt: dict[str, Any] | None = None
     reasons: list[str] = []
@@ -2689,12 +2728,10 @@ def evaluate_visual_gate(
             )
             if valid_receipt is None:
                 reasons = [
-                    f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) require explicit concrete visual proof: "
-                    + (
-                        dyn_reasons[0]
-                        if dyn_reasons
-                        else "capture a concrete route matching the dynamic template via `harness ui capture --routes ...`."
-                    )
+                    f"Dynamic-only UI route(s) affected ({routes_said(dynamic_routes)})"
+                    " require explicit concrete visual proof:"
+                    f" {dyn_reasons[0].rstrip('.')}. Capture a page of each:"
+                    f" `{capture_cmd}`."
                 ]
         else:
             reasons = [
@@ -2724,10 +2761,6 @@ def evaluate_visual_gate(
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
 
-    routes_arg = ",".join(default_routes[:6])
-    base_hint = policy.base_url or "http://localhost:3000"
-    capture_cmd = f"harness ui capture --url {base_hint} --routes {routes_arg}"
-
     for trap in traps:
         warnings.append(
             f"Default-view query-param trap at {trap['path']}:{trap['line']} — verify bare default route without query params."
@@ -2753,7 +2786,7 @@ def evaluate_visual_gate(
 
     if (default_routes and valid_receipt is None) or explicitly_rejected:
         msg = (
-            f"UI diff affects bare default route(s) ({', '.join(default_routes[:6])}): "
+            f"UI diff affects bare default route(s) ({routes_said(default_routes)}): "
             + "; ".join(reasons[:2])
             if default_routes
             else "; ".join(reasons[:2])
