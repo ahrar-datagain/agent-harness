@@ -889,15 +889,13 @@ def _work_in_hand(
 
 
 def gather_review_context(
-    config: paths.HarnessPaths,
     workspace: Path,
-    actor: radar.Actor,
     targets: Sequence[str] = (),
     *,
     ruleset: leak.Ruleset | None = None,
     max_doc_chars: int = 3_500,
 ) -> dict[str, Any]:
-    """Gather codebase, architecture docs, work-item intent, callers, and tests for grounded reviews."""
+    """Gather codebase, architecture docs, callers, and tests for grounded reviews."""
     ws = workspace.resolve()
     docs_index, primary_rel, primary_path = _discover_architecture_docs(ws)
     arch_excerpt = ""
@@ -916,7 +914,6 @@ def gather_review_context(
         except OSError:
             pass
 
-    active_work = work.read_active_for_thread(config, ws, actor.thread_id)
     repos_info = _recent_repo_info(ws, targets)
     callers, mapped_tests = _discover_callers_and_tests(ws, targets)
     return {
@@ -927,7 +924,6 @@ def gather_review_context(
         "primary_architecture_doc": primary_rel,
         "architecture_excerpt": arch_excerpt,
         "architecture_excerpt_redacted": arch_redacted,
-        "active_work": _work_in_hand(active_work, ruleset) if active_work else None,
         "callers": callers,
         "mapped_tests": mapped_tests,
     }
@@ -1182,17 +1178,19 @@ def _counts_at_the_close(
 
 
 def _item_in_play(
-    newest: str, mine: Sequence[Mapping[str, Any]] | None, paths_given: Sequence[str]
+    mine: Sequence[Mapping[str, Any]], paths_given: Sequence[str]
 ) -> tuple[str, str]:
     """The item a code review is for where the caller names none, and a sentence where none can be told.
 
     It is the caller's open item. A caller with several means the one whose files the
     paths cover, or else the one they have a part of. Where that is none of them or more
-    than one, or the caller has more open items than were read (`mine` is None), the
-    review is for no item and says so, instead of being about the wrong one.
+    than one, or the caller has more open items than can be told apart, the review is
+    for no item and says so, instead of being about the wrong one. `mine` is the
+    caller's open items, newest first (`work.open_items_for_thread`).
     """
-    if mine is not None and len(mine) < 2:
-        return newest, ""
+    if len(mine) < 2:
+        return "".join(str(item["id"]) for item in mine), ""
+    too_many = len(mine) > work.OPEN_ITEMS_READ
     within = receipts.covers_files(paths_given, every=False)
 
     def whole(files: list[str]) -> bool:
@@ -1203,14 +1201,14 @@ def _item_in_play(
 
     found: list[str] = []
     for belong in (whole, part):
-        found = [str(item["id"]) for item in mine or () if belong(item["files"])]
+        found = [str(item["id"]) for item in mine if belong(item["files"])]
         if found:
             break
-    if len(found) == 1:
+    if len(found) == 1 and not too_many:
         return found[0], ""
     which = (
         "has more open items than can be told apart here"
-        if mine is None
+        if too_many
         else f"has {len(mine)} open items, and the paths given belong to"
         f" {'more than one' if found else 'none'} of them"
     )
@@ -1260,9 +1258,12 @@ def build_consult_packet(
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
 
     high_risk = match_high_risk_paths(targets, policy)
-    review_ctx = gather_review_context(config, ws, actor, targets, ruleset=ruleset)
-
-    active_work = cast(dict[str, Any] | None, review_ctx.get("active_work"))
+    # Read once: an item closed between two reads would be the newest in one of them and
+    # missing in the other.
+    mine = work.open_items_for_thread(config, ws, actor.thread_id)
+    active_work = _work_in_hand(mine[0], ruleset) if mine else None
+    review_ctx = gather_review_context(ws, targets, ruleset=ruleset)
+    review_ctx["active_work"] = active_work
     is_evaluate = mode == "evaluate"
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
@@ -1309,9 +1310,7 @@ def build_consult_packet(
                     )
 
     contract_spec_ctx: dict[str, Any] | None = None
-    eff_work_id = work_id.strip() or (
-        str(active_work["id"]) if active_work is not None else ""
-    )
+    eff_work_id = work_id.strip() or (str(mine[0]["id"]) if mine else "")
     wt_rec: dict[str, Any] | None = None
     if walkthrough_receipt_id.strip():
         wt_rec = receipts.latest_walkthrough_receipt(
@@ -1325,11 +1324,7 @@ def build_consult_packet(
     # in the brief, its producers and what is said of a pass are all of the one item.
     no_item = ""
     if mode == "review" and eff_work_id and not work_id.strip() and wt_rec is None:
-        eff_work_id, no_item = _item_in_play(
-            eff_work_id,
-            work.open_items_for_thread(config, ws, actor.thread_id),
-            targets,
-        )
+        eff_work_id, no_item = _item_in_play(mine, targets)
     if eff_work_id:
         contract_spec_ctx = work.get_contract_spec(
             config, ws, actor, work_id=eff_work_id

@@ -349,7 +349,7 @@ def build_work_context(
 
     # 5. Architecture docs, direct callers, and mapped tests (reusing consult helpers).
     review_ctx = consult.gather_review_context(
-        config, ws, actor, norm_targets, max_doc_chars=1200 if not full else 3200
+        ws, norm_targets, max_doc_chars=1200 if not full else 3200
     )
 
     # 6. Cached AST symbol outline for target files (keyed by content blob SHA-256!).

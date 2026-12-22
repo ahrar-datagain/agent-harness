@@ -4740,41 +4740,18 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
         conn.close()
 
 
-def read_active_for_thread(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    thread_id: str = "",
-) -> dict[str, Any] | None:
-    """Fast read-only peek of the active work item belonging to `thread_id` (no silent cross-thread fallback)."""
-    path = db_path(config, workspace)
-    if not path.is_file():
-        return None
-    try:
-        conn = sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=1.0)
-        conn.row_factory = sqlite3.Row
-    except sqlite3.Error:
-        return None
-    try:
-        row = _latest_active_row(
-            conn, radar.owner_ids(thread_id) if thread_id else None
-        )
-        if row is None:
-            return None
-        return _row_to_item(row)
-    except sqlite3.Error:
-        return None
-    finally:
-        conn.close()
+# How many of a thread's open items are read to tell which one some paths belong to: ten
+# times the most that any thread was seen to hold.
+OPEN_ITEMS_READ: Final = 20
 
 
 def open_items_for_thread(
-    config: paths.HarnessPaths, workspace: Path, thread_id: str, *, limit: int = 20
-) -> list[dict[str, Any]] | None:
+    config: paths.HarnessPaths, workspace: Path, thread_id: str
+) -> list[dict[str, Any]]:
     """The open work items one thread owns, newest first, in one read.
 
-    A caller that has to tell which of its items some paths belong to asks here. None
-    where the thread has more open items than `limit`: nothing can be told from a part.
-    The limit is ten times the most that any thread was seen to hold.
+    The first is the item in hand. With more than `OPEN_ITEMS_READ` in the answer there
+    can be others that are not in it, so nothing can be told from the rest.
     """
     if not thread_id:
         return []
@@ -4788,9 +4765,9 @@ def open_items_for_thread(
                WHERE thread_id IN (SELECT value FROM json_each(?))
                  AND status NOT IN ('done', 'landed', 'closed_unverified')
                ORDER BY updated_at DESC, id DESC LIMIT ?""",
-            (json.dumps(sorted(radar.owner_ids(thread_id))), limit + 1),
+            (json.dumps(sorted(radar.owner_ids(thread_id))), OPEN_ITEMS_READ + 1),
         ).fetchall()
-    return None if len(rows) > limit else [_row_to_item(row) for row in rows]
+    return [_row_to_item(row) for row in rows]
 
 
 # ---------------------------------------------------------------------------

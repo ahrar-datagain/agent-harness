@@ -485,15 +485,15 @@ def test_recover_newest_aliased_item(
                            ('c','native','C','in_progress',0,1,3),
                            ('d','session','D','done',3,1,4),
                            ('e','peer','E','in_progress',1,1,5)""")
-    active = work.read_active_for_thread(aliases, project, "host")
-    assert active and active["id"] == "c"
+    mine = work.open_items_for_thread(aliases, project, "host")
+    assert [item["id"] for item in mine] == ["c", "b", "a"]
     assert (
         work.get_contract_spec(aliases, project, radar.current_actor())["item"]["id"]
         == "c"
     )
     ptr = work.read_recovery_pointer(aliases, project, "host")
     assert ptr and ptr["work_id"] == "b"
-    assert work.read_active_for_thread(aliases, project, "stranger") is None
+    assert work.open_items_for_thread(aliases, project, "stranger") == []
     assert work.read_recovery_pointer(aliases, project, "stranger") is None
 
 

@@ -2467,6 +2467,53 @@ def test_a_review_with_several_open_items_is_for_the_one_its_paths_belong_to(
     assert named["can_count"]
 
 
+@pytest.mark.parametrize("closed", ["before", "after"])
+def test_a_close_while_a_review_is_asked_for_leaves_it_about_one_item(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    review_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    closed: str,
+) -> None:
+    """The newest item is closed as the caller's open items are read, or right after.
+
+    The caller's paths are the older item's. With the newest item read on its own, the
+    first case took the closed one: the rest of the caller's items were only one.
+    """
+    assert review_catalog.is_dir()
+    older = _proved(cfg, group, 1000)
+    newest = _proved(cfg, group, 1010, files=["api/a"])
+    read = work.open_items_for_thread
+    seen: list[list[str]] = []
+
+    def close_the_newest() -> None:
+        with work.open_db(cfg, group, write=True) as conn:
+            conn.execute(
+                "UPDATE work_items SET status='closed_unverified' WHERE id=?", (newest,)
+            )
+
+    def reading(*args: Any) -> list[dict[str, Any]]:
+        if closed == "before":
+            close_the_newest()
+        found = read(*args)
+        seen.append([item["id"] for item in found])
+        close_the_newest()
+        return found
+
+    monkeypatch.setattr(work, "open_items_for_thread", reading)
+    packet = consult.build_consult_packet(
+        cfg,
+        group,
+        WRITER,
+        raw_paths=TARGET,
+        author_provider="codex",
+        author_model=GPT,
+    )
+    assert seen == [[older] if closed == "before" else [newest, older]]
+    assert packet["item_evaluation"]["work_id"] == older
+    assert re.findall(r"Active Work Item: `([^`]+)`", packet["brief"]) == [older]
+
+
 def test_the_router_reads_the_items_producers_once_however_many_there_are(
     cfg: paths.HarnessPaths,
     group: Path,
