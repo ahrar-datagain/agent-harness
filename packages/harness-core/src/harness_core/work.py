@@ -2818,7 +2818,7 @@ def _format_receipt_comment(
     return "\n".join(lines)
 
 
-def _tree_unread(error: HarnessError) -> str:
+def tree_unread(error: HarnessError) -> str:
     """The line for a tree or a commit that could not be read. Nothing is decided on a guess."""
     if error.detail.get("reason") == "git_did_not_answer":
         named = str(error.detail.get("repo") or "")
@@ -3052,7 +3052,7 @@ def submit_work(
         )
     except HarnessError as exc:
         if exc.code == "live_tree_resolution_failed":
-            live_tree_err = _tree_unread(exc)
+            live_tree_err = tree_unread(exc)
         else:
             raise
     if (
@@ -3347,7 +3347,7 @@ def land_work(
         subject = close_subject(ws, item_files, landed)
     except HarnessError as exc:
         if exc.code == "live_tree_resolution_failed":
-            live_tree_err = _tree_unread(exc)
+            live_tree_err = tree_unread(exc)
         else:
             # What is said about it names a command for this item (`landing_remedy`).
             raise HarnessError(
@@ -6370,7 +6370,7 @@ def evaluate_completion_decision(
                 return _undecided(
                     wid,
                     gen,
-                    [_tree_unread(exc)],
+                    [tree_unread(exc)],
                     len(req_criteria),
                 )
             raise

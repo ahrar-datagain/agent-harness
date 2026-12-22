@@ -995,28 +995,84 @@ def _route_for_item(
     }
 
 
+def _judged_apart(
+    workspace: Path,
+    item: Mapping[str, Any],
+    assignment: Mapping[str, Any],
+    ask: str,
+) -> tuple[str, str]:
+    """Why a close of the checkout will not look for this review although it covers the item. Empty where it will.
+
+    A verdict is about the tree its assignment names: every repository the paths given
+    lie in, taken together. The close looks for one about its own subject
+    (`work.close_subject`): the repositories the item's files lie in, with everything
+    uncommitted there. A command is named only where it leads to a pass that counts.
+    """
+    work_id, files = str(item["id"]), cast(list[str], item["files"])
+    try:
+        asked = work.close_subject(workspace, files)
+    except HarnessError as exc:
+        if exc.code != "live_tree_resolution_failed":
+            raise
+        return "tree_unread", work.tree_unread(exc)
+    given = (assignment["repo"], assignment["tree_sha"])
+    if given == (asked.repo, asked.tree_sha):
+        return "", ""
+    # What a review of the item's own files would be about.
+    own = receipts.compute_tree_fingerprint(workspace, files)
+    if own.repo != asked.repo or not asked.trees:
+        return (
+            "item_file_in_no_repository",
+            "a file of the item lies in no repository, so no review of all its files is"
+            " about the tree the close judges. It closes as verified. To have the work"
+            " certified, start a fresh item for its files that lie in a repository.",
+        )
+    if given != (own.repo, own.tree_sha):
+        return (
+            "paths_reach_beyond_item",
+            "the paths given reach beyond the item's files, and a verdict is about all"
+            " of them together. The close looks for one about the item's own files. Ask"
+            f" for a review of those alone: {ask}.",
+        )
+    apart = ", ".join(
+        sorted(r for r, tree in asked.trees.items() if own.repo_trees.get(r) != tree)
+    )
+    return (
+        "other_files_uncommitted",
+        f"A pass counts as the evaluation of work item {work_id} at a close by commit,"
+        f" and not at a close of the checkout while {apart} holds other uncommitted"
+        " files: that one judges the item with them. Commit the item's files and not"
+        f" those, then close by that commit: `harness work land {work_id} --sha"
+        " <commit>`.",
+    )
+
+
 _NOT_AN_EVALUATION: Final = (
     "This review will not count as the evaluation of work item {item}: "
 )
 
 
 def _counts_at_the_close(
+    workspace: Path,
     said: dict[str, Any],
     item: Mapping[str, Any],
     paths_given: Sequence[str],
     *,
     screenshots: bool,
+    assignment: Mapping[str, Any] | None,
     unbound: str,
     walkthrough_required: bool,
 ) -> dict[str, Any]:
     """What a close will make of a pass from this review, beyond who the reviewer is.
 
     A reviewer outside the producers' families is necessary and not enough. The close
-    counts a code review of every file of the item, recorded under an assignment, in a
-    workspace that asks for no walkthrough. Anything else is said, with its reason and
-    a command for this item: `can_count` is true only for a pass the close will count.
-    A closed item counts it when it is closed again, and that is said too. `unbound` is
-    why no assignment binds a verdict to this review, empty where one does.
+    counts a code review of every file of the item, recorded under an assignment about
+    the tree it judges, in a workspace that asks for no walkthrough. Anything else is
+    said, with its reason and a command for this item: `can_count` is true only for a
+    pass a close can count as the item is now. Two of those take a certain close, which
+    `code` and `note` name: a closed item is closed again, and an item with other
+    uncommitted files beside its own is closed by commit. `assignment` is what binds a
+    verdict to this review; where there is none, `unbound` says why.
     """
     if not said["can_count"]:
         return said
@@ -1057,12 +1113,16 @@ def _counts_at_the_close(
             "the paths given do not include every file of the item. Ask for a review"
             f" of its files: {ask}.",
         )
-    elif unbound:
+    elif assignment is None:
         code, why = (
             "no_assignment",
             f"no assignment binds a verdict to it, so its verdict is advice only. {unbound}",
         )
-    elif closed:
+    else:
+        code, why = _judged_apart(workspace, item, assignment, ask)
+        if code == "other_files_uncommitted":
+            return {**said, "code": code, "note": why}
+    if not code and closed:
         return {
             **said,
             "code": "item_closed",
@@ -2011,14 +2071,14 @@ def build_consult_packet(
     if item_evaluation is not None and judged:
         ui_policy = ui_proof.load_ui_policy(ws)
         item_evaluation = _counts_at_the_close(
+            ws,
             item_evaluation,
             judged,
             targets,
             screenshots=bool(force_visual or visual_receipt_id.strip())
             or (dispatch_fields is not None and dispatch_fields["kind"] != "review"),
-            unbound=""
-            if dispatch_record is not None
-            else "The brief was withheld by the leak screen."
+            assignment=dispatch_record,
+            unbound="The brief was withheld by the leak screen."
             if leak_hits
             else "The reviewer is of the model family of whoever asks. A thread of"
             " another family can ask for it."

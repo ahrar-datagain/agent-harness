@@ -132,7 +132,16 @@ under `item_evaluation` (`can_count`, `code`, `note`). A pass is not counted whe
 producer's family, where the paths leave out a file of the item or the item names none, where the
 review is of screenshots, where the workspace requires a walkthrough, or where no assignment binds a
 verdict to the review. The last is so when the caller's own model is not known: name it with
-`--author-model`. For a closed item a pass counts once the item is closed again.
+`--author-model`.
+
+A verdict is about all the paths given, taken together, and the close looks for one about the item's
+own files. So a pass is not counted either where the paths reach beyond them into another repository,
+or where they name a folder that also holds files Git ignores. The command names the review to ask for.
+
+Two passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
+For a closed item (`item_closed`) it is the item's next close. Where other uncommitted files lie beside
+the item's own (`other_files_uncommitted`) it is a close by commit, `harness work land <ID> --sha
+<commit>`: `harness work done` judges the checkout with those files in it.
 
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside

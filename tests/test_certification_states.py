@@ -1620,6 +1620,24 @@ def _answered(
     assert recorded["authenticated"]
 
 
+# The item's files and the paths the review is given, where they are not one file.
+PATHS: dict[str, tuple[list[str], list[str]]] = {
+    "a folder with a file that says too much": (TARGET, ["api"]),
+    "other paths": (TARGET, ["api/a"]),
+    "a file of another repository too": (TARGET, BOTH),
+    "a file in no repository too": (TARGET, [*TARGET, "notes.md"]),
+    "a folder that holds an ignored file": (TARGET, ["api"]),
+    "one file under two spellings": (TARGET, [*TARGET, "./api//a.txt"]),
+    "an item in two repositories": (BOTH, BOTH),
+    "an item in two repositories, one given": (BOTH, TARGET),
+    "an item that names the folder": (["api"], ["api"]),
+    "an old item with a file in no repository": (
+        [*TARGET, "notes.md"],
+        [*TARGET, "notes.md"],
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "case, code",
     [
@@ -1633,6 +1651,15 @@ def _answered(
         ("a caller with no model", "no_assignment"),
         ("a caller with no model that names it", ""),
         ("a caller of the only family left", "no_assignment"),
+        ("a file of another repository too", "paths_reach_beyond_item"),
+        ("a file in no repository too", "paths_reach_beyond_item"),
+        ("a folder that holds an ignored file", "paths_reach_beyond_item"),
+        ("somebody else's uncommitted file", "other_files_uncommitted"),
+        ("one file under two spellings", ""),
+        ("an item in two repositories", ""),
+        ("an item in two repositories, one given", "paths_do_not_cover_item"),
+        ("an item that names the folder", ""),
+        ("an old item with a file in no repository", "item_file_in_no_repository"),
     ],
 )
 def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
@@ -1643,23 +1670,44 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
     code: str,
 ) -> None:
     assert review_catalog.is_dir()
-    left = case == "a caller of the only family left"
-    wid = _taken_over(cfg, group) if left else _open_item(cfg, group, "Routed")
-    if not left:
+    files, given = PATHS.get(case, (TARGET, TARGET))
+    if "web/b.txt" in [*files, *given]:
+        _second_member(group)
+    if case == "a caller of the only family left":
+        wid = _taken_over(cfg, group)
+    elif files in (BOTH, ["api"]):
+        wid = _proved(cfg, group, 1000, files=files)
+    else:
+        wid = _open_item(cfg, group, "Routed")
         _checked(cfg, group, wid)
-    given, more = TARGET, dict[str, Any]()
+    more = dict[str, Any]()
     actor, host, model = WRITER, "codex", GPT
     if case.startswith("a caller"):
         actor, host = MIXED, "antigravity"
         model = "" if case == "a caller with no model" else GEMINI
     if case == "a folder with a file that says too much":
         # An ignored file in it holds the shape of a token: the leak screen stops the brief.
-        given = ["api"]
         (group / "api/notes").write_text("gh" + "p_" + "aB3" * 12)
         with (group / "api/.git/info/exclude").open("a") as ignored:
             ignored.write("notes\n")
-    elif case == "other paths":
-        given = ["api/a"]
+    elif given == ["api"]:
+        # The link to this interpreter can say too much as well, by where it lies.
+        (group / "api/.venv").unlink()
+        if case == "a folder that holds an ignored file":
+            (group / "api/kept.log").write_text("what a run left behind\n")
+            with (group / "api/.git/info/exclude").open("a") as ignored:
+                ignored.write("kept.log\n")
+    elif case == "somebody else's uncommitted file":
+        _others_note(group)
+    elif "notes.md" in given:
+        (group / "notes.md").write_text("beside the repositories\n")
+        if "notes.md" in files:
+            # An item of today cannot be given such a file. An older build's could.
+            with work.open_db(cfg, group, write=True) as db:
+                db.execute(
+                    "UPDATE work_items SET files_json = ? WHERE id = ?",
+                    (json.dumps(files), wid),
+                )
     elif case == "screenshots":
         more["force_visual"] = True
     elif case == "a walkthrough is required":
@@ -1695,7 +1743,40 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
     # the pass exactly where the router said that it can.
     _answered(cfg, group, packet, given)
     closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    if code == "other_files_uncommitted":
+        # It counts at the close by commit that the line names, and at no other.
+        assert not closed["certified"]
+        closed = work.land_work(
+            cfg,
+            group,
+            WRITER,
+            work_id=wid,
+            landed_sha=_head(group),
+            release_resources=False,
+        )
     assert closed["certified"] == said["can_count"], closed["decision"]
+
+
+def test_no_review_is_said_to_count_for_an_item_outside_every_repository(
+    cfg: paths.HarnessPaths, tmp_path: Path, review_catalog: Path
+) -> None:
+    assert review_catalog.is_dir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.txt").write_text("content")
+    wid = _by_hand(cfg, plain, ["a.txt"], int(time.time()))
+    packet = consult.build_consult_packet(
+        cfg,
+        plain,
+        WRITER,
+        raw_paths=["a.txt"],
+        author_provider="codex",
+        author_model=GPT,
+        work_id=wid,
+    )
+    said = packet["item_evaluation"]
+    assert packet["dispatch_id"] and not said["can_count"]
+    assert said["code"] == "item_file_in_no_repository", said
 
 
 def test_a_review_with_several_open_items_is_for_the_one_its_paths_belong_to(
@@ -4296,8 +4377,18 @@ def _follow_what_the_router_says(me: _Person) -> None:
         said = me.types(0, "consult", "--work-id", wid, "--", *given)
         return _one(said, "  [evaluation] ")
 
+    if not (me.ws / "web").is_dir():
+        _second_member(me.ws)
     wid = me.item(TARGET)
     me.follow(note(wid, "api/a"), wid)
+    # The review of two repositories' files, and the one beside somebody else's file.
+    me.follow(note(wid, *BOTH), wid)
+    me.prove(wid, me.ran(TARGET))
+    others = _others_note(me.ws)
+    line = note(wid, *TARGET)
+    me.follow(line, wid, commit=_head(me.ws))
+    others.unlink()
+    wid = me.item(TARGET)
     me.prove(wid, me.ran(TARGET))
     me.types(0, "work", "done", wid, "--keep-resources")
     me.follow(note(wid, *TARGET), wid)
@@ -4310,8 +4401,6 @@ def _follow_what_the_router_says(me: _Person) -> None:
     line = note(wid, *TARGET)
     walked = _attached(me.cfg, me.ws, wid, _head(me.ws), int(time.time()))
     # The caller has work open in another repository too. That hides no walkthrough.
-    if not (me.ws / "web").is_dir():
-        _second_member(me.ws)
     me.item(["web/b.txt"])
     flow = me.ws.parent / "flow.json"
     flow.write_text("{}")
@@ -4367,7 +4456,7 @@ NOT_ABOUT_THE_ITEM = {
 
 # Of the router, the one function that says what a close makes of a review. The rest of
 # that module writes the reviewer's brief.
-ABOUT_THE_CLOSE = {"consult.py": {"_counts_at_the_close"}}
+ABOUT_THE_CLOSE = {"consult.py": {"_counts_at_the_close", "_judged_apart"}}
 
 
 def _lines_that_name_a_command() -> dict[str, re.Pattern[str]]:
