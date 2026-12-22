@@ -539,6 +539,7 @@ def test_one_swapped_run_is_refused_alone_and_named(
         "run_id": run,
         "stored": dict(zip(("thread_id", "ordinal"), stored_at, strict=True)),
         "found": dict(zip(("thread_id", "ordinal"), found_at, strict=True)),
+        "differs": ["thread" if stored_at[0] != found_at[0] else "place"],
     }
     assert result["refused"] == {"count": 1, "runs": [expected]}
     # The recorded facts stay as they were, and the rest of the page is stored.
@@ -596,6 +597,139 @@ def test_a_refusal_ends_also_for_an_old_run(host: Path) -> None:
     assert place(1)["count"] == 0
 
 
+def _set(host: Path, run: str, change: str) -> None:
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(
+            f"UPDATE orchestration_v2_projection_runs SET {change} WHERE run_id=?",
+            (run,),
+        )
+        db.commit()
+
+
+def _put(key: str, value: str) -> str:
+    return f"payload_json=json_set(payload_json,'$.{key}',{value})"
+
+
+@pytest.mark.parametrize(
+    ("change", "differs", "said"),
+    [
+        (_put("startedAt", "NULL"), ["start"], "another start in T3"),
+        (_put("startedAt", "requested_at||''"), None, ""),
+        (
+            _put("startedAt", "'2026-01-07T00:00:00+00:00'"),
+            ["start"],
+            "another start in T3",
+        ),
+        # Another message that got the same ID and the same place.
+        (
+            "requested_at='2026-01-07T00:00:00+00:00',"
+            + _put("modelSelection.model", f"'{CARBON}'"),
+            ["request time", "model"],
+            "another request time in T3, another model in T3",
+        ),
+        (
+            _put("modelSelection.instanceId", "'claudeAgent'"),
+            ["model"],
+            "another model in T3",
+        ),
+        (
+            "ordinal=9,completed_at=NULL,status='queued'," + _put("startedAt", "NULL"),
+            ["place", "start"],
+            "place 1 recorded, 9 in T3, another start in T3",
+        ),
+    ],
+)
+def test_a_run_that_ended_keeps_what_was_recorded_once(
+    host: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+    differs: list[str] | None,
+    said: str,
+) -> None:
+    add(host, "n-1", NEON, NEON + "-high", [NEON + "-high"])
+    drain()
+    selection.handback("n-1", clean=True, kind="writer")
+    facts = (
+        *("ordinal", "requested_at", "started_at", "status"),
+        *("instance", "configured_model", "clean"),
+    )
+    kept = stored(*facts)
+    with closing(sqlite3.connect(host)) as db:
+        before = db.execute("SELECT * FROM orchestration_v2_projection_runs").fetchone()
+    _set(host, "n-1", change)
+    # The second time the row is compared with what was recorded, not with itself.
+    for _ in range(2):
+        refused = selection.sync()["refused"]
+        expected = [differs] if differs else []
+        assert [run["differs"] for run in refused["runs"]] == expected
+        assert stored(*facts) == kept
+    if differs is None:
+        return
+    assert harness_cli.main(["roster", "report"]) == 0
+    assert f"Refused run n-1 · {said}\n" in capsys.readouterr().out
+    # It is no longer refused once T3 gives it back as it was.
+    with closing(sqlite3.connect(host)) as db:
+        db.execute("DELETE FROM orchestration_v2_projection_runs")
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES(?,?,?,?,?,?,?)", before
+        )
+        db.commit()
+    assert selection.sync()["refused"]["count"] == 0 and stored(*facts) == kept
+
+
+def test_a_lost_start_does_not_open_the_place_and_the_model(host: Path) -> None:
+    add(host, "n-1", NEON, NEON + "-high", [NEON + "-high"])
+    drain()
+    selection.handback("n-1", clean=True, kind="writer")
+    facts = ("ordinal", "started_at", "configured_model", "clean")
+    kept = stored(*facts)
+    _set(host, "n-1", _put("startedAt", "NULL"))
+    selection.sync()
+    _set(host, "n-1", "ordinal=9," + _put("modelSelection.model", f"'{CARBON}'"))
+    (run,) = selection.sync()["refused"]["runs"]
+    assert run["differs"] == ["place", "start", "model"] and stored(*facts) == kept
+
+
+@pytest.mark.parametrize("between", [False, True])
+def test_a_restart_puts_a_run_back_into_the_queue(host: Path, between: bool) -> None:
+    """T3 does that with a message which never reached the provider. It has no start then, may be changed while it
+    waits, and starts at another place."""
+    add(host, "n-1", NEON, NEON, [NEON])
+    _set(host, "n-1", "status='running',completed_at=NULL")
+    add(host, "n-2", NEON, NEON, [NEON])
+    drain()
+    assert stored("status", "completed_at")["n-1"] == ("running", None)
+    if between:
+        _set(host, "n-1", "status='queued'," + _put("startedAt", "NULL"))
+        assert selection.sync()["refused"]["count"] == 0
+        assert stored("status", "started_at")["n-1"] == ("queued", None)
+    _set(
+        host,
+        "n-1",
+        "ordinal=3,status='completed',completed_at='2026-01-08T00:00:00+00:00',"
+        "payload_json=json_set(payload_json,'$.startedAt','2026-01-07T23:00:00+00:00',"
+        f"'$.modelSelection.model','{CARBON}')",
+    )
+    assert selection.sync()["refused"]["count"] == 0
+    assert stored("ordinal", "status", "configured_model")["n-1"] == (
+        3,
+        "completed",
+        CARBON,
+    )
+
+
+def test_a_run_that_waits_again_after_its_end_is_the_same_run(host: Path) -> None:
+    add(host, "n-1", NEON, NEON, [NEON])
+    drain()
+    kept = stored("completed_at", "status", "started_at")
+    _set(host, "n-1", "status='waiting',completed_at=NULL")
+    assert selection.sync()["refused"]["count"] == 0
+    assert stored("status", "completed_at")["n-1"] == ("waiting", None)
+    _set(host, "n-1", "status='completed',completed_at='2026-01-06T00:05:00+00:00'")
+    assert selection.sync()["refused"]["count"] == 0
+    assert stored("completed_at", "status", "started_at") == kept
+
+
 def test_a_mark_binds_to_a_run_that_waited_but_not_to_a_swapped_one(
     host: Path,
 ) -> None:
@@ -615,7 +749,8 @@ def test_a_mark_binds_to_a_run_that_waited_but_not_to_a_swapped_one(
 
     with closing(sqlite3.connect(selection.db_path())) as db:
         db.execute(
-            "UPDATE runs SET status='running',stop_class=NULL,completed_at=NULL,ordinal=5 WHERE run_id='n-2'"
+            """UPDATE runs SET status='running',stop_class=NULL,completed_at=NULL,ordinal=5,
+              requested_at=requested_at-1 WHERE run_id='n-2'"""
         )
         db.commit()
     with pytest.raises(HarnessError, match="selection_identity_changed"):

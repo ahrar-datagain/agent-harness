@@ -66,11 +66,16 @@ could not accept. Malformed identifiers, selectors or timestamps are skipped
 without keeping their values. A changed required schema
 still rejects the entire page.
 
-T3 settles the place of a waiting run in its thread when the run starts, so the
-stored place follows until then. After that an existing run ID with another
-thread or place is refused. The recorded facts stay as they were, the rest of
-the page is stored, and `sync`, `report` and `harness doctor` name the run with
-the old and new value. The refusal ends when T3 returns the run as recorded.
+A run belongs to one thread and was asked for once. One that started and ended
+also keeps its place in the thread, its start and what it was asked to run on.
+Until its end the stored row follows T3, which settles the place of a waiting
+run when it starts. After a restart T3 also puts a message that never reached
+the provider back into the queue, without its start.
+
+An existing run ID that contradicts this is refused. The recorded facts stay as
+they were, the rest of the page is stored, and `sync`, `report` and `harness
+doctor` name the run and what differs. The refusal ends when T3 returns the run
+as recorded.
 
 `roster advise`, `report` and `doctor` show the age of the last sync that worked
 and the error of a later one that failed. `advise` also warns when that age

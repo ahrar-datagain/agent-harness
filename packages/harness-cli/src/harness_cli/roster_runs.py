@@ -106,12 +106,17 @@ def age(seconds: int | None) -> str:
 
 
 def refusal(run: dict[str, Any]) -> str:
+    """What no longer is as recorded. The thread and the place are named with both values."""
     stored, found = run["stored"], run["found"]
-    if stored["thread_id"] != found["thread_id"]:
-        old, new = stored["thread_id"], found["thread_id"] or "unreadable"
-        return f"{run['run_id']} · thread {old} recorded, {new} in T3"
-    new = found["ordinal"] if found["ordinal"] is not None else "unreadable"
-    return f"{run['run_id']} · place {stored['ordinal']} recorded, {new} in T3"
+    said: list[str] = []
+    for what in run["differs"]:
+        key = {"thread": "thread_id", "place": "ordinal"}.get(what)
+        if key is None:
+            said.append(f"another {what} in T3")
+            continue
+        new = "unreadable" if found[key] is None else found[key]
+        said.append(f"{what} {stored[key]} recorded, {new} in T3")
+    return f"{run['run_id']} · {', '.join(said)}"
 
 
 def _show(result: dict[str, Any]) -> None:

@@ -174,6 +174,11 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
+def _other_time(column: str) -> str:
+    # Two builds of SQLite may read the last digit of one time differently.
+    return f"coalesce(abs(i.{column}-r.{column})>0.0005,i.{column} IS NOT r.{column})"
+
+
 def _merge(
     db: sqlite3.Connection,
     rows: list[tuple[Any, ...]],
@@ -190,17 +195,31 @@ def _merge(
        FROM json_each(?)""",
         (json.dumps(rows, separators=(",", ":")),),
     )
-    # T3 settles a waiting run's place in the thread when the run starts. Any
-    # other difference means that the ID now stands for something else. Keep
-    # what was recorded then, and store the rest of the page.
+    # A run belongs to one thread and was asked for once. One that started and
+    # ended keeps its place, its start and what it was asked to run on. Until
+    # then T3 may change those: it settles the place of a waiting run when the
+    # run starts, and puts a message that never reached the provider back into
+    # the queue when it restarts, without its start. Any other difference means
+    # that the ID now stands for something else. Keep what was recorded then,
+    # and store the rest of the page.
     db.execute(
-        """CREATE TEMP TABLE moved AS SELECT r.run_id,r.thread_id,r.ordinal,
-       i.thread_id found_thread,i.ordinal found_ordinal,
-       i.thread_id IS NOT r.thread_id OR r.started_at IS NOT NULL swapped
-       FROM (SELECT run_id,thread_id,ordinal FROM incoming UNION ALL
-             SELECT value->>0,value->>1,value->>2 FROM json_each(?)) i
-       JOIN runs r USING(run_id)
-       WHERE i.thread_id IS NOT r.thread_id OR i.ordinal IS NOT r.ordinal""",
+        f"""CREATE TEMP TABLE moved AS WITH found AS (
+         SELECT run_id,thread_id,ordinal,1 whole,requested_at,started_at,instance,configured_model
+           FROM incoming UNION ALL
+         SELECT value->>0,value->>1,value->>2,0,NULL,NULL,NULL,NULL FROM json_each(?)),
+       pairs AS (
+         SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
+           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL ran,
+           i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
+           whole AND {_other_time("requested_at")} request,
+           whole AND {_other_time("started_at")} start,
+           whole AND (i.instance,i.configured_model) IS NOT (r.instance,r.configured_model) model
+         FROM found i JOIN runs r USING(run_id))
+       SELECT run_id,thread_id,ordinal,found_thread,found_ordinal,
+         rtrim(iif(thread,'thread,','')||iif(ran AND place,'place,','')||iif(request,'request time,','')
+           ||iif(ran AND start,'start,','')||iif(ran AND model,'model,',''),',') differs,
+         thread OR request OR ran AND (place OR start OR model) swapped
+       FROM pairs WHERE thread OR place OR request OR ran AND (start OR model)""",
         (json.dumps(rejected),),
     )
     swapped = db.execute("SELECT 1 FROM moved WHERE swapped LIMIT 1").fetchone()
@@ -248,7 +267,7 @@ def _record_refused(db: sqlite3.Connection, now: float) -> None:
         OR run_id NOT IN (SELECT run_id FROM runs)""")
     db.execute(
         """INSERT OR REPLACE INTO refused
-        SELECT run_id,found_thread,found_ordinal,? FROM moved WHERE swapped""",
+        SELECT run_id,found_thread,found_ordinal,differs,? FROM moved WHERE swapped""",
         (now,),
     )
 
@@ -263,20 +282,21 @@ def _refused(db: sqlite3.Connection) -> dict[str, Any]:
     """Every refusal is counted, the latest few are named. IDs and numbers only."""
     rows = (
         db.execute("""SELECT r.run_id,r.thread_id,r.ordinal,f.found_thread,f.found_ordinal,
-          count(*) OVER () FROM refused f JOIN runs r USING(run_id)
+          f.differs,count(*) OVER () FROM refused f JOIN runs r USING(run_id)
           ORDER BY f.seen DESC,r.run_id LIMIT 5""").fetchall()
         if _has(db, "refused")
         else []
     )
     return {
-        "count": rows[0][5] if rows else 0,
+        "count": rows[0][6] if rows else 0,
         "runs": [
             {
                 "run_id": run,
                 "stored": {"thread_id": thread, "ordinal": ordinal},
                 "found": {"thread_id": found, "ordinal": place},
+                "differs": differs.split(","),
             }
-            for run, thread, ordinal, found, place, _ in rows
+            for run, thread, ordinal, found, place, differs, _ in rows
         ],
     }
 
@@ -405,7 +425,8 @@ def _sync(size: int, now: float) -> dict[str, Any]:
                 "ALTER TABLE state ADD COLUMN stop_rules TEXT NOT NULL DEFAULT ''"
             )
         db.execute("""CREATE TABLE IF NOT EXISTS refused(
-          run_id TEXT PRIMARY KEY,found_thread TEXT,found_ordinal INTEGER,seen REAL) STRICT""")
+          run_id TEXT PRIMARY KEY,found_thread TEXT,found_ordinal INTEGER,
+          differs TEXT NOT NULL,seen REAL) STRICT""")
         mark = state["stop_rules"] if "stop_rules" in state.keys() else ""
         recheck = mark != _mark(rules, state["synced"])
         resumed = mark == _mark(rules, state["synced"], pending=True)
