@@ -1179,6 +1179,57 @@ def test_a_rejection_is_not_removed_before_the_pass_it_followed(
     assert _remove_old(cfg, root, 71 * DAY) == ([], 0)
 
 
+@pytest.mark.parametrize("limit", ["days", "number"])
+@pytest.mark.parametrize("kind", ["evaluate", "visual"])
+def test_a_rejected_capture_is_not_removed_while_a_pass_on_its_tree_stays(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    limit: str,
+) -> None:
+    table, key, prune = (
+        ("visual_receipts", "visual_id", receipts._prune_visual_receipts)  # pyright: ignore[reportPrivateUsage]
+        if kind == "visual"
+        else (
+            "walkthrough_receipts",
+            "walkthrough_id",
+            receipts._prune_walkthrough_receipts,  # pyright: ignore[reportPrivateUsage]
+        )
+    )
+
+    def left(day: int) -> list[str]:
+        with receipts.open_db(cfg, ws, write=True) as db:
+            prune(db, cfg, ws, now=day * DAY)
+            rows = db.execute(f"SELECT {key} FROM {table} ORDER BY created_at")
+            return [r[key] for r in rows]
+
+    fp = _live(ws, ["app.py"])
+    # A rejection on a tree where nothing was passed has nothing to be compared with.
+    alone = _live(ws, ["app.py", "other.py"])
+    alone = replace(alone, tree_sha="c" * 40, repo_trees={alone.repo: "c" * 40})
+    _judge(cfg, ws, kind, alone, "fail", 39 * DAY)
+    earliest, first, second = (
+        _capture(cfg, ws, kind, fp, day * DAY) for day in (38, 40, 41)
+    )
+    _judge(cfg, ws, kind, fp, "fail", 41 * DAY + 1, rec=earliest)
+    # The newer capture is passed. Then the older one is looked at again, and rejected.
+    _judge(cfg, ws, kind, fp, "pass", 42 * DAY, rec=second)
+    _judge(cfg, ws, kind, fp, "fail", 43 * DAY, rec=first)
+    assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    now = 71
+    if limit == "number":
+        now = 44
+        for name in ("MAX_VISUAL_RECEIPTS", "MAX_WALKTHROUGH_RECEIPTS"):
+            monkeypatch.setattr(receipts, name, 1)
+    # Of all that is past its limit, only the newest rejection beside that pass is kept.
+    assert left(now) == [_id(first), _id(second)]
+    assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    # It is kept as long as the pass is, and goes with it.
+    monkeypatch.undo()
+    assert left(72) == []
+
+
 def test_reviews_go_after_their_days_and_take_their_repositories_along(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

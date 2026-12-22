@@ -3503,6 +3503,33 @@ def _active_protected_receipt_ids(
         conn.close()
 
 
+def _delete_captures(conn: sqlite3.Connection, kind: str, stale: Iterable[str]) -> None:
+    """Delete these captures' rows, except a rejection that a remaining pass has to be compared with.
+
+    A capture is judged by the time of its verdict and removed by the time it was taken.
+    An older picture that was rejected last would go before a newer one that had passed,
+    and that pass would count again. So the newest rejection on a tree stays as long as a
+    pass on that tree does, and goes with the last of them. It is one row for each tree
+    with a pass, so there are never more of them than passes, and those have their limit.
+    Its pictures are removed all the same: a rejection is read from its row.
+    """
+    v = _VERDICT_TABLES[kind]
+    newest = ", ".join(f"f.{column} DESC" for column in v.order)
+    conn.execute(
+        f"""DELETE FROM {v.table} WHERE {v.key} IN (SELECT value FROM json_each(?1))
+              AND {v.key} NOT IN (SELECT held FROM (
+                SELECT (SELECT f.{v.key} FROM {v.table} f
+                         WHERE f.repo=p.repo AND f.tree_sha=p.tree_sha
+                           AND f.{v.verdict}='fail'
+                         ORDER BY {newest} LIMIT 1) AS held
+                  FROM {v.table} p
+                 WHERE p.{v.verdict}='pass'
+                   AND p.{v.key} NOT IN (SELECT value FROM json_each(?1))
+                 GROUP BY p.repo, p.tree_sha) WHERE held IS NOT NULL)""",
+        (json.dumps(sorted(stale)),),
+    )
+
+
 def _prune_visual_receipts(
     conn: sqlite3.Connection,
     config: paths.HarnessPaths,
@@ -3532,10 +3559,7 @@ def _prune_visual_receipts(
         _remove_artifacts(
             config, visual_proof_dir(config, workspace), stale_ids, "vis-"
         )
-        conn.execute(
-            "DELETE FROM visual_receipts WHERE visual_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted(stale_ids)),),
-        )
+        _delete_captures(conn, "visual", stale_ids)
 
 
 def _compute_visual_manifest_sha(
@@ -5454,10 +5478,7 @@ def _prune_walkthrough_receipts(
 
     if stale_ids:
         _remove_artifacts(config, root, stale_ids, "wt-")
-        conn.execute(
-            "DELETE FROM walkthrough_receipts WHERE walkthrough_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted(stale_ids)),),
-        )
+        _delete_captures(conn, "evaluate", stale_ids)
 
 
 def walkthrough_author(actor: radar.Actor, provider: str) -> str:
