@@ -5163,6 +5163,12 @@ def _review_shortfall(review: receipts.TreeVerdict | None, files: Sequence[str])
         )
     named = shlex.join(files) if len(files) <= 4 else "<its files>"
     ask = f" Ask for a code review of its files: `harness consult {named}`."
+    if review is not None and review.unreadable_id:
+        return (
+            f"evaluation_paths_unreadable: code review {review.unreadable_id} stores a"
+            " path list that cannot be read, so it does not count as this item's"
+            " evaluation." + ask
+        )
     if review is None or not review.passed_id:
         return (
             "evaluation_missing: no independent evaluator has passed this item's tree."

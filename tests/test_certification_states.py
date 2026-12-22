@@ -208,6 +208,19 @@ def _review(
     )
 
 
+BOTH = ["api/a.txt", "web/b.txt"]
+
+
+def _second_member(group: Path) -> None:
+    """Another repository beside the first, with one file of its own."""
+    web = group / "web"
+    web.mkdir()
+    _git(web, "init", "-q", "-b", "main")
+    (web / "b.txt").write_text("content")
+    _git(web, "add", "--", "b.txt")
+    _git(web, "commit", "-qm", "base")
+
+
 def _decide(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -219,6 +232,15 @@ def _decide(
     return work.evaluate_completion_decision(
         cfg, group, actor, work_id=wid, now=now, **flags
     )
+
+
+def _asked_for_one(
+    cfg: paths.HarnessPaths, group: Path, wid: str, now: int
+) -> dict[str, Any]:
+    """The decision as a landing asks it: the first repository, at its commit's tree."""
+    tree = receipts.git_tree_sha_for_commit(group / "api")
+    assert tree
+    return _decide(cfg, group, wid, now, expected_repo="api", expected_tree_sha=tree)
 
 
 def _state(decided: dict[str, Any]) -> str:
@@ -882,20 +904,252 @@ def test_a_review_records_only_paths_in_the_form_the_workspace_keeps_them(
         assert db is None or not db.execute("SELECT 1 FROM review_receipts").fetchall()
 
 
-@pytest.mark.parametrize("stored", ['{"api/a.txt": 1}', "not json"])
-def test_stored_paths_that_cannot_be_read_are_an_error_and_not_a_no(
+def _assigned(
+    cfg: paths.HarnessPaths, group: Path, tree: list[str], now: int
+) -> tuple[receipts.TreeFingerprint, dict[str, Any]]:
+    """An assignment to review the tree these paths make, and what its reviewer reports."""
+    fp = receipts.compute_tree_fingerprint(group, tree)
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        group,
+        WRITER,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        kind="review",
+        author_provider="codex",
+        target_provider="claudeAgent",
+        target_model=MODEL,
+        manifest_sha=receipts.review_manifest_sha(fp),
+        now=now,
+    )
+    return fp, dict(
+        fingerprint=fp,
+        author_provider="",
+        reviewer_provider="claudeAgent",
+        reviewer_model=MODEL,
+        reviewer_thread=EVALUATOR.thread_id,
+        reviewer_run_id=f"run-{now}",
+        dispatch_id=assignment["dispatch_id"],
+        require_independent=True,
+        now=now,
+    )
+
+
+@pytest.mark.parametrize(
+    "tree, recorded",
+    [
+        # More than was reviewed: a file of another repository, and one of the same.
+        (["api/a.txt"], ["api/a.txt", "web/b.txt"]),
+        (["api/a.txt"], ["api/a.txt", "api/common.py"]),
+        (["api/a.txt"], ["api"]),
+        # Less than was reviewed, and something else altogether.
+        (["api/a.txt", "api/common.py"], ["api/a.txt"]),
+        (["api/a.txt"], ["api/common.py"]),
+        (["api/a.txt"], []),
+    ],
+)
+def test_a_review_records_only_the_paths_its_tree_was_made_from(
+    cfg: paths.HarnessPaths, group: Path, tree: list[str], recorded: list[str]
+) -> None:
+    _second_member(group)
+    _, report = _assigned(cfg, group, tree, 1000)
+    with pytest.raises(HarnessError) as refused:
+        receipts.save_review_receipt(cfg, group, EVALUATOR, targets=recorded, **report)
+    assert refused.value.code == "review_targets_mismatch"
+    with receipts.open_db(cfg, group) as db:
+        assert db is not None
+        assert not db.execute("SELECT 1 FROM review_receipts").fetchall()
+    # The refusal used nothing up: the assignment is answered with its own paths.
+    kept = receipts.save_review_receipt(cfg, group, EVALUATOR, targets=tree, **report)
+    assert kept["authenticated"] and kept["targets"] == sorted(tree)
+
+
+def test_the_same_files_named_another_way_are_the_same_paths(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # The tree was made from the folder; the report names each file in it.
+    files = ["api/a", "api/a.txt", "api/common.py"]
+    _, report = _assigned(cfg, group, ["api"], 1000)
+    kept = receipts.save_review_receipt(
+        cfg, group, EVALUATOR, targets=[*files, "api/a"], **report
+    )
+    assert kept["targets"] == files
+
+
+def test_a_review_of_one_repository_does_not_certify_an_item_in_two(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _proved(cfg, group, 1000, files=BOTH)
+    narrow = _proved(cfg, group, 1001)
+    one = _review(cfg, group, TARGET, 1005)
+    assert one["repo"] == "api"
+    # It evaluates the item that lies in that repository alone.
+    assert _state(_decide(cfg, group, narrow, 1006)) == "certified"
+    # The item with a file in the other repository is asked about both trees together,
+    live = _decide(cfg, group, wid, 1006)
+    assert live["ok"] and _state(live) == "verified"
+    assert _why(live) == [
+        "evaluation_missing: no independent evaluator has passed this item's tree."
+        " Ask for a code review of its files: `harness consult api/a.txt web/b.txt`."
+    ]
+    # and when a landing asks about the one repository its commit is in, the review
+    # is found and does not cover the other repository's file.
+    asked = _asked_for_one(cfg, group, wid, 1007)
+    assert asked["ok"] and _state(asked) == "verified"
+    assert _why(asked) == [
+        f"evaluation_does_not_cover: code review {one['review_id']} passed this tree,"
+        " but the paths it was given do not include every file of this item."
+        " Ask for a code review of its files: `harness consult api/a.txt web/b.txt`."
+    ]
+
+
+def test_a_review_of_both_repositories_certifies_an_item_in_two(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _proved(cfg, group, 1000, files=BOTH)
+    whole = _review(cfg, group, BOTH, 1005)
+    assert whole["repo"] == "api,web" and whole["targets"] == BOTH
+    decided = _decide(cfg, group, wid, 1006)
+    assert _state(decided) == "certified"
+    assert _evaluation(decided)["id"] == whole["review_id"]
+    assert sorted(decided["certification"]["basis"]["trees"]) == [
+        "api",
+        "api,web",
+        "web",
+    ]
+
+
+def test_one_repositorys_review_cannot_be_recorded_as_covering_two(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _proved(cfg, group, 1000, files=BOTH)
+    # The tree is the first repository's; the report claims the other's file too.
+    _, report = _assigned(cfg, group, TARGET, 1005)
+    with pytest.raises(HarnessError) as refused:
+        receipts.save_review_receipt(cfg, group, EVALUATOR, targets=BOTH, **report)
+    assert refused.value.code == "review_targets_mismatch"
+    # So a landing that names the first repository's commit finds nothing that
+    # evaluates the item, and closes it verified.
+    asked = _asked_for_one(cfg, group, wid, 1006)
+    assert _state(asked) == "verified" and _evaluation(asked)["id"] == ""
+    head = _git(group / "api", "rev-parse", "HEAD")
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=head,
+        release_resources=False,
+        now=1007,
+    )
+    assert landed["ok"] and not landed["certified"]
+    assert _state(landed["decision"]) == "verified"
+
+
+def _damage(cfg: paths.HarnessPaths, group: Path, review_id: str, stored: str) -> None:
+    with receipts.open_db(cfg, group, write=True) as db:
+        assert db is not None
+        db.execute(
+            "UPDATE review_receipts SET targets_json = ? WHERE review_id = ?",
+            (stored, review_id),
+        )
+
+
+UNREADABLE = [
+    '{"api/a.txt": 1}',
+    "not json",
+    '["api/a.txt", ["api"]]',
+    "7",
+    '"api"',
+]
+
+
+@pytest.mark.parametrize("stored", UNREADABLE)
+def test_a_stored_path_list_that_cannot_be_read_is_named_and_stops_nothing(
     cfg: paths.HarnessPaths, group: Path, stored: str
 ) -> None:
     wid = _proved(cfg, group, 1000)
     review = _review(cfg, group, TARGET, 1005)
-    with receipts.open_db(cfg, group, write=True) as db:
-        db.execute(
-            "UPDATE review_receipts SET targets_json = ? WHERE review_id = ?",
-            (stored, review["review_id"]),
-        )
-    with pytest.raises(HarnessError) as broken:
-        _decide(cfg, group, wid, 1010)
-    assert broken.value.code == "receipt_read_failed"
+    _damage(cfg, group, review["review_id"], stored)
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    read = receipts.tree_verdicts(cfg, group, {"api": tree.tree_sha}, files=TARGET)
+    assert read[("review", "api")].unreadable_id == review["review_id"]
+    assert read[("review", "api")].evaluated_id == ""
+    # The item still closes. The damaged review evaluates nothing, and is named.
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        f"evaluation_paths_unreadable: code review {review['review_id']} stores a"
+        " path list that cannot be read, so it does not count as this item's"
+        " evaluation." + ASK
+    ]
+    # A rejection on that tree is still found,
+    rejected = _review(cfg, group, TARGET, 1011, verdict="fail")
+    refused = _decide(cfg, group, wid, 1012)
+    assert not refused["ok"]
+    assert any(rejected["review_id"] in line for line in refused["reasons"])
+    # and a readable review after it certifies with the damaged row still there.
+    later = _review(cfg, group, TARGET, 1013)
+    again = _decide(cfg, group, wid, 1014)
+    assert _state(again) == "certified" and _why(again) == []
+    assert _evaluation(again)["id"] == later["review_id"]
+
+
+@pytest.mark.parametrize("stored", UNREADABLE)
+def test_a_damaged_row_does_not_hide_an_older_review_that_covers(
+    cfg: paths.HarnessPaths, group: Path, stored: str
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    good = _review(cfg, group, TARGET, 1005)
+    newer = _review(cfg, group, TARGET, 1006)
+    _damage(cfg, group, newer["review_id"], stored)
+    decided = _decide(cfg, group, wid, 1010)
+    assert _state(decided) == "certified" and _why(decided) == []
+    assert _evaluation(decided)["id"] == good["review_id"]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_a_damaged_row_older_than_the_review_that_covers_is_not_mentioned(
+    cfg: paths.HarnessPaths, group: Path, indexed: bool
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    older = _review(cfg, group, TARGET, 1005)
+    good = _review(cfg, group, TARGET, 1006)
+    _damage(cfg, group, older["review_id"], "not json")
+    if not indexed:
+        # A store an older build wrote: the same statement scans every pass on the tree.
+        with receipts.open_db(cfg, group, write=True) as db:
+            assert db is not None
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+                " AND tbl_name='review_receipts' AND sql IS NOT NULL"
+            ).fetchall():
+                db.execute(f'DROP INDEX "{name}"')
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    read = receipts.tree_verdicts(cfg, group, {"api": tree.tree_sha}, files=TARGET)
+    assert read[("review", "api")].evaluated_id == good["review_id"]
+    assert read[("review", "api")].unreadable_id == ""
+    assert _state(_decide(cfg, group, wid, 1010)) == "certified"
+
+
+def test_a_damaged_row_is_named_before_a_newer_review_that_does_not_cover(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    damaged = _review(cfg, group, TARGET, 1005)
+    _review(cfg, group, ["api/common.py"], 1006)
+    _damage(cfg, group, damaged["review_id"], "not json")
+    # Nothing covers the item. The row that might have is the one to look at.
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        f"evaluation_paths_unreadable: code review {damaged['review_id']} stores a"
+        " path list that cannot be read, so it does not count as this item's"
+        " evaluation." + ASK
+    ]
 
 
 def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(

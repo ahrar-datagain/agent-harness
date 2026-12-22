@@ -1987,12 +1987,18 @@ def _complete_dispatch(
     return row
 
 
-def _review_targets(workspace: Path, targets: Sequence[str] | None) -> list[str] | None:
+def _review_targets(
+    workspace: Path, targets: Sequence[str] | None, fingerprint: TreeFingerprint
+) -> list[str] | None:
     """The paths a review was given, as they are stored.
 
     Each is already in the one form the workspace uses for a path, the form an item's
     files are kept in, so the two compare as text. Anything else is refused, not
     rewritten: an absolute path, one that leaves the workspace, one with `.` or `..`.
+
+    They are the paths the reviewed tree was made from: expanded the way a fingerprint
+    expands its own, they name the same files. A review therefore records no file,
+    of its own repository or another, that the tree it judged does not hold.
     """
     if targets is None:
         return None
@@ -2001,7 +2007,17 @@ def _review_targets(workspace: Path, targets: Sequence[str] | None) -> list[str]
             "review_targets_invalid",
             detail={"hint": "give_paths_relative_to_the_workspace"},
         )
-    return sorted(set(targets))
+    given = sorted(set(targets))
+    ws = workspace.resolve()
+    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
+    if targets_hash_for(_expand_target_paths(ws, given, repos)) != (
+        fingerprint.targets_hash
+    ):
+        raise HarnessError(
+            "review_targets_mismatch",
+            detail={"hint": "record_the_paths_the_reviewed_tree_was_made_from"},
+        )
+    return given
 
 
 def save_review_receipt(
@@ -2025,15 +2041,16 @@ def save_review_receipt(
 ) -> dict[str, Any]:
     """Record a code review. Unassigned notes retain provider attribution only.
 
-    `targets` are the paths the review was given, relative to the workspace. A pass
-    counts as the evaluation of an item only when they cover the item's files, so a
-    review recorded without them evaluates no item.
+    `targets` are the paths the review was given, relative to the workspace, and they
+    are the paths `fingerprint` was made from. A pass counts as the evaluation of an
+    item only when they cover the item's files, so a review recorded without them
+    evaluates no item.
     """
     ts = int(time.time()) if now is None else now
     verdict = verdict.strip().lower()
     if verdict not in {"pass", "changes_requested", "fail"}:
         raise HarnessError("invalid_review_verdict")
-    given = _review_targets(workspace, targets)
+    given = _review_targets(workspace, targets, fingerprint)
     clean_author = author_provider.strip() or "unknown"
     clean_reviewer = reviewer_provider.strip() or "unknown"
     eff_author_thread = author_thread.strip()
@@ -3710,7 +3727,9 @@ class TreeVerdict:
 
     `evaluated_id` is the newest assigned code review, newer than any rejection, that
     was given paths covering every file asked about. `passed_scoped` says whether the
-    newest pass records its paths at all.
+    newest pass records its paths at all. `unreadable_id` is the newest assigned pass,
+    newer than any that covers those files, whose stored paths cannot be read: it
+    covers nothing, and nothing else on the tree is read differently because of it.
     """
 
     kind: str
@@ -3723,6 +3742,7 @@ class TreeVerdict:
     stands: bool
     evaluated_id: str = ""
     passed_scoped: bool = False
+    unreadable_id: str = ""
 
     def reason(self) -> str:
         """The rejection by kind, ID and repository, and the two ways it clears."""
@@ -3786,12 +3806,17 @@ _BARRED: Final = ":barred"
 _COVERS: Final = "covers_item_files"
 
 
-def _covering(files: Sequence[str]) -> Callable[[str | None], int]:
+def _covering(
+    files: Sequence[str], unreadable: dict[str, tuple[int, str]]
+) -> Callable[[int, str, str, str | None], int]:
     """Whether the paths one review recorded cover every one of these files.
 
     A path covers a file when it is that file or a folder above it. A review that
     records no paths covers nothing, and no review covers an empty list of files.
     The work is the review's paths plus the files times their depth, not their product.
+
+    Stored paths that are not a list of text cover nothing. The newest such review of
+    each repository is left in `unreadable`, by its row and ID, for the caller to name.
     """
     # Each file with every folder above it, in the workspace's own form for a path.
     chains = [
@@ -3799,12 +3824,19 @@ def _covering(files: Sequence[str]) -> Callable[[str | None], int]:
         for parts in (file.split("/") for file in files)
     ]
 
-    def covers(targets_json: str | None) -> int:
+    def covers(row: int, review_id: str, repo: str, targets_json: str | None) -> int:
         if targets_json is None or not chains:
             return 0
-        given = json.loads(targets_json)
-        if not isinstance(given, list):
-            raise ValueError("review paths are not a list")
+        try:
+            given = json.loads(targets_json)
+        except ValueError, RecursionError:
+            given = None
+        if not isinstance(given, list) or not all(
+            isinstance(path, str) for path in cast(list[object], given)
+        ):
+            if row > unreadable.get(repo, (0, ""))[0]:
+                unreadable[repo] = (row, review_id)
+            return 0
         paths_given = set(cast(list[str], given))
         return int(all(not paths_given.isdisjoint(chain) for chain in chains))
 
@@ -3820,7 +3852,8 @@ def _tree_verdicts_sql(kind: str, passes: bool, scoped: bool = False) -> str:
 
     `scoped` adds the newest assigned pass whose recorded paths cover the files asked
     about, by the function `tree_verdicts` registers on its connection. That seek steps
-    over the newer passes on the same tree that do not cover them.
+    over the newer passes on the same tree that do not cover them, and `covering_row`
+    says where it stopped.
     """
     v = _VERDICT_TABLES[kind]
     newest = ", ".join(f"{column} DESC" for column in v.order)
@@ -3855,14 +3888,18 @@ def _tree_verdicts_sql(kind: str, passes: bool, scoped: bool = False) -> str:
     evaluated = (
         f"""COALESCE(CASE WHEN f.rowid IS NULL OR ({order_of("e")}) > ({order_of("f")})
                                THEN e.{v.key} END,'') AS evaluated_id,
-                 p.targets_json IS NOT NULL AS passed_scoped"""
+                 p.targets_json IS NOT NULL AS passed_scoped,
+                 COALESCE(e.rowid,0) AS covering_row"""
         if covering
-        else "'' AS evaluated_id, 0 AS passed_scoped"
+        else "'' AS evaluated_id, 0 AS passed_scoped, 0 AS covering_row"
     )
     covered_by = (
         f"""
             LEFT JOIN {v.table} e ON e.rowid=({
-            counted(f" AND w.targets_json IS NOT NULL AND {_COVERS}(w.targets_json)")
+            counted(
+                " AND w.targets_json IS NOT NULL"
+                f" AND {_COVERS}(w.rowid, w.{v.key}, w.repo, w.targets_json)"
+            )
         })"""
         if covering
         else ""
@@ -3904,13 +3941,16 @@ def tree_verdicts(
     `files` are the files of the item being decided, relative to the workspace. A code
     review evaluates them only when the paths it was given cover every one of them. A
     review that records no paths, and any review in a store from before they were
-    recorded, covers nothing.
+    recorded, covers nothing. So does one whose stored paths cannot be read: it is
+    named in `unreadable_id` and every other verdict on the tree reads as it would
+    without it.
 
     One statement, however many repositories, verdicts, IDs, files or paths.
     """
     pairs = sorted((repo, tree) for repo, tree in repo_trees.items() if repo and tree)
     if not pairs:
         return {}
+    unreadable: dict[str, tuple[int, str]] = {}
     with open_db(config, workspace) as conn:
         if conn is None:
             return {}
@@ -3935,7 +3975,9 @@ def tree_verdicts(
             kinds = [k for k, v in _VERDICT_TABLES.items() if v.table in tables]
             if not kinds:
                 return {}
-            conn.create_function(_COVERS, 1, _covering(sorted({f for f in files if f})))
+            conn.create_function(
+                _COVERS, 4, _covering(sorted({f for f in files if f}), unreadable)
+            )
             rows = conn.execute(
                 " UNION ALL ".join(
                     _tree_verdicts_sql(
@@ -3952,6 +3994,12 @@ def tree_verdicts(
             ).fetchall()
         except sqlite3.Error as exc:
             raise HarnessError("receipt_read_failed") from exc
+
+    def unread(r: sqlite3.Row) -> str:
+        """The damaged review the covering seek passed over. An older one says nothing."""
+        row, review_id = unreadable.get(r["repo"], (0, ""))
+        return review_id if r["kind"] == "review" and row > r["covering_row"] else ""
+
     return {
         (r["kind"], r["repo"]): TreeVerdict(
             r["kind"],
@@ -3964,6 +4012,7 @@ def tree_verdicts(
             bool(r["stands"]),
             r["evaluated_id"],
             bool(r["passed_scoped"]),
+            unread(r),
         )
         for r in rows
     }
