@@ -964,7 +964,8 @@ def _close_after_apply(
     This never raises. The commit is on the root checkout, and an error that left here
     would hide that. Whatever keeps the item open, the answer has the same three parts
     in `not_closed`: that the commit is applied, why the item is open, and the command
-    that closes it (`next_command`) once that is settled.
+    that closes it (`next_command`) once that is settled. The item is read before it is
+    called open: it can be closed already, before this landing or by this close.
     """
     asked = {
         "require_proof": opts.require_proof,
@@ -986,9 +987,9 @@ def _close_after_apply(
             typed += [f"--{option}", *([value] if isinstance(value, str) else [])]
     close = shlex.join(typed)
 
-    def still_open(code: str, why: Sequence[str], then: str) -> dict[str, Any]:
+    def not_closed(code: str, why: Sequence[str], then: str) -> dict[str, Any]:
         first, *more = why
-        return {
+        answer: dict[str, Any] = {
             "ok": False,
             "work_id": opts.work_id,
             "code": code,
@@ -1001,9 +1002,31 @@ def _close_after_apply(
             "next_command": close,
             "reasons": [f"work_not_closed: {code}"],
         }
+        status = _item_status(config, ws, actor, opts.work_id)
+        if status is None:
+            look = ["harness", "work", "context", "--work", opts.work_id]
+            look += ["--workspace", str(ws)]
+            answer["status"] = "unknown"
+            answer["not_closed"][1:] = [
+                f"Whether work {opts.work_id} is closed is not known: {first} See it"
+                f" with `{shlex.join(look)}`.",
+                *more,
+                f"If it is open, close it once that is settled: `{close}`.",
+            ]
+        elif work.is_closed({"status": status}):
+            # Closed before this landing, or by this close before it stopped.
+            settled = code in ("work_item_closed", "parity_ahead")
+            answer |= {"ok": settled, "status": status, "next_command": ""}
+            answer["reasons"] = [] if settled else [f"close_stopped: {code}"]
+            answer["not_closed"][1:] = [
+                f"Work {opts.work_id} is closed ({status}).",
+                *([] if settled else [f"The close of this landing stopped: {first}"]),
+                *([] if settled else more),
+            ]
+        return answer
 
     if not report["ok"]:
-        return still_open(
+        return not_closed(
             "landing_not_finished",
             [f"the landing is not finished. {report['apply_error']}"],
             "When that is settled, close it:",
@@ -1025,12 +1048,12 @@ def _close_after_apply(
                 environment=stage,
             )
         except Exception as exc:
-            return still_open(
+            return not_closed(
                 exc.code if isinstance(exc, HarnessError) else "internal_error",
                 [f"that it waits for a deployment was not recorded: `{render(exc)}`."],
                 "The command that closes it once the deployment is shown:",
             )
-        return still_open(
+        return not_closed(
             "deployment_pending",
             [
                 waits[0].split(": ", 1)[1],
@@ -1041,7 +1064,7 @@ def _close_after_apply(
         )
     # A second try can come after the push. An unknown distance is not a pushed commit.
     if report["line_source"] != "no_remote" and report["root_ahead"] != 0:
-        return still_open(
+        return not_closed(
             "parity_ahead",
             ["it closes once the commit is pushed."],
             "After the push, run",
@@ -1060,13 +1083,13 @@ def _close_after_apply(
         )
     except colophon_tickets.TicketCallError as exc:
         why = _ticket_answer(exc, ruleset) or "It gave no reason."
-        return still_open(
+        return not_closed(
             exc.code,
             [f"Colophon refused a call. {why}", *exc.hints],
             "When that is settled, close it:",
         )
     except Exception as exc:
-        return still_open(
+        return not_closed(
             exc.code if isinstance(exc, HarnessError) else "internal_error",
             [
                 exc.said
@@ -1077,7 +1100,7 @@ def _close_after_apply(
         )
     if closed["ok"]:
         return closed
-    refused = still_open(
+    refused = not_closed(
         "close_refused",
         ["the close refused it, for the reasons below."],
         "When they are settled, close it:",
@@ -1085,16 +1108,17 @@ def _close_after_apply(
     return {**closed, **refused, "reasons": closed["reasons"]}
 
 
-def _closed_already(
+def _item_status(
     config: paths.HarnessPaths, ws: Path, actor: radar.Actor, work_id: str
-) -> str:
-    """How the item was closed, if it was. A second try of a landing leaves it alone then."""
+) -> str | None:
+    """The status an item has now. Empty where there is no such item, None where nobody can tell."""
     try:
         item = work.get_contract_spec(config, ws, actor, work_id=work_id)["item"]
-    except HarnessError, sqlite3.Error:
-        # The close reads the item again, and says why it cannot.
-        return ""
-    return str(item["status"]) if work.is_closed(item) else ""
+    except HarnessError as exc:
+        return "" if exc.code == "work_item_not_found" else None
+    except sqlite3.Error, OSError:
+        return None
+    return str(item["status"])
 
 
 def _print_after_apply(report: Mapping[str, Any]) -> None:
@@ -1111,7 +1135,7 @@ def _print_after_apply(report: Mapping[str, Any]) -> None:
 
 def _print_finished(report: Mapping[str, Any]) -> None:
     """The item that a landing closed, and the source that it removed."""
-    if (closed := report.get("work_update")) and closed["ok"]:
+    if (closed := report.get("work_update")) and "released" in closed and closed["ok"]:
         _print_closed("land", closed)
     cln = cast(dict[str, Any] | None, report.get("cleanup"))
     if cln is not None:
@@ -1321,7 +1345,9 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         # Said before anything else is tried: nothing that follows can take it back.
         print(_applied(report), flush=True)
     if again and opts.work_id:
-        report["work_closed"] = _closed_already(config, ws, actor, opts.work_id)
+        # A second try leaves an item alone that is closed.
+        status = _item_status(config, ws, actor, opts.work_id) or ""
+        report["work_closed"] = status if work.is_closed({"status": status}) else ""
     if (report["applied"] or again) and opts.work_id and not report.get("work_closed"):
         update = _close_after_apply(config, ws, actor, opts, report, ruleset)
         report["work_update"] = update

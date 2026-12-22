@@ -24,6 +24,7 @@ from harness_core import (
     gc,
     land,
     leak,
+    locks,
     parity,
     paths,
     radar,
@@ -3594,6 +3595,88 @@ def test_a_rejection_of_the_re_chained_result_refuses_before_the_root_moves(
     basis = refused["completion_decision"]["certification"]["basis"]
     assert basis["trees"] == {"api": made["landed_tree_sha"]}
     assert _head(group) == line
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "stopped"),
+    [
+        ("deployment required", "done", ""),
+        ("push needed", "done", ""),
+        ("not finished", "done", "the landing is not finished. Applied locally."),
+        ("refused", "done", "the close refused it, for the reasons below."),
+        ("error after the close", "landed", "Colophon refused a call. Not allowed."),
+        ("not readable", "", "Colophon refused a call. Not allowed."),
+    ],
+)
+def test_a_landing_reads_its_item_before_it_calls_it_open(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    status: str,
+    stopped: str,
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    if case == "deployment required":
+        _deployed_in_stage(group)
+    _a_branch_to_land(group)
+    if case == "push needed":
+        _git(group / "api", "remote", "add", "origin", str(group / "offline"))
+        _git(group / "api", "update-ref", "refs/remotes/origin/main", "main")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Said", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    if status == "done":
+        with work.open_db(cfg, group, write=True) as db:
+            db.execute("UPDATE work_items SET status='done' WHERE id=?", (wid,))
+    close, read = work.land_work, work.get_contract_spec
+
+    def closes(*given: Any, **named: Any) -> dict[str, Any]:
+        if case == "refused":
+            _review(cfg, group, TARGET, int(time.time()), verdict="fail")
+        if case != "not readable":
+            done = close(*given, **named)
+            if case == "refused":
+                return done
+        raise colophon_tickets.TicketCallError(
+            "issue_move_failed", uncut="Not allowed."
+        )
+
+    def fails(*given: Any, **named: Any) -> Any:
+        raise sqlite3.OperationalError("locked by another-agents-draft")
+
+    typed = ["land", "feat", "--repo", "api", "--apply", "--keep", "--work", wid, *here]
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        if status != "done" or case == "refused":
+            patch.setattr(work, "land_work", closes)
+        if case == "not finished":
+            patch.setattr(locks, "close_migration_slots", fails)
+        if case == "not readable":
+            patch.setattr(work, "get_contract_spec", fails)
+        assert harness_cli.main(typed) == (3 if stopped else 0)
+    said = capsys.readouterr()
+    lines = said.out.splitlines()
+    first = f"APPLIED, do not re-apply: commit {_head(group)} is on the root checkout"
+    assert lines[0] == f"{first} of api."
+    assert "another-agents-draft" not in said.out + said.err
+    # What is not so, or not known, is not said.
+    assert "still open" not in said.out
+    if not status:
+        look = shlex.join(["harness", "work", "context", "--work", wid, *here])
+        assert lines[1] == (
+            f"Whether work {wid} is closed is not known: {stopped} See it with `{look}`."
+        )
+        assert lines[2].startswith("If it is open, close it once that is settled: `")
+        assert harness_cli.main(shlex.split(look)[1:]) == 0
+        return
+    assert read(cfg, group, WRITER, work_id=wid)["item"]["status"] == status
+    assert lines[1] == f"Work {wid} is closed ({status})."
+    if stopped:
+        assert lines[2].startswith(f"The close of this landing stopped: {stopped}")
+    # No command to close it is offered.
+    assert "harness work land" not in said.out
 
 
 def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(

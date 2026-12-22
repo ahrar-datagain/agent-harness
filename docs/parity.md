@@ -139,8 +139,9 @@ the reported push command and pushes after authorization. With `--work`, an
 item that is still open is said next, with the reason and the command that
 closes it by this commit, and the command exits 3. The reason can be that the
 commit is not pushed yet, that the landing is not finished, that the close
-refused the item, or an error. With `--json` the same is in
-`work_update.not_closed`, `work_update.code` and `work_update.next_command`.
+refused the item, or an error. An item that is closed already is said to be, without
+a command, and one that nobody can read is called not known. With `--json` the same
+is in `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
 
 With `--work`, the item is judged for the tree that will stand on the root, not only
 for the source. Where the target has moved on, these are two trees: a rejection of
