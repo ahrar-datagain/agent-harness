@@ -27,6 +27,11 @@ A pass is recorded for a tree, not for an item, so one pass can count for one it
 another on the same tree. A reviewer on another thread of the owner's own model family is not an
 independent judge of that owner's item.
 
+An owner that gave an item up is still one of its parties. When another thread takes an item over
+(`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside
+the new owner's. An item started by a thread of one family and taken over by a thread of a second
+can be certified only by a third, so start an item from the thread that will do the work.
+
 ## When a family cannot be known
 
 A host that offers the models of more than one vendor says nothing about the family unless the model
@@ -50,7 +55,14 @@ family is known and the item is judged like any other.
   `harness consult --mode evaluate --walkthrough-receipt <its id>`. Elsewhere, ask for a code review
   of its files: `harness consult <paths>`.
 
-**A stated limit.** That older build recorded no actor when an item was handed in, and it let
-another thread hand an item in only under an explicit flag. A hand-in made before the upgrade is
-therefore read as the owner's. This applies to items handed in before the upgrade and to nothing
-else: a hand-in on the current build records who made it and gets the full rule.
+**Two stated limits.**
+
+1. That older build recorded no actor when an item was handed in, and it let another thread hand an
+   item in only under an explicit flag. A hand-in made before the upgrade is therefore read as the
+   owner's. This applies to items handed in before the upgrade and to nothing else: a hand-in on the
+   current build records who made it and gets the full rule.
+2. That older build did not record who made a verification receipt, a walkthrough or a screenshot.
+   When such evidence is used as proof for an item on the current build, the item gets a producer
+   record that carries no ID. That record bars nobody, because there is no ID in it to compare. It
+   is still written, so the item's history shows that evidence of unrecorded authorship was used.
+   Evidence made on the current build names its author, and that author is barred under every ID.

@@ -101,14 +101,20 @@ def _proved(
     files: list[str] | None = None,
     criteria: list[dict[str, Any]] | None = None,
     contract_by: radar.Actor | None = None,
+    ticket: str = "",
 ) -> str:
-    """An item whose test criterion rests on its owner's own verification receipt."""
+    """An item whose test criterion rests on its owner's own verification receipt.
+
+    With `ticket` the item is the one bound to that ticket: `owner` takes it over if
+    somebody else started it.
+    """
     named = TARGET if files is None else files
     wid = work.start_work(
         cfg,
         group,
         owner,
         title=f"Example {now} {owner.thread_id}",
+        ticket_key=ticket,
         offline=True,
         raw_files=named,
         now=now,
@@ -173,6 +179,9 @@ def _review(
     *,
     verdict: str = "pass",
     says_paths: bool = True,
+    reviewer: radar.Actor = EVALUATOR,
+    host: str = "claudeAgent",
+    model: str = MODEL,
 ) -> dict[str, Any]:
     """An assigned code review of these paths on the live tree, by the evaluator."""
     fp = receipts.compute_tree_fingerprint(group, given)
@@ -184,15 +193,15 @@ def _review(
         tree_sha=fp.tree_sha,
         kind="review",
         author_provider="codex",
-        target_provider="claudeAgent",
-        target_model=MODEL,
+        target_provider=host,
+        target_model=model,
         manifest_sha=receipts.review_manifest_sha(fp),
         now=now,
     )
     who: dict[str, Any] = dict(
-        reviewer_provider="claudeAgent",
-        reviewer_model=MODEL,
-        reviewer_thread=EVALUATOR.thread_id,
+        reviewer_provider=host,
+        reviewer_model=model,
+        reviewer_thread=reviewer.thread_id,
         reviewer_run_id=f"run-{now}",
         dispatch_id=assignment["dispatch_id"],
         require_independent=True,
@@ -202,11 +211,11 @@ def _review(
     if says_paths:
         # The way the command records it: the paths go in with the verdict.
         return consult.record_review_outcome(
-            cfg, group, EVALUATOR, raw_paths=given, **who
+            cfg, group, reviewer, raw_paths=given, **who
         )
     # A caller that does not say which paths the review was given.
     return receipts.save_review_receipt(
-        cfg, group, EVALUATOR, fingerprint=fp, author_provider="", **who
+        cfg, group, reviewer, fingerprint=fp, author_provider="", **who
     )
 
 
@@ -1262,6 +1271,47 @@ def test_a_family_is_barred_by_owning_or_handing_in_and_not_by_writing_the_contr
     decided = _decide(cfg, group, wid, 1010)
     assert _state(decided) == "certified"
     assert _evaluation(decided)["id"] == review["review_id"]
+
+
+THIRD = radar.Actor("third", "antigravity", True)
+GEMINI = "gemini-test-1"
+
+
+def test_an_owner_that_gave_the_item_up_is_still_one_of_its_parties(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # The lead starts the item. A writer of another family takes it over and does the work.
+    work.start_work(
+        cfg, group, LEAD, ticket_key="DEMO-1", offline=True, raw_files=TARGET, now=999
+    )
+    wid = _proved(cfg, group, 1000, ticket="DEMO-1")
+    assert wid == "DEMO-1"
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["thread_id"] == WRITER.thread_id
+    hands = {
+        (party["thread_id"], party["role"])
+        for party in work.producer_history(cfg, group, wid, 1)
+    }
+    assert {("lead", "owner"), ("writer", "owner")} <= hands
+    # A reviewer of either owner's family is no independent judge of it,
+    _review(cfg, group, TARGET, 1005)
+    _sibling_review(cfg, group, TARGET, 1006)
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [NO_EVALUATION]
+    # and neither clears a rejection for it.
+    rejected = _review(cfg, group, TARGET, 1011, verdict="fail")
+    _sibling_review(cfg, group, TARGET, 1012)
+    _review(cfg, group, TARGET, 1013)
+    blocked = _decide(cfg, group, wid, 1014)
+    assert [r for r in blocked["reasons"] if rejected["review_id"] in r]
+    # Only a third family is left to judge it.
+    third = _review(
+        cfg, group, TARGET, 1015, reviewer=THIRD, host="antigravity", model=GEMINI
+    )
+    certified = _decide(cfg, group, wid, 1016)
+    assert _state(certified) == "certified"
+    assert _evaluation(certified)["id"] == third["review_id"]
 
 
 UNKNOWN_OWNER = (

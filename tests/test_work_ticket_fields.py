@@ -1115,7 +1115,8 @@ def test_the_lookups_owner_is_the_owner_among_the_items_parties(env: Env) -> Non
             "VALUES (?, 1, 'author-thread', 1200)",
             (work_id,),
         )
-        parties = work._item_parties(conn, work_id)  # pyright: ignore[reportPrivateUsage]
+        # Each ID with its role, the way every reader of the parties takes them.
+        parties = work._hands(work._item_parties(conn, work_id))  # pyright: ignore[reportPrivateUsage]
         owners = {thread for thread, role in parties if role == "owner"}
         hands = {thread for thread, _ in parties}
         assert owners == {"host-thread-1", "native-session-1"}
