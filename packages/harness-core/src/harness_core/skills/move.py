@@ -46,6 +46,8 @@ type Action = Literal[
     "moved",
     "recorded",
     "undone",
+    # A move whose placement was replaced: its record and what it held in private go, what is there stays.
+    "given_up",
     "closed",
     "none",
     "refused",
@@ -53,6 +55,7 @@ type Action = Literal[
     "would_move",
     "would_record",
     "would_undo",
+    "would_give_up",
     "would_close",
 ]
 
@@ -113,6 +116,14 @@ def lock(release_state: Path) -> Generator[None]:
         yield
 
 
+# How the move of a placement that was replaced meanwhile can end. "back": the
+# place is empty and what the move displaced returns to it. "drop": it displaced
+# nothing yet, or keeps nothing, so its record goes and what is there stays.
+# "blocked": what it displaced is kept, and something else stands where that
+# belongs. "ending": its close had begun, so only the close can go on.
+type Out = Literal["back", "drop", "blocked", "ending"]
+
+
 @dataclass(frozen=True)
 class _Facts:
     """What decides about one placement, read from the listing and again under its locks."""
@@ -122,39 +133,52 @@ class _Facts:
     # What the checkout receipt and the release receipt say about the object in the home.
     record: Record
     release_record: Record
-    # The release receipt of a move has no exchange to finish or reverse.
-    settled: bool
     # A stopped move belongs to the release installed now.
     current: bool
+    out: Out | None
 
     @classmethod
     def of(
         cls,
+        dest: Destination,
         obj: Identity | None,
         old: Receipt | None,
         new: Receipt | None,
         pin: str | None,
     ) -> _Facts:
+        now = placements.phase(obj, old, new)
         return cls(
-            placements.phase(obj, old, new),
+            now,
             obj is not None,
             standing(old, None, obj),
             standing(new, None, obj),
-            new is not None and new.pending is None,
             new is not None and new.release_id == pin,
+            _way_out(dest, obj is not None, new) if now == "conflict" else None,
         )
 
     @classmethod
-    def listed(cls, row: Placement, pin: str | None) -> _Facts:
+    def listed(cls, dest: Destination, row: Placement, pin: str | None) -> _Facts:
         new = row.release_receipt
+        present = row.kind != "missing"
         return cls(
             row.move,
-            row.kind != "missing",
+            present,
             row.record,
             row.release_record,
-            new is not None and new.pending is None,
             new is not None and new.release_id == pin,
+            _way_out(dest, present, new) if row.move == "conflict" else None,
         )
+
+
+def _way_out(dest: Destination, present: bool, new: Receipt | None) -> Out:
+    if new is None or new.pending is None:
+        # Only a record was written.
+        return "drop"
+    if new.pending.quarantine is not None:
+        return "ending"
+    if install.kept(dest, new) != "displaced":
+        return "drop"
+    return "blocked" if present else "back"
 
 
 def _decide(
@@ -184,15 +208,13 @@ def _decide(
     if now == "none":
         return None
     if direction == "undo":
-        if now in ("stopped", "open", "undoing") or (
-            now == "conflict" and facts.settled
-        ):
+        if now in ("stopped", "open", "undoing") or facts.out in ("back", "drop"):
             return True, None
         return (
             False,
-            "skill_move_closed" if now != "conflict" else "skill_move_conflict",
+            "skill_move_blocked" if facts.out == "blocked" else "skill_move_closed",
         )
-    if now in ("open", "closing", "leftover"):
+    if now in ("open", "closing", "leftover") or facts.out == "ending":
         return True, None
     return False, f"skill_move_{now}"
 
@@ -287,7 +309,7 @@ class _Run:
         with self.held(old_dest, new_dest):
             old, new = old_dest.read({}), new_dest.read({})
             obj = identify(path)
-            facts = _Facts.of(obj, old, new, self.pin)
+            facts = _Facts.of(new_dest, obj, old, new, self.pin)
             decision = _decide(direction, facts, accept_links=self.accept_links)
             if decision is None:
                 return None
@@ -299,10 +321,10 @@ class _Run:
                     row, self.forward(new_dest, obj, new, name), None, facts.now
                 )
             if direction == "undo":
-                self.backward(new_dest, new, facts.now)
-                return _step(row, "undone", None, facts.now)
-            self.finish(old_dest, new_dest, obj, old, new, name)
-            return _step(row, "closed", None, facts.now)
+                self.backward(new_dest, new, facts)
+            else:
+                self.finish(old_dest, new_dest, obj, old, new, name)
+            return _step(row, _ends(direction, facts), None, facts.now)
 
     def holds(
         self, path: Path, obj: Identity, pin: str, rows: tuple[manifest.Entry, ...]
@@ -361,15 +383,16 @@ class _Run:
         )
         return "moved"
 
-    def backward(self, dest: Destination, new: Receipt | None, now: Phase) -> None:
+    def backward(self, dest: Destination, new: Receipt | None, facts: _Facts) -> None:
         if new is None:
             raise HarnessError("skill_pending_conflict")
         if new.pending is None:
             dest.forget()
-        elif now == "open":
+        elif facts.now == "open" or facts.out == "back":
             install.revert(dest, new)
         else:
-            # Nothing was exchanged yet, or the exchange is already back.
+            # Nothing was exchanged yet, or the exchange is already back, or
+            # nothing is kept. What stands in the place stays there.
             install.abort(dest, new)
 
     def finish(
@@ -383,7 +406,10 @@ class _Run:
     ) -> None:
         if new is None:
             raise HarnessError("skill_pending_conflict")
-        if new.pending is not None:
+        if new.pending is not None and obj != new.identity:
+            # Its place was taken after the close had begun. What is there stays.
+            install.give_up(dest, new)
+        elif new.pending is not None:
             # By the bundle the receipt names, which a newer release leaves on disk.
             spec = self.spec(new.release_id)
             install.install(
@@ -399,6 +425,20 @@ class _Run:
         if old is not None:
             # The way back ends here. The folder, its lock and any backup stay.
             old_dest.forget()
+
+
+def _ends(direction: Direction, facts: _Facts) -> Action:
+    """What an undo or a close comes to for this placement."""
+    if facts.out in ("drop", "ending"):
+        return "given_up"
+    return "undone" if direction == "undo" else "closed"
+
+
+_WOULD: dict[Action, Action] = {
+    "undone": "would_undo",
+    "given_up": "would_give_up",
+    "closed": "would_close",
+}
 
 
 def _step(
@@ -419,9 +459,18 @@ def _step(
     )
 
 
+def _code(failure: OSError | HarnessError) -> str:
+    return failure.code if isinstance(failure, HarnessError) else "skill_io_error"
+
+
 def _shows(step: Step, row: Placement | None, pin: str | None) -> bool:
     """True if the listing after a run shows what the step says it did."""
-    if row is None or row.kind == "missing":
+    if row is None:
+        return False
+    if step.action == "given_up":
+        # What stands in the place is somebody else's matter, or nothing at all.
+        return row.move == "none"
+    if row.kind == "missing":
         return False
     if step.action in ("moved", "recorded"):
         named = row.release_receipt.release_id if row.release_receipt else None
@@ -512,9 +561,14 @@ def run(
                 step = _step(row, "refused", row.record_reason)
                 steps.append(replace(step, of_checkout=True))
                 continue
-            decision = _decide(
-                direction, _Facts.listed(row, work.pin), accept_links=accept_links
-            )
+            path = folders[row.home] / row.skill
+            dest = Destination(path, records, path, None, "link")
+            try:
+                facts = _Facts.listed(dest, row, work.pin)
+            except (OSError, HarnessError) as failure:
+                steps.append(_step(row, "failed", _code(failure)))
+                continue
+            decision = _decide(direction, facts, accept_links=accept_links)
             if decision is None:
                 continue
             go, reason = decision
@@ -527,24 +581,17 @@ def run(
                 would: Action = (
                     ("would_record" if same and row.move == "none" else "would_move")
                     if direction == "move"
-                    else "would_undo"
-                    if direction == "undo"
-                    else "would_close"
+                    else _WOULD[_ends(direction, facts)]
                 )
                 steps.append(_step(row, would))
             else:
                 try:
                     step = work.act(direction, row, folders[row.home])
                 except (OSError, HarnessError) as failure:
-                    code = (
-                        failure.code
-                        if isinstance(failure, HarnessError)
-                        else "skill_io_error"
-                    )
-                    step = _step(row, "failed", code)
+                    step = _step(row, "failed", _code(failure))
                 if step is not None:
                     steps.append(step)
-        done = ("moved", "recorded", "undone", "closed", "failed")
+        done = ("moved", "recorded", "undone", "given_up", "closed", "failed")
         if any(step.action in done for step in steps):
             after = listed()
             shown = {(row.home, row.skill): row for row in after.placements}

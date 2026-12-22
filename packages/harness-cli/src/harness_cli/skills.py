@@ -353,7 +353,7 @@ _MOVING: dict[str, tuple[str, str]] = {
     ),
     "conflict": (
         "left as it is. Something else took its place during its move.",
-        "Inspect it with harness skills inventory.",
+        "Take the move back with {undo}.",
     ),
 }
 # Why the move leaves a placement as it is.
@@ -382,6 +382,10 @@ _UNMOVED: dict[str, tuple[str, str]] = {
         "left as it is. Its move is closed or being closed, so there is no way back.",
         "Finish with {close}.",
     ),
+    "skill_move_blocked": (
+        "left as it is. Something else stands where the link or folder belongs that its move still keeps.",
+        "Move that out of the agent's skills folder, then run {undo}.",
+    ),
     "skill_generation_conflict": (
         "left as it is. Its move began with an earlier release.",
         "Go back with {undo}, then run {move}.",
@@ -392,11 +396,13 @@ _MOVED = {
     "moved": "moved to the installed release. Not closed yet.",
     "recorded": "recorded as coming from the installed release: its files already match. Not closed yet.",
     "undone": "put back as it was.",
+    "given_up": "its move is given up. What stands there now stays as it is. Run harness doctor for the next step.",
     "closed": "closed. Its way back has ended.",
     "none": "already moved.",
     "would_move": "would move to the installed release.",
     "would_record": "would be recorded as coming from the installed release: its files already match. The folder is not touched.",
     "would_undo": "would be put back as it was.",
+    "would_give_up": "its move would be given up. What stands there now would stay as it is.",
     "would_close": "would be closed. Its way back would end.",
 }
 _NOTHING = {

@@ -6,6 +6,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 from harness_core import clock, files, fs
 from harness_core.errors import HarnessError
@@ -393,18 +394,54 @@ def revert(dest: Destination, record: Receipt) -> None:
 
     The same exchange in the other direction, then the ordinary abort of the
     staged object. Nothing is made again: the object that returns is the one
-    that was there, so a receipt that named it names it again.
+    that was there, so a receipt that named it names it again. Where the place
+    is empty the object goes back alone, and never over anything.
     """
     plan = record.pending
     if plan is None or plan.old is None or plan.aborting or plan.quarantine is not None:
         raise HarnessError("skill_pending_conflict")
     stage = _work(dest, plan) / plan.stage
-    if identify(dest.path) != record.identity or identify(stage) != plan.old:
+    occupant = identify(dest.path)
+    if identify(stage) != plan.old or occupant not in (record.identity, None):
         raise HarnessError("skill_identity_changed")
-    swap.exchange_back(stage, dest.path)
-    if identify(dest.path) != plan.old or identify(stage) != record.identity:
+    if occupant is None:
+        try:
+            publish(stage, dest.path, plan.old.mode, None)
+        except FileExistsError:
+            raise HarnessError("skill_path_occupied") from None
+        returned = identify(dest.path) == plan.old
+    else:
+        swap.exchange_back(stage, dest.path)
+        returned = (
+            identify(dest.path) == plan.old and identify(stage) == record.identity
+        )
+    if not returned:
         raise HarnessError("skill_identity_changed")
     abort(dest, record)
+
+
+def kept(dest: Destination, record: Receipt) -> Literal["staged", "displaced", "none"]:
+    """What an unfinished transaction holds in private: the object it prepared, the one it displaced, or neither."""
+    plan = record.pending
+    held = _held(dest, plan) if plan is not None else None
+    if plan is None or held is None:
+        return "none"
+    if held == record.identity:
+        return "staged"
+    return "displaced" if held == plan.old else "none"
+
+
+def give_up(dest: Destination, record: Receipt) -> None:
+    """End a transaction that had begun to discard what it displaced, after something else took its place.
+
+    What is in the place now stays. A displaced folder stays as the backup it is.
+    """
+    plan = record.pending
+    if plan is None or plan.quarantine is None or plan.aborting:
+        raise HarnessError("skill_pending_conflict")
+    if kept(dest, record) == "displaced":
+        _retain(dest, record, plan, _work(dest, plan) / plan.stage)
+    dest.save(None)
 
 
 def _held(dest: Destination, plan: Pending) -> Identity | None:

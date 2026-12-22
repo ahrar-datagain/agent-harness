@@ -256,7 +256,8 @@ checkout to do so. `--close` ends the way back. It drops a kept link, keeps a
 replaced folder as a backup beside the record and removes the placement's
 checkout record. Both need `--home` or `--all` like the move, and take
 `--skill`. All three can be run again after any interruption: each continues
-from where the placement stands. A close uses the bundle its record names even
+from where the placement stands. A placement that something else replaced after
+its close had begun is given up by the same `--close`: what is there stays. A close uses the bundle its record names even
 after a newer release was installed, and both work when the installed release
 has no usable bundle.
 
@@ -270,7 +271,8 @@ The move leaves these as they are, prints a line for each and exits 3.
 | `Cannot read the installation record` and the file's path | Whose the placement is, or where its move stands, cannot be told. | Delete the named file and run `harness doctor`. It names the next step. |
 | `The installed release does not ship this skill.` (`skill_not_shipped`) | A checkout's skill that no installed release carries. | Nothing. It stays until a release ships it. |
 | `Its move began with an earlier release.` (`skill_generation_conflict`) | A move stopped before its exchange and a newer release was installed since. | `harness skills move --undo --home PROVIDER=DIR`, then the same without `--undo`. |
-| `Something else took its place during its move.` (`skill_move_conflict`) | The placement was replaced by hand while its move was not closed. | `harness skills inventory` shows what is there. What the move displaced is still kept beside the release record. |
+| `Something else took its place during its move.` (`skill_move_conflict`) | The placement was replaced or deleted by hand while its move was not closed. | `harness skills move --undo --home PROVIDER=DIR`. If the place is empty, what the move displaced returns to it. If nothing had been displaced yet, the move is given up and what is there stays. |
+| `Something else stands where the link or folder belongs that its move still keeps.` (`skill_move_blocked`) | The same undo, where returning the kept object would replace somebody's own. | Move what stands there out of the agent's skills folder and run the undo again. |
 | `Its move is closed or being closed, so there is no way back.` (`skill_move_closed`) | An undo was asked for after the close began. | `harness skills move --close --home PROVIDER=DIR` finishes it. |
 
 An agent's folder that cannot be read has a line of its own, and so has a

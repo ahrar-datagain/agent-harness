@@ -749,24 +749,158 @@ def test_a_run_that_may_not_write_changes_nothing_and_takes_no_lock(
     assert attempts == [] and shape(world.base) == before
 
 
-def test_something_else_in_the_place_of_a_moved_link_stops_every_direction(
+def replaced(link: Path, by: Path) -> None:
+    """Somebody else's link in the place, whatever stood there."""
+    if os.path.lexists(link):
+        link.unlink()
+    link.symlink_to(by)
+
+
+def test_something_else_in_the_place_of_a_moved_link_is_never_replaced(
     world: World,
 ) -> None:
     home = world.home("linked")
     world.from_checkout(home)
-    run(world, home, names={"example"})
     link = home.skills_dir / "example"
-    link.unlink()
-    link.symlink_to(world.base)
+    old, new = pair(world, home, "example")
+    original = shape(home.skills_dir, old.private)[str(link)]
+    run(world, home, names={"example"})
+    replaced(link, world.base)
     before = shape(home.skills_dir, world.state, records(world))
 
     assert stands(world, home, "example")[0] == "conflict"
-    for direction in ("move", "undo", "close"):
-        result = run(world, home, direction=direction, names={"example"})
-        assert done(result) == [
-            ("example", "conflict", "refused", "skill_move_conflict")
-        ]
+    refusals: tuple[tuple[move.Direction, str], ...] = (
+        ("move", "skill_move_conflict"),
+        ("close", "skill_move_conflict"),
+        # What the move displaced is kept, and somebody's own link is in its place.
+        ("undo", "skill_move_blocked"),
+    )
+    for direction, reason in refusals:
+        for write in (False, True):
+            result = run(
+                world, home, direction=direction, names={"example"}, write=write
+            )
+            assert done(result) == [("example", "conflict", "refused", reason)]
     assert shape(home.skills_dir, world.state, records(world)) == before
+
+    # Moved out of the way, the kept link returns to the empty place: the very one.
+    link.rename(world.base / "aside")
+    assert stands(world, home, "example")[0] == "conflict"
+    only = {"example"}
+    assert done(run(world, home, direction="undo", names=only, write=False)) == [
+        ("example", "conflict", "would_undo", None)
+    ]
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "conflict", "undone", None)
+    ]
+    assert shape(home.skills_dir)[str(link)] == original
+    assert stands(world, home, "example") == ("none", "equal_unproven", "none")
+    assert new.read({}) is None and parked(new) == []
+    assert os.readlink(world.base / "aside") == str(world.base)
+
+
+@pytest.mark.parametrize("kind", ["link", pytest.param("copy", marks=needs_copy)])
+@pytest.mark.parametrize("cross", [False, True])
+def test_what_a_move_displaced_returns_where_the_moved_object_was_deleted(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: str, cross: bool
+) -> None:
+    if cross:
+
+        def elsewhere(dest: Destination) -> bool:
+            return True
+
+        monkeypatch.setattr(install, "cross_volume", elsewhere)
+    home = world.home("deleted", "copy" if kind == "copy" else "link")
+    if kind == "copy":
+        note = world.checkout / "skills/example/references/note.md"
+        note.write_text("edited after the release\n")
+        copies_from_checkout(world, home)
+    else:
+        world.from_checkout(home)
+    placed = home.skills_dir / "example"
+    old, new = pair(world, home, "example")
+    before = shape(home.skills_dir, old.private)
+    run(world, home, names={"example"})
+    placed.rename(world.base / "aside")
+    back = run(world, home, direction="undo", names={"example"})
+    assert done(back) == [("example", "conflict", "undone", None)]
+    # Inode for inode what was there before the move.
+    assert shape(home.skills_dir, old.private) == before
+    assert new.read({}) is None
+
+
+def test_a_move_whose_placement_was_replaced_before_the_exchange_is_given_up(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older build repairs the link from another checkout while a move is stopped."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    link, only = home.skills_dir / "example", {"example"}
+    _, new = pair(world, home, "example")
+    with monkeypatch.context() as patch:
+        failing(patch, install, "publish", 1)
+        run(world, home, names=only)
+    replaced(link, world.base)
+    theirs = shape(home.skills_dir, world.state)
+    assert stands(world, home, "example")[0] == "conflict"
+    assert done(run(world, home, direction="undo", names=only, write=False)) == [
+        ("example", "conflict", "would_give_up", None)
+    ]
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "conflict", "given_up", None)
+    ]
+    assert shape(home.skills_dir, world.state) == theirs
+    assert new.read({}) is None and parked(new) == []
+    assert stands(world, home, "example")[0] == "none"
+
+
+@pytest.mark.parametrize("left", ["replaced", "empty"])
+def test_a_close_that_had_begun_ends_also_where_the_placement_was_replaced(
+    world: World, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    home = world.home("linked")
+    world.from_checkout(home)
+    link, only = home.skills_dir / "example", {"example"}
+    old, new = pair(world, home, "example")
+    run(world, home, names=only)
+    with monkeypatch.context() as patch:
+        failing(patch, swap, "move_at", 1)
+        run(world, home, direction="close", names=only)
+    if left == "replaced":
+        replaced(link, world.base)
+    else:
+        link.unlink()
+    theirs = shape(home.skills_dir)
+    assert stands(world, home, "example")[0] == "conflict"
+    # The way back had ended when the close began.
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "conflict", "refused", "skill_move_closed")
+    ]
+    assert done(run(world, home, direction="close", names=only)) == [
+        ("example", "conflict", "given_up", None)
+    ]
+    assert shape(home.skills_dir) == theirs
+    assert new.read({}) is None and old.read({}) is None and parked(new) == []
+    assert stands(world, home, "example")[0] == "none"
+
+
+@needs_copy
+def test_a_recorded_copy_that_was_replaced_is_given_up_and_left(world: World) -> None:
+    """Agents copy an edited skill in by hand. That must not hold up the whole folder."""
+    home = world.home("copies", "copy")
+    copies_from_checkout(world, home)
+    folder, only = home.skills_dir / "example", {"example"}
+    _, new = pair(world, home, "example")
+    run(world, home, names=only)
+    folder.rename(world.base / "aside")
+    folder.mkdir()
+    (folder / "SKILL.md").write_text("edited and copied in by hand\n")
+    theirs = shape(home.skills_dir)
+    assert stands(world, home, "example")[0] == "conflict"
+    assert done(run(world, home, direction="undo", names=only)) == [
+        ("example", "conflict", "given_up", None)
+    ]
+    assert shape(home.skills_dir) == theirs and new.read({}) is None
 
 
 def next_release(world: World, tmp_path: Path) -> bundle.Reference:
