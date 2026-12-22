@@ -5521,10 +5521,12 @@ def deployment_matches(
     *,
     frontend_repo: str = "",
     backend_repo: str = "",
+    addresses: str = "[ui]",
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Bind each affected repository to an actual observation on this one manifest.
 
     Only the full ID of the commit shows it: a shortened one can begin another commit's.
+    `addresses` is the table of the settings that gives the application's addresses.
     """
     matches: dict[str, dict[str, Any]] = {}
     if not expected_repo_commits or record["repo"] not in expected_repo_commits:
@@ -5548,7 +5550,7 @@ def deployment_matches(
             ]
         if not revisions:
             return {}, [
-                "deployment_revision_missing: no revision observed. For a separate API, list its trusted origin in [ui].allowed_origins."
+                f"deployment_revision_missing: no revision observed. For a separate API, list its trusted origin in {addresses}.allowed_origins."
             ]
         roles = {role: record["repo"] for role, value in observed.items() if value}
     errors: list[str] = []
@@ -5571,7 +5573,7 @@ def deployment_matches(
             obs = observed[role]
             if not obs:
                 errors.append(
-                    f"deployment_revision_missing: no observed {role} revision for {repo}. For a separate API, list its trusted origin in [ui].allowed_origins."
+                    f"deployment_revision_missing: no observed {role} revision for {repo}. For a separate API, list its trusted origin in {addresses}.allowed_origins."
                 )
             elif len(obs) > len(commit) or not sha_matches(obs, commit):
                 errors.append(
@@ -5591,16 +5593,18 @@ def deployment_matches(
     return matches, errors
 
 
-def _deployment_base_reasons(policy_base_url: str, captured_at: object) -> list[str]:
+def _deployment_base_reasons(
+    policy_base_url: str, captured_at: object, addresses: str
+) -> list[str]:
     """Why a capture cannot be tied to the workspace's application address. Empty when it can."""
     base = _deployment_base(policy_base_url)
     if base is None:
         return [
-            "deployment_base_missing: set [ui].base_url to the application address before certifying a deployment."
+            f"deployment_base_missing: set {addresses}.base_url to the application address before certifying a deployment."
         ]
     if _deployment_base(str(captured_at or "")) != base:
         return [
-            "deployment_base_mismatch: capture the application at [ui].base_url to certify this deployment."
+            f"deployment_base_mismatch: capture the application at {addresses}.base_url to certify this deployment."
         ]
     return []
 
@@ -5612,6 +5616,7 @@ def deployment_shown(
     policy_base_url: str,
     frontend_repo: str = "",
     backend_repo: str = "",
+    addresses: str = "[ui]",
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Whether this walkthrough shows these commits running at the workspace's application address.
 
@@ -5619,10 +5624,14 @@ def deployment_shown(
     and every reason the deployment is not shown. It reads nothing and refuses nothing.
     """
     matches, errors = deployment_matches(
-        record, commits, frontend_repo=frontend_repo, backend_repo=backend_repo
+        record,
+        commits,
+        frontend_repo=frontend_repo,
+        backend_repo=backend_repo,
+        addresses=addresses,
     )
     reasons = [
-        *_deployment_base_reasons(policy_base_url, record.get("base_url")),
+        *_deployment_base_reasons(policy_base_url, record.get("base_url"), addresses),
         *errors,
     ]
     return matches, reasons
@@ -5684,10 +5693,12 @@ def lookup_fresh_walkthrough_receipt(
     tree_sha: str,
     work_id: str = "",
     contract_gen: int | None = None,
-    expected_repo_commits: Mapping[str, str] | None = None,
+    tree_commits: Mapping[str, str] | None = None,
+    require_deployed: Collection[str] = (),
     policy_base_url: str = "",
     frontend_repo: str = "",
     backend_repo: str = "",
+    addresses: str = "[ui]",
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -5708,6 +5719,9 @@ def lookup_fresh_walkthrough_receipt(
     pass of an independent judge of its item, and in `evaluation_note` why a recorded
     pass does not count. A pass that does not count is nobody's evaluation and takes
     nothing from what the walkthrough shows: it blocks only with `require_evaluator`.
+
+    `require_deployed` are the repositories whose commit in `tree_commits` it has to show
+    running at the application's address. Without them no deployment is asked for.
     """
     ts = int(time.time()) if now is None else now
     if _snapshot and _snapshot.latest_id != _snapshot.record["walkthrough_id"]:
@@ -5759,17 +5773,21 @@ def lookup_fresh_walkthrough_receipt(
         reasons.append(
             f"Walkthrough environment mismatch: got {rec['environment']!r}, expected {expected_environment!r}."
         )
-    # The address refuses only where these commits must be shown deployed. A revision or
-    # a deployment ID the caller names is compared, below, with what was recorded.
-    if expected_repo_commits is not None:
-        _, lacking = deployment_shown(
+    # The address refuses only where a deployment must be shown. A revision or a
+    # deployment ID the caller names is compared, below, with what was recorded.
+    if require_deployed:
+        matches, lacking = deployment_shown(
             rec,
-            expected_repo_commits,
+            tree_commits or {},
             policy_base_url=policy_base_url,
             frontend_repo=frontend_repo,
             backend_repo=backend_repo,
+            addresses=addresses,
         )
-        reasons.extend(lacking)
+        seen = {match["repo"] for match in matches.values()}
+        elsewhere = any(line.startswith("deployment_base_") for line in lacking)
+        if elsewhere or not seen.issuperset(require_deployed):
+            reasons.extend(lacking)
     if expected_frontend_sha and not sha_matches(
         rec["deployed_frontend_sha"], expected_frontend_sha
     ):

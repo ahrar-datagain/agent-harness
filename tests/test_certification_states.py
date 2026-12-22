@@ -24,6 +24,7 @@ from harness_core import (
     gc,
     land,
     leak,
+    parity,
     paths,
     radar,
     receipts,
@@ -92,6 +93,19 @@ def _settings(group: Path, more: str = "") -> None:
     (group / ".harness.toml").write_text(
         '[verify.mappings]\n"api/a.txt" = ["api/common.py"]\n[verify.commands.api]\n'
         'pytest = [".venv/bin/python", "-m", "pytest", "-q"]\n' + more
+    )
+
+
+def _deployed_in_stage(
+    group: Path, url: str = "", more: str = "", repos: str = ""
+) -> None:
+    """The settings require what lands on the line of these repositories to be deployed in `stage`."""
+    for repo in radar.discover_repos(group):
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _settings(
+        group,
+        f'{more}[land.environments.stage]\nbase_url = "{url or APP}"\n'
+        f'require_deployed_on = ["origin/main"]\n{repos}',
     )
 
 
@@ -746,7 +760,7 @@ def test_a_required_walkthrough_is_the_only_evaluation_and_needs_its_evaluators_
         assert judged["evaluator_identity_source"] == "self_declared"
 
 
-def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
+def test_a_deployment_the_settings_require_is_proved_or_the_close_is_refused(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
     _settings(group, f'[ui]\nbase_url = "{APP}"\n')
@@ -763,27 +777,28 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
         "shown": False,
     }
     unproven = (
-        "deployment_unproven: api: a deployment is required and no walkthrough of this"
-        " item shows its landed commit running there. Capture one against the"
-        f" deployment: `harness ui walkthrough --work {wid} --url <url> --flow"
-        " <flow.json>`."
+        "deployment_unproven: api: a deployment is required in stage and no walkthrough"
+        " of this item shows the commit being closed running there. Capture one against"
+        f" the deployment: `harness ui walkthrough --work {wid} --env stage --flow"
+        " <flow.json>`. If a later commit runs there, close the item by that one."
     )
-    # The caller says the line requires a deployment. The close reads which commit the
-    # repository is on. Nothing shows that commit deployed.
-    bare = _decide(cfg, group, wid, 1007, require_deployed=True)
+    # The settings say that the line requires a deployment. The close reads which commit
+    # the repository is on. Nothing shows that commit deployed.
+    _deployed_in_stage(group)
+    bare = _decide(cfg, group, wid, 1007)
     assert not bare["ok"] and _state(bare) == "unverified"
     assert bare["reasons"][0] == unproven
-    assert bare["certification"]["basis"]["deployment"]["required"] == "by_caller"
+    assert bare["certification"]["basis"]["deployment"]["required"] == "by_settings"
     # A walkthrough of another commit's deployment is a mismatch, said as one.
     other = _walked(cfg, group, wid, "f" * 40, 1010)
-    wrong = _decide(cfg, group, wid, 1011, require_deployed=True)
-    assert not wrong["ok"] and unproven not in wrong["reasons"]
+    wrong = _decide(cfg, group, wid, 1011)
+    assert not wrong["ok"] and wrong["reasons"][0] == unproven
     assert [r for r in wrong["reasons"] if r.startswith("deployment_revision_mismatch")]
     assert other["walkthrough_id"]
     # A walkthrough of this commit's deployment proves it. The code review saw the code
     # and not what is deployed: only the evaluation of that walkthrough certifies.
     walked = _walked(cfg, group, wid, commit, 1015)
-    proved = _decide(cfg, group, wid, 1016, require_deployed=True)
+    proved = _decide(cfg, group, wid, 1016)
     assert proved["ok"], proved["reasons"]
     assert _state(proved) == "verified"
     assert _why(proved) == [
@@ -792,12 +807,238 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
         f" --work-id {wid} --walkthrough-receipt {walked['walkthrough_id']}`."
     ]
     _evaluated(cfg, group, walked, 1017)
-    judged = _decide(cfg, group, wid, 1018, require_deployed=True)
+    judged = _decide(cfg, group, wid, 1018)
     assert _state(judged) == "certified", _why(judged)
     deployment = judged["certification"]["basis"]["deployment"]
-    assert deployment["required"] == "by_caller"
+    assert deployment["required"] == "by_settings"
+    assert deployment["environment"] == "stage" and deployment["shown"]
     assert deployment["matches"]["frontend"]["landed_commit"] == commit
     assert _evaluation(judged)["id"] == walked["walkthrough_id"]
+
+
+def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    monkeypatch.setenv("CODEX_THREAD_ID", "writer-native")
+    _deployed_in_stage(group)
+    line = _a_branch_to_land(group)
+    _git(group / "api", "checkout", "-q", "feat")
+    wid = _open_item(cfg, group, "Deployed")
+    _checked(cfg, group, wid)
+
+    def types(status: int, *typed: str) -> list[str]:
+        capsys.readouterr()
+        assert harness_cli.main([*typed]) == status, capsys.readouterr()
+        return capsys.readouterr().out.splitlines()
+
+    def stored() -> str:
+        item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+        return str(item["status"])
+
+    waits = (
+        "deployment_pending: the settings require api to be deployed in stage, so this"
+        " item closes once a walkthrough shows the commit being closed running there."
+    )
+    # Handing it in and landing it come before anything can be deployed.
+    said = types(0, "work", "submit", wid, "--no-comment", *here)
+    assert f"  - {waits}" in said and stored() == "submitted"
+    # Closing it before it has landed is no way around that.
+    refused = types(3, "work", "done", wid, *here)
+    assert [x for x in refused if x.startswith("  - deployment_unproven: api:")]
+    _git(group / "api", "checkout", "-q", "main")
+    asked = ["land", "feat", "--repo", "api", "--work", wid, *here]
+    ready = json.loads("\n".join(types(0, *asked, "--json")))
+    judged = ready["completion_decision"]
+    assert judged["ok"] and _state(judged) == "verified" and waits in _why(judged)
+    assert judged["certification"]["basis"]["deployment"]["required"] == "at_the_close"
+    said = types(3, *asked, "--apply")
+    landed = _head(group)
+    walk = shlex.join(["harness", "ui", "walkthrough", "--work", wid, *here])
+    close = shlex.join(
+        ["harness", "work", "land", wid, "--sha", landed, *here, "--allow-cross-thread"]
+    )
+    assert landed != line and said[:4] == [
+        f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api.",
+        f"Work {wid} is still open: {waits.split(': ', 1)[1]}",
+        "Push what landed and have it deployed. Then walk it there:"
+        f" `{walk} --env stage --flow <flow.json>`.",
+        f"After that, close it: `{close}`.",
+    ]
+    # Everything that lists open items lists it, with what it waits for.
+    assert stored() == "awaiting_deployment"
+    assert [
+        x for x in types(0, "work", "status", *here) if wid in x and "awaiting" in x
+    ]
+    board = types(0, "radar", "units", "--json", *here)
+    held = [
+        row for unit in json.loads("\n".join(board))["units"] for row in unit["work"]
+    ]
+    assert {row["status"] for row in held if row["id"] == wid} == {
+        "awaiting_deployment"
+    }
+    gaps = "\n".join(types(0, "work", "context", "--work", wid, *here))
+    assert "deployment_unproven: api: a deployment is required in stage" in gaps
+    # Both commands are ones the item takes now. The close is refused until the walk.
+    asked_of: list[dict[str, Any]] = []
+
+    def browser(*_given: Any, **named: Any) -> dict[str, Any]:
+        asked_of.append(named)
+        return {"ok": True, "receipt": None}
+
+    flow = group.parent / "flow.json"
+    flow.write_text("{}")
+    with monkeypatch.context() as patch:
+        patch.setattr(ui_proof, "capture_walkthrough_proof", browser)
+        types(
+            0, *shlex.split(said[2].split("`")[1].replace("<flow.json>", str(flow)))[1:]
+        )
+    assert [(x["work_id"], x["environment"]) for x in asked_of] == [(wid, "stage")]
+    assert types(3, *shlex.split(close)[1:])[0] == f"work land ({wid}): BLOCKED"
+    assert stored() == "awaiting_deployment"
+    now = int(time.time())
+    _evaluated(cfg, group, _walked(cfg, group, wid, landed, now), now)
+    closed = types(0, *shlex.split(close)[1:])
+    assert closed[0].startswith(f"work land ({wid}): OK [CERTIFIED]")
+    assert closed[1] == (
+        "  - deployment_shown: the walkthrough it rests on saw this running: api at"
+        f" {landed[:12]}."
+    )
+    assert stored() == "landed"
+
+
+def test_an_item_deployed_with_a_later_commit_closes_at_that_commit(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _deployed_in_stage(group)
+    wid = _open_item(cfg, group, "Landed first")
+    _checked(cfg, group, wid)
+    mine = _landed(group)
+    # Another commit lands before the deployment, and that is the one that runs.
+    (group / "api/common.py").write_text("def test_local():\n    assert not False\n")
+    _git(group / "api", "commit", "-qam", "somebody's, after it")
+    deployed, now = _head(group), int(time.time())
+    _evaluated(cfg, group, _walked(cfg, group, wid, deployed, now), now)
+    # It holds the item's commit. That does not show the item's tree running.
+    refused = _decide(cfg, group, wid, now, subject=mine)
+    assert not refused["ok"]
+    assert refused["reasons"][0].endswith(
+        "If a later commit runs there, close the item by that one."
+    )
+    # At the deployed commit its tests have to have run too.
+    untested = _decide(cfg, group, wid, now)
+    assert not untested["ok"] and not [
+        r for r in untested["reasons"] if "deployment_" in r
+    ]
+    _checked(cfg, group, wid)
+    closed = work.land_work(cfg, group, WRITER, work_id=wid, landed_sha=deployed)
+    assert closed["ok"] and _state(closed["decision"]) == "certified"
+
+
+def test_an_item_that_waits_for_its_deployment_can_be_closed_with_a_reason(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _deployed_in_stage(group)
+    wid = _by_hand(cfg, group, TARGET, int(time.time()))
+    # An item that changes no more than a text waits like any other.
+    assert harness_cli.main(["work", "done", wid, *here]) == 3
+    given = ["--unverified-close", "--reason", "nothing of it is deployed"]
+    capsys.readouterr()
+    assert harness_cli.main(["work", "done", wid, *given, *here]) == 0
+    said = capsys.readouterr().out
+    assert f"work done ({wid}): OK [CLOSED-UNVERIFIED]" in said
+    assert "  - deployment_unproven: api:" in said
+
+
+# What the settings ask of an item in two repositories, and what a walkthrough that saw
+# only the first one's commit is then worth.
+ROLES = f'[ui]\nbase_url = "{APP}"\nfrontend_repo = "api"\nbackend_repo = "web"\n'
+ONLY = "[land.environments.stage.repos]\n"
+ASKED = {
+    "both": (ROLES, f'{ONLY}api = ["origin/main"]\nweb = ["origin/main"]\n', ""),
+    "one is never deployed": (
+        "",
+        f'{ONLY}api = ["origin/main"]\nweb = []\n',
+        "certified",
+    ),
+    "nothing is said of one": (ROLES, f'{ONLY}api = ["origin/main"]\n', "verified"),
+    "each in its own": (
+        ROLES,
+        f'{ONLY}api = ["origin/main"]\n[land.environments.live]\n'
+        'base_url = "https://live.example.org"\n[land.environments.live.repos]\n'
+        'web = ["origin/main"]\n',
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", ASKED)
+def test_a_deployment_is_asked_of_the_repositories_the_settings_name(
+    cfg: paths.HarnessPaths, group: Path, case: str
+) -> None:
+    _second_member(group)
+    more, repos, worth = ASKED[case]
+    _deployed_in_stage(group, more=more, repos=repos)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    api, web = _head(group), _head(group, "web")
+    _evaluated(cfg, group, _attached(cfg, group, wid, api, 1001), 1002)
+    decided = _decide(cfg, group, wid, 1003)
+    assert decided["ok"] == bool(worth), decided["reasons"]
+    said = [*decided["reasons"], *_why(decided)]
+    if worth:
+        assert _state(decided) == worth, said
+    if case == "one is never deployed":
+        assert not [text for text in said if "web" in text]
+    if case == "nothing is said of one":
+        assert _why(decided) == [
+            "deployment_not_shown: deployment_revision_missing: no observed backend"
+            " revision for web. For a separate API, list its trusted origin in"
+            " [land.environments.stage].allowed_origins. Run the walkthrough against a"
+            " deployment that reports the revision it runs."
+        ]
+    if case == "both":
+        assert [r for r in said if "revision_missing: no observed backend" in r]
+        # One walkthrough that saw both commits running shows both.
+        both = _attached(cfg, group, wid, api, 1004, deployed_backend_sha=web)
+        _evaluated(cfg, group, both, 1005)
+        assert _state(_decide(cfg, group, wid, 1006)) == "certified"
+    if case == "each in its own":
+        assert decided["reasons"][0] == (
+            "deployment_in_two_environments: the repositories of this item have to be"
+            " deployed in live and stage, and one walkthrough shows one of them. Make"
+            " each repository's part an item of its own. To close the item as it is:"
+            f" `harness work done {wid} --unverified-close --reason ...`."
+        )
+        # That is so before anything is applied, and it is said there.
+        before = _decide(cfg, group, wid, 1004, before_deployment=True)
+        assert before["reasons"] == decided["reasons"][:1]
+
+
+def test_without_the_setting_no_repository_is_asked_for_its_line(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def asked(*_given: Any, **_named: Any) -> Any:
+        raise AssertionError("nothing says that a line has to be deployed")
+
+    # An environment that is only an address asks for nothing either.
+    for more in ("", f'[land.environments.stage]\nbase_url = "{APP}"\n'):
+        _settings(group, more)
+        wid = _by_hand(cfg, group, TARGET, 1000 + len(more))
+        with monkeypatch.context() as patch:
+            patch.setattr(parity, "ref_inventory", asked)
+            patch.setattr(parity, "worktrees", asked)
+            assert _decide(cfg, group, wid, 2000)["ok"]
+            assert work.done_work(cfg, group, WRITER, work_id=wid, now=2001)["ok"]
 
 
 def test_the_environment_is_a_known_name_and_one_value(
@@ -2444,8 +2685,9 @@ def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_w
         " deployment of that commit, and close by it: `harness work land"
         f" {wid} --sha <commit>`."
     )
-    # Where the caller requires a deployment, the same checkout is refused.
-    refused = _decide(cfg, group, wid, 1005, require_deployed=True)
+    # Where the settings require a deployment, the same checkout is refused.
+    _deployed_in_stage(group)
+    refused = _decide(cfg, group, wid, 1005)
     assert not refused["ok"]
     assert refused["reasons"][0] == (
         "deployment_commit_missing: api has uncommitted changes, so no commit names the"
@@ -2564,17 +2806,20 @@ def test_a_landing_by_branch_that_requires_a_walkthrough_names_the_branchs_commi
 
 
 @pytest.mark.parametrize("commit", ["HEAD", "f" * 40])
-def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_caller_requires(
+def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_settings_require(
     cfg: paths.HarnessPaths, group: Path, commit: str
 ) -> None:
     wid, deployed, _ = _walked_item(cfg, group, 1000)
     named = {"api": deployed if commit == "HEAD" else commit}
     tree = receipts.git_tree_sha_for_commit(group / "api")
     judged = _landed(group, named["api"])
-    # The caller requires a deployment: it is one of the commit that names the tree.
-    by_tree = _decide(cfg, group, wid, 1005, subject=judged, require_deployed=True)
+    # The settings require a deployment: it is one of the commit that names the tree.
+    settings = (group / ".harness.toml").read_text()
+    _deployed_in_stage(group)
+    by_tree = _decide(cfg, group, wid, 1005, subject=judged)
     assert by_tree["ok"] == (commit == "HEAD"), by_tree["reasons"]
     assert bool(by_tree["deployment_matches"]) == (commit == "HEAD")
+    (group / ".harness.toml").write_text(settings)
     # The caller requires a walkthrough and no deployment: the same commit refuses
     # nothing. It decides only what the close is worth.
     walked = _decide(cfg, group, wid, 1005, subject=judged, require_walkthrough=True)
@@ -2592,7 +2837,7 @@ def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_caller_requi
         cfg, group, tree_commits=named, now=1005, **gate
     )
     bound = ui_proof.evaluate_walkthrough_gate(
-        cfg, group, tree_commits=named, require_deployed=True, now=1005, **gate
+        cfg, group, tree_commits=named, require_deployed=["api"], now=1005, **gate
     )
     assert told["ok"] and not told["reasons"]
     assert bound["ok"] == (commit == "HEAD")
@@ -2622,7 +2867,7 @@ def test_a_rejection_that_stands_gains_no_deployment_line_where_none_is_required
         cfg,
         group,
         tree_commits={"api": _head(group)},
-        require_deployed=True,
+        require_deployed=["api"],
         now=1010,
         **gate,
     )
@@ -2703,12 +2948,17 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
     # A walkthrough that is only required asks for no deployment.
     walk_only = _decide(cfg, plain, wid, 1005, require_walkthrough=True)
     assert not [r for r in walk_only["reasons"] if "deployment_" in r]
-    refused = _decide(cfg, plain, wid, 1005, require_deployed=True)
-    assert refused["reasons"][0] == (
-        "deployment_commit_missing: plain has no commit, because it is no git repository"
-        " or an empty one. Only a commit can be shown deployed. To close the item as it"
-        f" is: `harness work done {wid} --unverified-close --reason ...`."
+    # Settings that require one say of no repository here where it has to be. A reader
+    # goes on, and no close passes them over.
+    (plain / ".harness.toml").write_text(
+        f'[land.environments.stage]\nbase_url = "{APP}"\n'
+        'require_deployed_on = ["origin/main"]\n'
     )
+    assert _decide(cfg, plain, wid, 1005)["ok"]
+    with pytest.raises(HarnessError) as unscoped:
+        work.done_work(cfg, plain, WRITER, work_id=wid, now=1005)
+    assert unscoped.value.detail["reason"] == "missing_repository_scope"
+    (plain / ".harness.toml").unlink()
     # No tree shows a change there: the entry made by hand still counts after one, and a
     # code review of the file certifies nothing.
     (plain / "a.txt").write_text("changed since")
@@ -4912,11 +5162,14 @@ def _follow_what_is_said_about_a_verdict(me: _Person) -> None:
     walk = {"url": APP, "flow.json": str(flow)}
     _settings(me.ws, f'[ui]\nbase_url = "{APP}"\n')
     wid = me.item(TARGET, criteria=WALKED)
-    unwalked = _decide(me.cfg, me.ws, wid, now, require_deployed=True)
+    _deployed_in_stage(me.ws, repos=f'{ONLY}api = ["origin/main"]\n')
+    unwalked = _decide(me.cfg, me.ws, wid, now)
     walked = _attached(me.cfg, me.ws, wid, commit, now)
     with me.patch.context() as patch:
         patch.setattr(ui_proof, "capture_walkthrough_proof", browser)
-        me.follow(_one(unwalked["reasons"], "deployment_unproven"), wid, **walk)
+        line = _one(unwalked["reasons"], "deployment_unproven")
+        me.follow(line, wid, **{"flow.json": str(flow)})
+    _settings(me.ws, f'[ui]\nbase_url = "{APP}"\n')
     said = me.types(0, "work", "done", wid, "--keep-resources", "--require-walkthrough")
     me.follow(_one(said, "evaluation_missing", "--mode evaluate"), wid)
     # A pass from before a reviewer's identity was recorded.
@@ -4939,10 +5192,14 @@ def _follow_what_is_said_about_a_commit(me: _Person) -> None:
     # Uncommitted changes in the item's repository.
     wid = _by_hand(me.cfg, me.ws, TARGET, now)
     (me.ws / "api/a.txt").write_text("not committed")
-    refused = _decide(me.cfg, me.ws, wid, now, require_deployed=True)
+    settings = (me.ws / ".harness.toml").read_text()
+    _deployed_in_stage(me.ws, repos=f'{ONLY}api = ["origin/main"]\n')
+    refused = _decide(me.cfg, me.ws, wid, now)
     line = _one(refused["reasons"], "api has uncommitted changes")
     _git(me.ws / "api", "checkout", "--", "a.txt")
+    _walked(me.cfg, me.ws, wid, commit, now)
     me.follow(line, wid, commit=commit)
+    (me.ws / ".harness.toml").write_text(settings)
     # A landing of another repository than the item's files lie in.
     _second_member(me.ws)
     wid = me.item(["web/b.txt"])
@@ -5071,13 +5328,6 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     shared = _twins(twins)
     me = _Person(cfg, twins, monkeypatch, capsys, followed)
     _follow_what_is_said_where_no_commit_can_be_placed(me, shared)
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    (plain / "a.txt").write_text("content")
-    me = _Person(cfg, plain, monkeypatch, capsys, followed)
-    wid = _by_hand(cfg, plain, ["a.txt"], int(time.time()))
-    refused = _decide(cfg, plain, wid, int(time.time()), require_deployed=True)
-    me.follow(_one(refused["reasons"], "plain has no commit"), wid)
     # A line that names a command and that nobody followed here is not known to work.
     unread = [
         at
@@ -5218,10 +5468,18 @@ def test_what_a_caller_names_is_compared_and_the_address_decides_only_the_grade(
     refused = _decide(cfg, group, wid, 1003, **wrong)
     assert not refused["ok"]
     assert all("mismatch: got" in reason for reason in refused["reasons"])
-    # Where the caller requires a deployment of what is judged, the address refuses.
-    strict = _decide(cfg, group, wid, 1003, **required, require_deployed=True)
+    # Where a deployment is required, its own address refuses, whatever `[ui]` has.
+    more = f'[ui]\nbase_url = "{address}"\n' if address else ""
+    _deployed_in_stage(group, "https://elsewhere.example.org", more)
+    strict = _decide(cfg, group, wid, 1003, **required)
     assert not strict["ok"]
-    assert [reason for reason in strict["reasons"] if reason.startswith(said)]
+    assert (
+        "deployment_base_mismatch: capture the application at"
+        " [land.environments.stage].base_url to certify this deployment."
+        in strict["reasons"]
+    )
+    _deployed_in_stage(group, APP, more)
+    assert _state(_decide(cfg, group, wid, 1003, **required)) == "certified"
 
 
 def test_a_walkthrough_recorded_for_one_repository_can_show_the_deployment_of_two(
@@ -5284,8 +5542,8 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
         {"repo": "api", **both}, {"api": api, "web": web, "docs": docs}, **mapped
     ) == [
         "deployment_repo_mapping_required: no service mapped to docs. Name it as"
-        " `[ui].frontend_repo` or `[ui].backend_repo`. No setting says yet that a"
-        " repository is never deployed."
+        " `[ui].frontend_repo` or `[ui].backend_repo`, or say that it is never deployed:"
+        " `<repository> = []` in `[land.environments.<name>.repos]`."
     ]
     # A repository no commit names, and a folder that is no repository at all.
     part = work.CloseSubject("api,web", "t", {"api": "t1", "web": "t2"}, {"api": api})

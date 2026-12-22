@@ -2992,6 +2992,8 @@ def submit_work(
     Never records an author-supplied review verdict before or during `submit_work`; only inspects
     already-authenticated independent review receipts after `land_check` passes!
     """
+    from harness_core import ui_proof
+
     actor = _identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
@@ -3062,6 +3064,9 @@ def submit_work(
     binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
     subject = close_subject(ws, all_scope_paths)
+    pending = deployment_pending(
+        ui_proof.deployments_asked(ws, subject.trees, purpose="inspect")
+    )
     # A tree that could not be read refuses every hand-in, with a contract or without.
     if (
         subject.unread
@@ -3080,6 +3085,7 @@ def submit_work(
             require_proof=require_proof,
             require_walkthrough=require_walkthrough,
             require_evaluator=require_evaluator,
+            before_deployment=True,
             allow_cross_thread=allow_cross_thread,
             now=ts,
         )
@@ -3251,6 +3257,7 @@ def submit_work(
         "same_provider_review_warning": lc.get("same_provider_review_warning", ""),
         "comment_posted": comment_posted,
         "queued_sync": queued_sync,
+        **({"deployment_pending": pending} if pending else {}),
     }
 
 
@@ -3287,6 +3294,44 @@ def _release_thread_resources(
         "locks": batch["locks"],
         "migrations": batch["migrations"],
     }
+
+
+def await_deployment(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str,
+    landed_sha: str,
+    environment: str,
+    now: int | None = None,
+) -> None:
+    """Keep on an open item that its commit is applied and that it waits to be shown deployed.
+
+    `awaiting_deployment` is an open status: everything that lists open items lists it,
+    in an older build too, which knows the closed ones by name.
+    """
+    actor = _identified(actor)
+    ts = int(time.time()) if now is None else now
+    with open_db(config, workspace.resolve(), write=True) as conn:
+        assert conn is not None
+        item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
+        _record_other_thread(conn, item["id"], actor, "land", True, ts)
+        conn.execute(
+            "UPDATE work_items SET status='awaiting_deployment', certified=0,"
+            " version=version+1, updated_at=? WHERE id=?",
+            (ts, item["id"]),
+        )
+        conn.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)"
+            " VALUES(?, 'applied', ?, ?, ?)",
+            (
+                item["id"],
+                f"applied sha={landed_sha}, waits for its deployment in {environment}",
+                json.dumps({"landed_sha": landed_sha, "environment": environment}),
+                ts,
+            ),
+        )
 
 
 # harness: commands-about item
@@ -6173,9 +6218,27 @@ def _held_by(
     return held
 
 
+def deployment_pending(asked: Mapping[str, str]) -> str:
+    """What an item still waits for whose repositories have to be deployed (`ui_proof.deployments_asked`). Empty where none has."""
+    stages = sorted({stage for stage in asked.values() if stage})
+    if not stages:
+        return ""
+    where = ", ".join(sorted(member for member, stage in asked.items() if stage))
+    return (
+        f"deployment_pending: the settings require {where} to be deployed in"
+        f" {' and '.join(stages)}, so this item closes once a walkthrough shows the"
+        " commit being closed running there."
+    )
+
+
 # harness: commands-about item
-def _no_commit(subject: CloseSubject, work_id: str) -> dict[str, str]:
-    """Each repository being closed whose tree no commit names, why, and what to do about it."""
+def _no_commit(
+    subject: CloseSubject, work_id: str, never: Collection[str] = ()
+) -> dict[str, str]:
+    """Each repository being closed whose tree no commit names, why, and what to do about it.
+
+    One that is `never` deployed is not missed: no deployment has to show its commit.
+    """
     return {
         member: f"{member} has uncommitted changes, so no commit names the tree being"
         " closed. Commit the item's own files, run the walkthrough against a deployment"
@@ -6185,7 +6248,7 @@ def _no_commit(subject: CloseSubject, work_id: str) -> dict[str, str]:
         else f"{member} has no commit, because it is no git repository or an empty one."
         " Only a commit can be shown deployed."
         for member in sorted(
-            set(subject.trees or {subject.repo}) - set(subject.commits)
+            set(subject.trees or {subject.repo}) - set(subject.commits) - set(never)
         )
     }
 
@@ -6202,12 +6265,17 @@ _TO_SHOW_IT: Final = {
     "deployment_commit_missing": " A walkthrough recorded for files of two"
     " repositories has no commit named for it: record it for the files of one of them.",
     "deployment_repo_mapping_required: no service": " Name it as `[ui].frontend_repo`"
-    " or `[ui].backend_repo`. No setting says yet that a repository is never deployed.",
+    " or `[ui].backend_repo`, or say that it is never deployed: `<repository> = []` in"
+    " `[land.environments.<name>.repos]`.",
 }
 
 
 def deployment_not_shown(
-    lacking: Sequence[str], walked_repo: str, subject: CloseSubject, work_id: str
+    lacking: Sequence[str],
+    walked_repo: str,
+    subject: CloseSubject,
+    work_id: str,
+    never: Collection[str] = (),
 ) -> list[str]:
     """What a close that rests on a walkthrough lacks for certification, where that walkthrough does not show what is deployed.
 
@@ -6215,7 +6283,7 @@ def deployment_not_shown(
     check gives, each ending with what a person does about it. Nothing here refuses: a
     deployment is refused on only where a caller requires one.
     """
-    unnamed = _no_commit(subject, work_id)
+    unnamed = _no_commit(subject, work_id, never)
     lines = list(unnamed.values())
     for reason in lacking:
         token = reason.split(":", 1)[0]
@@ -6249,7 +6317,7 @@ def evaluate_completion_decision(
     require_proof: bool = False,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
-    require_deployed: bool = False,
+    before_deployment: bool = False,
     closing: bool = False,
     unverified_close: bool = False,
     on_screen: bool = False,
@@ -6265,21 +6333,25 @@ def evaluate_completion_decision(
 
     The result names its state in `certification` (see `_certification`). A flag here
     decides only whether a missing part blocks the close; none makes a part hold.
-    `require_deployed` is the caller saying that the line the work landed on requires a
-    deployment: the close is then refused until one is shown. `environment` names the
-    deployment by its profile; `expected_environment` is the same value under its
-    older name.
+    `environment` names the deployment by its profile; `expected_environment` is the
+    same value under its older name.
+
+    Whether a deployment is required is for the settings to say, by the line each
+    repository lands on (`ui_proof.deployments_asked`). A close is then refused until a
+    walkthrough shows the commit that names each of those trees running in that
+    environment, at the environment's own address. `before_deployment` is for a caller
+    that comes before anything can be deployed, a hand-in or a landing: nothing is
+    refused for it there, and the result says that the item waits for it
+    (`deployment_pending`).
 
     `subject` is what the close is about (`close_subject`): the caller's, or the item
     as it lies in the checkout when the caller names none. A landing by branch knows its
     commit and not the item: it names the commit in `landed`. The result then says in
     `elsewhere` what the item's other repositories ask of it, and holds the
     `walkthrough_gate` it was judged by. A required walkthrough and a required
-    deployment are two requirements: a close is refused for a deployment only under
-    `require_deployed`, where the commit that names each tree judged must be running.
-    Everywhere else, where the close rests on a walkthrough, whether that walkthrough
-    shows those commits running decides only whether the close is certified or verified
-    (`deployment_not_shown`).
+    deployment are two requirements: where only the first is there and the close rests
+    on a walkthrough, whether that shows those commits running decides only whether the
+    close is certified or verified (`deployment_not_shown`).
 
     Every command a line names is one the item takes when the person reads it.
     `closing` says that the caller closes the item when this decision passes, and
@@ -6297,9 +6369,6 @@ def evaluate_completion_decision(
     policy = ui_proof.load_ui_policy(ws)
     eff_eval = bool(require_evaluator or policy.require_evaluator)
     eff_wt = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
-    # Until a deployment can be observed on its own, a walkthrough against it is the
-    # only thing that shows one.
-    gate_wt = eff_wt or require_deployed
     if environment.strip():
         named = expected_environment.strip()
         if named and named.lower() != environment.strip().lower():
@@ -6314,7 +6383,7 @@ def evaluate_completion_decision(
 
     with open_db(config, ws, write=False) as conn:
         if conn is None:
-            if require_proof or gate_wt:
+            if require_proof or eff_wt:
                 return _undecided(
                     work_id,
                     0,
@@ -6386,13 +6455,31 @@ def evaluate_completion_decision(
         else f" To close the item as it is: `harness work done {wid} --unverified-close"
         " --reason ...`."
     )
-    affected = set(subject.trees or {subject.repo})
-    if require_deployed:
+    # What the settings ask is read strictly where the item closes: a reader is warned.
+    purpose = "land" if closing else "inspect"
+    asked = ui_proof.deployments_asked(ws, subject.trees, purpose=purpose)
+    never = {member for member, stage in asked.items() if not stage}
+    stages = sorted({stage for stage in asked.values() if stage})
+    pending = deployment_pending(asked) if before_deployment else ""
+    must = () if before_deployment else tuple(sorted(set(asked) - never))
+    if must:
+        _, policy = ui_proof.resolve_environment(ws, stages[0], purpose=purpose)
         reasons.extend(
             f"deployment_commit_missing: {why}"
-            + ("" if member in subject.trees else close_it)
             for member, why in _no_commit(subject, wid).items()
+            if member in must
         )
+    if len(stages) > 1:
+        # Said before a landing too: nothing that is applied could make it close.
+        reasons.append(
+            "deployment_in_two_environments: the repositories of this item have to be"
+            f" deployed in {' and '.join(stages)}, and one walkthrough shows one of"
+            f" them. Make each repository's part an item of its own.{close_it}"
+        )
+    to_show = {m: commit for m, commit in subject.commits.items() if m not in never}
+    # Until a deployment can be observed on its own, a walkthrough against it is the
+    # only thing that shows one.
+    gate_wt = eff_wt or bool(must)
     if require_proof and not req_criteria:
         reasons.append(
             f"empty_acceptance_inventory: work item {wid} has 0 required acceptance criteria."
@@ -6451,7 +6538,7 @@ def evaluate_completion_decision(
     local_runs: list[str] = []
     legacy_runs: list[str] = []
     # A repository judged as it lies has no commit that names its tree.
-    as_it_lies = affected - set(subject.commits)
+    as_it_lies = set(subject.trees or {subject.repo}) - set(subject.commits)
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
@@ -6548,12 +6635,12 @@ def evaluate_completion_decision(
                                 tree_sha=str(wt["tree_sha"]),
                                 work_id=wid,
                                 contract_gen=gen,
-                                expected_repo_commits=subject.commits
-                                if require_deployed
-                                else None,
+                                tree_commits=to_show,
+                                require_deployed=must,
                                 policy_base_url=policy.base_url,
                                 frontend_repo=policy.frontend_repo,
                                 backend_repo=policy.backend_repo,
+                                addresses=policy.addresses,
                                 expected_environment=expected_environment,
                                 expected_frontend_sha=expected_frontend_sha,
                                 expected_backend_sha=expected_backend_sha,
@@ -6771,8 +6858,8 @@ def evaluate_completion_decision(
             ws,
             repo_key=gate_repo,
             tree_sha=judged[gate_repo],
-            tree_commits=subject.commits,
-            require_deployed=require_deployed,
+            tree_commits=to_show,
+            require_deployed=must,
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
             require_walkthrough=gate_wt,
@@ -6782,22 +6869,26 @@ def evaluate_completion_decision(
             expected_backend_sha=expected_backend_sha,
             expected_deployment_id=expected_deployment_id,
             now=ts,
+            _policy=policy,
             _verdicts=verdicts,
         )
         evaluator_receipt = cast(
             dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
         )
-        if require_deployed and evaluator_receipt is None:
-            where = f" on {expected_environment}" if expected_environment else ""
-            repos = ", ".join(sorted(affected))
+        said = cast(list[str], wt_gate.get("reasons", []))
+        if must and (
+            evaluator_receipt is None or any(r.startswith("deployment_") for r in said)
+        ):
             reasons.append(
-                f"deployment_unproven: {repos}: a deployment is"
-                f" required{where} and no walkthrough of this item shows"
-                " its landed commit running there. Capture one against the deployment:"
-                f" `harness ui walkthrough --work {wid} --url <url> --flow <flow.json>`."
+                f"deployment_unproven: {', '.join(must)}: a"
+                f" deployment is required in {stages[0]} and no walkthrough of this item"
+                " shows the commit being closed running there. Capture one against the"
+                f" deployment: `harness ui walkthrough --work {wid} --env {stages[0]}"
+                " --flow <flow.json>`. If a later commit runs there, close the item by"
+                " that one."
             )
         if not wt_gate["ok"]:
-            reasons.extend(cast(list[str], wt_gate.get("reasons", [])))
+            reasons.extend(said)
         else:
             # Required and accepted: this is the receipt the gate validated.
             walked = evaluator_receipt
@@ -6897,10 +6988,16 @@ def evaluate_completion_decision(
         fact = cast(dict[str, Any], wt_gate["deployment"])
         matches = cast(dict[str, Any], fact["matches"])
         not_shown = deployment_not_shown(
-            cast(list[str], fact["not_shown"]), str(walked["repo"]), subject, wid
+            cast(list[str], fact["not_shown"]),
+            str(walked["repo"]),
+            subject,
+            wid,
+            never,
         )
         missing.extend(not_shown)
         shown = not not_shown
+    if pending:
+        missing.append(pending)
     certification = _certification(
         ok,
         len(reasons),
@@ -6914,12 +7011,14 @@ def evaluate_completion_decision(
             },
             "evaluation": evaluation,
             "deployment": {
-                "required": "by_caller"
-                if require_deployed
+                "required": "by_settings"
+                if must
+                else "at_the_close"
+                if pending
                 else "by_walkthrough_gate"
                 if eff_wt
                 else "not_asked",
-                "environment": expected_environment.strip(),
+                "environment": expected_environment.strip() or " and ".join(stages),
                 "matches": matches,
                 "shown": shown,
             },

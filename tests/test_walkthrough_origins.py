@@ -250,9 +250,47 @@ def test_override_cannot_certify_a_policy_deployment(
             {receipt["repo"]: receipt["tree_sha"]},
             {receipt["repo"]: APP_SHA},
         ),
-        require_deployed=True,
         require_proof=True,
     )
-    assert not decision["ok"] and decision["satisfied_count"] == 0, decision
-    assert any("AC-1: deployment_base_mismatch" in r for r in decision["reasons"])
-    assert any(r.startswith("deployment_base_mismatch") for r in decision["reasons"])
+    assert not decision["certified_eligible"]
+    assert any(
+        line.startswith("deployment_not_shown: deployment_base_mismatch")
+        for line in decision["certification"]["reasons"]
+    ), decision
+
+
+def test_a_walkthrough_uses_the_addresses_of_the_environment_it_names(
+    tmp_path: Path, origins: tuple[str, str, list[str]]
+) -> None:
+    app, api, _ = origins
+    # The application of the workspace is somewhere else, and trusts no other origin.
+    (tmp_path / ".harness.toml").write_text(
+        f'[ui]\nbase_url="{api}"\n[land.environments.stage]\nbase_url="{app}"\n'
+        f'allowed_origins=["{api}"]\nversion_url="{api}/version"\n'
+    )
+    cfg = paths.resolve(
+        {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
+    )
+
+    def walk(environment: str) -> dict[str, Any]:
+        return ui_proof.capture_walkthrough_proof(
+            cfg,
+            tmp_path,
+            radar.Actor("writer", "codex", True),
+            routes_list=["/"],
+            assertions_spec=[
+                {"id": "visible", "kind": "dom_present", "selector": "main"}
+            ],
+            environment=environment,
+            wait_ms=50,
+        )["receipt"]
+
+    there = walk("stage")
+    assert (there["environment"], there["base_url"]) == ("stage", app)
+    assert (there["deployed_frontend_sha"], there["deployed_backend_sha"]) == (
+        APP_SHA,
+        API_SHA,
+    )
+    # A name the settings do not have is a label, as it was.
+    assert (label := walk("somewhere"))["base_url"] == api
+    assert label["environment"] == "somewhere"

@@ -389,3 +389,21 @@ def test_land_json_refuses_invalid_policy_without_moving_head(
         assert result["verdict"] == "BLOCKED" and not result["applied"]
         assert reason in result["apply_error"]
         assert git(member, "rev-parse", "HEAD") == old
+
+
+def test_a_linked_checkout_is_asked_for_what_its_root_is(tmp_path: Path) -> None:
+    root = repo(tmp_path / "web")
+    (root / ".harness.toml").write_text(
+        '[land.environments.stage]\nbase_url="https://web.example.org"\nrequire_deployed_on=["origin/main"]'
+    )
+    linked = tmp_path / "tasks/one"
+    git(root, "worktree", "add", "-q", "-b", "topic", str(linked))
+    for checkout in (root, linked):
+        asked = ui_proof.deployments_asked(checkout, {"web"}, purpose="land")
+        assert asked == {"web": "stage"}
+    # The line is the one a landing uses, and not the branch that is checked out here.
+    (root / ".harness.toml").write_text(
+        '[parity]\nline="origin/next"\n[land.environments.stage]\n'
+        'base_url="https://web.example.org"\nrequire_deployed_on=["origin/main"]'
+    )
+    assert ui_proof.deployments_asked(linked, {"web"}, purpose="land") == {}

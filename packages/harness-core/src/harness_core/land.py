@@ -1232,6 +1232,7 @@ def land_branch(
                 actor,
                 work_id=work_id.strip(),
                 landed={repo_key: source_sha},
+                before_deployment=True,
                 require_proof=require_proof,
                 require_walkthrough=require_walkthrough,
                 require_evaluator=require_evaluator,

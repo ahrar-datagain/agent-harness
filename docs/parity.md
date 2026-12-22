@@ -95,8 +95,12 @@ waives the check for that member, and landing prints the waiver. With no
 named members, a single repository is implicit. Multiple repositories need
 a named scope for any non-empty `require_deployed_on` list.
 
-A missing scope blocks landing. An unavailable declared remote line blocks
-landing, UI operations and terminal work commands. Other readers warn once.
+A listed line requires a deployment: an item in that repository closes only once
+one is shown ([work-close.md](work-close.md#a-required-walkthrough-and-a-deployment)).
+
+A missing scope blocks landing and the close of an item. An unavailable declared
+remote line blocks landing, UI operations and terminal work commands. Other readers
+warn once.
 Session start checks the declared structure without looking up deployment refs.
 It can warn about a missing scope without running Git for that check. Ref
 comparisons use only cached remote-tracking refs. Existing flat `[ui]` files

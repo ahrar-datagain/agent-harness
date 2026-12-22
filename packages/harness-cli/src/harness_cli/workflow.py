@@ -1003,6 +1003,37 @@ def _close_after_apply(
             [f"the landing is not finished. {report['apply_error']}"],
             "When that is settled, close it:",
         )
+    judged = cast(dict[str, Any], report["completion_decision"] or {})
+    stated = cast(dict[str, Any], judged.get("certification") or {})
+    waits = [r for r in stated.get("reasons", ()) if r.startswith("deployment_pending")]
+    if waits:
+        stage = str(stated["basis"]["deployment"]["environment"])
+        walk = ["harness", "ui", "walkthrough", "--work", opts.work_id]
+        walk += ["--workspace", str(ws), "--env", stage, "--flow"]
+        try:
+            work.await_deployment(
+                config,
+                ws,
+                actor,
+                work_id=opts.work_id,
+                landed_sha=report["landed_sha"],
+                environment=stage,
+            )
+        except Exception as exc:
+            return still_open(
+                exc.code if isinstance(exc, HarnessError) else "internal_error",
+                [f"that it waits for a deployment was not recorded: `{render(exc)}`."],
+                "The command that closes it once the deployment is shown:",
+            )
+        return still_open(
+            "deployment_pending",
+            [
+                waits[0].split(": ", 1)[1],
+                "Push what landed and have it deployed. Then walk it there:"
+                f" `{shlex.join(walk)} <flow.json>`.",
+            ],
+            "After that, close it:",
+        )
     if report["line_source"] != "no_remote":
         return still_open(
             "parity_ahead",
@@ -2522,6 +2553,8 @@ def _run_work(
                     else ("queued for sync" if res.get("queued_sync") else "local")
                 )
                 print(f"work submit ({res['work_id']}): OK ({posted})")
+                if res.get("deployment_pending"):
+                    print(f"  - {res['deployment_pending']}")
                 if opts.strict:
                     radar_cli.print_strict_evidence(res["land_check"])
                 if res.get("same_provider_review_warning"):

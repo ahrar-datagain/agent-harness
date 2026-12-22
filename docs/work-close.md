@@ -53,6 +53,25 @@ what the walkthrough recorded, and only a difference refuses: at which address i
 decides only the state, as below. Which commit has to be running is never the caller's to say: it is
 the one that names the tree being closed.
 
+**The settings can require a deployment.** Where the line a repository lands on is listed in
+`require_deployed_on` ([parity.md](parity.md#deployment-lines)), every item with a file in that
+repository closes once a walkthrough shows the commit being closed running in that environment, at
+the environment's own `base_url`. That holds for an item that changes only a document, and for one
+that has not landed yet.
+
+| Step | What happens |
+| --- | --- |
+| `harness work submit`, `harness land <source> --work <ID> --apply` | Nothing is refused for it: both come before a deployment. Each says what the item still waits for (`deployment_pending`). The landing applies its commit and leaves the item open, as `awaiting_deployment` |
+| `harness ui walkthrough --work <ID> --env <name> --flow <flow.json>` | Walks the environment at the addresses the settings give for it |
+| `harness work done`, `harness work land --sha <commit>` | Refused without such a walkthrough (`deployment_unproven`). With one the item closes, and the evaluation of that walkthrough certifies it |
+
+The commit that runs has to be the one being closed. Where others landed before the deployment, close
+the item at the deployed commit: verify it there first (`harness work verify <ID>`), since a run
+counts for the tree it ran on. A repository set to `[]` is never asked for, and one the settings do
+not name is not asked for either. An item whose repositories have to be deployed in two environments
+is refused before it lands (`deployment_in_two_environments`), because one walkthrough shows one of
+them. Where nothing of an item can be shown, close it with `--unverified-close --reason ...`.
+
 What the walkthrough shows of the deployment decides what the close is worth. A close that rests on
 a walkthrough is `CERTIFIED` only where that walkthrough shows the commit of every repository
 judged running at the workspace's application address. Otherwise it is `VERIFIED`, with one line
@@ -68,9 +87,10 @@ certified a workspace needs four things:
 
 A walkthrough recorded for the files of two repositories carries their joined name, and no commit is
 named that way: the close is `VERIFIED`. For an item whose files lie in two, record it for the files
-of one of them, against a deployment that reports the revision of both services. A repository that no
-service is mapped to cannot yet be marked as never deployed. A code review certifies an item in a
-workspace that requires no walkthrough exactly as before: none of this applies to it.
+of one of them, against a deployment that reports the revision of both services. A repository that is never
+deployed is said to be so with `<repository> = []` in `[land.environments.<name>.repos]`. A code
+review certifies an item in a workspace that requires no walkthrough and no deployment exactly as
+before: none of this applies to it.
 
 ## Which run counts as proof
 

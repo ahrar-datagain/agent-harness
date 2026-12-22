@@ -5083,32 +5083,42 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
         deployed_frontend_sha=parent,
     )
 
-    def decide(commit: str = "", **kwargs: Any) -> dict[str, Any]:
-        """The decision, where this commit must be shown deployed."""
-        named = {fp.repo: commit} if commit else {}
+    def decide(**kwargs: Any) -> dict[str, Any]:
         return work.evaluate_completion_decision(
             cfg,
             ws,
             actor,
             work_id=wid,
-            subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees, named),
+            subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
             require_walkthrough=True,
-            require_deployed=bool(commit),
             **kwargs,
+        )
+
+    def deployed(commit: str) -> dict[str, Any]:
+        """The gate, where this commit must be shown deployed."""
+        return ui_proof.evaluate_walkthrough_gate(
+            cfg,
+            ws,
+            repo_key=fp.repo,
+            tree_sha=fp.tree_sha,
+            work_id=wid,
+            require_walkthrough=True,
+            tree_commits={fp.repo: commit},
+            require_deployed=[fp.repo],
         )
 
     assert not decide(expected_frontend_sha=landed)["ok"]
     assert not decide()["certified_eligible"]
-    assert not decide(landed)["ok"]
-    assert decide(parent)["ok"]
+    assert not deployed(landed)["ok"]
+    assert deployed(parent)["ok"]
     policy = ws / ".harness.toml"
     policy.write_text('[ui]\nbase_url = "https://APP.example.test:443/store/"\n')
-    assert decide(parent)["ok"]
+    assert deployed(parent)["ok"]
     policy.write_text('[ui]\nbase_url = "https://app.example.test/other"\n')
-    mismatch = decide(parent)
+    mismatch = deployed(parent)
     assert not mismatch["ok"] and "deployment_base_mismatch" in mismatch["reasons"][0]
     policy.write_text("[ui]\n")
-    missing = decide(parent)
+    missing = deployed(parent)
     assert not missing["ok"] and "[ui].base_url" in missing["reasons"][0]
 
     # Legacy captures can have an empty recorded base, even with an observed revision.
@@ -5126,7 +5136,7 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
         ok=True,
         deployed_frontend_sha=parent,
     )
-    empty = decide(parent)
+    empty = deployed(parent)
     assert not empty["ok"] and "deployment_base_mismatch" in empty["reasons"][0]
 
 

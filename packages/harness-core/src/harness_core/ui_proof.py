@@ -29,7 +29,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -130,6 +130,8 @@ class UiPolicy:
     frontend_repo: str = ""
     backend_repo: str = ""
     version_url_joined: bool = False
+    # The table of the settings that the addresses above come from.
+    addresses: str = "[ui]"
 
     def route_specs_map(self) -> dict[str, str]:
         return dict(self.route_specs)
@@ -524,18 +526,64 @@ def validate_deployment_lines(
                 _environment_error(option, "unresolved_remote_line")
 
 
-def deployment_environment(workspace: Path, repo: str, line: str) -> str:
+def deployment_environment(
+    workspace: Path,
+    repo: str,
+    line: str,
+    *,
+    purpose: workspace_policy.Purpose = "land",
+) -> str:
     """Select by destination ref name, never by its current commit."""
-    for name, profile in workspace_policy.landing_profiles(workspace).items():
+    profiles = workspace_policy.landing_profiles(workspace, purpose=purpose)
+    for name, profile in profiles.items():
         if line.removeprefix(parity.REMOTE) in profile.lines(repo):
             return name
     return ""
 
 
-def resolve_environment(workspace: Path, environment: str = "") -> tuple[str, UiPolicy]:
+def deployments_asked(
+    workspace: Path, members: Collection[str], *, purpose: workspace_policy.Purpose
+) -> dict[str, str]:
+    """What the settings say about deploying each of these repositories, by its key.
+
+    The environment that the line it lands on has to be deployed in, or "" where they
+    say it is never deployed (`repos.<name> = []`). One they say nothing about is not in
+    the answer. The line is the one a landing uses, whatever is checked out. Without
+    such settings nothing is looked for.
+    """
+    ws = workspace.resolve()
+    profiles = workspace_policy.landing_profiles(ws, purpose=purpose).values()
+    if not any(profile.required or profile.repos for profile in profiles):
+        return {}
+    asked: dict[str, str] = {}
+    for repo in radar.discover_repos(ws):
+        key = receipts.canonical_repo_key(repo, ws)
+        if key not in members:
+            continue
+        # The settings name a repository by the folder of its root checkout.
+        root = radar.canonical_workspace(repo)
+        refs, upstreams = parity.ref_inventory(root)
+        checked_out = parity.worktrees(root)[0].get("branch", "")
+        override = parity.line_override(parity.policy(ws), root.name)
+        line, _ = parity.resolve_line(refs, upstreams, checked_out, override)
+        found = deployment_environment(ws, root.name, line or "", purpose=purpose)
+        never = any(p.repos.get(root.name) == () for p in profiles) and not any(
+            p.lines(root.name) for p in profiles
+        )
+        if found or never:
+            asked[key] = found
+    return asked
+
+
+def resolve_environment(
+    workspace: Path,
+    environment: str = "",
+    *,
+    purpose: workspace_policy.Purpose = "environment",
+) -> tuple[str, UiPolicy]:
     with workspace_policy.reader_scope():
         policy = load_ui_policy(workspace)
-        profiles = workspace_policy.landing_profiles(workspace, purpose="environment")
+        profiles = workspace_policy.landing_profiles(workspace, purpose=purpose)
     if not profiles:
         return environment, policy
     if not environment:
@@ -551,6 +599,7 @@ def resolve_environment(workspace: Path, environment: str = "") -> tuple[str, Ui
         allowed_origins=addresses.allowed_origins,
         version_url=addresses.version_url,
         version_url_joined=addresses.version_url_joined,
+        addresses=f"[land.environments.{environment}]",
     )
 
 
@@ -4402,9 +4451,15 @@ def capture_walkthrough_proof(
     trusted_playwright: bool = True,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Run a trusted isolated host Chrome live walkthrough with deployment binding and typed assertions."""
+    """Run a trusted isolated host Chrome live walkthrough with deployment binding and typed assertions.
+
+    Where the settings have an environment by the name given, its addresses are used.
+    Any other name is only a label.
+    """
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
+    if environment in workspace_policy.landing_profiles(ws, purpose="environment"):
+        environment, policy = resolve_environment(ws, environment)
     eff_base_url = validate_http_url(
         base_url.strip() or policy.base_url, field="base_url"
     ).rstrip("/")
@@ -4827,7 +4882,7 @@ def capture_walkthrough_proof(
     if dep_meta.get("probe_error") == "blocked":
         deployment_errors.append(
             "deployment_probe_failed: blocked. Use the app origin for the version URL "
-            "or list the trusted API origin in [ui].allowed_origins."
+            f"or list the trusted API origin in {policy.addresses}.allowed_origins."
         )
     elif dep_meta.get("probe_error"):
         deployment_errors.append(f"deployment_probe_failed: {dep_meta['probe_error']}")
@@ -4966,27 +5021,29 @@ def evaluate_walkthrough_gate(
     contract_gen: int | None = None,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
-    require_deployed: bool = False,
+    require_deployed: Collection[str] = (),
     tree_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
     expected_deployment_id: str = "",
     now: int | None = None,
+    _policy: UiPolicy | None = None,
     _verdicts: Mapping[tuple[str, str], receipts.TreeVerdict] | None = None,
 ) -> dict[str, Any]:
     """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`.
 
     A required walkthrough and a required deployment are two requirements.
-    `tree_commits` is the commit that names the tree, by repository. Only under
-    `require_deployed` is a walkthrough refused that does not show those commits
-    running. Where the gate accepts one, `deployment` in the answer says as a fact
-    whether it shows them (`receipts.deployment_shown`).
+    `tree_commits` is the commit that names the tree, by repository. A walkthrough is
+    refused for not showing one of them running only for the repositories in
+    `require_deployed`. Where the gate accepts one, `deployment` in the answer says as a
+    fact whether it shows them all (`receipts.deployment_shown`).
 
-    `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree.
+    `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree, and
+    `_policy` the settings it judges by, with the addresses of the environment asked for.
     """
     ws = workspace.resolve()
-    policy = load_ui_policy(ws)
+    policy = _policy or load_ui_policy(ws)
     eff_eval = bool(require_evaluator or policy.require_evaluator)
     eff_req = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
     if eff_req and not tree_sha.strip():
@@ -5050,10 +5107,12 @@ def evaluate_walkthrough_gate(
         tree_sha=tree_sha,
         work_id=work_id,
         contract_gen=contract_gen,
-        expected_repo_commits=(tree_commits or {}) if require_deployed else None,
+        tree_commits=tree_commits,
+        require_deployed=require_deployed,
         policy_base_url=policy.base_url,
         frontend_repo=policy.frontend_repo,
         backend_repo=policy.backend_repo,
+        addresses=policy.addresses,
         expected_environment=expected_environment,
         expected_frontend_sha=expected_frontend_sha,
         expected_backend_sha=expected_backend_sha,
@@ -5076,6 +5135,7 @@ def evaluate_walkthrough_gate(
             policy_base_url=policy.base_url,
             frontend_repo=policy.frontend_repo,
             backend_repo=policy.backend_repo,
+            addresses=policy.addresses,
         )
         deployment = {"matches": shown, "not_shown": lacking}
     return {
