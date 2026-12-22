@@ -70,9 +70,10 @@ A run belongs to one thread and was asked for once. One that started and ended
 also keeps its place in the thread, its start and what it was asked to run on. It
 keeps them while T3 has it waiting again, so that a review that is read later still
 counts for the model it was about.
-Until its first end the stored row follows T3, which settles the place of a waiting
-run when it starts. After a restart T3 also puts a message that never reached
-the provider back into the queue, without its start.
+Until its first end the stored row follows T3, also when a check has already been
+recorded: T3 settles the place of a waiting run when it starts, and can begin a
+running one anew on another model. After a restart T3 also puts a message that never
+reached the provider back into the queue, without its start.
 
 An existing run ID that contradicts this is refused. The recorded facts stay as
 they were, the rest of the page is stored, and `sync`, `report` and `harness

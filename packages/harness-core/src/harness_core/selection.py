@@ -175,10 +175,12 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
-# What somebody or a check recorded about a run. That needs a run that has ended. It shows
-# that this one ended once where an older build took the end off and did not note it in
-# `ended`. A review, a check or a landing is linked to its run in a table of its own (`_merge`).
-_MARKED = "coalesce(r.kind,r.recommended,r.handback_at,r.verdict,r.closed_by,r.verify_clean) IS NOT NULL"
+# What somebody recorded about a run by a command that takes only one that has ended. It
+# shows that this one ended once where an older build took the end off and did not note it
+# in `ended`. A check or a review shows nothing like that: it can come while its run goes on.
+_MARKED = (
+    "coalesce(r.kind,r.recommended,r.handback_at,r.verdict,r.closed_by) IS NOT NULL"
+)
 
 
 def _other_time(column: str) -> str:
@@ -206,17 +208,13 @@ def _merge(
     # ended keeps its place, its start and what it was asked to run on, also
     # while T3 has it waiting again: evidence about it may still be on its way
     # here. Until then T3 may change those: it settles the place of a waiting
-    # run when the run starts, and puts a message that never reached the
-    # provider back into the queue when it restarts, without its start. Any
-    # other difference means that the ID now stands for something else. Keep
-    # what was recorded then, and store the rest of the page.
+    # run when the run starts, begins a running one anew on another model, and
+    # puts a message that never reached the provider back into the queue when
+    # it restarts, without its start. Any other difference means that the ID
+    # now stands for something else. Keep what was recorded then, and store the
+    # rest of the page.
     db.execute(
         "CREATE TABLE IF NOT EXISTS ended(run_id TEXT PRIMARY KEY) STRICT,WITHOUT ROWID"
-    )
-    linked = (
-        "EXISTS(SELECT 1 FROM run_facts f WHERE f.run_id=r.run_id)"
-        if _has(db, "run_facts")
-        else "0"
     )
     db.execute(
         f"""CREATE TEMP TABLE moved AS WITH found AS (
@@ -226,7 +224,7 @@ def _merge(
        pairs AS (
          SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
            r.started_at IS NOT NULL AND r.completed_at IS NOT NULL
-             OR r.run_id IN (SELECT run_id FROM ended) OR {_MARKED} OR {linked} ran,
+             OR r.run_id IN (SELECT run_id FROM ended) OR {_MARKED} ran,
            i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
            whole AND {_other_time("requested_at")} request,
            whole AND {_other_time("started_at")} start,

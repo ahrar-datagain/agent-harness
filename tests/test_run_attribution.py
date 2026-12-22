@@ -282,7 +282,7 @@ def test_correction_statement_count(
     assert not selection.sync(size=1001)["more"]
     monkeypatch.setattr(sqlite3, "connect", connect)
     assert set(stored("line").values()) == {"gemini-neon"}
-    assert len(calls) == 69
+    assert len(calls) == 68
 
 
 @pytest.mark.parametrize("models", [["not a name"], [NEON, 4], "text", 7, {"a": NEON}])
@@ -725,18 +725,9 @@ def _mark(kind: str) -> None:
         selection.choice("n-1", kind="writer", recommended="antigravity/gemini-neon")
     elif kind == "outcome":
         selection.outcome("n-1", verdict="letdown", cause="model")
-    elif kind == "review":
-        # What a check left behind is linked to the run by its ID and stands in no column of it.
-        with closing(sqlite3.connect(selection.db_path())) as db:
-            db.executescript(
-                """CREATE TABLE run_facts(signal TEXT,link TEXT,stamp INTEGER,seq INTEGER,ok INTEGER,
-                     verdict TEXT,direct INTEGER,run_id TEXT,PRIMARY KEY(signal,link)) STRICT;
-                   CREATE INDEX evidence_run ON run_facts(run_id,signal,stamp,direct DESC,seq);
-                   INSERT INTO run_facts VALUES('review','r-1',1,1,0,'changes_requested',1,'n-1');"""
-            )
 
 
-@pytest.mark.parametrize("mark", ["", "handback", "choice", "outcome", "review"])
+@pytest.mark.parametrize("mark", ["", "handback", "choice", "outcome"])
 def test_a_run_that_waits_again_after_its_end_is_the_same_run(
     host: Path, mark: str
 ) -> None:
@@ -757,7 +748,7 @@ def test_a_run_that_waits_again_after_its_end_is_the_same_run(
     ("mark", "noted"),
     [
         ("", True),
-        *((mark, False) for mark in ("handback", "choice", "outcome", "review")),
+        *((mark, False) for mark in ("handback", "choice", "outcome")),
     ],
 )
 @pytest.mark.parametrize("change", ["all", "place", "start", "model", "no_start"])
@@ -795,6 +786,29 @@ def test_a_run_that_ended_stays_fixed_while_it_waits_again(
     _set(host, "n-1", "status='completed',completed_at='2026-01-06T00:09:00+00:00'")
     assert selection.sync()["refused"]["count"] == 1
     assert stored(*fields, "verdict", "recommended") == kept
+
+
+def test_a_check_or_review_during_a_run_does_not_fix_it(host: Path) -> None:
+    """T3 can begin a running run anew on another model. What was recorded meanwhile says nothing about an end."""
+    add(host, "n-1", NEON, NEON, [NEON])
+    _set(host, "n-1", "status='running',completed_at=NULL")
+    drain()
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.executescript(
+            """CREATE TABLE run_facts(signal TEXT,link TEXT,stamp INTEGER,seq INTEGER,ok INTEGER,
+                 verdict TEXT,direct INTEGER,run_id TEXT,PRIMARY KEY(signal,link)) STRICT;
+               CREATE INDEX evidence_run ON run_facts(run_id,signal,stamp,direct DESC,seq);
+               INSERT INTO run_facts VALUES('verify','v-1',1,1,1,NULL,1,'n-1');
+               INSERT INTO run_facts VALUES('review','r-1',1,2,0,'pass',1,'n-1');
+               UPDATE runs SET verify_clean=1;"""
+        )
+    _set(host, "n-1", _put("startedAt", "'2026-01-06T00:03:00+00:00'"))
+    _set(host, "n-1", _put("modelSelection.model", f"'{CARBON}'"))
+    assert selection.sync()["refused"]["count"] == 0
+    _set(host, "n-1", "status='completed',completed_at='2026-01-06T00:09:00+00:00'")
+    assert selection.sync()["refused"]["count"] == 0
+    assert selection.handback("n", clean=True) == "n-1"
+    assert stored("status", "configured_model")["n-1"] == ("completed", CARBON)
 
 
 def test_a_mark_binds_to_a_run_that_waited_but_not_to_a_swapped_one(
