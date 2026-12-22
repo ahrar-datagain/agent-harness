@@ -5094,6 +5094,41 @@ def test_a_run_over_both_repositories_is_what_an_item_in_two_needs(
     assert _decide(cfg, group, wid, int(time.time()))["ok"]
 
 
+@pytest.mark.parametrize(
+    ("stored", "counts"),
+    [
+        ("writer", False),
+        ("writer ", False),
+        ("\twriter :Lead", False),
+        ("writer\u200b", False),
+        ("lead", True),
+        (" lead :Lead", True),
+    ],
+)
+def test_the_approver_of_a_stored_waiver_is_read_as_a_caller_is(
+    cfg: paths.HarnessPaths, group: Path, stored: str, counts: bool
+) -> None:
+    wid = work.start_work(
+        cfg, group, WRITER, title="Waived", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=TESTED, now=1000)
+    work.grant_waiver(
+        cfg,
+        group,
+        LEAD,
+        work_id=wid,
+        criterion_code="AC-1",
+        reason="Not here",
+        now=1001,
+    )
+    # The way an older build wrote it: the ID as it was given.
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute("UPDATE proof_waivers SET approved_by=?", (stored,))
+    decided = _decide(cfg, group, wid, 1002)
+    assert decided["ok"] == counts, decided["reasons"]
+    assert bool(decided["waivers_not_counted"]) == (not counts)
+
+
 def test_a_waiver_or_a_persons_word_is_not_undone_by_a_file_without_a_run(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:

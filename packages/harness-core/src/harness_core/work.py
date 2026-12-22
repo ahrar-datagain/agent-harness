@@ -6168,14 +6168,15 @@ def _approver_roles(approved_by: str, roles: Mapping[str, set[str]]) -> list[str
 
     A waiver stores the thread its approver acted under, with an optional label after a
     colon. An ID that only looks like such a prefix is read as a match: the waiver is
-    then not counted, which is the safe side.
+    then not counted, which is the safe side. An older build stored the ID as it was
+    given, with a space around it too, so each is read the way a caller's own is. One
+    that cannot be read at all could be anybody's, and counts for nobody.
     """
-    found = set(roles.get(approved_by, ()))
-    cut = approved_by.find(":")
-    while cut != -1:
-        found |= roles.get(approved_by[:cut], set())
-        cut = approved_by.find(":", cut + 1)
-    return sorted(found)
+    ends = [at for at, char in enumerate(approved_by) if char == ":"]
+    named = {_usable_id(approved_by[:end]) for end in (*ends, len(approved_by))} - {""}
+    if not named:
+        return ["an ID that cannot be read"]
+    return sorted({role for one in named for role in roles.get(one, ())})
 
 
 def _waivers_aside_text(rows: Sequence[Mapping[str, Any]]) -> str:
@@ -6230,8 +6231,8 @@ def _current_proof(
     )
     roles: dict[str, set[str]] = {}
     for thread, role in parties:
-        if thread:
-            roles.setdefault(thread, set()).add(role)
+        if known := _usable_id(thread):
+            roles.setdefault(known, set()).add(role)
     counted: dict[str, dict[str, Any]] = {}
     aside: dict[str, list[dict[str, Any]]] = {}
     for r in waivers:
