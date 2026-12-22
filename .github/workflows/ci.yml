@@ -86,12 +86,14 @@ jobs:
           enable-cache: "false"
 
       - name: Install Python (from .python-version)
+        timeout-minutes: 5
         run: uv python install
 
       - name: Lock file matches pyproject.toml
         run: uv lock --check
 
       - name: Install the locked workspace
+        timeout-minutes: 5
         run: uv sync --frozen
 
       - name: Validate skills
@@ -130,7 +132,7 @@ jobs:
       - name: Exercise browser journeys without live users
         run: |
           set -euo pipefail
-          npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
+          timeout -k 5 5m npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
           timeout -k 5 90 node --test integrations/playwright/ux.test.mjs
           timeout -k 5 120 bash integrations/playwright/check.sh
           timeout -k 5 120 node integrations/playwright/team.mjs
@@ -173,6 +175,7 @@ jobs:
           name: plan-${{ env.ATTEMPT }}
           path: ${{ runner.temp }}
       - name: Install the locked workspace and browser runtime
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           uv python install
@@ -253,7 +256,7 @@ jobs:
         run: exit 1
 
   mapped-node:
-    needs: [prior, check]
+    needs: prior
     if: ${{ always() }}
     name: Mapped Node tests (${{ matrix.node }})
     runs-on: ubuntu-24.04
@@ -265,15 +268,12 @@ jobs:
     env:
       REUSE: ${{ github.event_name == 'push' && needs.prior.result == 'success' && needs.prior.outputs.reuse == 'true' }}
     steps:
-      - name: Require the complete pytest result
-        env:
-          CHECK: ${{ needs.check.result }}
-        run: |
-          [[ "$CHECK" == success ]] || exit 1
-          if [[ "$REUSE" == true ]]; then echo "Reusing verified pull request for $REVISION."; fi
       - name: Refuse a cancelled attempt
         if: ${{ cancelled() }}
         run: exit 1
+      - name: Report verified reuse
+        if: env.REUSE == 'true'
+        run: echo "Reusing verified pull request for $REVISION."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.REUSE != 'true'
         with:
@@ -290,12 +290,17 @@ jobs:
           version: "0.13.7"
           require-checksums: "true"
           enable-cache: "false"
-      - name: Exercise the selected Node executable and both reporter protocols
+      - name: Install the locked workspace
+        timeout-minutes: 5
         if: env.REUSE != 'true'
         run: |
           set -euo pipefail
           uv python install
           uv sync --frozen
+      - name: Exercise the selected Node executable and both reporter protocols
+        if: env.REUSE != 'true'
+        run: |
+          set -euo pipefail
           node --version
           EXPECTED_NODE_BIN="$(command -v node)"
           export EXPECTED_NODE_BIN

@@ -42,7 +42,16 @@ def test_pr_checks_the_candidate_sha_and_the_selected_node() -> None:
         str(line) for line in NODE_CI_LINES
     ]
     assert config["check"]["needs"] == ["prior", "prepare", "parts"]
-    assert config["mapped-node"]["needs"] == ["prior", "check"]
+    # These three jobs report only their own Node compatibility results.
+    assert config["mapped-node"]["needs"] == "prior"
+    node_steps = config["mapped-node"]["steps"]
+    assert node_steps[1]["if"] == "env.REUSE == 'true'"
+    assert all(step["if"] == "env.REUSE != 'true'" for step in node_steps[2:])
+    for name in ("prepare", "parts", "mapped-node"):
+        installs = [
+            s for s in config[name]["steps"] if "uv python install" in s.get("run", "")
+        ]
+        assert len(installs) == 1 and installs[0]["timeout-minutes"] == 5
     for name in ("check", "mapped-node"):
         assert config[name]["if"] == "${{ always() }}"
         assert any(
@@ -95,7 +104,6 @@ def test_failed_dependencies_cannot_make_a_required_name_green(
         "PATH": str(tmp_path) + os.pathsep + os.defpath,
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "REUSE": "false",
-        "CHECK": state,
         "PREPARE": state,
         "PARTS": state,
         "REVISION": "1" * 40,
@@ -103,9 +111,6 @@ def test_failed_dependencies_cannot_make_a_required_name_green(
         "DIGEST": "a" * 64,
         "RUNNER_TEMP": str(tmp_path),
     }
-    assert (_step("mapped-node", "Require the complete pytest result", env) == 0) == (
-        state == "success"
-    )
     assert (_step("check", "Check prerequisites", env) == 0) == (state == "success")
     # Even a complete set of artifacts cannot override a failed worker.
     fake = tmp_path / "python3"
