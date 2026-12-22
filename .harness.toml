@@ -367,7 +367,10 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/decisions/model.py" = ["packages/harness-core/tests/decisions/test_codec.py"]
 "packages/harness-core/src/harness_core/decisions/store.py" = ["packages/harness-core/tests/decisions/test_store.py"]
 "packages/harness-core/src/harness_core/evals_api.py" = ["packages/harness-core/tests/test_autonomy_loops.py"]
-"packages/harness-core/src/harness_core/files.py" = ["packages/harness-core/tests/decisions/test_primitives.py"]
+"packages/harness-core/src/harness_core/files.py" = [
+  "packages/harness-core/tests/decisions/test_primitives.py",
+  "tests/test_reading_without_writing.py",
+]
 "packages/harness-core/src/harness_core/guard/decision.py" = ["packages/harness-core/tests/guard/test_decision.py"]
 "packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-core/tests/guard/test_hook.py"]
 "packages/harness-core/src/harness_core/guard/settings.py" = ["packages/harness-core/tests/guard/test_settings.py"]
@@ -407,7 +410,8 @@ effort = "xhigh"
   "packages/harness-cli/tests/test_session_budget.py",
   "packages/harness-core/tests/test_session_start.py",
 ]
-"packages/harness-core/src/harness_core/selection.py" = ["tests/test_run_attribution.py"]
+"packages/harness-core/src/harness_core/selection.py" = ["tests/test_first_hand_in.py", "tests/test_run_attribution.py"]
+"packages/harness-core/src/harness_core/selection_facts.py" = ["tests/test_first_hand_in.py"]
 "packages/harness-core/src/harness_core/sensors.py" = [
   "tests/test_model_sensor.py",
   "tests/test_thread_sensor.py",
