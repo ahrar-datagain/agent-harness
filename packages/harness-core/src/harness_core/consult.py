@@ -936,12 +936,13 @@ def _route_for_item(
 
     A pass counts as the item's evaluation only from a model family outside every
     family that produced the item (`receipts.EvaluationProducers`). Such a reviewer is
-    picked wherever the workspace allows one, whatever the caller's own family is:
-    the producers' families are the whole requirement. Only where the workspace allows
-    none is the review sent to the reviewer it would have gone to anyway, and the
-    answer says so: never a reviewer of a producer's family without that word. What
-    is said here is about the reviewer. `_counts_at_the_close` adds what else the
-    close asks of a pass.
+    picked wherever the workspace allows one: the producers' families are the whole
+    requirement of independence. Where the only one is of the caller's own family no
+    assignment binds its verdict, so it would count for nothing. Then, and where the
+    workspace allows none, the review is sent to the reviewer it would have gone to
+    anyway, and the answer says so: naming an item never costs a review its
+    assignment, and no producer's family gets one without that word. What is said here
+    is about the reviewer. `_counts_at_the_close` adds what else the close asks.
     """
     excluded = frozenset[str]() if producers.unknown else producers.families
     code = "producer_family_unknown" if producers.unknown else ""
@@ -953,6 +954,21 @@ def _route_for_item(
             if exc.code != "consult_no_eligible_target":
                 raise
             code = "no_reviewer_outside_producer_families"
+    if (
+        pick is not None
+        and not pick["cross_provider"]
+        and receipts.resolve_model_families(
+            pick["author_provider"], model=str(pick["author_model"])
+        )
+    ):
+        try:
+            elsewhere = route(frozenset())
+        except HarnessError as exc:
+            if exc.code != "consult_no_eligible_target":
+                raise
+        else:
+            if elsewhere["cross_provider"]:
+                pick, code = elsewhere, "only_the_callers_family_is_left"
     asked = prefer_provider.strip()
 
     def is_the_one_asked_for(picked: Mapping[str, Any]) -> bool:
@@ -980,6 +996,11 @@ def _route_for_item(
         f" no reviewer outside {'it' if len(families) == 1 else 'them'} for these"
         " paths. It is still a review of the code. To get one that counts, allow a"
         " reviewer of another family in `[[review.allowed_models]]`.",
+        "only_the_callers_family_is_left": f"the item was produced by the {said} model"
+        f" famil{'y' if len(families) == 1 else 'ies'}, and the only reviewer outside"
+        f" {'it' if len(families) == 1 else 'them'} is of the family of whoever asks,"
+        " so no assignment could bind its verdict. It is still a review of the code. A"
+        " thread of another family can ask for one that counts.",
         "preferred_reviewer_in_producer_family": "the reviewer asked for with"
         " --prefer-provider is of a model family that produced the item"
         f" ({', '.join(families)}). It is still a review of the code. Without"

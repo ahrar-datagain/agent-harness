@@ -1608,7 +1608,11 @@ def _answered(
         return
     picked = packet["selection"]
     host = str(picked["reviewer_provider"])
-    reviewer = {"antigravity": THIRD, "claudeAgent": EVALUATOR}[host]
+    reviewer = {
+        "antigravity": THIRD,
+        "claudeAgent": EVALUATOR,
+        "codex": radar.Actor("another", "codex", True),
+    }[host]
     recorded = consult.record_review_outcome(
         cfg,
         group,
@@ -1655,7 +1659,8 @@ PATHS: dict[str, tuple[list[str], list[str]]] = {
         ("a closed item", "item_closed"),
         ("a caller with no model", "no_assignment"),
         ("a caller with no model that names it", ""),
-        ("a caller of the only family left", "no_assignment"),
+        ("a caller of the only family left", "only_the_callers_family_is_left"),
+        ("a caller of the only family allowed", "no_assignment"),
         ("a file of another repository too", "paths_reach_beyond_item"),
         ("a file in no repository too", "paths_reach_beyond_item"),
         ("a folder that holds an ignored file", "paths_reach_beyond_item"),
@@ -1690,6 +1695,9 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
     if case.startswith("a caller"):
         actor, host = MIXED, "antigravity"
         model = "" if case == "a caller with no model" else GEMINI
+    if case == "a caller of the only family allowed":
+        only = 'providerInstanceId = "antigravity"\nline = "default"\n'
+        _settings(group, f"[[review.allowed_models]]\n{only}")
     if case == "a folder with a file that says too much":
         # An ignored file in it holds the shape of a token: the leak screen stops the brief.
         (group / "api/notes").write_text("gh" + "p_" + "aB3" * 12)
@@ -1743,7 +1751,11 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
         packet["selection"]["reviewer_provider"],
         model=packet["selection"]["reviewer_model"],
     )
-    assert picked and picked.isdisjoint(said["excluded_families"])
+    assert picked and picked.isdisjoint(said["excluded_families"]) == (
+        code != "only_the_callers_family_is_left"
+    )
+    # The item never costs the review its assignment.
+    assert packet["dispatch_id"] or code == "no_assignment"
     # The reviewer passes it, the item is closed, or closed again: the close counts
     # the pass exactly where the router said that it can.
     _answered(cfg, group, packet, given)
@@ -1784,9 +1796,15 @@ def test_no_review_is_said_to_count_for_an_item_outside_every_repository(
     assert said["code"] == "item_file_in_no_repository", said
 
 
-@pytest.mark.parametrize("asked", ["--visual", "--visual-receipt", "both"])
+@pytest.mark.parametrize(
+    "asked", ["--visual", "--visual-receipt", "both", "a page of these files"]
+)
 def test_a_review_of_screenshots_is_routed_as_if_no_item_were_named(
-    cfg: paths.HarnessPaths, group: Path, review_catalog: Path, asked: str
+    cfg: paths.HarnessPaths,
+    group: Path,
+    review_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str,
 ) -> None:
     assert review_catalog.is_dir()
     # A codex thread owns the item, a claude thread took the pictures, and the workspace
@@ -1816,10 +1834,17 @@ def test_a_review_of_screenshots_is_routed_as_if_no_item_were_named(
         ok=True,
     )["visual_id"]
     how: dict[str, Any] = {}
-    if asked != "--visual-receipt":
+    if asked in ("--visual", "both"):
         how["force_visual"] = True
-    if asked != "--visual":
+    if asked in ("--visual-receipt", "both"):
         how["visual_receipt_id"] = seen
+    if asked == "a page of these files":
+        # Nobody asks for pictures: the files make a page, and its capture is there.
+        found: Any = ui_proof.analyze_ui_impact
+        page = {"affected_routes": [{"route": "/", "dynamic": False}]}
+        monkeypatch.setattr(
+            ui_proof, "analyze_ui_impact", lambda *a, **k: {**found(*a, **k), **page}
+        )
 
     def packet(wid: str = "") -> dict[str, Any]:
         return consult.build_consult_packet(
@@ -1838,7 +1863,11 @@ def test_a_review_of_screenshots_is_routed_as_if_no_item_were_named(
     assert named["selection"]["reviewer_provider"] == "codex"
     assert named["dispatch"]["kind"] == "visual"
     said = named["item_evaluation"]
-    assert (said["code"], said["can_count"]) == ("screenshot_review", False)
+    assert not said["can_count"]
+    # Where nobody asked for pictures, what is said is why the reviewer is this one.
+    assert said["code"] == (
+        "only_the_callers_family_is_left" if not how else "screenshot_review"
+    )
     # What the command prints for the reviewer records the verdict.
     recorded = receipts.record_visual_review(
         cfg,

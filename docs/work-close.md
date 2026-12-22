@@ -123,9 +123,10 @@ the item named with `--work-id`, or for the caller's open item. A caller with se
 the one whose files the paths cover, or else the one they have a part of. Where that is none of them
 or more than one, the command says so, the brief carries no item's contract, and nothing is said about
 an evaluation. The review goes to a reviewer of a model family outside every family that produced the
-item wherever the workspace allows one, whatever the caller's own family is. Where it allows none,
-where a producer's family is unknown, or where `--prefer-provider` names a reviewer of a producer's
-family, the review is still sent.
+item, wherever the workspace allows one and an assignment can bind its verdict. None binds a reviewer
+of the caller's own family. Where there is no such reviewer, where a producer's family is unknown, or
+where `--prefer-provider` names a reviewer of a producer's family, the review goes where it would have
+gone without the item.
 
 The command then says whether the close will count a pass of that review, and `--json` carries the same
 under `item_evaluation` (`can_count`, `code`, `note`). A pass is not counted where the reviewer is of a
