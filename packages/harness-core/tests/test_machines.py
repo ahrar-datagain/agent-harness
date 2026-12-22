@@ -50,6 +50,8 @@ def git(folder: Path, *argv: str) -> None:
         (GOOD.replace('"alias"', '""'), "ssh"),
         (GOOD.replace('["~/code"]', '"~/code"'), "checkouts"),
         (GOOD.replace('["~/code"]', '["code"]'), "checkouts"),
+        (GOOD.replace('["~/code"]', '["~/co\\u0000de"]'), "checkouts"),
+        (GOOD.replace('"alias"', '"ali\\u0000as"'), "ssh"),
     ],
 )
 def test_a_wrong_setting_is_refused_by_name(

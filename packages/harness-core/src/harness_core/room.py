@@ -15,7 +15,6 @@ import secrets
 import sys
 import threading
 import time
-import tomllib
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,7 +22,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal, cast
 
-from harness_core import files, paths, project
+from harness_core import files, host, paths
 from harness_core.errors import HarnessError
 from harness_core.run_service import (
     GIB,
@@ -95,35 +94,26 @@ def cpu_ids(text: str) -> frozenset[int]:
     return frozenset(found)
 
 
-def host_settings(config: paths.HarnessPaths) -> dict[str, Any]:
-    """What host.toml says about this machine. Empty without the file."""
-    source = project.regular(config.host_toml)
-    if source is None:
-        return {}
-    try:
-        return tomllib.loads(source.raw.decode("utf-8"))
-    except UnicodeDecodeError, tomllib.TOMLDecodeError:
-        raise HarnessError("room_settings_invalid", detail={"key": "file"}) from None
-
-
 def ceiling(config: paths.HarnessPaths) -> Ceiling:
     """Read `[room]` in host.toml. Without it a quarter of the machine is given, so no setting is needed."""
     cpus = os.cpu_count() or 1
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    state = config.state
+    disk = os.statvfs(next(at for at in (state, *state.parents) if at.exists()))
+    space = 1_000_000  # Work may lie on another file system. That one is looked at when a run asks.
     pause = config.home / "check-room/pause"
-    doc = host_settings(config)
+    doc = host.settings(config)
     if "room" not in doc:
-        disk = os.statvfs(config.home)
         size = Size(max(1, cpus // 4), memory // 4, disk.f_bavail * disk.f_frsize // 4)
         return Ceiling(size, pause, configured=False)
     row = doc["room"]
     numbers = {
         "cores": (1, cpus),
         "memory_gb": (1, memory / GIB),
-        "disk_gb": (0, math.inf),
-        "max_load": (1, math.inf),
+        "disk_gb": (0, space),
+        "max_load": (1, 1_000_000),
         "keep_free_memory_gb": (0, memory / GIB),
-        "keep_free_disk_gb": (0, math.inf),
+        "keep_free_disk_gb": (0, space),
         "keep_idle_cores": (0, cpus),
         "max_disk_wait": (1, 100),
     }
@@ -154,7 +144,8 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         raise HarnessError("room_settings_invalid", detail=why)
     if "pause_file" in room:
         text = room["pause_file"]
-        if type(text) is not str or not text.startswith(("/", "~/")):
+        good = type(text) is str and text.startswith(("/", "~/"))
+        if not good or not text.isprintable():
             raise HarnessError("room_settings_invalid", detail={"key": "pause_file"})
         pause = config.home / text[2:] if text.startswith("~/") else Path(text)
     only_on = room.get("only_on_cpus", "")
@@ -162,6 +153,16 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         ids = cpu_ids(only_on) if type(only_on) is str else frozenset[int]()
         if len(ids) < room["cores"] or max(ids) >= cpus:
             raise HarnessError("room_settings_invalid", detail={"key": "only_on_cpus"})
+        cpus = len(ids)
+    # A run of the full size has to be able to start when nobody else is there. Otherwise it would wait for ever.
+    for part, kept, most in (
+        ("memory_gb", "keep_free_memory_gb", numbers["memory_gb"][1]),
+        ("cores", "keep_idle_cores", cpus),
+        ("cores", "", room.get("max_load", math.inf)),
+    ):
+        if room[part] + room.get(kept, 0) > most:
+            why = {"key": part, "with": kept or "max_load", "reason": "never_met"}
+            raise HarnessError("room_settings_invalid", detail=why)
     return Ceiling(
         Size(room["cores"], int(room["memory_gb"] * GIB), int(room["disk_gb"] * GIB)),
         pause,
@@ -187,16 +188,17 @@ def disk_wait(text: str) -> float:
     return float(text.split("avg60=", 1)[1].split()[0])
 
 
-def read_machine(folder: Path, runs: Sequence[Run], only_on: str = "") -> Reading:
-    only = cpu_ids(only_on)
+def read_machine(
+    folder: Path, runs: Sequence[Run], cpus: frozenset[int] = frozenset()
+) -> Reading:
     lines = Path("/proc/meminfo").read_text().splitlines()
     available = next(int(x.split()[1]) for x in lines if x.startswith("MemAvailable:"))
     disk = os.statvfs(folder)
     return Reading(
         at=time.monotonic(),
-        idle=idle_ticks(Path("/proc/stat").read_text(), only)
+        idle=idle_ticks(Path("/proc/stat").read_text(), cpus)
         / os.sysconf("SC_CLK_TCK"),
-        cpus=len(only) or os.cpu_count() or 1,
+        cpus=len(cpus) or os.cpu_count() or 1,
         memory=available * 1024,
         load=os.getloadavg()[0],
         disk=disk.f_bavail * disk.f_frsize,
@@ -236,6 +238,7 @@ def obstacle(
         < limits.keep_memory
     ):
         return "memory_in_use"
+    # Also what runs on another file system were promised: two that look different can share their free space.
     if now.disk - sum(run.size.disk for run in held) - ask.disk < limits.keep_disk:
         return "disk_in_use"
     if limits.max_load is not None:
@@ -298,13 +301,41 @@ class Room:
         )
         for name in ("waiting", "runs"):
             files.ensure_private_dir(self.folder / name, base=config.state)
-        self.limits = ceiling(config)
         self.runs = self.folder / "runs"
-        only_on = self.limits.only_on
-        self.services: Services = services or UserServices(
-            self.folder, cpu_ids(only_on)
-        )
-        self.read = read or partial(read_machine, only_on=only_on)
+        self.config, self.given = config, (services, read)
+        self.settle()
+
+    def settle(self) -> None:
+        """Read what this machine gives now. Whoever waits does it again before each decision."""
+        services, read = self.given
+        self.limits = ceiling(self.config)
+        # Where a run may be: where its caller is kept, and where this machine wants runs. Counted, started and
+        # measured on the same processors.
+        self.cpus = frozenset(os.sched_getaffinity(0))
+        if self.limits.only_on:
+            self.cpus &= cpu_ids(self.limits.only_on)
+        self.services: Services = services or UserServices(self.folder, self.cpus)
+        self.read = read or partial(read_machine, cpus=self.cpus)
+
+    def _possible(self, size: Size, cwd: Path) -> None:
+        """Refuse what this machine could never give, so that nobody waits for it."""
+        if not cwd.is_dir():
+            raise HarnessError("room_no_such_folder", paths=[cwd])
+        most = self.limits.size
+        if (
+            size.cores > most.cores
+            or size.memory > most.memory
+            or size.disk > most.disk
+        ):
+            raise HarnessError("room_too_large", detail={**most.shown()})
+        if size.cores > len(self.cpus):
+            # None at all when the caller and the machine exclude each other.
+            why = {"cores": size.cores, "processors": len(self.cpus)}
+            raise HarnessError("room_too_few_processors", detail=why)
+        disk = os.statvfs(cwd)
+        if size.disk + self.limits.keep_disk > disk.f_blocks * disk.f_frsize:
+            why = {"disk_gb": round(disk.f_blocks * disk.f_frsize / GIB, 2)}
+            raise HarnessError("room_disk_never_enough", detail=why)
 
     # --- the gate -------------------------------------------------------------------------------------------------
 
@@ -348,6 +379,7 @@ class Room:
         """Wait until no other project holds our starts, before anything of ours begins here. None means go on."""
         asked = time.monotonic()
         while True:
+            self.settle()
             with self._pause() as free:
                 if free:
                     return None
@@ -364,19 +396,22 @@ class Room:
 
         Each look is kept for two minutes, so a line that moves need not measure anew. None until one is a minute old.
         """
-        path, mark = (
-            self.folder / "looks",
-            [_BOOT.read_text().strip(), self.limits.only_on],
-        )
+        path, boot = self.folder / "looks", _BOOT.read_text().strip()
+        # Callers that are kept to different processors look at different ones.
+        mine = ",".join(map(str, sorted(self.cpus)))
+        every: dict[str, list[tuple[float, float]]] = {}
         try:
             kept = json.loads(path.read_text())
-            looks = kept["looks"] if kept["mark"] == mark else []
-        except OSError, ValueError, KeyError, TypeError:
-            looks = []
-        looks = [look for look in looks if 0 <= now.at - look[0] <= 120]
+            if kept["boot"] == boot:
+                for cpus, seen in kept["looks"].items():
+                    looks = [(float(at), float(idle)) for at, idle in seen]
+                    every[cpus] = [x for x in looks if 0 <= now.at - x[0] <= 120]
+        except OSError, ValueError, LookupError, TypeError, AttributeError:
+            every = {}
+        looks = every.setdefault(mine, [])
         if not looks or now.at - looks[-1][0] >= 5:
-            looks.append([now.at, now.idle])
-            row = {"mark": mark, "looks": looks}
+            looks.append((now.at, now.idle))
+            row = {"boot": boot, "looks": {k: v for k, v in every.items() if v}}
             files.atomic_write(path, json.dumps(row).encode())
         old = [look for look in looks if now.at - look[0] >= 60]
         return (now.idle - old[-1][1]) / (now.at - old[-1][0]) if old else None
@@ -441,19 +476,13 @@ class Room:
             raise HarnessError("room_label_invalid")
         if not (math.isfinite(limit) and limit > 0 and wait >= 0):
             raise HarnessError("room_time_invalid")
-        most = self.limits.size
-        if (
-            size.cores > most.cores
-            or size.memory > most.memory
-            or size.disk > most.disk
-        ):
-            raise HarnessError("room_too_large", detail={**most.shown()})
+        self._possible(size, cwd)
         stop = cancelled or threading.Event()
         if inside(self.services.place):
             return directly(argv, limit, cwd, env, stop)
         # The first look is taken on joining the line, so the front need not start by measuring.
         # Without a manager this also refuses at once, before anybody waits.
-        before = self.read(self.folder, self.services.runs())
+        before = self.read(cwd, self.services.runs())
         job = {
             "argv": list(argv),
             "cwd": str(cwd),
@@ -471,35 +500,15 @@ class Room:
                 with self._gate():
                     ahead = self._ahead(ticket)
                     if ahead is None:
-                        with self._pause() as free:
-                            if free:
-                                runs = self.services.runs()
-                                now = self.read(self.folder, runs)
-                                minute = (
-                                    self._minute(now) if self.limits.keep_idle else None
-                                )
-                                reason = obstacle(
-                                    size, self.limits, runs, before, now, minute
-                                )
-                                if now.at - before.at >= WINDOW_S:
-                                    before = now
-                                if not reason:
-                                    sweep(self.services, self.runs, runs)
-                                    started = begin(
-                                        self.services,
-                                        self.runs,
-                                        job,
-                                        size,
-                                        purpose,
-                                        label,
-                                        stop,
-                                    )
-                            else:
-                                reason = "paused"
+                        reason, before, started = self._front(
+                            job, size, purpose, label, stop, before
+                        )
                     else:
                         reason = "in_line"
                 if started is not None:
                     break
+                if stop.is_set():
+                    continue
                 left = asked + wait - time.monotonic()
                 if reason != "measuring" and left <= 0:
                     return Outcome("no_room", reason=reason, waited_s=elapsed(asked))
@@ -509,6 +518,37 @@ class Room:
                 else:
                     stop.wait(WINDOW_S if reason == "measuring" else min(1.0, left))
         return follow(self.services, self.runs, started, stop, waited=elapsed(asked))
+
+    def _front(
+        self,
+        job: Mapping[str, Any],
+        size: Size,
+        purpose: Purpose,
+        label: str,
+        stop: threading.Event,
+        before: Reading,
+    ) -> tuple[str, Reading, Started | None]:
+        """One decision of the first in line, under the gate: with what this machine says now, not when it began to wait."""
+        cwd, cpus = Path(job["cwd"]), self.cpus
+        self.settle()
+        self._possible(size, cwd)
+        with self._pause() as free:
+            if not free:
+                return "paused", before, None
+            runs = self.services.runs()
+            now = self.read(cwd, runs)
+            if self.cpus != cpus:
+                # The first look was at other processors.
+                return "measuring", now, None
+            minute = self._minute(now) if self.limits.keep_idle else None
+            reason = obstacle(size, self.limits, runs, before, now, minute)
+            if now.at - before.at >= WINDOW_S:
+                before = now
+            if reason:
+                return reason, before, None
+            sweep(self.services, self.runs, runs)
+            asked = (job, size, purpose, label, stop)
+            return "", before, begin(self.services, self.runs, *asked)
 
     def view(self) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""

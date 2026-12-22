@@ -444,8 +444,8 @@ def test_a_run_and_its_children_stay_on_their_processors(world: World) -> None:
 
 
 @real
-def test_a_run_stays_where_its_caller_is_kept(world: World) -> None:
-    """From its first moment on. As far as the setting of the machine allows, and by that where the two exclude each other."""
+def test_a_run_stays_where_it_is_told_from_its_first_moment(world: World) -> None:
+    """Told nothing, it is where its caller is kept. A service would not inherit that."""
     allowed, out = os.sched_getaffinity(0), world.folder / "where"
     if len(allowed) < 3:
         pytest.skip("this needs three processors")
@@ -461,16 +461,16 @@ def test_a_run_stays_where_its_caller_is_kept(world: World) -> None:
         said.append(ask("show", "--property=CPUAffinity", started.unit))
 
     try:
-        for kept, setting in (({one, two}, ()), ({one, two}, (two, three)), ({one}, (three,))):  # fmt: skip
-            world.services = UserServices(world.folder, frozenset(setting))
+        for kept, told in (({one, two}, ()), ({one, two}, (three,))):
             os.sched_setaffinity(0, kept)
+            world.services = UserServices(world.folder, frozenset(told))
             command = [sys.executable, "-c", f"{show};import time;time.sleep(.5)"]
             assert world.run(command, during=manager).exit_code == 0
     finally:
         os.sched_setaffinity(0, allowed)
-    assert out.read_text() == f"[{one}, {two}][{two}][{three}]"
-    names = [f"{one}-{two}" if two == one + 1 else f"{one} {two}", str(two), str(three)]
-    assert said == [f"CPUAffinity={name}\n" for name in names]
+    assert out.read_text() == f"[{one}, {two}][{three}]"
+    both = f"{one}-{two}" if two == one + 1 else f"{one} {two}"
+    assert said == [f"CPUAffinity={name}\n" for name in (both, str(three))]
 
 
 @real

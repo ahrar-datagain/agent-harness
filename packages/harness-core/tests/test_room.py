@@ -1,4 +1,4 @@
-"""Who may start, and what ends a run. The last part uses the real service manager of the user."""
+"""Who may start. The service manager here is a stand-in. The real one is in test_run_service.py."""
 
 import fcntl
 import os
@@ -22,6 +22,7 @@ from harness_core.room import Ceiling, Reading
 from harness_core.run_service import GIB, Outcome, Run, Size, UserServices, unheld
 
 ONE = Size(1, GIB, 0)
+ONE_CORE = "[room]\ncores = 1\nmemory_gb = 1\ndisk_gb = 1\n"
 SETTINGS = "[room]\ncores = 4\nmemory_gb = 8\ndisk_gb = 8\n"
 
 
@@ -38,7 +39,11 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPath
         size = 16 * GIB // asked("SC_PAGE_SIZE")
         return size if name == "SC_PHYS_PAGES" else asked(name)
 
+    def all_eight(_pid: int) -> set[int]:
+        return set(range(8))
+
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "sched_getaffinity", all_eight)
     monkeypatch.setattr(os, "sysconf", sixteen_gb)
     (tmp_path / "home/.config/agent-harness").mkdir(parents=True)
     found = paths.resolve()
@@ -90,6 +95,7 @@ class Stand:
         self.fixed: list[Run] = []
         self.order: list[str] = []
         self.peak = self.calls = 0
+        self.slow = 0.0
         self.forgotten: list[str] = []
 
     def runs(self) -> list[Run]:
@@ -106,6 +112,7 @@ class Stand:
         process = subprocess.Popen(
             [sys.executable, "-I", "-S", "-c", self.WORKER], stdin=subprocess.PIPE
         )
+        time.sleep(self.slow)
         with self.guard:
             run = held(size.cores, unit=unit, size=size, purpose=purpose, label=label)
             self.live[unit] = (run, process)
@@ -162,6 +169,19 @@ def test_a_machine_without_settings_gives_a_quarter(config: paths.HarnessPaths) 
         ("[room]\ncores = 1\ndisk_gb = 1\n", "memory_gb"),
         ("[room]\ncores = 1\nmemory_gb = 1\ndisk_gb = -1\n", "disk_gb"),
         (SETTINGS + "max_load = nan\n", "max_load"),
+        (SETTINGS + "max_load = inf\n", "max_load"),
+        (SETTINGS + "max_load = 3\n", "cores"),
+        (ONE_CORE.replace("disk_gb = 1", "disk_gb = 999999999"), "disk_gb"),
+        (ONE_CORE.replace("disk_gb = 1", "disk_gb = inf"), "disk_gb"),
+        (ONE_CORE.replace("memory_gb = 1", "memory_gb = 1e308"), "memory_gb"),
+        (ONE_CORE + "keep_free_disk_gb = 1e308\n", "keep_free_disk_gb"),
+        (ONE_CORE + "keep_free_memory_gb = -0.5\n", "keep_free_memory_gb"),
+        (ONE_CORE + 'pause_file = "/a\\u0000b"\n', "pause_file"),
+        (ONE_CORE + 'pause_file = "/a\\nb"\n', "pause_file"),
+        # Each of the two is possible, and both together never are.
+        (ONE_CORE + "keep_free_memory_gb = 15.5\n", "memory_gb"),
+        (ONE_CORE + "keep_idle_cores = 8\n", "cores"),
+        (ONE_CORE + 'only_on_cpus = "0"\nkeep_idle_cores = 1\n', "cores"),
         (SETTINGS + "core = 3\n", "unknown_setting"),
         (SETTINGS + 'pause_file = "pause"\n', "pause_file"),
         (SETTINGS + 'only_on_cpus = "0-2"\n', "only_on_cpus"),
@@ -174,7 +194,6 @@ def test_a_machine_without_settings_gives_a_quarter(config: paths.HarnessPaths) 
         (SETTINGS + "max_disk_wait = 0\n", "max_disk_wait"),
         (SETTINGS + "max_disk_wait = 101\n", "max_disk_wait"),
         ("room = 3\n", "room"),
-        ("[room\n", "file"),
     ],
 )
 def test_a_wrong_setting_is_refused_by_name(
@@ -186,12 +205,54 @@ def test_a_wrong_setting_is_refused_by_name(
     assert (err.value.code, err.value.detail["key"]) == ("room_settings_invalid", key)
 
 
+@pytest.mark.parametrize(
+    ("kept", "setting", "together"),
+    [
+        ({0, 1}, "", {0, 1}),
+        ({0, 1}, "1-2", {1}),
+        ({0}, "1-2", set[int]()),
+    ],
+)
+def test_a_run_is_measured_and_started_on_the_same_processors(
+    config: paths.HarnessPaths,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: set[int],
+    setting: str,
+    together: set[int],
+) -> None:
+    """Where the caller is kept and where the machine wants runs. What the two leave has to be enough."""
+
+    def affinity(_pid: int) -> set[int]:
+        return kept
+
+    monkeypatch.setattr(os, "sched_getaffinity", affinity)
+    settings(
+        config,
+        ONE_CORE.replace("cores = 1", "cores = 2")
+        + (f'only_on_cpus = "{setting}"\n' if setting else ""),
+    )
+    place = room.Room(config)
+    assert isinstance(place.services, UserServices)
+    assert place.cpus == together
+    if together:
+        assert place.services.cpus == together
+        assert place.read(place.folder, []).cpus == len(together)
+    stand = Stand()
+    place = room.Room(config, services=stand, read=quiet)
+    if len(together) < 2:
+        with pytest.raises(HarnessError) as error:
+            ask(place, size=Size(2, GIB, 0))
+        assert error.value.code == "room_too_few_processors"
+        assert error.value.detail == {"cores": 2, "processors": len(together)}
+        assert not stand.order
+
+
 def test_runs_can_be_kept_on_some_processors(config: paths.HarnessPaths) -> None:
     """Only their idle time counts then. The others may be idle or not."""
     settings(config, SETTINGS + 'only_on_cpus = "0,1-3"\n')
     place = room.Room(config)
     assert isinstance(place.services, UserServices)
-    assert place.services.only_on == {0, 1, 2, 3}
+    assert place.services.cpus == place.cpus == {0, 1, 2, 3}
     assert place.read(place.folder, []).cpus == 4
     stat = "cpu 0 0 0 70 7 0\ncpu0 0 0 0 10 1 0\ncpu1 0 0 0 20 2 0\ncpu10 0 0 0 40 4 0\nintr 5\n"
     assert room.idle_ticks(stat, frozenset()) == 77
@@ -339,6 +400,15 @@ def test_the_last_minute_is_known_from_what_others_saw(
     (config.state / "room/1/looks").write_text("{half")
     assert minute(1361, 1121) is None
     assert minute(1421, 1181) == 1
+    # Somebody who is kept to fewer processors looks at those, and does not disturb the others.
+    with monkeypatch.context() as kept:
+
+        def first(_pid: int) -> set[int]:
+            return {0}
+
+        kept.setattr(os, "sched_getaffinity", first)
+        assert minute(1421, 7) is None
+    assert minute(1422, 1182) == 1
     # After a restart the clock and the count begin again.
     boot = config.home / "boot"
     boot.write_text("another\n")
@@ -350,7 +420,7 @@ def test_both_limits_are_off_unless_set_and_are_passed_on(
     config: paths.HarnessPaths,
 ) -> None:
     assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (0, None)
-    settings(config, SETTINGS + "keep_idle_cores = 1.5\nmax_disk_wait = 10\n")
+    settings(config, ONE_CORE + "keep_idle_cores = 1.5\nmax_disk_wait = 10\n")
     assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (1.5, 10)
 
 
@@ -368,7 +438,7 @@ def test_a_limit_that_cannot_be_measured_is_refused(
 def test_a_caller_without_patience_does_not_wait_for_the_minute(
     config: paths.HarnessPaths,
 ) -> None:
-    settings(config, SETTINGS + "keep_idle_cores = 1\n")
+    settings(config, ONE_CORE + "keep_idle_cores = 1\n")
     stand = Stand()
     done = ask(room.Room(config, services=stand, read=quiet), wait=0.3)
     assert (done.outcome, done.reason) == ("no_room", "minute_unknown")
@@ -392,6 +462,27 @@ def test_many_callers_at_once_never_take_more_than_there_is(
     assert stand.peak == 4
     assert not list((place.folder / "waiting").iterdir())
     assert not list((place.folder / "runs").iterdir())
+
+
+def test_who_comes_while_another_starts_counts_it(config: paths.HarnessPaths) -> None:
+    """A release goes before a check in line. The gate keeps it from deciding at the same moment.
+
+    The lock of the pause would keep it out as well, but would call that a pause, and nobody asked for one.
+    """
+    stand = Stand()
+    stand.slow = 1.5  # Long enough for the other to look twice and to decide.
+    said: list[str] = []
+    place = room.Room(config, services=stand, read=quiet)
+    whole = Size(4, GIB, 0)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(ask, place, 2, size=whole, label="check")
+        wait_for(lambda: any(place.runs.iterdir()))
+        options: dict[str, Any] = {"size": whole, "label": "then"}
+        options |= {"purpose": "release", "tell": said.append}
+        then = pool.submit(ask, place, **options)
+        assert {job.result(20).outcome for job in (first, then)} == {"finished"}
+    assert stand.order == ["check", "then"] and stand.peak == 4
+    assert "cores_taken" in said and "paused" not in said
 
 
 def ticket(place: room.Room, name: str, *, living: bool) -> Generator[Path]:
@@ -498,6 +589,90 @@ def test_no_room_and_too_large_are_said_apart(config: paths.HarnessPaths) -> Non
     assert heard and not stand.order
     with pytest.raises(HarnessError, match="room_too_large"):
         ask(place, size=Size(5, GIB, 0))
+
+
+def test_the_disk_is_looked_at_where_the_work_is(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder of the room may lie on another file system. Each has its own free space and its own size."""
+    settings(
+        config,
+        ONE_CORE.replace("disk_gb = 1", "disk_gb = 50") + "keep_free_disk_gb = 10\n",
+    )
+    work, real = tmp_path / "work", os.statvfs
+    work.mkdir()
+    block = real(tmp_path).f_frsize
+    free, total = 5, 1000
+
+    def volumes(path: Any) -> Any:
+        if Path(path) != work:
+            return real(path)
+        whole = list(real(path))
+        whole[2], whole[4] = total * GIB // block, free * GIB // block
+        return os.statvfs_result(whole)
+
+    monkeypatch.setattr(os, "statvfs", volumes)
+    seen: list[float] = []
+
+    def read(folder: Path, runs: Sequence[Run]) -> Reading:
+        seen.append(room.read_machine(folder, runs).disk / GIB)
+        return replace(quiet(folder, runs), disk=int(seen[-1] * GIB))
+
+    stand = Stand()
+    place = room.Room(config, services=stand, read=read)
+    size = Size(1, GIB, GIB)
+    assert ask(place, size=size, cwd=work, wait=0.3).reason == "disk_in_use"
+    assert {round(gb) for gb in seen} == {free}
+    free = 20
+    assert ask(place, size=size, cwd=work).outcome == "finished"
+    total = 40
+    with pytest.raises(HarnessError, match="room_disk_never_enough"):
+        ask(place, size=Size(1, GIB, 35 * GIB), cwd=work)
+    with pytest.raises(HarnessError, match="room_no_such_folder"):
+        ask(place, cwd=tmp_path / "gone")
+
+
+@pytest.mark.parametrize("change", ["pause", "smaller", "broken", "processors"])
+def test_who_waits_goes_by_what_the_machine_says_now(
+    config: paths.HarnessPaths, change: str
+) -> None:
+    """The settings may be an hour older than the decision."""
+    settings(config, ONE_CORE.replace("cores = 1", "cores = 2"))
+    stand, stop = Stand(), threading.Event()
+    stand.fixed = [held(2)]
+    place = room.Room(config, services=stand, read=quiet)
+    pause = config.home / "another/pause"
+    pause.parent.mkdir()
+    said: list[str] = []
+    with pause.open("w") as other, ThreadPoolExecutor(1) as pool:
+        fcntl.flock(other, fcntl.LOCK_SH)
+        job = pool.submit(
+            ask, place, size=Size(2, GIB, 0), cancelled=stop, tell=said.append
+        )
+        wait_for(lambda: "cores_taken" in said)
+        two = ONE_CORE.replace("cores = 1", "cores = 2")
+        text = {
+            "pause": two + 'pause_file = "~/another/pause"\n',
+            "smaller": ONE_CORE,
+            "broken": "[rooom]\n",
+            "processors": two + 'only_on_cpus = "0-1"\n',
+        }[change]
+        config.host_toml.write_text(text)
+        stand.fixed = []
+        if change == "pause":
+            wait_for(lambda: "paused" in said)
+            stop.set()
+            assert job.result(10).outcome == "cancelled"
+        elif change == "processors":
+            # What was seen of the others says nothing about these two, so they are looked at first.
+            assert job.result(10).outcome == "finished"
+            assert said[-1] == "measuring" and len(stand.order) == 1
+            return
+        else:
+            code = "host_settings_invalid" if change == "broken" else "room_too_large"
+            with pytest.raises(HarnessError, match=code):
+                job.result(10)
+    assert not stand.order
 
 
 def test_a_caller_that_gives_up_leaves_the_line(config: paths.HarnessPaths) -> None:

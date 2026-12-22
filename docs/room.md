@@ -19,7 +19,7 @@ one it refuses with `room_no_manager` and starts nothing.
 | `--limit TIME` | required | The command is ended after this time. Write `90s`, `5m` or `1h`. |
 | `--cores N` | 1 | Processor cores. The command cannot use more. |
 | `--memory GB` | 2 | Memory for the command and all it starts. It is ended if it needs more. |
-| `--disk GB` | 1 | Disk space it will need. This is only counted, not enforced. |
+| `--disk GB` | 1 | Disk space it will need where it starts. **This is only counted, not enforced**: a command that writes more is not stopped. |
 | `--for` | `check` | `release` goes first, then `hand-in`, then `check`. Within one purpose, first come, first served. |
 | `--wait TIME` | `1h` | How long to wait for room. `0s` asks once. |
 | `--label TEXT` | none | Shown by `harness machines`. Every user of the machine can read it, so keep private names out. |
@@ -29,7 +29,8 @@ The command gets your folder, environment, file mode mask and the processors you
 are kept to, for example by `taskset`. It gets no input.
 Its output goes where yours goes. A command that calls `harness run` again
 keeps the room it has, under its own time limit. When that inner run is over,
-everything it started is ended, as with any other run.
+everything it started is ended, as with any other run. Only if the inner
+`harness run` itself is killed does the outer run end what is left of it.
 
 ## How it ends
 
@@ -61,7 +62,7 @@ Change that in `host.toml` in the user's harness config folder
 cores = 12
 memory_gb = 48
 disk_gb = 100
-max_load = 28              # optional: no start that would go beyond this load
+max_load = 28              # optional: no start that would go beyond this load; not less than `cores`
 keep_idle_cores = 4        # optional: leave this many cores idle, on average over the last minute
 max_disk_wait = 10         # optional: no start while somebody waits for the disk in more than 10 % of the last minute
 keep_free_memory_gb = 26   # optional: always leave this much to others
@@ -76,7 +77,17 @@ right now. A run counts with its full size from its start to the end of its
 last process. That errs on the full side. A run that needs many cores waits
 at the front of its line until enough others are through.
 
-With `only_on_cpus`, idle cores are counted only among those.
+**Processors.** A run stays on the processors its caller is kept to, and with
+`only_on_cpus` on those that are in both. Idle cores are counted on the same
+ones. If they are fewer than `--cores`, the run is refused and does not wait.
+
+**Disk.** Free space is read on the file system of the folder the command starts
+in. What all runs together asked for is taken off it. Space that a command needs
+somewhere else, for example in `/tmp`, is not looked at.
+
+**The settings are read again before every decision.** A change also holds for
+those who wait already. One of them that asks for more than the new limit is
+refused. Runs that have started keep what they have.
 
 **Which limit to set** when another project shares the machine: a run gives way to
 other work on the processors but not on the disk, so `max_disk_wait` protects
@@ -85,7 +96,11 @@ counts both at once, and says less about which of the two is short. With
 `keep_idle_cores`, the first run after a quiet time waits up to a minute, until
 there is a minute to look at.
 
-A wrong setting stops every start with `room_settings_invalid`.
+A wrong setting stops every start with `room_settings_invalid`. That includes
+settings that are possible one by one and never together, such as `memory_gb`
+plus `keep_free_memory_gb` beyond what the machine has: a run of the full size
+would wait for ever. The file may hold only parts that the harness knows, so a
+misspelled `[rooom]` stops every start too. It does not mean the defaults.
 
 ## Let another project go first
 
@@ -203,7 +218,12 @@ Know these limits:
 | --- | --- |
 | `room_no_manager` | Check `systemctl --user status`. In a service or container, set `XDG_RUNTIME_DIR`. |
 | `room_too_large` | Ask for no more than the shown limit, or let the machine's owner raise it. |
-| `room_settings_invalid` | Correct the named setting in `host.toml`. |
+| `room_too_few_processors` | You are kept to fewer processors than you ask for. Ask for fewer cores, or start it without `taskset`. With `processors=0`, `only_on_cpus` and your own processors exclude each other. |
+| `room_disk_never_enough` | The whole file system is smaller than what you ask for plus `keep_free_disk_gb`. Start it in a folder on a larger one. |
+| `room_no_such_folder` | The folder to start in is gone. |
+| `room_no_inner_run` | A run inside a run could not get a group of its own. Call the command itself there, without `harness run`. The outer run holds it. |
+| `room_settings_invalid` | Correct the named setting in `host.toml`. With `reason=never_met`, `with` names the other setting it cannot go together with. |
+| `host_settings_invalid` | `host.toml` has a part that nobody knows (`known` lists them), or is not TOML. |
 | `room_pause_unreadable` | Correct the pause file or its folder. |
 | `room_run_unreadable` | A run was started by another version of the harness. Wait for it to end. |
 | `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |

@@ -8,10 +8,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import content, paths, telemetry
+from harness_core import content, host, paths, telemetry
 from harness_core.actor import current_actor
 from harness_core.errors import HarnessError
-from harness_core.room import host_settings
 from harness_core.run_service import Outcome
 from harness_core.trip import Machine
 
@@ -37,7 +36,7 @@ _SSH: Final = (
 
 def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
     """Read every `[machines.NAME]` in host.toml. A wrong one is refused by name."""
-    found = host_settings(config).get("machines", {})
+    found = host.settings(config).get("machines", {})
     if not isinstance(found, dict):
         raise HarnessError("machine_settings_invalid", detail={"key": "machines"})
     machines = cast(dict[str, Any], found)
@@ -47,11 +46,15 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         values = cast(dict[str, Any], row)
         wrong = values.keys() ^ {*_TEXTS, "checkouts"}
         wrong |= {
-            key for key in _TEXTS if type(values.get(key)) is not str or not values[key]
+            key
+            for key in _TEXTS
+            if type(values.get(key)) is not str
+            or not values[key]
+            or not values[key].isprintable()
         }
         folders = values.get("checkouts")
         if not isinstance(folders, list) or not all(
-            type(item) is str and item.startswith(("/", "~/"))
+            type(item) is str and item.startswith(("/", "~/")) and item.isprintable()
             for item in cast(list[object], folders)
         ):
             wrong.add("checkouts")

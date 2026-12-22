@@ -129,8 +129,9 @@ class Services(Protocol):
 class UserServices:
     """The one user service manager. No answer from it means that no run can be held, so none is started."""
 
-    def __init__(self, folder: Path, only_on: frozenset[int] = frozenset()) -> None:
-        self.only_on = only_on
+    def __init__(self, folder: Path, cpus: frozenset[int] = frozenset()) -> None:
+        """A service does not inherit where its caller is kept, for example by taskset. So it is told `cpus`."""
+        self.cpus = cpus or frozenset(os.sched_getaffinity(0))
         # Each state folder is a room of its own. A test with a throwaway home never meets the real one.
         self.place = hashlib.sha256(os.fsencode(folder)).hexdigest()[:8]
         self.env = {
@@ -191,12 +192,9 @@ class UserServices:
             "for": purpose,
             "label": label,
         }
-        # A service does not inherit where its caller is kept, for example by taskset. The machine's own setting wins.
-        kept = os.sched_getaffinity(0)
-        cpus = (self.only_on & kept) or self.only_on or kept
         settings: dict[str, object] = {
             # AllowedCPUs= is accepted and does nothing: a user's manager has no say over that controller.
-            "CPUAffinity": ",".join(map(str, sorted(cpus))),
+            "CPUAffinity": ",".join(map(str, sorted(self.cpus))),
             "KillMode": "control-group",
             # A run inside this one makes a group of its own in there.
             "Delegate": "yes",
