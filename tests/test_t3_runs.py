@@ -883,3 +883,54 @@ def test_failed_sync_statement_counts(
     # Fresh (68), steady (57), one-time STRICT ALTER TABLE upgrade (+2 SQLite
     # trace events: ALTER + internal quick_check -> 59), later code-set change (57).
     assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (68, 57, 59, 57)
+
+
+def test_ready_requires_current_stop_rules(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import selection
+    from harness_core.errors import HarnessError
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
+    # Missing store keeps its existing behavior (None for advice, selection_missing for others).
+    assert selection.read_evidence("writer") is None
+    with pytest.raises(HarnessError, match="selection_missing"):
+        selection.report()
+    with pytest.raises(HarnessError, match="selection_missing"):
+        selection.handback("t", clean=True, kind="writer")
+
+    # Populate a store, then strip stop_rules to simulate the pre-a1c4faf schema.
+    assert not selection.sync()["more"]
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("ALTER TABLE state DROP COLUMN stop_rules")
+        db.commit()
+
+    for call in (
+        lambda: selection.read_evidence("writer"),
+        lambda: selection.report(),
+        lambda: selection.choice("t", kind="writer", recommended="local/chosen"),
+        lambda: selection.handback("t", clean=True, kind="writer"),
+        lambda: selection.outcome("t", verdict="helpful", cause="model"),
+        lambda: selection.read_unit_runs({"t"}, set()),
+    ):
+        with pytest.raises(HarnessError, match="selection_sync_pending"):
+            call()
+
+    # After sync, stop_rules matches and every caller succeeds.
+    assert not selection.sync()["more"]
+    assert selection.read_evidence("writer") is not None
+    assert selection.report()["source"] == "ok"
+    assert selection.handback("t", clean=True, kind="writer") == "r"
+
+    # A stale or pending:<rules> marker with pending=0 (e.g. code-set change or
+    # older build clearing pending) also refuses until synced.
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute(
+            "UPDATE state SET pending=0, stop_rules=?",
+            (f"pending:{t3_runs.stop_rules_version()}",),
+        )
+        db.commit()
+    with pytest.raises(HarnessError, match="selection_sync_pending"):
+        selection.read_evidence("writer")
+    assert not selection.sync()["more"]
+    assert selection.read_evidence("writer") is not None

@@ -6,9 +6,9 @@ one page for reused row IDs and refresh unfinished runs and the last 24 hours
 of completions by run ID. A later change to an older completion can be missed.
 When the harness adds a known stop code, `sync` also rechecks stored failed
 runs marked `other` in bounded pages until drained. If an older build runs
-`sync` on the same store after a newer build finishes, rows it writes inside
-its window can revert to `other` until they leave the 14-day window or the next
-code-set change triggers another recheck.
+`sync` on the same store after a newer build finishes, running `harness roster
+sync` again with the newer build repairs what the older build put back to
+`other`.
 If the host database is replaced, use a separate harness state directory.
 There is no background job. Advice reads only committed evidence.
 

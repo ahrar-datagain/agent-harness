@@ -786,3 +786,157 @@ def test_advise_prints_synced_cyber_policy_stops_and_waits_for_recheck(
         assert harness_cli.main(["roster", "advise", "--kind", "review"]) == 0
     done_text = capsys.readouterr().out
     assert "content_filter 3/5" in done_text
+
+
+def test_unrechecked_store_refuses_advise_report_and_handback_until_synced(
+    review_catalog: Path,
+    local: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: Capture,
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    provider(review_catalog, "codex", ["gpt-1-astra"], [])
+    provider(review_catalog, "claudeAgent", ["claude-opus-5-6", "claude-fable-5-2"], [])
+    provider(review_catalog, "antigravity", ["gemini-4-neon"], [])
+
+    host = review_catalog / "userdata" / "statev2.sqlite"
+    old_req = (NOW - timedelta(days=3)).isoformat()
+    old_done = (NOW - timedelta(days=3) + timedelta(minutes=1)).isoformat()
+    mid_req = (NOW - timedelta(days=2)).isoformat()
+    mid_done = (NOW - timedelta(days=2) + timedelta(minutes=1)).isoformat()
+    payload = json.dumps(
+        {
+            "startedAt": old_req,
+            "activeAttemptId": "a",
+            "modelSelection": {"instanceId": "codex", "model": "gpt-1-astra"},
+        }
+    )
+    with closing(sqlite3.connect(host)) as db:
+        db.executescript("""
+        CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY);
+        INSERT INTO effect_sql_migrations VALUES(169);
+        CREATE TABLE orchestration_v2_projection_runs(
+         run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT,
+         requested_at TEXT, completed_at TEXT, payload_json TEXT);
+        CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx
+         ON orchestration_v2_projection_runs(thread_id,ordinal);
+        CREATE TABLE orchestration_v2_projection_provider_turns(
+         thread_id TEXT, run_attempt_id TEXT, ordinal INTEGER, payload_json TEXT);
+        CREATE INDEX orchestration_v2_projection_provider_turns_attempt_idx
+         ON orchestration_v2_projection_provider_turns(run_attempt_id);
+        CREATE TABLE orchestration_v2_projection_threads(
+         thread_id TEXT PRIMARY KEY, project_id TEXT, payload_json TEXT);
+        INSERT INTO orchestration_v2_projection_threads VALUES('t','opaque','{}');
+        CREATE TABLE orchestration_v2_projection_turn_items(
+         thread_id TEXT, run_id TEXT, node_id TEXT, type TEXT, status TEXT,
+         updated_at TEXT, ordinal INTEGER, turn_item_id TEXT, payload_json TEXT);
+        CREATE INDEX orchestration_v2_projection_turn_items_failed_error_idx
+         ON orchestration_v2_projection_turn_items
+         (thread_id,run_id,node_id,updated_at DESC,ordinal DESC,turn_item_id DESC)
+         WHERE type='error' AND status='failed';
+        INSERT INTO orchestration_v2_projection_provider_turns
+         VALUES('t','a',1,'{"model":"gpt-1-astra"}');
+        """)
+        for idx in range(1, 4):
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_runs VALUES (?,'t',?,'failed',?,?,?)",
+                (f"c{idx}", idx, old_req, old_done, payload),
+            )
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items VALUES ('t',?,NULL,'error','failed','1',1,?,?)",
+                (
+                    f"c{idx}",
+                    f"e{idx}",
+                    json.dumps(
+                        {"failure": {"class": "provider_error", "code": "cyberPolicy"}}
+                    ),
+                ),
+            )
+        for idx in range(4, 6):
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_runs VALUES (?,'t',?,'completed',?,?,?)",
+                (f"ok{idx}", idx, mid_req, mid_done, payload),
+            )
+        db.commit()
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp())
+    assert not selection.sync(size=20)["more"]
+    # Simulate a store filled by the build before stop_rules existed and never
+    # refreshed with the new build: pending=0, cyberPolicy runs stored as 'other'.
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("UPDATE runs SET stop_class='other' WHERE status='failed'")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(state)")}
+        if "stop_rules" in cols:
+            db.execute("ALTER TABLE state DROP COLUMN stop_rules")
+        db.commit()
+
+    # Before sync: advise must not print content_filter 0/5; report & handback refuse.
+    before_advise = run(capsys, "advise", "--kind", "review")
+    assert before_advise["local_evidence"] == "not available"
+    assert any(
+        "sync pending" in w and "Run harness roster sync." in w
+        for w in before_advise["warnings"]
+    )
+    assert all(c["local_evidence"] is None for c in before_advise["candidates"])
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=NOW)):
+        assert harness_cli.main(["roster", "advise", "--kind", "review"]) == 0
+    advise_before_text = capsys.readouterr().out
+    assert (
+        "sync pending" in advise_before_text
+        and "Run harness roster sync." in advise_before_text
+        and "content_filter" not in advise_before_text
+    )
+
+    assert harness_cli.main(["roster", "report"]) == 1
+    report_before_text = capsys.readouterr().out
+    assert (
+        "selection_sync_pending" in report_before_text
+        and "Run harness roster sync." in report_before_text
+    )
+
+    assert (
+        harness_cli.main(
+            ["roster", "handback", "t", "--clean", "yes", "--kind", "review"]
+        )
+        == 1
+    )
+    handback_before_text = capsys.readouterr().out
+    assert (
+        "selection_sync_pending" in handback_before_text
+        and "Run harness roster sync." in handback_before_text
+    )
+
+    # Run the printed command through the real CLI.
+    assert harness_cli.main(["roster", "sync"]) == 0
+    capsys.readouterr()
+
+    # After sync: advise prints content_filter 3/5; handback and report succeed.
+    after_advise = run(capsys, "advise", "--kind", "review")
+    assert after_advise["local_evidence"] == "available"
+    codex = next(
+        c for c in after_advise["candidates"] if c["selector"] == "codex/gpt-astra"
+    )
+    assert codex["local_evidence"]["operations"]["content_filter"] == {
+        "count": 3,
+        "sample_size": 5,
+    }
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=NOW)):
+        assert harness_cli.main(["roster", "advise", "--kind", "review"]) == 0
+    assert "content_filter 3/5" in capsys.readouterr().out
+
+    assert (
+        harness_cli.main(
+            ["roster", "handback", "t", "--clean", "yes", "--kind", "review"]
+        )
+        == 0
+    )
+    assert "Recorded for run ok5" in capsys.readouterr().out
+
+    assert harness_cli.main(["roster", "report"]) == 0
+    report_after_text = capsys.readouterr().out
+    assert (
+        "codex/gpt-astra" in report_after_text
+        and "first clean 1/1" in report_after_text
+    )

@@ -338,7 +338,12 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
 
 def _ready(db: sqlite3.Connection) -> sqlite3.Row:
     state = db.execute("SELECT * FROM state").fetchone()
-    if state is None or state["pending"]:
+    if (
+        state is None
+        or state["pending"]
+        or "stop_rules" not in state.keys()
+        or state["stop_rules"] != t3_runs.stop_rules_version()
+    ):
         raise HarnessError("selection_sync_pending")
     return state
 

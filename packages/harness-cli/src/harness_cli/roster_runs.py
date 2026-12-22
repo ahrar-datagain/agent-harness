@@ -145,6 +145,8 @@ def run(argv: Sequence[str]) -> int:
         result = {"error": exc.code}
         if args.action in ("sync", "report"):
             result["source"] = t3_runs.status()
+        if exc.code == "selection_sync_pending":
+            result["hint"] = "Run harness roster sync."
         print(json.dumps(result) if args.json else " · ".join(result.values()))
         return 1
     if args.json:

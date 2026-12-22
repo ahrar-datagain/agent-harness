@@ -450,7 +450,7 @@ def stores(root: Path) -> None:
         path.chmod(0o600)
         db.executescript("""
         PRAGMA user_version=1;
-        CREATE TABLE state(host TEXT,salt BLOB,pending INTEGER,synced REAL);
+        CREATE TABLE state(host TEXT,salt BLOB,pending INTEGER,synced REAL,stop_rules TEXT);
         CREATE TABLE runs(run_id TEXT PRIMARY KEY,thread_id TEXT,ordinal INTEGER,instance TEXT,line TEXT,status TEXT,
              requested_at REAL,started_at REAL,completed_at REAL,verify_clean INTEGER);
         CREATE INDEX adjacent ON runs(thread_id,ordinal);
@@ -464,7 +464,8 @@ def stores(root: Path) -> None:
         db.execute("ALTER TABLE runs ADD COLUMN workspace_hash TEXT")
         db.execute("UPDATE runs SET workspace_hash='first-scope'")
         db.execute(
-            "INSERT INTO state VALUES(?,?,0,100)", (t3_runs.source_id(salt), salt)
+            "INSERT INTO state VALUES(?,?,0,100,?)",
+            (t3_runs.source_id(salt), salt, t3_runs.stop_rules_version()),
         )
         db.execute(
             "INSERT INTO run_facts VALUES('verify',?,'earlier',NULL)",
