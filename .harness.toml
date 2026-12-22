@@ -29,8 +29,10 @@ line = "gemini-neon"
 effort = "xhigh"
 
 [verify.mappings]
-"packages/harness-cli/src/harness_cli/candidate.py" = ["tests/test_candidate.py"]
-"packages/harness-core/src/harness_core/candidate.py" = ["tests/test_candidate.py"]
+"packages/harness-cli/src/harness_cli/candidate.py" = ["tests/test_candidate.py", "tests/test_candidate_results.py"]
+"packages/harness-core/src/harness_core/candidate.py" = ["tests/test_candidate.py", "tests/test_candidate_results.py"]
+"packages/harness-core/src/harness_core/candidate_github.py" = ["tests/test_candidate_results.py"]
+"packages/harness-core/src/harness_core/candidate_results.py" = ["tests/test_candidate_results.py"]
 "packages/harness-core/src/harness_core/candidate_store.py" = ["tests/test_candidate.py"]
 "packages/harness-core/src/harness_core/land.py" = [
   "tests/test_harness_v2.py",

@@ -74,3 +74,53 @@ status reports an interrupted update. A live lock names its holder. Retry
 after release or expiry. A mismatched ref or unreadable record needs
 inspection and is never silently replaced. Never delete a writer's branch
 or worktree to repair a candidate.
+## Attach the results of a trial
+
+A check request records the intended commits. It never pushes, opens a pull
+request or starts a workflow. The lead sends those exact commits through the
+usual GitHub gate. Run these commands in the same workspace.
+
+```sh
+harness candidate check release
+harness candidate record REQUEST --github RUN_ID --attempt 1
+harness candidate record REQUEST
+harness candidate status --json
+```
+
+Replace REQUEST with the ID from the first command and RUN_ID with the numeric
+Actions run ID. In a workspace of siblings, add `--repo NAME` to each record
+command and supply each repository's run. Repeat with the new attempt number
+after a rerun. Omitting both numbers refreshes the latest recorded run and
+attempt for those commits in that repository. The command uses the GitHub CLI
+in the owning checkout. The result belongs to that repository and exact head.
+A record command returns 3 for a non-passing or superseded attempt. Status is
+an inspection command. Read the release verdict before relying on a result.
+
+Use `check testing` for the line that includes held work. A result counts
+for both purposes when all repository tips, tracked settings and required
+checks agree. Moving any sibling to another commit changes the combination.
+A check cannot lift a hold. Status starts with the release result and points
+to the recorded evidence. An absent result leaves that member unchecked.
+A changed required list makes an earlier verdict stale.
+
+GitHub's branch rules supply required check names and any application
+restrictions. Every required job must finish successfully on the same
+attempt. A skipped required check cannot count. If the list is unavailable
+or empty, all jobs count. At least one must succeed, and the rest must
+succeed or be skipped. Skips are shown. The job that reconciles the pytest
+parts already checks that each collected test reported exactly once.
+The reader uses GitHub job conclusions. It reads logs only after failure
+to identify test cases. Missing logs leave a failure red.
+
+To identify a previously recorded failure for the next few days, use the
+failure ID and the request that demonstrates it.
+
+```sh
+harness candidate known FAILURE --from REQUEST --owner writer-a --until YYYY-MM-DD
+```
+
+Add `--repo NAME` for sibling workspaces. The label expires at the start of
+that UTC date, at most seven days away, or on the first subsequent comparable
+passing run. It applies to the same repository, workflow, check set, settings
+and failure signature. A different failure stays new. Labels never waive
+failures. Only GitHub Actions results are supported.

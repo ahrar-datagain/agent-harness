@@ -12,6 +12,7 @@ from secrets import token_hex
 from tempfile import TemporaryDirectory
 
 from harness_core import (
+    candidate_results,
     land,
     merge_preview,
     parity,
@@ -345,21 +346,9 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
     }
 
 
-def run(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    action: str,
-    *,
-    unit: str = "",
-    owner: str = "",
-    sources: Sequence[str] = (),
-    reason: str = "",
-    again: bool = False,
-    rechain: bool = False,
-    expected: str = "",
-    before_replace: Callable[[str], None] | None = None,
-) -> Row:
+def locate(
+    config: paths.HarnessPaths, workspace: Path
+) -> tuple[Store, dict[str, Path]]:
     here = parity.checked_workspace(workspace)
     ws = parity.checked_workspace(radar.canonical_workspace(here))
     workspace_policy.validate(ws)
@@ -381,8 +370,27 @@ def run(
         for key, repo in local.items()
     ):
         raise HarnessError("candidate_repository_ambiguous")
-    store = Store(config, ws, repos)
-    writing = action not in ("status", "preview")
+    return Store(config, ws, repos), local
+
+
+def run(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    action: str,
+    *,
+    unit: str = "",
+    owner: str = "",
+    sources: Sequence[str] = (),
+    reason: str = "",
+    again: bool = False,
+    rechain: bool = False,
+    expected: str = "",
+    before_replace: Callable[[str], None] | None = None,
+) -> Row:
+    store, local = locate(config, workspace)
+    ws, repos = store.workspace, store.repos
+    writing = action not in ("status", "preview", "check")
     with store.writing(actor) if writing else nullcontext():
         raw, current, discard = store.read()
         if discard:
@@ -399,14 +407,29 @@ def run(
         if expected and expected != old.generation:
             raise HarnessError("candidate_changed")
         moved = lines != old.lines or bases != old.base
-        if moved and action != "refresh" and (not expected or action == "status"):
+        if (
+            moved
+            and action != "refresh"
+            and (not expected or action in ("status", "check"))
+        ):
             raise work.LocalRefusal(
                 "candidate_base_moved",
                 "The published line moved. Run harness candidate refresh. "
                 f"If it conflicts, correct the source and retry with --expect {old.generation}.",
             )
+        if action == "check":
+            return candidate_results.begin(store, _answer(old), unit)
         if action == "status":
-            return _answer(old)
+            answer = _answer(old)
+            if checks := candidate_results.status(store, answer):
+                if store.read()[0] != raw:
+                    raise HarnessError("candidate_changed")
+                answer["checks"] = checks
+                for label, results in checks.items():
+                    answer[label + "_state"] = candidate_results.overall(
+                        results, answer[label]
+                    )
+            return answer
         # A writer must be able to fix a conflict caused by the new base. Require
         # the previous generation explicitly before combining a change and refresh.
         active = (
