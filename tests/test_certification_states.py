@@ -6549,9 +6549,29 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     me.prove(wid, run, ["AC-1", "AC-2"])
     _as_the_installed_build_ran_it(me.cfg, me.ws, run)
     said = me.types(3, "work", "done", wid, "--keep-resources")
-    me.follow(_one(said, "  - AC-1:", "recorded before runs said"), wid, **LISTED)
-    # What the matcher says on the screen names a command too.
-    me.follow(_one(said, "    AC-1: ", "Run harness"), wid, **LISTED)
+    line = _one(said, "  - AC-1:", "recorded before runs said")
+    # That says all of it, so the proof check's own sentence is not printed as well.
+    assert not [line for line in said if line.startswith("    AC-")]
+    me.follow(line, wid, **LISTED)
+    me.types(0, "work", "done", wid, "--keep-resources")
+
+    # Where only the proof check knows which file it is, it is still named, once.
+    wid = me.item(["a.txt", "sub/b.txt"])
+    run = me.ran(["a.txt", "sub/b.txt"])
+    me.prove(wid, run)
+    with receipts.open_db(me.cfg, me.ws, write=True) as db:
+        unmatched = {"version": 1, "scope": "unbound", "reason": "mismatch"}
+        db.execute(
+            "UPDATE receipts SET proof_plan_json = ? WHERE receipt_id = ?",
+            (json.dumps({**unmatched, "paths": ["sub/b.txt"], "path_count": 1}), run),
+        )
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    line = _one(said, "    AC-1: ", "could not match 'sub/b.txt'", "Run harness")
+    assert "sub/b.txt" not in _one(said, "  - AC-1:", "cannot be matched to the tree")
+    me.follow(line, wid)
+    said = me.types(1, "work", "prove", wid, "--ac", "AC-1", "--receipt", run)
+    line = _one(said, "cannot be matched to the tree", "could not match 'sub/b.txt'")
+    me.follow(line, wid)
     me.types(0, "work", "done", wid, "--keep-resources")
 
     # A run of one of the item's two files, said by that run and by the close.
@@ -6587,8 +6607,13 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     assert f"work done ({wid}): OK [CLOSED-UNVERIFIED]" in said[0]
     line = _one(said, "  - AC-1:", "no longer counts: a later run that was given")
     assert "harness work verify" not in "\n".join(said)
+    assert not [line for line in said if line.startswith("    AC-")]
     me.follow(line, wid)
-    me.follow(_one(said, "    AC-1: ", "Run harness"), wid)
+    # Attaching that run again is refused in one sentence.
+    said = me.types(1, "work", "prove", wid, "--ac", "AC-1", "--receipt", run)
+    line = _one(said, "no longer counts: a later run that was given")
+    assert line.count("harness verify") == 1
+    me.follow(line, wid)
 
 
 def _follow_what_is_said_about_a_run_under_other_criteria(me: _Person) -> None:

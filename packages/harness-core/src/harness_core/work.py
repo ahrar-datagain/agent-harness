@@ -5810,7 +5810,7 @@ def record_proof_attempt(
                     f"verification receipt {clean_ref} is a failed run. Run {again}."
                     if reason == "failed"
                     else f"{_no_proof(again, reason, rc)}"
-                    f" {_proof_said(run, reason, rc)['message']}"
+                    f" {_proof_said(run, reason, rc)['message']}".rstrip()
                 )
                 raise LocalRefusal(
                     "verification_receipt_invalid",
@@ -6191,15 +6191,24 @@ def _files_not_tested(
     )
 
 
+# The matcher's answers whose sentence names files that no reason names: what a run read
+# or lay among, and not only the paths it was given.
+_NAMES_WHAT_WAS_READ: Final = frozenset(
+    {proof_plan.LOCAL, proof_plan.UNBOUND, proof_plan.GIT_UNAVAILABLE}
+)
+
+
 def _proof_said(run: str, answer: str, rc: Mapping[str, Any]) -> dict[str, Any]:
     """The matcher's own description of one receipt, for the person at the command line.
 
-    It can name paths of the checkout, so it stays in what the command prints.
+    It can name paths of the checkout, so it stays in what the command prints. Its
+    sentence is there only where it names files that the reason (`_no_proof`) cannot
+    name. For every other answer the reason says all of it already.
     """
-    return {
-        **proof_plan.describe(answer, dict(rc), command=run),
-        "receipt_id": str(rc["receipt_id"]),
-    }
+    said = proof_plan.describe(answer, dict(rc), command=run)
+    if answer not in _NAMES_WHAT_WAS_READ:
+        said["message"] = ""
+    return {**said, "receipt_id": str(rc["receipt_id"])}
 
 
 def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
