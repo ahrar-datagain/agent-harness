@@ -6,7 +6,7 @@ import argparse
 import json
 import shlex
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -1348,6 +1348,19 @@ def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
     return "This work item is closed, so the command did not run.", ways
 
 
+def _print_proof(res: Mapping[str, Any]) -> None:
+    """What the proof matcher says about a criterion's receipt, where it has something to say.
+
+    These lines can name paths of this checkout. They are printed here and are in no
+    reason, record or ticket.
+    """
+    decision = cast(dict[str, Any], res.get("decision") or {})
+    told = cast(dict[str, dict[str, Any]], decision.get("verification_proof") or {})
+    for code, row in told.items():
+        if row.get("code") and row.get("message"):
+            print(f"    {code}: {row['message']}")
+
+
 def _refusal_object(code: str, hint: str, **commands: object) -> str:
     """A refusal for `--json`: `ok`, `code` and `hint` whatever the action, and the way on as a
     command or commands where there is one to give."""
@@ -1393,6 +1406,9 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         elif exc.code in ("invalid_landed_sha", "ambiguous_landed_sha"):
             hint = work.landing_remedy(exc)
             print(_refusal_object(exc.code, hint) if as_json else hint)
+        elif isinstance(exc, work.LocalRefusal):
+            # Its sentence can name paths of this checkout: it is printed, never recorded.
+            print(_refusal_object(exc.code, exc.said) if as_json else exc.said)
         raise
 
 
@@ -2373,6 +2389,7 @@ def _run_work(
                     blk_reasons = list(cast(list[str], dec.get("reasons", [])))
                 for reason in blk_reasons:
                     print(f"  - {reason}")
+                _print_proof(res)
             else:
                 rel = res["released"]
                 tr = (
@@ -2399,6 +2416,7 @@ def _run_work(
                 )
                 for reason in lacks:
                     print(f"  - {reason}")
+                _print_proof(res)
                 _print_ticket_warnings(res)
         return 0 if res.get("ok", True) else 3
 

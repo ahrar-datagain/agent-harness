@@ -1,7 +1,9 @@
 """Certified is proof, an independent evaluation of the item's files and, where asked, a deployment. Less has its own name."""
 
+import dataclasses
 import hashlib
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -22,7 +24,6 @@ from harness_core import (
     receipts,
     ui_proof,
     verify,
-    verify_policy,
     work,
 )
 from harness_core.errors import HarnessError
@@ -87,7 +88,9 @@ def group(tmp_path: Path) -> Path:
     # A file whose name is the start of another's, to tell a path from a prefix.
     (api / "a").write_text("content")
     (api / "common.py").write_text("def test_local():\n    assert True\n")
-    _git(api, "add", "--", "a.txt", "a", "common.py")
+    # A run of the test leaves nothing behind in the repository.
+    (api / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
+    _git(api, "add", "--", "a.txt", "a", "common.py", "pytest.ini")
     _git(api, "commit", "-qm", "base")
     # The runner is this interpreter's environment, kept out of the tree.
     (api / ".venv").symlink_to(sys.prefix, target_is_directory=True)
@@ -132,34 +135,12 @@ def _proved(
         allow_cross_thread=contract_by is not None,
         now=now,
     )
-    plans, _ = verify.plan_tests(
-        group, verify.group_by_repo(group, TARGET), verify_policy.load(group)
-    )
-    ran = receipts.save_receipt(
-        cfg,
-        group,
-        owner,
-        fingerprint=receipts.compute_tree_fingerprint(group, TARGET),
-        targets=TARGET,
-        sensor_findings=[],
-        steps=[
-            {
-                "name": plan.name,
-                "repo": plan.label,
-                "status": "passed",
-                "ok": True,
-                "plan_hash": plan.signature,
-                "command": [*plan.command, *plan.tests],
-                "duration_ms": 1.0,
-            }
-            for batch in plans.values()
-            for plan in batch
-        ],
-        ok=True,
-        duration_ms=1.0,
-        run_tests=True,
-        now=now,
-    )
+    # A real run of the mapped test, as `harness verify` makes it: the proof matcher
+    # reads what the run recorded about the tree and the tests it read.
+    ran = verify.verify_changed(
+        cfg, group, owner, TARGET, use_cache=False, retry_flaky=False
+    )["receipt"]
+    assert ran["ok"] and ran["run_tests"], ran["steps"]
     work.record_proof_attempt(
         cfg,
         group,
@@ -512,9 +493,78 @@ def test_an_item_that_names_no_files_is_covered_by_no_review(
     assert decided["ok"] and _state(decided) == "verified"
     assert _why(decided) == [
         "evaluation_does_not_cover: this item names no files, so no code review can be"
-        " shown to cover it. Record them with `harness work verify <paths>`, then ask"
-        " for a code review of them: `harness consult <paths>`."
+        f" shown to cover it. Record them with `harness work verify {wid} --files"
+        " <paths>`, then ask for a code review of them: `harness consult <paths>`."
     ]
+
+
+def _at_the_command_line(monkeypatch: pytest.MonkeyPatch, group: Path) -> list[str]:
+    """The writer's own terminal in this workspace. No ticket program can be reached from it."""
+    monkeypatch.setenv("HOME", str(group.parent))
+    monkeypatch.setenv("XDG_STATE_HOME", str(group.parent / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(group.parent / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(group.parent / "no-ticket-program"))
+    return ["--workspace", str(group)]
+
+
+def test_the_commands_an_item_without_files_is_told_are_ones_it_can_run(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    now = int(time.time())
+    work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=now)
+    work.define_contract(cfg, group, WRITER, work_id="DEMO-1", criteria=TESTED)
+    # Open: the printed command, with the item's path in place of <paths>.
+    assert (
+        harness_cli.main(["work", "verify", "DEMO-1", "--files", *TARGET, *here]) == 0
+    )
+    named = work.get_contract_spec(cfg, group, WRITER, work_id="DEMO-1")["item"]
+    assert named["files"] == TARGET
+    # Closed, with no files: no command records them there, and the line says so.
+    bare = work.start_work(
+        cfg, group, WRITER, ticket_key="DEMO-2", offline=True, now=now
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=bare, criteria=TESTED)
+    _checked(cfg, group, bare, TARGET)
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute("UPDATE work_items SET files_json = '[]' WHERE id = ?", (bare,))
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=bare,
+        landed_sha=_head(group),
+        release_resources=False,
+    )
+    assert landed["ok"], landed["reasons"]
+    assert _why(landed["decision"]) == [
+        "evaluation_does_not_cover: this item names no files, so no code review can be"
+        " shown to cover it. The item is closed, and files are recorded on an open one."
+        " To work on it again: `harness work start --ticket DEMO-2`, which reopens it"
+        " and makes you its owner."
+    ]
+    capsys.readouterr()
+    assert harness_cli.main(["work", "verify", bare, "--files", *TARGET, *here]) == 1
+    assert "error code=work_item_closed" in capsys.readouterr().err
+    # The printed way on, run as printed.
+    assert harness_cli.main(["work", "start", "--ticket", "DEMO-2", *here]) == 0
+    assert harness_cli.main(["work", "verify", bare, "--files", *TARGET, *here]) == 0
+    # An item with no ticket is told that there is none.
+    local = _open_item(cfg, group, "No ticket")
+    _checked(cfg, group, local)
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute("UPDATE work_items SET files_json = '[]' WHERE id = ?", (local,))
+    closed = work.done_work(cfg, group, WRITER, work_id=local, release_resources=False)
+    assert _why(work.done_work(cfg, group, WRITER, work_id=local)["decision"])[
+        0
+    ].endswith(
+        "The item is closed, and files are recorded on an open one. It has no ticket to"
+        " reopen it from."
+    ), closed["reasons"]
 
 
 def _walked(
@@ -1013,7 +1063,7 @@ def test_the_same_files_named_another_way_are_the_same_paths(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
     # The tree was made from the folder; the report names each file in it.
-    files = ["api/a", "api/a.txt", "api/common.py"]
+    files = ["api/a", "api/a.txt", "api/common.py", "api/pytest.ini"]
     _, report = _assigned(cfg, group, ["api"], 1000)
     kept = receipts.save_review_receipt(
         cfg, group, EVALUATOR, targets=[*files, "api/a"], **report
@@ -1593,16 +1643,38 @@ def test_an_item_whose_owners_family_cannot_be_known_is_evaluated_and_cleared_by
     assert _decide(cfg, group, known, 1016)["ok"]
 
 
+# The steps of a tested run as the installed build writes them: no plan, no record of
+# what the run read.
+INSTALLED_STEPS = [
+    {
+        "name": "pytest-mapped",
+        "repo": "api",
+        "ok": True,
+        "duration_ms": 1.0,
+        "command": [".venv/bin/python", "-m", "pytest", "-q", "common.py"],
+    }
+]
+
+
 def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> None:
     """Both stores in the shape the installed build writes them.
 
     The difference was taken from a store its own runtime made: these indexes,
-    columns and this table are what it does not have.
+    columns and this table are what it does not have. Its tested runs carry its own
+    steps: a row with this build's steps and no plan is no older row, and no proof.
     """
+    with closing(sqlite3.connect(receipts.db_path(cfg, group))) as db:
+        db.execute(
+            "UPDATE receipts SET steps_json = ? WHERE run_tests = 1",
+            (json.dumps(INSTALLED_STEPS),),
+        )
+        db.commit()
     shapes = (
         (
             receipts.db_path(cfg, group),
             (
+                "receipts_failed",
+                "receipts_source_attempt",
                 "review_verdicts",
                 "visual_rejected",
                 "visual_verdicts",
@@ -1611,7 +1683,12 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
                 "walkthrough_verdicts",
             ),
             {
-                "receipts": ("unselected_importers", "author_model", "author_ids_json"),
+                "receipts": (
+                    "unselected_importers",
+                    "author_model",
+                    "author_ids_json",
+                    "proof_plan_json",
+                ),
                 "review_dispatches": (
                     "issuer_thread",
                     "issuer_provider",
@@ -1737,7 +1814,13 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
     _review(cfg, group, TARGET, 1005)
     decided = _decide(cfg, group, wid, 1010)
     assert decided["ok"] and _state(decided) == "verified"
-    assert _why(decided) == [NO_EVALUATION]
+    # Its run is of the older kind, and the review does not count.
+    lacks = _why(decided)
+    assert [line.split(":")[0] for line in lacks] == [
+        "proof_identity_missing",
+        "evaluation_missing",
+    ]
+    assert lacks[-1] == NO_EVALUATION
     # The same owner starting it again writes nothing about an earlier one.
     work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=1011)
     again = [
@@ -2356,6 +2439,633 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     assert "error code=ambiguous_landed_sha" in said.err
     assert harness_cli.main(["work", "done", pair, *here]) == 0
     assert f"work done ({pair}): OK [VERIFIED" in capsys.readouterr().out
+
+
+TESTED = [{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}]
+
+
+def _open_item(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    title: str,
+    criteria: list[dict[str, Any]] | None = None,
+) -> str:
+    wid = work.start_work(
+        cfg, group, WRITER, title=title, offline=True, raw_files=TARGET
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=criteria or TESTED)
+    return wid
+
+
+def _checked(
+    cfg: paths.HarnessPaths, group: Path, wid: str, files: list[str] | None = None
+) -> dict[str, Any]:
+    """What `harness work verify` does: a real run of the mapped test, attached to the item."""
+    done = work.verify_work(
+        cfg, group, WRITER, work_id=wid, raw_paths=files or (), use_cache=False
+    )
+    assert done["ok"] and done["verify"]["receipt"]["run_tests"], done["verify"]
+    return done["verify"]["receipt"]
+
+
+def _others_note(group: Path) -> Path:
+    """A file of another agent in the same checkout: untracked, and no path of the item."""
+    note = group / "api/note.txt"
+    note.write_text("somebody else's note\n")
+    return note
+
+
+def _grade(decided: dict[str, Any], code: str = "AC-1") -> str | None:
+    """What the proof of one criterion is worth, as the matcher grades its run."""
+    return decided["verification_proof"][code]["grade"]
+
+
+def test_a_clean_run_closes_and_is_machine_evidence_of_the_exact_tree(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _open_item(cfg, group, "Clean")
+    ran = _checked(cfg, group, wid)
+    # No write path of this build leaves a run without what the matcher reads.
+    assert ran["proof_plan"]["version"] == 1 and ran["proof_plan"]["scope"] == "tree"
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert closed["ok"], closed["reasons"]
+    decided = closed["decision"]
+    assert _state(decided) == "verified" and _why(decided) == [NO_EVALUATION]
+    assert decided["certification"]["basis"]["proof"]["machine"] == 1
+    assert _grade(decided) == "exact_tree"
+
+
+def test_a_close_by_commit_reads_nothing_of_what_lies_in_the_checkout(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    (api / "a.txt").write_text("changed")
+    wid = _open_item(cfg, group, "By commit")
+    _checked(cfg, group, wid)
+    # The run was clean. Its path is committed as it was run.
+    _git(api, "commit", "-qam", "change")
+    # Then somebody else's file appears, and another agent edits a tracked file.
+    _others_note(group)
+    (api / "a").write_text("another agent's edit")
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=_head(group),
+        release_resources=False,
+    )
+    assert landed["ok"], landed["reasons"]
+    assert _grade(landed["decision"]) == "exact_tree"
+    assert landed["decision"]["certification"]["basis"]["proof"]["machine"] == 1
+
+
+def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _open_item(cfg, group, "Surroundings")
+    note = _others_note(group)
+    # The run passes. It cannot be attached: the checkout holds somebody else's file.
+    with pytest.raises(HarnessError) as unattached:
+        work.verify_work(cfg, group, WRITER, work_id=wid, use_cache=False)
+    assert unattached.value.code == "verification_proof_failed"
+    assert unattached.value.detail["cause"] == "proof_binding_mismatch"
+    spec = work.get_contract_spec(cfg, group, WRITER, work_id=wid)
+    ran = str(spec["item"]["last_receipt_id"])
+    refused = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert not refused["ok"]
+    assert refused["reasons"] == ["AC-1 (test): no proof recorded for contract v1."]
+    # The file goes. The same run is attached, and it counts toward the close.
+    note.unlink()
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran,
+        ok=True,
+    )
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert closed["ok"], closed["reasons"]
+    decided = closed["decision"]
+    # It is no run on the exact tree, so it never certifies, whoever reviews.
+    assert _grade(decided) == "surroundings"
+    assert _state(decided) == "verified"
+    assert _why(decided)[0] == (
+        "proof_surroundings_local: AC-1 rests on a run made while something it could"
+        " read was in no commit or could not be read (another file of the checkout, or"
+        " the settings that choose its tests), so no run on the exact tree proves it."
+        " To have the work certified, run `harness verify --no-cache api/a.txt`, then"
+        f" `harness work prove {wid} --ac AC-1 --receipt <its receipt>` once that is"
+        " committed or gone."
+    )
+    # Which files those were is said where the person reads it, and nowhere else.
+    said = decided["verification_proof"]["AC-1"]
+    assert said["code"] == "proof_surroundings_local"
+    assert said["paths"] == ["api/note.txt"] and said["path_count"] == 1
+    assert "note.txt" in said["message"]
+    assert "note.txt" not in json.dumps([decided["reasons"], decided["certification"]])
+    _review(cfg, group, TARGET, int(time.time()))
+    again = _decide(cfg, group, wid, int(time.time()))
+    assert _state(again) == "verified"
+    assert [w.split(":")[0] for w in _why(again)] == ["proof_surroundings_local"]
+
+
+def _as_the_installed_build_ran_it(
+    cfg: paths.HarnessPaths, group: Path, receipt_id: str
+) -> None:
+    """The row of a tested run as the installed build writes it: its steps, and no plan."""
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET proof_plan_json = NULL, steps_json = ? WHERE receipt_id = ?",
+            (json.dumps(INSTALLED_STEPS), receipt_id),
+        )
+
+
+@pytest.mark.parametrize("proof_class", ["test", "manual"])
+def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
+    cfg: paths.HarnessPaths, group: Path, proof_class: str
+) -> None:
+    wid = _open_item(
+        cfg,
+        group,
+        "In flight",
+        [{"code": "AC-1", "text": "Checks pass", "proof_class": proof_class}],
+    )
+    ran = _checked(cfg, group, wid)
+    if proof_class == "manual":
+        work.record_proof_attempt(
+            cfg,
+            group,
+            WRITER,
+            work_id=wid,
+            criterion_codes=["AC-1"],
+            evidence_kind="receipt",
+            evidence_ref=ran["receipt_id"],
+            ok=True,
+        )
+    _as_the_installed_build_ran_it(cfg, group, ran["receipt_id"])
+    _as_the_installed_build_left_it(cfg, group)
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert closed["ok"], closed["reasons"]
+    decided = closed["decision"]
+    # A run from before runs recorded what they read counts toward the close, never more.
+    assert _grade(decided) == "legacy"
+    assert _state(decided) == "verified"
+    assert _why(decided)[0] == (
+        "proof_identity_missing: AC-1 rests on a run recorded before runs said which"
+        " tree and tests they read, so it cannot be shown to be a run on the exact"
+        " tree. To have the work certified, run `harness verify --no-cache api/a.txt`,"
+        f" then `harness work prove {wid} --ac AC-1 --receipt <its receipt>`."
+    )
+    # Asked while the item is open, the line names the command an open item takes.
+    asked = work.start_work(
+        cfg, group, WRITER, title="Still open", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        group,
+        WRITER,
+        work_id=asked,
+        criteria=[{"code": "AC-1", "text": "Checks pass", "proof_class": proof_class}],
+    )
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=asked,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+    )
+    assert _why(_decide(cfg, group, asked, int(time.time())))[0].endswith(
+        f"To have the work certified, run `harness work verify {asked} --no-cache`."
+    )
+    # Attached under this build, the same row is taken the same way.
+    other = _open_item(cfg, group, "In flight too")
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=other,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+    )
+    assert _grade(_decide(cfg, group, other, int(time.time()))) == "legacy"
+
+
+def test_somebody_elses_file_still_stops_an_attach_and_a_close_of_the_checkout(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # A clean run, attached. Then somebody else's file appears.
+    wid = _open_item(cfg, group, "As it lies")
+    _checked(cfg, group, wid)
+    _others_note(group)
+    (group / "api/second.txt").write_text("and another\n")
+    refused = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert not refused["ok"]
+    receipt_id = refused["decision"]["verification_proof"]["AC-1"]["receipt_id"]
+    # The line says what is in the way and what to do. It names no file.
+    assert refused["reasons"] == [
+        f"AC-1: verification receipt {receipt_id} was made for the checkout as it lay"
+        " then: 2 other paths in api are uncommitted now. Commit your own paths, then"
+        " close by commit: `harness work land --sha <commit>`."
+    ]
+    # The files are named where the person reads it.
+    said = refused["decision"]["verification_proof"]["AC-1"]
+    assert said["code"] == "proof_checkout_changed"
+    assert said["paths"] == ["api/note.txt", "api/second.txt"]
+    assert said["path_count"] == 2
+    assert said["message"] == (
+        "Uncommitted, and no path of this run: 'api/note.txt', 'api/second.txt'."
+    )
+    # The printed way out, taken: the item's own path is already committed here.
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=_head(group),
+        release_resources=False,
+    )
+    assert landed["ok"], landed["reasons"]
+
+
+def test_a_file_under_a_folder_the_run_names_is_not_somebody_elses(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # The item names a folder, and its own new file lies in it, uncommitted.
+    docs = group / "api/docs"
+    docs.mkdir()
+    (docs / "own.txt").write_text("the item's own\n")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Folder", offline=True, raw_files=["api/docs"]
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Looked at", "proof_class": "manual"}],
+    )
+    ran = verify.verify_changed(
+        cfg, group, WRITER, ["api/docs"], run_tests=False, use_cache=False
+    )["receipt"]
+    assert ran["ok"]
+    # Somebody else's file appears beside the folder.
+    _others_note(group)
+    with pytest.raises(work.LocalRefusal) as refused:
+        work.record_proof_attempt(
+            cfg,
+            group,
+            WRITER,
+            work_id=wid,
+            criterion_codes=["AC-1"],
+            evidence_kind="receipt",
+            evidence_ref=ran["receipt_id"],
+            ok=True,
+        )
+    # Only that file is counted and named: the item's own is a path of the run.
+    assert refused.value.detail == {
+        "receipt_id": ran["receipt_id"],
+        "reason": "proof_checkout_changed",
+        "others": 1,
+    }
+    assert "'api/note.txt'" in refused.value.said
+    assert "own.txt" not in refused.value.said
+
+
+def test_a_refused_close_reads_the_checkout_once_however_many_runs_are_attached(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def item(count: int) -> str:
+        """An item whose criteria each rest on a run of their own, all of the same paths."""
+        codes = [f"AC-{n}" for n in range(1, count + 1)]
+        wid = _open_item(
+            cfg,
+            group,
+            f"Runs {count}",
+            [{"code": c, "text": "Looked at", "proof_class": "manual"} for c in codes],
+        )
+        for code in codes:
+            ran = verify.verify_changed(
+                cfg, group, WRITER, TARGET, run_tests=False, use_cache=False
+            )["receipt"]
+            work.record_proof_attempt(
+                cfg,
+                group,
+                WRITER,
+                work_id=wid,
+                criterion_codes=[code],
+                evidence_kind="receipt",
+                evidence_ref=ran["receipt_id"],
+                ok=True,
+            )
+        return wid
+
+    one, many = item(1), item(4)
+    # Somebody else's file appears: every one of those runs is now for another tree.
+    _others_note(group)
+    run: Any = subprocess.run
+
+    def refused(wid: str) -> tuple[dict[str, Any], int]:
+        git: list[int] = []
+
+        def counted(*given: Any, **named: Any) -> Any:
+            command: Any = given[0] if given else named["args"]
+            if "git" in str(command[0]):
+                git.append(1)
+            return run(*given, **named)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", counted)
+            decided = _decide(cfg, group, wid, int(time.time()))
+        return decided, len(git)
+
+    first, at_one = refused(one)
+    several, at_four = refused(many)
+    assert len(first["reasons"]) == 1 and len(several["reasons"]) == 4
+    told = several["verification_proof"]
+    assert len({row["receipt_id"] for row in told.values()}) == 4
+    assert {row["code"] for row in told.values()} == {"proof_checkout_changed"}
+    # What lies in the checkout is read once for the paths, not once for each run.
+    assert at_four == at_one
+    print("git commands of a refused close at 1 and at 4 attached runs:", at_one)
+
+
+def test_a_run_that_cannot_be_attached_says_why_and_what_to_do(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    wid = _open_item(cfg, group, "Unattached")
+    note = _others_note(group)
+    capsys.readouterr()
+    assert harness_cli.main(["work", "verify", wid, "--no-cache", *here]) == 1
+    said = capsys.readouterr()
+    ran = str(
+        work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"][
+            "last_receipt_id"
+        ]
+    )
+    prove = f"harness work prove {wid} --ac AC-1 --receipt {ran}"
+    sentence = (
+        f"Verification receipt {ran} was not attached to {wid}: 1 other path in api is"
+        " uncommitted, and proof is attached to the checkout as it lies. Uncommitted,"
+        " and no path of this run: 'api/note.txt'. When it is committed or gone, attach"
+        f" the receipt: `{prove}`, or run `harness work verify {wid} --no-cache` again."
+    )
+    assert said.out.strip().splitlines()[-1] == sentence
+    # The error itself carries tokens only: a code, the receipt, a count.
+    assert "error code=verification_proof_failed" in said.err
+    for token in (
+        "cause=proof_binding_mismatch",
+        f"receipt_id={ran}",
+        "reason=proof_checkout_changed",
+        "others=1",
+    ):
+        assert token in said.err
+    assert "note.txt" not in said.err
+    # Asked for as data it is one object.
+    assert harness_cli.main(["work", "verify", wid, "--no-cache", "--json", *here]) == 1
+    told = json.loads(capsys.readouterr().out)
+    assert told["code"] == "verification_proof_failed" and "note.txt" in told["hint"]
+    # The other file goes, and the printed command attaches that first run.
+    note.unlink()
+    assert harness_cli.main([*prove.split()[1:], *here]) == 0
+    capsys.readouterr()
+    assert harness_cli.main(["work", "done", wid, "--keep-resources", *here]) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"work done ({wid}): OK [VERIFIED, not certified: proof_surroundings_local]"
+        in out
+    )
+    # What was around the run is said on the person's own screen.
+    assert (
+        "    AC-1: The tests ran with uncommitted files or incomplete information about"
+        " them. There is no run on the exact tree in this proof. Affected paths include"
+        " 'api/note.txt'."
+    ) in out
+
+
+def test_what_a_closed_item_is_told_to_run_for_new_proof_works_on_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    wid = _open_item(cfg, group, "Landed")
+    ran = _checked(cfg, group, wid)
+    landed = work.land_work(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=_head(group),
+        release_resources=False,
+    )
+    assert landed["ok"] and landed["status"] == "landed"
+    # The same tree and paths fail a later run, under other settings than the pass had.
+    seen = receipts.compute_tree_fingerprint(group, TARGET)
+    failed = receipts.save_receipt(
+        cfg,
+        group,
+        WRITER,
+        fingerprint=dataclasses.replace(seen, policy_hash="other-settings"),
+        targets=TARGET,
+        sensor_findings=[],
+        steps=[],
+        ok=False,
+        duration_ms=1.0,
+        # The clock had stepped back: the failure is later all the same.
+        now=1,
+    )
+    capsys.readouterr()
+    assert harness_cli.main(["work", "done", wid, "--keep-resources", *here]) == 3
+    out = capsys.readouterr().out
+    assert (
+        f"  - AC-1: verification receipt {ran['receipt_id']} no longer counts: a later"
+        f" run on the same paths and tree failed ({failed['receipt_id']}). Run `harness"
+        f" verify --no-cache api/a.txt`, then `harness work prove {wid} --ac AC-1"
+        " --receipt <its receipt>`."
+    ) in out
+    # `harness work verify` is not offered: a closed item does not take it.
+    assert harness_cli.main(["work", "verify", wid, *here]) == 1
+    assert "error code=work_item_closed" in capsys.readouterr().err
+    # Both printed commands, run as printed.
+    assert harness_cli.main(["verify", "--no-cache", "api/a.txt", *here]) == 0
+    new = re.search(r"receipt=(rcpt-[0-9a-f]+)", capsys.readouterr().out)
+    assert new and new.group(1) not in (ran["receipt_id"], failed["receipt_id"])
+    typed = ["work", "prove", wid, "--ac", "AC-1", "--receipt", new.group(1)]
+    assert harness_cli.main([*typed, *here]) == 0
+    assert harness_cli.main(["work", "done", wid, "--keep-resources", *here]) == 0
+    # That failure was recorded before the new pass: it cancels the old one only.
+    newest = receipts.get_receipt(cfg, group, new.group(1))
+    assert newest and newest["failed_later"] == ""
+    oldest = receipts.get_receipt(cfg, group, ran["receipt_id"])
+    assert oldest and oldest["failed_later"] == failed["receipt_id"]
+
+
+@pytest.mark.parametrize("lying_there", ["nothing", "untracked", "staged", "restored"])
+@pytest.mark.parametrize("require_proof", [False, True])
+def test_a_landing_judges_the_branchs_commit_whatever_lies_in_the_checkout(
+    cfg: paths.HarnessPaths, group: Path, lying_there: str, require_proof: bool
+) -> None:
+    api = group / "api"
+    _git(api, "checkout", "-q", "-b", "feat")
+    (api / "a.txt").write_text("feature")
+    wid = _open_item(cfg, group, "Branch")
+    _checked(cfg, group, wid)
+    _git(api, "commit", "-qam", "feature")
+    _git(api, "checkout", "-q", "main")
+    # What lies in the checkout the landing runs in is no part of the branch's commit.
+    if lying_there == "untracked":
+        _others_note(group)
+    elif lying_there == "staged":
+        (api / "a").write_text("another agent's staged edit")
+        _git(api, "add", "--", "a")
+    elif lying_there == "restored":
+        (api / "a").write_text("edited")
+        (api / "a").write_text("content")
+    result = land.land_branch(
+        cfg,
+        group,
+        WRITER,
+        "feat",
+        into_ref="main",
+        repo_rel="api",
+        work_id=wid,
+        require_proof=require_proof,
+    )
+    decided = result["completion_decision"]
+    assert decided["ok"], decided["reasons"]
+    assert _grade(decided) == "exact_tree"
+    assert decided["certification"]["basis"]["proof"]["machine"] == 1
+
+
+def test_a_run_without_tests_is_an_entry_by_hand_and_never_machine_evidence(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _open_item(
+        cfg,
+        group,
+        "Looked at",
+        [{"code": "AC-1", "text": "Looked at", "proof_class": "manual"}],
+    )
+    quick = verify.verify_changed(
+        cfg, group, WRITER, TARGET, run_tests=False, use_cache=False
+    )["receipt"]
+    assert quick["ok"] and not quick["run_tests"]
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=quick["receipt_id"],
+        ok=True,
+    )
+    now = int(time.time())
+    _review(cfg, group, TARGET, now)
+    decided = _decide(cfg, group, wid, now)
+    # The criterion is met, as one met by hand is. No test ran, so nothing certifies.
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        "proof_by_hand: AC-1 rests on an entry made by hand, not on machine evidence."
+    ]
+    assert decided["certification"]["basis"]["proof"] == {
+        "machine": 0,
+        "manual": 1,
+        "waived": 0,
+        "not_counted_waivers": 0,
+    }
+    assert _grade(decided) is None
+    # The same criterion on a run that did run tests is machine evidence.
+    tested = _open_item(
+        cfg,
+        group,
+        "Tested",
+        [{"code": "AC-1", "text": "Looked at", "proof_class": "manual"}],
+    )
+    ran = _checked(cfg, group, tested)
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=tested,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+    )
+    assert _state(_decide(cfg, group, tested, now)) == "certified"
+    # A test criterion never takes a run without tests.
+    strict = _open_item(cfg, group, "Strict")
+    with pytest.raises(HarnessError) as untested:
+        work.record_proof_attempt(
+            cfg,
+            group,
+            WRITER,
+            work_id=strict,
+            criterion_codes=["AC-1"],
+            evidence_kind="receipt",
+            evidence_ref=quick["receipt_id"],
+            ok=True,
+        )
+    assert untested.value.code == "verification_receipt_invalid"
+    assert untested.value.detail["reason"] == "no_executed_tests"
+
+
+def test_what_lies_in_the_checkout_is_named_on_the_screen_and_in_no_record(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _open_item(cfg, group, "Names")
+    _checked(cfg, group, wid)
+    (group / "api/another-agents-draft.txt").write_text("draft\n")
+    refused = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    shown = refused["decision"]["verification_proof"]["AC-1"]
+    assert shown["paths"] == ["api/another-agents-draft.txt"]
+    # Not in the reasons, which are recorded and handed on,
+    kept = json.dumps([refused["reasons"], refused["decision"]["certification"]])
+    assert "another-agents-draft" not in kept
+    # not in what a hand-off of the item carries,
+    # (the pack lists what is uncommitted on its own account; its evidence does not)
+    pack = context_pack.build_work_context(cfg, group, WRITER, work_id=wid)
+    assert "another-agents-draft" not in json.dumps(pack["evidence"])
+    # and in no store under the state folder.
+    for store in (group.parent / "state").rglob("*.sqlite3"):
+        with closing(sqlite3.connect(store)) as db:
+            assert "another-agents-draft" not in "\n".join(db.iterdump()), store.name
+
+
+def test_the_later_failure_of_a_tree_is_found_through_its_own_index(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _open_item(cfg, group, "Hot")
+    ran = _checked(cfg, group, wid)
+    with receipts.open_db(cfg, group) as db:
+        plan = [
+            str(row[3])
+            for row in db.execute(
+                """EXPLAIN QUERY PLAN SELECT f.receipt_id FROM receipts f
+                   WHERE f.repo=? AND f.tree_sha=? AND f.targets_hash=? AND f.ok=0
+                     AND f.rowid > ? ORDER BY f.rowid DESC LIMIT 1""",
+                (ran["repo"], ran["tree_sha"], ran["targets_hash"], 0),
+            )
+        ]
+    assert plan == [
+        "SEARCH f USING INDEX receipts_failed (repo=? AND tree_sha=? AND"
+        " targets_hash=? AND rowid>?)"
+    ], plan
 
 
 def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(

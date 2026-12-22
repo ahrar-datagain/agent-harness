@@ -86,6 +86,8 @@ CREATE INDEX IF NOT EXISTS receipts_latest_attempt
   ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_source_attempt
   ON receipts(repo, tree_sha, targets_hash) WHERE ok=0 OR run_tests=1;
+CREATE INDEX IF NOT EXISTS receipts_failed
+  ON receipts(repo, tree_sha, targets_hash) WHERE ok=0;
 CREATE INDEX IF NOT EXISTS receipts_by_thread
   ON receipts(thread_id, ok, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_by_time
@@ -662,6 +664,12 @@ def _git_all_dirty_paths(repo: Path) -> tuple[bool, list[str]]:
     return (True, sorted(set(out)))
 
 
+def uncommitted_paths(repo: Path) -> list[str] | None:
+    """Every path of a repository that is modified, staged, deleted or untracked. None when Git cannot say."""
+    known, names = _git_all_dirty_paths(repo)
+    return names if known else None
+
+
 def _expand_target_paths(
     workspace: Path,
     raw_targets: Sequence[str],
@@ -1101,8 +1109,10 @@ def receipt_refusal(
 
     A run with tests must have executed them, and the tests and the runner that today's
     settings require for its paths must be the ones it ran. A run without tests counts
-    only where tests are not asked for. The strict lookups and the completion decision
-    both ask here, so a receipt is never proof in one place and stale in the other.
+    only where tests are not asked for. The strict lookups ask here: they decide which
+    run a new one may reuse. Whether a receipt is proof at a close is the proof
+    matcher's answer (`verify.proof_refusals`), which also reads what the run recorded
+    of its tree.
     """
     if not rec["run_tests"]:
         return "no_executed_tests" if require_tests else ""
@@ -1291,9 +1301,11 @@ def get_receipts(
 ) -> dict[str, dict[str, Any]]:
     """One indexed lookup batch. Missing references are absent from the result.
 
-    `failed_later` names a later failed run of the same check on the same paths and tree
-    (the receipt's own fingerprint), if there is one. From then on the receipt is no
-    proof, whatever was recorded after the failure: only a newer run can be.
+    `failed_later` names the latest failed run on the same repository, tree and paths
+    that was recorded after the receipt, if there is one, whatever the settings were
+    when it ran. From then on the receipt is no proof, whatever was recorded after the
+    failure: only a newer run can be. "After" is the order the store handed the rows
+    out in, never the clock.
     """
     if not receipt_ids:
         return {}
@@ -1305,11 +1317,9 @@ def get_receipts(
                 """SELECT r.*, (
                      SELECT f.receipt_id FROM receipts f
                       WHERE f.repo=r.repo AND f.tree_sha=r.tree_sha
-                        AND f.targets_hash=r.targets_hash
-                        AND f.files_digest=r.files_digest
-                        AND f.policy_hash=r.policy_hash AND f.ok=0
-                        AND (f.created_at, f.rowid) > (r.created_at, r.rowid)
-                      ORDER BY f.created_at DESC, f.rowid DESC LIMIT 1) AS failed_later
+                        AND f.targets_hash=r.targets_hash AND f.ok=0
+                        AND f.rowid > r.rowid
+                      ORDER BY f.rowid DESC LIMIT 1) AS failed_later
                    FROM json_each(?) ids JOIN receipts r
                    ON r.receipt_id = ids.value""",
                 (json.dumps(list(dict.fromkeys(receipt_ids))),),

@@ -30,6 +30,36 @@ that is: commit the changes, then close with `harness work land --sha <commit>`.
 walkthrough is required, a walkthrough still proves its criterion on the tree it was made on and no
 deployment is looked for.
 
+## Which run counts as proof
+
+A criterion that rests on a verification receipt is judged from what that run recorded: the tree
+it ran on and the tests and runner it read, against today's settings. What lies in the checkout at
+the time of the close is not compared with what lay there during the run.
+
+| The run | At the close |
+| --- | --- |
+| ran its tests on exactly the tree being closed | counts, and can certify |
+| ran while something it could read was in no commit or could not be read: another file of the checkout, or the settings that choose its tests (`proof_surroundings_local`) | counts toward the close; the close is verified at most |
+| was recorded by a build from before runs said which tree and tests they read (`proof_identity_missing`) | counts toward the close; the close is verified at most |
+| ran no test | meets a criterion that asks for none, as an entry made by hand does (`proof_by_hand`): verified at most. It never meets a `test` criterion |
+| failed later on the same tree and paths, whatever the settings were then | no proof; only a newer run is |
+| anything else the proof check refuses (the codes are in [mapped-verification.md](mapped-verification.md)) | no proof |
+
+"Later" is the order in which the store recorded the runs, never the clock.
+
+Which tree a receipt has to be for depends on the command, as above. `harness work verify`,
+`harness work prove --receipt` and `harness work done` attach and judge proof against the checkout
+as it lies, so somebody else's uncommitted file in the same repository stops them: the line says
+how many such paths there are, and their names are printed on the same screen and recorded nowhere.
+`harness work land --sha <commit>` and a landing by branch judge the commit's tree and read nothing
+from the checkout, so a run that was attached while the checkout was clean still counts after
+another agent's file appears.
+
+A line that names a command names one the item takes as the person finds it. An open item is
+verified in place (`harness work verify <ID> --no-cache`). A closed item takes no `work verify`:
+its paths are verified on their own and that receipt is attached (`harness verify --no-cache
+<paths>`, then `harness work prove <ID> --ac <CODE> --receipt <its receipt>`).
+
 ## Who is independent of an item
 
 There are two levels, and every check uses the same one read of the item to decide them.

@@ -323,6 +323,15 @@ def _test_item(
         run_tests=True,
         now=now,
     )
+    # The row as a build from before runs said which tree and tests they read left it.
+    # Such a run still counts toward a close; a tested row this build writes without
+    # that record does not.
+    with receipts.open_db(cfg, ws, write=True) as db:
+        assert db is not None
+        db.execute(
+            "UPDATE receipts SET proof_plan_json = NULL WHERE receipt_id = ?",
+            (proved["receipt_id"],),
+        )
     work.record_proof_attempt(
         cfg,
         ws,

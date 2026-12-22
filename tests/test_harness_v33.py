@@ -108,6 +108,24 @@ def _make_valid_png(width: int = 1280, height: int = 720) -> bytes:
     )
 
 
+def _older_run(
+    cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor, **row: Any
+) -> dict[str, Any]:
+    """A passing tested run as a build from before runs recorded which tree and tests they read left it.
+
+    Such a row still counts toward a close. A tested row this build writes without that
+    record does not, so a row written by hand has to be the older kind.
+    """
+    saved = receipts.save_receipt(cfg, ws, actor, **row)
+    with receipts.open_db(cfg, ws, write=True) as db:
+        assert db is not None
+        db.execute(
+            "UPDATE receipts SET proof_plan_json = NULL WHERE receipt_id = ?",
+            (saved["receipt_id"],),
+        )
+    return saved
+
+
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -658,7 +676,7 @@ def test_versioned_acceptance_contract_anti_weakening_waivers_and_invalidation(
 
     # Save a real verification receipt with an executed pytest step so AC-2 can be proved.
     fp = receipts.compute_tree_fingerprint(ws, ["api/summary.py"])
-    rcpt = receipts.save_receipt(
+    rcpt = _older_run(
         cfg,
         ws,
         writer,
@@ -2781,7 +2799,7 @@ def test_claude_fable_r2_all_nine_findings_regressions(
     assert exc_fvis.value.code == "proof_binding_mismatch"
 
     # Prove AC-1 + AC-2 on T1, then edit api/summary.py (T1 -> T2): done_work & non-strict submit MUST block!
-    rcpt_t1 = receipts.save_receipt(
+    rcpt_t1 = _older_run(
         cfg,
         ws,
         writer,
@@ -3676,7 +3694,7 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
         now=9121,
     )
     fp_dir = receipts.compute_tree_fingerprint(ws, ["api/"])
-    rcpt_dir = receipts.save_receipt(
+    rcpt_dir = _older_run(
         cfg,
         ws,
         writer,
@@ -3988,7 +4006,7 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
         ],
         now=9171,
     )
-    rcpt_f1 = receipts.save_receipt(
+    rcpt_f1 = _older_run(
         cfg,
         ws,
         writer,
