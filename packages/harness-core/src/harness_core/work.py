@@ -997,6 +997,7 @@ def _create_defaults(
     return _defaults_at(meta, _defaults_key(name, there) if name and there else "")
 
 
+# harness: commands-about ticket
 def _save_again(project: str, held: colophon_tickets.CreateFields) -> str:
     """The command that saves a project's defaults again: each option they hold, and none of the values.
 
@@ -1212,6 +1213,7 @@ def _send_create(
     )
 
 
+# harness: commands-about ticket
 def _supply_hint(
     name: str,
     project: str,
@@ -1264,6 +1266,7 @@ def _supply_hint(
     return hint
 
 
+# harness: commands-about ticket
 def _create_failure_hints(
     code: str,
     reason: str,
@@ -1685,6 +1688,7 @@ def producer_history(
         return _item_parties(conn, wid)
 
 
+# harness: commands-about ticket
 def _ticket_exists_now(
     row: sqlite3.Row,
     ticket: str,
@@ -1727,6 +1731,7 @@ def _ticket_exists_now(
     }
 
 
+# harness: commands-about ticket
 def start_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2287,6 +2292,7 @@ def start_work(
     }
 
 
+# harness: commands-about ticket
 def complete_pending_create(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2616,6 +2622,7 @@ def _extend_scope(
     return live, files, work_scope.extend(row["scope_json"], binding)
 
 
+# harness: commands-about record
 def verify_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2928,6 +2935,7 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
     return checked_out
 
 
+# harness: commands-about item
 def landing_remedy(error: HarnessError) -> str:
     """What to do about a commit a landing cannot place, as a person reads it."""
     named = str(error.detail.get("repositories") or "")
@@ -2946,6 +2954,7 @@ def landing_remedy(error: HarnessError) -> str:
     )
 
 
+# harness: commands-about reviewer
 def submit_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5584,6 +5593,7 @@ def is_closed(item: Mapping[str, Any]) -> bool:
     return str(item.get("status", "")) in _TERMINAL_STATUSES
 
 
+# harness: commands-about item
 def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
     """The command that makes a new run of this item's paths, as the item is now.
 
@@ -5607,6 +5617,7 @@ def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
     return " ".join([verify_it, *(f"--files={name}" for name in single or ["<paths>"])])
 
 
+# harness: commands-about item
 def _verify_again(
     run: str, item: Mapping[str, Any], codes: Sequence[str], classes: Mapping[str, str]
 ) -> str:
@@ -5674,6 +5685,7 @@ def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
     return f"{said} no longer counts: {why}. Run {again}."
 
 
+# harness: commands-about item
 def _unattached(
     again: str,
     line: str,
@@ -5740,6 +5752,7 @@ class _Checkout:
         return self._others[key]
 
 
+# harness: commands-about item
 def _other_tree(
     checkout: _Checkout,
     again: str,
@@ -6080,6 +6093,7 @@ def without_certification(
     return decision
 
 
+# harness: commands-about item
 def _review_shortfall(
     review: receipts.TreeVerdict | None, files: Sequence[str], item: Mapping[str, Any]
 ) -> str:
@@ -6131,6 +6145,7 @@ def _review_shortfall(
     )
 
 
+# harness: commands-about item
 def _no_commit(
     member: str, unnamed: bool, repo_trees: Mapping[str, str] | None, work_id: str
 ) -> str:
@@ -6169,6 +6184,7 @@ _TO_SHOW_IT: Final = {
 }
 
 
+# harness: commands-about item
 def deployment_not_shown(
     lacking: Sequence[str],
     walked_repo: str,
@@ -6212,6 +6228,7 @@ def deployment_not_shown(
     return [f"deployment_not_shown: {line}" for line in lines]
 
 
+# harness: commands-about item
 def evaluate_completion_decision(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -7090,6 +7107,7 @@ def read_recovery_pointer(
         conn.close()
 
 
+# harness: commands-about item
 def format_contract_spec_text(spec: Mapping[str, Any]) -> str:
     item = cast(dict[str, Any], spec["item"])
     gen = int(spec.get("generation", 0))

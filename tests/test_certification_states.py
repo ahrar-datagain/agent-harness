@@ -25,6 +25,7 @@ from harness_core import (
     paths,
     radar,
     receipts,
+    sensors,
     ui_proof,
     verify,
     work,
@@ -4600,74 +4601,23 @@ def _follow_what_is_said_where_no_commit_can_be_placed(
     me.follow(_one(said, "No repository this item touches"), wid)
 
 
-# Functions whose lines are not about closing, proving or handing in an item: the ones
-# about creating its ticket, whose tests are in `test_work_ticket_reasons.py` and
-# `test_work_ticket_fields.py`; and
-# lines that name a kind of command in general and no item.
-NOT_ABOUT_THE_ITEM = {
-    "_save_again",
-    "_supply_hint",
-    "_ticket_exists_now",
-    "_create_failure_hints",
-    "start_work",
-    "complete_pending_create",
-    "verify_work",
-    "submit_work",
-    "source_proof",
-    "format_actionable_failures",
-}
-
-
-# Of the router, the one function that says what a close makes of a review. The rest of
-# that module writes the reviewer's brief.
-ABOUT_THE_CLOSE = {"consult.py": {"_counts_at_the_close", "_judged_apart"}}
-
-
 def _lines_that_name_a_command() -> dict[str, re.Pattern[str]]:
-    """Every text in the modules a close's lines come from that names a command."""
+    """Every text of the code that names a command about a work item, by the mark at its function.
+
+    `sensors.named_commands` reads the marks, and its rule asks for one at every function
+    of a module that has any. So what is followed here is said where the line is written.
+    """
     found: dict[str, re.Pattern[str]] = {}
-    for module in (work, receipts, consult):
-        source = Path(str(module.__file__))
-        only = ABOUT_THE_CLOSE.get(source.name)
-        for top in ast.parse(source.read_text()).body:
-            name = str(getattr(top, "name", ""))
-            if isinstance(top, ast.Expr) or name in NOT_ABOUT_THE_ITEM:
-                continue
-            if only is not None and name not in only:
-                continue
-            nodes = list(ast.walk(top))
-            # A docstring is read by nobody at the command line (a module's own is a
-            # bare expression), and the parts of a formatted text are judged as the whole.
-            skipped = {
-                id(node.body[0].value)
-                for node in nodes
-                if isinstance(node, ast.FunctionDef | ast.ClassDef)
-                and isinstance(node.body[0], ast.Expr)
-            } | {
-                id(part)
-                for node in nodes
-                if isinstance(node, ast.JoinedStr)
-                for part in node.values
-            }
-            for node in nodes:
-                if id(node) in skipped:
-                    continue
-                parts = node.values if isinstance(node, ast.JoinedStr) else [node]
-                if not isinstance(node, ast.JoinedStr | ast.Constant):
-                    continue
-                text = [
-                    str(part.value) if isinstance(part, ast.Constant) else None
-                    for part in parts
-                ]
-                if re.search(
-                    r"\bharness (?:work|verify|consult|ui|land) ",
-                    "{}".join(part or "" for part in text),
-                ):
-                    pattern = "".join(
-                        ".*" if part is None else re.escape(part) for part in text
-                    )
-                    at = f"{source.name}:{getattr(top, 'name', '')}:{pattern[:70]}"
-                    found[at] = re.compile(pattern, re.DOTALL)
+    core = Path(str(work.__file__)).parent
+    for source in sorted(core.rglob("*.py")):
+        for said in sensors.named_commands(source.read_text()):
+            assert said.about, f"{source.name}:{said.line} has no commands-about mark"
+            if said.about == "item":
+                pattern = "".join(
+                    ".*" if part is None else re.escape(part) for part in said.parts
+                )
+                at = f"{source.name}:{said.function}:{pattern[:70]}"
+                found[at] = re.compile(pattern, re.DOTALL)
     return found
 
 

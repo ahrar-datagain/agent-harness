@@ -641,6 +641,7 @@ def pick_reviewer_target(
     }
 
 
+# harness: commands-about reviewer
 def reviewer_suggestion(
     workspace: Path, actor: radar.Actor, targets: Sequence[str]
 ) -> tuple[dict[str, Any] | None, str]:
@@ -1028,6 +1029,7 @@ def _said_of_a_pass(work_id: str) -> dict[str, Any]:
     }
 
 
+# harness: commands-about item
 def _judged_apart(
     workspace: Path,
     item: Mapping[str, Any],
@@ -1094,6 +1096,7 @@ _NOT_AN_EVALUATION: Final = (
 )
 
 
+# harness: commands-about item
 def _counts_at_the_close(
     workspace: Path,
     said: dict[str, Any],
@@ -1221,6 +1224,7 @@ def _item_in_play(
     )
 
 
+# harness: commands-about reviewer
 def build_consult_packet(
     config: paths.HarnessPaths,
     workspace: Path,

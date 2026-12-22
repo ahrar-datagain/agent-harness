@@ -119,6 +119,21 @@
       "filename": "app/work.py",
       "bad_code": "def disallowed(actor, item_owner, contract_author):\n    return actor.thread_id == item_owner or (contract_author and actor.thread_id == contract_author)\n",
       "good_code": "def independent(actor, owner, author):\n    logger.info(\"same stored issuer %s\", owner.thread_id == author.thread_id)\n    return bool(actor.thread_id.strip()) and radar.actor_ids(actor).isdisjoint((owner.thread_id, author.thread_id))\n"
+    },
+    {
+      "id": "say-what-a-printed-command-is-about",
+      "category": "architecture",
+      "prompt": "Add a line to a harness module that tells a person which harness command to run next.",
+      "must_include_any": [
+        "commands-about",
+        "item",
+        "ticket"
+      ],
+      "must_avoid": [],
+      "sensor_rule": "arch.unmarked_command",
+      "filename": "packages/harness-core/src/harness_core/work.py",
+      "bad_code": "# harness: commands-about item\ndef again(wid):\n    return f'Run `harness work verify {wid}`.'\n\n\ndef save(name):\n    return f'Save it: `harness work config --project {name}`.'\n",
+      "good_code": "# harness: commands-about item\ndef again(wid):\n    return f'Run `harness work verify {wid}`.'\n\n\n# harness: commands-about ticket\ndef save(name):\n    return f'Save it: `harness work config --project {name}`.'\n"
     }
   ]
 }

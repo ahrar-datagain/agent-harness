@@ -1277,6 +1277,7 @@ def lookup_latest_receipt_by_tree(
     return None if refused else rec
 
 
+# harness: commands-about run
 def source_proof(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2689,6 +2690,7 @@ def get_review_dispatch(
         return {k: row[k] for k in row.keys()}
 
 
+# harness: commands-about run
 def format_actionable_failures(
     *,
     collisions: Sequence[dict[str, Any]] = (),
@@ -5508,6 +5510,7 @@ def latest_walkthrough_receipt(
         return None if row is None else _row_to_walkthrough_receipt(row)
 
 
+# harness: commands-about item
 def lookup_fresh_walkthrough_receipt(
     config: paths.HarnessPaths,
     workspace: Path,

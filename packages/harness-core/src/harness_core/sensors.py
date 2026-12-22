@@ -8,6 +8,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
 - arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
 - arch.hardcoded_model_version: versioned model literals in harness packages.
+- arch.unmarked_command: a `harness` command in a printed text, with no word for what it is about.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
@@ -24,7 +25,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
 ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
@@ -34,6 +35,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.alembic_untracked_parent",
     "arch.hardcoded_customer_branch",
     "arch.hardcoded_model_version",
+    "arch.unmarked_command",
     "arch.broad_git_stage",
 )
 
@@ -111,6 +113,73 @@ _TS_LOOP_RE: Final = re.compile(r"\b(?:for|while)\s*\(")
 _TS_IO_RE: Final = re.compile(
     r"\bawait\s+(?:fetch|axios\.\w+|prisma\.\w+\.\w+|db\.\w+|client\.\w+|redis\.\w+)\s*\("
 )
+
+
+# A command somebody is told to type, and the mark above the function that prints it.
+_NAMED_COMMAND: Final = re.compile(r"\bharness (?:work|verify|consult|ui|land) ")
+_COMMAND_MARK: Final = re.compile(r"^\s*# harness: commands-about (\w[\w-]*)", re.M)
+
+
+class NamedCommand(NamedTuple):
+    """One text of a module that names a `harness` command.
+
+    `about` is the word its function carries in `# harness: commands-about <word>`, on
+    the comment lines directly above it, and empty where it carries none. `parts` is the
+    text, with None for each value filled in when it is printed.
+    """
+
+    about: str
+    function: str
+    line: int
+    parts: tuple[str | None, ...]
+
+
+def named_commands(
+    source: str, tree: ast.Module | None = None
+) -> tuple[NamedCommand, ...]:
+    """Every text of a module that names a command. None in a module that carries no mark.
+
+    One mark in a module asks for one at each of its functions that names a command. So
+    what a command is about is written where the command is, and in no list elsewhere.
+    """
+    if _COMMAND_MARK.search(source) is None:
+        return ()
+    lines, found = source.splitlines(), list[NamedCommand]()
+    for top in (tree or ast.parse(source)).body:
+        if isinstance(top, ast.Expr):
+            continue
+        above = min(
+            [top.lineno, *(d.lineno for d in getattr(top, "decorator_list", ()))]
+        )
+        about = ""
+        while above > 1 and lines[above - 2].lstrip().startswith("#"):
+            above -= 1
+            if mark := _COMMAND_MARK.match(lines[above - 1]):
+                about = mark[1]
+        # A docstring is printed by nobody, and a part of a text is read as the whole.
+        skipped: set[int] = set()
+        nodes = list(ast.walk(top))
+        for node in nodes:
+            if isinstance(node, ast.JoinedStr):
+                skipped.update(id(part) for part in node.values)
+            elif isinstance(
+                node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+            ):
+                if isinstance(node.body[0], ast.Expr):
+                    skipped.add(id(node.body[0].value))
+        for node in nodes:
+            if id(node) in skipped or not isinstance(
+                node, ast.JoinedStr | ast.Constant
+            ):
+                continue
+            parts = tuple(
+                str(part.value) if isinstance(part, ast.Constant) else None
+                for part in (node.values if isinstance(node, ast.JoinedStr) else [node])
+            )
+            if _NAMED_COMMAND.search("{}".join(part or "" for part in parts)):
+                name = str(getattr(top, "name", ""))
+                found.append(NamedCommand(about, name, node.lineno, parts))
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -300,6 +369,24 @@ def _scan_python(
         and not {"docs", "evals", ".harness-evals"}.intersection(rel.lower().split("/"))
         and re.search(r"(?:^|/)src/harness_[a-z0-9_]+/", rel) is not None
     )
+    if "arch.unmarked_command" not in cfg.disabled_rules and not in_test:
+        # One line for each function, at the first command it names.
+        unmarked: dict[str | int, NamedCommand] = {}
+        for command in sorted(named_commands(text, tree), key=lambda c: c.line):
+            if not command.about:
+                unmarked.setdefault(command.function or command.line, command)
+        findings.extend(
+            SensorFinding(
+                rule="arch.unmarked_command",
+                path=rel,
+                line=command.line,
+                message=f"{command.function or 'This'} names a harness command and does not say what it is about.",
+                fix="Put `# harness: commands-about item` on the line above the function, and follow the command in"
+                " tests/test_certification_states.py. For a command about something else: `commands-about ticket`,"
+                " `reviewer` or `run`.",
+            )
+            for command in unmarked.values()
+        )
     check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (
         cfg.check_tests or not in_test
     )
