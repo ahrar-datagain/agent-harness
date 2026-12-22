@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ import pytest
 from harness_core import content, paths, trip
 from harness_core.errors import HarnessError
 from harness_core.room import Room
-from harness_core.run_service import GIB, Size, UserServices
+from harness_core.run_service import GIB, Size, UserServices, unheld
 
 # Passes everything on, as SSH would, until it is told to break: by the number of bytes, by a file that appears, or
 # by half of the result. Then it closes both sides, or says nothing more and keeps them open.
@@ -322,6 +323,73 @@ def test_the_caller_cancels(world: World) -> None:
     breaker.join()
     assert (done.outcome.outcome, done.removed) == ("cancelled", True)
     assert world.nothing_left()
+
+
+# --- another project holds that machine --------------------------------------------------------------------------------
+
+
+def test_nothing_of_ours_arrives_while_another_project_holds_the_machine(
+    world: World,
+) -> None:
+    """Not even the content does. The waiting counts, and it goes on by itself once the other lets go."""
+    pause = world.room.limits.pause
+    pause.parent.mkdir()
+    forgotten = world.there / "trip-abcdefgh"
+    forgotten.mkdir(parents=True)
+    with subprocess.Popen(
+        ["flock", "-s", "-o", str(pause), "sleep", "60"], start_new_session=True
+    ) as other:
+        try:
+            wait_for(lambda: pause.exists() and not unheld(pause))
+            done = world.go("exit 0", wait=2)
+            assert (done.outcome.outcome, done.outcome.reason) == ("no_room", "paused")
+            assert done.outcome.waited_s >= 2 and set(world.heard) == {"paused"}
+            assert done.removed and forgotten.exists()
+
+            def seen() -> bool:
+                return any(world.there.glob("trip-*/code")) and len(world.heard) > 4
+
+            def let_go() -> None:
+                own = next(world.there.glob("trip-*/code")).parent
+                inside.extend(entry.name for entry in own.iterdir())
+                os.killpg(other.pid, signal.SIGKILL)
+
+            inside: list[str] = []
+            breaker = when(seen, let_go)
+            done = world.go("exit 4")
+            breaker.join()
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(other.pid, signal.SIGKILL)
+    assert set(inside) <= {"code", "pack"} and done.outcome.exit_code == 4
+    assert world.nothing_left()
+
+
+def test_all_waiting_counts_together(world: World) -> None:
+    """What the pause has used up is not given again to the place in line."""
+    pause, over = world.room.limits.pause, threading.Event()
+    other = threading.Thread(
+        target=lambda: world.room.run(
+            ["sleep", "50"],
+            size=Size(2, GIB // 4, 0),
+            purpose="check",
+            limit=60,
+            wait=5,
+            cwd=Path("/"),
+            env={"PATH": os.environ["PATH"]},
+            cancelled=over,
+        )
+    )
+    other.start()
+    wait_for(lambda: bool(world.room.services.runs()))
+    with subprocess.Popen(["flock", "-s", "-o", str(pause), "sleep", "6"]):
+        wait_for(lambda: not unheld(pause))
+        done = world.go("exit 0", wait=6)
+    over.set()
+    other.join()
+    assert "paused" in world.heard and "cores_taken" in world.heard
+    assert (done.outcome.outcome, done.outcome.reason) == ("no_room", "cores_taken")
+    assert done.outcome.waited_s < 5
 
 
 # --- what ran is the commit -----------------------------------------------------------------------------------------

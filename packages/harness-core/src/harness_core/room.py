@@ -309,6 +309,23 @@ class Room:
         finally:
             os.close(fd)
 
+    def await_pause(
+        self, wait: float, stop: threading.Event, tell: Callable[[str], None]
+    ) -> Outcome | None:
+        """Wait until no other project holds our starts, before anything of ours begins here. None means go on."""
+        asked = time.monotonic()
+        while True:
+            with self._pause() as free:
+                if free:
+                    return None
+            if stop.is_set():
+                return Outcome("cancelled", waited_s=elapsed(asked))
+            left = asked + wait - time.monotonic()
+            if left <= 0:
+                return Outcome("no_room", reason="paused", waited_s=elapsed(asked))
+            tell("paused")
+            stop.wait(min(1.0, left))
+
     # --- the line -------------------------------------------------------------------------------------------------
 
     @contextmanager

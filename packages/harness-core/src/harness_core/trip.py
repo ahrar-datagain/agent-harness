@@ -207,13 +207,14 @@ def travel(
     try:
         line.send(b"h", code)
         line.send(b"j", json.dumps(job).encode())
-        with content.pack(repo, tree) as sender:
-            assert sender.stdout is not None
-            while block := sender.stdout.read(1 << 16):
-                line.send(b"c", block)
-        line.send(b"c")
         while (message := line.receive())[0] != b"r":
             said = message[1].decode()
+            if said == "content":
+                with content.pack(repo, tree) as sender:
+                    assert sender.stdout is not None
+                    while block := sender.stdout.read(1 << 16):
+                        line.send(b"c", block)
+                line.send(b"c")
             may_have_run |= said == "ready"
             tell(said)
         answer = json.loads(message[1])
@@ -252,11 +253,8 @@ def serve(folder: str, hold: int) -> int:
     own, stop, kept = Path(folder), threading.Event(), threading.Event()
     line = Line(0, sink, threading.Event())
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
-        fcntl.flock(area.fd, fcntl.LOCK_EX)
-        clear(area, _FOLDER, ())
-        fcntl.flock(area.fd, fcntl.LOCK_UN)
         try:
-            line.send(b"r", json.dumps(_work(line, own, stop, kept)).encode())
+            line.send(b"r", json.dumps(_work(line, area, own, stop, kept)).encode())
             while not (stop.is_set() or kept.wait(0.2)):
                 pass
         except Gone:
@@ -271,25 +269,31 @@ def serve(folder: str, hold: int) -> int:
 
 
 def _work(
-    line: Line, own: Path, stop: threading.Event, kept: threading.Event
+    line: Line,
+    area: fs.SafeDir,
+    own: Path,
+    stop: threading.Event,
+    kept: threading.Event,
 ) -> dict[str, Any]:
     job = json.loads(line.receive()[1])
     line.silence = job["silence"]
-    with (own / "pack").open("xb") as stream:
-        while block := line.receive()[1]:
-            stream.write(block)
+    arrived = threading.Event()
 
-    def watch() -> None:
-        """From here on the caller says only that it has the result. Its silence ends the run."""
+    def listen() -> None:
+        """The caller sends the content when asked, then only that it has the result. Its silence ends the run."""
         try:
+            with (own / "pack").open("xb") as stream:
+                while block := line.receive()[1]:
+                    stream.write(block)
+            arrived.set()
             line.receive()
             kept.set()
         except Gone:
             stop.set()
 
-    threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=listen, daemon=True).start()
     try:
-        return _run(line, own, job, stop)
+        return _run(line, area, own, job, arrived, stop)
     except (HarnessError, OSError) as error:
         reason = error.code if isinstance(error, HarnessError) else type(error).__name__
         return _answer(Outcome("not_started", reason=reason))
@@ -302,8 +306,28 @@ def _answer(
 
 
 def _run(
-    line: Line, own: Path, job: Mapping[str, Any], stop: threading.Event
+    line: Line,
+    area: fs.SafeDir,
+    own: Path,
+    job: Mapping[str, Any],
+    arrived: threading.Event,
+    stop: threading.Event,
 ) -> dict[str, Any]:
+    def tell(reason: str) -> None:
+        line.send(b"s", reason.encode())
+
+    # Another project may hold this machine. Until it lets go, not even the content comes here.
+    room, asked, left = Room(paths.resolve()), time.monotonic(), float(job["wait"])
+    if held := room.await_pause(left, stop, tell):
+        return _answer(held)
+    left -= time.monotonic() - asked
+    fcntl.flock(area.fd, fcntl.LOCK_EX)
+    clear(area, _FOLDER, ())
+    fcntl.flock(area.fd, fcntl.LOCK_UN)
+    tell("content")
+    while not arrived.wait(0.2):
+        if stop.is_set():
+            return _answer(Outcome("cancelled"))
     source = own / "src"
     with (own / "pack").open("rb") as stream:
         content.unpack(stream, source, job["tree"])
@@ -328,21 +352,23 @@ def _run(
     }
     for name in ("home", "t"):
         (own / name).mkdir(mode=0o700)
-    room = Room(paths.resolve())
 
     def place(argv: list[str], size: Size, limit: float) -> Outcome:
-        return room.run(
+        nonlocal left
+        done = room.run(
             argv,
             size=size,
             purpose=job["purpose"],
             limit=limit,
-            wait=job["wait"],
+            wait=max(0.0, left),
             label=job["label"],
             cwd=source,
             env=env,
             cancelled=stop,
-            tell=lambda reason: line.send(b"s", reason.encode()),
+            tell=tell,
         )
+        left -= done.waited_s
+        return done
 
     if (source / "uv.lock").exists():
         ready = place(
@@ -360,7 +386,7 @@ def _run(
             "PYTEST_ADDOPTS": "-p harness_results",
             "PYTHONPATH": str(Path(__file__).parent / "_verify_plugins"),
         }
-    line.send(b"s", b"ready")
+    tell("ready")
     done = place(job["argv"], Size(*job["size"]), job["limit"])
     text = seen.read_text() if seen.exists() else ""
     return _answer(done, content.differences(source, want), text)
