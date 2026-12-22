@@ -816,6 +816,53 @@ def test_a_deployment_the_settings_require_is_proved_or_the_close_is_refused(
     assert _evaluation(judged)["id"] == walked["walkthrough_id"]
 
 
+def test_a_walkthrough_is_judged_by_the_address_it_was_captured_at(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # Two addresses, and nothing here requires a deployment.
+    _settings(
+        group,
+        '[ui]\nbase_url = "https://elsewhere.example.org"\n'
+        f'[land.environments.test]\nbase_url = "{APP}"\n',
+    )
+    commit = _head(group)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Named", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    _evaluated(cfg, group, _attached(cfg, group, wid, commit, 1001), 1002)
+    asked: dict[str, Any] = {"require_walkthrough": True}
+    named = _decide(cfg, group, wid, 1003, expected_environment="test", **asked)
+    assert _state(named) == "certified", _why(named)
+    # Without the name the workspace's own address is the one it had to be captured at.
+    plain = _decide(cfg, group, wid, 1003, **asked)
+    assert _state(plain) == "verified"
+    assert "deployment_base_mismatch" in " ".join(_why(plain))
+
+
+def test_a_repository_that_is_never_deployed_is_worth_what_its_walkthrough_shows(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _settings(
+        group,
+        f'[ui]\nbase_url = "{APP}"\n[land.environments.test]\nbase_url = "{APP}"\n'
+        "[land.environments.test.repos]\napi = []\n",
+    )
+    commit = _head(group)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Never", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    for at, runs, state in ((1001, commit, "certified"), (1003, "f" * 40, "verified")):
+        _evaluated(cfg, group, _attached(cfg, group, wid, runs, at), at + 1)
+        decided = _decide(cfg, group, wid, at + 1, require_walkthrough=True)
+        # It is not required, so nothing is refused. It is said where it is not shown.
+        assert decided["ok"] and _state(decided) == state, decided
+        assert ("deployment_revision_mismatch" in " ".join(_why(decided))) == (
+            state == "verified"
+        )
+
+
 def test_the_environment_the_settings_require_is_the_one_a_command_may_name(
     cfg: paths.HarnessPaths,
     group: Path,

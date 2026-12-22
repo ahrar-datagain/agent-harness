@@ -6697,6 +6697,9 @@ def evaluate_completion_decision(
                 },
             )
         expected_environment, _ = ui_proof.resolve_environment(ws, environment.strip())
+    if expected_environment.strip():
+        # The address a walkthrough named for it was captured at, and so judged by.
+        _, policy = ui_proof.policy_at(ws, expected_environment.strip())
 
     with open_db(config, ws, write=False) as conn:
         if conn is None:
@@ -6819,7 +6822,10 @@ def evaluate_completion_decision(
             f" deployed in {stages[0]}, and this command names {named}. Name"
             f" {stages[0]} (`--env {stages[0]}`) or leave the option out."
         )
-    to_show = {m: commit for m, commit in subject.commits.items() if m not in never}
+    # A repository that is never deployed is not missed beside one that is. Where there
+    # is no other, a walkthrough of it is worth what it shows, as without that setting.
+    spared = never if set(subject.trees) - never else set[str]()
+    to_show = {m: commit for m, commit in subject.commits.items() if m not in spared}
     # Until a deployment can be observed on its own, a walkthrough against it is the
     # only thing that shows one.
     gate_wt = eff_wt or bool(must)
@@ -7351,7 +7357,7 @@ def evaluate_completion_decision(
             str(walked["repo"]),
             subject,
             wid,
-            never,
+            spared,
         )
         missing.extend(not_shown)
         shown = not not_shown

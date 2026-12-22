@@ -626,6 +626,19 @@ def resolve_environment(
     )
 
 
+def policy_at(workspace: Path, environment: str) -> tuple[str, UiPolicy]:
+    """The settings a capture in this environment is made and judged by.
+
+    Where the settings have an environment by the name given, its addresses are used.
+    Any other name is only a label.
+    """
+    if environment in workspace_policy.landing_profiles(
+        workspace, purpose="environment"
+    ):
+        return resolve_environment(workspace, environment)
+    return environment, load_ui_policy(workspace)
+
+
 def _strip_jsonc_comments(text: str) -> str:
     # Strip // and /* */ comments outside string literals cleanly for tsconfig.json.
     out: list[str] = []
@@ -4497,13 +4510,10 @@ def capture_walkthrough_proof(
 ) -> dict[str, Any]:
     """Run a trusted isolated host Chrome live walkthrough with deployment binding and typed assertions.
 
-    Where the settings have an environment by the name given, its addresses are used.
-    Any other name is only a label.
+    The addresses are those of the environment by the name given (`policy_at`).
     """
     ws = workspace.resolve()
-    policy = load_ui_policy(ws)
-    if environment in workspace_policy.landing_profiles(ws, purpose="environment"):
-        environment, policy = resolve_environment(ws, environment)
+    environment, policy = policy_at(ws, environment)
     eff_base_url = validate_http_url(
         base_url.strip() or policy.base_url, field="base_url"
     ).rstrip("/")
@@ -5087,7 +5097,7 @@ def evaluate_walkthrough_gate(
     `_policy` the settings it judges by, with the addresses of the environment asked for.
     """
     ws = workspace.resolve()
-    policy = _policy or load_ui_policy(ws)
+    policy = _policy or policy_at(ws, expected_environment.strip())[1]
     eff_eval = bool(require_evaluator or policy.require_evaluator)
     eff_req = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
     if eff_req and not tree_sha.strip():

@@ -97,10 +97,9 @@ a named scope for any non-empty `require_deployed_on` list.
 
 A listed line requires a deployment: an item in that repository closes only once
 one is shown ([work-close.md](work-close.md#a-required-walkthrough-and-a-deployment)).
-Do not set it yet: a build from before 22 December 2026 that works on the same store
-closes such an item without asking for the deployment, and nothing stops it. The same
-holds for a list of lines in `[land.environments.NAME.repos]`, which is the other way
-to require one.
+Either list asks for it: `require_deployed_on`, or the lines of a repository under
+`[land.environments.<name>.repos]`. Do not set either yet: an older build that works
+on the same store closes such an item without asking for the deployment.
 
 A missing scope blocks landing and the close of an item. An unavailable declared
 remote line blocks landing, UI operations and terminal work commands. Other readers
