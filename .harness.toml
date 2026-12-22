@@ -30,10 +30,14 @@ effort = "xhigh"
 
 [verify.mappings]
 "packages/harness-core/src/harness_core/land.py" = [
-  "tests/test_harness_v2.py", "tests/test_harness_v3.py", "tests/test_harness_v33.py",
-  "tests/test_parity.py", "tests/test_landing_environments.py",
+  "tests/test_harness_v2.py",
+  "tests/test_harness_v3.py",
+  "tests/test_harness_v33.py",
+  "tests/test_parity.py",
+  "tests/test_landing_environments.py",
   "tests/test_landing_retry.py",
   "tests/test_workspace_members.py",
+  "tests/test_landing_refusals.py",
 ]
 "packages/harness-core/src/harness_core/workspace_policy.py" = [
   "tests/test_parity.py", "tests/test_landing_environments.py",
