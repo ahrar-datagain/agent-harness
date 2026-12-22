@@ -683,7 +683,10 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 "workspace.colophon",
                 "you",
                 f"Colophon tickets offline ({cstatus.reason or 'not signed in'}); local fallback active.",
-                "Run `colophon login` to enable Colophon ticket sync.",
+                # A build that is not the installed release has a program only when one is named.
+                colophon_tickets.NAME_THE_PROGRAM
+                if cstatus.reason == colophon_tickets.PROGRAM_NOT_NAMED
+                else "Run `colophon login` to enable Colophon ticket sync.",
                 True,
             )
         )

@@ -7,6 +7,7 @@ private project keys or internal URLs in harness source.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import fs, leak, radar, workspace_policy
+from harness_core import fs, installation, leak, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 
 ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
@@ -484,13 +485,51 @@ class ColophonStatus:
         return asdict(self)
 
 
+# Where this code was loaded from: what says whether it is the installed release.
+_CODE: Final = Path(__file__)
+# What a build that is not the installed release says when no ticket program is named. It never looks at the
+# path, so the sentence is the same on every machine, and it carries the name that allows a program on purpose.
+PROGRAM_NOT_NAMED: Final = (
+    "this is not the installed release: it runs the ticket program only when "
+    "HARNESS_COLOPHON_BIN names it"
+)
+NAME_THE_PROGRAM: Final = 'export HARNESS_COLOPHON_BIN="$(command -v colophon)"'
+
+
+@functools.lru_cache(maxsize=32)
+def _installed_at(home: str, data_home: str, code: str) -> bool:
+    """The answer for one home, one data folder and one code file, worked out once for the process.
+
+    The first two arguments are only what the answer depends on in the environment: the launcher is under
+    the home and the installation under the data folder. One small file is read (the release record) and a
+    bounded handful of paths are looked up; nothing here grows with items, calls or history.
+    """
+    try:
+        return installation.runs_from_installed(paths.resolve(), Path(code))
+    except HarnessError:
+        return False
+
+
+def _is_installed_release() -> bool:
+    return _installed_at(
+        os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE)
+    )
+
+
 def resolve_binary(explicit: str | None = None) -> str | None:
+    """The ticket program to run, or ``None`` when there is none to run.
+
+    It is the one that is named: by the argument, or by ``HARNESS_COLOPHON_BIN``. Only the installed release
+    also looks for ``colophon`` on the path. A checkout, an export of a tree and a wheel in a test or CI
+    environment never find it by themselves, so a test, a probe and CI answer alike on every machine: as
+    where the program is not installed. Naming it costs nothing; the other answer is kept for the process.
+    """
     if explicit:
         return explicit
     env_bin = os.environ.get("HARNESS_COLOPHON_BIN", "").strip()
     if env_bin:
         return env_bin
-    return shutil.which("colophon")
+    return shutil.which("colophon") if _is_installed_release() else None
 
 
 def _run_colophon(
@@ -526,7 +565,9 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
             available=False,
             authenticated=False,
             tickets_enabled=False,
-            reason="colophon CLI not found on PATH",
+            reason="colophon CLI not found on PATH"
+            if _is_installed_release()
+            else PROGRAM_NOT_NAMED,
         )
     try:
         proc = _run_colophon(["whoami", "--json"], binary=exe, timeout=timeout)

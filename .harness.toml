@@ -47,6 +47,7 @@ options = { thought_level = "xhigh" }
 ]
 "packages/harness-core/src/harness_core/colophon_tickets.py" = [
   "tests/test_work_ticket_reasons.py", "tests/test_work_ticket_fields.py",
+  "tests/test_ticket_program_guard.py",
 ]
 "packages/harness-core/src/harness_core/receipts.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",
@@ -104,6 +105,7 @@ options = { thought_level = "xhigh" }
 ]
 "packages/harness-core/src/harness_core/installation.py" = [
   "tests/test_handoff_intervals.py", "packages/harness-core/tests/skills/test_bundle.py",
+  "tests/test_ticket_program_guard.py",
 ]
 "packages/harness-core/src/harness_core/handoff.py" = [
   "tests/test_handoff_intervals.py",

@@ -79,3 +79,20 @@ def installed(config: paths.HarnessPaths) -> Installation:
     except OSError, HarnessError:
         reason = "runtime_unreadable"
     return Installation(None, None, reason)
+
+
+def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool:
+    """True when ``code``, the file some running harness code was loaded from, lies inside the managed
+    installation: the prefix the user's launcher points to.
+
+    A checkout, an export of a tree and a wheel in a test or CI environment are other folders, whatever
+    Python runs them, and so is every build under a home that has no launcher. The record's revision is
+    not asked for: a managed prefix whose record cannot be read is still the installation.
+    """
+    prefix = installed(config).prefix
+    if prefix is None:
+        return False
+    try:
+        return code.resolve().is_relative_to(prefix)
+    except OSError:
+        return False

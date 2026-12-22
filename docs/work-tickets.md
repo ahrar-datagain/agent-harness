@@ -4,6 +4,27 @@
 given, what happens when Colophon refuses a call, and how a work item that is still waiting for its ticket
 is completed.
 
+## Which ticket program runs
+
+The harness runs the ticket program that is named: by `HARNESS_COLOPHON_BIN`, or by the `binary` argument
+of a Python call. Only the installed release (the one `~/.local/bin/harness` points to) also looks for
+`colophon` on the path.
+
+Every other build finds no ticket program by itself: a checkout or a worktree run with `uv run harness`,
+an export of a tree, a wheel in a test or CI environment. It answers as where the program is not installed.
+A start is saved and waits, a close or a hand-in queues its comment and transition, and `harness work sync`
+from the installed release sends them. So a test run, a probe and CI behave the same on every machine, and
+none of them can reach a real ticket by accident. Such a build says so wherever it says why tickets are
+offline, and `harness doctor` prints the one line that allows real tickets on purpose:
+
+```
+export HARNESS_COLOPHON_BIN="$(command -v colophon)"
+```
+
+The installed release under a home that is not the user's finds no launcher there and needs the same line.
+The repository's tests add one check of their own (the root `conftest.py`): a test that would run a ticket
+program outside the test run's temporary folders fails at that call.
+
 ## What a create can carry
 
 | Flag on `harness work start` | Sent to Colophon as | Check before anything is stored or sent |
