@@ -2834,7 +2834,9 @@ class CloseSubject(NamedTuple):
     `repo` and `tree_sha` name the whole (`receipts.tree_subject`). `landed` are the
     repositories a landing named a commit for. Where Git did not answer there is nothing
     to judge: `unread` is the line that says so, and `repo` the repository it is about.
-    There are no trees then, and `commits` has only what a landing named.
+    There are no trees then, and `commits` has only what a landing named. The same
+    holds where this folder has no checkout of some of the item's repositories, which
+    `absent` names.
     """
 
     repo: str = ""
@@ -2843,6 +2845,7 @@ class CloseSubject(NamedTuple):
     commits: Mapping[str, str] = {}
     landed: Collection[str] = ()
     unread: str = ""
+    absent: Collection[str] = ()
 
     @property
     def judged(self) -> dict[str, str]:
@@ -2864,7 +2867,9 @@ class CloseSubject(NamedTuple):
         # A name that is no token does not survive in the error a silent Git raises.
         unnamed = {"", "redacted"} if self.unread else set[str]()
         return {
-            member: "Git did not answer there"
+            member: "this folder has no checkout of it"
+            if self.absent
+            else "Git did not answer there"
             if self.unread
             else "a rejection stands there"
             if member in rejected
@@ -2875,9 +2880,62 @@ class CloseSubject(NamedTuple):
                 else " with uncommitted changes"
             )
             for member in sorted(
-                set(self.trees or {self.repo}) - set(self.landed) - unnamed
+                set(self.absent or self.trees or {self.repo})
+                - set(self.landed)
+                - unnamed
             )
         }
+
+
+def _not_here(absent: Mapping[str, Sequence[str]]) -> str:
+    """The line for repositories of an item that this folder has no checkout of."""
+    whose = "; ".join(
+        f"{repo}: {', '.join(files[:3])}" + (", ..." if len(files) > 3 else "")
+        for repo, files in absent.items()
+    )
+    return (
+        f"repository_not_here: this item also has files in {' and '.join(absent)}, and"
+        f" this folder has no checkout of {'it' if len(absent) == 1 else 'them'}"
+        f" ({whose}). A close judges every repository of the item, so nothing was"
+        " decided here. Close it from the workspace's main folder, which has them all."
+    )
+
+
+def _main_folder(ws: Path, files: Sequence[str]) -> dict[str, str]:
+    """Where to close an item that this folder cannot, for the screen: the folder, and the work done here.
+
+    With one repository of the item here, the commit checked out in it names that work
+    also where the main folder does not have it checked out. `uncommitted` names the
+    repository when there is work here that is in no commit.
+    """
+    told = {"path": str(radar.canonical_workspace(ws))}
+    here = receipts.touched_repos(ws, files)
+    own = receipts.files_by_repository(ws, files).keys() & here.keys()
+    if len(own) != 1:
+        return told
+    member = own.pop()
+    try:
+        commit = receipts.git_commit_id(here[member])
+        there = receipts.git_commit_id(radar.canonical_workspace(here[member]))
+    except HarnessError as exc:
+        if exc.code != "live_tree_resolution_failed":
+            raise
+        # The folder is said all the same. Without an answer no commit is named.
+        return told
+    if commit and commit != there:
+        told["commit"] = commit
+    if receipts.uncommitted_paths(here[member]) != []:
+        told["uncommitted"] = member
+    return told
+
+
+def _left_for_the_close(absent: Iterable[str]) -> str:
+    """What a hand-in says of the repositories it could not look at."""
+    return (
+        f"not_judged_here: this folder has no checkout of {' and '.join(absent)}, where"
+        " this item has files too. The close judges them. Run it in a folder that has"
+        " every repository of the item, as the workspace's main folder does."
+    )
 
 
 def close_subject(
@@ -2886,6 +2944,7 @@ def close_subject(
     landed: Mapping[str, str] | str = "",
     *,
     repo: str | None = None,
+    only_here: bool = False,
 ) -> CloseSubject:
     """The subject of a close of an item with these files.
 
@@ -2894,6 +2953,10 @@ def close_subject(
     commit's tree, and nothing is read from its checkout. Every other repository the
     item touches is judged as it lies there (HEAD and every uncommitted file), the way
     `receipts.workspace_live_repo_trees` reads it.
+
+    A folder that lacks one of them judges nothing: a rejection or a required
+    deployment there would go unseen. `only_here` is for a hand-in, which closes
+    nothing: it takes what this folder has, and the close judges the whole item.
     """
     ws = workspace.resolve()
     if repo is not None:
@@ -2909,6 +2972,15 @@ def close_subject(
                 f" given for {repo}. Name it with `--sha`.",
                 detail={"repository": repo},
             )
+    absent = {} if only_here else receipts.repositories_not_here(ws, files)
+    if absent:
+        found = {} if isinstance(landed, str) else dict(landed)
+        return CloseSubject(
+            commits=found,
+            landed=tuple(found),
+            unread=_not_here(absent),
+            absent=tuple(absent),
+        )
     try:
         if isinstance(landed, str):
             landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
@@ -3124,7 +3196,8 @@ def submit_work(
     submitted = work_scope.normalized(ws, target_paths)
     binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
-    subject = close_subject(ws, all_scope_paths)
+    subject = close_subject(ws, all_scope_paths, only_here=True)
+    absent = receipts.repositories_not_here(ws, all_scope_paths)
     pending = deployment_pending(
         ui_proof.deployments_asked(ws, subject.trees, purpose="inspect")
     )
@@ -3319,6 +3392,7 @@ def submit_work(
         "comment_posted": comment_posted,
         "queued_sync": queued_sync,
         **({"deployment_pending": pending} if pending else {}),
+        **({"not_judged_here": _left_for_the_close(absent)} if absent else {}),
     }
 
 
@@ -5637,7 +5711,7 @@ def revoke_waiver(
 # with them empty unless its caller says it prints to the person who ran the command
 # (`on_screen`). So whatever stores a decision, packs it, hands it on or sends it
 # carries none of this without having to know of it.
-FOR_THE_SCREEN: Final = ("verification_proof", "rejected_reviews")
+FOR_THE_SCREEN: Final = ("verification_proof", "rejected_reviews", "main_folder")
 
 
 class LocalRefusal(HarnessError):
@@ -5739,12 +5813,13 @@ def _not_tested(
     A run is proof of the single files it was given. One that was given a folder runs no
     test for what lies in it, and no tree has a file that lies in no repository. Those
     two stay without proof whatever ran. `lies_in` is `receipts.files_by_repository` of
-    these files.
+    these files. A run records a link by the file it leads to, so that one counts too.
     """
     given = {path for rc in runs for path in cast(list[str], rc["targets"])}
+    tested = {f for f in files if given & {f, radar.normalize_claim_path(ws, f)}}
     placed = {file for member, own in lies_in.items() if member for file in own}
     never = {f for f in files if f not in placed or (ws / f).is_dir()}
-    return sorted(set(files) - given - never), sorted(never)
+    return sorted(set(files) - tested - never), sorted(never)
 
 
 def _files_not_tested(
@@ -6193,6 +6268,7 @@ def _undecided(
         "waivers_used": [],
         "verification_proof": {},
         "rejected_reviews": {},
+        "main_folder": {},
         "reasons": list(reasons),
     }
 
@@ -6547,6 +6623,8 @@ def evaluate_completion_decision(
         subject = close_subject(ws, files, landed or {})
     if subject.unread:
         undecided = _undecided(wid, gen, [subject.unread], len(req_criteria))
+        if subject.absent and on_screen:
+            undecided["main_folder"] = _main_folder(ws, files)
         return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
     lies_in = receipts.files_by_repository(ws, files)
     # A commit of a repository the item does not touch cannot close it, and a landing is
@@ -7186,6 +7264,7 @@ def evaluate_completion_decision(
             }
             for _, v in held
         },
+        "main_folder": {},
         "reasons": reasons,
     }
     if landed:

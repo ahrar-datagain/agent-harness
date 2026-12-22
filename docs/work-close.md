@@ -18,7 +18,11 @@ stops the close. It never makes a part hold.
 
 ## Which tree and which commit a close is about
 
-A close judges one tree for every repository the item touches.
+A close judges one tree for every repository the item touches. A folder that has no checkout of one of
+them, such as a task folder with a part of the workspace, closes nothing: a rejection there would go
+unseen. The refusal (`repository_not_here`) names the repository, its files and the workspace's main
+folder. A hand-in is taken there, and says what is left for the close. A link counts where its own name
+lies and where it leads, for the close and for the paths a review was given.
 
 - `harness work done` judges each of them as it lies in the checkout: its checked-out commit and
   every uncommitted file.

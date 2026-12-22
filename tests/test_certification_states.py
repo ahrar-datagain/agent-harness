@@ -205,7 +205,9 @@ def _review(
     model: str = MODEL,
 ) -> dict[str, Any]:
     """An assigned code review of these paths on the live tree, by the evaluator."""
-    fp = receipts.compute_tree_fingerprint(group, given)
+    # The paths as the command that asks for a review takes them.
+    named = sorted({path for raw in given for path in receipts.paths_given(group, raw)})
+    fp = receipts.compute_tree_fingerprint(group, named)
     assignment = receipts.create_review_dispatch(
         cfg,
         group,
@@ -4115,6 +4117,176 @@ def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_n
         )
     assert not refused["ok"] and refused["status"] != "landed"
     assert refused["reasons"] == [GIT_SILENT.format(repo="docs")]
+
+
+def _part_of(group: Path, folder: Path) -> Path:
+    """A task folder of the same workspace, with a linked checkout of api and nothing else."""
+    folder.mkdir()
+    _git(group / "api", "worktree", "add", "-q", "--detach", str(folder / "api"))
+    return folder
+
+
+@pytest.mark.parametrize("command", ["done", "land"])
+def test_an_item_closes_only_in_a_folder_that_has_every_repository_of_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    whole = _at_the_command_line(monkeypatch, group)
+    _second_member(group)
+    part = _part_of(group, tmp_path / "task")
+    now = int(time.time())
+    wid = work.start_work(
+        cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH, now=now
+    )["item"]["id"]
+    # What stands against the item is in the repository this folder does not have.
+    _review(cfg, group, ["web/b.txt"], now, verdict="fail")
+    radar.claim_paths(cfg, group, WRITER, BOTH)
+
+    def close(where: list[str], *more: str) -> tuple[int, str]:
+        typed = ["work", command, wid, *where, *more]
+        typed += ["--sha", _head(group)] if command == "land" else []
+        code = harness_cli.main(typed)
+        return code, capsys.readouterr().out
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    before, here = item(), ["--workspace", str(part)]
+    capsys.readouterr()
+    code, said = close(here)
+    assert (
+        code == 3
+        and (
+            "  - repository_not_here: this item also has files in web, and this folder has no"
+            " checkout of it (web: web/b.txt). A close judges every repository of the item,"
+            " so nothing was decided here. Close it from the workspace's main folder, which"
+            " has them all."
+        )
+        in said
+    )
+    # The command to run is on this screen, and the folder is in nothing that is kept.
+    run = shlex.split(said.split("    Run: `")[1].split("`")[0])
+    assert run[-2:] == ["--workspace", str(group)]
+    kept = _decide(cfg, part, wid, now + 1)
+    assert [r.split(":")[0] for r in kept["reasons"]] == ["repository_not_here"]
+    assert str(group) not in json.dumps(kept)
+    # Nothing was changed and nothing was released.
+    assert item() == before
+    held, _ = radar.active_claims(cfg, group, now=now)
+    assert {claim.path for claim in held} == set(BOTH)
+    # There the rejection is seen, and once it is answered the item closes.
+    code, said = close(whole)
+    assert code == 3 and "evaluation_rejected: code review" in said
+    _review(cfg, group, ["web/b.txt"], now + 2)
+    assert harness_cli.main(run[1:]) == 0, capsys.readouterr()
+    assert work.is_closed(item())
+
+
+def test_the_close_named_for_the_main_folder_is_about_the_work_that_was_done_here(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _at_the_command_line(monkeypatch, group)
+    _second_member(group)
+    part = _part_of(group, tmp_path / "task")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Here", offline=True, raw_files=BOTH
+    )["item"]["id"]
+    # A commit that the main folder has not checked out, and more that is in no commit.
+    (part / "api/a.txt").write_text("done here")
+    _git(part / "api", "commit", "-qam", "done here")
+    commit = _git(part / "api", "rev-parse", "HEAD")
+    (part / "api/a.txt").write_text("and more")
+    note = "-- `it` is done"
+    typed = ["work", "done", wid, "--workspace", str(part), f"--note={note}"]
+    capsys.readouterr()
+    assert harness_cli.main(typed) == 3
+    said = capsys.readouterr().out
+    assert "Work in api here is in no commit, and that close does not see it." in said
+    assert harness_cli.main([*typed, "--json"]) == 3
+    told = json.loads(capsys.readouterr().out)
+    run = shlex.split(told["next_command"])
+    assert run[1:4] == ["work", "land", wid]
+    assert {f"--sha={commit}", f"--note={note}"} <= set(run)
+    assert harness_cli.main(run[1:]) == 0, capsys.readouterr()
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["status"] == "landed" and item["landed_sha"] == commit
+
+
+def test_a_hand_in_judges_what_its_folder_has_and_says_what_is_left_for_the_close(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path
+) -> None:
+    _second_member(group)
+    part = _part_of(group, tmp_path / "task")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH, now=1000
+    )["item"]["id"]
+    handed = work.submit_work(
+        cfg, part, WRITER, work_id=wid, raw_paths=TARGET, allow_cross_thread=True
+    )
+    assert handed["ok"]
+    assert handed["not_judged_here"].startswith(
+        "not_judged_here: this folder has no checkout of web, where"
+    )
+
+
+def test_a_link_is_judged_where_it_lies_and_where_it_leads(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    api, web, path = group / "api", group / "web", group / "api/a.txt"
+    # The file it will lead to has a test of its own.
+    for name in ("common.py", "pytest.ini"):
+        (web / name).write_bytes((api / name).read_bytes())
+    _git(web, "add", "--", "common.py", "pytest.ini")
+    _git(web, "commit", "-qm", "a test")
+    settings = group / ".harness.toml"
+    settings.write_text(
+        settings.read_text()
+        .replace("mappings]\n", 'mappings]\n"web/b.txt" = ["web/common.py"]\n')
+        .replace("[verify.commands.api]", "[verify.commands.web]")
+        + "[verify.commands.api]\n"
+        + settings.read_text().split("[verify.commands.api]\n")[1]
+    )
+    (web / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (web / ".git/info/exclude").write_text(".venv\n")
+    now = int(time.time())
+    wid = _proved(cfg, group, now)
+    assert _decide(cfg, group, wid, now)["ok"]
+    path.unlink()
+    path.symlink_to("../web/b.txt")
+    _git(api, "commit", "-qm", "a link", "--", "a.txt")
+    # Somebody rejects the tree that has the link, for another file in it.
+    _review(cfg, group, ["api/common.py"], now + 1, verdict="fail")
+    refused = _decide(cfg, group, wid, now + 2)
+    assert "evaluation_rejected" in " ".join(refused["reasons"])
+    assert set(refused["certification"]["basis"]["trees"]) == {"api", "web", "api,web"}
+    # The item can still be proved: a run of the file records where the link leads.
+    ran = verify.verify_changed(
+        cfg, group, WRITER, TARGET, use_cache=False, retry_flaky=False
+    )["receipt"]
+    assert ran["ok"] and ran["targets"] == ["web/b.txt"], ran["steps"]
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+        now=now + 3,
+    )
+    _review(cfg, group, TARGET, now + 4)
+    closed = _decide(cfg, group, wid, now + 5)
+    assert closed["ok"] and _state(closed) == "certified", closed["reasons"]
 
 
 def test_a_commit_that_landed_closes_nothing_while_the_other_repository_is_unreadable(

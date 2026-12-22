@@ -1655,6 +1655,41 @@ def _print_proof(res: Mapping[str, Any]) -> None:
         )
 
 
+def _close_there(
+    opts: argparse.Namespace, action: str, work_id: str, main: Mapping[str, str]
+) -> str:
+    """The close that was asked for, from the folder that can judge the whole item.
+
+    Work that is only here is named by its commit: `done` would judge what is checked
+    out there. Every option that was given goes along.
+    """
+    sha = str(getattr(opts, "landed_sha", "")) or main.get("commit", "")
+    given = {
+        "sha": sha,
+        "repo": getattr(opts, "landed_repo", None),
+        "transition": opts.transition,
+        "note": opts.note,
+        "keep-resources": opts.keep_resources,
+        "require-proof": opts.require_proof,
+        "require-walkthrough": opts.require_walkthrough,
+        "require-evaluator": opts.require_evaluator,
+        "env": opts.expected_environment,
+        "expected-frontend-sha": opts.expected_frontend_sha,
+        "expected-backend-sha": opts.expected_backend_sha,
+        "expected-deployment-id": opts.expected_deployment_id,
+        "unverified-close": opts.unverified_close,
+        "reason": opts.unverified_reason,
+        "allow-cross-thread": opts.allow_cross_thread,
+    }
+    typed = ["harness", "work", "land" if sha else action, work_id]
+    typed += [
+        f"--{name}" if value is True else f"--{name}={value}"
+        for name, value in given.items()
+        if value
+    ]
+    return shlex.join([*typed, "--workspace", main["path"]])
+
+
 def _refusal_object(code: str, hint: str, **commands: object) -> str:
     """A refusal for `--json`: `ok`, `code` and `hint` whatever the action, and the way on as a
     command or commands where there is one to give."""
@@ -2673,8 +2708,9 @@ def _run_work(
                     else ("queued for sync" if res.get("queued_sync") else "local")
                 )
                 print(f"work submit ({res['work_id']}): OK ({posted})")
-                if res.get("deployment_pending"):
-                    print(f"  - {res['deployment_pending']}")
+                for line in ("deployment_pending", "not_judged_here"):
+                    if res.get(line):
+                        print(f"  - {res[line]}")
                 if opts.strict:
                     radar_cli.print_strict_evidence(res["land_check"])
                 if res.get("same_provider_review_warning"):
@@ -2738,6 +2774,10 @@ def _run_work(
             action, as_json, ruleset, lambda: fn(config, ws, actor, **kwargs)
         )
         watchdog.command_result(config, ws, actor, "work " + action, res)
+        decided = cast(dict[str, Any], res.get("decision") or {})
+        main = cast(dict[str, str], decided.get("main_folder") or {})
+        if main:
+            res["next_command"] = _close_there(opts, action, str(res["work_id"]), main)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2749,6 +2789,13 @@ def _run_work(
                     blk_reasons = list(cast(list[str], dec.get("reasons", [])))
                 for reason in blk_reasons:
                     print(f"  - {reason}")
+                if main:
+                    print(f"    Run: `{res['next_command']}`.")
+                    if "uncommitted" in main:
+                        print(
+                            f"    Work in {main['uncommitted']} here is in no commit, and"
+                            " that close does not see it. Commit it first."
+                        )
                 _print_proof(res)
             else:
                 _print_closed(action, res)

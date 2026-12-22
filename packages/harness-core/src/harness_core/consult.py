@@ -1052,7 +1052,8 @@ def _judged_apart(
     work_id, files = str(item["id"]), cast(list[str], item["files"])
     asked = work.close_subject(workspace, files)
     if asked.unread:
-        return "tree_unread", asked.unread
+        code = "repository_not_here" if asked.absent else "tree_unread"
+        return code, asked.unread
     if not asked.trees or "" in receipts.files_by_repository(workspace, files):
         return "item_file_in_no_repository", work.FILE_IN_NO_REPOSITORY
     apart = sorted(r for r, tree in asked.trees.items() if given.get(r) != tree)
@@ -1249,10 +1250,10 @@ def build_consult_packet(
     if raw_paths:
         scope: set[str] = set()
         for raw in raw_paths:
-            normalized = radar.normalize_claim_path(ws, raw)
-            if normalized is None:
+            given = receipts.paths_given(ws, raw)
+            if not given:
                 raise HarnessError("consult_invalid_target_path")
-            scope.add(normalized)
+            scope |= given
         targets = sorted(scope)
     else:
         claims, _ = radar.active_claims(config, ws)
@@ -2211,13 +2212,7 @@ def record_review_outcome(
     """Record a review receipt binding author_provider, reviewer_provider, and independent run/dispatch identity."""
     ws = workspace.resolve()
     if raw_paths:
-        targets = sorted(
-            {
-                p
-                for raw in raw_paths
-                if (p := radar.normalize_claim_path(ws, raw)) is not None
-            }
-        )
+        targets = sorted({p for r in raw_paths for p in receipts.paths_given(ws, r)})
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))

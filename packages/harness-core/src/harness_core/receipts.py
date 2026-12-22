@@ -779,6 +779,12 @@ def _expand_target_paths(
             continue
         full = (ws / clean).resolve(strict=False)
         if full.is_dir() and not full.is_symlink():
+            # The files are those of the folder it leads to. The links are entries too.
+            expanded.update(
+                link.relative_to(ws).as_posix()
+                for link in _places(ws, clean)[:-1]
+                if link.is_relative_to(ws)
+            )
             for root_dir, dirnames, filenames in os.walk(full):
                 dirnames[:] = [
                     d
@@ -854,9 +860,12 @@ def compute_tree_fingerprint(
 
     grouped: dict[Path, list[str]] = {}
     for rel in sorted_targets:
-        full = (ws / rel).resolve(strict=False)
-        owner = _owner(full, repos) or ws
-        grouped.setdefault(owner, []).append(full.relative_to(owner).as_posix())
+        placed = [(_owner(full, repos), full) for full in _places(ws, rel)]
+        for owner, full in placed:
+            if owner is not None:
+                grouped.setdefault(owner, []).append(full.relative_to(owner).as_posix())
+        if all(owner is None for owner, _ in placed):
+            grouped.setdefault(ws, []).append(rel)
 
     repo_trees: dict[str, str] = {}
     for repo, rpaths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
@@ -891,15 +900,48 @@ def _by_depth(repos: Iterable[Path]) -> list[Path]:
     return sorted(repos, key=lambda p: len(p.parts), reverse=True)
 
 
+def _places(ws: Path, rel: str) -> list[Path]:
+    """Where a path of the workspace lies: every link on the way to it, and where it leads.
+
+    A link is an entry of the repository its own name lies in, wherever it leads. A
+    commit there can replace it, and no tree of the other repository has it.
+    """
+    at = Path(os.path.normpath(ws / rel))
+    found: list[Path] = []
+    while True:
+        link = next((p for p in (*reversed(at.parents), at) if p.is_symlink()), None)
+        if link is None or link in found:
+            return [*found, (ws / rel).resolve(strict=False)]
+        found.append(link)
+        leads_to = link.parent / os.readlink(link) / at.relative_to(link)
+        at = Path(os.path.normpath(leads_to))
+
+
+def paths_given(workspace: Path, raw: str) -> set[str]:
+    """One path as a review records it: where it leads, and every link on the way to it.
+
+    Empty for a path outside the workspace.
+    """
+    ws = workspace.resolve()
+    leads_to = radar.normalize_claim_path(ws, raw)
+    if leads_to is None:
+        return set()
+    links = _places(ws, raw.strip())[:-1]
+    return {
+        leads_to,
+        *(p.relative_to(ws).as_posix() for p in links if p.is_relative_to(ws)),
+    }
+
+
 def _touched(ws: Path, raw_paths: Sequence[str]) -> dict[Path, set[str]]:
     """Each repository these paths lie in, with its own paths. Every repository, with none, when they lie in none."""
     repos = _by_depth(radar.discover_repos(ws))
     grouped: dict[Path, set[str]] = {}
     for rel in _expand_target_paths(ws, raw_paths, repos):
-        full = (ws / rel).resolve(strict=False)
-        owner = _owner(full, repos)
-        if owner is not None:
-            grouped.setdefault(owner, set()).add(full.relative_to(owner).as_posix())
+        for full in _places(ws, rel):
+            owner = _owner(full, repos)
+            if owner is not None:
+                grouped.setdefault(owner, set()).add(full.relative_to(owner).as_posix())
     return grouped or {repo: set() for repo in repos}
 
 
@@ -913,24 +955,48 @@ def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list
     """These files by the key of the repository each lies in, as they were given.
 
     A file in no repository is under "", and so is a folder that holds a repository:
-    no single tree has it. A path with a link in it lies both where its name says and
-    where the link leads, since a commit can replace the link. It looks for the
-    repositories once, reads no file and asks Git nothing.
+    no single tree has it. A path with a link in it lies in each of its `_places`. It
+    looks for the repositories once, reads no file and asks Git nothing.
     """
     ws = workspace.resolve()
     repos = _by_depth(radar.discover_repos(ws))
     keys = {repo: canonical_repo_key(repo, ws) for repo in repos}
     found: dict[str, list[str]] = {}
     for file in files:
-        named = Path(os.path.normpath(ws / file))
         lies_in: set[str] = set()
-        for full in (named, named.resolve(strict=False)):
+        for full in _places(ws, file):
             owner = _owner(full, repos)
             holds = any(r != owner and r.is_relative_to(full) for r in repos)
             lies_in.add("" if owner is None or holds else keys[owner])
         for key in lies_in:
             found.setdefault(key, []).append(file)
     return found
+
+
+def repositories_not_here(
+    workspace: Path, files: Sequence[str]
+) -> dict[str, list[str]]:
+    """The repositories these files lie in that this folder has no checkout of, each with its files.
+
+    A task folder can hold some of the workspace's repositories. Which one a file lies
+    in is then read from the workspace's main folder, by the file's name.
+    """
+    ws = workspace.resolve()
+    home = radar.canonical_workspace(ws)
+    if home == ws:
+        return {}
+    there = _by_depth(radar.discover_repos(home))
+    present = {canonical_repo_key(repo, ws) for repo in radar.discover_repos(ws)}
+    absent: dict[str, list[str]] = {}
+    for file in files:
+        for full in _places(ws, file):
+            if not full.is_relative_to(ws):
+                continue
+            owner = _owner(home / full.relative_to(ws), there)
+            key = canonical_repo_key(owner, home) if owner is not None else ""
+            if key and key not in present and file not in absent.get(key, ()):
+                absent.setdefault(key, []).append(file)
+    return dict(sorted(absent.items()))
 
 
 def workspace_live_repo_trees(
@@ -2483,8 +2549,9 @@ def _review_targets(
     """The paths a review was given, as they are stored.
 
     Each is already in the one form the workspace uses for a path, the form an item's
-    files are kept in, so the two compare as text. Anything else is refused, not
-    rewritten: an absolute path, one that leaves the workspace, one with `.` or `..`.
+    files are kept in, or is a link by its own name (`paths_given`), so the two compare
+    as text. Anything else is refused, not rewritten: an absolute path, one that leaves
+    the workspace, one with `.` or `..`.
 
     They are the paths the reviewed tree was made from: expanded the way a fingerprint
     expands its own, they name the same files. A review therefore records no file,
@@ -2492,7 +2559,7 @@ def _review_targets(
     """
     if targets is None:
         return None
-    if any(radar.normalize_claim_path(workspace, path) != path for path in targets):
+    if any(path not in paths_given(workspace, path) for path in targets):
         raise HarnessError(
             "review_targets_invalid",
             detail={"hint": "give_paths_relative_to_the_workspace"},
