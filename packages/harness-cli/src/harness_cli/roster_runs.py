@@ -56,6 +56,12 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
                 metavar="C,H,M,L",
                 help="Confirmed findings charged to this model, in critical, high, medium, low order.",
             )
+            sub.add_argument(
+                "--broke",
+                metavar="RULE",
+                help="A rule of ours that the model broke, as one lower-case word with underscores. "
+                "The same word in two threads sends a new version back.",
+            )
     return parser.parse_args(argv)
 
 
@@ -91,6 +97,7 @@ def _act(args: argparse.Namespace) -> dict[str, Any]:
             cause=args.cause,
             rounds=args.rounds,
             confirmed=confirmed,
+            broke=args.broke,
         )
     return {"run_id": run_id}
 
@@ -111,6 +118,9 @@ def refusal(run: dict[str, Any]) -> str:
     said: list[str] = []
     for what in run["differs"]:
         key = {"thread": "thread_id", "place": "ordinal"}.get(what)
+        if what == "unreadable":
+            said.append("cannot be read in T3")
+            continue
         if key is None:
             said.append(f"another {what} in T3")
             continue

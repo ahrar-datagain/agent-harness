@@ -96,6 +96,79 @@ never in use here is taken only when no earlier one is left. The version comes
 back by itself as soon as T3 lists it. While T3's list cannot be read, what does
 not need another version still works.
 
+### How a line begins
+
+Before the first complete sync of our own runs everything answers as before there
+was a record: the newest listed version. Which command runs first after an install
+does not matter. The first look that can judge takes the newest listed version
+that finished a run here before this harness was first in use, else the newest
+listed one. So a version that appears a minute before the install gets a trial.
+
+### What decides
+
+A run is evidence for a version only if it was asked for exactly that version,
+and T3 lists who answered and names nobody else. Names are compared as T3 gives
+them. One addition is known, the effort that Antigravity puts at the end, and it
+counts only there and only while T3 lists no model of that longer name. Every
+other run counts for nothing and stops nothing: one that another model had a part
+in, one that was asked for by another name, one that T3 shows otherwise than it
+was recorded, or one with a time in the future.
+
+A judgment counts while the attempt, the names that answered and the judgment
+itself are what they were when somebody gave it. `roster handback` and `roster
+outcome` each keep that for themselves, so a new judgment of one kind never makes
+an old one of the other kind count again.
+
+A version on trial goes into use when all of this holds:
+
+1. The hours under `[trial]` have passed since it was first seen here, 24 by
+   default. That is the earliest moment, not a promise.
+2. A run on it finished.
+3. One hand-in of written code was marked clean, with `roster handback`. Hand-ins
+   without a mark are named, with the command. A missing mark is unknown, never
+   clean, and the version stays on trial.
+
+A version goes back when it plainly does not work here:
+
+- It broke the same rule of ours in two threads. The lead records this with
+  `roster outcome ... --cause model --broke RULE`.
+- It does not start: two threads failed, and a run of another model of the same
+  provider began and finished between those two. Threads that start in the same
+  minute fail together when the provider's program is down. A run counts as a
+  failed start only if T3 itself holds its failure, that is no limit, filter or
+  connection, and T3 shows no answer and no work of a model. That T3 shows nothing
+  at all is not the same.
+
+What it did badly counts for its whole life, also from before a loss of the
+record, until a person allows it again. If such a judgment was wrong, correct it with
+`roster outcome` and allow the version. What it did well counts since its first
+sight here. Runs are kept for 180 days, or 50,000 of them, and so are these marks.
+
+It goes back only to a version that was in use here before and does not fail the
+same test. If there is none, or a person chose the version, it stays. Then
+`roster advise`, `roster versions` and every session start say so, with the
+commands that work, until somebody has settled it or it works again.
+
+Limits, network failures and content filters are none of these. Whether a version
+is better or worse at the work is shown by its counts and decides nothing here.
+The order of lines is a person's and is not touched.
+
+Nothing is recorded while the last sync failed, is more than a day old, lies in the
+future or has pages left to read, and nothing about a line whose list in T3 is old
+or cannot be used. `versions` and `upgrade` say which it is, with its way out, and a
+person can decide at any time. Everything is read once more under the lock before a
+step is written, and the step names the list and the runs that it rests on.
+
+A session that may only read the state, or that starts while another one writes
+to it, says what is due. The next session that can write takes the step.
+
+Going back changes only what is picked next. Threads that run on the version go
+on with it, and a review that was assigned to it still counts when it is done.
+
+The day is measured by the clock of this machine. If that jumps forward by most of
+a day between the first sight and the decision, the day is too short. A finished
+run and a clean hand-in are needed all the same.
+
 ### Where it is kept
 
 Every step is a fact with an identity of its own that never changes. All of them

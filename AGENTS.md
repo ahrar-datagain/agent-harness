@@ -28,6 +28,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness ui [routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
 - `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
+- `harness roster [versions | upgrade | use | back | pin | release | allow | rebuild]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
 - `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE --commit REV --tests] -- COMMAND` / `harness machines` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness memory [find|add|retire|map|status]` — What we know or have decided, as dated notes: a few pointers for a question, a note recorded in one call, old ones retired with a way back, and a [start map](docs/memory.md) in place of a hand-kept index where a workspace asks for it
@@ -43,6 +44,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/colophon_tickets.py` — Direct Colophon CLI ticket client with leak gating & project discovery
 - `packages/harness-core/src/harness_core/work.py` — Unified work-item lifecycle, versioned acceptance contracts, proof attempts/waivers, shared completion gate, and bounded Colophon outbox sync
 - `packages/harness-core/src/harness_core/context_pack.py` — Single-pass structural Context Pack (`harness work context`) with blob-SHA symbol cache and leak-screened `handoff`
+- `packages/harness-core/src/harness_core/line_versions.py` — Which version of each model line is in use, as steps in two files (`version_evidence.py`: which runs count for a version; `version_trials.py`: the rule that puts one into use or sends it back)
 - `packages/harness-core/src/harness_core/watchdog.py` — Lightweight (<20ms) retry-loop, edit-churn & workspace-bloat watchdog
 - `packages/harness-core/src/harness_core/routes.py` — Zero-boot pure AST route & prefix resolver (`--ref` git-tree support)
 - `packages/harness-core/src/harness_core/ui_proof.py` — Default-route UI impact mapper, query-param trap detector, isolated Chrome/Playwright visual proof & Colophon spec side-by-side comparison

@@ -1624,6 +1624,25 @@ def _policy_warning(error: str) -> str:
     )
 
 
+def _model_reminders(config: paths.HarnessPaths) -> list[str]:
+    """Notice and judge new versions, and name each one that waits, once."""
+    from harness_core import catalog, version_trials
+
+    if config.state != paths.resolve().state:
+        # The record belongs to this machine's own state. A brief for another
+        # one, as a test asks for, must neither read nor write it.
+        return []
+    snapshot = catalog.Catalog()
+    if snapshot.problem:
+        # No T3 here, or settings it cannot use. `harness roster` explains that.
+        return []
+    try:
+        look = version_trials.advance(snapshot, brief=True)
+        return version_trials.waiting(look)
+    except HarnessError as exc:
+        return [f"Model versions were not checked ({exc.code})."]
+
+
 def build_brief(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1705,6 +1724,7 @@ def build_brief(
             reminders.append(kept_up)
     except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
         reminders.append("History warning · " + render(exc))
+    reminders.extend(_model_reminders(config))
 
     from harness_core.memory import notice
 

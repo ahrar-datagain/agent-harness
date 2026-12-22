@@ -9,7 +9,7 @@ from harness_core.catalog import Report
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS
 
-from . import roster_runs
+from . import roster_runs, roster_versions
 from .roster_runs import age
 
 
@@ -182,11 +182,13 @@ def _render(result: Report) -> None:
 def run(argv: Sequence[str]) -> int:
     if argv and argv[0] in ("sync", "choice", "handback", "outcome", "report"):
         return roster_runs.run(argv)
+    if argv and argv[0] in roster_versions.ACTIONS:
+        return roster_versions.run(argv)
     parser = argparse.ArgumentParser(
         prog="harness roster",
         description=__doc__,
         allow_abbrev=False,
-        epilog="Run records: sync, choice, handback, outcome, report (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
+        epilog="Run records: sync, choice, handback, outcome, report. Versions in use: versions, upgrade, use, back, pin, release, allow, rebuild (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
     parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")

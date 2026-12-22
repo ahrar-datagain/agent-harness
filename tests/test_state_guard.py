@@ -263,7 +263,7 @@ def test_one(monkeypatch, tmp_path):
     child = "import pathlib; print(pathlib.Path.home())"
     told = subprocess.check_output([sys.executable, "-c", child], text=True).strip()
     assert told == str(Path.home()) and not Path(told).is_relative_to(machine)
-    with selection._store(write=True, create=True):
+    with selection.store(write=True, create=True):
         pass
     # Either variable alone is enough, whatever the shell had set.
     monkeypatch.setenv("HOME", str(tmp_path / "a"))

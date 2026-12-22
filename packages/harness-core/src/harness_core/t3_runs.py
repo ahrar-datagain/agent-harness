@@ -13,7 +13,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
-from harness_core.catalog import EFFORT_IDS, credited, valid_selector
+from harness_core.catalog import EFFORT_IDS, answers, credited, valid_selector
 from harness_core.errors import HarnessError
 
 
@@ -423,7 +423,7 @@ CONTENT_FILTER_CODES: Final[tuple[str, ...]] = (
 
 # Raise this whenever a change in how a run is read, named or credited has to
 # reach the runs that are already stored.
-_READING = 1
+_READING = 2
 
 
 def run_rules_version() -> str:
@@ -462,6 +462,22 @@ _LISTED = """CASE WHEN json_valid(p.payload_json) THEN CASE
       THEN json_extract(p.payload_json,'$.turnTokenUsage.models')
     WHEN json_type(p.payload_json,'$.turnTokenUsage.models')<>'null' THEN '0' END END"""
 _WHOLE = "CASE WHEN json_valid(r.payload_json) THEN r.payload_json ELSE '{}' END"
+# What shows that a model did something in a run. Kinds only, never what they hold.
+_WORK: Final = (
+    "assistant_message",
+    "reasoning",
+    "proposed_plan",
+    "todo_list",
+    "file_change",
+    "command_execution",
+    "file_search",
+    "web_search",
+    "dynamic_tool",
+    "subagent",
+    "compaction",
+    "approval_request",
+    "user_input_request",
+)
 # Only the selected option's scalar value leaves SQLite. Both T3 encodings
 # (legacy object and an array of id/value pairs) are accepted.
 _ROWS = f"""
@@ -473,7 +489,11 @@ SELECT r.run_id, r.thread_id, r.ordinal, {_field("t", "$.lineage.parentThreadId"
                     WHEN o.type='object' THEN json_extract(o.value,'$.id') END
                IN (SELECT value FROM json_each(?2)) LIMIT 1),
        r.requested_at,{_field("r", "$.startedAt")},r.completed_at,r.status,
-       json_type({_WHOLE},'$.startedAt'),json_type({_WHOLE},'$.modelSelection.options')
+       json_type({_WHOLE},'$.startedAt'),json_type({_WHOLE},'$.modelSelection.options'),
+       CASE r.status WHEN 'failed' THEN EXISTS(SELECT 1 FROM {_ERRORS} w
+         WHERE w.thread_id=r.thread_id AND w.run_id=r.run_id
+           AND w.type IN ({",".join(f"'{kind}'" for kind in _WORK)})) END,
+       {_field("r", "$.activeAttemptId")}
   FROM {_RUNS} r LEFT JOIN {_THREADS} t ON t.thread_id=r.thread_id
  WHERE r.run_id IN (SELECT value FROM json_each(?1))
 """
@@ -522,6 +542,8 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         state,
         start_type,
         opts,
+        worked,
+        attempt,
     ) = row
     if (
         not _ID.fullmatch(run)
@@ -564,6 +586,9 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         _seconds(completed),
         state,
         stop,
+        # T3 itself has to hold a failure of the model's own, and nothing that one did.
+        answers(executed, names, failures.get(run) == "other" and worked == 0),
+        attempt if isinstance(attempt, str) and _ID.fullmatch(attempt) else None,
     )
 
 

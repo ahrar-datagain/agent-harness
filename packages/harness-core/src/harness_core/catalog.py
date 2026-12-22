@@ -4,6 +4,7 @@ One Catalog belongs to one command. Never retain T3 settings or cache payloads
 in the projected catalog, diagnostics, receipts or telemetry.
 """
 
+import json
 import os
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -191,6 +192,20 @@ def credited(
         # in it, such as "default", never promised a particular model.
         certain = bool(answered) or not any(c.isdigit() for c in asked)
     return last, line if certain and len(set(models)) == 1 else None
+
+
+def answers(last: str | None, listed: Sequence[str] | None, failed: bool) -> str | None:
+    """Every name that answered a run, as T3 gives them, in one text.
+
+    "[]" means that T3 itself holds a failure of this run (`failed`) and nothing that a
+    model did. None means that nobody can tell. No answer is not the same as no run.
+    """
+    if listed is None:
+        return None
+    names = {name.lower() for name in (*listed, *([last] if last else []))}
+    if names and not listed or not names and not failed:
+        return None
+    return json.dumps(sorted(names), separators=(",", ":"))
 
 
 @dataclass(frozen=True)
@@ -882,6 +897,17 @@ class Catalog:
             return result["target"]["model"]
         # Never the copied name: it may be the very version that was sent back.
         raise HarnessError(result["code"])
+
+    def names(self, instance: str, model: str) -> list[str]:
+        """Under which names a version answers, for whoever asks what it did.
+
+        One addition is known, in all 6,871 answered runs of December 2026: Antigravity
+        puts the effort at the end. A longer name that T3 lists is a model of its own.
+        """
+        adds = self.instances.get(instance) == "antigravity"
+        longer = [f"{model}-{tier}" for tier in _TIERS] if adds else []
+        models = self._get(instance).by_slug
+        return [model, *(name for name in longer if name not in models)]
 
     def usage_limits(self, instance: str) -> Report | None:
         """Return the projected windows for this same command's snapshot."""

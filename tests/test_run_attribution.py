@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import roster_runs
 from harness_core import catalog, selection, t3_runs
 
 NOW = datetime(2026, 1, 9, tzinfo=UTC)
@@ -108,6 +109,31 @@ def drain(size: int = 1000) -> int:
         if not selection.sync(size=size)["more"]:
             return page
     pytest.fail("sync did not drain")
+
+
+@pytest.mark.parametrize(
+    ("last", "listed", "failed", "expected"),
+    [
+        (NEON, [NEON], False, [NEON]),
+        # As T3 gives the name. Which version it stands for is asked when it is used.
+        (NEON + "-xhigh", [NEON.upper() + "-xhigh"], False, [NEON + "-xhigh"]),
+        (None, [NEON], False, [NEON]),
+        (NEON, [CARBON, NEON], False, [CARBON, NEON]),
+        (NEON, [CARBON], False, [CARBON, NEON]),
+        # T3 names the last model only. An earlier one stays unseen.
+        (NEON, None, False, None),
+        (NEON, [], True, None),
+        # Nobody answered, and T3 itself holds a failure. Without that nobody can tell.
+        (None, [], True, []),
+        (None, [], False, None),
+        (None, None, True, None),
+    ],
+)
+def test_who_answered_a_run(
+    last: str | None, listed: list[str] | None, failed: bool, expected: list[str] | None
+) -> None:
+    found = catalog.answers(last, listed, failed)
+    assert (None if found is None else json.loads(found)) == expected
 
 
 @pytest.mark.parametrize(
@@ -282,7 +308,7 @@ def test_correction_statement_count(
     assert not selection.sync(size=1001)["more"]
     monkeypatch.setattr(sqlite3, "connect", connect)
     assert set(stored("line").values()) == {"gemini-neon"}
-    assert len(calls) == 69
+    assert len(calls) == 75
 
 
 @pytest.mark.parametrize(
@@ -364,11 +390,19 @@ def test_a_broken_thread_leaves_out_its_runs_and_not_the_others(host: Path) -> N
     assert t3_runs.folders(["n", "m"]) == {"m": "/work"}
 
 
-def test_a_broken_payload_changes_nothing_that_was_recorded(host: Path) -> None:
+@pytest.mark.parametrize("again", [False, True])
+def test_a_broken_payload_changes_nothing_that_was_recorded(
+    host: Path, again: bool
+) -> None:
+    """Also of a run that had ended and waits again: nothing but the note says that it did."""
     for run in ("n-1", "n-2"):
         add(host, run, NEON, NEON + "-high", [NEON + "-high"])
     drain()
-    selection.handback("n-1", clean=True, kind="writer")
+    if again:
+        _set(host, "n-1", "status='waiting',completed_at=NULL")
+        assert selection.sync()["refused"]["count"] == 0
+    else:
+        selection.handback("n-1", clean=True, kind="writer")
     kept = stored("line", "status", "started_at", "clean", "switched")
     with closing(sqlite3.connect(host)) as db:
         db.execute(f"UPDATE {_TURNS} SET payload_json='{{' WHERE run_attempt_id='an-1'")
@@ -376,7 +410,11 @@ def test_a_broken_payload_changes_nothing_that_was_recorded(host: Path) -> None:
     for _ in range(2):
         assert selection.sync()["rows_not_accepted"] == 1
         assert stored("line", "status", "started_at", "clean", "switched") == kept
-    assert selection.report()["refused"]["count"] == 0
+    # It shows nothing now, so nothing is decided from what it was.
+    refused = selection.report()["refused"]
+    assert refused["count"] == 1
+    assert refused["runs"][0]["differs"] == ["unreadable"]
+    assert roster_runs.refusal(refused["runs"][0]) == "n-1 · cannot be read in T3"
 
 
 def test_only_an_option_can_name_the_effort(host: Path) -> None:
@@ -908,6 +946,55 @@ def test_the_first_sync_after_an_upgrade_keeps_an_end_it_has_just_read(
     _set(host, "n-1", _put("modelSelection.model", f"'{CARBON}'") + "," + end)
     assert selection.sync()["refused"]["count"] == 2
     assert stored("configured_model")["n-1"] == NEON
+
+
+_BROKEN = f"UPDATE {_TURNS} SET payload_json='{{' WHERE run_attempt_id='an-1'"
+
+
+@pytest.mark.parametrize(
+    ("change", "differs"),
+    [
+        # T3's own row counts. It says more than the stored one: this run is at work again.
+        (
+            "UPDATE {runs} SET status='waiting',completed_at=NULL WHERE run_id='n-1'",
+            None,
+        ),
+        # It does not count, or there is none. Then the stored one is read again.
+        ("UPDATE {runs} SET ordinal=9 WHERE run_id='n-1'", ["place"]),
+        (
+            f"UPDATE {{runs}} SET {_put('startedAt', "'2026-01-07T00:00:00Z'")} WHERE run_id='n-1'",
+            ["start"],
+        ),
+        (
+            f"UPDATE {{runs}} SET {_put('modelSelection.model', "'x-1'")} WHERE run_id='n-1'",
+            ["model"],
+        ),
+        (_BROKEN, ["unreadable"]),
+        ("DELETE FROM {runs} WHERE run_id='n-1'", None),
+    ],
+    ids=["again", "place", "start", "model", "unreadable", "gone"],
+)
+def test_after_an_upgrade_a_stored_run_is_read_again_unless_t3_has_one_that_counts(
+    host: Path, change: str, differs: list[str] | None
+) -> None:
+    add(host, "n-1", NEON, NEON + "-xhigh", [NEON + "-xhigh"])
+    add(host, "m-1", OPUS5, OPUS5, [OPUS5], instance="claudeAgent")
+    drain()
+    _as_the_older_build_left_it()
+    assert stored("line")["n-1"] == "gemini-neon-xhigh"
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(change.replace("{runs}", _RUNS))
+        db.commit()
+    for _ in range(2):
+        refused = selection.sync()["refused"]
+        assert [run["differs"] for run in refused["runs"]] == (
+            [differs] if differs else []
+        )
+        again = "status='waiting'" in change
+        assert stored("line", "status")["n-1"] == (
+            "gemini-neon",
+            "waiting" if again else "completed",
+        )
 
 
 def test_a_mark_on_a_run_that_never_began_does_not_stop_its_start(host: Path) -> None:

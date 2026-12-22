@@ -42,6 +42,10 @@ Supply four zeroes for a checked zero. Omit unmeasured values. If the model
 changed, use the responsible hand-back's exact run ID for charges.
 Corrections replace the entire event, so include all known measurements.
 
+`--broke` names a rule of ours that the model broke, as one lower-case word with
+underscores, for example `pushed_unasked`. Use the same word for the same rule:
+twice in two threads sends a [new version](roster.md#what-decides) back.
+
 The weekly report groups by first hand-back time, instance, executed line and
 kind. Each measure has a separate sample. A dash means no observations.
 A partial-history flag means the requested interval exceeds recorded detail.
@@ -65,7 +69,8 @@ Both sync and report show how many individual rows the last sync page
 could not accept. Malformed identifiers, selectors or timestamps are skipped
 without keeping their values. So is a run whose own record, thread, last turn or
 failure holds broken JSON. What was recorded of it stays, and it comes in once
-it can be read. A changed required schema still rejects the entire page.
+it can be read. One that had ended is refused until then, because it shows
+nothing. A changed required schema still rejects the entire page.
 
 A run belongs to one thread and was asked for once. One that started and ended
 also keeps its place in the thread, its start and what it was asked to run on. It

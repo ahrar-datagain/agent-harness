@@ -217,7 +217,7 @@ def test_statement_count(ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch) 
     if n > 1:
         assert result["local", "old"]["runs"] == n - 1
     print(n, sync_calls, len(calls), round(write * 1000, 2), round(read * 1000, 2))
-    assert (sync_calls, len(calls)) == (80, 6)
+    assert (sync_calls, len(calls)) == (86, 6)
 
 
 def test_drains_and_rolls_up(ledger: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -882,11 +882,11 @@ def test_failed_sync_statement_counts(
     counts = selection.read_evidence("writer")
     assert counts is not None and counts["local", "actual"]["content_filter"] == n
 
-    # Fresh (80, it makes the tables), steady (67), one page of a recheck after a change of the rules
+    # Fresh (86, it makes the tables), steady (73), one page of a recheck after a change of the rules
     # (it also looks for forgotten runs and checks, and retires nothing yet), and
     # the same page with the one-time STRICT ALTER TABLE (+2 SQLite trace events).
     print(n, fresh_calls, steady_calls, upgrade_calls, recheck_calls)
-    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (80, 67, 64, 62)
+    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (86, 73, 70, 68)
 
 
 def test_stop_rules_gate_applies_only_to_read_evidence(

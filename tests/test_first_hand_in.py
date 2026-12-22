@@ -347,7 +347,7 @@ def test_the_report_keeps_it_apart_from_the_marks(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(selection, "now_seconds", lambda: 1000.0)
     monkeypatch.setattr(t3_runs, "status", lambda: "ok")
-    with selection._store(write=True, create=True) as db:  # pyright: ignore[reportPrivateUsage]
+    with selection.store(write=True, create=True) as db:
         db.execute(
             "INSERT INTO state(id,salt,host,floor,pending,synced) VALUES(1,x'00','h',0,0,990)"
         )
