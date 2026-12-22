@@ -307,7 +307,7 @@ as it is:
 ```
 This work item is closed, so the command did not run.
   To add proof to it, with the criterion's code and one of --receipt ID, --walkthrough ID, --visual ID or --manual:
-    harness work prove DEMO-41 --ac CODE
+    harness work prove DEMO-41 --criterion=CODE
   To work on it again (this reopens it and makes you its owner):
     harness work start --ticket DEMO-41
 ```

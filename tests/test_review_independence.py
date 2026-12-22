@@ -1779,7 +1779,7 @@ def _not_counted_line(wid: str, waiver_id: str) -> str:
         f"waiver_not_counted: AC-1: waiver {waiver_id} is not counted: its approver is"
         " recorded on this item as prover. Revoke it (`harness work waive --revoke"
         f" {waiver_id}`), or have a thread that has not worked on this item grant a new"
-        f" one (`harness work waive {wid} --ac AC-1 --reason ...`)."
+        f" one (`harness work waive {wid} --criterion=AC-1 --reason ...`)."
     )
 
 
@@ -1946,7 +1946,7 @@ def test_the_decision_reads_the_same_however_many_waivers_are_not_counted(
     line = _not_counted(many[0])
     assert len(line) == 1 and " and 1000 more are not counted: " in line[0]
     assert " Revoke each (`harness work waive --revoke <waiver id>`), or " in line[0]
-    assert f"(`harness work waive {wid} --ac AC-1 --reason ...`)." in line[0]
+    assert f"(`harness work waive {wid} --criterion=AC-1 --reason ...`)." in line[0]
     assert "recorded on this item as prover, verifier." in line[0]
 
 

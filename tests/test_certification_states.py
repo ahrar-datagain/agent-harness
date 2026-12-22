@@ -5418,7 +5418,7 @@ def test_a_waiver_or_a_persons_word_is_not_undone_by_a_file_without_a_run(
                 "api/a",
                 2,
                 again=f"`harness work verify {vouched} --no-cache`, then `harness work"
-                f" prove {vouched} --ac AC-1 --receipt <its receipt>`",
+                f" prove {vouched} --criterion=AC-1 --receipt <its receipt>`",
             )
         ],
     }
@@ -5642,7 +5642,7 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         " read was in no commit or could not be read (another file of the checkout, or"
         " the settings that choose its tests), so no run on the exact tree proves it."
         " To have the work certified, run `harness verify --no-cache -- api/a.txt`, then"
-        f" `harness work prove {wid} --ac AC-1 --receipt <its receipt>`, then `harness"
+        f" `harness work prove {wid} --criterion=AC-1 --receipt <its receipt>`, then `harness"
         f" work done {wid}` once that is committed or gone."
     )
     # A later close has the original count, even after the files are gone.
@@ -5679,7 +5679,9 @@ def test_a_run_from_before_runs_said_what_they_read_is_no_proof(
     _as_the_installed_build_ran_it(cfg, group, ran["receipt_id"])
     _as_the_installed_build_left_it(cfg, group)
     refused = _closed_on_screen(cfg, group, wid)
-    attach = f", then `harness work prove {wid} --ac AC-1 --receipt <its receipt>`"
+    attach = (
+        f", then `harness work prove {wid} --criterion=AC-1 --receipt <its receipt>`"
+    )
     line = (
         f"verification receipt {ran['receipt_id']} no longer counts: it was recorded"
         " before runs said which tree and tests they read, so nothing shows that it is"
@@ -5849,6 +5851,89 @@ def test_a_refused_close_reads_the_checkout_once_however_many_runs_are_attached(
     print("git commands of a refused close at 1 and at 4 attached runs:", at_one)
 
 
+def test_a_printed_code_is_the_one_criterion_it_names(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Beside two criteria with a comma and a dash in their codes there are their halves."""
+    here = _at_the_command_line(monkeypatch, group)
+    needed, halves = ["PAY, SHIP", "-LATE"], ["PAY", "SHIP"]
+    wid = _open_item(
+        cfg,
+        group,
+        "Codes",
+        [
+            {
+                "code": code,
+                "text": f"Checked for {code}",
+                "proof_class": "manual",
+                "required": code in needed,
+            }
+            for code in (*needed, *halves)
+        ],
+    )
+
+    def told() -> list[str]:
+        capsys.readouterr()
+        assert harness_cli.main(["work", "done", wid, "--keep-resources", *here]) == 3
+        return capsys.readouterr().out.splitlines()
+
+    def proved() -> list[tuple[str, str]]:
+        with work.open_db(cfg, group) as db:
+            rows = db.execute(
+                "SELECT criterion_code, evidence_ref FROM proof_attempts ORDER BY rowid"
+            )
+            return [tuple(row) for row in rows]
+
+    first = _rests_on_a_run_of(cfg, group, wid, needed[0], TARGET)["receipt_id"]
+    _rests_on_a_run_of(cfg, group, wid, needed[1], TARGET)
+    seen = receipts.compute_tree_fingerprint(group, TARGET)
+    receipts.save_receipt(
+        cfg,
+        group,
+        WRITER,
+        fingerprint=seen,
+        targets=TARGET,
+        sensor_findings=[],
+        steps=[],
+        ok=False,
+        duration_ms=1.0,
+    )
+    before = proved()
+    for code in needed:
+        (line,) = [line for line in told() if line.startswith(f"  - {code}:")]
+        run, attach = re.findall(r"`(harness [^`]+)`", line)
+        assert shlex.split(run)[1] == "work" and "verify" in run
+        assert harness_cli.main([*shlex.split(run)[1:], *here]) == 0
+        new = re.search(r"receipt=(rcpt-[0-9a-f]+)", capsys.readouterr().out)
+        assert new and new.group(1) != first
+        typed = shlex.split(attach.replace("<its receipt>", new.group(1)))
+        assert harness_cli.main([*typed[1:], *here]) == 0
+        before.append((code, new.group(1)))
+        # The criterion the line is about got the run, and no other one did.
+        assert proved() == before
+    # A waiver names its criterion the same way.
+    wid = _open_item(cfg, group, "Waived", [{**TESTED[0], "code": needed[0]}])
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute(
+            """INSERT INTO proof_waivers(waiver_id,work_id,generation,criterion_code,
+               approved_by,reason,expires_at,created_at) VALUES('wv',?,1,?,?,'r',?,?)""",
+            (wid, needed[0], WRITER.thread_id, int(time.time()) + 9999, 1),
+        )
+    (line,) = [line for line in told() if "waiver_not_counted" in line]
+    grant = re.findall(r"`(harness work waive [^`]+)`", line)[-1]
+    monkeypatch.setenv("T3CODE_THREAD_ID", EVALUATOR.thread_id)
+    typed = shlex.split(grant.replace("--reason ...", "--reason 'Not here'"))
+    assert harness_cli.main([*typed[1:], *here]) == 0
+    with work.open_db(cfg, group) as db:
+        rows = db.execute(
+            "SELECT criterion_code FROM proof_waivers WHERE waiver_id!='wv'"
+        )
+        assert [row[0] for row in rows] == [needed[0]]
+
+
 def test_a_run_that_cannot_be_attached_says_why_and_what_to_do(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -5866,7 +5951,7 @@ def test_a_run_that_cannot_be_attached_says_why_and_what_to_do(
             "last_receipt_id"
         ]
     )
-    prove = f"harness work prove {wid} --ac AC-1 --receipt {ran}"
+    prove = f"harness work prove {wid} --criterion=AC-1 --receipt {ran}"
     sentence = (
         f"Verification receipt {ran} was not attached to {wid}: 1 other path in api is"
         " uncommitted, and proof is attached to the checkout as it lies. Uncommitted,"
@@ -5942,7 +6027,7 @@ def test_what_a_closed_item_is_told_to_run_for_new_proof_works_on_it(
         f"  - AC-1: verification receipt {ran['receipt_id']} no longer counts: a later"
         " run that was given one of its files failed on the same tree"
         f" ({failed['receipt_id']}). Run `harness"
-        f" verify --no-cache -- api/a.txt`, then `harness work prove {wid} --ac AC-1"
+        f" verify --no-cache -- api/a.txt`, then `harness work prove {wid} --criterion=AC-1"
         " --receipt <its receipt>`."
     ) in out
     # `harness work verify` is not offered: a closed item does not take it.
@@ -6557,7 +6642,7 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     for code, word in (("AC-1", "AC-1"), ("AC 2", "'AC 2'")):
         said = me.types(3, "work", "done", wid, "--keep-resources")
         line = _one(said, f"  - {code}:", "no longer counts")
-        assert f"--ac {word} --receipt" in line
+        assert f"--criterion={word} --receipt" in line
         me.follow(line, wid, **UNDER)
     said = me.types(0, "work", "done", wid, "--keep-resources")
 
@@ -6601,7 +6686,7 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     said = me.types(0, "work", "done", wid, "--keep-resources")
     line = _one(said, "  - proof_surroundings_local:")
     # The criteria are named in the order the contract keeps them, by their codes.
-    assert "--ac 'AC 2,AC-1' --receipt" in line
+    assert "--criterion='AC 2' --criterion=AC-1 --receipt" in line
     # The last command closes it again, and what the line was about is then gone.
     assert f", then `harness work done {wid}` once that is committed" in line
     me.follow(line, wid, **UNDER)

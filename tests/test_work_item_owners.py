@@ -1428,7 +1428,7 @@ def _closed_item(env: Env, state: str) -> tuple[str, str]:
 def _ways_on(work_id: str, key: str, state: str) -> list[str]:
     """The commands the refusal prints for an item in that state, in the order it prints them."""
     first = (
-        f"harness work prove {work_id} --ac CODE"
+        f"harness work prove {work_id} --criterion=CODE"
         if state == "with_a_ticket_and_a_contract"
         else f'harness work spec {work_id} --ac "CODE|CLASS|TEXT"'
     )

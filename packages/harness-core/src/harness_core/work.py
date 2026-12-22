@@ -6178,9 +6178,13 @@ _PROOF_COUNTS: Final = ("", proof_plan.LOCAL)
 _FAILED_LATER: Final = "failed_later"
 
 
-def _ac(codes: Sequence[str]) -> str:
-    """Criterion codes as one word of a printed command. A code can hold a space."""
-    return f"--ac {shlex.quote(','.join(codes))}"
+def _criteria(codes: Sequence[str]) -> str:
+    """Criterion codes in a printed command, each on its own and exact.
+
+    A code can hold a space or a comma, or start with a dash. `--ac` takes a list, so a
+    code with a comma would be two others there.
+    """
+    return " ".join(f"--criterion={shlex.quote(code)}" for code in codes)
 
 
 def is_closed(item: Mapping[str, Any]) -> bool:
@@ -6233,7 +6237,7 @@ def _verify_again(
     if not is_closed(item) and all(classes[code] == "test" for code in codes):
         return f"`{run}`"
     attach = (
-        f"`{run}`, then `harness work prove {item['id']} {_ac(codes)}"
+        f"`{run}`, then `harness work prove {item['id']} {_criteria(codes)}"
         " --receipt <its receipt>`"
     )
     if is_closed(item) and passes:
@@ -6357,7 +6361,7 @@ def _unattached(
         f" {count} other path{'' if count == 1 else 's'} in {rc['repo']}"
         f" {'is' if count == 1 else 'are'} uncommitted, and proof is attached to the"
         f" checkout as it lies. {shown['message']} When {them} committed or gone,"
-        f" attach the receipt: `harness work prove {item['id']} {_ac(codes)}"
+        f" attach the receipt: `harness work prove {item['id']} {_criteria(codes)}"
         f" --receipt {rc['receipt_id']}`, or make a new run: {again}."
     )
 
@@ -7551,7 +7555,7 @@ def evaluate_completion_decision(
         f" {'it' if len(rows) == 1 else 'each'} (`harness work waive --revoke"
         f" {rows[0]['waiver_id'] if len(rows) == 1 else '<waiver id>'}`), or have a"
         " thread that has not worked on this item grant a new one (`harness work waive"
-        f" {wid} {_ac([code])} --reason ...`)."
+        f" {wid} {_criteria([code])} --reason ...`)."
         for code, rows in waivers_aside.items()
         if code in still_open
     )

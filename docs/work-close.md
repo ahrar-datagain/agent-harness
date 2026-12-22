@@ -165,10 +165,12 @@ which item it is for, so it does not act on another open item of the same caller
 - An open item is verified in place (`harness work verify <ID> --no-cache`). One that names no files
   is given them in the same command (`--files=<paths>`), which records them on the item. That command
   attaches its run to `test` criteria. A `manual` or `api_calc` criterion that rests on a run is given
-  the new one by a second command (`harness work prove <ID> --ac <CODES> --receipt <its receipt>`).
+  the new one by a second command (`harness work prove <ID> --criterion=<CODE> --receipt <its receipt>`).
 - A closed item takes no `work verify`: its paths are verified on their own and that receipt is
-  attached (`harness verify --no-cache -- <paths>`, then `harness work prove <ID> --ac <CODES>
-  --receipt <its receipt>`).
+  attached (`harness verify --no-cache -- <paths>`, then `harness work prove <ID>
+  --criterion=<CODE> --receipt <its receipt>`).
+- A criterion's code is said as the contract has it, one `--criterion` for each. `--ac` takes a list, and
+  splits a code that has a comma in it.
 - A run is proof of single files. Where the item names a folder, the command says `<files under
   sub>`: name each file you changed there.
 - The lines of a close are for the item as that close leaves it: closed where it passed, or where

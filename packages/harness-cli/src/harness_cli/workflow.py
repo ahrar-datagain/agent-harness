@@ -1653,7 +1653,7 @@ def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
         (
             "To add proof to it, with the criterion's code and one of --receipt ID, "
             "--walkthrough ID, --visual ID or --manual",
-            f"harness work prove {work_id} --ac CODE",
+            f"harness work prove {work_id} --criterion=CODE",
         )
         if exc.detail.get("contract")
         else (
@@ -2012,6 +2012,13 @@ def _run_work(
         help="Criterion code(s) (repeatable or comma-separated, e.g. AC-1,AC-2).",
     )
     prove_p.add_argument(
+        "--criterion",
+        action="append",
+        default=[],
+        metavar="CODE",
+        help="One criterion code, exactly as the contract has it, also with a comma in it (repeatable).",
+    )
+    prove_p.add_argument(
         "--walkthrough", default="", help="Walkthrough receipt ID (wt-...)."
     )
     prove_p.add_argument(
@@ -2045,7 +2052,9 @@ def _run_work(
     )
     waive_p.add_argument("work_id", nargs="?", default="")
     waive_p.add_argument(
-        "--ac", default="", help="Criterion code to waive (e.g. AC-2)."
+        *("--ac", "--criterion"),
+        default="",
+        help="Criterion code to waive, exactly as the contract has it (e.g. AC-2).",
     )
     waive_p.add_argument(
         "--approved-by",
@@ -2606,7 +2615,7 @@ def _run_work(
             ws,
             actor,
             work_id=opts.work_id,
-            criterion_codes=_split_csv(opts.ac),
+            criterion_codes=[*_split_csv(opts.ac), *opts.criterion],
             evidence_kind=ev_kind,
             evidence_ref=ev_ref,
             candidate_sha=opts.candidate_sha,
