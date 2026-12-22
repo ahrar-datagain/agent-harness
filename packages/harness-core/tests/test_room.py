@@ -591,6 +591,23 @@ def test_no_room_and_too_large_are_said_apart(config: paths.HarnessPaths) -> Non
         ask(place, size=Size(5, GIB, 0))
 
 
+def test_a_cancel_during_the_last_look_starts_nothing(
+    config: paths.HarnessPaths,
+) -> None:
+    stand, stop = Stand(), threading.Event()
+    looks = 0
+
+    def read(folder: Path, runs: Sequence[Run]) -> Reading:
+        nonlocal looks
+        looks += 1
+        if looks == 2:
+            stop.set()
+        return look(time.monotonic() + looks, idle=looks * 1000)
+
+    done = ask(room.Room(config, services=stand, read=read), cancelled=stop)
+    assert done.outcome == "cancelled" and looks == 2 and not stand.order
+
+
 def test_the_disk_is_looked_at_where_the_work_is(
     config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

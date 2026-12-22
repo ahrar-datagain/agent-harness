@@ -303,6 +303,51 @@ def test_a_run_cancelled_before_it_has_a_job_never_begins(world: World) -> None:
 
 
 @real
+def test_a_cancel_while_the_manager_is_asked_comes_before_the_job(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The very last moment: the service is active and seen, and the job would be handed over next."""
+    ran, stop, look = world.folder / "ran", threading.Event(), run_service.find
+
+    def cancel(services: run_service.Services, unit: str) -> Run | None:
+        run = look(services, unit)
+        if run is not None and run.state == "active":
+            stop.set()
+        return run
+
+    monkeypatch.setattr(run_service, "find", cancel)
+    job = world.job(["touch", str(ran)])
+    started = run_service.begin(world.services, world.runs, job, ONE, "check", "", stop)
+    done = run_service.follow(world.services, world.runs, started, stop)
+    assert (done.outcome, done.exit_code) == ("cancelled", None)
+    wait_for(lambda: not world.services.runs())
+    assert not ran.exists()
+
+
+@real
+@pytest.mark.parametrize("why", ["its limit", "a cancel"])
+def test_a_launcher_that_hangs_does_not_keep_the_caller(
+    world: World, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """systemd-run only tells of the end. Without it the record and the manager still do."""
+    monkeypatch.setattr(run_service, "STOP_S", 1)
+
+    def hang(started: run_service.Started, stop: threading.Event) -> None:
+        wait_for(lambda: world.left() > 0)
+        started.process.send_signal(signal.SIGSTOP)
+        if why == "a cancel":
+            stop.set()
+
+    start = time.monotonic()
+    limit = 1 if why == "its limit" else 60
+    done = world.run(["sleep", f"{world.mark}"], during=hang, limit=limit)
+    assert time.monotonic() - start < 12
+    assert done.outcome == ("timed_out" if why == "its limit" else "cancelled")
+    assert done.ended
+    clean(world)
+
+
+@real
 def test_a_run_counts_until_its_last_process_is_gone(world: World) -> None:
     """The supervisor is gone, its lock is free, and a process that ignores the end signal still lives."""
     seen: list[tuple[bool, Run]] = []

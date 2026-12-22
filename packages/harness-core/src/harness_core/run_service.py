@@ -328,6 +328,7 @@ class Started:
     process: subprocess.Popen[bytes]
     life: _Life | None
     refused: str
+    until: float
 
     def let_go(self) -> None:
         """Say no more, or never have said anything. The supervisor then ends, and with it all of the run."""
@@ -371,7 +372,9 @@ def begin(
             process.stdin.close()
         os.close(fd)
         raise
-    return Started(unit, name, info, fd, process, life, refused)
+    # The manager's own last stop, and the time it gives a run to end.
+    until = time.monotonic() + job["limit"] + SILENCE_S + 2 * STOP_S
+    return Started(unit, name, info, fd, process, life, refused, until)
 
 
 def _refused(
@@ -390,7 +393,8 @@ def _refused(
         try:
             run = find(services, unit)
             if run is not None and run.state == "active":
-                return ""
+                # The last look before the job is handed over.
+                return "cancelled" if stop.is_set() else ""
         except HarnessError:
             pass  # One look without an answer is no reason to give up.
         time.sleep(0.02)
@@ -410,6 +414,7 @@ def follow(
         if run.refused:
             run.let_go()
             run.process.kill()
+        until, over = run.until, False
         while True:
             try:
                 run.process.wait(timeout=0.2)
@@ -417,6 +422,12 @@ def follow(
             except subprocess.TimeoutExpired:
                 if stop.is_set():
                     run.let_go()
+                if not over and (stop.is_set() or _record(run.fd) is not None):
+                    over, until = True, min(until, time.monotonic() + 2 * STOP_S)
+                if time.monotonic() > until:
+                    # systemd-run only tells us of the end. It hangs, and the manager itself is asked below.
+                    finish_group(run.process)
+                    break
         run.let_go()
         mine, ended = _left(services, run.unit)
         result = _outcome(_record(run.fd), mine, run, stop.is_set())

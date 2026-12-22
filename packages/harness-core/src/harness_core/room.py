@@ -544,7 +544,7 @@ class Room:
             reason = obstacle(size, self.limits, runs, before, now, minute)
             if now.at - before.at >= WINDOW_S:
                 before = now
-            if reason:
+            if reason or stop.is_set():
                 return reason, before, None
             sweep(self.services, self.runs, runs)
             asked = (job, size, purpose, label, stop)
