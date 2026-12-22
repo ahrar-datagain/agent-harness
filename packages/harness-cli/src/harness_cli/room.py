@@ -31,14 +31,18 @@ _WHY = {
     "disk_in_use": "too little disk space is free",
     "load_limit": "the load limit of this machine is reached",
 }
+_INCOMPLETE = {
+    "tests": "not every test has exactly one result",
+    "content_changed": "the command changed files of the commit",
+}
 _SAID = {
     "no_room": "not run: no room in the time given",
     "timed_out": "ended at its time limit",
     "cancelled": "cancelled",
     "out_of_memory": "ended: it needed more memory than --memory allows",
-    "lost": "lost: it may have run in part, and there is no result",
+    "lost": "lost: no result, neither passed nor failed. Start it again",
     "not_started": "not started",
-    "incomplete": "incomplete: not every test has exactly one result, so this proves nothing",
+    "incomplete": "incomplete: this run proves nothing",
 }
 _EXIT = {
     "no_room": 75,
@@ -241,7 +245,8 @@ def _finish(done: Outcome) -> int:
     if done.outcome == "finished":
         code = done.exit_code or 0
         return 128 - code if code < 0 else code
-    detail = f" ({_WHY.get(done.reason, done.reason)})" if done.reason else ""
+    why = {**_WHY, **_INCOMPLETE}.get(done.reason, done.reason)
+    detail = f" ({why})" if why else ""
     _say(_SAID[done.outcome] + detail)
     return _EXIT[done.outcome]
 

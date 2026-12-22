@@ -92,7 +92,12 @@ def test_what_is_typed_is_what_is_asked(monkeypatch: pytest.MonkeyPatch) -> None
         (Outcome("timed_out"), 124, "time limit"),
         (Outcome("cancelled"), 130, "cancelled"),
         (Outcome("out_of_memory"), 137, "--memory"),
-        (Outcome("lost", reason="no_result"), 70, "no result"),
+        (
+            Outcome("lost", reason="no_result"),
+            70,
+            "lost: no result, neither passed nor failed. Start it again",
+        ),
+        (Outcome("incomplete", reason="tests"), 70, "exactly one result"),
         (Outcome("not_started", reason="FileNotFoundError"), 70, "FileNotFoundError"),
         (Outcome("finished", 0, ended=False), 0, "still alive"),
         (HarnessError("room_too_large"), 70, "room_too_large"),

@@ -32,20 +32,21 @@ keeps the room it has, under its own time limit.
 
 ## How it ends
 
-| Exit | Outcome in the report | Meaning |
-| --- | --- | --- |
-| the command's own | `finished` | It ran to its end. A signal gives 128 and its number. |
-| 75 | `no_room` | It never ran. `reason` says what was missing at the end. |
-| 124 | `timed_out` | Ended at `--limit`. |
-| 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C. |
-| 137 | `out_of_memory` | Ended because it needed more than `--memory`. |
-| 70 | `lost` | It may have run in part and there is no result. |
-| 70 | `not_started` | The command could not be started. |
-| 70 | `incomplete` | Only with `--tests`: the run proves nothing, whatever pytest returned. |
-| 70 | `refused` | The request or the settings are wrong, or no manager answers. |
+| Exit | Outcome in the report | Meaning | What a gate does |
+| --- | --- | --- | --- |
+| the command's own | `finished` | It ran to its end. A signal gives 128 and its number. | 0 passes, anything else fails. |
+| 75 | `no_room` | It never ran. `reason` says what was missing at the end. | No result. Ask again later. |
+| 124 | `timed_out` | Ended at `--limit`. | Fails, or runs again with more time. |
+| 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C. | No result. |
+| 137 | `out_of_memory` | Ended because it needed more than `--memory`. | Fails, or runs again with more memory. |
+| 70 | `lost` | It may have run in part and there is no result. | **No result, neither passed nor failed.** Start it again. |
+| 70 | `not_started` | The command could not be started. | No result. Correct what `reason` names. |
+| 70 | `incomplete` | Only with `--tests`: the run proves nothing, whatever pytest returned. | Never passes. Look at the named tests or files. |
+| 70 | `refused` | The request or the settings are wrong, or no manager answers. | No result. Correct the request. |
 
-A command can return these numbers too. Read `--report` where it matters.
-Nothing is repeated on its own.
+**70 never means that a test failed.** The last line on standard error says in
+words which of the four it was. A command can return any of these numbers too,
+so a gate reads `outcome` in `--report`. Nothing is repeated on its own.
 
 ## What a machine gives
 

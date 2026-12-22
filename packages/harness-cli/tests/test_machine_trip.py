@@ -112,7 +112,8 @@ def test_a_change_of_the_content_is_said_and_a_proof_is_not_believed(
     assert "not as in the commit: only in the folder: new1\n" in err
     assert "more, see --report" in err
     assert harness_cli.main([*ASK, "--tests", "--", "sh", "-c", script]) == 70
-    assert "(content_changed)" in capfd.readouterr().err
+    last = capfd.readouterr().err.splitlines()[-1]
+    assert "proves nothing (the command changed files of the commit)" in last
 
 
 def test_what_may_not_go_never_connects(
