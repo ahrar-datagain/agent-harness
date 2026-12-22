@@ -7,6 +7,7 @@ the room afterwards is the run itself (`harness_core.run_service`), for exactly 
 
 import errno
 import fcntl
+import json
 import math
 import os
 import re
@@ -48,6 +49,8 @@ PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check")
 WINDOW_S: Final = 0.5
 STALE_S: Final = 10.0
 USER_SLICE: Final = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
+_DISK_WAIT: Final = Path("/proc/pressure/io")
+_BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
 _TICKET: Final = re.compile(r"([012])-(\d{12})-[0-9a-f]{16}")
 _LABEL: Final = re.compile(r"[A-Za-z0-9 ._:/@+-]{0,80}")
 
@@ -63,6 +66,8 @@ class Ceiling:
     keep_memory: int = 0
     keep_disk: int = 0
     only_on: str = ""
+    keep_idle: float = 0
+    disk_wait: float | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,7 @@ class Reading:
     load: float
     disk: int
     usage: Mapping[str, int]
+    disk_wait: float = 0.0
 
 
 def cpu_ids(text: str) -> frozenset[int]:
@@ -118,6 +124,8 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         "max_load": (1, math.inf),
         "keep_free_memory_gb": (0, memory / GIB),
         "keep_free_disk_gb": (0, math.inf),
+        "keep_idle_cores": (0, cpus),
+        "max_disk_wait": (1, 100),
     }
     if not isinstance(row, dict):
         raise HarnessError("room_settings_invalid", detail={"key": "room"})
@@ -140,6 +148,10 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
             raise HarnessError(
                 "room_settings_invalid", detail={"key": key, "reason": "out_of_range"}
             )
+    if "max_disk_wait" in room and not _DISK_WAIT.exists():
+        # Never a limit that is set and not looked at.
+        why = {"key": "max_disk_wait", "reason": "not_measured_by_this_kernel"}
+        raise HarnessError("room_settings_invalid", detail=why)
     if "pause_file" in room:
         text = room["pause_file"]
         if type(text) is not str or not text.startswith(("/", "~/")):
@@ -158,6 +170,8 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
         keep_memory=int(room.get("keep_free_memory_gb", 0) * GIB),
         keep_disk=int(room.get("keep_free_disk_gb", 0) * GIB),
         only_on=only_on,
+        keep_idle=room.get("keep_idle_cores", 0),
+        disk_wait=room.get("max_disk_wait"),
     )
 
 
@@ -166,6 +180,11 @@ def idle_ticks(stat: str, only: frozenset[int]) -> int:
     rows = [line.split() for line in stat.splitlines() if line.startswith("cpu")]
     names = {f"cpu{number}" for number in only} or {"cpu"}
     return sum(int(row[4]) + int(row[5]) for row in rows if row[0] in names)
+
+
+def disk_wait(text: str) -> float:
+    """The share of the last minute, in percent, in which somebody waited for a disk."""
+    return float(text.split("avg60=", 1)[1].split()[0])
 
 
 def read_machine(folder: Path, runs: Sequence[Run], only_on: str = "") -> Reading:
@@ -182,6 +201,7 @@ def read_machine(folder: Path, runs: Sequence[Run], only_on: str = "") -> Readin
         load=os.getloadavg()[0],
         disk=disk.f_bavail * disk.f_frsize,
         usage={run.unit: run.cpu_ns for run in runs},
+        disk_wait=disk_wait(_DISK_WAIT.read_text()) if _DISK_WAIT.exists() else 0.0,
     )
 
 
@@ -196,6 +216,7 @@ def obstacle(
     runs: Sequence[Run],
     before: Reading,
     now: Reading,
+    minute: float | None = None,
 ) -> str:
     """Why this run may not start now, or an empty text. All of it is charged in one decision.
 
@@ -222,6 +243,15 @@ def obstacle(
         unseen = sum(run.size.cores * math.exp(-run.age / 60) for run in held)
         if now.load + unseen + ask.cores > limits.max_load:
             return "load_limit"
+    if limits.disk_wait is not None and now.disk_wait > limits.disk_wait:
+        return "disk_wait_limit"
+    if limits.keep_idle:
+        if minute is None:
+            return "minute_unknown"
+        # The last minute has seen a run of this age only in part.
+        unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
+        if minute - unseen - ask.cores < limits.keep_idle:
+            return "idle_limit"
     span = now.at - before.at
     if not WINDOW_S <= span <= STALE_S:
         return "measuring"
@@ -329,6 +359,28 @@ class Room:
             tell("paused")
             stop.wait(min(1.0, left))
 
+    def _minute(self, now: Reading) -> float | None:
+        """Cores idle on average over the last minute, from what callers have seen. Only under the gate.
+
+        Each look is kept for two minutes, so a line that moves need not measure anew. None until one is a minute old.
+        """
+        path, mark = (
+            self.folder / "looks",
+            [_BOOT.read_text().strip(), self.limits.only_on],
+        )
+        try:
+            kept = json.loads(path.read_text())
+            looks = kept["looks"] if kept["mark"] == mark else []
+        except OSError, ValueError, KeyError, TypeError:
+            looks = []
+        looks = [look for look in looks if 0 <= now.at - look[0] <= 120]
+        if not looks or now.at - looks[-1][0] >= 5:
+            looks.append([now.at, now.idle])
+            row = {"mark": mark, "looks": looks}
+            files.atomic_write(path, json.dumps(row).encode())
+        old = [look for look in looks if now.at - look[0] >= 60]
+        return (now.idle - old[-1][1]) / (now.at - old[-1][0]) if old else None
+
     # --- the line -------------------------------------------------------------------------------------------------
 
     @contextmanager
@@ -423,7 +475,12 @@ class Room:
                             if free:
                                 runs = self.services.runs()
                                 now = self.read(self.folder, runs)
-                                reason = obstacle(size, self.limits, runs, before, now)
+                                minute = (
+                                    self._minute(now) if self.limits.keep_idle else None
+                                )
+                                reason = obstacle(
+                                    size, self.limits, runs, before, now, minute
+                                )
                                 if now.at - before.at >= WINDOW_S:
                                     before = now
                                 if not reason:
@@ -484,6 +541,7 @@ class Room:
                 "load": round(now.load, 1),
                 "memory_free_gb": round(now.memory / GIB, 1),
                 "disk_free_gb": round(now.disk / GIB, 1),
+                "disk_wait": round(now.disk_wait, 1),
             },
             "paused": paused,
             "runs": [

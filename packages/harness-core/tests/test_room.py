@@ -169,6 +169,10 @@ def test_a_machine_without_settings_gives_a_quarter(config: paths.HarnessPaths) 
         (SETTINGS + 'only_on_cpus = "0-9999"\n', "only_on_cpus"),
         (SETTINGS + 'only_on_cpus = ""\n', "only_on_cpus"),
         (SETTINGS + "only_on_cpus = 4\n", "only_on_cpus"),
+        (SETTINGS + "keep_idle_cores = -1\n", "keep_idle_cores"),
+        (SETTINGS + "keep_idle_cores = 9999\n", "keep_idle_cores"),
+        (SETTINGS + "max_disk_wait = 0\n", "max_disk_wait"),
+        (SETTINGS + "max_disk_wait = 101\n", "max_disk_wait"),
         ("room = 3\n", "room"),
         ("[room\n", "file"),
     ],
@@ -294,6 +298,81 @@ def test_one_decision_charges_everything(
     now: Reading,
 ) -> None:
     assert room.obstacle(size, limits, runs, before, now) == why
+
+
+@pytest.mark.parametrize(
+    ("why", "limits", "runs", "waited", "minute"),
+    [
+        ("", {}, [], 99, None),
+        ("", {"disk_wait": 10}, [], 10, None),
+        ("disk_wait_limit", {"disk_wait": 10}, [], 10.1, None),
+        ("", {"keep_idle": 2}, [], 0, 3.0),
+        ("idle_limit", {"keep_idle": 2}, [], 0, 2.9),
+        ("minute_unknown", {"keep_idle": 2}, [], 0, None),
+        # A run of two that began 30 seconds ago is in the last minute with one core only.
+        ("idle_limit", {"keep_idle": 2}, [held(2, age=30)], 0, 3.9),
+        ("", {"keep_idle": 2}, [held(2, age=30)], 0, 4.1),
+        ("", {"keep_idle": 2}, [held(2, age=600)], 0, 3.1),
+    ],
+)
+def test_limits_over_the_last_minute(
+    why: str, limits: dict[str, Any], runs: list[Run], waited: float, minute: float
+) -> None:
+    now = look(1.0, 8.0, disk_wait=waited)
+    said = room.obstacle(ONE, replace(LIMITS, **limits), runs, IDLE[0], now, minute)
+    assert said == why
+
+
+def test_the_last_minute_is_known_from_what_others_saw(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def minute(at: float, idle: float) -> float | None:
+        return room.Room(config, services=Stand())._minute(look(at, idle))  # pyright: ignore[reportPrivateUsage]
+
+    assert minute(1000, 0) is None
+    assert minute(1002, 500) is None  # Too soon after the last look to be kept.
+    assert minute(1030, 60) is None
+    assert minute(1060, 240) == 4
+    assert minute(1090, 420) == 6  # Seen from 1030, not from 1000.
+    assert minute(1300, 999) is None  # All of it is too old.
+    assert minute(1360, 1119) == 2
+    (config.state / "room/1/looks").write_text("{half")
+    assert minute(1361, 1121) is None
+    assert minute(1421, 1181) == 1
+    # After a restart the clock and the count begin again.
+    boot = config.home / "boot"
+    boot.write_text("another\n")
+    monkeypatch.setattr(room, "_BOOT", boot)
+    assert minute(1481, 9999) is None
+
+
+def test_both_limits_are_off_unless_set_and_are_passed_on(
+    config: paths.HarnessPaths,
+) -> None:
+    assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (0, None)
+    settings(config, SETTINGS + "keep_idle_cores = 1.5\nmax_disk_wait = 10\n")
+    assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (1.5, 10)
+
+
+def test_a_limit_that_cannot_be_measured_is_refused(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    line = "some avg10=0.40 avg60=12.57 avg300=2.32 total=90623946878\nfull avg10=0.01 avg60=0.10 avg300=0 total=6\n"
+    assert room.disk_wait(line) == 12.57
+    settings(config, SETTINGS + "max_disk_wait = 10\n")
+    monkeypatch.setattr(room, "_DISK_WAIT", config.home / "nowhere")
+    with pytest.raises(HarnessError, match="not_measured_by_this_kernel"):
+        room.ceiling(config)
+
+
+def test_a_caller_without_patience_does_not_wait_for_the_minute(
+    config: paths.HarnessPaths,
+) -> None:
+    settings(config, SETTINGS + "keep_idle_cores = 1\n")
+    stand = Stand()
+    done = ask(room.Room(config, services=stand, read=quiet), wait=0.3)
+    assert (done.outcome, done.reason) == ("no_room", "minute_unknown")
+    assert done.waited_s < 5 and not stand.order
 
 
 # --- the line and the gate --------------------------------------------------------------------------------------------

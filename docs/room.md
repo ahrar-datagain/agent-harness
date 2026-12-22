@@ -61,6 +61,8 @@ cores = 12
 memory_gb = 48
 disk_gb = 100
 max_load = 28              # optional: no start that would go beyond this load
+keep_idle_cores = 4        # optional: leave this many cores idle, on average over the last minute
+max_disk_wait = 10         # optional: no start while somebody waits for the disk in more than 10 % of the last minute
 keep_free_memory_gb = 26   # optional: always leave this much to others
 keep_free_disk_gb = 50     # optional
 only_on_cpus = "20-31"     # optional: runs stay on these processors, at least as many as `cores`
@@ -74,6 +76,13 @@ last process. That errs on the full side. A run that needs many cores waits
 at the front of its line until enough others are through.
 
 With `only_on_cpus`, idle cores are counted only among those.
+
+**Which limit to set** when another project shares the machine: a run gives way to
+other work on the processors but not on the disk, so `max_disk_wait` protects
+others best. `keep_idle_cores` keeps room for work that comes in bursts. Load
+counts both at once, and says less about which of the two is short. With
+`keep_idle_cores`, the first run after a quiet time waits up to a minute, until
+there is a minute to look at.
 
 A wrong setting stops every start with `room_settings_invalid`.
 

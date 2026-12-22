@@ -30,6 +30,9 @@ _WHY = {
     "memory_in_use": "too little memory is free",
     "disk_in_use": "too little disk space is free",
     "load_limit": "the load limit of this machine is reached",
+    "disk_wait_limit": "too much waiting for the disk in the last minute",
+    "idle_limit": "too few cores were idle over the last minute",
+    "minute_unknown": "the last minute is not measured yet",
 }
 _INCOMPLETE = {
     "tests": "not every test has exactly one result",
@@ -302,7 +305,8 @@ def _show(view: Mapping[str, Any]) -> None:
     )
     print(
         f"{where}: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
-        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free"
+        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free, "
+        f"somebody waited for the disk in {now['disk_wait']:g} % of the last minute"
     )
     share = view["against_sessions"]
     if share is not None and share > 1 and not only:
