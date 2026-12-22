@@ -374,6 +374,54 @@ def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> by
     )
 
 
+def reached(
+    repo: Path,
+    head: str,
+    commits: Collection[str],
+    *,
+    trees: dict[str, str] | None = None,
+) -> set[str]:
+    """Which commits the pinned head holds, in two reads regardless of source count.
+
+    A dropped candidate cannot answer for its peers. Keep missing objects out
+    of rev-list, and let callers distinguish them by their absent tree.
+    """
+    if not commits:
+        return set()
+    ids = sorted({oid(head), *(oid(commit) for commit in commits)})
+    inputs = [ref for commit in ids for ref in (commit, commit + "^{tree}")]
+    rows = (
+        read(
+            repo,
+            "cat-file",
+            "--batch-check=%(objecttype) %(objectname)",
+            data=lines(inputs),
+        )
+        .decode("ascii")
+        .splitlines()
+    )
+    known: dict[str, str] = {}
+    if len(rows) != len(inputs):
+        raise HarnessError("parity_scan_failed")
+    for index, commit in enumerate(ids):
+        answer, tree = rows[2 * index : 2 * index + 2]
+        if answer == commit + " missing" and commit != head:
+            continue
+        if answer != "commit " + commit or not tree.startswith("tree "):
+            raise HarnessError("parity_scan_failed")
+        known[commit] = oid(tree.removeprefix("tree "))
+    wanted = set(known).intersection(commits)
+    outside = read(
+        repo, "rev-list", "--stdin", data=lines([*sorted(wanted), "^" + head])
+    )
+    wanted.difference_update(
+        oid(value) for value in outside.decode("ascii").splitlines()
+    )
+    if trees is not None:
+        trees.update(known)
+    return wanted
+
+
 def worktrees(repo: Path) -> list[dict[str, str]]:
     blocks = read(repo, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
     result: list[dict[str, str]] = []

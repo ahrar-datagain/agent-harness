@@ -732,6 +732,36 @@ def add_topics(repo: Path, start: str, first: int, end: int) -> None:
     git(repo, "fast-import", "--quiet", data=records)
 
 
+def test_reached_distinguishes_missing_from_unpublished_in_two_reads(
+    tmp_path: Path,
+) -> None:
+    from harness_core.errors import HarnessError
+
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD")
+    head = commit(repo, "a", "published")
+    add_topics(repo, old, 0, 998)
+    topics = git(
+        repo, "for-each-ref", "--format=%(objectname)", "refs/heads/topic-*"
+    ).splitlines()
+    missing = "f" * len(head)
+    counts: dict[int, int] = {}
+    for commits in ([old], [old, missing, *topics]):
+        trees: dict[str, str] = {}
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as runs:
+            assert parity.reached(repo, head, commits, trees=trees) == {old}
+        counts[len(commits)] = runs.call_count
+        assert set(trees) == {head, *commits} - {missing}
+        assert trees[old] == git(repo, "rev-parse", old + "^{tree}")
+    assert counts == {1: 2, 1000: 2}
+    print("Git calls by candidate count", counts)
+    with pytest.raises(HarnessError, match="parity_scan_failed"):
+        parity.reached(repo, missing, [old])
+    with patch.object(parity, "read", return_value=b"malformed"):
+        with pytest.raises(HarnessError, match="parity_scan_failed"):
+            parity.reached(repo, head, [old])
+
+
 def test_orientation_avoids_topic_history(
     cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
