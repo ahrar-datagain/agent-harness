@@ -30,6 +30,25 @@ def _policy_scope(ws: Path) -> tuple[Path, Path]:
     return ws, ws
 
 
+def _branch_removals(repo: Path, fork: str, unknown: set[str]) -> set[str]:
+    """Names introduced and retired after the fork can still belong to an item."""
+    deleted = parity.read(
+        repo,
+        "log",
+        "--format=",
+        "--no-diff-merges",
+        "--no-renames",
+        "--name-only",
+        "--diff-filter=D",
+        "-z",
+        f"{fork}..HEAD",
+        "--",
+    )
+    return unknown.intersection(
+        os.fsdecode(name) for name in deleted.split(b"\0") if name
+    )
+
+
 def classify_missing(
     ws: Path, missing: list[str], repos: list[radar.RepoStatus]
 ) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
@@ -46,15 +65,8 @@ def classify_missing(
         fix = "Check the spelling or restore the file. For a folder, name the individual deleted files."
         if repo in statuses:
             status = statuses[repo]
-            # A staged deletion of a file first added on this branch is absent
-            # from both the index and fork. Status already compared it to HEAD.
-            prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
-            tracked.update(
-                d.path.removeprefix(prefix)
-                for d in status.dirty
-                if d.code.startswith("D")
-            )
             try:
+                base = None
                 args: list[str] = []
                 if not status.unborn:
                     base, missing_line = parity.deletion_base(ws, repo)
@@ -85,9 +97,17 @@ def classify_missing(
                         hidden[name] = "skip-worktree"
                     elif tag.islower():
                         hidden[name] = "assume-unchanged"
+                # Status also proves a staged deletion of a file first added on
+                # this branch. Only trust it after listing the surviving tests.
+                prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+                tracked.update(
+                    d.path.removeprefix(prefix)
+                    for d in status.dirty
+                    if d.code.startswith("D")
+                )
+                if base and base != "HEAD" and (unknown := set(names) - tracked):
+                    tracked.update(_branch_removals(repo, base, unknown))
             except HarnessError:
-                # Status alone cannot tell us which mapped tests survive.
-                tracked.clear()
                 message = "Could not confirm the deletion in Git."
                 fix = "Check repository access and retry."
         for name in names:

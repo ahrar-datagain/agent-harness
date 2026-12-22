@@ -60,18 +60,22 @@ def settings_issue(ws: Path) -> str:
     """Only tracked edits add a condition beyond the checkout's normal inventory."""
     location = workspace_policy.location(ws)
     for root in location.roots:
-        if not (root / ".git").exists():
+        # parity.read restricts Git discovery to its working directory. A
+        # workspace can own settings in a subfolder of a larger repository.
+        repo = next((p for p in (root, *root.parents) if (p / ".git").exists()), None)
+        if repo is None:
             continue
+        path = (root / ".harness.toml").relative_to(repo).as_posix()
         try:
             status = parity.read(
-                root,
+                repo,
                 "status",
                 "--porcelain",
                 "-z",
                 "--no-renames",
                 "--untracked-files=no",
                 "--",
-                ".harness.toml",
+                ":(literal)" + path,
             )
         except HarnessError:
             return "unknown"
@@ -258,13 +262,15 @@ def explain(
         settings = plan.get("settings_issue")
         if settings == "modified":
             return (
-                "The owning workspace has uncommitted changes to .harness.toml. "
-                f"This run cannot prove the exact tree. Affected paths include {names}."
+                "The owning workspace had uncommitted changes to .harness.toml. "
+                f"This run cannot prove the exact tree. Affected paths include {names}. "
+                f"Commit or revert any remaining settings changes. {rerun}"
             )
         if settings == "unknown":
             return (
                 "Git could not confirm clean settings in the owning workspace. "
-                f"This run cannot prove the exact tree. Affected paths include {names}."
+                f"This run cannot prove the exact tree. Affected paths include {names}. "
+                f"Check repository access. {rerun}"
             )
         return (
             "The tests ran with uncommitted files or incomplete information about them. "

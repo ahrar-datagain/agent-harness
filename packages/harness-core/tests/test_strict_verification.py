@@ -760,12 +760,17 @@ def test_nonunique_fork_keeps_live_deletions(
         topic = commit(without, "topic", parent)
     git(repo, "update-ref", "refs/heads/topic", topic, parent)
     git(repo, "update-ref", "refs/remotes/origin/main", line)
+    (repo / "temporary.py").touch()
+    git(repo, "add", "--", "temporary.py")
+    git(repo, "commit", "-qm", "add temporary")
+    git(repo, "rm", "-q", "--", "temporary.py")
+    git(repo, "commit", "-qm", "remove temporary")
     bases = git(repo, "merge-base", "--all", "HEAD", line, missing=True).splitlines()
     assert len(bases) == (2 if history == "criss_cross" else 0)
     (repo / "unstaged.py").unlink()
     args = ["land-check", "--strict"]
     assert _invoke(capsys, repo, *args, "unstaged.py", expected=0)["ok"]
-    for path in ("committed.py", "typo.py"):
+    for path in ("committed.py", "temporary.py", "typo.py"):
         refusal = _invoke(capsys, repo, *args, path, expected=3)
         issue = refusal["actionable_failures"][0]
         assert issue["rule"] == "strict.missing_target" and issue["path"] == path
@@ -966,3 +971,139 @@ def test_absent_configured_line_is_named_on_refusal(
     assert _invoke(capsys, repo, "land-check", "--strict", "unstaged.py", expected=0)[
         "ok"
     ]
+
+
+@pytest.fixture
+def topic(repo: Path) -> Path:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "service.py").write_text("value = 1\n")
+    (repo / "test_service.py").write_text("def test_service():\n    pass\n")
+    git(repo, "add", "--", "service.py", "test_service.py", "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-qc", "feature")
+    return repo
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_strict_submit_keeps_paths_removed_inside_the_branch(
+    topic: Path, capsys: pytest.CaptureFixture[str], subset: bool
+) -> None:
+    transient = ["temporary file.py", "café.py", "before.py"]
+    declared = ["service.py", *transient]
+    for name in transient:
+        (topic / name).touch()
+    git(topic, "add", "--", *transient)
+    git(topic, "commit", "-qm", "intermediate files")
+    _work_item(topic, declared)
+    git(topic, "rm", "-q", "--", transient[0])
+    git(topic, "commit", "-qm", "remove first")
+    git(topic, "mv", "--", transient[2], "after.py")
+    git(topic, "rm", "-q", "--", transient[1])
+    (topic / "service.py").write_text("value = 2\n")
+    git(topic, "add", "--", "service.py")
+    git(topic, "commit", "-qm", "remove second and rename")
+    args = ["work", "submit", "sample", "--strict", "--no-comment"]
+    if subset:
+        args += ["--files", "service.py"]
+    result = _invoke(capsys, topic, *args, expected=0)["land_check"]
+    assert sorted(result["targets"]) == sorted(declared)
+    assert sorted(result["missing"]) == sorted(transient)
+    assert result["receipt"]["run_tests"]
+    typo = "temporary.py"
+    rejected = _invoke(
+        capsys, topic, "land-check", "--strict", *declared, typo, expected=3
+    )
+    (issue,) = rejected["actionable_failures"]
+    assert issue["rule"] == "strict.missing_target" and issue["path"] == typo
+
+
+def test_branch_history_deletion_requires_the_surviving_test(
+    topic: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (topic / "transient.py").touch()
+    (topic / "test_transient.py").write_text(
+        "import transient\n\n\ndef test_contract():\n    pass\n"
+    )
+    git(topic, "add", "--", "transient.py", "test_transient.py")
+    git(topic, "commit", "-qm", "temporary module")
+    git(topic, "rm", "-q", "--", "transient.py")
+    git(topic, "commit", "-qm", "remove module")
+    result = _invoke(
+        capsys, topic, "land-check", "--strict", "transient.py", expected=3
+    )
+    assert result["steps"][-1]["status"] == "failed"
+    assert "ModuleNotFoundError" in result["steps"][-1]["output"]
+
+
+def test_branch_history_batches_only_unknown_paths(
+    topic: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import parity, strict_verification
+
+    names = [f"work-{i}.py" for i in range(1000)]
+    for name in names:
+        (topic / name).touch()
+    git(topic, "add", "--", *names)
+    git(topic, "commit", "-qm", "add files")
+    git(topic, "rm", "-q", "--", *names)
+    git(topic, "commit", "-qm", "remove files")
+    (topic / "service.py").unlink()
+    status = radar.git_repo_status(topic, topic)
+    read = parity.read
+    calls: list[str] = []
+
+    def spy(root: Path, *args: str, **kwargs: Any) -> bytes:
+        calls.append(args[0])
+        return read(root, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", spy)
+    for count in (0, 1, 1000):
+        calls.clear()
+        targets = ["service.py", *names[:count]]
+        removed, errors = strict_verification.classify_missing(topic, targets, [status])
+        assert not errors and removed[topic] == set(targets)
+        assert calls.count("ls-files") == 1
+        assert calls.count("log") == int(count > 0)
+
+    def failed_log(root: Path, *args: str, **kwargs: Any) -> bytes:
+        if args[0] == "log":
+            return read(root, "rev-parse", "--verify", "refs/heads/absent")
+        return read(root, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", failed_log)
+    removed, errors = strict_verification.classify_missing(
+        topic, ["service.py", names[0]], [status]
+    )
+    assert removed[topic] == {"service.py"}
+    (issue,) = errors
+    assert issue["path"] == names[0] and "access" in issue["fix"]
+
+
+def test_branch_history_excludes_a_merge_only_removal(
+    topic: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (topic / "merge-only.py").touch()
+    git(topic, "add", "--", "merge-only.py")
+    git(topic, "commit", "-qm", "add on topic")
+    sibling = git(topic, "commit-tree", "main^{tree}", "-p", "main", "-m", "parallel")
+    git(topic, "rm", "-q", "--", "merge-only.py")
+    merged = git(
+        topic,
+        "commit-tree",
+        git(topic, "write-tree").decode().strip(),
+        "-p",
+        "HEAD",
+        "-p",
+        sibling.decode().strip(),
+        "-m",
+        "merge",
+    )
+    git(topic, "update-ref", "refs/heads/feature", merged.decode().strip())
+    result = _invoke(
+        capsys, topic, "land-check", "--strict", "merge-only.py", expected=3
+    )
+    assert result["actionable_failures"][0]["rule"] == "strict.missing_target"

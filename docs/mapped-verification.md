@@ -117,6 +117,14 @@ a linked checkout can use the main checkout's HEAD as the comparison
 point. A standalone checkout without a line uses its own HEAD and index.
 Before the first commit only the index can establish a deletion.
 
+An item can name a file added and removed again within the branch.
+For names still unconfirmed, strict checks look for the exact path in
+deletions after the unique fork, including the old name of a renamed
+file. A removal made only in a merge commit stays unconfirmed. This
+extra Git read runs once per affected repository and its cost grows
+with the branch's own history. Strict submission still checks every
+declared path, even when `--files` names a subset.
+
 If Git finds no common ancestor or several, the verifier still checks HEAD
 and the index. It refuses to guess which earlier tree could prove a
 committed deletion. Check the path and the configured landing line.

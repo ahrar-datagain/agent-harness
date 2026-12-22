@@ -849,6 +849,10 @@ def test_linked_verification_reports_dirty_owner_on_run_hit_and_landing(
         output = capsys.readouterr().out
         assert ("[receipt cached]" in output) == cached
         assert ".harness.toml" in output and "owning workspace" in output
+        assert (
+            "commit or revert" in output.lower()
+            and "harness verify --no-cache" in output
+        )
     assert harness_cli.main([*args, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     proof = report["verification_proof"]
@@ -1010,3 +1014,47 @@ def test_member_branch_advice_names_the_working_checkout_route(
     ready = preview(str(task))
     assert ready["verdict"] == "READY", ready["reasons"]
     assert ready["receipt"]["run_tests"]
+
+
+def test_effective_settings_in_subfolder_of_another_repository(repo: Path) -> None:
+    from harness_core import proof_plan, workspace_policy
+
+    group = repo / "member [group]"
+    group.mkdir()
+    member = group / "api"
+    _init(member)
+    (group / "t3.json").write_text("{}")
+    settings = group / ".harness.toml"
+    settings.write_text("[verify]\n")
+    git(repo, "add", "--", ":(literal)member [group]/.harness.toml")
+    git(repo, "commit", "-qm", "record group settings")
+    assert workspace_policy.location(member).path == settings
+    assert _reason(member, _run(member)) == ""
+    settings.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    assert git(member, "status", "--porcelain") == b""
+    row = _run(member)
+    proof = proof_plan.describe(_reason(member, row), row)
+    assert proof["grade"] == "surroundings" and settings.name in proof["paths"]
+    assert "commit or revert" in proof["message"].lower()
+    assert "harness work verify --no-cache" in proof["message"]
+
+
+def test_settings_status_failure_has_access_advice(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import parity, proof_plan
+    from harness_core.errors import HarnessError
+
+    read = parity.read
+
+    def unavailable(root: Path, *args: str, **kwargs: Any) -> bytes:
+        if args[0] == "status" and args[-1].endswith(".harness.toml"):
+            raise HarnessError("parity_scan_failed")
+        return read(root, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", unavailable)
+    row = _run(repo)
+    proof = proof_plan.recorded(row, ["service.py"])
+    assert proof and proof["grade"] == "surroundings"
+    assert "repository access" in proof["message"]
+    assert "harness verify --no-cache -- service.py" in proof["message"]
