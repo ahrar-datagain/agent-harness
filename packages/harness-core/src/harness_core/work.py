@@ -3064,8 +3064,10 @@ def submit_work(
             live_tree_err = tree_unread(exc)
         else:
             raise
+    # A tree that could not be read refuses every hand-in, with a contract or without.
     if (
-        strict
+        live_tree_err
+        or strict
         or require_proof
         or require_walkthrough
         or require_evaluator

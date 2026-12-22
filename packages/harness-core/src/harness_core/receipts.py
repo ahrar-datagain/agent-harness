@@ -940,7 +940,8 @@ def workspace_live_repo_trees(
         tsha = _git_tree_sha_for_paths(repo, merged_paths)
         if not tsha and (repo / ".git").exists():
             # Never silently fall back to committed HEAD when live tree resolution fails!
-            head_tree = git_tree_sha_for_commit(repo, "HEAD")
+            # A repository without a commit has no tree. One whose Git is silent has one.
+            head_tree = git_tree_sha_for_commit(repo, "HEAD", must_answer=True)
             if head_tree or merged_paths:
                 raise HarnessError(
                     "live_tree_resolution_failed",

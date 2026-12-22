@@ -3100,14 +3100,20 @@ GIT_SILENT = (
 
 
 def _git_never_answers(
-    monkeypatch: pytest.MonkeyPatch, where: Path | None = None
+    monkeypatch: pytest.MonkeyPatch, where: Path | None = None, *, trees: bool = False
 ) -> None:
-    """Git runs out of time whenever it is asked which commit a name is, here or everywhere."""
+    """Git runs out of time whenever it is asked which commit a name is, here or everywhere.
+
+    With `trees` it does so for every question about a commit or a tree.
+    """
     run: Any = subprocess.run
 
     def silent(*given: Any, **named: Any) -> Any:
         command: Any = given[0] if given else named["args"]
         asked = "rev-parse" in command and str(command[-1]).endswith("^{commit}")
+        asked |= trees and not {"rev-parse", "read-tree", "write-tree"}.isdisjoint(
+            command
+        )
         if asked and (where is None or str(where) in command):
             raise subprocess.TimeoutExpired(command, 5)
         return run(*given, **named)
@@ -3137,6 +3143,66 @@ def test_git_that_does_not_answer_refuses_the_close_and_is_never_read_as_no_comm
     assert closed["reasons"] == [GIT_SILENT.format(repo="api")]
     # Asked again when Git answers, the same item closes.
     assert _decide(cfg, group, wid, 1008)["ok"]
+
+
+@pytest.mark.parametrize("contract", [False, True], ids=["no_contract", "contract"])
+def test_nothing_is_handed_in_while_git_does_not_answer(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contract: bool,
+) -> None:
+    if contract:
+        wid = _by_hand(cfg, group, TARGET, 1000)
+    else:
+        wid = work.start_work(
+            cfg, group, WRITER, title="Bare", offline=True, raw_files=TARGET, now=1000
+        )["item"]["id"]
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    def hand_in(now: int) -> dict[str, Any]:
+        return work.submit_work(
+            cfg, group, WRITER, work_id=wid, raw_paths=TARGET, now=now
+        )
+
+    before = item()
+    with monkeypatch.context() as patch:
+        _git_never_answers(patch)
+        refused = hand_in(1001)
+    assert not refused["ok"] and not refused["comment_posted"]
+    assert refused["decision"]["reasons"] == [GIT_SILENT.format(repo="api")]
+    assert item() == before
+    # Asked again when Git answers, the same hand-in is taken.
+    assert hand_in(1002)["ok"] and item()["status"] == "submitted"
+
+
+def test_an_item_without_files_is_not_closed_on_a_tree_nobody_could_read(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It names no file, so it is about everything here, and everything is committed.
+    wid = work.start_work(cfg, group, WRITER, title="Bare", offline=True, now=1000)[
+        "item"
+    ]["id"]
+
+    def close(now: int) -> dict[str, Any]:
+        return work.done_work(
+            cfg, group, WRITER, work_id=wid, release_resources=False, now=now
+        )
+
+    with monkeypatch.context() as patch:
+        _git_never_answers(patch, trees=True)
+        refused = close(1001)
+    assert not refused["ok"] and refused["status"] != "done"
+    assert refused["reasons"] == [GIT_SILENT.format(repo="api")]
+    # A repository that has no commit yet does answer: it has nothing to judge.
+    empty = group / "new"
+    empty.mkdir()
+    _git(empty, "init", "-q", "-b", "main")
+    closed = close(1002)
+    assert closed["ok"] and closed["status"] == "done"
+    assert "api" in closed["decision"]["certification"]["basis"]["trees"]
 
 
 def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_not_answer(
