@@ -151,7 +151,10 @@ def test_a_note_written_after_the_first_question_is_found_by_the_next(
     assert code == 0 and str(path) in out
     path.unlink()
     world.touch_folder()
-    assert run(capsys, "find", "rollback")[1].startswith("No note matched.")
+    code, out, _ = run(capsys, "find", "rollback")
+    # Whoever finds nothing here hears where the words themselves may be.
+    assert out.startswith("No note matched.") and "harness history find WORDS" in out
+    assert "harness history find" not in run(capsys, "find", "cache")[1]
     with open(world.folder / "release-steps.md", "a") as handle:
         handle.write("appended zeppelin\n")
     assert run(capsys, "find", "zeppelin")[1].startswith("No note matched.")
@@ -951,6 +954,7 @@ def test_the_replaced_index_is_found_and_never_takes_the_place_of_a_note(
     # A word that no note has. The index is a line of its own, and says from which day it is.
     code, out, _ = run(capsys, "find", "wombat", "zebra")
     assert code == 0 and out.startswith("No note matched.\n")
+    assert "harness history find" not in out
     assert (
         f"also in the index that was kept by hand until {today} (words: wombat): "
         in out

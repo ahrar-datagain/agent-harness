@@ -4,13 +4,14 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 import harness_cli
 from harness_cli import onboarding
-from harness_core import context_pack, paths, radar
+from harness_core import context_pack, gc, paths, radar
 from harness_core.memory import index, notes, notice, startmap, stores
 
 DAY = 86_400
@@ -33,6 +34,10 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-1")
+    # `harness gc` looks at the machine's shared memory too, where other programs come and go.
+    shared = tmp_path / "shared-memory"
+    shared.mkdir()
+    monkeypatch.setattr(gc, "run_gc", partial(gc.run_gc, shm_root=shared))
 
     def made(where: str) -> tuple[Path, Path]:
         checkout = tmp_path / where
@@ -202,6 +207,21 @@ def test_who_does_not_get_the_notes_hears_nothing_from_them(repo: Repo) -> None:
         and "2" not in health.message
     )
     assert notice.hint(checkout) == f"{notice.HINT} Project notes are for claude only."
+
+
+def test_a_workspace_with_a_table_and_no_notes_yet_is_in_order(repo: Repo) -> None:
+    checkout, folder = repo("work/app")
+    (checkout / ".harness.toml").write_text(SET)
+    for file in folder.iterdir():
+        file.unlink()
+    folder.rmdir()
+    config = paths.resolve()
+    health = notice.health(config, checkout, "claude")
+    assert health == notice.Health(
+        True, "Notes: no folder of project notes for this caller."
+    )
+    assert notice.advice(config, checkout, "claude") == []
+    assert not folder.exists()
 
 
 def test_a_repository_in_a_container_speaks_for_itself(
