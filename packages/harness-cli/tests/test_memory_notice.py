@@ -120,7 +120,9 @@ def test_nothing_is_said_or_made_where_no_table_is_set(
 ) -> None:
     checkout, folder = repo("work/app")
     if policy:
-        (checkout / ".harness.toml").write_text(policy)
+        agree(
+            checkout, policy
+        )  # `harness gc` gives the age of an uncommitted file in seconds
     before = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
     config = paths.resolve()
     assert (
