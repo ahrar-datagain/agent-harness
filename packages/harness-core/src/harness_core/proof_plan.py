@@ -47,11 +47,18 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
-def _parse_settings(body: bytes) -> verify_policy.VerifyPolicy:
-    table: object = tomllib.loads(body.decode("utf-8")).get("verify", {})
-    if not isinstance(table, dict):
+def _parse_settings(
+    body: bytes, repo_name: str
+) -> tuple[verify_policy.VerifyPolicy, str]:
+    doc = tomllib.loads(body.decode("utf-8"))
+    table: object = doc.get("verify", {})
+    lines: object = doc.get("parity", {})
+    if not isinstance(table, dict) or not isinstance(lines, dict):
         raise ValueError("invalid verification settings")
-    return verify_policy.validate_verify(cast(Row, table))
+    parity_settings = parity.validate_parity(cast(Row, lines))
+    return verify_policy.validate_verify(cast(Row, table)), parity.line_override(
+        parity_settings, repo_name
+    )
 
 
 def settings_digest(policy: verify_policy.VerifyPolicy) -> str:
@@ -156,39 +163,79 @@ class ApprovedSettings:
     issue: str = ""
 
 
-def _owner_settings(root: Path, lines: Row) -> ApprovedSettings:
+def _approval_line(repo: Path) -> tuple[dict[str, str], str, str]:
+    """Only a fallback or remote default can name the policy's starting point."""
+    raw = parity.read(
+        repo,
+        "for-each-ref",
+        "--format=%(HEAD)%00%(objectname)%00%(refname)%00%(upstream)%00%(symref)",
+        "refs/heads",
+        "refs/remotes",
+    )
+    refs: dict[str, str] = {}
+    defaults: dict[str, str] = {}
+    upstream = head = ""
+    for row in raw.splitlines():
+        current, sha, ref, tracking, sym = os.fsdecode(row).split("\0")
+        if not OID.fullmatch(sha):
+            raise ValueError("invalid settings revision")
+        if sym:
+            remote = ref.removesuffix("/HEAD")
+            if (
+                ref.endswith("/HEAD")
+                and remote.startswith(parity.REMOTE)
+                and sym.startswith(remote + "/")
+            ):
+                defaults[remote] = sym
+        else:
+            refs[ref] = sha
+            if current == "*":
+                upstream, head = tracking, sha
+    fallback, _ = parity.resolve_line(refs, {}, "", "")
+    line = fallback or defaults.get(parity.REMOTE + "origin")
+    if upstream and upstream in defaults.values():
+        line = upstream
+    if line:
+        return refs, line, refs[line]
+    if any(ref.startswith(parity.REMOTE) for ref in refs):
+        raise ValueError("no trusted landing line")
+    if not head:
+        head = os.fsdecode(
+            parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
+        ).strip()
+        if not OID.fullmatch(head):
+            raise ValueError("invalid settings revision")
+    return refs, "HEAD", head
+
+
+def _owner_settings(root: Path) -> ApprovedSettings:
     repo = next((p for p in (root, *root.parents) if os.path.lexists(p / ".git")), None)
     if repo is None:
         return ApprovedSettings()
     try:
-        refs, upstreams = parity.ref_inventory(repo)
-        branch = os.fsdecode(
-            parity.read(repo, "symbolic-ref", "--quiet", "HEAD", missing=True)
-        ).strip()
-        override = parity.line_override(lines, repo.name)
-        line, _ = parity.resolve_line(refs, upstreams, branch, override)
-        if line:
-            revision = refs[line]
-        else:
-            revision = os.fsdecode(
-                parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
-            ).strip()
-        if not OID.fullmatch(revision):
-            raise ValueError("invalid settings revision")
+        refs, line, revision = _approval_line(repo)
         path = (root / ".harness.toml").relative_to(repo).as_posix()
-        entry = _committed_settings(repo, path, revision, line or "HEAD")
+        # One redirect, only from the committed policy on that trusted line.
+        for first in (True, False):
+            entry = _committed_settings(repo, path, revision, line)
+            if entry is None:
+                return ApprovedSettings()
+            mode, body = entry
+            try:
+                if mode not in (b"100644", b"100755"):
+                    raise ValueError("invalid settings file")
+                policy, override = _parse_settings(body, repo.name)
+            except HarnessError, ValueError, RecursionError, OverflowError:
+                return ApprovedSettings(root, revision, issue="invalid")
+            if first and override:
+                target = parity.REMOTE + override.removeprefix(parity.REMOTE)
+                if target != line:
+                    line, revision = target, refs[target]
+                    continue
+            return ApprovedSettings(root, revision, policy)
     except HarnessError, KeyError, OSError, subprocess.TimeoutExpired, ValueError:
         return ApprovedSettings(root, issue="unknown")
-    if entry is None:
-        return ApprovedSettings()
-    mode, body = entry
-    try:
-        if mode not in (b"100644", b"100755"):
-            raise ValueError("invalid settings file")
-        policy = _parse_settings(body)
-    except HarnessError, ValueError, RecursionError, OverflowError:
-        return ApprovedSettings(root, revision, issue="invalid")
-    return ApprovedSettings(root, revision, policy)
+    raise AssertionError("unreachable")
 
 
 def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSettings]:
@@ -196,14 +243,13 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
     if not repos:
         return {}
     roots = workspace_policy.location(ws).owners
-    lines = parity.policy(ws)
     seen: dict[Path, ApprovedSettings] = {}
     result: dict[Path, ApprovedSettings] = {}
     for repo in repos:
         result[repo] = ApprovedSettings()
         for root in (*roots, radar.canonical_workspace(repo)):
             if root not in seen:
-                seen[root] = _owner_settings(root, lines)
+                seen[root] = _owner_settings(root)
             chosen = seen[root]
             if chosen.issue:
                 result[repo] = chosen

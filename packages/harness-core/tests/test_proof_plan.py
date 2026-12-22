@@ -201,8 +201,6 @@ def test_object_reads_batched_for_distinct_proofs(
         # cat-file checks settings, the second is the batched tree inventory.
         assert reads == [1] and commands == [
             "for-each-ref",
-            "symbolic-ref",
-            "rev-parse",
             "cat-file",
             "cat-file",
         ]
@@ -1044,8 +1042,6 @@ def test_settings_diagnosis_is_per_receipt(
         }
         assert calls == [
             "for-each-ref",
-            "symbolic-ref",
-            "rev-parse",
             "settings",
             "cat-file",
         ]
@@ -1557,6 +1553,9 @@ def test_policy_is_pinned_to_the_landing_line_and_missing_line_is_unknown(
     assert found.revision == approved and found.policy
     assert found.policy.mappings == {"service.py": ("other.py",)}
     path.write_text('[parity]\nline = "origin/absent"\n')
+    assert proof_plan.approved_settings(repo, [repo])[repo].revision == approved
+    git(repo, "commit", "-qm", "select absent line", "--", path.name)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     assert proof_plan.approved_settings(repo, [repo])[repo].issue == "unknown"
 
 
@@ -1678,3 +1677,55 @@ def test_unversioned_digest_rejects_a_real_change_but_ignores_spelling(
     # the policy change because the resulting set of executed files is equal.
     settings.write_text('[verify.mappings]\n"service.py"=["other.py"]\n')
     assert _reason(repo, row) == "test_plan_changed"
+
+
+_REQUIRES_OTHER = '[verify.mappings]\n"service.py" = ["other.py"]\n'
+
+
+def _approved_root(repo: Path, *, settings: str = _REQUIRES_OTHER) -> Path:
+    (repo / "other.py").write_text("def test_other():\n    assert False\n")
+    git(repo, "add", "--", "other.py")
+    path = _commit_settings(repo, settings)
+    git(repo, "remote", "add", "origin", str(repo.parent / "unused"))
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return path
+
+
+def _narrowed_branch(repo: Path, change: str) -> None:
+    path = _approved_root(repo)
+    git(repo, "switch", "-qc", "feature")
+    path.write_text(
+        '[parity]\nline = "origin/feature"\n' if change == "override" else "[verify]\n"
+    )
+    (repo / "service.py").write_text("value = 1  # branch\n")
+    git(repo, "commit", "-qm", "narrow settings", "--", path.name, "service.py")
+    git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+    if change == "pushed":
+        git(repo, "branch", "--set-upstream-to=origin/feature", "feature")
+
+
+@pytest.mark.parametrize("change", ["pushed", "override"])
+def test_a_branch_cannot_select_its_own_policy(repo: Path, change: str) -> None:
+    from harness_core import proof_plan
+
+    _narrowed_branch(repo, change)
+    row = _run(repo, "service.py", ".harness.toml")
+    assert row["proof_plan"]["scope"] == "local"
+    assert "other.py" in row["proof_plan"]["settings_gap"]
+    chosen = proof_plan.approved_settings(repo, [repo])[repo]
+    assert chosen.revision == git(repo, "rev-parse", "origin/main").decode().strip()
+
+
+def test_remote_default_and_its_committed_override(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    path = _approved_root(repo, settings='[parity]\nline="origin/release"\n')
+    git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git(repo, "branch", "--set-upstream-to=origin/trunk", "main")
+    _commit_settings(repo, _REQUIRES_OTHER)
+    git(repo, "update-ref", "refs/remotes/origin/release", "HEAD")
+    path.write_text('[parity]\nline="origin/ignored"\n')
+    choice = proof_plan.approved_settings(repo, [repo])[repo]
+    assert choice.revision == git(repo, "rev-parse", "origin/release").decode().strip()
+    assert choice.policy and choice.policy.mappings == {"service.py": ("other.py",)}
