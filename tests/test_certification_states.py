@@ -962,8 +962,6 @@ def test_an_item_that_waits_for_its_deployment_can_be_closed_with_a_reason(
     assert "  - deployment_unproven: api:" in said
 
 
-# What the settings ask of an item in two repositories, and what a walkthrough that saw
-# only the first one's commit is then worth.
 def test_a_closed_item_is_not_opened_again_by_a_landing_that_waits_for_its_deployment(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -996,6 +994,8 @@ def test_a_closed_item_is_not_opened_again_by_a_landing_that_waits_for_its_deplo
     assert rows() == closed
 
 
+# What the settings ask of an item in two repositories, and what a walkthrough that saw
+# only the first one's commit is then worth.
 ROLES = f'[ui]\nbase_url = "{APP}"\nfrontend_repo = "api"\nbackend_repo = "web"\n'
 ONLY = "[land.environments.stage.repos]\n"
 ASKED = {
@@ -2541,6 +2541,54 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
         if party["role"] == "owner"
     ]
     assert sorted(again) == [("lead", "owner"), ("writer", "owner")]
+
+
+RUNNER = radar.Actor("runner", "claude", True)
+
+
+@pytest.mark.parametrize("kind", ["receipt", "walkthrough"])
+def test_whoever_made_evidence_on_an_older_build_has_a_hand_in_the_item(
+    cfg: paths.HarnessPaths, group: Path, kind: str
+) -> None:
+    if kind == "receipt":
+        wid = _open_item(cfg, group, "Older evidence")
+        made = verify.verify_changed(
+            cfg, group, RUNNER, TARGET, run_tests=False, use_cache=False
+        )["receipt"]
+        ref = made["receipt_id"]
+    else:
+        wid, _, made = _walked_item(cfg, group, 1000)
+        ref = made["walkthrough_id"]
+        with receipts.open_db(cfg, group, write=True) as db:
+            db.execute(
+                "UPDATE walkthrough_receipts SET author_thread='runner',"
+                " thread_id='runner', author_provider='claude'"
+            )
+    # That build wrote the thread and the host, and neither its other IDs nor a model.
+    _as_the_installed_build_left_it(cfg, group)
+    record = (
+        receipts.get_receipt(cfg, group, ref)
+        if kind == "receipt"
+        else receipts.latest_walkthrough_receipt(cfg, group, walkthrough_id=ref)
+    )
+    assert record is not None and record["author_model"] is None
+    assert record["author_ids"] == [] and record["thread_id"] == "runner"
+    # Nothing on the item names the one who made it until the evidence is used for it.
+    assert "runner" not in work.item_hands(cfg, group, wid)
+    for _ in range(2):
+        work.note_evidence_producer(cfg, group, wid, record)
+    noted = [
+        tuple(party)[:4]
+        for party in work.producer_history(cfg, group, wid, 1)
+        if party["role"] == "verifier"
+    ]
+    assert noted == [("runner", "verifier", "claude", "")]
+    with pytest.raises(HarnessError) as refused:
+        work.grant_waiver(
+            cfg, group, RUNNER, work_id=wid, criterion_code="AC-1", reason="Seen it"
+        )
+    assert refused.value.detail["caller_was"] == "recorded_on_this_item"
+    assert refused.value.detail["caller_roles"] == "verifier"
 
 
 def _barred(cfg: paths.HarnessPaths, group: Path, wid: str) -> set[str]:

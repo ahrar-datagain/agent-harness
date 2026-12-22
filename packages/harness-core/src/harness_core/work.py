@@ -1569,6 +1569,9 @@ def _note_producer(
     submitter that saved no model keeps the time of every later action too, so the host
     can be asked what that thread ran each time. A row an older build made keeps no time
     and gains none.
+
+    A `source` is the record of a run or a capture, noted under the IDs of whoever made
+    it. One of an older build names its thread and its host and no other ID.
     """
     thread, seen, unnamed = "", "[]", False
     if actor is not None:
@@ -1578,10 +1581,11 @@ def _note_producer(
             "",
             "unknown",
         )
-    elif source is not None and source.get("author_model") is not None:
+    elif source is not None:
         provider = str(source.get("provider") or source.get("author_provider") or "")
-        model = str(source["author_model"])
-        ids = list(cast(list[str], source.get("author_ids", [])))
+        model = str(source.get("author_model") or "")
+        named = {str(source.get(key) or "") for key in ("author_thread", "thread_id")}
+        ids = list(source.get("author_ids") or sorted(named - {""}))
     else:
         provider, model, ids = "", "", []
     conn.execute(
