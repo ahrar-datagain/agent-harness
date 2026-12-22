@@ -31,6 +31,15 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPath
         if key.startswith("XDG_") and key != "XDG_RUNTIME_DIR":
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # The settings are held against the machine, and the one under the test may be small.
+    asked = os.sysconf
+
+    def sixteen_gb(name: str | int) -> int:
+        size = 16 * GIB // asked("SC_PAGE_SIZE")
+        return size if name == "SC_PHYS_PAGES" else asked(name)
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "sysconf", sixteen_gb)
     (tmp_path / "home/.config/agent-harness").mkdir(parents=True)
     found = paths.resolve()
     settings(found, SETTINGS)
