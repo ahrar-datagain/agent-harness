@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import files, paths, radar
+from harness_core.errors import HarnessError
 
 RETENTION_DAYS: Final = 30
 MAX_ROWS: Final = 50_000
@@ -171,7 +172,7 @@ def record_many(
             max_id = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
             if max_id > 0 and (max_id % _PRUNE_STRIDE) < len(rows):
                 _prune_conn(conn, now=ts)
-    except OSError, sqlite3.Error:
+    except HarnessError, OSError, sqlite3.Error:
         if strict:
             raise
         # Telemetry is strictly best-effort and must never interrupt agent work.

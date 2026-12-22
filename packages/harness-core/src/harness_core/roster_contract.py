@@ -14,6 +14,8 @@ KINDS: Final[tuple[str, ...]] = (
     "docs",
     "probe",
 )
+# Work whose result is code that somebody hands in.
+WRITING_KINDS: Final[tuple[str, ...]] = ("writer", "hard_change")
 
 REASONS: Final[tuple[str, ...]] = (
     "owner_directive",

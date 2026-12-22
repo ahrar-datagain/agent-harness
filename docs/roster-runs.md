@@ -126,5 +126,15 @@ count as an attempt. A run counts as verified clean when the last check in it
 passed. A test that was written first and failed does not count against it.
 This covers every check, also one that ran no tests. A dry-run land does not
 count as an applied branch.
+`harness work submit` records what came of each hand-in, a refused one too. The
+first one of a unit counts for the run that made it: *accepted* when it went
+through and tests ran and passed on exactly this code, *returned* when the code
+itself had a fault. Everything else is *not known*: no test ran, another thread
+holds a path, a file is missing, a proof is still to come. Only a hand-in by the
+owner of the unit counts, because nobody else wrote it, and none that was made
+before T3 began the run anew. `report` shows these
+counts below the marks of the lead and never adds the two. An accepted first
+hand-in is weak evidence, since writers check until it is green before they hand
+in. A returned one is a clear sign. Neither decides anything by itself.
 A review assignment and its verdict share an opaque key. Neither is used
 as a finding against the writer. Explicit lead judgments remain separate.

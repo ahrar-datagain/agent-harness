@@ -1746,6 +1746,13 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         raise
 
 
+def _say_unrecorded(res: dict[str, Any]) -> None:
+    if not res["hand_in_recorded"]:
+        print(
+            "  The hand-in is not recorded: this session could not write the harness state."
+        )
+
+
 def _run_work(
     scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
 ) -> int:
@@ -2742,6 +2749,7 @@ def _run_work(
                     else ("queued for sync" if res.get("queued_sync") else "local")
                 )
                 print(f"work submit ({res['work_id']}): OK ({posted})")
+                _say_unrecorded(res)
                 for line in ("deployment_pending", "not_judged_here"):
                     if res.get(line):
                         print(f"  - {res[line]}")
@@ -2764,6 +2772,7 @@ def _run_work(
                         )
             else:
                 print(f"work submit ({res['work_id']}): BLOCKED")
+                _say_unrecorded(res)
                 radar_cli.print_strict_evidence(res["land_check"])
                 for fail in [
                     f

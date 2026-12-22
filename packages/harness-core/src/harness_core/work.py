@@ -20,6 +20,7 @@ import re
 import secrets
 import shlex
 import sqlite3
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -3193,6 +3194,129 @@ def _settings_warning(ws: Path, item: Mapping[str, Any], now: int) -> dict[str, 
     }
 
 
+def _may_not_write(exc: Exception) -> bool:
+    """This session may read the state and not write it, as in a sandbox."""
+    if isinstance(exc, HarnessError):
+        return exc.code == "file_permission_denied"
+    if isinstance(exc, sqlite3.Error):
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        return code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN)
+    return isinstance(exc, PermissionError)
+
+
+def hand_in_outcome(
+    checked: Mapping[str, Any], *, complete: bool = True
+) -> tuple[str, list[str]]:
+    """What a hand-in says about the code, and why: accepted, returned or unknown.
+
+    Returned is a fault of this code. What waits for somebody else, or could not be read, says nothing about it, and
+    neither does a hand-in that went through without a test.
+    """
+    faults = [
+        name
+        for name, key in (
+            ("format", "format_findings"),
+            ("lint", "lint_findings"),
+            ("leak", "leak_hits"),
+            ("sensor", "sensor_findings"),
+        )
+        if checked.get(key)
+    ]
+    steps = cast(list[dict[str, Any]], checked.get("steps") or [])
+    failed = [step for step in steps if not step.get("ok", True)]
+    # A step that ran out of time or could not start has a status of its own.
+    faults += [
+        f"check:{step.get('name', 'step')}"
+        for step in failed
+        if step.get("status", "failed") == "failed"
+    ]
+    if faults:
+        return "returned", sorted(set(faults))
+    if checked["ok"]:
+        if not complete:
+            return "unknown", ["completion"]
+        receipt = cast(dict[str, Any], checked.get("receipt") or {})
+        tested = receipts.receipt_has_executed_tests({**receipt, "steps": steps})
+        return ("accepted", []) if tested else ("unknown", ["no_tests"])
+    visual = cast(dict[str, Any], checked.get("visual_proof") or {})
+    why = [
+        name
+        for name, found in (
+            ("held_path", checked.get("collisions")),
+            ("missing_file", checked.get("missing")),
+            ("unread_comparison", checked.get("comparison_errors")),
+            ("visual_proof", visual and not visual.get("ok", True)),
+            ("unfinished_check", failed),
+        )
+        if found
+    ]
+    return "unknown", why or ["incomplete_check"]
+
+
+def _note_hand_in(
+    config: paths.HarnessPaths,
+    ws: Path,
+    actor: radar.Actor,
+    work_id: str,
+    checked: Mapping[str, Any],
+    ts: int,
+    *,
+    complete: bool = True,
+) -> bool:
+    """Record what came of a hand-in, a refused one too. Nothing else of the item changes. False if it could not be
+    recorded: whoever hands in needs the answer more than we need the row, and a missing row counts as unknown.
+
+    The item's own row says whether this was its first. Telemetry carries it to the evidence on models.
+    """
+    outcome, reasons = hand_in_outcome(checked, complete=complete)
+    receipt = cast(dict[str, Any], checked.get("receipt") or {})
+    tree = str(receipt.get("tree_sha", ""))
+    if not tree:
+        # It was refused before a check looked at the code. The row still names what was handed in.
+        try:
+            tree = receipts.compute_tree_fingerprint(ws, checked["targets"]).tree_sha
+        except HarnessError, OSError, subprocess.SubprocessError:
+            tree = ""
+    facts = {
+        "outcome": outcome,
+        "reasons": reasons,
+        "tree_sha": tree,
+        "receipt_id": str(receipt.get("receipt_id", "")),
+        "tests": bool(receipt.get("run_tests")),
+    }
+    try:
+        with open_db(config, ws, write=True) as conn:
+            assert conn is not None
+            own = _caller_owns(conn, work_id, actor)
+            first = (
+                conn.execute(
+                    "SELECT 1 FROM work_events WHERE work_id=? AND kind IN ('attempt','submit') LIMIT 1",
+                    (work_id,),
+                ).fetchone()
+                is None
+            )
+            facts |= {"first": first, "own": own}
+            conn.execute(
+                "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?,'attempt',?,?,?)",
+                (work_id, f"Hand-in {outcome}", json.dumps(facts), ts),
+            )
+    except (HarnessError, OSError, sqlite3.OperationalError) as exc:
+        if isinstance(exc, HarnessError) and not _may_not_write(exc):
+            raise
+        return False
+    unit = hashlib.sha256(f"{radar.workspace_id(ws)}:{work_id}".encode()).hexdigest()
+    telemetry.record(
+        config,
+        ws,
+        actor,
+        "work_attempt",
+        ok=outcome == "accepted",
+        meta={"unit": unit, **facts},
+        now=ts,
+    )
+    return True
+
+
 # harness: commands-about reviewer
 def submit_work(
     config: paths.HarnessPaths,
@@ -3258,8 +3382,13 @@ def submit_work(
         use_receipt=True,
         now=ts,
     )
+    noted = False
+    if not lc["ok"]:
+        # Before anything else is written, so that a refusal always leaves its trace.
+        noted = _note_hand_in(config, ws, actor, str(item["id"]), lc, ts)
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
     recorded = False
+    unwritten: Exception | None = None
 
     def changed_before_the_hand_in(conn: sqlite3.Connection, wid: str) -> None:
         # A hand-in can stop below, after this note has changed the item: another thread's change is
@@ -3273,12 +3402,19 @@ def submit_work(
         origin = receipts.get_receipt(config, ws, rcpt["receipt_id"])
         if origin is None:
             raise HarnessError("verification_receipt_invalid")
-        note_evidence_producer(
-            config, ws, item["id"], origin, on_change=changed_before_the_hand_in
-        )
+        try:
+            note_evidence_producer(
+                config, ws, item["id"], origin, on_change=changed_before_the_hand_in
+            )
+        except (HarnessError, OSError, sqlite3.Error) as exc:
+            if not _may_not_write(exc):
+                raise
+            # A refusal is an answer that needs no right to write. Only going on does.
+            unwritten = exc
     if not lc["ok"]:
         return {
             "ok": False,
+            "hand_in_recorded": noted,
             "work_id": item["id"],
             "colophon_key": item["colophon_key"],
             "land_check": lc,
@@ -3325,8 +3461,12 @@ def submit_work(
             now=ts,
         )
         if not decision["ok"]:
+            noted = _note_hand_in(
+                config, ws, actor, str(item["id"]), lc, ts, complete=False
+            )
             return {
                 "ok": False,
+                "hand_in_recorded": noted,
                 "work_id": item["id"],
                 "colophon_key": item["colophon_key"],
                 "land_check": lc,
@@ -3336,6 +3476,11 @@ def submit_work(
                 "consult_target": lc.get("consult_target"),
                 "comment_posted": False,
             }
+
+    if unwritten:
+        raise unwritten
+    # Before anybody else hears of it. A ticket program that fails now loses nothing, and the repeat is no second first.
+    noted = _note_hand_in(config, ws, actor, str(item["id"]), lc, ts)
 
     vis_gate = cast(dict[str, Any] | None, lc.get("visual_proof"))
     vis_rcpt = (
@@ -3486,6 +3631,7 @@ def submit_work(
     )
     return {
         "ok": True,
+        "hand_in_recorded": noted,
         "work_id": item["id"],
         "colophon_key": item["colophon_key"],
         "land_check": lc,

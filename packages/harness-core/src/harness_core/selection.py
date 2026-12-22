@@ -14,7 +14,7 @@ from typing import Any
 
 from harness_core import catalog, files, paths, selection_facts, t3_runs
 from harness_core.errors import HarnessError
-from harness_core.roster_contract import KINDS, REASONS
+from harness_core.roster_contract import KINDS, REASONS, WRITING_KINDS
 
 DAY = 86400
 STOP_DAYS = 14
@@ -340,6 +340,42 @@ def _unrecorded(db: sqlite3.Connection, start: float, end: float) -> int:
     ).fetchone()[0]
 
 
+def _first_hand_ins(
+    db: sqlite3.Connection, start: float, end: float
+) -> list[dict[str, Any]]:
+    """What came of the first hand-in of each unit, by model line. It stands beside the marks of the lead.
+
+    T3 can begin a running run anew on another model. What was handed in before that is not the work of this one."""
+    if not _has(db, "run_facts"):
+        return []
+    rows = db.execute(
+        """SELECT r.instance,r.line,r.kind,count(*) FILTER(WHERE f.ok=1) accepted,
+          count(*) FILTER(WHERE f.ok=0) returned,count(*) FILTER(WHERE f.ok IS NULL) unknown,
+          group_concat(DISTINCT f.verdict) FILTER(WHERE f.ok IS NOT 1) reasons
+          FROM run_facts f JOIN runs r USING(run_id)
+          WHERE f.signal='submit' AND f.stamp BETWEEN ? AND ? AND f.stamp>=CAST(r.started_at AS INTEGER)
+          GROUP BY r.instance,r.line,r.kind ORDER BY r.instance,r.line,r.kind""",
+        (start, end),
+    )
+    return [dict(row) for row in rows]
+
+
+def _without_hand_in(db: sqlite3.Connection, start: float, end: float) -> int:
+    """Threads that were given writing and handed nothing in, so that a small number above is seen as small."""
+    handed = (
+        "AND NOT EXISTS(SELECT 1 FROM run_facts f JOIN runs o USING(run_id) "
+        "WHERE f.signal='submit' AND o.thread_id=r.thread_id)"
+        if _has(db, "run_facts")
+        else ""
+    )
+    kinds = ",".join(f"'{kind}'" for kind in WRITING_KINDS)
+    return db.execute(
+        f"""SELECT count(DISTINCT thread_id) FROM runs r
+          WHERE completed_at BETWEEN ? AND ? AND status='completed' AND kind IN ({kinds}) {handed}""",
+        (start, end),
+    ).fetchone()[0]
+
+
 def _mark(rules: str, synced: float | None, *, pending: bool = False) -> str:
     """Name the rules every stored run follows, as of the sync that says so.
 
@@ -607,6 +643,8 @@ def report(*, days: int = 7) -> dict[str, Any]:
             days=days,
             rows_not_accepted=dict(state).get("rows_not_accepted", 0),
             lines=lines,
+            first_hand_ins=_first_hand_ins(db, start, end),
+            without_hand_in=_without_hand_in(db, start, end),
             uncredited=db.execute(
                 """SELECT count(*) FROM runs WHERE completed_at BETWEEN ? AND ?
                   AND executed_model IS NOT NULL AND line IS NULL""",

@@ -28,13 +28,22 @@ def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
             """SELECT id,ts,thread_id,kind,ok,
           CASE WHEN kind='verify_changed' AND json_extract(meta,'$.cache_hit')=0
                THEN json_extract(meta,'$.receipt_id') END,
-          CASE WHEN kind='land_branch' THEN json_extract(meta,'$.applied') END
+          CASE WHEN kind='land_branch' THEN json_extract(meta,'$.applied') END,
+          CASE WHEN kind='work_attempt' AND json_extract(meta,'$.first') AND json_extract(meta,'$.own')
+               THEN json_array(json_extract(meta,'$.unit'),json_extract(meta,'$.outcome'),
+                 (SELECT group_concat(value) FROM json_each(meta,'$.reasons'))) END
           FROM events WHERE id>? ORDER BY id LIMIT ?""",
             (after, size + 1),
         ).fetchall()
     facts: list[Fact] = []
-    for seq, ts, thread, kind, ok, receipt, applied in rows[:size]:
-        if kind == "verify_changed" and isinstance(receipt, str) and receipt:
+    for seq, ts, thread, kind, ok, receipt, applied, first in rows[:size]:
+        if first:
+            # Only what the owner of a unit handed in first. Somebody else did not write it.
+            unit, outcome, why = json.loads(first)
+            good = {"accepted": 1, "returned": 0}.get(outcome)
+            verdict = f"{outcome} {why or ''}".strip()
+            facts.append(("submit", unit, thread, "", ts, seq, good, verdict, 1))
+        elif kind == "verify_changed" and isinstance(receipt, str) and receipt:
             facts.append(
                 ("verify", link_key(receipt), thread, "", ts, seq, ok, None, 0)
             )
