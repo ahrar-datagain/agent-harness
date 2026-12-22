@@ -364,8 +364,10 @@ path outside the workspace is a usage error, distinct from an empty selection.
 The quick commands compare the selected files with HEAD in a shared checkout
 or a merge base with the canonical checkout in a linked worktree. With
 several best common ancestors, Git chooses one. With no common ancestor,
-every finding in the selection counts as new. A failed Git read still
-leaves the comparison unverified. The commands run the same architectural
+every finding in the selection counts as new. In a shallow clone the common
+commit can be missing because the history was fetched in part. The comparison
+is then unverified and says so: run `git fetch --unshallow`. A failed Git
+read leaves it unverified too. The commands run the same architectural
 rules, local leak policy and formatter on both
 sides. An occurrence already present in the base is listed under
 `older_findings` and counted in `older_count`. A copy that increases the

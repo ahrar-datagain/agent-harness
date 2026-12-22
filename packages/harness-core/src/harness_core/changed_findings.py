@@ -71,6 +71,17 @@ class Comparison:
         )
 
 
+class CutHistory(ValueError):
+    """The history here was fetched in part, and ends before the common commit."""
+
+    def __str__(self) -> str:
+        return (
+            "its history is cut (a shallow clone), so the commit it shares with the"
+            " root checkout cannot be found. Run `git fetch --unshallow` there and"
+            " check again"
+        )
+
+
 def _base(repo: Path) -> str:
     if not (repo / ".git").exists():
         return ""
@@ -92,6 +103,10 @@ def _base(repo: Path) -> str:
         # have no old findings to subtract. Other Git failures still raise.
         base = git(repo, "merge-base", target, head.decode(), missing=True)
         if not base:
+            # Git answers the same where the history ends before the common commit.
+            cut = git(repo, "rev-parse", "--is-shallow-repository").strip()
+            if cut != b"false":
+                raise CutHistory
             return ""
         head = base.strip()
     return oid(head.decode())
@@ -505,7 +520,8 @@ def compare(
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:
+            why = f": {exc}." if isinstance(exc, CutHistory) else ""
             result.errors.append(
-                f"Could not compare {prefix or repo.name} ({type(exc).__name__})"
+                f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
             )
     return result

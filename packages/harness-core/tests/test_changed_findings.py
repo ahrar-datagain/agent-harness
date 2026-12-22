@@ -297,3 +297,35 @@ def test_failed_linked_base_read_cannot_turn_into_a_pass(
     )
     report = json.loads(capsys.readouterr().out)
     assert report["comparison_errors"] and not report["ok"]
+
+
+def test_a_cut_history_is_said_and_charges_nobody_with_old_findings(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _base(repo, "old=1\n")
+    clone = repo.parent / "clone"
+    # Only a URL makes Git cut the history of a local clone.
+    _git(repo, "clone", "-q", "--depth", "1", repo.as_uri(), str(clone))
+    task = repo.parent / "task"
+    _git(clone, "worktree", "add", "-qb", "topic", str(task))
+    _base(repo, "other = 1\n", "other.py")
+    _base(repo, "other = 2\n", "other.py")
+    _git(clone, "fetch", "-q", "--depth", "1")
+    _git(clone, "reset", "-q", "--hard", "origin/main")
+    (task / "sample.py").write_text("old=1\nnew = 2\n")
+
+    def check() -> dict[str, Any]:
+        harness_cli.main(["verify", "sample.py", "--workspace", str(task), "--json"])
+        return json.loads(capsys.readouterr().out)
+
+    report = check()
+    assert not report["ok"] and not report["format_findings"], report
+    assert report["comparison_errors"] == [
+        "Could not compare task (CutHistory): its history is cut (a shallow clone), so"
+        " the commit it shares with the root checkout cannot be found. Run `git fetch"
+        " --unshallow` there and check again."
+    ]
+    _git(task, "fetch", "-q", "--unshallow")
+    report = check()
+    assert report["ok"] and not report["comparison_errors"], report
+    assert report["older_count"] == 1
