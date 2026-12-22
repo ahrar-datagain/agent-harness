@@ -1748,6 +1748,24 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
     assert sorted(again) == [("lead", "owner"), ("writer", "owner")]
 
 
+def test_a_stored_owner_that_is_only_spaces_is_no_owner_to_keep(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000, owner=LEAD, ticket="DEMO-1")
+    _as_the_installed_build_left_it(cfg, group)
+    with closing(sqlite3.connect(work.db_path(cfg, group))) as db:
+        db.execute("UPDATE work_items SET thread_id = '  ' WHERE id = ?", (wid,))
+        db.commit()
+    work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True, now=1001)
+    owners = [
+        party["thread_id"]
+        for party in work.producer_history(cfg, group, wid, 1)
+        if party["role"] == "owner"
+    ]
+    # Nobody is named by spaces: the takeover keeps no owner that was never one.
+    assert owners == [WRITER.thread_id]
+
+
 def test_an_item_walked_and_passed_on_the_installed_build_still_closes(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
