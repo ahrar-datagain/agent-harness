@@ -361,6 +361,19 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
                     )
+            # What the host's own record showed of a capture's model when its verdict was
+            # given, and when that was. An older build leaves both empty.
+            for table, columns in (
+                ("visual_receipts", vis_cols),
+                ("walkthrough_receipts", wt_cols),
+            ):
+                for column, kind in (
+                    ("host_model", "TEXT"),
+                    ("host_model_at", "INTEGER"),
+                ):
+                    if column not in columns:
+                        # harness: allow-loop-io bounded one-time DDL migration
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             for column in ("issuer_ids_json", "reviewer_ids_json"):
                 if column not in disp_cols:
                     # harness: allow-loop-io bounded one-time DDL migration
@@ -1020,6 +1033,19 @@ def _source_fields(row: sqlite3.Row) -> dict[str, Any]:
         "author_ids": json.loads(row["author_ids_json"])
         if "author_ids_json" in row.keys()
         else [],
+    }
+
+
+def _host_showed(row: sqlite3.Row) -> dict[str, Any]:
+    """The model the host showed for a capture when its verdict was given, and when that was.
+
+    Empty text: it was asked and could not show one. None: it was not asked, because the
+    capture saved its model, has no assigned verdict, or got one from an older build.
+    """
+    known = "host_model" in row.keys()
+    return {
+        "host_model": row["host_model"] if known else None,
+        "host_model_at": row["host_model_at"] if known else None,
     }
 
 
@@ -2074,12 +2100,19 @@ class _Note:
 
 
 def _capture_note(capture: Mapping[str, Any]) -> _Note:
+    """What a capture's author left. A verdict keeps what the host showed of it then.
+
+    From then on the host is not asked about this capture again (`_host_showed`): what
+    was known when the verdict was given belongs to it, and a host that forgets a run
+    later takes nothing away.
+    """
+    shown = capture.get("host_model")
     return _Note(
         "capture",
         str(capture["author_thread"]),
         str(capture["author_provider"]),
-        str(capture["author_model"]),
-        int(capture.get("created_at") or 0),
+        str(shown or capture["author_model"]),
+        int(capture.get("created_at") or 0) if shown is None else 0,
     )
 
 
@@ -2127,10 +2160,9 @@ def lineage_runs(
     The model behind a saved record is asked for by that record's own thread and time,
     never by the caller's. A caller with many captures reads once and passes the answer on.
 
-    The answer is derived each time it is used and is never saved. A host that no longer
-    has the run (pruned history, a deleted thread) leaves the family unknown, and a pass
-    that rested on it stops counting, with `provenance_remedy` saying what to do. Pinned by
-    `test_a_capture_that_saved_no_model_is_evaluated_from_what_the_host_recorded`.
+    A capture is asked about until its assigned verdict is recorded, which keeps the
+    answer (`_capture_note`). A producer is asked about each time: a host that no longer
+    has its run leaves every family that host offers barred.
     """
     try:
         produced = _producer_notes(rows)
@@ -3050,6 +3082,7 @@ def _row_to_visual_receipt(row: sqlite3.Row) -> dict[str, Any]:
     keys = set(row.keys())
     return {
         **_source_fields(row),
+        **_host_showed(row),
         "visual_id": str(row["visual_id"]),
         "repo": str(row["repo"]),
         "tree_sha": str(row["tree_sha"]),
@@ -3913,6 +3946,17 @@ def _record_capture_review(
         if walkthrough and dispatch_id
         else None
     )
+    shown: str | None = None
+    if dispatch_id and rec["author_model"] is not None:
+        note = _capture_note(rec)
+        if note.read():
+            model = (
+                producers.capture_model
+                if producers
+                else note.resolve(_read_runs([note]))[0]
+            )
+            # Without a run that proves one, the answer is what the capture saved.
+            shown = model if model != note.model else ""
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         if dispatch_id:
@@ -3947,7 +3991,8 @@ def _record_capture_review(
             f"""UPDATE {kind}_receipts
                 SET review_verdict=?, reviewer_provider=?, reviewer_model=?,
                     reviewer_thread=?, reviewer_run_id=?, dispatch_id=?,
-                    cross_provider=?, review_summary=?, updated_at=?
+                    cross_provider=?, review_summary=?, updated_at=?,
+                    host_model=?, host_model_at=?
                 WHERE {key}=?""",
             (
                 verdict,
@@ -3959,6 +4004,8 @@ def _record_capture_review(
                 int(bool(dispatch_id)),
                 " ".join(summary.split())[:400],
                 ts,
+                shown,
+                None if shown is None else ts,
                 receipt_id,
             ),
         )
@@ -5118,6 +5165,7 @@ def latest_evaluator_source(
 def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
     return {
         **_source_fields(row),
+        **_host_showed(row),
         "walkthrough_id": str(row["walkthrough_id"]),
         "attempt_seq": int(row["attempt_seq"]),
         "work_id": str(row["work_id"]),

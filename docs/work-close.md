@@ -237,6 +237,12 @@ was recorded or the host still has the run. When that is so for the item's owner
 it in, or for the author of a walkthrough, every vendor the host offers is barred. A judge of another
 family is independent of the item, whichever of them ran.
 
+For a walkthrough or screenshots without a saved model the host is asked until an assigned verdict on
+them is recorded. The verdict then keeps the answer and its time (`host_model`, `host_model_at`), so a
+pass does not stop counting because a host later deletes the thread. An empty `host_model` says that
+the host was asked and could not show one, and it is not asked again. For the item's owner and for
+whoever handed it in the host is asked each time.
+
 A host this build does not know, one that routes to any vendor's models, and a producer record that
 cannot be read bar everybody. Nobody can then be shown to be an independent judge of the item: no pass
 clears a rejection for it and none evaluates it. The line says which producer that is and what can be

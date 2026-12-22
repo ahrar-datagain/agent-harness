@@ -30,6 +30,7 @@ from harness_core import (
     radar,
     receipts,
     sensors,
+    t3_runs,
     ui_proof,
     verify,
     work,
@@ -636,6 +637,7 @@ def _walked(
     commit: str,
     now: int,
     given: list[str] = TARGET,
+    by: radar.Actor = WRITER,
     **reported: Any,
 ) -> dict[str, Any]:
     """A passing walkthrough of the item against the deployment of this commit.
@@ -647,7 +649,7 @@ def _walked(
     started = receipts.save_walkthrough_receipt(
         cfg,
         group,
-        WRITER,
+        by,
         fingerprint=receipts.compute_tree_fingerprint(group, given),
         base_url=APP,
         routes=["/"],
@@ -2431,8 +2433,15 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
                     "reviewer_ids_json",
                 ),
                 "review_receipts": ("targets_json",),
-                "visual_receipts": ("author_model", "author_ids_json"),
+                "visual_receipts": (
+                    "author_model",
+                    "author_ids_json",
+                    "host_model",
+                    "host_model_at",
+                ),
                 "walkthrough_receipts": (
+                    "host_model",
+                    "host_model_at",
                     "evaluator_identity_source",
                     "author_model",
                     "author_ids_json",
@@ -2614,6 +2623,42 @@ def test_whoever_made_evidence_on_an_older_build_has_a_hand_in_the_item(
         )
     assert refused.value.detail["caller_was"] == "recorded_on_this_item"
     assert refused.value.detail["caller_roles"] == "verifier"
+
+
+def test_a_pass_reads_the_same_everywhere_once_the_host_forgets_the_captures_run(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def host_shows(model: str) -> None:
+        run = t3_runs.ModelAt("antigravity", model, "executed") if model else None
+
+        def models_at(asked: list[tuple[str, float]]) -> dict[Any, Any]:
+            return dict.fromkeys(asked, run)
+
+        monkeypatch.setattr(t3_runs, "models_at", models_at)
+
+    commit = _head(group)
+    wid = _proved(cfg, group, 1000)
+    host_shows(GEMINI)
+    # The item is walked twice on the two-vendor host: rejected first, passed after that.
+    for now, verdict in ((1010, "fail"), (1020, "pass")):
+        walked = _walked(cfg, group, wid, commit, now, by=MIXED)
+        _evaluated(cfg, group, walked, now + 1, verdict)
+
+    def lets_through() -> tuple[bool, bool, bool]:
+        """The decision, the walkthrough check of an item, and the one without an item."""
+        where: dict[str, Any] = dict(repo_key="api", tree_sha=walked["tree_sha"])
+        return (
+            _decide(cfg, group, wid, 1040)["ok"],
+            ui_proof.evaluate_walkthrough_gate(cfg, group, **where, work_id=wid)["ok"],
+            ui_proof.evaluate_walkthrough_gate(cfg, group, **where)["ok"],
+        )
+
+    assert lets_through() == (True, True, True)
+    host_shows("")
+    assert lets_through() == (True, True, True)
+    # A newer capture without a verdict changes nothing about the one that was judged.
+    _walked(cfg, group, wid, commit, 1030, by=MIXED)
+    assert lets_through() == (True, True, True)
 
 
 def _barred(cfg: paths.HarnessPaths, group: Path, wid: str) -> set[str]:

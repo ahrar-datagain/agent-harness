@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import consult, paths, radar, receipts, t3_runs, work
+from harness_core import consult, paths, radar, receipts, t3_runs, ui_proof, work
 from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -314,24 +314,55 @@ def test_a_blank_recorded_model_is_read_for_the_record_and_never_for_the_caller(
     assert producers.capture_model == ""
 
 
-def test_a_capture_that_saved_no_model_is_evaluated_from_what_the_host_recorded(
+def test_a_verdict_keeps_what_the_host_showed_because_a_host_forgets_its_runs(
     cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The host ran the capture's thread on its other vendor's model.
-    _host_says(monkeypatch, OTHER_VENDOR)
+    # The host ran the capture's thread on its first vendor's model.
+    _host_says(monkeypatch, RECOGNIZED)
     rec = _walkthrough(cfg, tmp_path, MIXED)
     with pytest.raises(HarnessError) as own:
-        _evaluation(cfg, tmp_path, rec, target="claudeAgent", model=OTHER_VENDOR)
+        _evaluation(cfg, tmp_path, rec, target="antigravity", model=RECOGNIZED)
     assert own.value.code == "self_review_rejected"
-    assignment = _evaluation(cfg, tmp_path, rec, target="codex")
-    # The assignment keeps what the capture saved, which is nothing.
-    assert assignment["author_model"] == ""
+    assignment = _evaluation(
+        cfg, tmp_path, rec, target="claudeAgent", model=OTHER_VENDOR
+    )
+    # Neither the capture nor its assignment has a model of its own.
+    assert (assignment["author_model"], rec["host_model"]) == ("", None)
     passed = _pass(cfg, tmp_path, rec, assignment)
+    # The verdict says what the host's own record showed, and when it was asked.
+    assert passed["author_model"] == "" and passed["host_model"] == RECOGNIZED
+    assert passed["host_model_at"] == passed["updated_at"]
     assert receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
-    # Once the host no longer has the run, the capture can be of either family it offers.
-    # A pass of a third counts as before.
+    # The host deletes the thread, or says something else. Neither changes the verdict,
+    # and the host is not asked about this capture again.
+    for later in (None, OTHER_VENDOR):
+        asked = _host_says(monkeypatch, later)
+        assert receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
+        valid, reasons = receipts.lookup_fresh_walkthrough_receipt(
+            cfg, tmp_path, repo=FP.repo, tree_sha=FP.tree_sha, require_evaluator=True
+        )
+        assert valid is not None, reasons
+        assert asked == []
+
+
+def test_a_verdict_given_while_the_host_could_not_answer_says_so_and_stays_that_way(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _host_says(monkeypatch, None)
-    assert receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
+    rec = _walkthrough(cfg, tmp_path, MIXED)
+    passed = _pass(cfg, tmp_path, rec, _evaluation(cfg, tmp_path, rec, target="codex"))
+    assert passed["host_model"] == "" and passed["host_model_at"]
+    assert "could not show one" in ui_proof.format_walkthrough_receipt_text(passed)
+    # The host answers again later. The verdict was not given with that knowledge.
+    asked = _host_says(monkeypatch, RECOGNIZED)
+    producers = receipts.evaluation_producers(cfg, tmp_path, passed)
+    assert producers.families == {"google", "anthropic"} and not asked
+    # A capture that saved its model needs no answer, and its row claims none.
+    monkeypatch.setenv("HARNESS_AUTHOR_MODEL", RECOGNIZED)
+    named = _walkthrough(cfg, tmp_path, MIXED)
+    passed = _pass(cfg, tmp_path, named, _evaluation(cfg, tmp_path, named))
+    assert (passed["host_model"], passed["host_model_at"]) == (None, None)
+    assert "when the verdict" not in ui_proof.format_walkthrough_receipt_text(passed)
 
 
 def test_an_unknown_owner_is_resolved_from_when_it_was_first_seen(
@@ -744,9 +775,10 @@ def test_a_decision_reads_the_host_once_for_all_its_captures(
     decision = work.evaluate_completion_decision(
         cfg, ws, MIXED, work_id=wid, require_evaluator=True
     )
-    # Every capture and the owner are asked about together, once.
-    assert len(asked) == 1
-    assert expected < set(asked[0]) and len(asked[0]) == captures + 1
+    # Each capture's verdict keeps what the host showed of it. Only the owner is asked
+    # about, once, however many captures there are.
+    assert len(asked) == 1 and len(asked[0]) == 1
+    assert expected.isdisjoint(asked[0])
     # The newest capture counts: its author's family was read, and it is not the reviewer's.
     newest = [r for r in decision["reasons"] if r.startswith(codes[-1])]
     assert not newest, newest
@@ -895,13 +927,14 @@ def test_a_caller_on_a_router_can_dispatch_an_evaluation(
     assert review.value.code == "lineage_unknown"
 
 
-@pytest.mark.usefixtures("review_catalog")
 def test_an_evaluation_is_sent_to_a_third_family_where_the_capture_shows_no_model(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
+    review_catalog: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    assert review_catalog.is_dir()
     ws = tmp_path / "source"
     ws.mkdir()
     (ws / "app.py").write_text("x=1")

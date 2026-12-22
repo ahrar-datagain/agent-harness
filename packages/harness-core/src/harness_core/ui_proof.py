@@ -2774,6 +2774,14 @@ def format_ui_routes_text(
     return "\n".join(lines)
 
 
+def _host_showed_text(rec: Mapping[str, Any]) -> list[str]:
+    """What the host showed of a capture's model when its verdict was given, if it was asked."""
+    if rec.get("host_model") is None:
+        return []
+    said = rec["host_model"] or "none, the host could not show one"
+    return [f"  author's model when the verdict was given: {said}"]
+
+
 def format_visual_receipt_text(rec: Mapping[str, Any] | None) -> str:
     if rec is None:
         return "Visual proof: none recorded yet. Run `harness ui capture --url <base-url> --auto-routes`."
@@ -2787,6 +2795,7 @@ def format_visual_receipt_text(rec: Mapping[str, Any] | None) -> str:
         f"Visual Receipt {rec['visual_id']} [{status}] ({rec['repo']} @ {str(rec['tree_sha'])[:12]}):",
         f"  routes:  {routes_s}",
         f"  review:  {review}",
+        *_host_showed_text(rec),
     ]
     if rec.get("base_url"):
         lines.append(f"  base:    {rec['base_url']}")
@@ -5162,6 +5171,7 @@ def format_walkthrough_receipt_text(rec: Mapping[str, Any] | None) -> str:
         f"  deployment: fe={rec.get('deployed_frontend_sha') or '(none)'} be={rec.get('deployed_backend_sha') or '(none)'} id={rec.get('deployment_id') or '(none)'}",
         f"  evaluator:  {review} | evaluator_identity_source={rec['evaluator_identity_source']} | sandbox_eligible={'yes' if rec.get('certified_eligible') else 'no'}",
         f"  manifest:   {str(rec.get('manifest_sha', ''))[:16]}",
+        *_host_showed_text(rec),
     ]
     for st in cast(list[dict[str, Any]], rec.get("steps", [])):
         tag = "OK" if st.get("ok") else "FAIL"
