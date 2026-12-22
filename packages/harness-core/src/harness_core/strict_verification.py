@@ -21,17 +21,29 @@ from harness_core import (
 from harness_core.errors import HarnessError
 
 
+def _policy_scope(ws: Path) -> tuple[Path, Path]:
+    """Return the mapping root and this checkout's location in that scope."""
+    policy_file = workspace_policy.location(ws).path
+    canonical = radar.canonical_workspace(ws)
+    if policy_file and canonical.is_relative_to(policy_file.parent):
+        return policy_file.parent, canonical
+    return ws, ws
+
+
 def classify_missing(
     ws: Path, missing: list[str], repos: list[radar.RepoStatus]
 ) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
     """One membership listing per checkout, including committed deletions."""
     statuses = {repo.path: repo for repo in repos}
+    policy = verify_policy.load(ws)
+    owner, canonical = _policy_scope(ws)
     removed: dict[Path, set[str]] = {}
     failures: list[dict[str, Any]] = []
     for repo, names in verify.group_by_repo(ws, missing, include_missing=True).items():
         tracked: set[str] = set()
-        message = "The path is absent from the checkout, branch base, HEAD and index."
-        fix = "Check the spelling or restore the file, then retry."
+        hidden: dict[str, str] = {}
+        message = "Git could not confirm this path as a deleted file."
+        fix = "Check the spelling or restore the file. For a folder, name the individual deleted files."
         if repo in statuses:
             status = statuses[repo]
             # A staged deletion of a file first added on this branch is absent
@@ -56,23 +68,81 @@ def classify_missing(
                             "deletion, use a branch with a single merge base."
                         )
                     args.append("--with-tree=" + (base or "HEAD"))
-                listing = parity.read(repo, "ls-files", "--cached", "-z", *args)
-                tracked.update(os.fsdecode(p) for p in listing.split(b"\0") if p)
+                listing = parity.read(repo, "ls-files", "--cached", "-v", "-z", *args)
+                for entry in listing.split(b"\0"):
+                    if not entry:
+                        continue
+                    tag, _, raw = entry.partition(b" ")
+                    name = os.fsdecode(raw)
+                    tracked.add(name)
+                    if tag.upper() == b"S":
+                        hidden[name] = "skip-worktree"
+                    elif tag.islower():
+                        hidden[name] = "assume-unchanged"
             except HarnessError:
+                # Status alone cannot tell us which mapped tests survive.
+                tracked.clear()
                 message = "Could not confirm the deletion in Git."
                 fix = "Check repository access and retry."
         for name in names:
-            if name in tracked:
+            if name in tracked and name not in hidden:
                 removed.setdefault(repo, set()).add(name)
                 continue
+            why, advice = message, fix
+            if flag := hidden.get(name):
+                why = f"Git still tracks this file with {flag} set."
+                advice = "Restore the file or resolve the index flag so Git can see the deletion."
             failures.append(
                 dict(
                     category="verify",
                     rule="strict.missing_target",
                     path=(repo / name).relative_to(ws).as_posix(),
                     line=1,
-                    message=message,
-                    fix=fix,
+                    message=why,
+                    fix=advice,
+                    command="",
+                )
+            )
+        if not (proven := removed.get(repo)):
+            continue
+        # A missing test outside the named removals may remain in the commit.
+        # Use the same selector as proof replay before planning the live run.
+        tracked.difference_update(proven)
+        sources = sorted(proven)
+        selected = verify.select_tests(
+            ws, repo, sources, policy, inventory=tracked, deleted=proven
+        )
+        local = set(selected.python + selected.node)
+        required = local.copy()
+        if owner != canonical:
+            selected = verify.select_tests(
+                owner,
+                canonical / repo.relative_to(ws),
+                sources,
+                policy,
+                inventory=tracked,
+                deleted=proven,
+            )
+            required.update(selected.python, selected.node)
+        for test in sorted(required):
+            if not (repo / test).is_file():
+                rule = "strict.missing_test"
+                why = "A mapped test is missing from this checkout but still listed by Git."
+                advice = "Restore the test or include its deletion among the paths being checked."
+            elif test not in local:
+                rule = "strict.owner_mapping"
+                why = "Only the owning workspace selects this surviving test."
+                advice = "Run the strict check from the owning workspace with workspace-relative paths."
+            else:
+                continue
+            failures.append(
+                dict(
+                    category="verify",
+                    rule=rule,
+                    path=(repo / test).relative_to(ws).as_posix(),
+                    line=1,
+                    message=why,
+                    fix=advice,
                     command="",
                 )
             )
@@ -153,13 +223,8 @@ class StrictCheck:
         )
         self.expected = [plan for batch in self.plans.values() for plan in batch]
         declared = unmapped.declared_tests(self.policy)
-        policy_file = workspace_policy.location(ws).path
-        canonical = radar.canonical_workspace(ws)
-        prefix = (
-            canonical.relative_to(policy_file.parent)
-            if policy_file and canonical.is_relative_to(policy_file.parent)
-            else Path()
-        )
+        owner, canonical = _policy_scope(ws)
+        prefix = canonical.relative_to(owner)
         self.required: dict[str, set[str]] = {}
         self.owner_misses: dict[str, str] = {}
         for target in targets:

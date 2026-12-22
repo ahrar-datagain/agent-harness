@@ -53,6 +53,11 @@ Before the first commit only the index can establish a deletion.
 If Git finds no common ancestor or several, the verifier still checks HEAD
 and the index. It refuses to guess which earlier tree could prove a
 committed deletion. Check the path and the configured landing line.
+Name individual deleted files, including any removed tests. If a mapped
+test remains in the index or comparison tree but is missing on disk,
+restore it or include its deletion in the check. A file marked
+`skip-worktree` or `assume-unchanged` can be absent while Git still
+tracks it. Resolve the flag before claiming a deletion.
 A confirmed deletion still runs surviving mapped tests. If none remain,
 strict mode requires no test for that deletion.
 

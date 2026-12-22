@@ -809,3 +809,111 @@ def test_deletion_git_errors_have_access_advice(
     issue = result["actionable_failures"][0]
     assert issue["path"] == "missing.py" and "access" in issue["fix"]
     assert "one common ancestor" not in issue["message"]
+
+
+@pytest.mark.parametrize("kind", ["adjacent", "mapping", "staged"])
+def test_removed_source_cannot_drop_unnamed_tracked_test(
+    repo: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "src").mkdir()
+    (repo / "tests").mkdir()
+    source = "src/helper.py"
+    test = "tests/test_helper.py"
+    if kind == "mapping":
+        test = "tests/test_contract.py"
+        (repo / ".harness.toml").write_text(
+            f'[verify.mappings]\n"{source}" = ["{test}"]\n'
+        )
+        git(repo, "add", "--", ".harness.toml")
+    (repo / source).write_text("value = 1\n")
+    (repo / test).write_text(
+        "from src import helper\n\n\ndef test_contract():\n    assert helper.value == 1\n"
+    )
+    git(repo, "add", "--", source, test, "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "rm", "-q", "--", source)
+    if kind == "staged":
+        git(repo, "rm", "-q", "--", test)
+    else:
+        (repo / test).unlink()
+    args = ["land-check", "--workspace", str(repo), "--strict", "--json", "--", source]
+    assert harness_cli.main(args) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert not report["receipt"]
+    (issue,) = report["actionable_failures"]
+    assert issue["rule"] == "strict.missing_test" and issue["path"] == test
+    assert "restore" in issue["fix"].lower() and "include" in issue["fix"].lower()
+    if kind == "adjacent":
+        _work_item(repo, [source])
+        before = _state()
+        rejected = _invoke(
+            capsys, repo, "work", "submit", "sample", "--strict", expected=3
+        )
+        assert not rejected["comment_posted"] and _state() == before
+    accepted = _invoke(capsys, repo, "land-check", "--strict", source, test, expected=0)
+    assert not accepted["receipt"]["run_tests"]
+
+
+@pytest.mark.parametrize("flag", ["skip-worktree", "assume-unchanged", "folder"])
+def test_missing_target_requires_an_actual_file_deletion(
+    repo: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "src").mkdir()
+    name = "src/hidden.py"
+    (repo / name).touch()
+    git(repo, "add", "--", name)
+    git(repo, "commit", "-qm", "base")
+    target = name
+    if flag == "folder":
+        git(repo, "rm", "-q", "--", name)
+        target = "src"
+    else:
+        git(repo, "update-index", "--" + flag, "--", name)
+        (repo / name).unlink()
+        assert git(repo, "status", "--porcelain", "--", name) == b""
+    result = _invoke(capsys, repo, "land-check", "--strict", target, expected=3)
+    assert not result["receipt"]
+    (issue,) = result["actionable_failures"]
+    assert issue["path"] == target
+    if flag == "folder":
+        assert "individual" in issue["fix"] and "absent from" not in issue["message"]
+    else:
+        assert flag in issue["message"] and "restore" in issue["fix"].lower()
+
+
+def test_removed_member_source_keeps_owning_workspace_mapping(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    member = _member(repo, monkeypatch)
+    (member / "a.txt").unlink()
+    (member / "common.py").unlink()
+    for root, prefix in ((repo, "api/"), (member, "")):
+        blocked = _invoke(
+            capsys, root, "land-check", "--strict", prefix + "a.txt", expected=3
+        )
+        (issue,) = blocked["actionable_failures"]
+        assert issue["rule"] == "strict.missing_test"
+        assert issue["path"] == prefix + "common.py"
+        both = _invoke(
+            capsys,
+            root,
+            "land-check",
+            "--strict",
+            prefix + "a.txt",
+            prefix + "common.py",
+            expected=0,
+        )
+        assert not both["receipt"]["run_tests"]
+    (member / "common.py").write_text("def test_local():\n    pass\n")
+    redirected = _invoke(capsys, member, "land-check", "--strict", "a.txt", expected=3)
+    assert redirected["actionable_failures"][0]["rule"] == "strict.owner_mapping"
+    checked = _invoke(capsys, repo, "land-check", "--strict", "api/a.txt", expected=0)
+    assert checked["receipt"]["run_tests"]
