@@ -426,6 +426,18 @@ def section_key(workspace: Path, table: str, option: str) -> str:
     return f"{table}.{option}"
 
 
+def table_as_written(workspace: Path, name: str) -> dict[str, Any] | None:
+    """A table of the policy that holds for ``workspace``, unchecked, or ``None`` where it is not set. For a command that
+    speaks only where it is. What is wrong with the file is said by the commands that check it, so here a file that
+    cannot be read has no table."""
+    try:
+        path = location(workspace).path
+        table = _read(path).get(name) if path else None
+    except HarnessError:
+        return None
+    return cast(dict[str, Any], table) if isinstance(table, dict) else None
+
+
 def section_with_source(
     workspace: Path, name: str
 ) -> tuple[dict[str, Any], Path | None]:

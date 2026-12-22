@@ -19,7 +19,7 @@ import sqlite3
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
@@ -192,6 +192,29 @@ def _there(path: Path, limit: int) -> tuple[bytes, int] | None:
         return index.read_upto(fd, limit + 1), stat.S_IMODE(info.st_mode)
     finally:
         os.close(fd)
+
+
+type Standing = Literal["generated", "edited", "by_hand", "missing", "unreadable"]
+
+
+def standing(path: Path, policy: MemoryPolicy) -> tuple[Standing, int, int]:
+    """What the index file is now, its size in bytes and its number of lines."""
+    try:
+        there = _there(path, policy.max_note_bytes)
+    except HarnessError:
+        return "unreadable", 0, 0
+    if there is None:
+        return "missing", 0, 0
+    data, _ = there
+    text = data.decode("utf-8", errors="replace")
+    kind: Standing = (
+        "generated"
+        if is_generated(text)
+        else "edited"
+        if is_edited(text)
+        else "by_hand"
+    )
+    return kind, len(data), data.count(b"\n")
 
 
 def write(

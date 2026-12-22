@@ -1709,6 +1709,15 @@ def build_brief(
     except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
         reminders.append("History warning · " + render(exc))
 
+    from harness_core.memory import notice
+
+    if not policy_error:
+        try:
+            if asking := notice.hint(workspace):
+                reminders.append(asking)
+        except (OSError, HarnessError) as exc:
+            reminders.append("Notes warning · " + render(exc))
+
     if (
         quiet_if_clean
         and not reminders

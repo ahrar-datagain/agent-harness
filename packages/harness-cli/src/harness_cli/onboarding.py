@@ -285,6 +285,22 @@ def link_check(
     )
 
 
+def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
+    """The notes of this workspace, only where they are set up in its policy."""
+    from harness_core.memory import notice
+
+    try:
+        found = notice.health(config, ws, radar.current_actor().provider)
+    except HarnessError as exc:
+        found = notice.Health(False, str(exc), "Correct the policy, then run doctor.")
+    if found is None:
+        return []
+    state = "ok" if found.good else "you"
+    return [
+        Check("workspace", "workspace.notes", state, found.message, found.next, True)
+    ]
+
+
 def _history_checks() -> list[Check]:
     """The daily text and its timers, only where they are set up."""
     from harness_core import history_night
@@ -792,6 +808,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
 
     checks.append(ui_policy_check(ws))
     checks.extend(_history_checks())
+    checks.extend(_notes_checks(ws, config))
 
     # 5. Verification tooling / check setup
     found_tools: list[str] = []

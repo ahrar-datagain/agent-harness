@@ -198,6 +198,9 @@ effort = "xhigh"
   "packages/harness-core/tests/memory/test_notes_policy.py", "packages/harness-core/tests/memory/test_index.py",
   "packages/harness-core/tests/memory/test_write.py",
 ]
+"packages/harness-core/src/harness_core/memory/notice.py" = [
+  "packages/harness-cli/tests/test_memory_notice.py",
+]
 "packages/harness-core/src/harness_core/memory/policy.py" = [
   "packages/harness-core/tests/memory/test_notes_policy.py",
 ]

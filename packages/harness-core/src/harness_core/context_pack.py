@@ -589,6 +589,8 @@ def build_work_handoff(
     source: Path | None = None,
 ) -> dict[str, Any]:
     """Build a leak-screened structured clean-reset handoff packet for seeding a fresh thread."""
+    from harness_core.memory import notice
+
     ws = workspace.resolve()
     if ruleset is None:
         ruleset = WorkspaceScan(config).ruleset(ws)
@@ -637,6 +639,8 @@ def build_work_handoff(
             draft=draft or notes is None or not verdict["safe"],
         )
         markdown = handoff.render(ctx, verdict, notes)
+        if asking := notice.hint(ws):
+            markdown += f"\n## Project notes\n\n{asking}\n"
         hits = _handoff_hits(ws, ctx, markdown, markdown, (), ruleset)
         if hits:
             return {
@@ -730,6 +734,8 @@ def build_work_handoff(
     _add(
         "- `harness consult --mode evaluate` — dispatch independent cross-provider evaluation"
     )
+    if asking := notice.hint(ws):
+        _add(f"- {asking}")
 
     markdown = "\n".join(brief_lines)
     scan_text = "\n".join(scan_lines)
