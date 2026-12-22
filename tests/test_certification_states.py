@@ -3745,6 +3745,40 @@ def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_n
     assert refused["reasons"] == [GIT_SILENT.format(repo="docs")]
 
 
+def test_a_commit_that_landed_closes_nothing_while_the_other_repository_is_unreadable(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _second_member(group)
+    wid = _by_hand(cfg, group, BOTH, int(time.time()))
+    commit = _head(group)
+    # Git finds the commit in one repository and then cannot read the other checkout.
+    index = group / "web/.git/index"
+    index.write_bytes(b"not an index")
+
+    def close(*more: str) -> tuple[int, str, str]:
+        capsys.readouterr()
+        asked = ["work", "land", wid, "--sha", commit[:12], *more, *here]
+        code = harness_cli.main(asked)
+        item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+        return code, item["status"], item["landed_sha"]
+
+    code, status, landed = close()
+    said = capsys.readouterr()
+    assert (code, landed) == (3, "") and not work.is_closed({"status": status})
+    assert "live_tree_resolution_failed: {'repo': 'web'" in said.out
+    assert "error" not in said.err
+    # Closed without proof it records the commit by its full ID, as every other close.
+    assert close("--unverified-close", "--reason", "read by hand") == (
+        0,
+        "closed_unverified",
+        commit,
+    )
+
+
 @pytest.mark.parametrize(
     "typed",
     ["{id}", "{id:.12}", "{ID:.12}", " {id:.7} "],

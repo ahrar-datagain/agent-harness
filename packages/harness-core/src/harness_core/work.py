@@ -2815,6 +2815,7 @@ class CloseSubject(NamedTuple):
     `repo` and `tree_sha` name the whole (`receipts.tree_subject`). `landed` are the
     repositories a landing named a commit for. Where Git did not answer there is nothing
     to judge: `unread` is the line that says so, and `repo` the repository it is about.
+    There are no trees then, and `commits` has only what a landing named.
     """
 
     repo: str = ""
@@ -2883,9 +2884,12 @@ def close_subject(
     except HarnessError as exc:
         if exc.code != "live_tree_resolution_failed":
             raise
+        # The commits that were found before that are still the ones the close names.
+        found = {} if isinstance(landed, str) else dict(landed)
         return CloseSubject(
             repo=str(exc.detail.get("repo") or ""),
-            landed=() if isinstance(landed, str) else tuple(landed),
+            commits=found,
+            landed=tuple(found),
             unread=_tree_unread(exc),
         )
 
@@ -3427,7 +3431,8 @@ def land_work(
         ) from exc
     # What the comment and the release below name: the landed repository, else the whole.
     landed_repo_key = next(iter(subject.landed), subject.repo)
-    landed_tree_sha = subject.judged[landed_repo_key]
+    # An unread subject has no tree for it. The decision below refuses that one.
+    landed_tree_sha = subject.judged.get(landed_repo_key, "")
     if subject.landed:
         # The full ID is what is recorded and commented, however much of it was typed.
         landed_sha = subject.commits.get(landed_repo_key, landed_sha)
