@@ -301,6 +301,38 @@ def _ask(
     ], answer
 
 
+def _in_kept_index(
+    config: paths.HarnessPaths,
+    store: stores.Store,
+    args: argparse.Namespace,
+    common: Sequence[str],
+) -> dict[str, Any] | None:
+    """Whether the index this project kept by hand has what was asked for, when a generated map took its place. Words
+    that most notes hold do not count."""
+    if args.archived or store.scope != "project" or store.foreign:
+        return None
+    asked = notes.tokens(" ".join([*args.words, args.topic]))
+    words = [word for word in asked if word not in common]
+    if not (words or args.path):
+        return None
+    cache = startmap.kept_index(config, store, store.rules)
+    if cache is None:
+        return None
+    with cache as idx:
+        fresh = idx.refresh(refresh_seconds=store.rules.refresh_seconds)
+        if fresh.never_looked:
+            raise index.Busy
+        answer = idx.search(words=words, path=args.path, type_=args.type)
+    if not answer.hits:
+        return None
+    latest = max(answer.hits, key=lambda hit: hit.written)
+    return {
+        "path": str(cache.folder / latest.rel),
+        "until": notes.utc_date(latest.written),
+        "words": [word for word in answer.used if word not in answer.absent],
+    }
+
+
 def _screened(items: list[Found], config: paths.HarnessPaths) -> list[Found]:
     """Machine-wide notes go to every caller, so each one is returned only while it passes `sharing.rules`:
     checked now, against the private list as it is now, however the file got there."""
@@ -442,12 +474,16 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     more = False
     said: dict[str, list[str]] = {"common": [], "extra": [], "absent": []}
     waiting = False
+    kept: list[dict[str, Any]] = []
     for store in targets:
         try:
             found, answer = _ask(config, store, args)
+            was = _in_kept_index(config, store, args, answer.common if answer else ())
         except index.Busy:
             waiting = True
             continue
+        if was:
+            kept.append(was)
         if answer is None:
             continue
         groups.append(found)
@@ -481,6 +517,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "provider": reach.provider,
             "project": project,
             "results": results,
+            "kept_index": kept,
             "more": more,
             "complete": not waiting,
             "remarks": remarks,
@@ -493,6 +530,12 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         "\n".join(
             [
                 *(out or [nothing]),
+                *(
+                    f"also in the index that was kept by hand until {was['until']}"
+                    + (f" (words: {', '.join(was['words'])})" if was["words"] else "")
+                    + f": {was['path']}"
+                    for was in kept
+                ),
                 *remarks,
                 *([_ARCHIVED if args.archived else _ADVICE] if out else []),
             ]

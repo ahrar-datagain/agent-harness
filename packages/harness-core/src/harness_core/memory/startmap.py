@@ -234,6 +234,27 @@ def write(
     return Written(True, named, kept, edited)
 
 
+def kept_index(
+    config: paths.HarnessPaths, store: stores.Store, policy: MemoryPolicy
+) -> index.Index | None:
+    """The search cache over the indexes that were kept by hand until a map took their place, or ``None`` where no map
+    did. Such an index can say what no note says. It has a cache of its own, so that it never takes a note's place in
+    an answer, and the credential rule holds for it as for any note."""
+    if not policy.generated_map:
+        return None
+    folder = stores.state_dir(config, store) / HISTORY
+    if not folder.is_dir():
+        return None
+
+    def by_hand(rel: str, is_folder: bool) -> bool:
+        return not is_folder and rel.endswith(".md") and not rel.endswith(EDITED)
+
+    state = config.ensure_state_dir(stores.state_dir(config, store) / "kept-index")
+    return index.Index(
+        folder, state, max_note_bytes=policy.max_note_bytes, wanted=by_hand
+    )
+
+
 @dataclass(frozen=True)
 class Restored:
     source: Path

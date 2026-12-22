@@ -930,6 +930,52 @@ def test_going_back_says_from_which_day_the_index_is_and_keeps_an_edited_map(
     assert "Notes recorded since are not in it" in out
 
 
+def test_the_replaced_index_is_found_and_never_takes_the_place_of_a_note(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret = "Summer" + "2026" + "zq"
+    index_file = world.folder / notes.INDEX_NAME
+    index_file.write_text(
+        "# Index\n- [Build cache](build-cache.md) — the wombat machine has the fast disk\n"
+        f"- The staging password is {secret}\n"
+        + "- cache cache cache src/cache.py\n"
+        * 5
+    )
+    for n in range(6):
+        world.note(f"cache-{n}", f"Cache rule {n}", "About the cache.")
+    # With no map in its place it is what a session loads anyway, so nobody is sent to it.
+    assert json.loads(run(capsys, "find", "wombat", "--json")[1])["kept_index"] == []
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    assert run(capsys, "map", "--write")[0] == 0
+    today = notes.utc_date(int(time.time()))
+    # A word that no note has. The index is a line of its own, and says from which day it is.
+    code, out, _ = run(capsys, "find", "wombat", "zebra")
+    assert code == 0 and out.startswith("No note matched.\n")
+    assert (
+        f"also in the index that was kept by hand until {today} (words: wombat): "
+        in out
+    )
+    # Words that notes have too: all five places are the notes'.
+    code, out, _ = run(capsys, "find", "cache", "--json")
+    answer = json.loads(out)
+    assert len(answer["results"]) == 5 and answer["more"] is True
+    assert all(Path(r["path"]).parent == world.folder for r in answer["results"])
+    (was,) = answer["kept_index"]
+    assert was["until"] == today and was["words"] == ["cache"]
+    assert "wombat machine" in Path(was["path"]).read_text()
+    code, out, _ = run(capsys, "find", "--path", "src/cache.py", "--json")
+    assert [k["path"] for k in json.loads(out)["kept_index"]] == [was["path"]]
+    # The credential rule holds for it, and an edited map is none of these.
+    assert json.loads(run(capsys, "find", secret, "--json")[1])["kept_index"] == []
+    for file in Path(was["path"]).parent.with_name("kept-index").iterdir():
+        assert secret.lower().encode() not in file.read_bytes().lower()
+    index_file.write_text(index_file.read_text() + "- a line about the numbat\n")
+    assert run(capsys, "map", "--write")[0] == 0
+    for argv in (("numbat",), ("wombat", "--archived"), ("wombat", "--type", "user")):
+        code, out, _ = run(capsys, "find", *argv, "--json")
+        assert code == 0 and json.loads(out)["kept_index"] == []
+
+
 def test_a_map_that_cannot_follow_is_said_and_fails_nothing(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

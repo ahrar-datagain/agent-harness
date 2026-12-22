@@ -47,6 +47,7 @@ when it had to leave anything as it was.
 | Archive runs | `$STATE/memory/archive/run-<time>-<id>/` | never deleted from |
 | Search cache over the archive | `$STATE/memory/stores/<id>/archive/` | rebuildable |
 | Replaced index files | `$STATE/memory/stores/<id>/map-history/` | never deleted from |
+| Search cache over the replaced indexes | `$STATE/memory/stores/<id>/kept-index/` | rebuildable |
 
 `$STATE` is `~/.local/state/agent-harness` unless `XDG_STATE_HOME` says otherwise. A workspace with several
 repositories has one store per repository; results say which.
@@ -178,6 +179,10 @@ reads the cache's list of notes once (three statements at any size).
 - an index kept by hand, as `<sha256>.md`;
 - a map somebody edited, as `<sha256>.map.md`. Claude Code tells its sessions to add a line to `MEMORY.md`, so this
   happens. The command names the kept file. What such a line says and no note does belongs into a note.
+
+**The replaced index is still found.** Such an index often says things that no note says. When it has the words of a
+question, `find` says so in one line after the results, with the day until which it was kept and the path. It never
+takes one of the places of the notes. Move what is still true into notes, and the line is no longer needed.
 
 **Going back:** set `generated_map` to `false`, then run `harness memory map --restore`. It returns the last index that
 was kept by hand, never an edited map, and says from which day it is. Notes recorded since are not in it. An edited map
