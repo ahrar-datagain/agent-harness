@@ -69,8 +69,9 @@ checkout files. The execution environment still matters.
 
 A linked checkout takes its live settings from the owning workspace.
 For proof, the verifier checks the first committed settings in owner order.
-A missing working file or an untracked parent file cannot hide a committed
-owner or member policy. To establish the line, verification uses the cached
+Deleting a working file cannot hide a committed owner policy. In a plain
+container with its own settings outside Git, the container's policy overrides
+the member's file for both execution and proof. To establish the line, verification uses the cached
 fallback (`origin/qa`, `origin/main`, then `origin/master`) or the remote's
 recorded default branch. A feature branch cannot approve its own changes by
 setting an upstream or editing the working file. Only the settings committed
@@ -87,8 +88,11 @@ The run must cover each required test for the source that selects it, using
 the required runner command. Additional tests on a branch are welcome.
 Settings for unrelated sources leave that comparison unchanged. If a
 requirement is missing, a fresh local check can still pass with a warning.
-A strict hand-in or landing that requires proof cannot rely on that check.
-Run with the committed settings or commit the intended settings change.
+Strict hand-in, proof at close and landing with `--run-tests` all refuse a
+missing requirement, even when the run itself recorded the omission.
+Run with the settings on the line named in the message. To rename a test,
+first land the new test and its mapping while keeping the old file. Then
+land the source change and remove the old test.
 
 Where Git holds no version, compare the effective mapping for each subject
 and the member's commands with what the run recorded. A real change means

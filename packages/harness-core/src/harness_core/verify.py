@@ -662,7 +662,7 @@ def verify_changed(
                     targets=targets,
                     command="harness verify --no-cache",
                 ),
-                fix="Use the committed settings or commit the new settings before submitting.",
+                fix="Satisfy the checks required by the landing line before submitting.",
                 command="",
             )
         )

@@ -161,6 +161,7 @@ class ApprovedSettings:
     revision: str = ""
     policy: verify_policy.VerifyPolicy | None = None
     issue: str = ""
+    line: str = ""
 
 
 def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
@@ -211,7 +212,7 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
 def _owner_settings(root: Path) -> ApprovedSettings:
     repo = next((p for p in (root, *root.parents) if os.path.lexists(p / ".git")), None)
     if repo is None:
-        return ApprovedSettings()
+        return ApprovedSettings(owner=root)
     try:
         resolved = _approval_line(repo)
         if resolved is None:
@@ -235,7 +236,9 @@ def _owner_settings(root: Path) -> ApprovedSettings:
                 if target != line:
                     line, revision = target, refs[target]
                     continue
-            return ApprovedSettings(root, revision, policy)
+            return ApprovedSettings(
+                root, revision, policy, line=line.removeprefix(parity.REMOTE)
+            )
     except HarnessError, KeyError, OSError, subprocess.TimeoutExpired, ValueError:
         return ApprovedSettings(root, issue="unknown")
     raise AssertionError("unreachable")
@@ -245,7 +248,8 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
     """First committed policy in rank order, once per owning folder, never a mirror."""
     if not repos:
         return {}
-    roots = workspace_policy.location(ws).owners
+    location = workspace_policy.location(ws)
+    roots = location.owners
     seen: dict[Path, ApprovedSettings] = {}
     result: dict[Path, ApprovedSettings] = {}
     for repo in repos:
@@ -254,7 +258,13 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
             if root not in seen:
                 seen[root] = _owner_settings(root)
             chosen = seen[root]
-            if chosen.issue:
+            # A real plain container's live file overrides its member. With
+            # no such file, continue looking for a committed policy.
+            if chosen.issue or (
+                chosen.owner == root
+                and not chosen.revision
+                and location.path == root / ".harness.toml"
+            ):
                 result[repo] = chosen
                 break
             if chosen.policy:
@@ -437,6 +447,13 @@ class _PolicyDifference(str):
         return reason
 
 
+def requirement_advice(reason: str, receipt: Row) -> str:
+    """Return file names only for a local diagnostic, never a stored decision."""
+    if isinstance(reason, _PolicyDifference):
+        return reason.gap
+    return str(_plan(receipt).get("settings_gap") or "")
+
+
 def explain(
     reason: str,
     receipt: Row | None = None,
@@ -461,12 +478,8 @@ def explain(
         else:
             rerun += " -- " + shlex.join(targets)
     rerun += "."
-    gap = (
-        reason.gap
-        if isinstance(reason, _PolicyDifference)
-        else plan.get("settings_gap")
-    )
-    need = f" The run lacks {gap}." if gap else ""
+    gap = requirement_advice(reason, row)
+    need = f" {gap}" if gap else ""
     if reason == NO_LINE or (
         reason == LOCAL and plan.get("settings_issue") == "no_line"
     ):
@@ -477,7 +490,7 @@ def explain(
             return (
                 "The verification settings used for this run differed from the owning workspace's "
                 f"committed .harness.toml when the run finished.{need} "
-                f"Commit or revert the settings change, then run with the committed settings. {rerun}"
+                f"Run with the committed settings. If you have local edits, commit or revert them first. {rerun}"
             )
         if settings == "modified":
             return (
@@ -516,7 +529,7 @@ def explain(
     if reason == POLICY_DIRTY:
         return (
             f"The required plan and verification settings differ.{need} "
-            f"Commit or revert the edit to .harness.toml in the owning workspace, then run with the committed settings. {rerun}"
+            f"Run with the committed settings. If you have local edits to .harness.toml, commit or revert them first. {rerun}"
         )
     if reason == UNBOUND:
         if plan.get("scope") == "plain":
@@ -538,7 +551,7 @@ def explain(
         return f"The newest check of one of these files failed on this tree ({failed}). Fix the failure. {rerun}"
     if reason == CHANGED:
         if gap:
-            return f"The verification settings differ.{need} Run with the committed settings or commit the intended settings. {rerun}"
+            return f"The verification settings differ.{need} Run with the committed settings. {rerun}"
         return (
             f"The verification settings, required tests or runner changed for {names}. "
             f"Check the mappings and command in the owning workspace's .harness.toml. {rerun}"
@@ -654,7 +667,11 @@ def _requirement_gap(
     for source in targets:
         for path in policy.mappings.get(prefix + source, ()):
             if source not in deleted and path.removeprefix(prefix) not in files:
-                return f"required test {path!r}"
+                return (
+                    f"{approved.line} asks for {path!r}, which is missing. "
+                    "For a rename, first land the new test and its mapping while keeping the old test. "
+                    "Then land the source change and remove the old test."
+                )
     try:
         selected = verify.select_tests(
             ws,
@@ -668,17 +685,17 @@ def _requirement_gap(
     except HarnessError as exc:
         if exc.code != "workspace_policy_invalid":
             raise
-        return "a valid same-repository test mapping"
+        return f"{approved.line} requires a valid same-repository test mapping."
     for source, tests in required.items():
         missing = tests - choices.get(source, set())
         if missing:
-            return f"required test {min(missing)!r} for {source!r}"
+            return f"{approved.line} asks for {min(missing)!r} for {source!r}."
     actual = {kind: declaration for kind, _, declaration in batches}
     for kind, tests in zip(_RUNNERS, (selected.python, selected.node), strict=True):
         if tests and actual.get(kind) != verify_plan.portable_runner(
             owner, kind, policy
         ):
-            return f"the required {kind} command for {owner!r}"
+            return f"{approved.line} requires a different {kind} command for {owner!r}."
     return ""
 
 

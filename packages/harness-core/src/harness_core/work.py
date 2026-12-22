@@ -6310,7 +6310,9 @@ def _proof_said(run: str, answer: str, rc: Mapping[str, Any]) -> dict[str, Any]:
     name. For every other answer the reason says all of it already.
     """
     said = proof_plan.describe(answer, dict(rc), command=run)
-    if answer not in _NAMES_WHAT_WAS_READ:
+    if answer in (proof_plan.POLICY_DIRTY, proof_plan.CHANGED):
+        said["message"] = proof_plan.requirement_advice(answer, dict(rc))
+    elif answer not in _NAMES_WHAT_WAS_READ:
         said["message"] = ""
     return {**said, "receipt_id": str(rc["receipt_id"])}
 
@@ -6327,8 +6329,7 @@ def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
         f" tree ({rc.get('failed_later', '')})",
         proof_plan.CHANGED: "the tests or the runner that today's settings require"
         " for its paths are not the ones it ran",
-        proof_plan.POLICY_DIRTY: "the settings that say which tests its paths need"
-        " have uncommitted changes. Commit or revert `.harness.toml` first",
+        proof_plan.POLICY_DIRTY: "the run does not meet the approved verification settings",
         proof_plan.UNBOUND: "what it read cannot be matched to the tree it names",
         proof_plan.LEGACY: "it was recorded before runs said which tree and tests they"
         " read, so nothing shows that it is a run on this tree",

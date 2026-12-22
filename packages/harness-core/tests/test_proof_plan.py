@@ -1503,7 +1503,7 @@ def test_what_a_source_takes_back_is_judged_like_all_that_changes_on_the_root(
     assert report["receipt"]["receipt_id"] == row["receipt_id"]
 
 
-def test_plain_parent_cannot_hide_a_committed_member_policy(repo: Path) -> None:
+def test_plain_container_policy_overrides_member_replacing_f33(repo: Path) -> None:
     from harness_core import proof_plan
 
     root = repo.parent
@@ -1513,14 +1513,28 @@ def test_plain_parent_cannot_hide_a_committed_member_policy(repo: Path) -> None:
     _commit_settings(repo, required)
     # The unversioned parent selects only the neighbouring test.
     row = _run(repo)
-    assert row["proof_plan"]["settings_issue"] == "different"
-    assert row["proof_plan"]["scope"] == "local"
+    assert row["proof_plan"]["scope"] == "tree"
+    assert row["steps"][-1]["command"][-2:] == ["--", "test_service.py"]
+    assert _reason(repo, row) == ""
     chosen = proof_plan.approved_settings(repo, [repo])[repo]
-    assert (
-        chosen.owner == repo
-        and chosen.revision == git(repo, "rev-parse", "HEAD").decode().strip()
+    assert chosen.owner == root and chosen.policy is None and not chosen.issue
+    submitted = work.start_work(
+        paths.resolve(),
+        repo,
+        radar.Actor("writer", "codex", True),
+        title="Member",
+        raw_files=["service.py"],
+        offline=True,
     )
-    assert chosen.policy and chosen.policy.mappings == {"service.py": ("other.py",)}
+    handin = work.submit_work(
+        paths.resolve(),
+        repo,
+        radar.Actor("writer", "codex", True),
+        work_id=submitted["item"]["id"],
+        strict=True,
+        publish_comment=False,
+    )
+    assert handin["ok"]
 
 
 def test_missing_parent_settings_have_precedence_over_the_live_member(
@@ -1918,3 +1932,45 @@ def test_missing_remote_default_explains_how_to_resolve_it(repo: Path) -> None:
     chosen = proof_plan.approved_settings(repo, [repo])[repo]
     assert chosen.policy and chosen.policy.mappings == {"service.py": ("other.py",)}
     assert chosen.revision == git(source, "rev-parse", "HEAD").decode().strip()
+
+
+def test_committed_rename_names_the_approving_line_and_both_landings(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    path = _approved_root(repo)
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "mv", "other.py", "replacement.py")
+    path.write_text(_REQUIRES_OTHER.replace("other.py", "replacement.py"))
+    (repo / "replacement.py").write_text("def test_new():\n    pass\n")
+    (repo / "service.py").write_text("value = 1  # change\n")
+    git(repo, "add", "--", path.name, "replacement.py", "service.py")
+    git(repo, "commit", "-qm", "rename mapped test")
+    assert git(repo, "status", "--porcelain") == b""
+    wid = work.start_work(
+        cfg, repo, actor, title="Rename", raw_files=["service.py"], offline=True
+    )["item"]["id"]
+    submitted = work.submit_work(
+        cfg, repo, actor, work_id=wid, strict=True, publish_comment=False
+    )
+    assert not submitted["ok"]
+    (failure,) = submitted["land_check"]["actionable_failures"]
+    assert "origin/main" in failure["message"] and "other.py" in failure["message"]
+    assert (
+        "first land" in failure["message"].lower()
+        and "then" in failure["message"].lower()
+    )
+    assert "uncommitted" not in str(failure)
+    work.define_contract(
+        cfg,
+        repo,
+        actor,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}],
+    )
+    with pytest.raises(work.LocalRefusal) as refused:
+        work.verify_work(cfg, repo, actor, work_id=wid, use_cache=False)
+    assert "origin/main" in refused.value.said and "other.py" in refused.value.said
+    assert "uncommitted" not in refused.value.said
