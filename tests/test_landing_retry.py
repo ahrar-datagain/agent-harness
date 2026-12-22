@@ -26,7 +26,7 @@ from harness_core import (
     unit_board,
     work,
 )
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, value_free_main
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -582,6 +582,76 @@ def test_a_second_try_closes_the_item_after_the_push_and_leaves_a_closed_one_alo
     assert before[0] == "landed"
     assert types(0)[:2] == [again[0], "Its work item is closed already (landed)."]
     assert events() == before
+
+
+@pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
+@pytest.mark.parametrize(
+    ("at", "after", "applied"),
+    [
+        ((land, "_prepare_candidate"), False, False),
+        ((land, "_advance"), False, False),
+        ((land, "_advance"), True, True),
+        ((locks, "close_migration_slots"), False, True),
+        ((land, "_clean_up"), True, True),
+        ((work, "land_work"), False, True),
+        ((work, "land_work"), True, True),
+    ],
+    ids=["checks", "move", "moved", "slots", "cleaned up", "close", "closed"],
+)
+def test_an_interrupted_landing_says_if_the_root_moved_and_can_be_finished(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    at: tuple[Any, str],
+    after: bool,
+    applied: bool,
+    as_json: bool,
+) -> None:
+    git(root, "remote", "remove", "origin")
+    commit(task(root), "b", "feature")
+    before = git(root, "rev-parse", "HEAD")
+    item = work.start_work(
+        cfg, root, ACTOR, title="Said", offline=True, raw_files=["b"]
+    )["item"]["id"]
+    does = getattr(*at)
+
+    def interrupts(*given: Any, **named: Any) -> Any:
+        if after:
+            does(*given, **named)
+        raise KeyboardInterrupt
+
+    typed = ["land", "topic", "--apply", "--work", item, "--workspace", str(root)]
+    typed += ["--json"] if as_json else []
+    capsys.readouterr()
+    with patch.object(*at, interrupts):
+        assert value_free_main(lambda: harness_cli.main(typed)) == 130
+    said = capsys.readouterr()
+    head = git(root, "rev-parse", "HEAD")
+    assert (head != before) is applied
+    again = shlex.join(["harness", *typed])
+    if as_json:
+        assert json.loads(said.out) == {
+            "ok": False,
+            "code": "interrupted",
+            "applied": applied,
+            "landed_sha": head if applied else "",
+            "repo": "repo",
+            "work_id": item,
+            "next_command": again,
+        }
+    elif applied:
+        assert said.out.splitlines() == [
+            f"APPLIED, do not re-apply: commit {head} is on the root checkout of repo.",
+            f"Interrupted after that. The same command finishes it: `{again}`.",
+        ]
+    else:
+        assert said.out == "Interrupted. This landing has applied nothing.\n"
+    assert harness_cli.main(shlex.split(again)[1:]) == 0
+    assert git(root, "rev-parse", "main:b") and subjects(root)[1:] == ["b feature"]
+    assert not task(root).exists()
+    spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
+    assert spec["item"]["status"] == "landed"
 
 
 def test_the_board_marks_each_landed_source_and_says_when_a_landing_waits(

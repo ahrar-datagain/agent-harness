@@ -172,6 +172,12 @@ removes the source with the same guards as the first time, and with `--work` it
 closes the item, or says what the item still waits for. It exits 0 when nothing
 is left. An unfinished landing does not stop another one.
 
+An interrupted landing (Ctrl-C) exits 130 and says first whether the root holds the
+commit. With `--json` it prints one object: `code` is `interrupted`, `applied` is
+`true`, `false` or, where nobody can tell, `null`, `landed_sha` is the commit and
+`next_command` the same landing again. A landing that was killed prints nothing. Run
+it again: it knows from its record.
+
 Each landing records which commit its source becomes, before the root moves. The
 record counts only while the root holds that commit, so a landing that was refused
 or killed before that is an ordinary landing the next time. Each local branch keeps

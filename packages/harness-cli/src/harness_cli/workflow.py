@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import shlex
 import sqlite3
@@ -1133,6 +1134,33 @@ def _print_after_apply(report: Mapping[str, Any]) -> None:
         )
 
 
+def _print_interrupted(
+    config: paths.HarnessPaths,
+    ws: Path,
+    opts: argparse.Namespace,
+    typed: Sequence[str],
+    said: bool,
+) -> None:
+    """What an interrupted landing left, and how to finish it. `said` is whether its first line is out."""
+    left = land.interrupted(config, ws, opts.source, repo_rel=opts.repo)
+    again = shlex.join(["harness", "land", *typed])
+    if opts.json:
+        item = {"work_id": opts.work_id} if opts.work_id else {}
+        print(json.dumps({**left, **item, "next_command": again}), flush=True)
+        return
+    if left["applied"] and not said:
+        print(_applied(left))
+    print(
+        f"Interrupted after that. The same command finishes it: `{again}`."
+        if left["applied"] or said
+        else "Interrupted. This landing has applied nothing."
+        if left["applied"] is False
+        else "Interrupted. Whether the commit is on the root checkout is not known."
+        f" The same command tells: `{again}`.",
+        flush=True,
+    )
+
+
 def _print_finished(report: Mapping[str, Any]) -> None:
     """The item that a landing closed, and the source that it removed."""
     if (closed := report.get("work_update")) and "released" in closed and closed["ok"]:
@@ -1314,47 +1342,60 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     actor = radar.current_actor()
     # Read before anything is applied: afterwards it could only fail too late.
     ruleset = scan.ruleset(ws) if opts.apply and opts.work_id else None
-    report = land.land_branch(
-        config,
-        ws,
-        actor,
-        opts.source,
-        into_ref=opts.into_ref,
-        repo_rel=opts.repo,
-        rechain_migrations=opts.rechain_migrations,
-        run_tests=opts.run_tests,
-        apply=opts.apply,
-        cleanup=opts.cleanup,
-        check_callers=opts.check_callers,
-        require_visual=opts.require_visual,
-        require_visual_review=opts.require_visual_review,
-        work_id=opts.work_id,
-        require_proof=opts.require_proof,
-        require_walkthrough=opts.require_walkthrough,
-        require_evaluator=opts.require_evaluator,
-        expected_environment=opts.expected_environment,
-        expected_frontend_sha=opts.expected_frontend_sha,
-        expected_backend_sha=opts.expected_backend_sha,
-        expected_deployment_id=opts.expected_deployment_id,
-        range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
-    )
-    if elsewhere := _judged_elsewhere(args_list, opts, report):
-        report["reasons"].extend(elsewhere)
-    again = bool(report.get("already_applied"))
-    if (report["applied"] or again) and not opts.json:
-        # Said before anything else is tried: nothing that follows can take it back.
-        print(_applied(report), flush=True)
-    if again and opts.work_id:
-        # A second try leaves an item alone that is closed.
-        status = _item_status(config, ws, actor, opts.work_id) or ""
-        report["work_closed"] = status if work.is_closed({"status": status}) else ""
-    if (report["applied"] or again) and opts.work_id and not report.get("work_closed"):
-        update = _close_after_apply(config, ws, actor, opts, report, ruleset)
-        report["work_update"] = update
-        report["ok"] = update["ok"]
-        report["reasons"].extend(update["reasons"])
-    if opts.apply:
-        watchdog.command_result(config, ws, actor, "land", report)
+    said = False
+    try:
+        report = land.land_branch(
+            config,
+            ws,
+            actor,
+            opts.source,
+            into_ref=opts.into_ref,
+            repo_rel=opts.repo,
+            rechain_migrations=opts.rechain_migrations,
+            run_tests=opts.run_tests,
+            apply=opts.apply,
+            cleanup=opts.cleanup,
+            check_callers=opts.check_callers,
+            require_visual=opts.require_visual,
+            require_visual_review=opts.require_visual_review,
+            work_id=opts.work_id,
+            require_proof=opts.require_proof,
+            require_walkthrough=opts.require_walkthrough,
+            require_evaluator=opts.require_evaluator,
+            expected_environment=opts.expected_environment,
+            expected_frontend_sha=opts.expected_frontend_sha,
+            expected_backend_sha=opts.expected_backend_sha,
+            expected_deployment_id=opts.expected_deployment_id,
+            range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
+        )
+        if elsewhere := _judged_elsewhere(args_list, opts, report):
+            report["reasons"].extend(elsewhere)
+        again = bool(report.get("already_applied"))
+        if (report["applied"] or again) and not opts.json:
+            # Said before anything else is tried: nothing that follows can take it back.
+            print(_applied(report), flush=True)
+            said = True
+        if again and opts.work_id:
+            # A second try leaves an item alone that is closed.
+            status = _item_status(config, ws, actor, opts.work_id) or ""
+            report["work_closed"] = status if work.is_closed({"status": status}) else ""
+        if (
+            (report["applied"] or again)
+            and opts.work_id
+            and not report.get("work_closed")
+        ):
+            update = _close_after_apply(config, ws, actor, opts, report, ruleset)
+            report["work_update"] = update
+            report["ok"] = update["ok"]
+            report["reasons"].extend(update["reasons"])
+        if opts.apply:
+            watchdog.command_result(config, ws, actor, "land", report)
+    except KeyboardInterrupt:
+        if opts.apply:
+            # Who read this can be gone by the same key press.
+            with contextlib.suppress(OSError):
+                _print_interrupted(config, ws, opts, args_list, said)
+        raise
     if "source" not in report:
         if opts.json:
             print(json.dumps(report))

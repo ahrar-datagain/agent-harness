@@ -1060,6 +1060,40 @@ def _landed(
     return latest, records.damaged
 
 
+def interrupted(
+    config: paths.HarnessPaths, workspace: Path, source: str, *, repo_rel: str = ""
+) -> dict[str, Any]:
+    """What is so after a landing was interrupted: whether the root holds this source.
+
+    The record is written before the root moves, so it and Git answer that wherever the
+    landing was. `applied` is None where they cannot. The same landing run again reads
+    the same two, and finishes.
+    """
+    said: dict[str, Any] = {"ok": False, "code": "interrupted"}
+    said |= {"applied": None, "landed_sha": ""}
+    try:
+        ws = parity.checked_workspace(workspace)
+        repo, said["repo"] = _resolve_target_repo(ws, repo_rel)
+        head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
+        landed, damaged = _landed(config, ws, repo, head.decode().strip(), {source})
+        try:
+            tip = _resolve_source(repo, source)[0]
+        except HarnessError:
+            # The landing had removed it by then.
+            tip = landed.source_oid if landed else ""
+    except (
+        HarnessError,
+        OSError,
+        UnicodeError,
+        sqlite3.Error,
+        subprocess.SubprocessError,
+    ):
+        return said
+    if landed and landed.source_oid == tip:
+        return {**said, "applied": True, "landed_sha": landed.commit}
+    return {**said, "applied": None if damaged else False}
+
+
 def _why_kept(repo: Path, report: dict[str, Any]) -> str:
     """The first thing that kept a source, and the way on."""
     kept = [*report["skipped_worktrees"], *report["skipped_branches"]]
