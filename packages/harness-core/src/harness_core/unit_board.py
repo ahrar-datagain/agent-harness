@@ -201,10 +201,21 @@ def _comparison(
             board.issue("remote", "tracking_failed", header)
             return
         if header["ahead"] and header["behind"]:
-            board.issue("comparison", "line_diverged", header)
-            return
-    # Landing catches up a behind root before applying a topic. Keep the
-    # sampled local head separate so applied markers still bind to it.
+            header["warnings"].append(
+                dict(
+                    code="line_diverged",
+                    message=(
+                        "The fallback line has diverged from its cached remote. "
+                        "Reconcile that line before landing on it."
+                        if fallback
+                        else "Local and cached lines have diverged. "
+                        "Landing is blocked until the root is reconciled."
+                    ),
+                    next_command=f"git rev-list --left-right --abbrev-commit {local}...{remote_tip} --",
+                )
+            )
+    # Even on divergence the cached tip is a valid comparison, independent
+    # of whether landing can apply. Applied markers still use the local head.
     cached = not local or bool(header["behind"])
     header["comparison_head"] = remote_tip if cached else local
     if header["comparison_head"]:
@@ -242,6 +253,7 @@ def _inventory(
         remote=remote or None,
         comparison_head=None,
         comparison_source=None,
+        warnings=[],
         other_lines=[],
         ahead=None,
         behind=None,
@@ -984,6 +996,7 @@ def observe(
                 header.update(
                     comparison_head=None,
                     comparison_source=None,
+                    warnings=[],
                     ahead=None,
                     behind=None,
                 )
@@ -1103,6 +1116,9 @@ def render(board: Row) -> str:
             f"+{repo['ahead'] if repo['ahead'] is not None else '?'}/-{repo['behind'] if repo['behind'] is not None else '?'}"
             f" · {_checkout_text(repo)} · {comparison}"
         )
+        for warning in repo["warnings"]:
+            out.append(f"  ! {warning['code']} · {warning['message']}")
+            out.append(f"    {warning['next_command']}")
         for line in repo["other_lines"]:
             out.append(f"  line {_text(line['branch'])} · {_checkout_text(line)}")
         out.extend(by_repo.pop(repo["repo"], []))

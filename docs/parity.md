@@ -145,8 +145,17 @@ The header names the tip used for topic comparisons. A root on a protected
 line such as `qa`, or on the line named by policy, supplies the local tip.
 When the local line is strictly behind, landing first catches up, so the
 board uses the cached remote tip. A known local line still works without
-a remote. A diverged line, shallow history or unresolved explicit policy
-leaves the comparison unknown.
+a remote. Shallow history or an unresolved explicit line leaves the
+comparison unknown.
+
+When both counts are positive, the local and cached lines have diverged.
+The board still measures each topic against the cached remote tip.
+**Landing is blocked until the root is reconciled**, even for a clean
+preview or fast-forward. Run the command printed under the warning in
+that repository. It marks local-only commits with `<` and remote-only
+commits with `>`. Applied markers still use the sampled local head,
+and work on the line stays bound to its local branch and checkout.
+Refresh the comparison after reconciliation.
 
 A topic or detached root remains a unit with a warning. A protected or
 configured line identified by the resolver can provide a comparison
@@ -196,6 +205,9 @@ JSON schema 1 has `repos`, `units`, `work_count`, `observed_at`, `run_sync_at`,
 local line, which can be `qa` or another branch. `head` is its local tip.
 `comparison_head` is the actual comparison commit, and `comparison_source`
 is `local`, `cached`, `fallback_local`, `fallback_cached` or `null`.
+`repos[].warnings` is normally empty. A `line_diverged` warning carries
+`code`, `message` and a runnable `next_command` pinned to both sampled
+commits. Show the warning with the header even when there are no unknowns.
 `other_lines` describes the remaining local lines. A checkout's `location`
 is a relative string or the external entry number.
 

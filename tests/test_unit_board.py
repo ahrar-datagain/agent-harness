@@ -148,6 +148,81 @@ def test_qa_root_and_secondary_lines(
     assert "local qa" in text and "based on main" not in text and "fast-forward" in text
 
 
+def diverged_qa(repo: Path) -> tuple[str, str]:
+    git(repo, "remote", "add", "origin", str(repo.parent / "offline"))
+    git(repo, "switch", "-qc", "qa")
+    local = commit(repo, "local")
+    git(repo, "branch", "applied-here")
+    git(repo, "switch", "-qc", "forward", "main")
+    commit(repo, "first")
+    cached = commit(repo, "second")
+    git(repo, "update-ref", "refs/remotes/origin/qa", cached)
+    git(repo, "branch", "at-remote")
+    commit(repo, "after")
+    git(repo, "switch", "-qc", "conflict", "origin/qa^")
+    commit(repo, "competing")
+    git(repo, "switch", "-q", "qa")
+    git(repo, "branch", "--set-upstream-to", "origin/qa")
+    return local, cached
+
+
+def test_diverged_root_preserves_comparison_and_local_bindings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import radar, unit_board, work
+
+    repo = init(tmp_path / "repo")
+    local, cached = diverged_qa(repo)
+    cfg = paths.resolve()
+    scope = {"repo": [dict(branch="qa", checkout=str(repo), commit=local)]}
+    with work.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            """INSERT INTO work_items(id,title,scope_json,thread_id,created_at,updated_at)
+               VALUES('W','hidden',?,'writer',1,1)""",
+            (json.dumps(scope),),
+        )
+    with radar.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            "INSERT INTO meta(key,value) VALUES('last_apply:repo',?)",
+            (json.dumps(["applied-here", local, local, ["applied-here"]]),),
+        )
+    report = same_lines(repo, capsys)
+    (header,) = report["repos"]
+    assert (header["ahead"], header["behind"]) == (1, 2)
+    assert header["head"] == local and header["comparison_head"] == cached
+    assert header["comparison_source"] == "cached"
+    rows = {r.get("branch"): r for r in report["units"]}
+    assert rows[None]["members"] == ["repo"] and rows[None]["work"][0]["id"] == "W"
+    assert rows["applied-here"]["applied"]
+    assert rows["at-remote"]["ahead"] == 0 and not rows["at-remote"]["fast_forward"]
+    assert rows["forward"]["ahead"] == 1 and rows["forward"]["based_on_main"]
+    assert rows["forward"]["fast_forward"] and rows["forward"]["merge"] == "clean"
+    assert rows["conflict"]["merge"] == "conflict" and rows["conflict"][
+        "conflicts"
+    ] == ["a"]
+    assert not rows["conflict"]["based_on_main"]
+    assert not any(i["reason"] == "line_diverged" for i in report["unknowns"])
+    (warning,) = header["warnings"]
+    assert (
+        warning["code"] == "line_diverged"
+        and "Landing is blocked" in warning["message"]
+    )
+    command = warning["next_command"]
+    assert command == f"git rev-list --left-right --abbrev-commit {local}...{cached} --"
+    assert sorted(s[0] for s in git(repo, *command.split()[1:]).splitlines()) == [
+        "<",
+        ">",
+        ">",
+    ]
+    text = unit_board.render(report)
+    assert "units measured against cached origin/qa" in text
+    assert (
+        text.index(warning["message"])
+        < text.index(command)
+        < text.index("fast-forward")
+    )
+
+
 def test_policy_and_cached_landing_tip(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -172,6 +247,7 @@ def test_policy_and_cached_landing_tip(
     one, two = report["repos"]
     assert one["main"] == "releases/next" and one["head"] == local
     assert one["behind"] == 1 and one["comparison_head"] == cached
+    assert one["warnings"] == two["warnings"] == []
     assert two["main"] == "main" and two["remote"] == "origin/main"
     assert two["comparison_head"] == two["head"]
     topic = next(
@@ -224,6 +300,7 @@ def test_line_states(
             git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote"),
         )
         commit(repo, "local")
+        git(repo, "switch", "-qc", "topic", "origin/main")
     elif state == "remote_only":
         git(repo, "switch", "-qc", "feature")
         git(repo, "update-ref", "refs/remotes/origin/qa", "HEAD")
@@ -247,6 +324,11 @@ def test_line_states(
     elif state == "untracked":
         assert "tracking_unavailable" in reasons
         assert header["comparison_head"] == header["head"] and unit["ahead"] == 0
+    elif state == "diverged":
+        assert header["comparison_source"] == "fallback_cached"
+        assert header["warnings"][0]["code"] == "line_diverged"
+        assert "fallback" in header["warnings"][0]["message"]
+        assert "line_diverged" not in reasons and unit["ahead"] == 0
     elif state == "remote_only":
         assert header["main"] is None and header["remote"] == "origin/qa"
         assert header["comparison_source"] == "fallback_cached" and unit["ahead"] == 0
@@ -264,7 +346,6 @@ def test_line_states(
             "shallow": "shallow_history",
             "unresolved": "invalid_remote_line",
             "no_line": "main_unavailable",
-            "diverged": "line_diverged",
         }[state] in reasons
 
 
