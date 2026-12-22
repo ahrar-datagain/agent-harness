@@ -718,16 +718,63 @@ def test_a_restart_puts_a_run_back_into_the_queue(host: Path, between: bool) -> 
     )
 
 
-def test_a_run_that_waits_again_after_its_end_is_the_same_run(host: Path) -> None:
+def _mark(kind: str) -> None:
+    if kind == "handback":
+        selection.handback("n-1", clean=True)
+    elif kind == "choice":
+        selection.choice("n-1", kind="writer", recommended="antigravity/gemini-neon")
+    elif kind == "outcome":
+        selection.outcome("n-1", verdict="letdown", cause="model")
+
+
+@pytest.mark.parametrize("mark", ["", "handback", "choice", "outcome"])
+def test_a_run_that_waits_again_after_its_end_is_the_same_run(
+    host: Path, mark: str
+) -> None:
     add(host, "n-1", NEON, NEON, [NEON])
     drain()
-    kept = stored("completed_at", "status", "started_at")
+    _mark(mark)
+    fields = ("completed_at", "status", "started_at", "clean", "verdict", "kind")
+    kept = stored(*fields)
     _set(host, "n-1", "status='waiting',completed_at=NULL")
     assert selection.sync()["refused"]["count"] == 0
     assert stored("status", "completed_at")["n-1"] == ("waiting", None)
     _set(host, "n-1", "status='completed',completed_at='2026-01-06T00:05:00+00:00'")
     assert selection.sync()["refused"]["count"] == 0
-    assert stored("completed_at", "status", "started_at") == kept
+    assert stored(*fields) == kept
+
+
+@pytest.mark.parametrize("mark", ["handback", "choice", "outcome"])
+@pytest.mark.parametrize("change", ["all", "place", "start", "model", "no_start"])
+def test_a_marked_run_stays_fixed_while_it_waits_again(
+    host: Path, mark: str, change: str
+) -> None:
+    """The end is gone from its row then. The mark shows that there was one."""
+    add(host, "n-1", NEON, NEON, [NEON])
+    drain()
+    _mark(mark)
+    _set(host, "n-1", "status='waiting',completed_at=NULL")
+    assert selection.sync()["refused"]["count"] == 0
+    fields = ("ordinal", "started_at", "configured_model", "executed_model", "clean")
+    kept = stored(*fields, "verdict", "recommended")
+    other = {
+        "place": "ordinal=7",
+        "start": _put("startedAt", "'2026-01-06T00:03:00+00:00'"),
+        "model": _put("modelSelection.model", f"'{CARBON}'"),
+        "no_start": _put("startedAt", "NULL"),
+    }
+    for name in ("place", "start", "model") if change == "all" else (change,):
+        _set(host, "n-1", other[name])
+    with closing(sqlite3.connect(host)) as db:
+        turn = {"model": CARBON, "turnTokenUsage": {"models": [CARBON]}}
+        db.execute(
+            "UPDATE orchestration_v2_projection_provider_turns SET payload_json=?",
+            (json.dumps(turn),),
+        )
+        db.commit()
+    _set(host, "n-1", "status='completed',completed_at='2026-01-06T00:09:00+00:00'")
+    assert selection.sync()["refused"]["count"] == 1
+    assert stored(*fields, "verdict", "recommended") == kept
 
 
 def test_a_mark_binds_to_a_run_that_waited_but_not_to_a_swapped_one(

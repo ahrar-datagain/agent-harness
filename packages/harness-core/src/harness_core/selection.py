@@ -174,6 +174,11 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
+# What somebody or a check recorded about a run. That needs a run that has ended, so it
+# also shows that this one ended once, when T3 has it waiting again.
+_MARKED = "coalesce(r.kind,r.recommended,r.handback_at,r.verdict,r.closed_by,r.verify_clean) IS NOT NULL"
+
+
 def _other_time(column: str) -> str:
     # Two builds of SQLite may read the last digit of one time differently.
     return f"coalesce(abs(i.{column}-r.{column})>0.0005,i.{column} IS NOT r.{column})"
@@ -196,8 +201,8 @@ def _merge(
         (json.dumps(rows, separators=(",", ":")),),
     )
     # A run belongs to one thread and was asked for once. One that started and
-    # ended keeps its place, its start and what it was asked to run on. Until
-    # then T3 may change those: it settles the place of a waiting run when the
+    # ended, or that carries a mark, keeps its place, its start and what it was
+    # asked to run on. Until then T3 may change those: it settles the place of a waiting run when the
     # run starts, and puts a message that never reached the provider back into
     # the queue when it restarts, without its start. Any other difference means
     # that the ID now stands for something else. Keep what was recorded then,
@@ -209,7 +214,7 @@ def _merge(
          SELECT value->>0,value->>1,value->>2,0,NULL,NULL,NULL,NULL FROM json_each(?)),
        pairs AS (
          SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
-           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL ran,
+           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL OR {_MARKED} ran,
            i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
            whole AND {_other_time("requested_at")} request,
            whole AND {_other_time("started_at")} start,
