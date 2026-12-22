@@ -28,11 +28,14 @@ _ENV: Final = {
 }
 
 
-def _git(folder: Path, *argv: str, source: IO[bytes] | None = None) -> bytes:
+def _git(
+    folder: Path, *argv: str, source: IO[bytes] | None = None, data: bytes = b""
+) -> bytes:
     done = subprocess.run(
         ["git", "-C", folder, *argv],
         env=_ENV,
-        stdin=source or subprocess.DEVNULL,
+        stdin=source,
+        input=None if source else data,
         capture_output=True,
         check=False,
     )
@@ -41,16 +44,51 @@ def _git(folder: Path, *argv: str, source: IO[bytes] | None = None) -> bytes:
     return done.stdout
 
 
+def top(folder: Path) -> Path:
+    """The checkout this folder is in."""
+    path = _git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel")
+    return Path(os.fsdecode(path.removesuffix(b"\n")))
+
+
+def common(repo: Path) -> Path:
+    """What a checkout shares with all its worktrees."""
+    path = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(os.fsdecode(path.removesuffix(b"\n"))).resolve()
+
+
+def uncommitted(repo: Path) -> bool:
+    return bool(_git(repo, "status", "--porcelain"))
+
+
+def _id(repo: Path, name: str) -> str:
+    return (
+        _git(repo, "rev-parse", "--verify", "--end-of-options", name).decode().strip()
+    )
+
+
+def commit_of(repo: Path, name: str) -> str:
+    return _id(repo, f"{name}^{{commit}}")
+
+
 def tree_of(repo: Path, commit: str) -> str:
-    """The id of a commit's content. A submodule is a promise and no content, so it is refused."""
-    name = f"{commit}^{{tree}}"
-    tree = _git(repo, "rev-parse", "--verify", "--end-of-options", name)
-    tree = tree.decode().strip()
-    for path, (mode, _) in listing(repo, tree).items():
-        if mode == b"160000":
-            raise HarnessError(
-                "content_has_submodule", paths=[repo / os.fsdecode(path)]
-            )
+    """The id of a commit's content.
+
+    A submodule, and a file behind a filter such as LFS, is only a pointer to content that is elsewhere. The pointer
+    would arrive and could be proven, and a test that only asks for the file would pass. So both are refused here.
+    """
+    tree = _id(repo, f"{commit}^{{tree}}")
+    files = listing(repo, tree)
+    ask = ("check-attr", "-z", "--stdin", f"--source={tree}", "filter")
+    told = _git(repo, *ask, data=b"\0".join(files)).split(b"\0")
+    filtered = {
+        name
+        for name, value in zip(told[::3], told[2::3], strict=False)
+        if value not in (b"unspecified", b"unset")
+    }
+    for path, (mode, _) in files.items():
+        kind = "submodule" if mode == b"160000" else "filter"
+        if mode == b"160000" or path in filtered:
+            raise HarnessError(f"content_has_{kind}", paths=[repo / os.fsdecode(path)])
     return tree
 
 

@@ -7,13 +7,17 @@ import re
 import signal
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import files, paths, room
-from harness_core.errors import HarnessError, render
+from harness_core import content, files, paths, room, trip
+from harness_core import machines as machines_
+from harness_core.errors import HarnessError, Root, render
+from harness_core.results import ENDS
 from harness_core.run_service import GIB, Outcome, Size
 
 _WHY = {
@@ -46,6 +50,7 @@ _EXIT = {
     "incomplete": 70,
 }
 REFUSED = 70
+_SHOWN = 20
 
 
 def _seconds(text: str) -> float:
@@ -70,7 +75,8 @@ def _bytes(text: str) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness run",
-        description="Wait for room on this machine, then run one command in a service that ends everything it starts.",
+        description="Wait for room, then run one command in a service that ends everything it starts. Here, or with --on "
+        "on another machine.",
         epilog="Exit: the command's own code. 75 no room, 124 time limit, 130 cancelled, 137 out of memory, "
         "70 anything else. A command can return these too, so read --report to be sure.",
         allow_abbrev=False,
@@ -86,6 +92,17 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--label", default="", help="shown by `harness machines`")
     parser.add_argument(
         "--report", type=Path, metavar="FILE", help="a new file for the outcome as JSON"
+    )
+    there = parser.add_argument_group(
+        "on another machine",
+        "The command runs at the top of the checkout, on exactly what is committed.",
+    )
+    there.add_argument("--on", metavar="MACHINE", help="a [machines.NAME] of host.toml")
+    there.add_argument("--commit", metavar="REV", help="default HEAD")
+    there.add_argument(
+        "--tests",
+        action="store_true",
+        help="a pytest run: believed only if every test found has exactly one result",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     return parser
@@ -108,6 +125,8 @@ def run(argv: Sequence[str]) -> int:
         command = command[1:]
     if not command:
         parser.error("name a command after --")
+    if args.on is None and (args.commit or args.tests):
+        parser.error("--commit and --tests go with --on")
     if args.report is not None:
         # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
         try:
@@ -132,28 +151,88 @@ def run(argv: Sequence[str]) -> int:
             _say(f"waiting: {_WHY[reason]}")
             last = reason
 
+    size = Size(args.cores, args.memory, args.disk)
+    more: dict[str, Any] = {}
     try:
-        done = room.Room(paths.resolve()).run(
-            command,
-            size=Size(args.cores, args.memory, args.disk),
-            purpose=args.purpose,
-            limit=args.limit,
-            wait=args.wait,
-            label=args.label,
-            cwd=Path.cwd(),
-            env=dict(os.environ),
-            cancelled=stop,
-            tell=tell,
-        )
+        if args.on:
+            done, more = _travel(args, command, size, stop, tell)
+        else:
+            done = room.Room(paths.resolve()).run(
+                command,
+                size=size,
+                purpose=args.purpose,
+                limit=args.limit,
+                wait=args.wait,
+                label=args.label,
+                cwd=Path.cwd(),
+                env=dict(os.environ),
+                cancelled=stop,
+                tell=tell,
+            )
     except HarnessError as error:
         _report(args.report, {"outcome": "refused", "reason": error.code})
-        _say(f"refused: {render(error)}")
+        roots = None
+        if args.on:
+            with suppress(HarnessError):
+                roots = (Root("checkout", str(content.top(Path.cwd()))),)
+        _say(f"refused: {render(error, roots=roots)}")
         return REFUSED
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-    _report(args.report, done.to_dict())
+    _report(args.report, done.to_dict() | more)
     return _finish(done)
+
+
+def _travel(
+    args: argparse.Namespace,
+    command: list[str],
+    size: Size,
+    stop: threading.Event,
+    tell: Callable[[str], None],
+) -> tuple[Outcome, dict[str, Any]]:
+    """Run it on the other machine, and say what a reader of the exit code alone would miss."""
+    config, repo = paths.resolve(), content.top(Path.cwd())
+    machine = machines_.for_checkout(config, args.on, repo)
+    commit = content.commit_of(repo, args.commit or "HEAD")
+    tree = content.tree_of(repo, commit)
+    if content.uncommitted(repo):
+        _say("what is not committed does not travel")
+    came = trip.travel(
+        machine,
+        repo,
+        tree,
+        command,
+        size=size,
+        purpose=args.purpose,
+        limit=args.limit,
+        wait=args.wait,
+        label=args.label,
+        tests=args.tests,
+        cancelled=stop,
+        tell=tell,
+    )
+    machines_.note(config, repo, came.outcome)
+    wrong: list[tuple[str, str]] = came.tests["wrong"] if came.tests else []
+    for title, rows in (("not as in the commit", came.changed), ("tests", wrong)):
+        for what, name in rows[:_SHOWN]:
+            _say(f"{title}: {what}: {name}")
+        if len(rows) > _SHOWN:
+            _say(f"{title}: {len(rows) - _SHOWN} more, see --report")
+    if came.tests:
+        counts = ", ".join(f"{came.tests[end]} {end}" for end in ENDS)
+        _say(f"{came.tests['tests']} tests found: {counts}")
+    if not came.removed:
+        _say("no word that its folder there was removed. The next run there clears it.")
+    return came.outcome, {
+        "machine": args.on,
+        "commit": commit,
+        "tree": tree,
+        "command": command,
+        "changed": came.changed,
+        "removed": came.removed,
+        "tests": came.tests,
+    }
 
 
 def _finish(done: Outcome) -> int:
@@ -170,15 +249,43 @@ def _finish(done: Outcome) -> int:
 def machines(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="harness machines",
-        description="Show who has room on this machine, who waits, and what is idle.",
+        description="Show who has room, who waits and what is idle, here and on the machines of host.toml.",
         allow_abbrev=False,
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    view = room.Room(paths.resolve()).view()
+    config = paths.resolve()
+    others = machines_.load(config)
+    with ThreadPoolExecutor(len(others) + 1) as pool:
+        asked = {name: pool.submit(_look, row) for name, row in others.items()}
+        views = {machines_.HERE: room.Room(config).view()}
+        views |= {name: answer.result() for name, answer in asked.items()}
+    ends = machines_.ends(config)
     if args.json:
-        print(json.dumps({"schema": 1, "machines": [{"name": "here", **view}]}))
+        rows = [{"name": name, **view} for name, view in views.items()]
+        print(json.dumps({"schema": 1, "machines": rows, "trips": ends}))
         return 0
+    for name, view in views.items():
+        if others:
+            print(f"--- {name}")
+        if "unreachable" in view:
+            print(f"No answer: {view['unreachable']}")
+        else:
+            _show(view)
+    if ends:
+        told = ", ".join(f"{count} {how}" for how, count in ends.items())
+        print(f"Trips of the last 30 days: {told}")
+    return 0
+
+
+def _look(row: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        return trip.look(machines_.reach(row))
+    except trip.Gone as gone:
+        return {"unreachable": f"connection_{gone}"}
+
+
+def _show(view: Mapping[str, Any]) -> None:
     most, taken, now = view["ceiling"], view["taken"], view["machine"]
     only = view["only_on_cpus"]
     where = f"Processors {only}, for runs" if only else "The machine"
@@ -213,4 +320,3 @@ def machines(argv: Sequence[str]) -> int:
             f"Left behind in {len(view['leftovers'])} folder(s). They hold no room. "
             "The next run clears those it can identify."
         )
-    return 0

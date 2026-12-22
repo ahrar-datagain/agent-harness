@@ -89,20 +89,23 @@ def cpu_ids(text: str) -> frozenset[int]:
     return frozenset(found)
 
 
+def host_settings(config: paths.HarnessPaths) -> dict[str, Any]:
+    """What host.toml says about this machine. Empty without the file."""
+    source = project.regular(config.host_toml)
+    if source is None:
+        return {}
+    try:
+        return tomllib.loads(source.raw.decode("utf-8"))
+    except UnicodeDecodeError, tomllib.TOMLDecodeError:
+        raise HarnessError("room_settings_invalid", detail={"key": "file"}) from None
+
+
 def ceiling(config: paths.HarnessPaths) -> Ceiling:
     """Read `[room]` in host.toml. Without it a quarter of the machine is given, so no setting is needed."""
     cpus = os.cpu_count() or 1
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     pause = config.home / "check-room/pause"
-    source = project.regular(config.host_toml)
-    doc: dict[str, Any] = {}
-    if source is not None:
-        try:
-            doc = tomllib.loads(source.raw.decode("utf-8"))
-        except UnicodeDecodeError, tomllib.TOMLDecodeError:
-            raise HarnessError(
-                "room_settings_invalid", detail={"key": "file"}
-            ) from None
+    doc = host_settings(config)
     if "room" not in doc:
         disk = os.statvfs(config.home)
         size = Size(max(1, cpus // 4), memory // 4, disk.f_bavail * disk.f_frsize // 4)

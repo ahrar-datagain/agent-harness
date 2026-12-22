@@ -264,6 +264,23 @@ def test_a_line_that_is_dead_in_one_direction(
     assert done.removed and world.nothing_left()
 
 
+def test_two_ends_that_wait_for_each_other_do_not_wait_for_ever(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both are alive and say so. That alone must not keep anybody waiting."""
+    monkeypatch.setattr(trip, "BEAT_S", 0.1)
+    ends = [os.pipe(), os.pipe()]
+    here = trip.Line(ends[0][0], ends[1][1], threading.Event())
+    there = trip.Line(ends[1][0], ends[0][1], threading.Event())
+    start = time.monotonic()
+    with pytest.raises(trip.Gone, match="stuck"):
+        here.receive(within=1)
+    assert 1 <= time.monotonic() - start < 5
+    for line in (here, there):
+        line.close()
+        os.close(line.source)
+
+
 def test_a_quiet_command_outlasts_the_silence(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -479,3 +496,16 @@ def test_the_job_is_no_part_of_a_command_line(world: World) -> None:
     assert machine.argv()[:2] == ["ssh", "there"] and len(machine.argv()) == 3
     assert machine.argv()[2].endswith("'a folder; rm -rf x'")
     assert json.dumps(world.mark) not in " ".join(machine.argv())
+
+
+def test_the_package_store_stays_small(tmp_path: Path) -> None:
+    store, uv = tmp_path / "packages", tmp_path / "uv"
+    uv.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/said\n')
+    uv.chmod(0o700)
+    trip._trim(store, uv)  # pyright: ignore[reportPrivateUsage]
+    store.mkdir()
+    (store / "x").write_bytes(b"x" * 200_000)
+    trip._trim(store, uv, most=1_000_000)  # pyright: ignore[reportPrivateUsage]
+    assert not (tmp_path / "said").exists()
+    trip._trim(store, uv, most=100_000)  # pyright: ignore[reportPrivateUsage]
+    assert (tmp_path / "said").read_text() == f"cache clean --quiet --cache-dir {store}\n"  # fmt: skip

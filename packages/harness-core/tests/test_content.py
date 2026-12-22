@@ -204,6 +204,25 @@ def test_what_cannot_travel_is_refused_here(repo: Path, tmp_path: Path) -> None:
         content.tree_of(repo, "HEAD")
 
 
+def test_a_file_behind_a_filter_is_refused_here(repo: Path) -> None:
+    """Only its pointer would arrive. That could be proven, and a test that asks for the file would pass."""
+    (repo / "deep/.gitattributes").write_text("*.bin filter=lfs\nplain.bin -filter\n")
+    (repo / "deep/plain.bin").write_text("x")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "no file of that kind yet")
+    content.tree_of(repo, "HEAD")
+    (repo / "deep/a b.bin").write_text("x")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "one")
+    # The commit asked for decides, not what the checkout is at now.
+    git(repo, "rm", "-q", "deep/.gitattributes")
+    git(repo, "commit", "-qm", "no filter any more")
+    content.tree_of(repo, "HEAD")
+    with pytest.raises(HarnessError, match="content_has_filter") as error:
+        content.tree_of(repo, "HEAD~1")
+    assert error.value.raw_paths == (str(repo / "deep/a b.bin"),)
+
+
 def test_the_number_of_git_calls_does_not_grow_with_the_files(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

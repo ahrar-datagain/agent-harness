@@ -9,6 +9,7 @@ the run ends with the connection, and the answer is `lost`.
 import fcntl
 import io
 import json
+import math
 import os
 import re
 import select
@@ -18,8 +19,8 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -32,6 +33,8 @@ from harness_core.run_service import GIB, Outcome, Size, clear
 
 BEAT_S: Final = 5.0
 SILENCE_S: Final = 30.0
+_PREPARE_S: Final = 600.0
+_REPLY_S: Final = 60.0
 _LARGEST: Final = 1 << 26
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 
@@ -119,24 +122,30 @@ class Line:
                 except OSError:
                     raise Gone("closed") from None
 
-    def _take(self, size: int) -> bytes:
+    def _take(self, size: int, until: float) -> bytes:
         data = bytearray()
         while len(data) < size:
             if not select.select([self.source], [], [], self.silence)[0]:
                 raise Gone("silent")
+            if time.monotonic() > until:
+                raise Gone("stuck")
             block = os.read(self.source, min(size - len(data), 1 << 16))
             if not block:
                 raise Gone("closed")
             data += block
         return bytes(data)
 
-    def receive(self) -> tuple[bytes, bytes]:
-        """The next message that is more than a sign of life. Half a message is none."""
+    def receive(self, within: float = math.inf) -> tuple[bytes, bytes]:
+        """The next message that is more than a sign of life. Half a message is none.
+
+        Signs of life do not extend `within`: two ends that wait for each other are both alive.
+        """
+        until = time.monotonic() + within
         while True:
-            head = self._take(5)
+            head = self._take(5, until)
             if (size := int.from_bytes(head[1:])) > _LARGEST:
                 raise Gone("not_understood")
-            body = self._take(size)
+            body = self._take(size, until)
             if head[:1] != b".":
                 return head[:1], body
 
@@ -158,6 +167,36 @@ def _code() -> bytes:
             filter=lambda item: None if "__pycache__" in item.name else item,
         )
     return packed.getvalue()
+
+
+@contextmanager
+def _connected(machine: Machine, stop: threading.Event, prints: int) -> Generator[Line]:
+    """The line to the other end, which has our code by then. `prints` is where its commands print."""
+    code = _code()
+    process = subprocess.Popen(
+        machine.argv(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=prints,
+        start_new_session=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    line = Line(process.stdout.fileno(), os.dup(process.stdin.fileno()), stop)
+    process.stdin.close()
+    try:
+        line.send(b"h", code)
+        yield line
+    finally:
+        line.close()
+        finish_group(process)
+        process.stdout.close()
+
+
+def look(machine: Machine) -> dict[str, Any]:
+    """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer."""
+    with _connected(machine, threading.Event(), prints=2) as line:
+        line.send(b"j", json.dumps({"look": True, "silence": SILENCE_S}).encode())
+        return json.loads(line.receive(_REPLY_S)[1])
 
 
 def travel(
@@ -192,55 +231,46 @@ def travel(
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
-    code = _code()
-    process = subprocess.Popen(
-        machine.argv(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=1,
-        start_new_session=True,
-    )
-    assert process.stdin is not None and process.stdout is not None
-    line = Line(process.stdout.fileno(), os.dup(process.stdin.fileno()), cancelled)
-    process.stdin.close()
-    may_have_run = False
+    may_have_run = removed = False
     try:
-        line.send(b"h", code)
-        line.send(b"j", json.dumps(job).encode())
-        while (message := line.receive())[0] != b"r":
-            said = message[1].decode()
-            if said == "content":
-                with content.pack(repo, tree) as sender:
-                    assert sender.stdout is not None
-                    while block := sender.stdout.read(1 << 16):
-                        line.send(b"c", block)
-                line.send(b"c")
-            may_have_run |= said == "ready"
-            tell(said)
-        answer = json.loads(message[1])
-        removed = False
-        with suppress(Gone):
-            line.send(b"k")
-        with suppress(Gone):
-            removed = line.receive()[0] == b"d"
-        changed = tuple((side, name) for side, name in answer["changed"])
-        outcome = Outcome(**answer["outcome"])
-        if outcome.outcome == "cancelled" and not cancelled.is_set():
-            # It no longer heard us, though we still heard it.
-            outcome = Outcome("lost", reason="connection_one_way")
-        seen = results.judge(answer["tests"], expected) if tests else None
-        if seen and seen["wrong"] and outcome.outcome == "finished":
-            outcome = replace(outcome, outcome="incomplete", reason="tests")
-        return Arrival(outcome, changed, removed, seen)
+        with _connected(machine, cancelled, prints=1) as line:
+            line.send(b"j", json.dumps(job).encode())
+            # Its own limits end it long before this.
+            most = wait + _PREPARE_S + limit + 10 * _REPLY_S
+            while (message := line.receive(most))[0] != b"r":
+                said = message[1].decode()
+                if said == "content":
+                    with content.pack(repo, tree) as sender:
+                        assert sender.stdout is not None
+                        while block := sender.stdout.read(1 << 16):
+                            line.send(b"c", block)
+                    line.send(b"c")
+                may_have_run |= said == "ready"
+                tell(said)
+            answer = json.loads(message[1])
+            with suppress(Gone):
+                line.send(b"k")
+            with suppress(Gone):
+                removed = line.receive(_REPLY_S)[0] == b"d"
     except Gone as gone:
         if cancelled.is_set():
             return Arrival(Outcome("cancelled"))
         ending = "lost" if may_have_run else "not_started"
         return Arrival(Outcome(ending, reason=f"connection_{gone}"))
-    finally:
-        line.close()
-        finish_group(process)
-        process.stdout.close()
+    outcome = Outcome(**answer["outcome"])
+    changed = tuple((side, name) for side, name in answer["changed"])
+    if outcome.outcome == "cancelled" and not cancelled.is_set():
+        # It no longer heard us, though we still heard it.
+        outcome = Outcome("lost", reason="connection_one_way")
+    if not tests:
+        return Arrival(outcome, changed, removed)
+    seen = results.judge(answer["tests"], expected)
+    if outcome.outcome == "finished":
+        if any(side != "only in the folder" for side, _ in changed):
+            outcome = replace(outcome, outcome="incomplete", reason="content_changed")
+        elif seen["wrong"]:
+            outcome = replace(outcome, outcome="incomplete", reason="tests")
+    return Arrival(outcome, changed, removed, seen)
 
 
 # --- there ----------------------------------------------------------------------------------------------------------
@@ -277,16 +307,24 @@ def _work(
 ) -> dict[str, Any]:
     job = json.loads(line.receive()[1])
     line.silence = job["silence"]
+    if job.get("look"):
+        stop.set()
+        try:
+            return Room(paths.resolve()).view()
+        except HarnessError as error:
+            return {"unreachable": error.code}
     arrived = threading.Event()
 
     def listen() -> None:
         """The caller sends the content when asked, then only that it has the result. Its silence ends the run."""
         try:
             with (own / "pack").open("xb") as stream:
-                while block := line.receive()[1]:
-                    stream.write(block)
-            arrived.set()
-            line.receive()
+                while (message := line.receive())[0] == b"c":
+                    if message[1]:
+                        stream.write(message[1])
+                    else:
+                        stream.close()
+                        arrived.set()
             kept.set()
         except Gone:
             stop.set()
@@ -297,6 +335,16 @@ def _work(
     except (HarnessError, OSError) as error:
         reason = error.code if isinstance(error, HarnessError) else type(error).__name__
         return _answer(Outcome("not_started", reason=reason))
+
+
+def _trim(store: Path, uv: Path, most: int = 3 * GIB) -> None:
+    """Downloaded packages stay for the next trip, up to 3 GB. Then all of them go."""
+    if store.exists():
+        used = subprocess.run(["du", "-sk", store], capture_output=True, check=False)
+        if used.returncode == 0 and int(used.stdout.split()[0]) * 1024 > most:
+            clean = [uv, "cache", "clean", "--quiet", "--cache-dir", store]
+            with suppress(subprocess.TimeoutExpired):
+                subprocess.run(clean, check=False, timeout=60)
 
 
 def _answer(
@@ -372,7 +420,7 @@ def _run(
 
     if (source / "uv.lock").exists():
         ready = place(
-            [str(uv), "sync", "--locked", "--quiet"], Size(1, 2 * GIB, GIB), 600
+            [str(uv), "sync", "--locked", "--quiet"], Size(1, 2 * GIB, GIB), _PREPARE_S
         )
         if ready.outcome in ("no_room", "cancelled"):
             return _answer(ready)
@@ -389,4 +437,5 @@ def _run(
     tell("ready")
     done = place(job["argv"], Size(*job["size"]), job["limit"])
     text = seen.read_text() if seen.exists() else ""
+    _trim(own.parent / "packages", uv)
     return _answer(done, content.differences(source, want), text)

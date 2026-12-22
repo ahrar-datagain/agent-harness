@@ -1,0 +1,154 @@
+"""`harness run --on` from the command line to the report, with a stand-in for the ssh program."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import harness_cli
+from harness_core.errors import HarnessError
+from harness_core.run_service import UserServices
+
+# It takes what ssh would be given and runs the command in the home of the other machine.
+SSH = """#!/bin/sh
+echo "$@" >> {base}/asked
+while [ "$1" != "--" ]; do shift; done
+[ "$2" = alias ] || {{ echo "no such machine" >&2; exit 255; }}
+cd {base}/there && HOME={base}/there exec sh -c "$3"
+"""
+
+
+def _manager() -> bool:
+    try:
+        UserServices(Path("/nowhere")).runs()
+    except HarnessError:
+        return False
+    return True
+
+
+pytestmark = pytest.mark.skipif(
+    not _manager(), reason="no user service manager answers here"
+)
+
+
+@pytest.fixture
+def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in tuple(os.environ):
+        if key.startswith("XDG_") and key != "XDG_RUNTIME_DIR":
+            monkeypatch.delenv(key)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/ssh").write_text(SSH.format(base=tmp_path))
+    (tmp_path / "bin/ssh").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "home/code"
+    settings = ".config/agent-harness/host.toml"
+    for home, text in (
+        ("there", "[room]\ncores = 2\nmemory_gb = 2\ndisk_gb = 2\n"),
+        (
+            "home",
+            f'[machines.big]\nssh = "alias"\nfolder = "ours"\npython = "{sys.executable}"\n'
+            f'uv = "{shutil.which("uv") or "uv"}"\ncheckouts = ["~/code"]\n',
+        ),
+    ):
+        (tmp_path / home / settings).parent.mkdir(parents=True)
+        (tmp_path / home / settings).write_text(text)
+    repo.mkdir()
+    (repo / "test_a.py").write_text("def test_1(): pass\ndef test_2(): assert 0\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "x")
+    monkeypatch.chdir(repo)
+    return tmp_path
+
+
+def git(repo: Path, *argv: str) -> str:
+    who = ("-c", "user.name=x", "-c", "user.email=x@example.org")
+    return subprocess.run(
+        ["git", "-C", repo, *who, *argv], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+ASK = ["run", "--on", "big", "--memory", "0.5", "--disk", "0", "--limit", "1m"]
+
+
+def test_a_test_run_on_another_machine(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    repo = Path.cwd()
+    (repo / "test_a.py").write_text("def test_3(): pass\n")
+    (repo / "deep").mkdir()
+    os.chdir(repo / "deep")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    report = base / "report.json"
+    code = harness_cli.main([*ASK, "--tests", "--report", str(report), "--", *command])
+    out, err = capfd.readouterr()
+    assert code == 1 and "1 failed, 1 passed" in out
+    assert "harness run: what is not committed does not travel" in err
+    assert "harness run: 2 tests found: 1 passed, 0 skipped, 1 failed" in err
+    row = json.loads(report.read_text())
+    assert (row["outcome"], row["exit_code"], row["removed"]) == ("finished", 1, True)
+    assert row["commit"] == git(repo, "rev-parse", "HEAD")
+    assert row["tree"] == git(repo, "rev-parse", "HEAD^{tree}")
+    assert (row["machine"], row["command"]) == ("big", command)
+    assert row["tests"]["not_passed"] == ["test_a.py::test_2"]
+    assert not [*(base / "there/ours").glob("trip-*")]
+    asked = (base / "asked").read_text()
+    for option in ("BatchMode=yes", "ForwardAgent=no", "ClearAllForwardings=yes"):
+        assert f"-o{option}" in asked
+    assert "pytest" not in asked
+
+
+def test_a_change_of_the_content_is_said_and_a_proof_is_not_believed(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    script = f"for n in $(seq 30); do touch new$n; done; echo >> test_a.py; {sys.executable} -m pytest -q -k test_1"
+    assert harness_cli.main([*ASK, "--", "sh", "-c", script]) == 0
+    err = capfd.readouterr().err
+    assert "not as in the commit: only in the folder: new1\n" in err
+    assert "more, see --report" in err
+    assert harness_cli.main([*ASK, "--tests", "--", "sh", "-c", script]) == 70
+    assert "(content_changed)" in capfd.readouterr().err
+
+
+def test_what_may_not_go_never_connects(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    os.chdir(base)
+    git(base, "init", "-q", "other")
+    os.chdir(base / "other")
+    assert harness_cli.main([*ASK, "--", "true"]) == 70
+    assert "machine_not_for_this_checkout" in capfd.readouterr().err
+    os.chdir(base / "home/code")
+    assert harness_cli.main([*ASK, "--commit", "nope", "--", "true"]) == 70
+    assert harness_cli.main(["run", "--limit", "1m", "--tests", "--", "true"]) == 2
+    (base / "home/code/.gitattributes").write_text("*.py filter=lfs\n")
+    git(base / "home/code", "add", "-A")
+    git(base / "home/code", "commit", "-qm", "behind a filter")
+    assert harness_cli.main([*ASK, "--", "true"]) == 70
+    said = capfd.readouterr().err
+    assert "content_has_filter path=checkout:test_a.py" in said
+    assert not (base / "asked").exists()
+
+
+def test_both_machines_are_shown_and_how_trips_ended(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    settings = base / "home/.config/agent-harness/host.toml"
+    text = settings.read_text()
+    settings.write_text(text + text.replace("big", "gone").replace("alias", "nowhere"))
+    assert harness_cli.main([*ASK, "--", "true"]) == 0
+    capfd.readouterr()
+    assert harness_cli.main(["machines"]) == 0
+    out = capfd.readouterr().out
+    assert "--- here\n" in out and "--- big\nRoom for runs: 0 of 2 cores" in out
+    assert "--- gone\nNo answer: connection_closed" in out
+    assert "Trips of the last 30 days: 1 finished" in out
+    assert harness_cli.main(["machines", "--json"]) == 0
+    rows = json.loads(capfd.readouterr().out)
+    assert [row["name"] for row in rows["machines"]] == ["here", "big", "gone"]
+    assert rows["trips"] == {"finished": 1}

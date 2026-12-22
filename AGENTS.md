@@ -28,7 +28,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness ui [routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
 - `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
-- `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] -- COMMAND` / `harness machines` — Start a heavy command once this machine has [room for it](docs/room.md), and show who has room now
+- `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE --commit REV --tests] -- COMMAND` / `harness machines` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness memory [find|add|retire|map|status]` — What we know or have decided, as dated notes: a few pointers for a question, a note recorded in one call, old ones retired with a way back, and a [start map](docs/memory.md) in place of a hand-kept index where a workspace asks for it
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
@@ -59,6 +59,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its runs and search (`history_t3.py`: what T3 holds; `history_sessions.py`: sessions T3 did not run; `history_store.py`: the text, its lists and which revision of each source is in it; `history_rules.py`: what stays out; `history_known.py`: a secret named once goes everywhere; `history_night.py`: is it kept up, who hears it, the timers)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
+- `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)

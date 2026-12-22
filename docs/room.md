@@ -41,6 +41,7 @@ keeps the room it has, under its own time limit.
 | 137 | `out_of_memory` | Ended because it needed more than `--memory`. |
 | 70 | `lost` | It may have run in part and there is no result. |
 | 70 | `not_started` | The command could not be started. |
+| 70 | `incomplete` | Only with `--tests`: the run proves nothing, whatever pytest returned. |
 | 70 | `refused` | The request or the settings are wrong, or no manager answers. |
 
 A command can return these numbers too. Read `--report` where it matters.
@@ -90,6 +91,68 @@ leaves behind holds the pause for good. The pause ends with `flock` itself, so
 ending only `flock` lets runs start while the other command still works. If the
 file cannot be read, nothing starts.
 
+## Run on another machine
+
+```sh
+harness run --on big --cores 4 --memory 4 --limit 20m --tests -- uv run --no-sync pytest -q
+```
+
+The command runs at the top of the checkout, on exactly the commit you name with
+`--commit` (default `HEAD`). It need not be pushed. What is not committed does
+not travel. What the command prints comes back, all of it on standard output.
+Files that it writes there do not.
+
+1. The other machine gets this harness and asks whether its own pause is free.
+   While another project holds it, nothing else goes there. That waiting counts.
+2. The content of the commit goes there: folders and files, no history, no
+   author. Every file is compared with the commit as raw bytes, with its
+   executable bit and link target. A difference is named with its side, and
+   nothing runs.
+3. With a `uv.lock`, the environment is built outside the source. A stale lock
+   file is refused.
+4. The command takes its place in **that** machine's room, by that machine's
+   `[room]`. It gets a new, empty home and a short, fixed environment.
+5. The folder there is removed. Only downloaded packages stay, up to 3 GB.
+
+**`--tests`** is for a pytest run that has to prove something. It is believed only
+if every test found has exactly one result and the command left the content as it
+was. Otherwise the outcome is `incomplete`. `--report` has the counts, the names
+that did not pass, and a digest of all names and results.
+
+**When the connection drops, the run ends.** Its answer is `lost`, or
+`not_started` if the command cannot have run yet. `lost` is neither passed nor
+failed: ask again. Nothing is repeated on its own. `harness machines` shows how
+the trips of the last 30 days ended.
+
+### What cannot travel
+
+| In the commit | Why it is refused | Instead |
+| --- | --- | --- |
+| A submodule | It is a pointer to another repository. That content is not in the commit. | Run it on this machine. |
+| Files behind a filter, such as Git LFS | The commit holds only a pointer to them. A test that just asks whether the file is there would pass. | Run it on this machine. |
+| Files that Git rewrites on checkout: `eol=crlf`, `ident`, `working-tree-encoding` | The file there would differ from the bytes in the commit, so the proof fails and names it. | Run it on this machine, or store those files as they should be and mark them `-text`. |
+
+The first two are refused here, before anything connects. The third is found by
+the proof there, before anything runs.
+
+### Allow a machine
+
+In `host.toml` on this machine, one table for each:
+
+```toml
+[machines.big]
+ssh = "big"                       # a name from ~/.ssh/config that needs no password
+folder = "harness-trips"          # ours there, in the home folder or absolute
+python = "/usr/bin/python3.15"    # the version this harness needs
+uv = ".local/bin/uv"
+checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees
+```
+
+A checkout is known by its folder and not by the address of its remote, which
+anyone can change in a clone. The other machine needs Linux with systemd, a user
+service manager, Git, and a shell that prints nothing by itself. Set its `[room]`
+there. `harness machines` then asks every listed machine as well.
+
 ## What holds a run
 
 Each run is one transient service of your user service manager. Everything it
@@ -125,4 +188,8 @@ Know these limits:
 | `room_settings_invalid` | Correct the named setting in `host.toml`. |
 | `room_pause_unreadable` | Correct the pause file or its folder. |
 | `room_run_unreadable` | A run was started by another version of the harness. Wait for it to end. |
+| `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |
+| `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
+| `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
+| `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell. |
 | `room_place_lost` | Somebody removed the waiting file. Ask again. |
