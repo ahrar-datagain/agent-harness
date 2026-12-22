@@ -7021,16 +7021,26 @@ def evaluate_completion_decision(
             undecided["main_folder"] = _main_folder(ws, files)
         return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
     lies_in = receipts.files_by_repository(ws, files)
+    # The item as the lines about it find it. A refusal leaves it as it is, unless the
+    # caller closes it all the same.
+    closed_item = item if is_closed(item) else {**item, "status": "landed"}
+    left = closed_item if unverified_close else item
     # A commit of a repository the item does not touch cannot close it, and a landing is
     # told so before anything is applied: afterwards the commit is on the line and the
     # item still is not closed. Where one path cannot be placed, nothing is said.
     if lies_in and "" not in lies_in:
+        # Files are recorded on an open item only.
+        record = (
+            ""
+            if is_closed(left)
+            else ", or record the files it changes on the item first: `harness work"
+            f" verify {wid} --files <paths>`"
+        )
         reasons.extend(
             f"landing_repository_unrelated: this item's files lie in"
             f" {', '.join(sorted(lies_in))}, and the commit being judged is of"
             f" {member}, so it cannot close the item. Land it without `--work"
-            f" {wid}`, or record the files it changes on the item first: `harness"
-            f" work verify {wid} --files <paths>`."
+            f" {wid}`{record}."
             for member in sorted(set(subject.landed) - set(lies_in))
         )
 
@@ -7138,10 +7148,6 @@ def evaluate_completion_decision(
     # What a criterion's receipt is: shown as it is, or the matcher's answer about it,
     # which is put in words once it is known whether this decision closes the item.
     receipt_said: dict[str, dict[str, Any] | tuple[str, dict[str, Any]]] = {}
-    # The item as the lines about it find it. A refusal leaves it as it is, unless the
-    # caller closes it all the same.
-    closed_item = item if is_closed(item) else {**item, "status": "landed"}
-    left = closed_item if unverified_close else item
     run_left = _verify_command(ws, left)
     classes = {str(c["code"]): str(c["proof_class"]) for c in req_criteria}
     local_runs: list[str] = []

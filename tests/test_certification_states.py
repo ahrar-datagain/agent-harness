@@ -6786,6 +6786,19 @@ def _follow_what_is_said_about_a_commit(me: _Person) -> None:
     me.follow(line, wid, paths="api/a.txt")
     named = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
     assert named["files"] == ["api/a.txt", "web/b.txt"]
+    # A closed item takes no more files, and neither does one that is being closed
+    # whatever is said here. So that is not offered to them.
+    wid = me.item(["web/b.txt"])
+    landed = _landed(me.ws)
+    closing = _decide(me.cfg, me.ws, wid, now, subject=landed, unverified_close=True)
+    with work.open_db(me.cfg, me.ws, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET status='closed_unverified' WHERE id=?", (wid,)
+        )
+    closed = _decide(me.cfg, me.ws, wid, now, subject=landed)
+    for decided in (closing, closed):
+        line = _one(decided["reasons"], "landing_repository_unrelated")
+        assert line.endswith(f"cannot close the item. Land it without `--work {wid}`.")
 
 
 def _follow_what_the_router_says(me: _Person) -> None:
