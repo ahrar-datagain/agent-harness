@@ -2346,6 +2346,110 @@ def _twins(root: Path) -> str:
     return commit
 
 
+def _a_branch_to_land(group: Path) -> str:
+    """A branch `feat` of the first repository, one commit ahead of its line. Returns the line's commit."""
+    api = group / "api"
+    _git(api, "checkout", "-q", "-b", "feat")
+    (api / "a.txt").write_text("changed on the branch")
+    _git(api, "commit", "-qam", "change")
+    _git(api, "checkout", "-q", "main")
+    return _head(group)
+
+
+def test_a_landing_is_refused_before_it_applies_where_its_commit_cannot_close_the_item(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    line = _a_branch_to_land(group)
+    # The item's files lie in the other repository only.
+    wid = work.start_work(
+        cfg, group, WRITER, title="Elsewhere", offline=True, raw_files=["web/b.txt"]
+    )["item"]["id"]
+    result = land.land_branch(
+        cfg,
+        group,
+        WRITER,
+        "feat",
+        into_ref="main",
+        repo_rel="api",
+        work_id=wid,
+        apply=True,
+    )
+    assert result["verdict"] == "BLOCKED" and not result["applied"]
+    # Nothing was applied: the line is where it was.
+    assert _head(group) == line
+    assert result["reasons"] == [
+        "landing_repository_unrelated: this item's files lie in web, and the commit"
+        " being judged is of api, so it cannot close the item. Land it without"
+        f" `--work {wid}`, or record the files it changes on the item first: `harness"
+        f" work verify {wid} --files <paths>`."
+    ]
+    # An item with a file in each repository, and one that names no files, are judged
+    # as before: this is no reason for either.
+    for files in (BOTH, []):
+        other = work.start_work(
+            cfg, group, LEAD, title=f"Other {len(files)}", offline=True, raw_files=files
+        )["item"]["id"]
+        asked = land.land_branch(
+            cfg, group, LEAD, "feat", into_ref="main", repo_rel="api", work_id=other
+        )
+        assert not [r for r in asked["reasons"] if "landing_repository" in r]
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_landing_whose_item_cannot_be_closed_afterwards_says_first_that_the_commit_is_applied(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    as_json: bool,
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    line = _a_branch_to_land(group)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Landed", offline=True, raw_files=TARGET
+    )["item"]["id"]
+
+    # What a landing can learn only afterwards: where the commit belongs is not clear.
+    def unclear(*_: object, **__: object) -> dict[str, Any]:
+        raise HarnessError(
+            "ambiguous_landed_sha",
+            detail={"landed_sha": "f" * 40, "repositories": "api:docs"},
+        )
+
+    monkeypatch.setattr(work, "land_work", unclear)
+    capsys.readouterr()
+    asked = ["land", "feat", "--repo", "api", "--apply", "--work", wid, *here]
+    assert harness_cli.main([*asked, *(["--json"] if as_json else [])]) == 3
+    said = capsys.readouterr()
+    # The commit is on the line. No error escaped.
+    landed = _head(group)
+    assert landed != line and "Traceback" not in said.err
+    first = (
+        f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api."
+        f" Work {wid} was not closed by it."
+    )
+    remedy = (
+        "More than one of this item's repositories has this commit (api, docs) and none"
+        " has it checked out. Check it out in the repository it landed in and run the"
+        " command again, or close the item as it lies: `harness work done`."
+    )
+    if as_json:
+        told = json.loads(said.out)
+        assert told["ok"] is False and told["applied"] is True
+        assert told["work_update"] == {
+            "ok": False,
+            "work_id": wid,
+            "code": "ambiguous_landed_sha",
+            "not_closed": [first, remedy],
+            "reasons": ["work_not_closed: ambiguous_landed_sha"],
+        }
+    else:
+        # The first line says that the commit is applied. What to do follows.
+        assert said.out.splitlines()[:2] == [first, remedy]
+        assert "  - work_not_closed: ambiguous_landed_sha" in said.out.splitlines()
+
+
 GIT_SILENT = (
     "live_tree_resolution_failed: Git did not answer in time for {repo}, so the commit"
     " that names its tree could not be read. Nothing was decided. Run the command"

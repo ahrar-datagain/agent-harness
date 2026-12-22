@@ -5996,6 +5996,20 @@ def evaluate_completion_decision(
     eff_repo = expected_repo.strip()
     eff_tree = expected_tree_sha.strip()
     eff_repo_trees: Mapping[str, str] | None = allowed_repo_trees
+    if eff_tree and eff_repo and allowed_repo_trees is None:
+        # A landing judges the one repository its commit is in. A commit of a repository
+        # the item does not touch cannot close it, and that is said before anything is
+        # applied: afterwards the commit is on the line and the item still is not closed.
+        own_files = cast(list[str], item.get("files") or [])
+        lies_in = receipts.touched_repos(ws, own_files) if own_files else {}
+        if lies_in and eff_repo not in lies_in:
+            reasons.append(
+                f"landing_repository_unrelated: this item's files lie in"
+                f" {', '.join(sorted(lies_in))}, and the commit being judged is of"
+                f" {eff_repo}, so it cannot close the item. Land it without `--work"
+                f" {wid}`, or record the files it changes on the item first: `harness"
+                f" work verify {wid} --files <paths>`."
+            )
     if not eff_tree:
         try:
             live_r, live_t, live_rt, live_commits = close_subject(

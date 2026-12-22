@@ -1081,22 +1081,40 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         and report["ok"]
         and report["line_source"] == "no_remote"
     ):
-        report["work_update"] = work.land_work(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            landed_sha=report["landed_sha"],
-            allow_cross_thread=True,
-            ruleset=scan.ruleset(ws),
-            require_proof=opts.require_proof,
-            require_walkthrough=opts.require_walkthrough,
-            require_evaluator=opts.require_evaluator,
-            expected_environment=opts.expected_environment,
-            expected_frontend_sha=opts.expected_frontend_sha,
-            expected_backend_sha=opts.expected_backend_sha,
-            expected_deployment_id=opts.expected_deployment_id,
-        )
+        try:
+            report["work_update"] = work.land_work(
+                config,
+                ws,
+                actor,
+                work_id=opts.work_id,
+                landed_sha=report["landed_sha"],
+                allow_cross_thread=True,
+                ruleset=scan.ruleset(ws),
+                require_proof=opts.require_proof,
+                require_walkthrough=opts.require_walkthrough,
+                require_evaluator=opts.require_evaluator,
+                expected_environment=opts.expected_environment,
+                expected_frontend_sha=opts.expected_frontend_sha,
+                expected_backend_sha=opts.expected_backend_sha,
+                expected_deployment_id=opts.expected_deployment_id,
+            )
+        except HarnessError as exc:
+            if exc.code not in ("invalid_landed_sha", "ambiguous_landed_sha"):
+                raise
+            # The commit is applied and the item cannot be closed by it. That is said
+            # first, so nobody applies it again, and then what to do about the item.
+            report["work_update"] = {
+                "ok": False,
+                "work_id": opts.work_id,
+                "code": exc.code,
+                "not_closed": [
+                    f"APPLIED, do not re-apply: commit {report['landed_sha']} is on"
+                    f" the root checkout of {report['repo']}. Work {opts.work_id} was"
+                    " not closed by it.",
+                    work.landing_remedy(exc),
+                ],
+                "reasons": [f"work_not_closed: {exc.code}"],
+            }
         report["ok"] = report["work_update"]["ok"]
         report["reasons"].extend(report["work_update"]["reasons"])
     elif report["applied"] and opts.work_id:
@@ -1151,6 +1169,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         print(json.dumps(report, indent=2))
     else:
         if report["applied"]:
+            for line in report.get("work_update", {}).get("not_closed", []):
+                print(line)
             if opts.work_id and report.get("work_update", {}).get("next_command"):
                 print(
                     f"APPLIED LOCALLY, do not re-apply. Work {opts.work_id} remains open"
