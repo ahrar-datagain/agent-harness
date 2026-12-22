@@ -763,6 +763,35 @@ def test_product_examples_still_stop_keys() -> None:
         assert found(product, 'token = "' + value + '"')
 
 
+def test_mixed_prefixed_sample_with_repeated_characters() -> None:
+    """A fixed draw of mixed(20) with 13 distinct characters, below 3.5 bits."""
+    from harness_core import credential_text
+
+    prefix = "tjp" + "_test"
+    tail = "NMdyn1w3NNiL3iGb33fG"
+    assert len(tail) == 20 and len(set(tail)) == 13
+    value = prefix + tail
+    product = Ruleset.local(classes=PRODUCT)
+    for profile in (STRICT, PRODUCT):
+        assert (1, 1, "token.prefixed") in found(Ruleset.local(classes=profile), value)
+    for user, password in ((value, "x"), ("x", value), (value, value)):
+        sample = f"https://{user}:{password}@localhost/"
+        assert (1, 1, "token.dsn") in found(product, sample)
+    assert any(
+        hit.kind == "prefixed secret" and hit.sure
+        for hit in credential_text.find(value)
+    )
+    for example in (
+        "ParseJsonBody2Quickly",
+        "<enter-your-value-here>",
+        "X" * 20,
+        "aB1x" * 5,
+        "aB1x" * 4 + "x2Q",
+        "aB1x" * 3 + "-" + "aB1x" * 2,
+    ):
+        assert not found(product, prefix + example)
+
+
 @pytest.mark.parametrize("target", ["basic", "service", "localhost", "db.example.net"])
 @pytest.mark.parametrize(
     "dummy", ["x", "password", "token", "none", "null", "postgres"]

@@ -292,6 +292,7 @@ _PREFIXED: Final = re.compile(
 )
 _PREFIX_REVERSED: Final = re.compile(r"[a-z]{2,8}")
 _HEX_KEY: Final = re.compile(r"[0-9a-fA-F]{24,128}")
+_LONG_ALNUM: Final = re.compile(r"[A-Za-z0-9]{20,128}")
 _CAMEL_WORDS: Final = re.compile(r"(?:[A-Z][a-z]++|[0-9]++)++")
 _ANTHROPIC: Final = re.compile(r"s[k]-ant-[A-Za-z0-9_-]{20,255}")
 _OPENAI: Final = re.compile(
@@ -520,7 +521,11 @@ def _find_prefixed(text: str) -> Iterator[Span]:
             yield (start, m.end(), "token.prefixed")
             continue
         if _entropy(tail) < 3.5:
-            continue
+            # A random draw can repeat characters. Keep accepting longer
+            # mixed alphanumerics unless the entire tail repeats a shorter
+            # motif, which matches inside two copies with the ends removed.
+            if not _LONG_ALNUM.fullmatch(tail) or tail in (tail + tail)[1:-1]:
+                continue
         mixed_case = (
             any(c.isdigit() for c in tail)
             and any(c.islower() for c in tail)
@@ -1075,7 +1080,7 @@ _KEY_RULES: Final = (
         ("token.prefixed",),
         _find_prefixed,
         (_PREFIXED, _PREFIX_REVERSED, _HEX_KEY),
-        (_CAMEL_WORDS,),
+        (_CAMEL_WORDS, _LONG_ALNUM),
     ),
     ValueRule(("token.jwt",), _find_jwt, (_JWT_HEADER,), (_JWT_TAIL,)),
 )
