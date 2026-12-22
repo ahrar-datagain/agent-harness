@@ -1419,11 +1419,14 @@ def land_branch(
                 )
                 if not at_source["ok"]:
                     said = [*completion_decision["reasons"], *at_source["reasons"]]
-                    completion_decision = {
-                        **completion_decision,
-                        "ok": False,
-                        "reasons": list(dict.fromkeys(said)),
-                    }
+                    completion_decision = work.without_certification(
+                        {
+                            **completion_decision,
+                            "ok": False,
+                            "reasons": list(dict.fromkeys(said)),
+                        },
+                        ["source_refused: the source itself cannot close the item."],
+                    )
             if migrations["rechain_needed"]:
                 warnings.append(
                     "Re-chaining writes other files, so the tree that will stand on the"

@@ -2866,7 +2866,7 @@ def close_subject(
     files: Sequence[str],
     landed: Mapping[str, str] | str = "",
     *,
-    repo: str = "",
+    repo: str | None = None,
 ) -> CloseSubject:
     """The subject of a close of an item with these files.
 
@@ -2877,6 +2877,19 @@ def close_subject(
     `receipts.workspace_live_repo_trees` reads it.
     """
     ws = workspace.resolve()
+    if repo is not None:
+        # Without this the item would be closed as it lies, and the name not read at all.
+        if not repo.strip():
+            raise LocalRefusal(
+                "landed_repository_unnamed", "`--repo` needs the name of a repository."
+            )
+        if not (landed.strip() if isinstance(landed, str) else landed):
+            raise LocalRefusal(
+                "landed_repository_without_sha",
+                "`--repo` says in which repository a commit landed, and no commit is"
+                f" given for {repo}. Name it with `--sha`.",
+                detail={"repository": repo},
+            )
     try:
         if isinstance(landed, str):
             landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
@@ -2940,7 +2953,7 @@ def _no_such_commit(ref: str, repositories: Iterable[str]) -> LocalRefusal:
 
 
 def _landed_members(
-    ws: Path, files: Sequence[str], landed_sha: str, repo: str = ""
+    ws: Path, files: Sequence[str], landed_sha: str, repo: str | None = None
 ) -> dict[str, str]:
     """The one repository of the item that has the commit with this ID, and its full ID.
 
@@ -2952,7 +2965,7 @@ def _landed_members(
     """
     ref = landed_sha.strip()
     touched = receipts.touched_repos(ws, files)
-    if repo:
+    if repo is not None:
         # Whether the item has a file there is judged with the item, in one place for
         # a landing and for its close (`landing_repository_unrelated`).
         members = {
@@ -2979,7 +2992,7 @@ def _landed_members(
             "ambiguous_landed_sha",
             f"More than one of this item's repositories has this commit"
             f" ({', '.join(sorted(held))}), and nothing says in which one it landed."
-            f" Name it: {' or '.join(f'`--repo {m}`' for m in sorted(held))}.",
+            f" Name it: {' or '.join(f'`{shlex.quote(f"--repo={m}")}`' for m in sorted(held))}.",
             detail={"landed_sha": ref},
         )
     if not found:
@@ -3375,7 +3388,7 @@ def land_work(
     *,
     work_id: str = "",
     landed_sha: str = "",
-    landed_repo: str = "",
+    landed_repo: str | None = None,
     note: str = "",
     transition: str = "",
     release_resources: bool = True,
@@ -3398,7 +3411,7 @@ def land_work(
     """Record landed commit + receipt on Colophon ticket after passing the shared completion decision.
 
     `landed_repo` is the repository the commit landed in, from a caller that landed it.
-    Without it the commit is looked for by its ID. `on_screen` is handed to the decision
+    Where it is None the commit is looked for by its ID. `on_screen` is handed to the decision
     as it is: see `FOR_THE_SCREEN`.
     """
     actor = _identified(actor)

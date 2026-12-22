@@ -975,7 +975,9 @@ def _close_after_apply(
     }
     typed = ["harness", "work", "land", opts.work_id, "--sha", report["landed_sha"]]
     # Another repository of the item can have the same commit.
-    typed += ["--repo", report["repo"], "--workspace", str(ws), "--allow-cross-thread"]
+    # One word: the name of a repository can start with a dash.
+    typed += [f"--repo={report['repo']}", "--workspace", str(ws)]
+    typed += ["--allow-cross-thread"]
     for name, value in asked.items():
         if value:
             option = "env" if name == "expected_environment" else name.replace("_", "-")
@@ -1931,8 +1933,8 @@ def _run_work(
     land_p.add_argument(
         "--repo",
         dest="landed_repo",
-        default="",
-        help="The repository it landed in, where several of the item's have that commit.",
+        default=None,
+        help="With --sha: the repository it landed in, where several of the item's have that commit.",
     )
     land_p.add_argument("--transition", default="")
     land_p.add_argument("--note", default="")
@@ -2620,7 +2622,7 @@ def _run_work(
         }
         if action == "land":
             kwargs["landed_sha"] = opts.landed_sha
-            kwargs["landed_repo"] = opts.landed_repo.strip()
+            kwargs["landed_repo"] = opts.landed_repo
         res = _ticket_call(
             action, as_json, ruleset, lambda: fn(config, ws, actor, **kwargs)
         )

@@ -859,7 +859,7 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     landed = _head(group)
     walk = shlex.join(["harness", "ui", "walkthrough", "--work", wid, *here])
     close = shlex.join(
-        ["harness", "work", "land", wid, "--sha", landed, "--repo", "api", *here]
+        ["harness", "work", "land", wid, "--sha", landed, "--repo=api", *here]
         + ["--allow-cross-thread"]
     )
     assert landed != line and said[:4] == [
@@ -3467,6 +3467,31 @@ def _onto_the_line(group: Path) -> tuple[str, str]:
     return line, receipts.git_tree_sha_for_commit(api, "HEAD") or ""
 
 
+def test_a_landing_refused_for_its_source_is_not_called_certified(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    line, _ = _onto_the_line(group)
+    api, now = group / "api", int(time.time())
+    # The two together are proved and passed. The source alone is rejected.
+    wid = _proved(cfg, group, now)
+    _review(cfg, group, TARGET, now + 1)
+    assert _state(_decide(cfg, group, wid, now + 2)) == "certified"
+    _git(api, "checkout", "-q", "feat")
+    _review(cfg, group, TARGET, now + 3, verdict="fail")
+    _git(api, "checkout", "-q", "main")
+    for apply in (False, True):
+        report = land.land_branch(
+            cfg, group, WRITER, "feat", repo_rel="api", work_id=wid, apply=apply
+        )
+        assert report["verdict"] == "BLOCKED" and _head(group) == line
+        decided = report["completion_decision"]
+        assert not decided["ok"] and not decided["certified_eligible"]
+        assert _state(decided) == "unverified"
+        assert _why(decided)[-1] == (
+            "source_refused: the source itself cannot close the item."
+        )
+
+
 @pytest.mark.parametrize("rejected", ["the result", "the source", "neither"])
 def test_a_landing_is_judged_for_the_tree_it_puts_on_the_root(
     cfg: paths.HarnessPaths, group: Path, rejected: str
@@ -3587,15 +3612,14 @@ def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(
     _git(api, "update-ref", "refs/remotes/origin/main", "main")
     _git(web, "fetch", "-q", str(api), "main")
     words = shlex.split(close)[1:]
-    at = words.index("--repo")
-    assert words[at : at + 2] == ["--repo", "api"]
+    at = words.index("--repo=api")
 
     def refused(*changed: str) -> str:
-        assert harness_cli.main([*words[:at], *changed, *words[at + 2 :]]) == 1
+        assert harness_cli.main([*words[:at], *changed, *words[at + 1 :]]) == 1
         return capsys.readouterr().out
 
     # Without the name nothing is picked, and each way on is a command it takes.
-    assert "Name it: `--repo api` or `--repo web`." in refused()
+    assert "Name it: `--repo=api` or `--repo=web`." in refused()
     unknown = refused("--repo", "docs")
     assert "This folder has no repository docs. It has api, web." in unknown
     # A repository named does not make a branch's name an ID.
@@ -3605,6 +3629,78 @@ def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(
     assert harness_cli.main(shlex.split(close)[1:]) == 0, capsys.readouterr()
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
     assert (item["status"], item["landed_sha"]) == ("landed", landed)
+
+
+def test_a_repository_named_without_a_commit_closes_nothing(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Named", offline=True, raw_files=TARGET
+    )["item"]["id"]
+
+    def kept() -> tuple[list[Any], list[Any]]:
+        with work.open_db(cfg, group) as items, radar.open_db(cfg, group) as claims:
+            assert items is not None and claims is not None
+            return (
+                [tuple(row) for row in items.execute("SELECT * FROM work_items")],
+                [tuple(row) for row in claims.execute("SELECT * FROM claims")],
+            )
+
+    before = kept()
+    assert len(before[0]) == len(before[1]) == 1
+    close = ["work", "land", wid, *here]
+    for typed, code, said in (
+        (["--repo", "missing"], "landed_repository_without_sha", "given for missing."),
+        (["--repo=api", "--sha= "], "landed_repository_without_sha", "with `--sha`."),
+        (["--repo="], "landed_repository_unnamed", "`--repo` needs the name"),
+        (
+            ["--repo", " ", "--sha", _head(group)],
+            "landed_repository_unnamed",
+            "`--repo` needs the name",
+        ),
+    ):
+        capsys.readouterr()
+        assert harness_cli.main([*close, *typed]) == 1, typed
+        shown = capsys.readouterr()
+        assert f"error code={code}" in shown.err and said in shown.out
+        assert kept() == before
+    assert harness_cli.main([*close, "--repo=api", "--sha", _head(group)]) == 0
+    assert kept() != before
+
+
+def test_the_close_that_a_landing_prints_works_for_a_name_with_a_dash(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _a_branch_to_land(group)
+    dashed = (group / "api").rename(group / "-api")
+    _git(dashed, "remote", "add", "origin", str(group / "offline"))
+    _git(dashed, "update-ref", "refs/remotes/origin/main", "main")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Dash", offline=True, raw_files=["-api/a.txt"]
+    )["item"]["id"]
+    typed = ["land", "feat", "--repo=-api", "--apply", "--work", wid, *here, "--json"]
+    capsys.readouterr()
+    assert harness_cli.main(typed) == 3
+    close = json.loads(capsys.readouterr().out)["work_update"]["next_command"]
+    _git(dashed, "update-ref", "refs/remotes/origin/main", "main")
+    assert harness_cli.main(shlex.split(close)[1:]) == 0, capsys.readouterr()
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert (item["status"], item["landed_sha"]) == ("landed", _head(group, "-api"))
+    # Where two repositories have the commit, each name is one word as well.
+    _git(group, "clone", "-q", str(dashed), "two words")
+    with pytest.raises(work.LocalRefusal) as unclear:
+        work.close_subject(
+            group, ["-api/a.txt", "two words/a.txt"], _head(group, "-api")
+        )
+    assert "`--repo=-api` or `'--repo=two words'`." in unclear.value.said
 
 
 def test_a_landing_finds_the_walkthrough_of_an_item_in_two_repositories(
@@ -4050,7 +4146,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     assert "error code=ambiguous_landed_sha" in said.err
     unclear_said = (
         "More than one of this item's repositories has this commit (api, docs), and"
-        " nothing says in which one it landed. Name it: `--repo api` or `--repo docs`."
+        " nothing says in which one it landed. Name it: `--repo=api` or `--repo=docs`."
         f" The item can also be closed as it lies: `harness work done {pair}`."
     )
     assert said.out.strip() == unclear_said
