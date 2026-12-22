@@ -76,11 +76,16 @@ def env(
 
 
 def _an_installation() -> tuple[paths.HarnessPaths, Path]:
-    """A made-up home with a launcher, the prefix it points to, and a code file inside that prefix."""
+    """A made-up home with a launcher, the prefix it points to, and a code file inside that prefix.
+
+    The launcher is what `installation.installed` asks for: a regular file of this user's that it can run,
+    at ``runtime/<prefix>/bin/harness`` under the data folder, with no link below that folder.
+    """
     cfg = paths.resolve()
     prefix = cfg.data / "runtime" / "some-release"
     (prefix / "bin").mkdir(parents=True)
     (prefix / "bin" / "harness").write_text("#!/bin/sh\n", encoding="utf-8")
+    (prefix / "bin" / "harness").chmod(0o755)
     (prefix / "release.json").write_text(
         json.dumps({"installed_revision": REVISION}), encoding="utf-8"
     )
