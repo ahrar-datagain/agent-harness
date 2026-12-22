@@ -6079,6 +6079,11 @@ _PROOF_COUNTS: Final = ("", proof_plan.LOCAL)
 _FAILED_LATER: Final = "failed_later"
 
 
+def _ac(codes: Sequence[str]) -> str:
+    """Criterion codes as one word of a printed command. A code can hold a space."""
+    return f"--ac {shlex.quote(','.join(codes))}"
+
+
 def is_closed(item: Mapping[str, Any]) -> bool:
     """Whether a work item is closed, verified or not."""
     return str(item.get("status", "")) in _TERMINAL_STATUSES
@@ -6129,7 +6134,7 @@ def _verify_again(
     if not is_closed(item) and all(classes[code] == "test" for code in codes):
         return f"`{run}`"
     attach = (
-        f"`{run}`, then `harness work prove {item['id']} --ac {','.join(codes)}"
+        f"`{run}`, then `harness work prove {item['id']} {_ac(codes)}"
         " --receipt <its receipt>`"
     )
     if is_closed(item) and passes:
@@ -6250,7 +6255,7 @@ def _unattached(
         f" {count} other path{'' if count == 1 else 's'} in {rc['repo']}"
         f" {'is' if count == 1 else 'are'} uncommitted, and proof is attached to the"
         f" checkout as it lies. {shown['message']} When {them} committed or gone,"
-        f" attach the receipt: `harness work prove {item['id']} --ac {','.join(codes)}"
+        f" attach the receipt: `harness work prove {item['id']} {_ac(codes)}"
         f" --receipt {rc['receipt_id']}`, or make a new run: {again}."
     )
 
@@ -7438,7 +7443,7 @@ def evaluate_completion_decision(
         f" {'it' if len(rows) == 1 else 'each'} (`harness work waive --revoke"
         f" {rows[0]['waiver_id'] if len(rows) == 1 else '<waiver id>'}`), or have a"
         " thread that has not worked on this item grant a new one (`harness work waive"
-        f" {wid} --ac {code} --reason ...`)."
+        f" {wid} {_ac([code])} --reason ...`)."
         for code, rows in waivers_aside.items()
         if code in still_open
     )

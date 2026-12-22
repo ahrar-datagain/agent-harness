@@ -6464,9 +6464,10 @@ ODD = ["-a.txt", "sub"]
 # The files under that folder, as `harness verify` and as `--files` takes them.
 UNDER = {"files under sub": "sub/b.txt sub/c.txt"}
 LISTED = {"files under sub": "sub/b.txt,sub/c.txt"}
+# A code can hold a space. A command that names it says it as one word.
 TWO = [
     {"code": "AC-1", "text": "Checks pass", "proof_class": "test"},
-    {"code": "AC-2", "text": "Checks pass too", "proof_class": "test"},
+    {"code": "AC 2", "text": "Checks pass too", "proof_class": "test"},
 ]
 
 
@@ -6479,7 +6480,7 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     # single files, so the line says that the files under the folder are to be named.
     wid = me.item(ODD, criteria=TWO)
     first = me.ran([ODD[0], *UNDER["files under sub"].split()])
-    me.prove(wid, first, ["AC-1", "AC-2"])
+    me.prove(wid, first, ["AC-1", "AC 2"])
     me.fails_later(first)
     said = me.types(3, "work", "done", wid, "--keep-resources")
     me.follow(_one(said, "  - AC-1:", "no longer counts"), wid, **LISTED)
@@ -6490,17 +6491,17 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     # Closed. Each criterion that rests on the run is told its own command.
     spec = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)
     me.fails_later(str(spec["item"]["last_receipt_id"]))
-    for code in ("AC-1", "AC-2"):
+    for code, word in (("AC-1", "AC-1"), ("AC 2", "'AC 2'")):
         said = me.types(3, "work", "done", wid, "--keep-resources")
         line = _one(said, f"  - {code}:", "no longer counts")
-        assert f"--ac {code} --receipt" in line
+        assert f"--ac {word} --receipt" in line
         me.follow(line, wid, **UNDER)
     said = me.types(0, "work", "done", wid, "--keep-resources")
 
     # A run that cannot be attached for somebody else's file: to a closed item,
     other = me.ran(["sub/b.txt"])
     note.write_text("theirs\n")
-    said = me.types(1, "work", "prove", wid, "--ac", "AC-1,AC-2", "--receipt", other)
+    said = me.types(1, "work", "prove", wid, "--ac", "AC-1,AC 2", "--receipt", other)
     line = _one(said, "was not attached to")
     note.unlink()
     me.follow(line, wid, **UNDER)
@@ -6533,10 +6534,10 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     note.write_text("theirs\n")
     run = me.ran([ODD[0], *UNDER["files under sub"].split()])
     note.unlink()
-    me.prove(wid, run, ["AC-1", "AC-2"])
+    me.prove(wid, run, ["AC-1", "AC 2"])
     said = me.types(0, "work", "done", wid, "--keep-resources")
     line = _one(said, "  - proof_surroundings_local:")
-    assert "--ac AC-1,AC-2 --receipt" in line
+    assert "--ac 'AC-1,AC 2' --receipt" in line
     # The last command closes it again, and what the line was about is then gone.
     assert f", then `harness work done {wid}` once that is committed" in line
     me.follow(line, wid, **UNDER)
@@ -6546,7 +6547,7 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     # A run of the build from before runs said what they read.
     wid = me.item(ODD, criteria=TWO)
     run = me.ran([ODD[0], *UNDER["files under sub"].split()])
-    me.prove(wid, run, ["AC-1", "AC-2"])
+    me.prove(wid, run, ["AC-1", "AC 2"])
     _as_the_installed_build_ran_it(me.cfg, me.ws, run)
     said = me.types(3, "work", "done", wid, "--keep-resources")
     line = _one(said, "  - AC-1:", "recorded before runs said")
@@ -6684,11 +6685,11 @@ def _follow_what_is_said_about_the_contract(me: _Person) -> None:
 
     # A waiver by a thread that has worked on the item: take it back, and have a
     # thread that has not grant one.
-    wid = me.item(["a.txt"])
+    wid = me.item(["a.txt"], criteria=[{**TWO[1], "text": "Load holds"}])
     with work.open_db(me.cfg, me.ws, write=True) as db:
         db.execute(
             """INSERT INTO proof_waivers(waiver_id,work_id,generation,criterion_code,
-               approved_by,reason,expires_at,created_at) VALUES(?,?,1,'AC-1',?,'r',?,?)""",
+               approved_by,reason,expires_at,created_at) VALUES(?,?,1,'AC 2',?,'r',?,?)""",
             (
                 "wv-old",
                 wid,
