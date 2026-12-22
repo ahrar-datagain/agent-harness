@@ -33,7 +33,8 @@ lines were left out, and whether each file it cites still exists. A note is a da
 check it against the current code and rules before relying on it.
 
 Exit status: 0 done; 1 refused or failed, with one value-free line (`error code=...`) and one sentence saying
-what to do; 2 a usage error; 3 the caller may not read this workspace's project notes. `retire --undo` exits 1
+what to do; 2 a usage error; 3 the caller may not read this workspace's project notes; 75 another process is reading
+the notes for the first time, so ask again in a few seconds. `retire --undo` exits 1
 when it had to leave anything as it was.
 
 ## Where things are
@@ -161,12 +162,21 @@ map_bytes = 2048        # 512 to 20000
 ```
 
 Then `add`, `retire` (and its undo) and `map --write` keep it current: written in one step under the store's
-lock, only when its text differs, with one line on standard error saying so. `find` and `status` never write
-it. The file that was there is copied first, named by its content, to `map-history/`, and `map --restore` puts
-the latest one back. A map someone edited by hand counts as hand-written and is kept the same way. A file saved
-by someone else in the same moment is left as they saved it, and the command says so. A map is never written
-over its budget: the lines that say how to ask fit the smallest budget, and entries are added only while they
-fit. Writing the map reads the cache's list of notes once (three statements at any size).
+lock, only when its text differs, with one line on standard error saying so. `find` and `status` never write it. If
+the map cannot follow, the command says so and does not fail: the note is recorded. A map is never written over its
+budget: the lines that say how to ask fit the smallest budget, and entries are added only while they fit. Writing it
+reads the cache's list of notes once (three statements at any size).
+
+**Nothing anybody wrote is lost.** What stood there is copied to `map-history/` first, named by its content:
+
+- an index kept by hand, as `<sha256>.md`;
+- a map somebody edited, as `<sha256>.map.md`. Claude Code tells its sessions to add a line to `MEMORY.md`, so this
+  happens. The command names the kept file. What such a line says and no note does belongs into a note.
+
+**Going back:** set `generated_map` to `false`, then run `harness memory map --restore`. It returns the last index that
+was kept by hand, never an edited map, and says from which day it is. Notes recorded since are not in it. An edited map
+that stands there is kept first. An index kept by hand since is left alone. A file saved by someone else in the same
+moment is left as they saved it, and the command says so.
 
 `map --write` without the opt-in is refused. A generated map is never edited line by line: where one stands,
 the link upkeep of `add --replaces` and `retire` leaves it to be written again.
@@ -215,6 +225,9 @@ a build, and nothing to a question.
 - No search cache support on this machine (SQLite older than 3.43, or built without FTS5): `find` says so by
   name. The notes are still ordinary files: read the folder `status` names.
 - No Claude folder for the project: `find` and `status` say so and create nothing.
+- Another process is reading the notes for the first time: `find` waits up to five seconds, then gives what it has from
+  other stores, says that the answer is not complete and exits with 75. Later readings are answered from the last
+  finished one. `map` and `retire` act on all notes, so they always wait for the newest reading or exit with 75.
 - A damaged cache is rebuilt from the notes, and the command says it did. A cache from a newer build is left
   alone and refused, never overwritten.
 - The harness missing altogether: nothing in a note or in `MEMORY.md` depends on it. A generated map says how

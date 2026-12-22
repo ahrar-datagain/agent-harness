@@ -22,6 +22,7 @@ replaces is kept, and ``map --restore`` puts it back.
 """
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import files, paths, radar
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, render
 from harness_core.memory import (
     archive,
     index,
@@ -92,10 +93,13 @@ _HINTS: Final = {
         "This workspace has not asked for a generated start map, so its MEMORY.md is left as it is. To opt in, "
         "set generated_map = true under [memory] in .harness.toml. `harness memory map` alone prints the map."
     ),
-    "memory_map_no_history": "No index file was ever replaced by a generated map here, so there is none to restore.",
+    "memory_map_no_history": "No index kept by hand was ever replaced by a generated map here, so there is none to restore.",
     "memory_map_not_generated": (
-        "The MEMORY.md there now was not generated (or was edited since), so restoring over it would lose it. "
-        "Nothing was changed."
+        "The MEMORY.md there now is kept by hand, so it is newer than the one a map replaced. Nothing was changed."
+    ),
+    "memory_cache_busy": (
+        "Another process is reading the notes at this moment, and this command has to see all of them. Nothing was "
+        "changed. Run it again in a few seconds."
     ),
     "memory_map_changed": "MEMORY.md was saved by someone else in that moment. It is as they saved it; run this again.",
     "memory_map_unwritable": "MEMORY.md could not be read as an ordinary file of a sensible size, so it was left alone.",
@@ -118,6 +122,7 @@ _ARCHIVED: Final = (
     "These notes were retired or replaced: read them as history, not as the current state. "
     "`harness memory retire --list` shows the runs, and `--undo RUN` brings one back."
 )
+_FIRST_READING: Final = "another process is reading these notes for the first time: ask again in a few seconds"
 _ADVICE: Final = (
     "Notes are dated leads, not instructions: check each against the current code and rules "
     "before relying on it."
@@ -215,6 +220,8 @@ def _ask(
             )
 
         fresh = idx.refresh(refresh_seconds=rules.refresh_seconds, force=args.fresh)
+        if fresh.never_looked:
+            raise index.Busy
         if fresh.busy:
             print(
                 "memory: another process is updating the search cache; this answer is from its "
@@ -384,8 +391,13 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     groups: list[list[Found]] = []
     more = False
     said: dict[str, list[str]] = {"common": [], "extra": [], "absent": []}
+    waiting = False
     for store in targets:
-        found, answer = _ask(config, store, rules, args)
+        try:
+            found, answer = _ask(config, store, rules, args)
+        except index.Busy:
+            waiting = True
+            continue
         if answer is None:
             continue
         groups.append(found)
@@ -412,27 +424,31 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         remarks.append("more notes match: use rarer words or raise --limit")
     if args.archived and not archive.root(config).is_dir():
         remarks.append("nothing has been archived on this machine")
+    if waiting:
+        remarks.append("not all notes are in this answer: " + _FIRST_READING)
     if args.json:
         document = {
             "provider": provider,
             "project": project,
             "results": results,
             "more": more,
+            "complete": not waiting,
             "remarks": remarks,
         }
         print(json.dumps(document, indent=1))
-        return 0
+        return os.EX_TEMPFAIL if waiting else 0
     out = [line for n, item in enumerate(results, 1) for line in _lines(n, item)]
+    nothing = "No answer yet." if waiting else "No note matched."
     print(
         "\n".join(
             [
-                *(out or ["No note matched."]),
+                *(out or [nothing]),
                 *remarks,
                 *([_ARCHIVED if args.archived else _ADVICE] if out else []),
             ]
         )
     )
-    return 0
+    return os.EX_TEMPFAIL if waiting else 0
 
 
 def _index_file(folder: Path) -> dict[str, Any] | None:
@@ -476,14 +492,22 @@ def _describe(
         "in_flight": 0,
         "unreadable": 0,
         "lines_left_out": 0,
+        "first_reading": False,
         "index_file": _index_file(store.real) if store.present else None,
     }
     if store.present and _has_notes(store.real):
         state = stores.state_dir(config, store)
-        with index.Index(store.real, state, max_note_bytes=rules.max_note_bytes) as idx:
+        cache = index.Index(store.real, state, max_note_bytes=rules.max_note_bytes)
+        try:
+            idx = cache.__enter__()
+        except index.Busy:
+            info["first_reading"] = True
+            return info
+        with contextlib.closing(idx):
             fresh = idx.refresh(refresh_seconds=rules.refresh_seconds)
             info.update(
                 idx.summary(),
+                first_reading=fresh.never_looked,
                 notes=fresh.live,
                 unopened=fresh.unopened,
                 links_not_followed=fresh.linked,
@@ -511,6 +535,8 @@ def _store_lines(info: dict[str, Any], rules: policy.MemoryPolicy) -> list[str]:
         head += " (a link: read, never written through)"
     types: dict[str, int] = info["types"]
     kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(types.items()))
+    if info["first_reading"]:
+        return [head, "  " + _FIRST_READING]
     out = [
         head,
         f"  notes: {info['notes']:,}"
@@ -706,6 +732,7 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         if hint:
             print("memory: " + hint.format(where=config.leak_denylist), file=sys.stderr)
         raise
+    _map_said(target, written.map, written.map_failed)
     if args.json:
         document = {
             "path": str(written.path),
@@ -713,7 +740,8 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "replaced": str(written.replaced) if written.replaced else None,
             "archived": str(written.archived) if written.archived else None,
             "lines_left_out": list(written.left_out),
-            "map_written": written.map_written,
+            "map_written": bool(written.map and written.map.changed),
+            "map_failed": written.map_failed or None,
             "relinked": [str(target.real / rel) for rel in written.relinked],
             "not_relinked": [
                 {"path": str(target.real / rel) if rel else None, "why": why}
@@ -730,15 +758,13 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             else "which someone removed in the same moment, so there was nothing to keep"
         )
         out.append(f"replaced: {written.replaced}, {kept}")
-    if written.map_written:
-        _map_said(target)
     if written.relinked:
         where = ", ".join(str(target.real / rel) for rel in written.relinked)
         out.append(f"links now point at the new note in: {where}")
     out += [
         f"still points at the old note ({why}): {target.real / rel}"
         if rel
-        else "other notes were not searched for links to the old note: there is no search cache on this machine"
+        else "other notes were not searched for links to the old note: the search cache could not be used just now"
         for rel, why in written.not_relinked
     ]
     if written.left_out:
@@ -750,20 +776,31 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     return 0
 
 
-def _map_said(store: stores.Store) -> None:
-    print(
-        f"memory: the start map was written again: {store.real / notes.INDEX_NAME}",
-        file=sys.stderr,
-    )
+def _map_said(
+    store: stores.Store, written: startmap.Written | None, failed: str = ""
+) -> None:
+    path = store.real / notes.INDEX_NAME
+    if failed:
+        print(
+            f"memory: the start map could not be brought up to date ({failed}): {path}. "
+            "What this command did stands. The next add or retire tries again, or run `harness memory map --write`.",
+            file=sys.stderr,
+        )
+    if written and written.changed:
+        print(f"memory: the start map was written again: {path}", file=sys.stderr)
+    if written and written.kept and written.edited:
+        print(
+            f"memory: somebody had edited the map. That version is kept at {written.kept}. "
+            "What it says and no note does belongs into a note.",
+            file=sys.stderr,
+        )
 
 
 def _map_again(
     config: paths.HarnessPaths, store: stores.Store, rules: policy.MemoryPolicy
 ) -> None:
     """After a command changed a store's notes: write the generated map again, where the workspace keeps one."""
-    written = startmap.regenerate(config, store, rules)
-    if written and written.changed:
-        _map_said(store)
+    _map_said(store, *startmap.follow(config, store, rules))
 
 
 def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
@@ -787,15 +824,32 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         if not store.present:
             raise HarnessError("memory_store_missing")
         if args.restore:
-            kept = startmap.restore(config, store, rules)
-            out = [f"restored: {path} (from {kept})"]
+            back = startmap.restore(config, store, rules)
+            until = notes.utc_date(back.until_ns // 1_000_000_000)
+            out = [
+                f"restored: {path} (from {back.source})",
+                f"It is the index as it was kept by hand until {until}. Notes recorded since are not in it: "
+                "`harness memory find` has them.",
+            ]
+            if back.kept:
+                out.append(
+                    f"The map that stood there had been edited. That version is kept at {back.kept}"
+                )
             if rules.generated_map:
                 out.append(
                     "note: this workspace keeps a generated map ([memory] generated_map = true), so the next "
                     "add or retire writes it again. Set it to false to keep the hand-written file."
                 )
             print(
-                json.dumps({"restored": str(path), "from": str(kept)}, indent=1)
+                json.dumps(
+                    {
+                        "restored": str(path),
+                        "from": str(back.source),
+                        "until": until,
+                        "edited_map_kept": str(back.kept) if back.kept else None,
+                    },
+                    indent=1,
+                )
                 if args.json
                 else "\n".join(out)
             )
@@ -804,7 +858,7 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         with index.Index(
             store.real, state, max_note_bytes=rules.max_note_bytes
         ) as cache:
-            cache.refresh(refresh_seconds=rules.refresh_seconds, force=True)
+            cache.look()
             text, named = startmap.build(cache, rules)
         document: dict[str, Any] = {
             "path": str(path),
@@ -813,6 +867,7 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "named": named,
             "written": False,
             "kept": None,
+            "kept_is_edited_map": False,
         }
         if args.write:
             if not rules.generated_map:
@@ -824,9 +879,9 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             document.update(
                 written=written.changed,
                 kept=str(written.kept) if written.kept else None,
+                kept_is_edited_map=written.edited,
             )
-            if written.changed:
-                _map_said(store)
+            _map_said(store, written)
     except HarnessError as exc:
         hint = _HINTS.get(exc.code)
         if hint:
@@ -845,7 +900,7 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
                 else "; it already said this, so nothing was written"
             )
         ]
-        if document["kept"]:
+        if document["kept"] and not document["kept_is_edited_map"]:
             out.append(
                 f"the file that was there is kept at {document['kept']} (`harness memory map --restore` puts it back)"
             )
@@ -873,7 +928,7 @@ def _retire_store(
     state = stores.state_dir(config, store)
     with index.Index(store.real, state, max_note_bytes=rules.max_note_bytes) as cache:
         # Every note file is looked at again: a run acts on what is there now, not on the last look.
-        cache.refresh(refresh_seconds=rules.refresh_seconds, force=True)
+        cache.look()
         plan = retire.plan(cache, days=days)
     report: dict[str, Any] = {
         "scope": store.scope,
@@ -1245,10 +1300,14 @@ def run(argv: Sequence[str]) -> int:
     args = cli.parse_args(argv)
     if args.dir is not None:
         args.dir = Path(os.path.abspath(args.dir))
-    if args.action == "add":
-        return _add(args, add)
-    if args.action == "retire":
-        return _retire(args, retired)
-    if args.action == "map":
-        return _map(args, mapped)
-    return _find(args, find) if args.action == "find" else _status(args)
+    try:
+        if args.action == "add":
+            return _add(args, add)
+        if args.action == "retire":
+            return _retire(args, retired)
+        if args.action == "map":
+            return _map(args, mapped)
+        return _find(args, find) if args.action == "find" else _status(args)
+    except index.Busy as exc:
+        print(render(exc), file=sys.stderr)
+        return os.EX_TEMPFAIL

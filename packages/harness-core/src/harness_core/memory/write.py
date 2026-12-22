@@ -56,8 +56,10 @@ class Written:
     """Where the replaced note is kept. None with ``replaced`` set: someone removed it in the same moment."""
     left_out: tuple[int, ...]
     """Lines of the new note that match a credential pattern and so will not be searchable."""
-    map_written: bool = False
-    """The workspace keeps a generated start map and this call brought it up to date."""
+    map: startmap.Written | None = None
+    """What became of the generated start map, where the workspace keeps one."""
+    map_failed: str = ""
+    """Why the start map is not up to date, as an error code. The note itself is recorded."""
     relinked: tuple[str, ...] = ()
     """Files (paths inside the store) whose links to the replaced note now point at this one."""
     not_relinked: tuple[tuple[str, str], ...] = ()
@@ -204,9 +206,10 @@ def add(
         if not rel:
             if not files.atomic_write(path, data, replace=False):
                 raise _refuse("memory_note_exists")
-            return Written(
-                path, None, None, left_out, _map(config, store, policy, clock)
+            written, failed = startmap.follow(
+                config, store, policy, clock=clock, locked=True
             )
+            return Written(path, None, None, left_out, written, failed)
         former = store.real / rel
         same_name = former == path
         if not same_name and os.path.lexists(path):
@@ -252,7 +255,10 @@ def add(
             except FileNotFoundError:
                 # Someone removed the old note in that moment: the new one stands, and there is nothing to keep.
                 run.record({"op": "abandoned", "to": str(kept)})
-                return Written(path, former, None, left_out)
+                written, failed = startmap.follow(
+                    config, store, policy, clock=clock, locked=True
+                )
+                return Written(path, former, None, left_out, written, failed)
             except OSError:
                 raise HarnessError("memory_archive_failed", paths=[former]) from None
         try:
@@ -281,23 +287,19 @@ def add(
             )
             if not following.searched:
                 done.left.append(("", "not_searched"))
+        written, failed = startmap.follow(
+            config, store, policy, clock=clock, locked=True
+        )
         return Written(
             path,
             former,
             kept,
             left_out,
-            _map(config, store, policy, clock),
+            written,
+            failed,
             tuple(done.files),
             tuple(done.left),
         )
-
-
-def _map(
-    config: paths.HarnessPaths, store: stores.Store, policy: MemoryPolicy, clock: Clock
-) -> bool:
-    """Bring the generated start map up to date, where the workspace keeps one. The caller holds the lock."""
-    written = startmap.regenerate(config, store, policy, clock=clock, locked=True)
-    return bool(written and written.changed)
 
 
 @dataclass(frozen=True)
@@ -337,12 +339,16 @@ def _following(
         with index.Index(
             store.real, state, max_note_bytes=policy.max_note_bytes
         ) as cache:
-            cache.refresh(refresh_seconds=policy.refresh_seconds, force=True)
+            cache.look()
             targets += cache.linkers([Path(rel).name, *sorted(old_names)])
     except HarnessError as exc:
-        if exc.code not in ("memory_search_unsupported", "memory_index_format"):
+        if exc.code not in (
+            "memory_search_unsupported",
+            "memory_index_format",
+            "memory_cache_busy",
+        ):
             raise
-        searched = False  # no cache on this machine: the index file is still brought up to date
+        searched = False  # no cache to ask: the index file is still brought up to date
     return _Following(tuple(targets), fate, searched)
 
 

@@ -3,14 +3,17 @@
 import io
 import json
 import os
+import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import harness_cli
-from harness_core.memory import notes, policy, startmap, stores
+from harness_core import paths
+from harness_core.memory import index, notes, policy, startmap, stores
 
 NOTE = """---
 name: {name}
@@ -901,6 +904,87 @@ def test_map_prints_everywhere_and_is_written_only_where_the_workspace_opted_in(
         assert code == 3 and not out and "Nothing was read or changed." in err
     assert index_file.read_text() == HAND
     capsys.readouterr()
+
+
+def test_going_back_says_from_which_day_the_index_is_and_keeps_an_edited_map(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index_file = world.folder / notes.INDEX_NAME
+    index_file.write_text(HAND)
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    assert run(capsys, "map", "--write")[0] == 0
+    today = notes.utc_date(int(time.time()))
+    edited = index_file.read_text() + "- [My topic](my-topic.md) — added by a session\n"
+    index_file.write_text(edited)
+    code, _, err = run(capsys, *ADD, "Keep the pool at 20")
+    assert code == 0 and "somebody had edited the map. That version is kept at " in err
+    index_file.write_text(edited)
+    code, out, _ = run(capsys, "map", "--restore", "--json")
+    back = json.loads(out)
+    assert code == 0 and index_file.read_text() == HAND
+    assert back["until"] == today and Path(back["from"]).read_text() == HAND
+    assert Path(back["edited_map_kept"]).read_text() == edited
+    code, out, _ = run(capsys, "map", "--restore")
+    assert code == 0 and f"kept by hand until {today}" in out
+    assert "Notes recorded since are not in it" in out
+
+
+def test_a_map_that_cannot_follow_is_said_and_fails_nothing(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    index_file = world.folder / notes.INDEX_NAME
+    index_file.symlink_to(world.home / "elsewhere.md")
+    code, out, err = run(capsys, *ADD, "Keep the pool at 20", "--json")
+    assert code == 0 and json.loads(out)["map_failed"] == "memory_map_unwritable"
+    assert "could not be brought up to date (memory_map_unwritable)" in err
+    assert "What this command did stands." in err
+    old = aged(world, "migration-status", 100, kind="project")
+    code, out, err = run(capsys, "retire", "--apply")
+    # Both old status notes went: the note just recorded is newer by years.
+    assert code == 0 and not old.exists() and "moved 2 of 2 chosen" in out
+    assert "could not be brought up to date" in err
+
+
+def test_while_the_notes_are_read_for_the_first_time_nobody_hears_that_there_are_none(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    config = paths.resolve({"HOME": str(world.home)})
+    (store,), _ = stores.project_stores(
+        config, world.checkout, policy.MemoryPolicy(), env={}
+    )
+    state = stores.state_dir(config, store)
+    asked = (("find", "cache"), ("find", "cache", "--json"))
+    # First while the other process makes the file, then while it reads the notes into it.
+    for made in (False, True):
+        with index.Index(store.real, state, max_note_bytes=4096) as other:
+            holder = sqlite3.connect(other.path, isolation_level=None)
+            if not made:
+                holder.execute("PRAGMA user_version=0")
+            holder.execute("BEGIN IMMEDIATE")
+            try:
+                for argv in asked:
+                    code, out, _ = run(capsys, *argv)
+                    assert code == 75 and "for the first time" in out
+                    assert "No note matched" not in out
+                    assert "--json" not in argv or not json.loads(out)["complete"]
+                code, out, _ = run(capsys, "status")
+                assert code == 0 and "for the first time" in out
+                # What acts on all notes does not act on some of them.
+                for argv in (("map",), ("map", "--write"), ("retire", "--apply")):
+                    code, _, err = run(capsys, *argv)
+                    assert code == 75 and "memory_cache_busy" in err
+            finally:
+                holder.execute("ROLLBACK")
+                if not made:
+                    holder.execute(f"PRAGMA user_version={index.FORMAT}")
+                holder.close()
+    code, out, _ = run(capsys, "find", "cache", "--json")
+    assert (
+        code == 0 and json.loads(out)["complete"] is True and json.loads(out)["results"]
+    )
 
 
 def test_where_the_map_is_generated_retire_and_undo_write_it_again_instead_of_editing_it(

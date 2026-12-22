@@ -146,6 +146,11 @@ class Freshness:
     busy: bool = False
     """Another process was updating the cache, so this answer comes from its last finished look."""
 
+    @property
+    def never_looked(self) -> bool:
+        """That other process is reading the notes for the first time, so there is no answer yet."""
+        return self.busy and not self.checked_at
+
 
 @dataclass(frozen=True)
 class Hit:
@@ -180,6 +185,13 @@ class Answer:
     """In no note at all."""
     newest: bool
     """Every word was common, so these are simply the newest notes."""
+
+
+class Busy(HarnessError):
+    """Another process holds the cache, and what its last look saw is not enough here. Ask again in a few seconds."""
+
+    def __init__(self) -> None:
+        super().__init__("memory_cache_busy")
 
 
 def _rule_stamp() -> str:
@@ -246,6 +258,9 @@ class Index:
         return self
 
     def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
         self._db.close()
 
     def _open(self) -> sqlite3.Connection:
@@ -274,7 +289,15 @@ class Index:
             db.execute("PRAGMA synchronous=NORMAL")
             version = cast(int, db.execute("PRAGMA user_version").fetchone()[0])
             if version == 0:
-                db.executescript(_DDL)
+                try:
+                    db.executescript(_DDL)
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                        raise
+                    # Another process makes it at this moment. Once it has, there is nothing left to do here.
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                    if version != FORMAT:
+                        raise Busy from None
             elif version != FORMAT:
                 raise HarnessError(
                     "memory_index_format", detail={"found": version, "expected": FORMAT}
@@ -323,6 +346,14 @@ class Index:
                 self._run("ROLLBACK")
             raise
         return result
+
+    def look(self) -> Freshness:
+        """A full look, for a command that acts on what is there now. Refused while another process holds the cache:
+        what its last look saw is good enough for an answer and not for a change."""
+        fresh = self.refresh(refresh_seconds=0, force=True)
+        if fresh.busy:
+            raise Busy
+        return fresh
 
     def _unchanged(self, meta: dict[str, str], now: int, refresh_seconds: int) -> bool:
         seen = cast(dict[str, int], json.loads(meta.get("dirs", "{}")))
