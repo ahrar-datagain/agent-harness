@@ -1054,3 +1054,57 @@ def test_a_take_that_was_undone_stays_a_persons_own_through_the_next_release(
     code, rows = doctor(capsys, "doctor", "--fix")
     assert code == 3 and row(rows, "Antigravity / second")["state"] == "you"
     assert live.stat().st_ino == first and (live / "SKILL.md").read_text() == text
+
+
+@pytest.mark.parametrize("text", ["absolute", "relative"])
+@pytest.mark.parametrize("gone", ["skill", "entry", "checkout"])
+def test_an_undo_never_puts_a_link_to_nothing_in_the_place_of_a_readable_skill(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], gone: str, text: str
+) -> None:
+    """A removed worktree, or a branch without the skill, must not take it away from an agent that reads the release."""
+    agent(home, "claude")
+    folder = folders(home)["claude"]
+    link, only = folder / "second", ("--home", f"claude={folder}", "--skill", "second")
+    checkout = home / "checkout"
+    shutil.copytree(tmp_path / "checkout", checkout)
+    if text == "relative":
+        # A person's own link: its text counts from the folder it stands in.
+        folder.mkdir(parents=True)
+        link.symlink_to("../../checkout/skills/second")
+    else:
+        link.parent.mkdir(parents=True)
+        link.symlink_to(checkout / "skills/second")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "move", "--take", *only)[0] == 0
+    first = os.readlink(link)
+
+    lost = {
+        "skill": checkout / "skills/second",
+        "entry": checkout / "skills/second/SKILL.md",
+        "checkout": checkout,
+    }[gone]
+    aside = home / "aside"
+    lost.rename(aside)
+    before = surface(folder, *state_folders()[:2])
+    for more in (["--dry-run"], []):
+        code, out, _ = run(capsys, "skills", "move", "--undo", *only, *more)
+        assert code == 3 and "[skill_undo_unreadable]" in out
+        assert "$HOME/checkout/skills/second/SKILL.md is gone" in out or (
+            text == "relative" and "checkout/skills/second/SKILL.md is gone" in out
+        )
+        assert "--undo" in out and "--close" in out
+        assert surface(folder, *state_folders()[:2]) == before
+        assert "Text of the installed release." in (link / "SKILL.md").read_text()
+    code, out, _ = run(capsys, "skills", "move", "--undo", *only, "--json")
+    (step,) = json.loads(out)["steps"]
+    assert code == 3 and step["lost"].endswith("checkout/skills/second/SKILL.md")
+
+    # The first of the two steps the line names.
+    aside.rename(lost)
+    assert run(capsys, "skills", "move", "--undo", *only)[0] == 0
+    assert os.readlink(link) != first and (link / "SKILL.md").is_file()
+    # And the other one.
+    assert run(capsys, "skills", "move", "--take", *only)[0] == 0
+    lost.rename(aside)
+    assert run(capsys, "skills", "move", "--close", *only)[0] == 0
+    assert "Text of the installed release." in (link / "SKILL.md").read_text()

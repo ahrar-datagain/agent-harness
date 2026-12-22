@@ -26,6 +26,7 @@ what a run did is what the listing after it shows.
 """
 
 import os
+import stat
 from collections.abc import Callable, Collection, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -117,6 +118,8 @@ class Step:
     found: Found | None = None
     # Where the folder is that this step took out of its place or that a close leaves behind.
     backup: Path | None = None
+    # The file that is not there, for a link that would lead to nothing if it came back.
+    lost: Path | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -197,6 +200,8 @@ class _Facts:
     out: Out | None
     # Why what stands there could not be kept for a way back, so nobody can take it here.
     odd: str | None
+    # The file an agent could not read if what a move displaced came back now.
+    lost: Path | None = None
 
     @property
     def writer(self) -> placements.Writer:
@@ -228,6 +233,7 @@ class _Facts:
             else "skill_take_owner"
             if obj.owner_uid not in (0, os.geteuid())
             else None,
+            _lost(dest, new) if now == "open" else None,
         )
 
     @classmethod
@@ -242,6 +248,7 @@ class _Facts:
             new is not None and new.release_id == pin,
             _way_out(dest, present, new) if row.move == "conflict" else None,
             "skill_take_type" if row.kind == "other" else None,
+            _lost(dest, new) if row.move == "open" else None,
         )
 
 
@@ -253,6 +260,29 @@ def _way_out(dest: Destination, present: bool, new: Receipt | None) -> Out:
     if install.kept(dest, new) != "displaced":
         return "drop"
     return "blocked" if present else "back"
+
+
+def _lost(dest: Destination, new: Receipt | None) -> Path | None:
+    """The skill's entry file, where the link that an undo would put back does not lead to one.
+
+    The system is asked from the folder the link would stand in, so a relative
+    text counts from there. None for a folder: it holds its files itself.
+    """
+    old = new.pending.old if new is not None and new.pending is not None else None
+    if old is None or old.target is None:
+        return None
+    entry = Path(old.target) / "SKILL.md"
+    with tree.directory(dest.path.parent) as parent:
+        try:
+            fd = os.open(entry, os.O_RDONLY | os.O_NONBLOCK, dir_fd=parent)
+        except OSError:
+            return dest.path.parent / entry
+        try:
+            return (
+                None if stat.S_ISREG(os.fstat(fd).st_mode) else dest.path.parent / entry
+            )
+        finally:
+            os.close(fd)
 
 
 def _decide(
@@ -284,6 +314,8 @@ def _decide(
     if now == "none":
         return None
     if direction == "undo":
+        if facts.lost is not None:
+            return False, "skill_undo_unreadable"
         if now in ("stopped", "open", "undoing") or facts.out in ("back", "drop"):
             return True, None
         return (
@@ -372,7 +404,8 @@ class _Run:
                 return None
             go, reason = decision
             if not go:
-                return _step(row, "refused" if reason else "none", reason, facts.now)
+                step = _step(row, "refused" if reason else "none", reason, facts.now)
+                return replace(step, lost=_named(reason, facts))
             if direction == "move":
                 found = self.about(row, folder, obj) if self.taken(facts) else None
                 self.forward(new_dest, obj, new, name, taken=found is not None)
@@ -555,6 +588,10 @@ def _step(
     )
 
 
+def _named(reason: str | None, facts: _Facts) -> Path | None:
+    return facts.lost if reason == "skill_undo_unreadable" else None
+
+
 def _code(failure: OSError | HarnessError) -> str:
     return failure.code if isinstance(failure, HarnessError) else "skill_io_error"
 
@@ -695,7 +732,8 @@ def run(
                 # Said before anything about its record: no option could move it.
                 steps.append(_step(row, "refused", "skill_not_shipped"))
             elif not go:
-                steps.append(_step(row, "refused" if reason else "none", reason))
+                step = _step(row, "refused" if reason else "none", reason)
+                steps.append(replace(step, lost=_named(reason, facts)))
             elif not write:
                 # What a person would give up, or what a close would leave behind.
                 found = (

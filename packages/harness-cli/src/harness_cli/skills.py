@@ -404,6 +404,10 @@ _UNMOVED: dict[str, tuple[str, str]] = {
         "left as it is. Its move is closed or being closed, so there is no way back.",
         "Finish with {close}.",
     ),
+    "skill_undo_unreadable": (
+        "left as it is. The link that would come back leads to no skill an agent can read: {lost} is gone or cannot be read.",
+        "Put that back and run {undo} again, or stay with the installed release: {close}.",
+    ),
     "skill_move_blocked": (
         "left as it is. Something else stands where the link or folder belongs that its move still keeps.",
         "Move that out of the agent's skills folder, then run {undo}.",
@@ -2271,6 +2275,7 @@ def _move(args: argparse.Namespace) -> int:
                     "found": step.found.to_dict(shown.path, scanner.display)
                     if step.found
                     else None,
+                    "lost": shown.path(step.lost) if step.lost else None,
                     "backup": kept_place(step.backup, scanner.display)
                     if step.backup
                     else None,
@@ -2302,6 +2307,7 @@ def _move(args: argparse.Namespace) -> int:
                     step,
                     direction,
                     _ways(homes[step.home], scanner.display, step.skill),
+                    shown.path(step.lost) if step.lost else "",
                 )
                 + (f" {_found_words(step, step.found, shown)}" if step.found else "")
                 + kept_words([step.backup] if step.backup else [], scanner.display)
@@ -2330,12 +2336,13 @@ def _move(args: argparse.Namespace) -> int:
 
 
 def _step_words(
-    step: move.Step, direction: move.Direction, ways: Mapping[str, str]
+    step: move.Step, direction: move.Direction, ways: Mapping[str, str], lost: str
 ) -> str:
     """What a move did or would do to one placement, and for one it left, the step that settles it."""
     if step.action in ("refused", "failed") and step.reason in _UNMOVED:
         what, fix = _UNMOVED[step.reason]
-        return f"{what} {fix.format(**ways)} [{step.reason}]"
+        words = {**ways, "lost": lost}
+        return f"{what.format(**words)} {fix.format(**words)} [{step.reason}]"
     if step.action in ("refused", "failed"):
         what, fix, code = link_refusal(
             step.reason,
