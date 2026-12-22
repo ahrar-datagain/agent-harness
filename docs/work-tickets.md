@@ -18,12 +18,23 @@ none of them can reach a real ticket by accident. Such a build says so wherever 
 offline, and `harness doctor` prints the one line that allows real tickets on purpose:
 
 ```
-export HARNESS_COLOPHON_BIN="$(command -v colophon)"
+HARNESS_COLOPHON_BIN="$(sh -c 'command -v colophon || { echo "colophon is not on the path" >&2; false; }')" && export HARNESS_COLOPHON_BIN
 ```
 
+The line names the program by its place on the path. When `colophon` is not on the path it says so, fails
+and exports nothing; an alias or a shell function of that name is never taken for the program.
+
 The installed release under a home that is not the user's finds no launcher there and needs the same line.
-The repository's tests add one check of their own (the root `conftest.py`): a test that would run a ticket
-program outside the test run's temporary folders fails at that call.
+Which build a process is, it works out once and keeps: a process that was running before an installation
+existed, or across an upgrade, keeps its answer until it ends. Only the launcher and its prefix are asked,
+not the release record, and an answer that could not be worked out, because a launcher is there and cannot be
+read, is not kept: the next call asks again. Where no program is found, every ticket call
+says why: `colophon_not_installed` with `reason=program_not_named` and the variable's name, or with
+`reason=not_on_path` in the installed release.
+
+The repository's tests add one check of their own (the root `conftest.py`). Whatever `HARNESS_COLOPHON_BIN`
+held in the shell that started the tests is not passed on to a test, and a test that would run a ticket
+program outside the folder pytest made for the run fails at that call.
 
 ## What a create can carry
 

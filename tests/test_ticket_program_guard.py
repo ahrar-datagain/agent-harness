@@ -13,12 +13,14 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from harness_cli import onboarding
-from harness_core import colophon_tickets, installation, paths, radar, work
+from harness_core import colophon_tickets, installation, paths, radar, ui_proof, work
+from harness_core.errors import HarnessError
 
 Env = tuple[paths.HarnessPaths, Path, radar.Actor, Path]
 REVISION = "a" * 40
@@ -110,6 +112,79 @@ def test_code_inside_the_launchers_prefix_is_the_installed_release(env: Env) -> 
     assert (
         installation.runs_from_installed(cfg, Path(colophon_tickets.__file__)) is False
     )
+
+
+def _record_in_state(prefix: Path, state: str) -> None:
+    """Leave the release record of an installation in one of the states a real one can be found in."""
+    record = prefix / "release.json"
+    if state == "missing":
+        record.unlink()
+    elif state == "a_value_that_is_no_revision":
+        record.write_text(json.dumps({"installed_revision": "soon"}), encoding="utf-8")
+    elif state == "not_json":
+        record.write_text("{ half a record", encoding="utf-8")
+    elif state == "closed_to_its_owner":
+        record.chmod(0o000)
+    else:
+        assert state == "a_link"
+        elsewhere = prefix.parent.parent.parent / "kept-elsewhere.json"
+        record.rename(elsewhere)
+        record.symlink_to(elsewhere)
+
+
+# What `installed` answers for each state of the record, as it did before the launcher's step was given a
+# function of its own: the skills inventory reads these, and they have not moved.
+RECORD_STATES = {
+    "missing": "installed_revision_unavailable",
+    "a_value_that_is_no_revision": "installed_revision_unavailable",
+    "not_json": "runtime_unreadable",
+    "closed_to_its_owner": "runtime_unreadable",
+    "a_link": "runtime_unreadable",
+}
+
+
+@pytest.mark.parametrize("state", RECORD_STATES)
+def test_the_release_record_is_not_asked_whether_code_is_the_installed_release(
+    env: Env, state: str
+) -> None:
+    _cfg, _ws, _actor, _calls = env
+    if state == "closed_to_its_owner" and os.geteuid() == 0:
+        pytest.skip("nothing is closed to root")
+    cfg, inside = _an_installation()
+    prefix = cfg.data / "runtime" / "some-release"
+    _record_in_state(prefix, state)
+    # The launcher and its prefix say which code is installed. A record nobody can read names no
+    # revision, and takes nothing away from the installation being one.
+    assert installation.runs_from_installed(cfg, inside) is True
+    assert (
+        installation.runs_from_installed(cfg, Path(colophon_tickets.__file__)) is False
+    )
+    found = installation.installed(cfg)
+    assert (found.revision, found.reason) == (None, RECORD_STATES[state])
+    assert found.prefix == (
+        prefix.resolve() if found.reason == "installed_revision_unavailable" else None
+    )
+
+
+def test_a_launcher_that_cannot_be_read_gives_no_answer_and_none_is_kept(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cfg, _ws, _actor, _calls = env
+    if os.geteuid() == 0:
+        pytest.skip("nothing is closed to root")
+    cfg, inside = _an_installation()
+    monkeypatch.setattr(colophon_tickets, "_CODE", inside)
+    runtime = cfg.data / "runtime"
+    runtime.chmod(0o000)
+    try:
+        # Not "no": nobody can tell. The program is not looked for, and the question stays open.
+        assert installation.runs_from_installed(cfg, inside) is None
+        assert colophon_tickets.resolve_binary() is None
+    finally:
+        runtime.chmod(0o755)
+    assert installation.runs_from_installed(cfg, inside) is True
+    found = colophon_tickets.resolve_binary()
+    assert found is not None and Path(found).name == "colophon"
 
 
 def test_without_a_launcher_no_code_is_the_installed_release(env: Env) -> None:
@@ -220,8 +295,107 @@ def test_the_doctor_gives_the_line_that_names_the_program(env: Env) -> None:
         if check.code == "workspace.colophon"
     ]
     assert "not the installed release" in ticket_check.message
-    assert ticket_check.next == 'export HARNESS_COLOPHON_BIN="$(command -v colophon)"'
+    assert ticket_check.next == colophon_tickets.NAME_THE_PROGRAM
     assert not calls.exists()
+
+
+# What the shell holds after the printed line has run: its status, the value, and whether it was exported.
+AFTERWARDS = (
+    '\nstatus=$?\nprintf "%s|%s|" "$status" "$HARNESS_COLOPHON_BIN"\n'
+    'env | grep -c "^HARNESS_COLOPHON_BIN=" || true\n'
+)
+
+
+def _typed(shell: str, before: str, path: str) -> tuple[list[str], str]:
+    """Run the line the doctor prints in a shell, as a person pastes it. What it left, and what it said."""
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} on this machine")
+    ran = subprocess.run(
+        [shell, "-c", before + colophon_tickets.NAME_THE_PROGRAM + AFTERWARDS],
+        env={"PATH": path},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return ran.stdout.strip().split("|"), ran.stderr
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_the_line_the_doctor_gives_names_the_program_or_fails_out_loud(
+    tmp_path: Path, shell: str
+) -> None:
+    folder = tmp_path / "on-the-path"
+    folder.mkdir()
+    program = folder / "colophon"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    system = "/usr/bin:/bin"
+
+    # The program is on the path: it is named by its path, and exported.
+    left, said = _typed(shell, "", f"{folder}:{system}")
+    assert left == ["0", str(program), "1"] and said == ""
+
+    # It is not: the line says so, fails, and exports nothing. Running it again changes nothing.
+    left, said = _typed(shell, "", system)
+    assert left == ["1", "", "0"]
+    assert "colophon is not on the path" in said
+
+
+def test_the_line_the_doctor_gives_never_exports_an_alias(tmp_path: Path) -> None:
+    folder = tmp_path / "on-the-path"
+    folder.mkdir()
+    program = folder / "colophon"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    system = "/usr/bin:/bin"
+    alias = "shopt -s expand_aliases\nalias colophon='echo not-a-program'\n"
+
+    # An alias is the person's shorthand, not a program the harness can run. With the program on the
+    # path as well, the program is named; with the alias alone, nothing is.
+    left, said = _typed("bash", alias, f"{folder}:{system}")
+    assert left == ["0", str(program), "1"] and said == ""
+    left, said = _typed("bash", alias, system)
+    assert left == ["1", "", "0"]
+    assert "colophon is not on the path" in said
+
+
+# ---- Every place that finds no program says why
+
+
+def test_a_ticket_call_with_no_program_says_why(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, calls = env
+    not_named = {"reason": "program_not_named", "name_it_with": "HARNESS_COLOPHON_BIN"}
+    with pytest.raises(HarnessError) as caught:
+        colophon_tickets.list_sites()
+    assert (caught.value.code, caught.value.detail) == (
+        "colophon_not_installed",
+        not_named,
+    )
+    # The visual proof reads a design spec's address by its name, with a ticket call of its own.
+    with pytest.raises(HarnessError) as caught:
+        ui_proof.capture_visual_proof(
+            cfg,
+            ws,
+            actor,
+            routes_list=["/"],
+            base_url="http://127.0.0.1:1",
+            spec_slug="some-spec",
+        )
+    assert (caught.value.code, caught.value.detail) == (
+        "colophon_not_installed",
+        not_named,
+    )
+    assert not calls.exists()
+
+    # The installed release looks on the path, so there the reason is that nothing is on it.
+    _installed_cfg, inside = _an_installation()
+    monkeypatch.setattr(colophon_tickets, "_CODE", inside)
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(HarnessError) as caught:
+        colophon_tickets.list_sites()
+    assert caught.value.detail == {"reason": "not_on_path"}
 
 
 # ---- What it costs
@@ -232,13 +406,15 @@ def test_the_answer_is_worked_out_once_for_a_process_and_never_when_a_program_is
 ) -> None:
     _cfg, _ws, _actor, _calls = env
     looked: list[Path] = []
-    real = installation.installed
+    real = installation.launcher_prefix
 
-    def counted(config: paths.HarnessPaths) -> installation.Installation:
+    def counted(
+        config: paths.HarnessPaths,
+    ) -> tuple[Path | None, Path | None, str | None]:
         looked.append(config.home)
         return real(config)
 
-    monkeypatch.setattr(installation, "installed", counted)
+    monkeypatch.setattr(installation, "launcher_prefix", counted)
     # A home no earlier test in this process has asked about.
     for _ in range(10):
         assert colophon_tickets.resolve_binary() is None
@@ -250,6 +426,46 @@ def test_the_answer_is_worked_out_once_for_a_process_and_never_when_a_program_is
     for _ in range(10):
         assert colophon_tickets.resolve_binary() == named
     assert len(looked) == 1
+
+
+UNRELATED_FOLDERS = (
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+)
+
+
+@pytest.mark.parametrize("unrelated", UNRELATED_FOLDERS)
+def test_only_the_home_and_the_data_folder_decide_which_code_is_installed(
+    env: Env, monkeypatch: pytest.MonkeyPatch, unrelated: str
+) -> None:
+    _cfg, _ws, _actor, _calls = env
+    _installed_cfg, inside = _an_installation()
+    monkeypatch.setattr(colophon_tickets, "_CODE", inside)
+    right = os.environ.get(unrelated)
+    # The launcher is under the home and the installation under the data folder. A setting for any other
+    # folder plays no part, also when it is wrong at the first time of asking.
+    monkeypatch.setenv(unrelated, "relative/and-wrong")
+    found = colophon_tickets.resolve_binary()
+    assert found is not None and Path(found).name == "colophon"
+    if right is None:
+        monkeypatch.delenv(unrelated)
+    else:
+        monkeypatch.setenv(unrelated, right)
+    assert colophon_tickets.resolve_binary() == found
+
+
+def test_a_process_keeps_its_answer_until_it_ends(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, _ws, _actor, _calls = env
+    code = cfg.data / "runtime" / "some-release" / "lib" / "harness_core" / "x.py"
+    monkeypatch.setattr(colophon_tickets, "_CODE", code)
+    assert colophon_tickets.resolve_binary() is None
+    # A limit, stated in the docs: an installation made while a process runs is seen by the next process.
+    _an_installation()
+    assert colophon_tickets.resolve_binary() is None
 
 
 # ---- The suite's own guard
@@ -267,6 +483,13 @@ def test_a_test_that_reaches_a_program_outside_its_own_folders_fails(
     with pytest.raises(pytest.fail.Exception) as caught:
         colophon_tickets.resolve_binary(somebodys)
     assert "outside" in str(caught.value)
+    # The system's temporary folder is everybody's: only the folder pytest made for this run is its own.
+    with tempfile.TemporaryDirectory() as elsewhere:
+        program = Path(elsewhere) / "program"
+        program.write_text("#!/bin/sh\n", encoding="utf-8")
+        program.chmod(0o755)
+        with pytest.raises(pytest.fail.Exception):
+            colophon_tickets.resolve_binary(str(program))
     # A program that cannot be run at all is nobody's: there is nothing to reach.
     assert colophon_tickets.resolve_binary("/no/such/program") == "/no/such/program"
 
@@ -274,14 +497,37 @@ def test_a_test_that_reaches_a_program_outside_its_own_folders_fails(
 def test_a_program_named_for_the_whole_shell_is_not_passed_on_to_a_test(
     tmp_path: Path,
 ) -> None:
-    # Seen from inside a second run of this very test, started with somebody's program named in its
-    # environment: the name is gone before the test starts, for it and for whatever it would start.
-    if os.environ.get("GUARD_SECOND_RUN") == "1":
+    # Seen from inside a second run of this very test, started with a value in its environment: whatever
+    # was named outside the run's own folders is gone before the test starts, for it and for whatever
+    # it would start. A test never depends on the shell that started the run.
+    expected = os.environ.get("GUARD_SECOND_RUN")
+    if expected == "gone":
         assert "HARNESS_COLOPHON_BIN" not in os.environ
         assert colophon_tickets.resolve_binary() is None
         return
+    if expected is not None:
+        assert os.environ.get("HARNESS_COLOPHON_BIN") == expected
+        assert colophon_tickets.resolve_binary() == expected
+        return
     somebodys = shutil.which("sh")
     assert somebodys is not None
+    inherited = {
+        "somebodys_program": somebodys,
+        "the_same_with_spaces_around_it": f"  {somebodys}  ",
+        "a_path_that_does_not_exist": "/nonexistent/named-by-the-caller",
+        "nothing_but_spaces": "   ",
+        "a_bare_name": "colophon",
+    }
+    for case, (name, value) in enumerate(inherited.items()):
+        _second_run(tmp_path / f"second-{case}", value, "gone", name)
+    # What lies under the run's own folder is the run's own, and is passed on as it is.
+    own = tmp_path / "second-own"
+    _second_run(
+        own, str(own / "a-stand-in"), str(own / "a-stand-in"), "under_the_runs_folder"
+    )
+
+
+def _second_run(base: Path, value: str, expected: str, name: str) -> None:
     second = subprocess.run(
         [
             sys.executable,
@@ -290,17 +536,18 @@ def test_a_program_named_for_the_whole_shell_is_not_passed_on_to_a_test(
             "-q",
             "-p",
             "no:cacheprovider",
+            f"--basetemp={base}",
             f"{__file__}::test_a_program_named_for_the_whole_shell_is_not_passed_on_to_a_test",
         ],
         env={
             **os.environ,
-            "HARNESS_COLOPHON_BIN": somebodys,
-            "GUARD_SECOND_RUN": "1",
+            "HARNESS_COLOPHON_BIN": value,
+            "GUARD_SECOND_RUN": expected,
         },
         cwd=Path(__file__).parent.parent,
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=180,
     )
-    assert second.returncode == 0, second.stdout[-600:]
-    assert "1 passed" in second.stdout
+    assert second.returncode == 0, (name, second.stdout[-600:])
+    assert "1 passed" in second.stdout, name

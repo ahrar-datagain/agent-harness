@@ -63,64 +63,94 @@ def _is_the_folder(written: Path, anchor: Path) -> bool:
     return (seen.st_dev, seen.st_ino) == (found.st_dev, found.st_ino)
 
 
-def installed(config: paths.HarnessPaths) -> Installation:
-    """Follow the user's launcher to its prefix and read the release record there.
+def launcher_prefix(
+    config: paths.HarnessPaths,
+) -> tuple[Path | None, Path | None, str | None]:
+    """Follow the user's launcher to its prefix: ``(prefix, data folder, None)``, or why there is none.
 
-    The data folder is the anchor, resolved once. Below it nothing is reached
-    through a link: the launcher must really be ``runtime/<prefix>/bin/harness``
-    there, a regular file this user can run, and the record is read through
-    folder handles opened from the anchor. The prefix keeps its name across
-    upgrades because hook registrations point into it, so only the record names
-    the revision. Opens nothing for writing.
+    The data folder is the anchor, resolved once and handed on. Below it nothing
+    is reached through a link: the launcher must really be
+    ``runtime/<prefix>/bin/harness`` there, a regular file this user can run.
+    The release record is not asked. This step alone says which code is the
+    installed release (`runs_from_installed`); `installed` goes on from it to
+    the record. Opens nothing for writing.
     """
     reason = "unmanaged_launcher"
     try:
         data = config.data.resolve()
         if not _is_the_folder(config.data, data):
-            return Installation(None, None, "runtime_unreadable")
+            return None, None, "runtime_unreadable"
         link = config.home / ".local/bin/harness"
         launcher = link.resolve(strict=True)
         prefix = launcher.parent.parent
         if launcher == data / "runtime" / prefix.name / "bin" / "harness":
             with files.open_dir_below(launcher.parent, base=data) as folder:
                 if folder is None:
-                    return Installation(None, None, "runtime_unreadable")
+                    return None, None, "runtime_unreadable"
                 found = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
                 if found.st_uid != os.geteuid():
                     # Someone else's file, like someone else's folder or record.
-                    return Installation(None, None, "runtime_unreadable")
+                    return None, None, "runtime_unreadable"
                 runs = stat.S_ISREG(found.st_mode) and os.access(
                     launcher.name, os.X_OK, dir_fd=folder
                 )
             if not runs:
-                return Installation(None, None, "launcher_not_executable")
-            release = files.read_state(prefix / "release.json", base=data)
-            value = (
-                release.get("installed_revision") if isinstance(release, dict) else None
-            )
-            if isinstance(value, str) and REVISION.fullmatch(value):
-                return Installation(prefix, value, None)
-            return Installation(prefix, None, "installed_revision_unavailable")
+                return None, None, "launcher_not_executable"
+            return prefix, data, None
         if _names_runtime(link, (data, config.data.absolute())):
             # It names the runtime, yet that is not where it leads: a link below the data folder.
             reason = "runtime_linked"
     except OSError, HarnessError:
         reason = "runtime_unreadable"
-    return Installation(None, None, reason)
+    return None, None, reason
 
 
-def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool:
+def installed(config: paths.HarnessPaths) -> Installation:
+    """Follow the user's launcher to its prefix and read the release record there.
+
+    The launcher's step is `launcher_prefix`. The record is read through folder
+    handles opened from the data folder that step resolved. The prefix keeps its
+    name across upgrades because hook registrations point into it, so only the
+    record names the revision. Opens nothing for writing.
+    """
+    prefix, data, reason = launcher_prefix(config)
+    if prefix is None or data is None:
+        return Installation(None, None, reason)
+    try:
+        release = files.read_state(prefix / "release.json", base=data)
+    except OSError, HarnessError:
+        return Installation(None, None, "runtime_unreadable")
+    value = release.get("installed_revision") if isinstance(release, dict) else None
+    if isinstance(value, str) and REVISION.fullmatch(value):
+        return Installation(prefix, value, None)
+    return Installation(prefix, None, "installed_revision_unavailable")
+
+
+def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
     """True when ``code``, the file some running harness code was loaded from, lies inside the managed
-    installation: the prefix the user's launcher points to.
+    installation: the prefix the user's launcher points to. ``None`` when a launcher is there and could
+    not be read, so nobody can tell: the caller treats it as "no" for now and asks again.
 
     A checkout, an export of a tree and a wheel in a test or CI environment are other folders, whatever
-    Python runs them, and so is every build under a home that has no launcher. The record's revision is
-    not asked for: a managed prefix whose record cannot be read is still the installation.
+    Python runs them, and so is every build under a home that has no launcher. The launcher and its
+    prefix decide alone (`launcher_prefix`). The release record is not asked: a managed prefix is the
+    installation whatever its record holds, and whether or not it can be read.
     """
-    prefix = installed(config).prefix
+    prefix, _data, reason = launcher_prefix(config)
     if prefix is None:
-        return False
+        if reason != "runtime_unreadable":
+            return False
+        # That reason stands for two states. A home with no launcher at all is every checkout, test and
+        # CI run: a plain no. Anything else under it could not be read.
+        try:
+            os.lstat(config.home / ".local/bin/harness")
+        except FileNotFoundError, NotADirectoryError:
+            return False
+        except OSError:
+            pass
+        return None
     try:
+        # Not strict: code inside an archive has no file of its own to follow, and lies where its path says.
         return code.resolve().is_relative_to(prefix)
     except OSError:
-        return False
+        return None

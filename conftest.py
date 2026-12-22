@@ -3,7 +3,6 @@ test runs a ticket program that is not a stand-in of its own."""
 
 import os
 import shutil
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -32,31 +31,37 @@ def isolate_agent_identity(
 def no_ticket_program_outside_the_test_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """No test runs a ticket program that lies outside the run's temporary folders.
+    """No test runs a ticket program that lies outside the folder pytest made for this run.
 
-    A stand-in a test made is under them and passes; a program that cannot be run at all is nobody's and
-    passes too. Anything else is somebody's real program, signed in or not. Two things keep it out:
+    A stand-in a test made is under that folder and is the run's own. The system's temporary folder is
+    everybody's, so it is not. Two things keep everything else out:
 
-    - A program named for the whole shell (`HARNESS_COLOPHON_BIN` exported by a person) is not passed on
-      to the test or to any process the test starts.
-    - A test that would still run one, named by an argument or found by a later change that reopens the
-      path, fails at that call instead of waiting for someone to notice.
+    - Whatever `HARNESS_COLOPHON_BIN` held when the run was started is not passed on to a test, or to
+      any process a test starts, unless it names something under the run's own folder. It makes no
+      difference whether it can be run, or has spaces around it: a test never depends on the shell that
+      started the run.
+    - A test that would still run a program from elsewhere, named by an argument or found by a later
+      change that reopens the path, fails at that call instead of waiting for someone to notice. A name
+      that cannot be run at all is nobody's program, and passes.
     """
     from harness_core import colophon_tickets
 
     resolve = colophon_tickets.resolve_binary
-    own = (
-        tmp_path_factory.getbasetemp().resolve(),
-        Path(tempfile.gettempdir()).resolve(),
-    )
+    own = tmp_path_factory.getbasetemp().resolve()
+
+    def of_this_run(named: str) -> bool:
+        try:
+            return Path(named).resolve().is_relative_to(own)
+        except OSError:
+            return False
 
     def somebodys(named: str | None) -> bool:
         program = shutil.which(named) if named else None
-        return bool(program) and not any(
-            Path(program).resolve().is_relative_to(folder) for folder in own
-        )
+        return bool(program) and not of_this_run(program)
 
-    if somebodys(os.environ.get("HARNESS_COLOPHON_BIN")):
+    inherited = os.environ.get("HARNESS_COLOPHON_BIN")
+    # Read as `resolve_binary` reads it: without the spaces around it.
+    if inherited is not None and not of_this_run(inherited.strip()):
         monkeypatch.delenv("HARNESS_COLOPHON_BIN")
 
     def checked(explicit: str | None = None) -> str | None:

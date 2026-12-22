@@ -493,27 +493,64 @@ PROGRAM_NOT_NAMED: Final = (
     "this is not the installed release: it runs the ticket program only when "
     "HARNESS_COLOPHON_BIN names it"
 )
-NAME_THE_PROGRAM: Final = 'export HARNESS_COLOPHON_BIN="$(command -v colophon)"'
+# The line that names the program, as a person pastes it into a shell. The lookup runs in a new `sh`, which
+# knows none of that person's aliases or functions, so only a program on the path is ever named. The
+# assignment carries the lookup's status: when nothing is found the line says so, fails, and exports nothing.
+NAME_THE_PROGRAM: Final = (
+    "HARNESS_COLOPHON_BIN=\"$(sh -c 'command -v colophon || "
+    '{ echo "colophon is not on the path" >&2; false; }\')" '
+    "&& export HARNESS_COLOPHON_BIN"
+)
+
+
+class _NotKept(Exception):
+    """The answer rests on something that could not be read. It is "no" for this call, and asked again."""
 
 
 @functools.lru_cache(maxsize=32)
 def _installed_at(home: str, data_home: str, code: str) -> bool:
     """The answer for one home, one data folder and one code file, worked out once for the process.
 
-    The first two arguments are only what the answer depends on in the environment: the launcher is under
-    the home and the installation under the data folder. One small file is read (the release record) and a
-    bounded handful of paths are looked up; nothing here grows with items, calls or history.
+    The first two arguments are all the answer depends on in the environment: the launcher is under the
+    home and the installation under the data folder. The paths are worked out from those two values and
+    nothing else, so no other setting can change the answer or make it fail. A bounded handful of paths
+    are looked up; nothing here grows with items, calls or history.
+
+    An answer that rests on a failure is not kept (`_NotKept`): the next call asks again. A kept answer
+    lasts as long as the process: one that was running before an installation existed, or across an
+    upgrade, keeps what it found until it ends.
     """
     try:
-        return installation.runs_from_installed(paths.resolve(), Path(code))
+        config = paths.resolve({"HOME": home, "XDG_DATA_HOME": data_home})
     except HarnessError:
-        return False
+        raise _NotKept from None
+    answer = installation.runs_from_installed(config, Path(code))
+    if answer is None:
+        raise _NotKept
+    return answer
 
 
 def _is_installed_release() -> bool:
-    return _installed_at(
-        os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE)
-    )
+    try:
+        return _installed_at(
+            os.environ.get("HOME", ""), os.environ.get("XDG_DATA_HOME", ""), str(_CODE)
+        )
+    except _NotKept:
+        return False
+
+
+def _no_program() -> tuple[str, dict[str, str]]:
+    """Why no ticket program was found: the sentence a status carries, and the same as an error's detail.
+
+    The one place that says it, for every ticket call. The installed release looked on the path and found
+    nothing there. Every other build looked nowhere, and names what allows a program on purpose.
+    """
+    if _is_installed_release():
+        return "colophon CLI not found on PATH", {"reason": "not_on_path"}
+    return PROGRAM_NOT_NAMED, {
+        "reason": "program_not_named",
+        "name_it_with": "HARNESS_COLOPHON_BIN",
+    }
 
 
 def resolve_binary(explicit: str | None = None) -> str | None:
@@ -541,7 +578,7 @@ def _run_colophon(
 ) -> subprocess.CompletedProcess[str]:
     exe = resolve_binary(binary)
     if not exe:
-        raise HarnessError("colophon_not_installed")
+        raise HarnessError("colophon_not_installed", detail=_no_program()[1])
     try:
         return subprocess.run(
             [exe, *args],
@@ -565,9 +602,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
             available=False,
             authenticated=False,
             tickets_enabled=False,
-            reason="colophon CLI not found on PATH"
-            if _is_installed_release()
-            else PROGRAM_NOT_NAMED,
+            reason=_no_program()[0],
         )
     try:
         proc = _run_colophon(["whoami", "--json"], binary=exe, timeout=timeout)
