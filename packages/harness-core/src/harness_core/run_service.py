@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
@@ -47,6 +48,7 @@ SILENCE_S: Final = 30
 START_S: Final = 20.0
 STOP_S: Final = 10
 _UNIT: Final = re.compile(r"harness-run-([0-9a-f]{8})-([0-9a-f]{16})\.service")
+_MOVING: Final = threading.Lock()
 _RECORD: Final = ("outcome", "exit_code", "reason", "ran_s")
 _NAME: Final = re.compile(r"[0-9a-f]{16}")
 _LIVE: Final = frozenset(
@@ -196,6 +198,8 @@ class UserServices:
             # AllowedCPUs= is accepted and does nothing: a user's manager has no say over that controller.
             "CPUAffinity": ",".join(map(str, sorted(cpus))),
             "KillMode": "control-group",
+            # A run inside this one makes a group of its own in there.
+            "Delegate": "yes",
             "OOMPolicy": "kill",
             "MemoryMax": size.memory,
             "MemorySwapMax": 0,
@@ -551,10 +555,13 @@ def umask() -> int:
     return 0o077
 
 
+def _own_group() -> str:
+    return Path("/proc/self/cgroup").read_text().strip().rsplit("::", 1)[-1]
+
+
 def inside(place: str) -> bool:
     """Whether this process already belongs to a run of this room. A second place would wait for the first."""
-    group = Path("/proc/self/cgroup").read_text()
-    return any(match[1] == place for match in _UNIT.finditer(group))
+    return any(match[1] == place for match in _UNIT.finditer(_own_group()))
 
 
 def directly(
@@ -564,15 +571,42 @@ def directly(
     env: Mapping[str, str],
     stop: threading.Event,
 ) -> Outcome:
-    """A command of a run that starts through this program again. The outer run holds it and ends it."""
+    """A command of a run that starts through this program again.
+
+    It gets a control group of its own inside that of the outer run. So the limits of the outer one hold for it, and
+    at its end everything it started is ended, also what opened a session of its own.
+    """
     start = time.monotonic()
+    here = Path("/sys/fs/cgroup" + _own_group())
+    group = here / f"inner-{secrets.token_hex(8)}"
     try:
-        child = subprocess.Popen(
-            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, start_new_session=True
-        )
-    except OSError as error:
-        return Outcome("not_started", reason=type(error).__name__)
+        group.mkdir()
+        (group / "cgroup.kill").stat()
+        _move(here)
+        with _MOVING:
+            # A process is born in the group of its parent. So this one goes there for that moment.
+            _move(group)
+            try:
+                child = subprocess.Popen(
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except OSError as error:
+                child = type(error).__name__
+            finally:
+                _move(here)
+    except OSError:
+        _emptied(group)
+        way = "call_the_command_without_the_inner_harness_run"
+        raise HarnessError("room_no_inner_run", detail={"instead": way}) from None
+    if isinstance(child, str):
+        _emptied(group)
+        return Outcome("not_started", reason=child)
     ending: Ending = "finished"
+    ended = False
     try:
         while True:
             try:
@@ -583,10 +617,30 @@ def directly(
                     ending = "cancelled" if stop.is_set() else "timed_out"
                     break
     finally:
+        ended = _emptied(group)
         finish_group(child)
     return Outcome(
         ending,
         child.returncode if ending == "finished" else None,
         reason="inside_a_run",
         ran_s=elapsed(start),
+        ended=ended,
     )
+
+
+def _move(group: Path) -> None:
+    (group / "cgroup.procs").write_text("0")
+
+
+def _emptied(group: Path) -> bool:
+    """End everything in the group. Only an empty one is over."""
+    until = time.monotonic() + STOP_S
+    with suppress(OSError):
+        (group / "cgroup.kill").write_text("1")
+    while _populated(str(group).removeprefix("/sys/fs/cgroup")):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.01)
+    with suppress(OSError):
+        group.rmdir()
+    return True

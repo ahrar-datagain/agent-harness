@@ -28,7 +28,8 @@ one it refuses with `room_no_manager` and starts nothing.
 The command gets your folder, environment, file mode mask and the processors you
 are kept to, for example by `taskset`. It gets no input.
 Its output goes where yours goes. A command that calls `harness run` again
-keeps the room it has, under its own time limit.
+keeps the room it has, under its own time limit. When that inner run is over,
+everything it started is ended, as with any other run.
 
 ## How it ends
 

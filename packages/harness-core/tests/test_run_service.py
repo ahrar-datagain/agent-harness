@@ -739,19 +739,80 @@ def test_a_second_place_is_never_taken_from_inside(
     assert run_service.inside(place) and not run_service.inside("0" * 8)
 
 
-def test_a_command_inside_a_run_keeps_its_own_limit() -> None:
-    env = {"PATH": os.environ["PATH"]}
-    stop = threading.Event()
-    done = run_service.directly(["sh", "-c", "exit 3"], 5, Path("/"), env, stop)
-    assert (done.outcome, done.exit_code, done.reason) == (
-        "finished",
-        3,
-        "inside_a_run",
+# The code under this test, and not another copy that the interpreter would find.
+TESTED = {"PYTHONPATH": str(Path(run_service.__file__).parents[1])}
+INNER = """
+import json, os, sys, threading, time
+from dataclasses import asdict
+from pathlib import Path
+from harness_core import run_service as r
+from harness_core.errors import HarnessError
+out, limit, *argv = sys.argv[1:]
+stop = threading.Event()
+if limit == "stopped":
+    threading.Timer(1, stop.set).start()
+if limit == "no groups here":
+    os.mkdir = r.Path.mkdir = None
+    def refuse(*_a, **_k): raise PermissionError
+    r.Path.mkdir = refuse
+try:
+    done = asdict(r.directly(argv, 1 if limit == "short" else 30, Path("/"), dict(os.environ), stop))
+except HarnessError as error:
+    done = {"refused": error.code, **error.detail}
+groups = [p.name for p in Path("/sys/fs/cgroup" + r._own_group()).glob("inner-*")]
+alive = 0
+for entry in Path("/proc").iterdir():
+    if entry.name.isdigit() and int(entry.name) != os.getpid():
+        try: alive += b"INNER-CHILD" in (entry / "cmdline").read_bytes()
+        except OSError: pass
+Path(out).write_text(json.dumps({**done, "groups": groups, "alive": alive}))
+"""
+
+
+@real
+@pytest.mark.parametrize(
+    ("limit", "then", "said"),
+    [
+        ("long", "exit 3", {"outcome": "finished", "exit_code": 3}),
+        ("short", "sleep 50", {"outcome": "timed_out", "exit_code": None}),
+        ("stopped", "sleep 50", {"outcome": "cancelled", "exit_code": None}),
+        (
+            "no groups here",
+            "exit 3",
+            {
+                "refused": "room_no_inner_run",
+                "instead": "call_the_command_without_the_inner_harness_run",
+            },
+        ),
+    ],
+)
+def test_a_run_inside_a_run_ends_with_everything_it_started(
+    world: World, limit: str, then: str, said: dict[str, Any]
+) -> None:
+    """Also a child in a session of its own that ignores the end signal. The outer run is still there meanwhile."""
+    out = world.folder / "said"
+    child = f"trap '' TERM; sleep 60; : INNER-CHILD {world.mark}"
+    command = f'setsid sh -c "{child}" & sleep .4; {then}'
+    inner = INNER.replace("INNER-CHILD", f"INNER-CHILD {world.mark}")
+    done = world.run(
+        [sys.executable, "-c", inner, str(out), limit, "sh", "-c", command],
+        env=TESTED,
     )
-    assert (
-        run_service.directly(["sleep", "9"], 0.3, Path("/"), env, stop).outcome
-        == "timed_out"
-    )
+    assert (done.outcome, done.exit_code) == ("finished", 0)
+    seen = json.loads(out.read_text())
+    assert {key: seen[key] for key in said} == said
+    assert (seen["alive"], seen["groups"], seen.get("ended", True)) == (0, [], True)
+    clean(world)
+
+
+@real
+def test_an_inner_command_that_is_not_there(world: World) -> None:
+    out = world.folder / "said"
+    inner = [sys.executable, "-c", INNER, str(out), "long", "/no/such"]
+    assert world.run(inner, env=TESTED).exit_code == 0
+    seen = json.loads(out.read_text())
+    assert (seen["outcome"], seen["reason"]) == ("not_started", "FileNotFoundError")
+    assert seen["groups"] == []
 
 
 @pytest.mark.parametrize("sent", ["nothing", "half", "whole"])
