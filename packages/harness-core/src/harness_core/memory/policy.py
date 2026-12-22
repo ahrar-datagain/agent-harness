@@ -7,11 +7,10 @@ from typing import Any, Final, cast
 
 from harness_core.errors import HarnessError
 
-READERS: Final = frozenset(
-    {"claude", "codex", "antigravity", "copilot", "shell", "any"}
-)
-"""Who a workspace may let read its project notes: a provider, ``shell`` (a caller with no agent identity at
-all), or ``any`` (every caller, named or not)."""
+READERS: Final = frozenset({"claude", "codex", "antigravity", "shell", "any"})
+"""Who a workspace may let read its project notes: a provider `actor.current_actor` can tell, ``shell`` (a caller with
+no agent identity at all), or ``any`` (every caller, named or not). A name no caller ever has would lock everybody out,
+so it is refused."""
 CLAUDE_ONLY: Final = ("claude",)
 EVERYONE: Final = ("any",)
 DEFAULT_PROJECT_READERS: Final[tuple[str, ...]] = EVERYONE

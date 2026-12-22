@@ -340,6 +340,16 @@ def _store_of(
     return None
 
 
+def touches(run: archive.Run, others: Sequence[stores.Store]) -> bool:
+    """Whether ``run`` moved or edited anything in one of ``others``."""
+    return any(
+        _store_of(Path(str(row[key])), others)
+        for row in run.rows()
+        for key in ("from", "file", "note")
+        if key in row
+    )
+
+
 def undo(
     config: paths.HarnessPaths,
     run: archive.Run,

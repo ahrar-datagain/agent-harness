@@ -57,11 +57,17 @@ repositories has one store per repository; results say which.
 
   ```toml
   [memory]
-  project_readers = ["claude"]   # or any of: claude, codex, antigravity, copilot, shell, any
+  project_readers = ["claude"]   # or any of: claude, codex, antigravity, shell, any
   ```
 
   A caller outside the list is told so in one line, gets nothing from the project's notes, and may not record
-  or retire them. It still gets machine-wide notes.
+  or retire them. It still gets machine-wide notes. A name no caller is ever taken for is refused.
+- **The rule belongs to the repository, not to the question.** In a folder of several repositories the folder's own
+  `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, also when somebody
+  asks from the repository beside it. Readers, retirement and the start map all follow this.
+- **Another project's rules cannot be found from its notes folder.** So `--all-projects`, `--dir` with another
+  project's folder, and the undo of a run that touched one are for a Claude session, whose program keeps those folders,
+  and for a person at a terminal.
 - **Machine-wide notes** go to every caller in every project, so a note is machine-wide only if it passes the
   leak scan with your private list (`~/.config/agent-harness/leak-denylist.txt`). It is checked when it is
   written and again every time it is returned, against the list as it is at that moment. Without a private

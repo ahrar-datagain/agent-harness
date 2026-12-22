@@ -5,6 +5,10 @@ checkout's path with every character outside ``A-Za-z0-9`` turned into ``-``. A 
 main checkout's folder, and a container of repositories has one folder of its own plus one per repository, so one
 workspace can have several stores. Machine-wide notes are the harness's own, under its state directory.
 
+Each store has the rules of its own checkout (`Store.rules`), wherever it is asked for: a container's policy file rules
+all its repositories, and without one each repository's own file does. The rules of another project cannot be found
+from its notes folder, so only a Claude session, whose program keeps those folders, and a person get to them.
+
 The reader rule is a default, not a boundary: the caller is known only by its environment, and every agent runs
 as the same OS user, so any of them can read the files directly.
 """
@@ -15,12 +19,13 @@ import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import actor, paths, radar
 from harness_core.errors import HarnessError
+from harness_core.memory import policy as policies
 from harness_core.memory.policy import MemoryPolicy
 
 MAX_FOLDER_NAME: Final = 200
@@ -48,6 +53,10 @@ class Store:
     """A real directory owned by this user."""
     checkout: Path | None = None
     """The checkout whose notes these are, when the folder was found through one."""
+    rules: MemoryPolicy = field(default_factory=MemoryPolicy)
+    """The ``[memory]`` table that holds for these notes."""
+    foreign: bool = False
+    """Another project's folder. What its workspace allows is not known here."""
 
     @property
     def id(self) -> str:
@@ -62,7 +71,11 @@ def folder_name(checkout: Path) -> str:
 
 
 def _store(
-    scope: str, folder: Path, source: str, checkout: Path | None = None
+    scope: str,
+    folder: Path,
+    source: str,
+    checkout: Path | None = None,
+    rules: MemoryPolicy | None = None,
 ) -> Store:
     linked = folder.is_symlink()
     try:
@@ -71,7 +84,8 @@ def _store(
         present = stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
     except OSError:
         real, present = Path(os.path.abspath(folder)), False
-    return Store(scope, folder, real, source, linked, present, checkout)
+    rules = rules or MemoryPolicy()
+    return Store(scope, folder, real, source, linked, present, checkout, rules)
 
 
 def _expand(value: str, home: Path) -> Path | None:
@@ -116,14 +130,15 @@ def project_stores(
     explicit: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> tuple[list[Store], list[str]]:
-    """The workspace's project stores, first match first, and value-free warnings about what was skipped."""
+    """The workspace's project stores, first match first, and value-free warnings about what was skipped. ``policy`` is
+    the workspace's own. A repository in it that has another one is given that."""
     environ = os.environ if env is None else env
     if explicit is not None:
-        return [_store("project", explicit, "flag")], []
+        return _named(config, workspace, policy, explicit, environ)
     if policy.dir:
         chosen = _expand(policy.dir, config.home)
         assert chosen is not None  # the policy validator accepts only these two forms
-        return [_store("project", chosen, "policy")], []
+        return [_store("project", chosen, "policy", rules=policy)], []
     claude = Path(environ.get("CLAUDE_CONFIG_DIR") or config.home / ".claude")
     if not claude.is_absolute():
         raise HarnessError("memory_claude_config_dir_relative")
@@ -135,26 +150,51 @@ def project_stores(
     warnings: list[str] = []
     found: dict[Path, Store] = {}
     for checkout in checkouts:
+        rules = policy if checkout == canonical else policies.load(checkout)
         moved = _relocated(checkout, claude, config.home, warnings)
-        if moved is not None:
-            store = _store("project", moved, "claude_settings", checkout)
+        if chosen := _expand(rules.dir, config.home):
+            store = _store("project", chosen, "policy", checkout, rules)
+        elif moved is not None:
+            store = _store("project", moved, "claude_settings", checkout, rules)
         else:
             name = (
                 paths.safe_name(fixed, what="project")
                 if fixed
                 else folder_name(checkout)
             )
-            store = _store(
-                "project", claude / "projects" / name / "memory", "derived", checkout
-            )
+            folder = claude / "projects" / name / "memory"
+            store = _store("project", folder, "derived", checkout, rules)
         found.setdefault(store.real, store)
     return list(found.values()), list(dict.fromkeys(warnings))
 
 
+def _named(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    policy: MemoryPolicy,
+    folder: Path,
+    env: Mapping[str, str],
+) -> tuple[list[Store], list[str]]:
+    """The store in a folder the caller named, under the rules it has when it is found without its name."""
+    named = _store("project", folder, "flag", rules=policy)
+    if named.real.name != "memory" or named.real.parent.parent.name != "projects":
+        return [named], []
+    own, warnings = project_stores(config, workspace, policy, env=env)
+    for store in own:
+        if store.real == named.real:
+            return [replace(store, folder=folder, linked=named.linked)], warnings
+    others = {store.real for store in all_project_stores(config, env)}
+    return [replace(named, foreign=named.real in others)], warnings
+
+
 def all_project_stores(
-    config: paths.HarnessPaths, env: Mapping[str, str] | None = None
+    config: paths.HarnessPaths,
+    env: Mapping[str, str] | None = None,
+    *,
+    own: Sequence[Store] = (),
 ) -> list[Store]:
-    """Every project folder Claude Code keeps on this machine, for maintenance across projects."""
+    """Every project folder Claude Code keeps on this machine, for maintenance across projects. ``own`` are the stores
+    of this workspace, which keep their rules."""
     environ = os.environ if env is None else env
     root = (
         Path(environ.get("CLAUDE_CONFIG_DIR") or config.home / ".claude") / "projects"
@@ -163,11 +203,11 @@ def all_project_stores(
         names = sorted(entry.name for entry in os.scandir(root))
     except OSError:
         return []
-    found: dict[Path, Store] = {}
+    found = {store.real: store for store in own}
     for name in names:
         store = _store("project", root / name / "memory", "derived")
         if store.present:
-            found.setdefault(store.real, store)
+            found.setdefault(store.real, replace(store, foreign=True))
     return list(found.values())
 
 
@@ -185,8 +225,12 @@ def writing_store(found: Sequence[Store], cwd: Path) -> Store:
     return found[0]
 
 
-def machine_store(config: paths.HarnessPaths) -> Store:
-    return _store("machine", config.memory_dir / "machine" / "notes", "machine")
+def machine_store(
+    config: paths.HarnessPaths, policy: MemoryPolicy | None = None
+) -> Store:
+    """The machine-wide notes, with the limits of the workspace they are asked for in."""
+    folder = config.memory_dir / "machine" / "notes"
+    return _store("machine", folder, "machine", rules=policy)
 
 
 def state_dir(config: paths.HarnessPaths, store: Store) -> Path:
@@ -209,5 +253,16 @@ def caller(env: Mapping[str, str] | None = None) -> str:
     return actor.current_actor(env).provider
 
 
-def may_read(policy: MemoryPolicy, provider: str) -> bool:
-    return "any" in policy.project_readers or provider in policy.project_readers
+KEEPERS: Final = ("claude", "shell")
+"""Who gets to the notes of a project whose rules are not known here."""
+
+
+def readers(store: Store) -> tuple[str, ...]:
+    return KEEPERS if store.foreign else store.rules.project_readers
+
+
+def may_read(store: Store, provider: str) -> bool:
+    if store.scope == "machine":
+        return True  # screened with the private list each time instead
+    allowed = readers(store)
+    return "any" in allowed or provider in allowed

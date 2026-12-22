@@ -269,6 +269,8 @@ def test_policy_defaults_and_a_full_table() -> None:
         ("readers", ["claude"]),
         ("project_readers", "claude"),
         ("project_readers", ["claude", "everyone"]),
+        # A provider that no caller is ever taken for would lock everybody out.
+        ("project_readers", ["copilot"]),
         ("generated_map", 1),
         ("map_bytes", 511),
         ("map_bytes", 20001),

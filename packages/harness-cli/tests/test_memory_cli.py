@@ -181,6 +181,7 @@ def test_project_notes_are_not_returned_to_other_callers(
         "available": False,
         "reason": "reader_not_allowed",
         "readers": ["claude"],
+        "stores_refused": 1,
     }
     assert answer["results"] == [] and answer["provider"] == provider
     code, out, err = run(capsys, "status")
@@ -1050,6 +1051,96 @@ def test_the_opt_in_is_this_workspaces_and_never_replaces_another_projects_index
         "- [Today](today.md)\n"
         "- Older notes are archived, not deleted. Ask for them: `harness memory find --archived WORDS`.\n"
     )
+
+
+def test_in_a_container_each_repository_says_who_reads_its_notes(
+    world: World, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Whoever asks, and from wherever in the container: nobody has to stand in the repository for its rule to hold."""
+    world.default(policy.EVERYONE)
+    other = tmp_path / "work" / "shop"
+    (other / ".git").mkdir(parents=True)
+    folder = world.home / ".claude/projects" / stores.folder_name(other) / "memory"
+    folder.mkdir(parents=True)
+    kept = folder / "shop-cache.md"
+    kept.write_text(
+        NOTE.format(
+            name="shop-cache", description="The shop cache", kind="project", body="x"
+        )
+    )
+    (other / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    world.be("codex")
+    for where in (world.checkout, other, tmp_path / "work"):
+        world.patch.chdir(where)
+        code, out, err = run(capsys, "find", "cache", "--json")
+        answer = json.loads(out)
+        assert code == 0 and "shop-cache" not in out + err
+        assert "build-cache" in [r["name"] for r in answer["results"]]
+        assert answer["project"]["stores_refused"] == 1
+        assert "the notes of shop are not returned to this caller" in err
+        code, out, _ = run(capsys, "status")
+        assert code == 0 and "project notes of shop: not returned" in out
+        assert str(folder) not in out and world.folder.name in out
+        code, out, err = run(capsys, "retire", "--days", "1")
+        assert code == 0 and str(folder) not in out and "notes of shop" in err
+    # What is about the refused repository alone is refused whole.
+    world.patch.chdir(other)
+    for argv in (
+        ("map",),
+        (*ADD, "x"),
+        ("find", "cache", "--dir", str(folder), "--scope", "project"),
+    ):
+        code, out, _ = run(capsys, *argv)
+        assert code == 3 and not out, argv
+    # From the other repository the same caller records as before, and a Claude session gets both.
+    world.patch.chdir(world.checkout)
+    assert run(capsys, *ADD, "Keep the pool at 20")[0] == 0
+    world.be("claude")
+    code, out, err = run(capsys, "find", "cache", "--json")
+    names = {r["name"] for r in json.loads(out)["results"]}
+    assert code == 0 and not err and {"shop-cache", "build-cache"} <= names
+
+
+def test_other_projects_are_for_a_claude_session_or_a_person(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.default(policy.EVERYONE)
+    aged(world, "migration-status", 100)
+    other = world.home / ".claude" / "projects" / "-another-project" / "memory"
+    other.mkdir(parents=True)
+    note = other / "their-plan.md"
+    note.write_text(
+        NOTE.format(
+            name="their-plan", description="OBSOLETE plan", kind="project", body="x"
+        )
+    )
+    code, out, _ = run(capsys, "retire", "--all-projects", "--apply", "--json")
+    done = json.loads(out)
+    assert code == 0 and not note.exists() and len(done["stores"]) == 2
+    note.write_text(
+        NOTE.format(name="their-plan", description="A plan", kind="project", body="x")
+    )
+    for provider in ("codex", "t3"):
+        world.be(provider)
+        for argv in (
+            ("status", "--all-projects"),
+            ("retire", "--all-projects"),
+            ("retire", "--undo", done["run"]),
+            ("retire", "--undo", done["run"], "--apply"),
+            ("find", "plan", "--dir", str(other), "--scope", "project"),
+        ):
+            code, out, err = run(capsys, *argv)
+            assert code == 3 and not out and "-another-project" not in err, argv
+            assert "1 other project(s)" in err
+        # Its own project's notes it gets as before.
+        assert run(capsys, "find", "cache")[0] == 0
+        assert run(capsys, "retire")[0] == 0
+    for provider in ("shell", "claude"):
+        world.be(provider)
+        assert run(capsys, "status", "--all-projects")[0] == 0
+        for where in ((), ("--dir", str(other))):
+            code, out, _ = run(capsys, "retire", "--undo", done["run"], *where)
+            assert code == 1 and "occupied: " in out and "would put back" in out
 
 
 def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:

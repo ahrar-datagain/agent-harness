@@ -87,6 +87,53 @@ def test_a_container_resolves_to_its_own_folder_and_each_child_repository(
     assert len(absent) == 1 and stores.folder_name(frontend) in str(absent[0].folder)
 
 
+def test_each_repository_of_a_container_keeps_its_own_rules_unless_the_container_has_some(
+    home: Path, tmp_path: Path
+) -> None:
+    container = tmp_path / "work" / "product"
+    backend, frontend = repo(container / "backend"), repo(container / "frontend")
+    for checkout in (container, backend, frontend):
+        claude_folder(home, checkout)
+    (backend / ".harness.toml").write_text(
+        '[memory]\nproject_readers = ["claude"]\nretire_after_days = 30\n'
+    )
+
+    def rules(explicit: Path | None = None) -> list[tuple[tuple[str, ...], int]]:
+        own = policy.load(container)
+        found, _ = stores.project_stores(
+            paths.resolve(), container, own, explicit=explicit
+        )
+        return [(s.rules.project_readers, s.rules.retire_after_days) for s in found]
+
+    everyone = (policy.DEFAULT_PROJECT_READERS, 60)
+    assert rules() == [everyone, (("claude",), 30), everyone]
+    # Naming the folder is no way around its rules.
+    folder = home / ".claude/projects" / stores.folder_name(backend) / "memory"
+    assert rules(explicit=folder) == [(("claude",), 30)]
+    # One policy file at the container holds for all of it, as everywhere in the harness.
+    (container / ".harness.toml").write_text("[memory]\nretire_after_days = 90\n")
+    assert rules() == [(policy.DEFAULT_PROJECT_READERS, 90)] * 3
+
+
+def test_another_projects_folder_is_known_as_such(home: Path, tmp_path: Path) -> None:
+    mine, other = repo(tmp_path / "work" / "app"), repo(tmp_path / "away" / "shop")
+    own_folder, their_folder = claude_folder(home, mine), claude_folder(home, other)
+    config = paths.resolve()
+    own, _ = stores.project_stores(config, mine, DEFAULT)
+    found = {s.real: s.foreign for s in stores.all_project_stores(config, own=own)}
+    assert found == {own_folder: False, their_folder: True}
+    named, _ = stores.project_stores(config, mine, DEFAULT, explicit=their_folder)
+    assert named[0].foreign and named[0].source == "flag"
+    # A link to it is the same folder. A folder that is no project's is the caller's to name.
+    door = tmp_path / "door"
+    door.symlink_to(their_folder)
+    named, _ = stores.project_stores(config, mine, DEFAULT, explicit=door)
+    assert named[0].foreign and named[0].linked
+    (tmp_path / "plain").mkdir()
+    named, _ = stores.project_stores(config, mine, DEFAULT, explicit=tmp_path / "plain")
+    assert not named[0].foreign
+
+
 def test_a_new_note_goes_to_the_store_of_the_checkout_the_caller_stands_in(
     home: Path, tmp_path: Path
 ) -> None:
@@ -202,12 +249,21 @@ def test_only_listed_providers_read_project_notes(
     env: dict[str, str], provider: str
 ) -> None:
     assert stores.caller(env) == provider
-    narrow = policy.MemoryPolicy(project_readers=policy.CLAUDE_ONLY)
-    assert stores.may_read(narrow, provider) is (provider == "claude")
-    assert stores.may_read(
-        policy.MemoryPolicy(project_readers=policy.EVERYONE), provider
-    )
-    wider = policy.MemoryPolicy(project_readers=("claude", "codex", "shell"))
-    assert stores.may_read(wider, provider) is (
+
+    def store(*readers: str, scope: str = "project", foreign: bool = False):
+        rules = policy.MemoryPolicy(project_readers=readers)
+        here = Path("/notes")
+        return stores.Store(
+            scope, here, here, "derived", False, True, None, rules, foreign
+        )
+
+    assert stores.may_read(store("claude"), provider) is (provider == "claude")
+    assert stores.may_read(store("any"), provider)
+    assert stores.may_read(store("claude", "codex", "shell"), provider) is (
         provider in ("claude", "codex", "shell")
     )
+    # What another project allows is not known here, whatever stands in this one's rules.
+    assert stores.may_read(store("any", foreign=True), provider) is (
+        provider in ("claude", "shell")
+    )
+    assert stores.may_read(store("claude", scope="machine"), provider)
