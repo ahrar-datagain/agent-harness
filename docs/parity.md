@@ -125,7 +125,8 @@ continues in the source checkout.
 
 A submodule is a part of the repository whose index names it. It is not landed in,
 cleaned up or listed by itself, whatever its `.git` looks like, and `--repo` refuses it
-with the reason. Paths in it still belong to it for `verify`, claims and reviews. A
+with the reason. Paths in it still belong to it for `verify`, claims and reviews. A work
+item with files in it is one of the repository that names it. A
 repository that only lies below another one is its own. Where the workspace is a
 repository itself, a landing without `--repo` means that one if the source is there and
 in no repository below it. A source that is only below is refused with the command that

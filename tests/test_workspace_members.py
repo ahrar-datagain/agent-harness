@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_core import gc, land, parity, paths, radar, unit_board, verify
+from harness_core import gc, land, parity, paths, radar, unit_board, verify, work
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -315,6 +315,22 @@ def test_what_is_wrong_in_a_neighbour_stops_no_landing_and_is_not_in_it(
         assert "neighbour" not in out and str(store) not in out
     assert json.loads(out)["applied"]
     assert (repo / "topic.py").exists() and not task.exists()
+
+
+@pytest.mark.parametrize("shape", ["new submodule", "older submodule"])
+def test_an_item_in_a_submodule_is_one_of_the_repository_that_names_it(
+    cfg: paths.HarnessPaths, root: Path, shape: str
+) -> None:
+    below(root, shape)
+    item = work.start_work(
+        cfg, root, ACTOR, title="Part", offline=True, raw_files=["comp/a.py"]
+    )["item"]
+    assert list(item["scope"]) == ["root"] and item["files"] == ["comp/a.py"]
+    board = unit_board.observe(cfg, root, now=int(time.time()))
+    placed = [u for u in board["units"] if u["work"]]
+    assert [u["repo"] for u in placed] == ["root"], board["units"]
+    unknown = {i["reason"] for i in board["unknowns"]}
+    assert not unknown & {"scope_unresolved", "scope_unknown"}, board["unknowns"]
 
 
 def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(

@@ -81,9 +81,8 @@ def _members(
 def bind(workspace: Path, files: Sequence[str], prior: Scope | None = None) -> Scope:
     """Retain earlier sources across retries, verification and checkout changes."""
     ws = parity.checked_workspace(workspace)
-    repos = {
-        receipts.canonical_repo_key(repo, ws): repo for repo in radar.discover_repos(ws)
-    }
+    # A file in a submodule is a source of the repository that names it: that is landed.
+    repos = {receipts.canonical_repo_key(repo, ws): repo for repo in parity.members(ws)}
     if not repos:
         return prior or {}
     scope: Scope = {
