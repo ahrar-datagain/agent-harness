@@ -100,6 +100,7 @@ def _proved(
     owner: radar.Actor = WRITER,
     files: list[str] | None = None,
     criteria: list[dict[str, Any]] | None = None,
+    contract_by: radar.Actor | None = None,
 ) -> str:
     """An item whose test criterion rests on its owner's own verification receipt."""
     named = TARGET if files is None else files
@@ -115,10 +116,11 @@ def _proved(
     work.define_contract(
         cfg,
         group,
-        owner,
+        contract_by or owner,
         work_id=wid,
         criteria=criteria
         or [{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}],
+        allow_cross_thread=contract_by is not None,
         now=now,
     )
     plans, _ = verify.plan_tests(
@@ -1150,6 +1152,352 @@ def test_a_damaged_row_is_named_before_a_newer_review_that_does_not_cover(
         " path list that cannot be read, so it does not count as this item's"
         " evaluation." + ASK
     ]
+
+
+SIBLING = radar.Actor("sibling", "codex", True)
+MIXED = radar.Actor("mixed", "antigravity", True)
+GPT = "gpt-test-1"
+WALKED = [
+    {"code": "AC-1", "text": "The page shows the total", "proof_class": "walkthrough"}
+]
+
+
+def _sibling_review(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    given: list[str],
+    now: int,
+    verdict: str = "pass",
+) -> dict[str, Any]:
+    """A code review the lead assigns to another thread of the writer's own model family."""
+    fp = receipts.compute_tree_fingerprint(group, given)
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        group,
+        LEAD,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        kind="review",
+        author_provider="claudeAgent",
+        author_model=MODEL,
+        target_provider="codex",
+        target_model=GPT,
+        manifest_sha=receipts.review_manifest_sha(fp),
+        now=now,
+    )
+    return consult.record_review_outcome(
+        cfg,
+        group,
+        SIBLING,
+        raw_paths=given,
+        reviewer_provider="codex",
+        reviewer_model=GPT,
+        reviewer_thread=SIBLING.thread_id,
+        reviewer_run_id=f"run-{now}",
+        dispatch_id=assignment["dispatch_id"],
+        require_independent=True,
+        verdict=verdict,
+        now=now,
+    )
+
+
+def test_a_review_by_the_writers_own_model_family_evaluates_nothing(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    theirs = _proved(cfg, group, 1001, owner=LEAD)
+    same = _sibling_review(cfg, group, TARGET, 1005)
+    # For the lead that asked, it is an independent review, and it is recorded as one.
+    assert same["authenticated"] and same["targets"] == TARGET
+    lead_item = _decide(cfg, group, theirs, 1006, actor=LEAD)
+    assert _state(lead_item) == "certified"
+    assert _evaluation(lead_item)["id"] == same["review_id"]
+    # For the item of a writer of the reviewer's own family it is nobody's evaluation.
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [NO_EVALUATION]
+    # A reviewer of another family evaluates the writer's item.
+    other = _review(cfg, group, TARGET, 1011)
+    certified = _decide(cfg, group, wid, 1012)
+    assert _state(certified) == "certified"
+    assert _evaluation(certified)["id"] == other["review_id"]
+    # And that one is of the lead's family: for the lead's item the older review still is.
+    assert (
+        _evaluation(_decide(cfg, group, theirs, 1013, actor=LEAD))["id"]
+        == (same["review_id"])
+    )
+
+
+def test_a_pass_by_the_writers_own_model_family_clears_no_rejection_for_its_item(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    theirs = _proved(cfg, group, 1001, owner=LEAD)
+    rejected = _sibling_review(cfg, group, TARGET, 1005, verdict="changes_requested")
+    assert not _decide(cfg, group, wid, 1006)["ok"]
+    assert not _decide(cfg, group, theirs, 1006, actor=LEAD)["ok"]
+    _sibling_review(cfg, group, TARGET, 1007)
+    # The pass clears the rejection for the lead's item, which it is independent of,
+    assert _decide(cfg, group, theirs, 1008, actor=LEAD)["ok"]
+    # and clears nothing for the item of a writer of its own family.
+    blocked = _decide(cfg, group, wid, 1008)
+    assert not blocked["ok"]
+    assert [r for r in blocked["reasons"] if rejected["review_id"] in r]
+    # A reviewer of another family clears it for the writer too.
+    _review(cfg, group, TARGET, 1009)
+    assert _decide(cfg, group, wid, 1010)["ok"]
+
+
+def test_a_family_is_barred_by_owning_or_handing_in_and_not_by_writing_the_contract(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # A thread of the reviewer's family wrote the item's contract and did nothing else.
+    wid = _proved(cfg, group, 1000, contract_by=LEAD)
+    assert ("lead", "contract") in {
+        (party["thread_id"], party["role"])
+        for party in work.producer_history(cfg, group, wid, 1)
+    }
+    # Another thread of that family is independent of the item: its family is not barred.
+    review = _review(cfg, group, TARGET, 1005)
+    decided = _decide(cfg, group, wid, 1010)
+    assert _state(decided) == "certified"
+    assert _evaluation(decided)["id"] == review["review_id"]
+
+
+UNKNOWN_OWNER = (
+    "this item's owner saved no model that shows its model family, and the host has no"
+    " run record for it"
+)
+
+
+def test_an_item_whose_owners_family_cannot_be_known_is_evaluated_and_cleared_by_nobody(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # The owner is on a host that offers two vendors' models and saved none.
+    wid = _proved(cfg, group, 1000, owner=MIXED)
+    passed = _review(cfg, group, TARGET, 1005)
+    assert passed["authenticated"]
+    decided = _decide(cfg, group, wid, 1010, actor=MIXED)
+    assert decided["ok"] and _state(decided) == "verified"
+    # The line names the producer and every way forward. Another review is not one.
+    assert _why(decided) == [
+        f"evaluation_family_unknown: {UNKNOWN_OWNER}, so no review can be shown to be"
+        " independent of this item. It closes as verified. To have the work certified,"
+        " start a fresh item from a thread whose model is recorded."
+    ]
+    assert "consult" not in _why(decided)[0]
+    rejected = _review(cfg, group, TARGET, 1011, verdict="fail")
+    _review(cfg, group, TARGET, 1012)
+    _sibling_review(cfg, group, TARGET, 1013)
+    blocked = _decide(cfg, group, wid, 1014, actor=MIXED)
+    assert not blocked["ok"]
+    assert blocked["reasons"] == [
+        f"evaluation_rejected: code review {rejected['review_id']} on api was rejected"
+        f" by claudeAgent. No pass can clear it for this item: {UNKNOWN_OWNER}. It"
+        " stands until that tree changes. Or start a fresh item from a thread whose"
+        " model is recorded. To close the item as it is: `harness work done"
+        " --unverified-close --reason ...`."
+    ]
+    # For an item whose owner is known the same passes count.
+    known = _proved(cfg, group, 1015)
+    assert _decide(cfg, group, known, 1016)["ok"]
+
+
+def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> None:
+    """Both stores in the shape the installed build writes them.
+
+    The difference was taken from a store its own runtime made: these indexes,
+    columns and this table are what it does not have.
+    """
+    shapes = (
+        (
+            receipts.db_path(cfg, group),
+            (
+                "review_verdicts",
+                "visual_rejected",
+                "visual_verdicts",
+                "walkthrough_rejected",
+                "walkthrough_scope",
+                "walkthrough_verdicts",
+            ),
+            {
+                "receipts": ("unselected_importers", "author_model", "author_ids_json"),
+                "review_dispatches": (
+                    "issuer_thread",
+                    "issuer_provider",
+                    "issuer_model",
+                    "evaluator_identity_source",
+                    "issuer_ids_json",
+                    "reviewer_ids_json",
+                ),
+                "review_receipts": ("targets_json",),
+                "visual_receipts": ("author_model", "author_ids_json"),
+                "walkthrough_receipts": (
+                    "evaluator_identity_source",
+                    "author_model",
+                    "author_ids_json",
+                ),
+            },
+            (),
+        ),
+        (
+            work.db_path(cfg, group),
+            (
+                "proof_attempts_latest",
+                "proof_waivers_live",
+                "work_events_lifecycle",
+                "work_unattributed",
+            ),
+            {"work_events": ("producers_recorded",), "work_items": ("scope_json",)},
+            ("work_producers",),
+        ),
+    )
+    for path, indexes, columns, tables in shapes:
+        with closing(sqlite3.connect(path)) as db:
+            for index in indexes:
+                db.execute(f"DROP INDEX {index}")
+            for table, names in columns.items():
+                for name in names:
+                    db.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
+            for table in tables:
+                db.execute(f"DROP TABLE {table}")
+            db.commit()
+
+
+@pytest.mark.parametrize("owner, known", [(WRITER, True), (MIXED, False)])
+def test_an_item_the_installed_build_made_is_judged_by_what_its_store_says(
+    cfg: paths.HarnessPaths, group: Path, owner: radar.Actor, known: bool
+) -> None:
+    wid = _proved(cfg, group, 1000, owner=owner)
+    _as_the_installed_build_left_it(cfg, group)
+    # Nothing says who produced it but the item's own row: its owner and the host it ran on.
+    rejected = _review(cfg, group, TARGET, 1005, verdict="fail")
+    assert not _decide(cfg, group, wid, 1006, actor=owner)["ok"]
+    passed = _review(cfg, group, TARGET, 1007)
+    decided = _decide(cfg, group, wid, 1010, actor=owner)
+    if known:
+        # A host of one vendor names the family: a reviewer of another clears and evaluates.
+        assert decided["ok"], decided["reasons"]
+        assert _evaluation(decided) == {
+            "kind": "review",
+            "id": passed["review_id"],
+            "identity_source": "self_declared",
+        }
+        # One of the owner's own family does neither.
+        again = _sibling_review(cfg, group, TARGET, 1011, verdict="fail")
+        _sibling_review(cfg, group, TARGET, 1012)
+        blocked = _decide(cfg, group, wid, 1013, actor=owner)
+        assert [r for r in blocked["reasons"] if again["review_id"] in r]
+    else:
+        # A host of two vendors does not: nothing clears and nothing evaluates.
+        assert not decided["ok"]
+        assert [r for r in decided["reasons"] if rejected["review_id"] in r]
+        assert all(UNKNOWN_OWNER in r for r in decided["reasons"])
+        assert _evaluation(decided)["id"] == ""
+
+
+def _walked_item(
+    cfg: paths.HarnessPaths, group: Path, now: int
+) -> tuple[str, str, dict[str, Any]]:
+    """An item whose one criterion is a walkthrough, walked against this commit's deployment."""
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    commit = _git(group / "api", "rev-parse", "HEAD")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Walked", offline=True, raw_files=TARGET, now=now
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=now)
+    return wid, commit, _attached(cfg, group, wid, commit, now + 1)
+
+
+def _attached(
+    cfg: paths.HarnessPaths, group: Path, wid: str, commit: str, now: int
+) -> dict[str, Any]:
+    walked = _walked(cfg, group, wid, commit, now)
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="walkthrough",
+        evidence_ref=walked["walkthrough_id"],
+        candidate_sha=walked["tree_sha"],
+        deployed_frontend_sha=commit,
+        environment="test",
+        ok=True,
+        now=now,
+    )
+    return walked
+
+
+def test_an_item_walked_and_passed_on_the_installed_build_still_closes(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid, commit, walked = _walked_item(cfg, group, 1000)
+    _evaluated(cfg, group, walked, 1002)
+    # On the build that made it the item closes certified.
+    assert (
+        _state(
+            _decide(
+                cfg,
+                group,
+                wid,
+                1003,
+                require_walkthrough=True,
+                expected_repo_commits={"api": commit},
+            )
+        )
+        == "certified"
+    )
+    _as_the_installed_build_left_it(cfg, group)
+    # Read as that build left it: the walkthrough still proves its criterion. The pass
+    # it carries was given before a reviewer's identity was recorded, so it is nobody's
+    # evaluation, and the item closes verified.
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"], decided["reasons"]
+    assert decided["satisfied_count"] == 1 and _state(decided) == "verified"
+    assert _why(decided) == [NO_EVALUATION]
+    said = [*decided["reasons"], *_why(decided)]
+    assert not [r for r in said if "missing." in r or "fresh item" in r]
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, now=1011)
+    assert closed["ok"] and closed["status"] == "done" and not closed["certified"]
+    assert _state(closed["decision"]) == "verified"
+
+
+def test_an_old_items_way_to_certified_is_a_new_walkthrough_and_its_evaluation(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid, commit, old = _walked_item(cfg, group, 1000)
+    _evaluated(cfg, group, old, 1002)
+    _as_the_installed_build_left_it(cfg, group)
+    required: dict[str, Any] = dict(
+        require_evaluator=True, expected_repo_commits={"api": commit}
+    )
+    # With the evaluator required the old pass is refused, and the line names the way:
+    # once for the criterion that rests on the walkthrough and once for the gate.
+    refused = _decide(cfg, group, wid, 1010, **required)
+    assert not refused["ok"]
+    line = (
+        f"evaluation_not_counted: walkthrough {old['walkthrough_id']} was passed"
+        " before a reviewer's identity was recorded, so its pass does not count."
+        " Capture a new walkthrough of this item (`harness ui walkthrough --url <url>"
+        " --flow <flow.json>`) and ask for its evaluation (`harness consult --mode"
+        " evaluate --walkthrough-receipt <its id>`)."
+    )
+    assert refused["reasons"] == [f"AC-1: {line}", line]
+    # Walked to the end on this old item: a new walkthrough, attached, and its evaluation.
+    new = _attached(cfg, group, wid, commit, 1020)
+    unjudged = _decide(cfg, group, wid, 1021, **required)
+    assert not unjudged["ok"]
+    _evaluated(cfg, group, new, 1022)
+    certified = _decide(cfg, group, wid, 1023, **required)
+    assert certified["ok"], certified["reasons"]
+    assert _state(certified) == "certified" and _why(certified) == []
+    assert _evaluation(certified) == {
+        "kind": "walkthrough",
+        "id": new["walkthrough_id"],
+        "identity_source": "self_declared",
+    }
 
 
 def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(

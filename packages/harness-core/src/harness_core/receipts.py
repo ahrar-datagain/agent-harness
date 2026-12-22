@@ -1696,11 +1696,32 @@ class _ReviewSubject:
 
 @dataclass(frozen=True)
 class EvaluationProducers:
+    """Who produced an item, and so who is not independent of it.
+
+    Two levels, each stated here and nowhere else. No hand in the item: none of a
+    thread's IDs is in `threads`, the IDs recorded for anyone who acted on it in any
+    role. An independent judge of the item: no hand in it, and a model family that is
+    known and is none of `families`, the families of its owner, of whoever handed it
+    in, and of the author of the evidence being judged.
+
+    `unknown` names a producer whose family cannot be known. Then nobody can be shown
+    to be an independent judge of the item, and `families` is empty.
+    """
+
     threads: frozenset[str]
     families: frozenset[str]
     exclusions: dict[str, str]
     # The capture's model: the one it saved, or the one the host recorded for it.
     capture_model: str = ""
+    unknown: str = ""
+
+    def conflict(
+        self, reviewer_ids: frozenset[str], family: frozenset[str] | None
+    ) -> str:
+        """Why a reviewer with these IDs and this family is no independent judge. Empty when it is."""
+        if not reviewer_ids.isdisjoint(self.threads):
+            return "self_review_rejected"
+        return _lineage_conflict(self.families, family)
 
 
 RunModels = Mapping[tuple[str, float], t3_runs.ModelAt | None]
@@ -1805,10 +1826,17 @@ def lineage_runs(
     that rested on it stops counting, with `provenance_remedy` saying what to do. Pinned by
     `test_a_capture_that_saved_no_model_is_evaluated_from_what_the_host_recorded`.
     """
+    try:
+        produced = _producer_notes(rows)
+    except HarnessError as exc:
+        if exc.code != "work_provenance_incomplete":
+            raise
+        # A producer row that cannot be read is `item_producers`' answer, not a read.
+        produced = []
     return _read_runs(
         [
             *(_capture_note(c) for c in captures if c.get("author_model") is not None),
-            *_producer_notes(rows),
+            *produced,
         ]
     )
 
@@ -1846,24 +1874,78 @@ def evaluation_producers(
         or not capture["author_thread"]
         or capture["author_thread"] not in threads
     ):
-        raise HarnessError("work_provenance_incomplete")
-    notes = [_capture_note(capture), *_producer_notes(rows)]
-    runs = _read_runs(notes) if _runs is None else _runs
+        # A new capture by a recorded producer can be judged. This one cannot.
+        raise HarnessError(
+            "work_provenance_incomplete", detail={"family_unknown": "capture"}
+        )
+    producers = item_producers(rows, _runs, capture=capture)
+    if producers.unknown:
+        raise HarnessError(
+            "work_provenance_incomplete", detail={"family_unknown": producers.unknown}
+        )
+    return producers
+
+
+def item_producers(
+    rows: Sequence[sqlite3.Row],
+    runs: RunModels | None = None,
+    *,
+    capture: Mapping[str, Any] | None = None,
+) -> EvaluationProducers:
+    """Who produced the item these rows are about, as the one object every verdict is judged against.
+
+    `rows` are the item's parties (`work.producer_history`). With `capture` its author
+    is a producer too. A producer whose family cannot be known is an answer, not an
+    error: `unknown` names it. `runs` is the `lineage_runs` answer of a caller that
+    read the host once.
+    """
+    threads = {str(r["thread_id"]).strip() for r in rows} - {""}
+    if capture is not None:
+        threads.update(cast(list[str], capture.get("author_ids", [])))
+    try:
+        notes = [
+            *([_capture_note(capture)] if capture is not None else []),
+            *_producer_notes(rows),
+        ]
+    except HarnessError as exc:
+        if exc.code != "work_provenance_incomplete":
+            raise
+        return EvaluationProducers(
+            frozenset(threads), frozenset(), {}, unknown="producer"
+        )
+    if runs is None:
+        runs = _read_runs(notes)
     by_role: dict[str, set[str]] = {}
     models: dict[str, str] = {}
+    unknown = ""
     for note in notes:
         model, resolved = note.resolve(runs)
         if not resolved:
-            raise HarnessError(
-                "work_provenance_incomplete", detail={"family_unknown": note.role}
-            )
+            unknown = unknown or note.role
+            continue
         models.setdefault(note.role, model)
         by_role.setdefault(note.role, set()).update(resolved)
     return EvaluationProducers(
         frozenset(threads),
-        frozenset(f for group in by_role.values() for f in group),
+        frozenset()
+        if unknown
+        else frozenset(f for group in by_role.values() for f in group),
         {k: ".".join(sorted(v)) for k, v in by_role.items()},
-        models["capture"],
+        models.get("capture", ""),
+        unknown,
+    )
+
+
+def unknown_producer(role: str) -> str:
+    """Whose family cannot be known, as a person reads it."""
+    who = {
+        "owner": "this item's owner",
+        "submitter": "whoever handed this item in",
+        "capture": "the author of its capture",
+    }.get(role, "one of this item's producers")
+    return (
+        f"{who} saved no model that shows its model family, and the host has no run"
+        " record for it"
     )
 
 
@@ -1876,9 +1958,10 @@ def provenance_remedy(error: HarnessError) -> str:
             "run record for it: record a new capture and request a new evaluation."
         )
     if role:
+        said = unknown_producer(str(role))
         return (
-            f"The item's {role} saved no model that shows its family and the host has no run "
-            "record for it: start a fresh item from a thread whose model is recorded."
+            f"{said[0].upper()}{said[1:]}: start a fresh item from a thread whose"
+            " model is recorded."
         )
     return "Start a fresh item with complete producer history."
 
@@ -1942,24 +2025,27 @@ def _verdict_error(
     if reviewer_thread not in reviewer_ids:
         return "review_dispatch_mismatch"
     excluded = issuer_ids | {str(dispatch.get("author_thread") or "").strip()}
-    if producers is not None:
-        excluded |= producers.threads
     excluded -= {""}
     target = resolve_model_families(
         dispatch["target_provider"], model=dispatch["target_model"]
     )
-    barred = (
-        producers.families
-        if producers is not None
-        else resolve_model_families(
-            dispatch["author_provider"], model=str(dispatch.get("author_model") or "")
-        )
-    )
     if not reviewer_ids.isdisjoint(excluded):
         return "self_review_rejected"
-    conflict = _lineage_conflict(barred, target)
+    conflict = (
+        producers.conflict(reviewer_ids, target)
+        if producers is not None
+        else _lineage_conflict(
+            resolve_model_families(
+                dispatch["author_provider"],
+                model=str(dispatch.get("author_model") or ""),
+            ),
+            target,
+        )
+    )
     if conflict:
         return conflict
+    if producers is not None:
+        excluded |= producers.threads
     run = run_id.strip()
     if not run:
         return "reviewer_run_id_required"
@@ -3796,6 +3882,9 @@ class TreeVerdict:
     newest pass records its paths at all. `unreadable_id` is the newest assigned pass,
     newer than any that covers those files, whose stored paths cannot be read: it
     covers nothing, and nothing else on the tree is read differently because of it.
+
+    `no_judge` names the producer of the item asked about whose family cannot be
+    known. Then no pass counts for that item, whoever gave it.
     """
 
     kind: str
@@ -3809,14 +3898,26 @@ class TreeVerdict:
     evaluated_id: str = ""
     passed_scoped: bool = False
     unreadable_id: str = ""
+    no_judge: str = ""
 
     def reason(self) -> str:
-        """The rejection by kind, ID and repository, and the two ways it clears."""
+        """The rejection by kind, ID and repository, and every way it clears."""
         said = VERDICT_NAMES[self.kind]
-        return (
+        rejected = (
             f"{said} {self.rejected_id} on {self.repo} was rejected by"
-            f" {self.rejected_by or 'unknown'}. It stands until that tree changes or a"
-            f" newer independent {said} passes it."
+            f" {self.rejected_by or 'unknown'}."
+        )
+        if self.no_judge:
+            # Another review could not help, so it is not offered.
+            return (
+                f"{rejected} No pass can clear it for this item:"
+                f" {unknown_producer(self.no_judge)}. It stands until that tree"
+                " changes. Or start a fresh item from a thread whose model is"
+                " recorded."
+            )
+        return (
+            f"{rejected} It stands until that tree changes or a newer independent"
+            f" {said} passes it."
         )
 
 
@@ -3866,10 +3967,36 @@ _VERDICT_TABLES: Final = {
 _ON_TREE: Final = (
     "repo=json_extract(t.value,'$[0]') AND tree_sha=json_extract(t.value,'$[1]')"
 )
-# Named, because a store with no pass to offer never reads the second one.
 _TREES: Final = ":trees"
-_BARRED: Final = ":barred"
 _COVERS: Final = "covers_item_files"
+_JUDGES: Final = "independent_of_item"
+
+
+def _judging(
+    producers: EvaluationProducers,
+) -> Callable[[str | None, str | None, str | None, str | None], int]:
+    """Whether the reviewer of one completed assignment is an independent judge of the item.
+
+    It is `EvaluationProducers.conflict`, asked once for each pass looked at. A family
+    is worked out once for each host and model, so the work does not grow with the
+    item's parties.
+    """
+    families: dict[tuple[str, str], frozenset[str] | None] = {}
+
+    def judges(
+        thread: str | None, ids_json: str | None, host: str | None, model: str | None
+    ) -> int:
+        try:
+            reviewer = _actor_aliases(ids_json) | {thread or ""}
+        except HarnessError:
+            # An assignment whose reviewer cannot be read shows no independence.
+            return 0
+        named = (host or "", model or "")
+        if named not in families:
+            families[named] = resolve_model_families(named[0], model=named[1])
+        return int(not producers.conflict(reviewer - {""}, families[named]))
+
+    return judges
 
 
 def _covering(
@@ -3909,7 +4036,9 @@ def _covering(
     return covers
 
 
-def _tree_verdicts_sql(kind: str, passes: bool, scoped: bool = False) -> str:
+def _tree_verdicts_sql(
+    kind: str, passes: bool, scoped: bool = False, judged: bool = False
+) -> str:
     """One kind's newest rejection and newest assigned pass for every tree asked about.
 
     Each is a seek on (repository, tree, verdict, assigned or not) in verdict order, so
@@ -3920,6 +4049,9 @@ def _tree_verdicts_sql(kind: str, passes: bool, scoped: bool = False) -> str:
     about, by the function `tree_verdicts` registers on its connection. That seek steps
     over the newer passes on the same tree that do not cover them, and `covering_row`
     says where it stopped.
+
+    `judged` says an item is being decided: a pass then counts only when its reviewer
+    is an independent judge of that item, by the other function registered there.
     """
     v = _VERDICT_TABLES[kind]
     newest = ", ".join(f"{column} DESC" for column in v.order)
@@ -3932,19 +4064,22 @@ def _tree_verdicts_sql(kind: str, passes: bool, scoped: bool = False) -> str:
         for flag in (0, 1)
     )
 
+    independent = (
+        f" AND {_JUDGES}(d.reviewer_thread, d.reviewer_ids_json,"
+        " d.target_provider, d.target_model)"
+        if judged
+        else ""
+    )
+
     def counted(also: str = "") -> str:
-        """The newest pass given under a completed assignment by nobody barred."""
+        """The newest pass given under a completed assignment by an independent judge."""
         if not passes:
             return "SELECT NULL"
         return f"""SELECT w.rowid FROM {v.table} w
               JOIN review_dispatches d ON d.dispatch_id=w.dispatch_id
              WHERE w.{_ON_TREE.replace(" tree_sha=", " w.tree_sha=")} AND w.{v.verdict}='pass'
                AND w.cross_provider=1 AND d.state='completed' AND d.verdict='pass'
-               AND d.evaluator_identity_source='self_declared' AND {v.assigned}
-               AND NOT EXISTS (
-                 SELECT 1 FROM json_each({_BARRED}) barred
-                  WHERE barred.value=d.reviewer_thread OR barred.value IN (
-                    SELECT value FROM json_each(d.reviewer_ids_json))){also}
+               AND d.evaluator_identity_source='self_declared' AND {v.assigned}{independent}{also}
              ORDER BY {", ".join(f"w.{column} DESC" for column in v.order)} LIMIT 1"""
 
     def order_of(row: str) -> str:
@@ -3991,7 +4126,7 @@ def tree_verdicts(
     workspace: Path,
     repo_trees: Mapping[str, str],
     *,
-    excluding: Iterable[str] = (),
+    producers: EvaluationProducers | None = None,
     files: Sequence[str] = (),
 ) -> dict[tuple[str, str], TreeVerdict]:
     """By kind and repository: the newest rejection on each tree, and whether it stands.
@@ -4001,8 +4136,12 @@ def tree_verdicts(
     when they were recorded and, within one second, by the order of their captures.
     It is evidence about the tree: whose item it was recorded for plays no part.
 
-    `excluding` names every ID recorded for a producer of the item being decided. A pass
-    one of them gave, for whatever item, clears nothing for that item.
+    `producers` are the producers of the item being decided. A pass counts for that
+    item, to clear a rejection or to evaluate it, only when its reviewer is an
+    independent judge of it (`EvaluationProducers.conflict`), whatever item the pass
+    was recorded for. Where a producer's family cannot be known no pass counts, and
+    every verdict says so in `no_judge`. Without `producers` no item is being decided
+    and every assigned pass counts.
 
     `files` are the files of the item being decided, relative to the workspace. A code
     review evaluates them only when the paths it was given cover every one of them. A
@@ -4044,19 +4183,19 @@ def tree_verdicts(
             conn.create_function(
                 _COVERS, 4, _covering(sorted({f for f in files if f}), unreadable)
             )
+            if producers is not None:
+                conn.create_function(_JUDGES, 4, _judging(producers))
             rows = conn.execute(
                 " UNION ALL ".join(
                     _tree_verdicts_sql(
                         kind,
                         identified and (kind != "review" or assigned),
                         "targets_json" in review_columns,
+                        producers is not None,
                     )
                     for kind in kinds
                 ),
-                {
-                    _TREES[1:]: json.dumps(pairs),
-                    _BARRED[1:]: json.dumps(sorted({i for i in excluding if i})),
-                },
+                {_TREES[1:]: json.dumps(pairs)},
             ).fetchall()
         except sqlite3.Error as exc:
             raise HarnessError("receipt_read_failed") from exc
@@ -4079,6 +4218,7 @@ def tree_verdicts(
             r["evaluated_id"],
             bool(r["passed_scoped"]),
             unread(r),
+            producers.unknown if producers is not None else "",
         )
         for r in rows
     }
@@ -4103,15 +4243,20 @@ def standing_rejection(
     rejection and it does not hold, the rejection stands: a pass that has stopped
     counting clears nothing.
 
-    `work_id` names the item being decided: a pass given by anyone with a hand in it
-    clears nothing for it. A caller that already read the verdicts passes `_verdicts`.
+    `work_id` names the item being decided: only a pass by an independent judge of
+    it clears anything for it. A caller that already read the verdicts passes
+    `_verdicts`.
     """
     if _verdicts is None:
         from harness_core import work
 
-        hands = work.item_hands(config, workspace, work_id) if work_id.strip() else ()
         verdicts: Mapping[tuple[str, str], TreeVerdict] = tree_verdicts(
-            config, workspace, {repo: tree_sha}, excluding=hands
+            config,
+            workspace,
+            {repo: tree_sha},
+            producers=work.item_producers(config, workspace, work_id)
+            if work_id.strip()
+            else None,
         )
     else:
         verdicts = _verdicts
@@ -5229,7 +5374,13 @@ def lookup_fresh_walkthrough_receipt(
     _runs: RunModels | None = None,
     _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Validate whether the latest walkthrough receipt satisfies deployment, assertion, artifact, and evaluator invariants."""
+    """Validate whether the latest walkthrough receipt satisfies deployment, assertion, artifact, and evaluator invariants.
+
+    The receipt that comes back says in `evaluation_counts` whether it carries the
+    pass of an independent judge of its item, and in `evaluation_note` why a recorded
+    pass does not count. A pass that does not count is nobody's evaluation and takes
+    nothing from what the walkthrough shows: it blocks only with `require_evaluator`.
+    """
     ts = int(time.time()) if now is None else now
     if _snapshot and _snapshot.latest_id != _snapshot.record["walkthrough_id"]:
         return None, [
@@ -5337,8 +5488,24 @@ def lookup_fresh_walkthrough_receipt(
             f"Walkthrough receipt {rec['walkthrough_id']} has {len(failed_a)} failed assertion(s): "
             + ", ".join(str(a.get("id") or a.get("kind")) for a in failed_a[:4])
         )
+    # A recorded pass that does not count is nobody's evaluation. The walkthrough still
+    # shows what it shows: why the pass does not count blocks only a caller that
+    # requires the evaluator.
     independent = False
-    if rec["review_verdict"] == "pass" and rec["dispatch_id"]:
+    uncounted: list[str] = []
+    if (
+        rec["review_verdict"] == "pass"
+        and rec["dispatch_id"]
+        and rec.get("evaluator_identity_source") != "self_declared"
+    ):
+        uncounted.append(
+            f"evaluation_not_counted: walkthrough {rec['walkthrough_id']} was passed"
+            " before a reviewer's identity was recorded, so its pass does not count."
+            " Capture a new walkthrough of this item (`harness ui walkthrough --url"
+            " <url> --flow <flow.json>`) and ask for its evaluation (`harness consult"
+            " --mode evaluate --walkthrough-receipt <its id>`)."
+        )
+    elif rec["review_verdict"] == "pass" and rec["dispatch_id"]:
         try:
             producers = evaluation_producers(
                 config, workspace, rec, _history, _runs=_runs
@@ -5351,7 +5518,7 @@ def lookup_fresh_walkthrough_receipt(
             problem = _verdict_problem(rec, assignment, producers)
             independent = not problem
             if problem:
-                reasons.append(
+                uncounted.append(
                     f"evaluator_not_independent: {_problem_note(problem, 'evaluation')}."
                 )
         except HarnessError as exc:
@@ -5361,11 +5528,11 @@ def lookup_fresh_walkthrough_receipt(
                 "review_dispatch_mismatch",
             ):
                 raise
-            reasons.append(
+            uncounted.append(
                 f"{exc.code}: cannot establish evaluator independence. {provenance_remedy(exc)}"
             )
         if not independent:
-            reasons.append(
+            uncounted.append(
                 "evaluator_not_independent: walkthrough lacks a matching independent evaluator assignment and run."
             )
     if rec["review_verdict"] == "fail":
@@ -5387,10 +5554,11 @@ def lookup_fresh_walkthrough_receipt(
         if standing is not None:
             reasons.append(f"Earlier {standing.reason()}")
     if rec["review_verdict"] == "pass" and not rec["dispatch_id"]:
-        reasons.append(
+        uncounted.append(
             "Advisory walkthrough verdict cannot establish evaluator approval."
         )
     if require_evaluator:
+        reasons.extend(uncounted)
         if rec["review_verdict"] != "pass":
             reasons.append(
                 f"Walkthrough receipt {rec['walkthrough_id']} lacks independent evaluator approval (review_verdict={rec['review_verdict']!r})."
@@ -5400,4 +5568,8 @@ def lookup_fresh_walkthrough_receipt(
         reasons.extend(art_errs)
     if reasons:
         return None, reasons
-    return rec, []
+    return {
+        **rec,
+        "evaluation_counts": independent,
+        "evaluation_note": uncounted[0] if uncounted else "",
+    }, []

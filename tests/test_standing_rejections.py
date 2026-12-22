@@ -16,7 +16,10 @@ pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 WRITER = radar.Actor("writer", "codex", True)
 EVALUATOR = radar.Actor("evaluator", "claude", True)
+LEAD = radar.Actor("lead", "claude", True)
+SIBLING = radar.Actor("sibling", "codex", True)
 MODEL = "claude-test-1"
+GPT = "gpt-test-1"
 KINDS = ["evaluate", "visual", "review"]
 
 
@@ -49,6 +52,7 @@ def _capture(
     kind: str,
     fp: receipts.TreeFingerprint,
     now: int,
+    by: radar.Actor = WRITER,
     **scope: Any,
 ) -> dict[str, Any]:
     if kind == "review":
@@ -72,7 +76,7 @@ def _capture(
         return receipts.save_visual_receipt(
             cfg,
             ws,
-            WRITER,
+            by,
             fingerprint=fp,
             base_url="",
             routes=["/"],
@@ -81,7 +85,7 @@ def _capture(
             now=now,
         )
     started = receipts.save_walkthrough_receipt(
-        cfg, ws, WRITER, fingerprint=fp, base_url="", routes=["/"], now=now, **scope
+        cfg, ws, by, fingerprint=fp, base_url="", routes=["/"], now=now, **scope
     )
     return receipts.finalize_walkthrough_receipt(
         cfg,
@@ -158,6 +162,11 @@ def _id(record: dict[str, Any]) -> str:
         for key in ("walkthrough_id", "visual_id", "review_id")
         if key in record
     )
+
+
+def _produced_by(*ids: str) -> receipts.EvaluationProducers:
+    """The producers of an item these IDs had a hand in, owned on the writer's host."""
+    return receipts.EvaluationProducers(frozenset(ids), frozenset({"openai"}), {})
 
 
 def _on(
@@ -374,6 +383,83 @@ def test_a_rejected_tree_blocks_an_item_whatever_its_criteria_or_flags(
     assert _decide(cfg, ws, wid, 1050)["ok"]
 
 
+def _sibling_pass(
+    cfg: paths.HarnessPaths, ws: Path, kind: str, fp: receipts.TreeFingerprint, now: int
+) -> dict[str, Any]:
+    """A pass of this kind on the tree by another thread of the writer's own model family.
+
+    The lead made the capture and asked for the verdict, so for the lead's own work
+    it is the pass of an independent judge.
+    """
+    rec = _capture(cfg, ws, kind, fp, now, by=LEAD)
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        ws,
+        LEAD,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        kind=kind,
+        author_provider="claudeAgent",
+        author_model=MODEL,
+        target_provider="codex",
+        target_model=GPT,
+        receipt_id=rec.get("walkthrough_id") or rec.get("visual_id", ""),
+        manifest_sha=rec.get("manifest_sha", receipts.review_manifest_sha(fp)),
+        now=now,
+    )
+    who: dict[str, Any] = dict(
+        reviewer_provider="codex",
+        reviewer_model=GPT,
+        reviewer_thread=SIBLING.thread_id,
+        reviewer_run_id=f"run-{now}",
+        dispatch_id=assignment["dispatch_id"],
+        require_independent=True,
+        verdict="pass",
+        now=now,
+    )
+    if kind == "review":
+        return receipts.save_review_receipt(
+            cfg, ws, SIBLING, fingerprint=fp, author_provider="", **who
+        )
+    who.update(caller_thread=SIBLING.thread_id, caller_provider="codex")
+    if kind == "visual":
+        return receipts.record_visual_review(cfg, ws, visual_id=rec["visual_id"], **who)
+    return receipts.record_walkthrough_review(
+        cfg, ws, walkthrough_id=rec["walkthrough_id"], **who
+    )
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_pass_by_the_owners_own_model_family_clears_nothing_for_its_item(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    mine = _test_item(cfg, ws, fp, 1000)
+    theirs = _test_item(cfg, ws, fp, 1001, owner=LEAD)
+    rejected = _judge(cfg, ws, kind, fp, "fail", 1010)
+    passed = _sibling_pass(cfg, ws, kind, fp, 1020)
+    # Where no item is asked about, it is the newest pass on the tree.
+    assert _on(cfg, ws, fp, kind).passed_id == _id(passed)  # type: ignore[union-attr]
+    # For the lead's item its reviewer is an independent judge: the rejection is cleared.
+    assert _decide(cfg, ws, theirs, 1030, actor=LEAD)["ok"]
+    # For the item of an owner of the reviewer's own family it clears nothing,
+    blocked = _decide(cfg, ws, mine, 1030)
+    assert [r for r in blocked["reasons"] if _id(rejected) in r]
+
+    # and the same lookup the landing gates use decides the same when told the item.
+    def standing(wid: str) -> receipts.TreeVerdict | None:
+        return receipts.standing_rejection(
+            cfg, ws, kind=kind, repo=fp.repo, tree_sha=fp.tree_sha, work_id=wid
+        )
+
+    held = standing(mine)
+    assert held is not None and held.stands and held.passed_id == ""
+    assert standing(theirs) is None
+    # A judge of another family clears it for the writer's item.
+    _judge(cfg, ws, kind, fp, "pass", 1040)
+    assert _decide(cfg, ws, mine, 1050)["ok"] and standing(mine) is None
+
+
 def test_a_blocked_item_can_still_be_closed_as_unverified(
     cfg: paths.HarnessPaths, ws: Path
 ) -> None:
@@ -416,10 +502,12 @@ def test_a_pass_given_by_someone_with_a_hand_in_the_item_clears_nothing_for_it(
     # Under either of its IDs. And the pass is not offered as the newest one either.
     trees = {fp.repo: fp.tree_sha}
     for own in (EVALUATOR.thread_id, "evaluator-native"):
-        seen = receipts.tree_verdicts(cfg, ws, trees, excluding={own})
+        seen = receipts.tree_verdicts(cfg, ws, trees, producers=_produced_by(own))
         assert seen["evaluate", fp.repo].stands
         assert seen["evaluate", fp.repo].passed_id == ""
-    other = receipts.tree_verdicts(cfg, ws, trees, excluding={"somebody-else"})
+    other = receipts.tree_verdicts(
+        cfg, ws, trees, producers=_produced_by("somebody-else")
+    )
     assert not other["evaluate", fp.repo].stands
     assert other["evaluate", fp.repo].passed_id == passed["walkthrough_id"]
 
@@ -825,7 +913,7 @@ def test_only_the_passes_an_items_own_hands_gave_add_to_the_read(
 
     def read() -> receipts.TreeVerdict:
         return receipts.tree_verdicts(
-            cfg, ws, {fp.repo: fp.tree_sha}, excluding={"insider"}
+            cfg, ws, {fp.repo: fp.tree_sha}, producers=_produced_by("insider")
         )["evaluate", fp.repo]
 
     none = _traced(monkeypatch, read)

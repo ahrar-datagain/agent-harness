@@ -10,7 +10,6 @@ import pytest
 
 import harness_cli
 from harness_core import paths, radar, receipts, work
-from harness_core.errors import HarnessError
 
 
 @pytest.fixture
@@ -302,7 +301,7 @@ def test_capture_batches_preserve_scope(
     assert verdict.stands and verdict.rejected_id == "id0"
 
 
-def test_contract_and_verification_only_exclude_threads_and_legacy_events_block(
+def test_contract_and_verification_only_exclude_threads_and_an_older_event_changes_nothing(
     item: tuple[paths.HarnessPaths, Path, radar.Actor, str],
 ) -> None:
     cfg, ws, actor, wid = item
@@ -346,6 +345,7 @@ def test_contract_and_verification_only_exclude_threads_and_legacy_events_block(
             "INSERT INTO work_events(work_id,kind,created_at) VALUES(?,'start',42)",
             (wid,),
         )
-    with pytest.raises(HarnessError, match="work_provenance_incomplete"):
-        receipts.evaluation_producers(cfg, ws, rec)
+    # An event from before producers were recorded takes nothing away: the item is
+    # judged by the producers its store names.
+    assert receipts.evaluation_producers(cfg, ws, rec) == authors
     assert work.get_contract_spec(cfg, ws, actor, work_id=wid)["generation"] == 1

@@ -1392,48 +1392,23 @@ def note_evidence_producer(
 def producer_history(
     config: paths.HarnessPaths, ws: Path, wid: str, generation: int
 ) -> list[sqlite3.Row]:
-    """Legacy events cannot establish prior ownership, even after a new contract."""
+    """Everyone recorded on the item, for evidence of this contract generation.
+
+    It is the item's parties (`_item_parties`), whatever build wrote them. An item from
+    before producers were recorded has its stored owner, its contract authors and what
+    its store says about them. Whether that is enough to show anyone independent of
+    it is `receipts.item_producers`' answer, not a refusal here.
+    """
     with open_db(config, ws) as conn:
-        if conn is None or "producers_recorded" not in {
-            r["name"] for r in conn.execute("PRAGMA table_info(work_events)")
-        }:
+        if conn is None:
             raise HarnessError("work_provenance_incomplete")
         conn.execute("BEGIN")
         item = conn.execute(
-            """SELECT w.thread_id,w.provider,w.active_contract_gen,c.author_thread
-              FROM work_items w LEFT JOIN work_contracts c ON c.work_id=w.id AND c.generation=w.active_contract_gen
-              WHERE w.id=?""",
-            (wid,),
+            "SELECT active_contract_gen FROM work_items WHERE id=?", (wid,)
         ).fetchone()
         if item is None or int(item["active_contract_gen"]) != generation:
             raise HarnessError("work_contract_changed")
-        if conn.execute(
-            """SELECT 1 FROM work_events WHERE work_id=? AND producers_recorded=0
-           AND kind IN ('start','contract_updated','verify','submit','proof_attempt') LIMIT 1""",
-            (wid,),
-        ).fetchone():
-            raise HarnessError("work_provenance_incomplete")
-        rows = conn.execute(
-            "SELECT * FROM work_producers WHERE work_id=?", (wid,)
-        ).fetchall()
-        if (
-            not all(r["thread_id"].strip() for r in rows)
-            or not any(
-                r["role"] == "owner"
-                and r["thread_id"] == item["thread_id"]
-                and r["provider"] == item["provider"]
-                for r in rows
-            )
-            or (
-                generation
-                and not any(
-                    r["role"] == "contract" and r["thread_id"] == item["author_thread"]
-                    for r in rows
-                )
-            )
-        ):
-            raise HarnessError("work_provenance_incomplete")
-        return rows
+        return _item_parties(conn, wid)
 
 
 def start_work(
@@ -3784,29 +3759,45 @@ def approver_remedy(error: HarnessError) -> str:
     ).strip()
 
 
-def _item_parties(conn: sqlite3.Connection, wid: str) -> set[tuple[str, str]]:
-    """Every ID ever recorded for anyone with a hand in the item, with the role it had.
+def _item_parties(conn: sqlite3.Connection, wid: str) -> list[sqlite3.Row]:
+    """Everyone with a hand in the item: each ID recorded for it, its role, and what it saved about itself.
 
-    A party is every ID recorded for it on this item. An item from before producer rows
-    has only its stored owner and contract authors, and they count too: a role that was
-    never recorded cannot be known. One read, inside the caller's transaction, however
-    many IDs there are.
+    A party is every ID recorded for it on this item. Where producers were recorded
+    their rows are read as they are. An item's stored owner and its contract authors
+    count too, with the host the owner's row names and no model: for an item from
+    before producer rows that is all that can be known. One read, inside the caller's
+    transaction, however many IDs there are. A row can come back twice (a thread that
+    wrote two contracts): every reader takes the rows as a set.
     """
-    produced = (
-        "SELECT thread_id, role FROM work_producers WHERE work_id=?1 UNION "
-        if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_producers'"
-        ).fetchone()
-        else ""
-    )
-    return {
-        (str(thread), str(role))
-        for thread, role in conn.execute(
-            f"""{produced}SELECT author_thread, 'contract' FROM work_contracts WHERE work_id=?1
-                UNION SELECT thread_id, 'owner' FROM work_items WHERE id=?1""",
-            (wid,),
-        )
+    columns = {
+        str(r["name"]) for r in conn.execute("PRAGMA table_info(work_producers)")
     }
+    # A producer table an older build made names neither who acted nor when.
+    acted = "actor_thread" if "actor_thread" in columns else "''"
+    seen = "seen_json" if "seen_json" in columns else "'[]'"
+    produced, recorded = "", ""
+    if columns:
+        produced = (
+            f"SELECT thread_id, role, provider, model, {acted} AS actor_thread,"
+            f" {seen} AS seen_json FROM work_producers WHERE work_id=?1 UNION ALL "
+        )
+        recorded = (
+            " AND NOT EXISTS (SELECT 1 FROM work_producers p WHERE p.work_id=?1"
+            " AND p.role='owner' AND p.thread_id=w.thread_id)"
+        )
+    return conn.execute(
+        f"""{produced}SELECT author_thread AS thread_id, 'contract' AS role, '' AS provider,
+                   '' AS model, '' AS actor_thread, '[]' AS seen_json
+              FROM work_contracts WHERE work_id=?1
+            UNION ALL SELECT w.thread_id, 'owner', w.provider, '', '', '[]'
+              FROM work_items w WHERE w.id=?1{recorded}""",
+        (wid,),
+    ).fetchall()
+
+
+def _hands(parties: Sequence[sqlite3.Row]) -> set[tuple[str, str]]:
+    """Each ID with a hand in the item and the role it had."""
+    return {(str(r["thread_id"]), str(r["role"])) for r in parties}
 
 
 def item_hands(
@@ -3816,7 +3807,24 @@ def item_hands(
     with open_db(config, workspace.resolve()) as conn:
         if conn is None:
             return frozenset()
-        return frozenset(thread for thread, _ in _item_parties(conn, work_id.strip()))
+        return frozenset(
+            str(r["thread_id"]) for r in _item_parties(conn, work_id.strip())
+        )
+
+
+def item_producers(
+    config: paths.HarnessPaths, workspace: Path, work_id: str
+) -> receipts.EvaluationProducers | None:
+    """Who produced the item, as the one object a verdict is judged against. None when there is no such item."""
+    with open_db(config, workspace.resolve()) as conn:
+        if conn is None:
+            return None
+        conn.execute("BEGIN")
+        wid = work_id.strip()
+        if not conn.execute("SELECT 1 FROM work_items WHERE id=?", (wid,)).fetchone():
+            return None
+        parties = _item_parties(conn, wid)
+    return receipts.item_producers(parties)
 
 
 def _approver_conflict(
@@ -3830,7 +3838,9 @@ def _approver_conflict(
     ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
     if not ids:
         return {"caller_was": _NO_THREAD, **_APPROVER_REMEDY}
-    roles = sorted({role for thread, role in _item_parties(conn, wid) if thread in ids})
+    roles = sorted(
+        {role for thread, role in _hands(_item_parties(conn, wid)) if thread in ids}
+    )
     if not roles:
         return {}
     said = ".".join(roles)
@@ -5087,7 +5097,7 @@ def get_contract_spec(
             else []
         )
         latest_attempts, active_waivers, waivers_aside = _current_proof(
-            conn, wid, gen, ts, _item_parties(conn, wid)
+            conn, wid, gen, ts, _hands(_item_parties(conn, wid))
         )
 
     criteria_out: list[dict[str, Any]] = []
@@ -5360,9 +5370,8 @@ def evaluate_completion_decision(
         )
         parties = _item_parties(conn, wid)
         latest_attempts, active_waivers, waivers_aside = _current_proof(
-            conn, wid, gen, ts, parties
+            conn, wid, gen, ts, _hands(parties)
         )
-        hands = {thread for thread, _ in parties}
 
     req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
     reasons: list[str] = []
@@ -5435,40 +5444,26 @@ def evaluate_completion_decision(
         ):
             refs[kind].append(str(attempt["evidence_ref"]))
     verified = receipts.get_receipts(config, ws, refs["receipt"])
-    # A rejection is evidence about a tree: read for every affected repository and
-    # every kind of verdict, whatever this item's criteria or flags.
-    judged = {eff_repo: eff_tree, **(eff_repo_trees or {})}
-    files = cast(list[str], item.get("files") or [])
-    verdicts = receipts.tree_verdicts(config, ws, judged, excluding=hands, files=files)
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
     visuals = receipts.get_capture_snapshots(
         config, ws, refs["visual"], walkthrough=False
     )
-    history = None
-    runs: receipts.RunModels | None = None
-    provenance_error = ""
-    remedy = "Start a fresh item with complete producer history."
-    if any(
-        entry.record["review_verdict"] == "pass" and entry.record["dispatch_id"]
-        for entry in (*walkthroughs.values(), *visuals.values())
-    ):
-        try:
-            history = producer_history(config, ws, wid, gen)
-            # One read of the host for every record here that saved no model.
-            runs = receipts.lineage_runs(
-                (e.record for e in (*walkthroughs.values(), *visuals.values())),
-                history,
-            )
-        except HarnessError as exc:
-            if exc.code not in ("work_contract_changed", "work_provenance_incomplete"):
-                raise
-            provenance_error = exc.code
-            reasons.append(
-                f"{exc.code}: start a fresh item with complete producer history."
-            )
-            walkthroughs = {}
+    # Who produced the item is worked out once, with one read of the host for every
+    # record here that saved no model. Every verdict below is judged against it: the
+    # passes on the item's trees and the reviews of its own captures.
+    runs = receipts.lineage_runs(
+        (e.record for e in (*walkthroughs.values(), *visuals.values())), parties
+    )
+    producers = receipts.item_producers(parties, runs)
+    # A rejection is evidence about a tree: read for every affected repository and
+    # every kind of verdict, whatever this item's criteria or flags.
+    judged = {eff_repo: eff_tree, **(eff_repo_trees or {})}
+    files = cast(list[str], item.get("files") or [])
+    verdicts = receipts.tree_verdicts(
+        config, ws, judged, producers=producers, files=files
+    )
 
     for c in req_criteria:
         code = str(c["code"])
@@ -5565,7 +5560,7 @@ def evaluate_completion_decision(
                                 require_certified_sandbox=True,
                                 require_evaluator=eff_eval,
                                 _snapshot=walkthroughs[ev_ref],
-                                _history=history,
+                                _history=parties,
                                 _runs=runs,
                                 _verdicts=verdicts,
                                 now=ts,
@@ -5624,13 +5619,13 @@ def evaluate_completion_decision(
                     # A visual capture carries no item, so the item that uses it
                     # supplies its producers: none of them may be the reviewer.
                     vis_producers: receipts.EvaluationProducers | None = None
-                    if history is not None:
+                    if vis["review_verdict"] == "pass" and vis["dispatch_id"]:
                         try:
                             vis_producers = receipts.evaluation_producers(
                                 config,
                                 ws,
                                 vis,
-                                history,
+                                parties,
                                 work_id=wid,
                                 generation=gen,
                                 _runs=runs,
@@ -5638,12 +5633,10 @@ def evaluate_completion_decision(
                         except HarnessError as exc:
                             if exc.code != "work_provenance_incomplete":
                                 raise
-                            provenance_error = exc.code
-                            remedy = receipts.provenance_remedy(exc)
-                    if eff_eval and provenance_error:
-                        errs_v.append(
-                            f"Visual receipt {ev_ref}: {provenance_error}, its review cannot be shown to be independent of this item. {remedy}"
-                        )
+                            if eff_eval:
+                                errs_v.append(
+                                    f"Visual receipt {ev_ref}: {exc.code}, its review cannot be shown to be independent of this item. {receipts.provenance_remedy(exc)}"
+                                )
                     if not errs_v:
                         fresh_v, fresh_v_reasons = receipts.lookup_fresh_visual_receipt(
                             config,
@@ -5845,7 +5838,7 @@ def evaluate_completion_decision(
     if review is not None and review.tree_sha != eff_tree:
         review = None
     evaluation = {"kind": "", "id": "", "identity_source": "none"}
-    if walked is not None and walked["review_verdict"] == "pass":
+    if walked is not None and walked.get("evaluation_counts"):
         evaluation = {
             "kind": "walkthrough",
             "id": str(walked["walkthrough_id"]),
@@ -5857,9 +5850,18 @@ def evaluate_completion_decision(
             "id": review.evaluated_id,
             "identity_source": "self_declared",
         }
+    elif producers.unknown:
+        # Another review could not help, so none is asked for.
+        missing.append(
+            f"evaluation_family_unknown: {receipts.unknown_producer(producers.unknown)},"
+            " so no review can be shown to be independent of this item. It closes as"
+            " verified. To have the work certified, start a fresh item from a thread"
+            " whose model is recorded."
+        )
     elif walked is not None and (eff_wt or eff_eval):
         missing.append(
-            f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no"
+            str(walked.get("evaluation_note") or "")
+            or f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no"
             " independent evaluator's pass. Ask for its evaluation: `harness consult"
             f" --mode evaluate --walkthrough-receipt {walked['walkthrough_id']}`."
         )

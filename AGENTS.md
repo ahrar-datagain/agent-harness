@@ -70,6 +70,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
 - Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
+- What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 
