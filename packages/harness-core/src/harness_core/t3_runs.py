@@ -11,9 +11,9 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, cast
 
-from harness_core.catalog import EFFORT_IDS, model_line, valid_selector
+from harness_core.catalog import EFFORT_IDS, credited, valid_selector
 from harness_core.errors import HarnessError
 
 
@@ -132,15 +132,19 @@ def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
         yield db
 
 
-# Mirrors T3's latestProviderTurnForAttempt. A later turn without a
-# reported model invalidates the previous turn's model for this lookup.
+def _turn(path: str) -> str:
+    # Mirrors T3's latestProviderTurnForAttempt. A later turn without a
+    # reported model invalidates the previous turn's model for this lookup.
+    return f"""(SELECT json_extract(p.payload_json,'{path}')
+       FROM {_TURNS} p INDEXED BY {_TURNS}_attempt_idx
+      WHERE p.run_attempt_id=json_extract(r.payload_json,'$.activeAttemptId')
+        AND p.thread_id=r.thread_id ORDER BY p.ordinal DESC LIMIT 1)"""
+
+
 _MODEL = f"""
     json_extract(r.payload_json,'$.modelSelection.instanceId'),
     json_extract(r.payload_json,'$.modelSelection.model'),
-    (SELECT json_extract(p.payload_json,'$.model')
-       FROM {_TURNS} p INDEXED BY {_TURNS}_attempt_idx
-      WHERE p.run_attempt_id=json_extract(r.payload_json,'$.activeAttemptId')
-        AND p.thread_id=r.thread_id ORDER BY p.ordinal DESC LIMIT 1)
+    {_turn("$.model")}
 """
 _AT = f"""
     SELECT pairs.key, {_MODEL}
@@ -331,10 +335,15 @@ CONTENT_FILTER_CODES: Final[tuple[str, ...]] = (
 )
 
 
-def stop_rules_version() -> str:
-    """Stable digest of failure-code rules; changing it triggers one bounded recheck."""
+# Raise this whenever a change in how a run is read, named or credited has to
+# reach the runs that are already stored.
+_READING = 1
+
+
+def run_rules_version() -> str:
+    """Digest of the rules a stored run was read by. A change rechecks them all once."""
     return hashlib.sha256(
-        json.dumps(sorted(set(CONTENT_FILTER_CODES))).encode()
+        json.dumps([_READING, sorted(set(CONTENT_FILTER_CODES))]).encode()
     ).hexdigest()[:16]
 
 
@@ -364,7 +373,7 @@ def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
 # (legacy object and an array of id/value pairs) are accepted.
 _ROWS = f"""
 SELECT r.run_id, r.thread_id, r.ordinal, json_extract(t.payload_json,'$.lineage.parentThreadId'),
-       workspace_digest(t.project_id), {_MODEL},
+       workspace_digest(t.project_id), {_MODEL}, {_turn("$.turnTokenUsage.models")},
        (SELECT CASE WHEN typeof(o.key)='integer' THEN json_extract(o.value,'$.value') ELSE o.value END
           FROM json_each(r.payload_json,'$.modelSelection.options') o
          WHERE CASE WHEN typeof(o.key)='integer' THEN json_extract(o.value,'$.id') ELSE o.key END
@@ -386,6 +395,21 @@ def _seconds(raw: str | None) -> float | None:
     return when.timestamp()
 
 
+def _names(raw: object) -> list[str] | None:
+    """The models T3 lists for a turn, or None for a list this build cannot read."""
+    if raw is None:
+        return []
+    try:
+        names: object = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
+    if not isinstance(names, list):
+        return None
+    listed = [n for n in cast(list[object], names) if isinstance(n, str)]
+    whole = len(listed) == len(cast(list[object], names))
+    return listed if whole and all(valid_selector("t3", n) for n in listed) else None
+
+
 def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
     (
         run,
@@ -396,6 +420,7 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         instance,
         declared,
         executed,
+        answered,
         effort,
         requested,
         started,
@@ -426,6 +451,8 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         "interrupted": "interrupted",
         "rolled_back": "other",
     }.get(state)
+    names = _names(answered)
+    model, line = credited(declared, executed, names)
     return (
         run,
         thread,
@@ -434,8 +461,8 @@ def _normalize(row: sqlite3.Row, failures: dict[str, str]) -> tuple[Any, ...]:
         digest,
         instance,
         declared,
-        executed,
-        model_line(executed) if executed else None,
+        model,
+        None if names is None else line,
         effort,
         _seconds(requested),
         _seconds(started),

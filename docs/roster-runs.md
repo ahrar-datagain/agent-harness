@@ -4,12 +4,12 @@ Run `harness roster sync` until it reports no more pages. The first call fixes a
 rolling 14-day starting instant. Further calls import new host runs, recheck
 one page for reused row IDs and refresh unfinished runs and the last 24 hours
 of completions by run ID. A later change to an older completion can be missed.
-When the harness adds a known stop code, `sync` also rechecks stored failed
-runs marked `other` in bounded pages until drained. If an older build runs
-`sync` on the same store after a newer build finishes, running `harness roster
-sync` again with the newer build repairs what the older build put back to
-`other` among the newest 1,000 runs and completions from the last 24 hours.
-Older runs stay `other` until the set of stop codes changes again.
+The store also holds a mark that names the rules its runs were read by. When
+those rules change, `sync` rechecks every stored run in bounded pages until
+drained, and advice reads nothing until then. The same happens after an older
+build has run `sync` on the same store, whether or not that build knows the
+mark. A stored run that T3 no longer returns is corrected from the names kept
+here. Annotations are never changed by a recheck.
 If the host database is replaced, use a separate harness state directory.
 There is no background job. Advice reads only committed evidence.
 
@@ -63,8 +63,46 @@ from monthly totals.
 
 Both sync and report show how many individual rows the last sync page
 could not accept. Malformed identifiers, selectors or timestamps are skipped
-without keeping their values. An existing run ID reassigned to another thread
-or ordinal still rejects the entire page, as does a changed required schema.
+without keeping their values. A changed required schema
+still rejects the entire page.
+
+T3 settles the place of a waiting run in its thread when the run starts, so the
+stored place follows until then. After that an existing run ID with another
+thread or place is refused. The recorded facts stay as they were, the rest of
+the page is stored, and `sync`, `report` and `harness doctor` name the run with
+the old and new value. The refusal ends when T3 returns the run as recorded.
+
+`roster advise`, `report` and `doctor` show the age of the last sync that worked
+and the error of a later one that failed. `advise` also warns when that age
+passes 24 hours. A failed sync is recorded in the same store, so whoever reads
+the evidence next is told, not only the one who ran the command.
+
+## Which model a run counts for
+
+`catalog.credited` holds the rule, for new and stored runs alike.
+
+- Antigravity adds the effort to the model name. That ending is removed when
+  the rest is the name that was asked for. T3 lists other models whose own name
+  ends in an effort word, and those keep it.
+- T3 lists every model that answered in a turn. If one model did the whole run,
+  the run counts for that model, also when another one was asked for.
+- If more than one answered, the run counts for no model. This includes a run
+  that changed and came back to the model it started with.
+- Without that list, the last model counts only when it is the one asked for,
+  or when the request named no version.
+- A list this build cannot read, or a different model with an effort ending,
+  counts for no model.
+
+Such a run stays in the store and can still be annotated. `report` shows how
+many there are in its window. T3 keeps one list per attempt. If a run was
+restarted, only the last attempt is seen.
+
+`sync`, `report` and `harness doctor` name every line that has runs but that no
+advice looks up, with the number of hand-backs lost to it. In `doctor` this is a
+failed check. A line is looked up when T3 lists it or when a run asked for it.
+If T3's model list cannot be read, the check says so and does not pass. Correct
+the rule in `catalog.credited` and raise `_READING` in `t3_runs.py`, so that the
+stored runs follow.
 
 ## Local evidence
 
@@ -75,6 +113,9 @@ pages in the current pass. `facts_errors` counts unavailable local sources.
 A missing receipt is an unknown result. Local facts join only by run and
 thread, or by a unique run interval for the thread at the event's timestamp.
 A second shared by two runs is ambiguous. A cached verification does not
-count as an attempt. A dry-run land does not count as an applied branch.
+count as an attempt. A run counts as verified clean when the last check in it
+passed. A test that was written first and failed does not count against it.
+This covers every check, also one that ran no tests. A dry-run land does not
+count as an applied branch.
 A review assignment and its verdict share an opaque key. Neither is used
 as a finding against the writer. Explicit lead judgments remain separate.

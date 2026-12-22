@@ -127,6 +127,25 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     return facts, max(0, boundary - 1), bool(boundary)
 
 
+# A failing test written first is good work. What counts is how the run ended.
+# Within one second a receipt goes before telemetry and a later row before an
+# earlier one.
+_SETTLE = """UPDATE runs SET verify_clean=(
+    SELECT f.ok FROM run_facts f WHERE f.run_id=runs.run_id AND f.signal='verify'
+    ORDER BY f.stamp DESC,f.direct DESC,f.seq DESC LIMIT 1) WHERE run_id IN """
+
+
+def settle(db: sqlite3.Connection, runs: list[str]) -> None:
+    """Apply the current rule to runs whose checks were joined earlier."""
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='run_facts'").fetchone():
+        db.execute(
+            _SETTLE
+            + """(SELECT run_id FROM run_facts WHERE signal='verify'
+              AND run_id IN (SELECT value FROM json_each(?)))""",
+            (json.dumps(runs),),
+        )
+
+
 def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
     # Times from the harness have only second precision. A boundary can
     # cover two runs. Keep no candidate in that case. An explicit reviewer
@@ -166,10 +185,7 @@ def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
         ON CONFLICT(signal,link) DO UPDATE SET stamp=excluded.stamp,seq=excluded.seq,
          ok=excluded.ok,verdict=excluded.verdict,direct=excluded.direct,run_id=excluded.run_id
         WHERE excluded.direct>=run_facts.direct""")
-    db.execute("""UPDATE runs SET verify_clean=(
-        SELECT f.ok FROM run_facts f WHERE f.run_id=runs.run_id AND f.signal='verify'
-        ORDER BY f.stamp,f.direct DESC,f.seq LIMIT 1)
-        WHERE run_id IN (SELECT run_id FROM candidates WHERE signal='verify')""")
+    db.execute(_SETTLE + "(SELECT run_id FROM candidates WHERE signal='verify')")
     db.execute("DROP TABLE candidates")
 
 

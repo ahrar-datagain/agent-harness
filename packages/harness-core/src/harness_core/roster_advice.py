@@ -403,6 +403,21 @@ class Advice:
                 warnings.append(
                     "Local evidence unavailable (no store). Run harness roster sync."
                 )
+        try:
+            last_sync = selection.last_sync()
+        except HarnessError:
+            # The same store has just failed to open, and the warning says so.
+            last_sync = None
+        if last_sync:
+            hours, minutes = divmod(last_sync["age_seconds"] // 60, 60)
+            if last_sync["error"]:
+                warnings.append(
+                    f"The last sync failed ({last_sync['error']}). Local evidence is {hours}h {minutes}m old."
+                )
+            elif hours >= catalog.DEFAULT_MAX_AGE_HOURS:
+                warnings.append(
+                    f"Local evidence is {hours}h {minutes}m old. Run harness roster sync."
+                )
         candidates: list[Report] = []
         alternative_lines: dict[str, tuple[str, ...]] = {}
         enabled_instances: tuple[str, ...] = ()
@@ -471,6 +486,7 @@ class Advice:
             "warnings": warnings,
             "independence_verified": False,
             "local_evidence": "available" if evidence is not None else "not available",
+            "last_sync": last_sync,
             "evidence_windows_days": {
                 "operations": selection.STOP_DAYS,
                 "quality": selection.QUALITY_DAYS,

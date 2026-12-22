@@ -217,7 +217,7 @@ def test_statement_count(ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch) 
     if n > 1:
         assert result["local", "old"]["runs"] == n - 1
     print(n, sync_calls, len(calls), round(write * 1000, 2), round(read * 1000, 2))
-    assert (sync_calls, len(calls)) == (68, 6)
+    assert (sync_calls, len(calls)) == (74, 6)
 
 
 def test_drains_and_rolls_up(ledger: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -422,7 +422,6 @@ def test_bad_row_and_changed_identity(
     ledger: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from harness_core import selection
-    from harness_core.errors import HarnessError
 
     monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
     _populate(ledger, 5)
@@ -441,8 +440,9 @@ def test_bad_row_and_changed_identity(
             "UPDATE orchestration_v2_projection_runs SET requested_at=NULL,ordinal=7 WHERE run_id='r'"
         )
         db.commit()
-    with pytest.raises(HarnessError, match="identity_changed"):
-        selection.sync()
+    refused = selection.sync()["refused"]
+    assert refused["count"] == 1
+    assert refused["runs"][0]["found"] == {"thread_id": "t", "ordinal": 7}
     with closing(sqlite3.connect(selection.db_path())) as db:
         assert db.execute("SELECT ordinal FROM runs WHERE run_id='r'").fetchone() == (
             1,
@@ -708,7 +708,7 @@ def test_recheck_stored_other_failures_paged_missing_and_annotations(
             r["run_id"]: dict(r) for r in db.execute("SELECT * FROM runs").fetchall()
         }
         final_rules = db.execute("SELECT stop_rules FROM state").fetchone()[0]
-    assert final_rules == t3_runs.stop_rules_version()
+    assert final_rules == f"{t3_runs.run_rules_version()}:{later_now!r}"
     assert rows["f1"]["stop_class"] == "content_filter"
     assert rows["f2"]["stop_class"] == "content_filter"
     assert rows["f3"]["stop_class"] == "content_filter"
@@ -848,10 +848,11 @@ def test_failed_sync_statement_counts(
 
     monkeypatch.setattr(sqlite3, "connect", traced)
     calls.clear()
-    upgrade_res = selection.sync(size=1001)
+    assert selection.sync(size=1001)["more"]
     upgrade_calls = len(calls)
     monkeypatch.setattr(sqlite3, "connect", connect)
-    assert not upgrade_res["more"]
+    while selection.sync(size=1001)["more"]:
+        pass
     counts = selection.read_evidence("writer")
     assert counts is not None and counts["local", "actual"]["content_filter"] == n
 
@@ -873,16 +874,19 @@ def test_failed_sync_statement_counts(
 
     monkeypatch.setattr(sqlite3, "connect", traced)
     calls.clear()
-    recheck_res = selection.sync(size=1001)
+    assert selection.sync(size=1001)["more"]
     recheck_calls = len(calls)
     monkeypatch.setattr(sqlite3, "connect", connect)
-    assert not recheck_res["more"]
+    while selection.sync(size=1001)["more"]:
+        pass
     counts = selection.read_evidence("writer")
     assert counts is not None and counts["local", "actual"]["content_filter"] == n
 
-    # Fresh (68), steady (57), one-time STRICT ALTER TABLE upgrade (+2 SQLite
-    # trace events: ALTER + internal quick_check -> 59), later code-set change (57).
-    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (68, 57, 59, 57)
+    # Fresh (74), steady (63), one page of a recheck after a change of the rules
+    # (it also looks for forgotten runs and checks, and retires nothing yet), and
+    # the same page with the one-time STRICT ALTER TABLE (+2 SQLite trace events).
+    print(n, fresh_calls, steady_calls, upgrade_calls, recheck_calls)
+    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (74, 63, 61, 59)
 
 
 def test_stop_rules_gate_applies_only_to_read_evidence(
@@ -921,10 +925,7 @@ def test_stop_rules_gate_applies_only_to_read_evidence(
 
     # A pending:<rules> marker with pending=0 still refuses read_evidence only.
     with closing(sqlite3.connect(selection.db_path())) as db:
-        db.execute(
-            "UPDATE state SET pending=0, stop_rules=?",
-            (f"pending:{t3_runs.stop_rules_version()}",),
-        )
+        db.execute("UPDATE state SET pending=0, stop_rules='pending:'||stop_rules")
         db.commit()
     with pytest.raises(HarnessError, match="selection_sync_pending"):
         selection.read_evidence("writer")

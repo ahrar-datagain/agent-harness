@@ -52,7 +52,7 @@ def test_attribution(stores: Path) -> None:
             selection_facts.reconcile(db, size=100)
         assert [
             r[0] for r in db.execute("SELECT verify_clean FROM runs ORDER BY rowid")
-        ] == [0, 1, None]
+        ] == [1, 1, None]
         facts = [
             tuple(r)
             for r in db.execute(
@@ -71,6 +71,39 @@ def test_attribution(stores: Path) -> None:
             ).fetchone()[0]
             == 3
         )
+
+
+@pytest.mark.parametrize(
+    ("checks", "clean"),
+    [
+        # The failing test comes first. What counts is how the run ended.
+        ([(102, 0), (103, 1)], 1),
+        ([(102, 1), (103, 0)], 0),
+        ([(102, 0), (103, 0), (104, 1), (105, 1)], 1),
+        # Times have whole seconds. Within one, the later record is the later check.
+        ([(103, 1), (103, 0)], 0),
+        ([(103, 0), (103, 1)], 1),
+    ],
+)
+def test_the_last_check_of_a_run_decides(
+    stores: Path, checks: list[tuple[int, int]], clean: int
+) -> None:
+    with closing(sqlite3.connect(stores)) as db:
+        db.execute("DELETE FROM receipts")
+        db.executemany(
+            "INSERT INTO receipts VALUES(?,'t',?,?)",
+            [(f"r{i}", stamp, ok) for i, (stamp, ok) in enumerate(checks)],
+        )
+        db.commit()
+    for size in (100, 1):
+        with closing(sqlite3.connect(":memory:")) as db:
+            _runs(db)
+            for _ in range(8):
+                selection_facts.reconcile(db, size=size)
+            row = db.execute(
+                "SELECT verify_clean FROM runs WHERE run_id='one'"
+            ).fetchone()
+            assert row[0] == clean
 
 
 def test_missing_or_unreadable(stores: Path) -> None:

@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 import stat
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -169,12 +169,18 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
     db.execute("""UPDATE state SET (retired_at,retired_key)=(SELECT completed_at,run_id
       FROM runs WHERE run_id IN expired ORDER BY completed_at DESC,run_id DESC LIMIT 1)
       WHERE EXISTS(SELECT 1 FROM expired)""")
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='run_facts'").fetchone():
+    if _has(db, "run_facts"):
         db.execute("DELETE FROM run_facts WHERE run_id IN expired")
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
-def _merge(db: sqlite3.Connection, rows: list[tuple[Any, ...]], source: str) -> None:
+def _merge(
+    db: sqlite3.Connection,
+    rows: list[tuple[Any, ...]],
+    source: str,
+    rejected: Sequence[tuple[str | None, str | None, int | None]] = (),
+) -> bool:
+    """Store accepted rows. Say whether any of them is no longer the recorded run."""
     db.execute(
         """CREATE TEMP TABLE incoming AS SELECT
        value->>0 run_id,value->>1 thread_id,value->>2 ordinal,value->>3 parent_thread_id,
@@ -184,24 +190,40 @@ def _merge(db: sqlite3.Connection, rows: list[tuple[Any, ...]], source: str) -> 
        FROM json_each(?)""",
         (json.dumps(rows, separators=(",", ":")),),
     )
-    if db.execute("""SELECT 1 FROM incoming i JOIN runs r USING(run_id)
-             WHERE i.thread_id<>r.thread_id OR i.ordinal<>r.ordinal LIMIT 1""").fetchone():
-        raise HarnessError("selection_identity_changed")
+    # T3 settles a waiting run's place in the thread when the run starts. Any
+    # other difference means that the ID now stands for something else. Keep
+    # what was recorded then, and store the rest of the page.
+    db.execute(
+        """CREATE TEMP TABLE moved AS SELECT r.run_id,r.thread_id,r.ordinal,
+       i.thread_id found_thread,i.ordinal found_ordinal,
+       i.thread_id IS NOT r.thread_id OR r.started_at IS NOT NULL swapped
+       FROM (SELECT run_id,thread_id,ordinal FROM incoming UNION ALL
+             SELECT value->>0,value->>1,value->>2 FROM json_each(?)) i
+       JOIN runs r USING(run_id)
+       WHERE i.thread_id IS NOT r.thread_id OR i.ordinal IS NOT r.ordinal""",
+        (json.dumps(rejected),),
+    )
+    swapped = db.execute("SELECT 1 FROM moved WHERE swapped LIMIT 1").fetchone()
+    if swapped:
+        db.execute(
+            """DELETE FROM incoming WHERE (run_id,thread_id,ordinal) IN
+            (SELECT run_id,found_thread,found_ordinal FROM moved WHERE swapped)"""
+        )
     db.execute(
         """INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
          configured_model,executed_model,line,effort,requested_at,started_at,completed_at,status,stop_class,source)
        SELECT i.*,? FROM incoming i CROSS JOIN state s
        WHERE completed_at IS NULL OR (completed_at,run_id)>(s.retired_at,s.retired_key)
-       ON CONFLICT(run_id) DO UPDATE SET
+       ON CONFLICT(run_id) DO UPDATE SET ordinal=excluded.ordinal,
          parent_thread_id=coalesce(excluded.parent_thread_id,runs.parent_thread_id),
          workspace_hash=coalesce(excluded.workspace_hash,runs.workspace_hash),
          instance=excluded.instance,configured_model=excluded.configured_model,
          executed_model=excluded.executed_model,line=excluded.line,effort=excluded.effort,
          started_at=excluded.started_at,completed_at=excluded.completed_at,
          status=excluded.status,stop_class=excluded.stop_class
-       WHERE (runs.instance,runs.configured_model,runs.executed_model,runs.effort,runs.started_at,runs.completed_at,
+       WHERE (runs.ordinal,runs.instance,runs.configured_model,runs.executed_model,runs.line,runs.effort,runs.started_at,runs.completed_at,
               runs.status,runs.stop_class,runs.parent_thread_id,runs.workspace_hash) IS NOT
-             (excluded.instance,excluded.configured_model,excluded.executed_model,excluded.effort,excluded.started_at,
+             (excluded.ordinal,excluded.instance,excluded.configured_model,excluded.executed_model,excluded.line,excluded.effort,excluded.started_at,
               excluded.completed_at,excluded.status,excluded.stop_class,excluded.parent_thread_id,excluded.workspace_hash)""",
         (source,),
     )
@@ -209,13 +231,54 @@ def _merge(db: sqlite3.Connection, rows: list[tuple[Any, ...]], source: str) -> 
     db.execute("""WITH affected(id) AS (
         SELECT run_id FROM incoming UNION
         SELECT (SELECT p.run_id FROM runs p WHERE p.thread_id=i.thread_id AND p.ordinal<i.ordinal
-                ORDER BY p.ordinal DESC LIMIT 1) FROM incoming i),
+                ORDER BY p.ordinal DESC LIMIT 1)
+          FROM (SELECT thread_id,ordinal FROM incoming UNION SELECT thread_id,ordinal FROM moved) i),
       changes AS MATERIALIZED (
         SELECT r.run_id,(SELECT r.executed_model<>n.executed_model FROM runs n
           WHERE n.thread_id=r.thread_id AND n.ordinal>r.ordinal ORDER BY n.ordinal LIMIT 1) flag
         FROM runs r WHERE r.run_id IN affected)
       UPDATE runs SET switched=c.flag FROM changes c
       WHERE runs.run_id=c.run_id AND runs.switched IS NOT c.flag""")
+    return swapped is not None
+
+
+def _record_refused(db: sqlite3.Connection, now: float) -> None:
+    """A refusal stands until T3 returns the run as recorded, or the record expires."""
+    db.execute("""DELETE FROM refused WHERE run_id IN (SELECT run_id FROM incoming)
+        OR run_id NOT IN (SELECT run_id FROM runs)""")
+    db.execute(
+        """INSERT OR REPLACE INTO refused
+        SELECT run_id,found_thread,found_ordinal,? FROM moved WHERE swapped""",
+        (now,),
+    )
+
+
+def _has(db: sqlite3.Connection, table: str) -> bool:
+    return bool(
+        db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone()
+    )
+
+
+def _refused(db: sqlite3.Connection) -> dict[str, Any]:
+    """Every refusal is counted, the latest few are named. IDs and numbers only."""
+    rows = (
+        db.execute("""SELECT r.run_id,r.thread_id,r.ordinal,f.found_thread,f.found_ordinal,
+          count(*) OVER () FROM refused f JOIN runs r USING(run_id)
+          ORDER BY f.seen DESC,r.run_id LIMIT 5""").fetchall()
+        if _has(db, "refused")
+        else []
+    )
+    return {
+        "count": rows[0][5] if rows else 0,
+        "runs": [
+            {
+                "run_id": run,
+                "stored": {"thread_id": thread, "ordinal": ordinal},
+                "found": {"thread_id": found, "ordinal": place},
+            }
+            for run, thread, ordinal, found, place, _ in rows
+        ],
+    }
 
 
 def _unrecorded(db: sqlite3.Connection, start: float, end: float) -> int:
@@ -228,10 +291,95 @@ def _unrecorded(db: sqlite3.Connection, start: float, end: float) -> int:
     ).fetchone()[0]
 
 
+def _mark(rules: str, synced: float | None, *, pending: bool = False) -> str:
+    """Name the rules every stored run follows, as of the sync that says so.
+
+    A build from before these marks updates the time and leaves the mark. The
+    two then no longer match, and the next sync rechecks what that build wrote.
+    """
+    when = None if synced is None else float(synced)
+    return f"{'pending:' if pending else ''}{rules}:{when!r}"
+
+
+def _forgotten(
+    db: sqlite3.Connection, runs: list[str], page: t3_runs.Page
+) -> list[tuple[Any, ...]]:
+    """Recheck stored runs that T3 no longer returns as such, from the names kept here."""
+    rows = db.execute(
+        """SELECT run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
+          configured_model,executed_model,line,effort,requested_at,started_at,
+          completed_at,status,stop_class FROM runs
+        WHERE run_id IN (SELECT value FROM json_each(?1))
+          AND (run_id,thread_id,ordinal) NOT IN
+            (SELECT value->>0,value->>1,value->>2 FROM json_each(?2))
+          AND line IS NOT NULL""",
+        (json.dumps(runs), json.dumps([row[:3] for row in page.rows])),
+    )
+    # A run without a line stays without one. The list that said so is gone.
+    return [
+        (*row[:7], *catalog.credited(row[6], row[7]), *row[9:])
+        for row in map(tuple, rows)
+    ]
+
+
 def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
     if size <= 0:
         raise HarnessError("selection_page_size")
     now = now_seconds()
+    try:
+        return _sync(size, now)
+    except HarnessError as exc:
+        _record_failure(exc.code, now)
+        raise
+
+
+def _record_failure(code: str, now: float) -> None:
+    """Keep the failure beside the evidence, for whoever reads that next."""
+    try:
+        with _store(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS sync_failure(
+              id INTEGER PRIMARY KEY CHECK(id=1),at REAL,code TEXT) STRICT""")
+            db.execute("INSERT OR REPLACE INTO sync_failure VALUES(1,?,?)", (now, code))
+    except HarnessError:
+        # No store, or none that can be written. Readers then report that
+        # themselves, and the caller still gets the failure of the sync.
+        return
+
+
+def _last_sync(db: sqlite3.Connection, end: float) -> dict[str, Any] | None:
+    state = db.execute("SELECT synced FROM state").fetchone()
+    if state is None or state[0] is None:
+        return None
+    failure = (
+        db.execute(
+            "SELECT code FROM sync_failure WHERE at>?", (state["synced"],)
+        ).fetchone()
+        if _has(db, "sync_failure")
+        else None
+    )
+    return {
+        "age_seconds": max(0, int(end - state["synced"])),
+        "error": failure[0] if failure else None,
+    }
+
+
+def last_sync() -> dict[str, Any] | None:
+    """The age of the last sync that worked and what stopped a later one."""
+    try:
+        with _store() as db:
+            return _last_sync(db, now_seconds())
+    except HarnessError as exc:
+        if exc.code == "selection_missing":
+            return None
+        raise
+
+
+def refused_runs() -> dict[str, Any]:
+    with _store() as db:
+        return _refused(db)
+
+
+def _sync(size: int, now: float) -> dict[str, Any]:
     health = t3_runs.status()
     if health != "ok":
         raise HarnessError("t3_run_" + health)
@@ -239,11 +387,11 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
         state = db.execute("SELECT * FROM state").fetchone()
         salt = state["salt"] if state else secrets.token_bytes(32)
         host = t3_runs.source_id(salt)
-        rules = t3_runs.stop_rules_version()
+        rules = t3_runs.run_rules_version()
         if not state:
             db.execute(
                 "INSERT INTO state(id,salt,host,floor,stop_rules) VALUES(1,?,?,?,?)",
-                (salt, host, now - STOP_DAYS * DAY, rules),
+                (salt, host, now - STOP_DAYS * DAY, _mark(rules, None)),
             )
             state = db.execute("SELECT * FROM state").fetchone()
         elif state["host"] != host:
@@ -256,13 +404,19 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             db.execute(
                 "ALTER TABLE state ADD COLUMN stop_rules TEXT NOT NULL DEFAULT ''"
             )
-        current_rules = state["stop_rules"] if "stop_rules" in state.keys() else ""
-        pending_rules = f"pending:{rules}"
-        recheck = current_rules != rules
-        after = state["refresh"] if current_rules in (rules, pending_rules) else 0
-        recheck_branch = (
-            "\n            UNION SELECT rowid,run_id FROM runs"
-            "\n              WHERE rowid>?1 AND status='failed' AND stop_class='other'"
+        db.execute("""CREATE TABLE IF NOT EXISTS refused(
+          run_id TEXT PRIMARY KEY,found_thread TEXT,found_ordinal INTEGER,seen REAL) STRICT""")
+        mark = state["stop_rules"] if "stop_rules" in state.keys() else ""
+        recheck = mark != _mark(rules, state["synced"])
+        resumed = mark == _mark(rules, state["synced"], pending=True)
+        after = state["refresh"] if resumed or not recheck else 0
+        # Limited before the union, so that a page never reads the whole ledger.
+        stored = (
+            """
+            UNION SELECT * FROM (SELECT rowid,run_id FROM runs
+              WHERE rowid>?1 AND (executed_model IS NOT NULL OR verify_clean IS NOT NULL
+                OR (status='failed' AND stop_class='other'))
+              ORDER BY rowid LIMIT ?3)"""
             if recheck
             else ""
         )
@@ -270,37 +424,33 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             f"""SELECT rowid,run_id FROM runs INDEXED BY pending
               WHERE rowid>?1 AND (stop_class IS NULL OR completed_at IS NULL)
             UNION SELECT rowid,run_id FROM runs INDEXED BY recent
-              WHERE rowid>?1 AND completed_at>=?2{recheck_branch}
+              WHERE rowid>?1 AND completed_at>=?2
+            UNION SELECT r.rowid,run_id FROM refused JOIN runs r USING(run_id)
+              WHERE r.rowid>?1{stored}
             ORDER BY 1 LIMIT ?3""",
             (after, now - DAY, size + 1),
         ).fetchall()
+        due = [key[1] for key in keys[:size]]
         refresh = keys[size - 1][0] if len(keys) > size else 0
         page = t3_runs.read_page(
             high=state["high"],
             before=state["before"],
-            refresh=[k[1] for k in keys[:size]],
+            refresh=due,
             floor=state["floor"],
             size=size,
             salt=salt,
         )
-        if (
-            page.rejected
-            and db.execute(
-                """SELECT 1 FROM json_each(?) j
-            JOIN runs r ON r.run_id=(j.value->>0)
-            WHERE r.thread_id IS NOT (j.value->>1) OR r.ordinal IS NOT (j.value->>2)
-            LIMIT 1""",
-                (json.dumps(page.rejected),),
-            ).fetchone()
-        ):
-            raise HarnessError("selection_identity_changed")
         _merge(
             db,
-            page.rows,
+            page.rows + (_forgotten(db, due, page) if recheck else []),
             "backfill" if state["synced"] is None or state["before"] else "sync",
+            page.rejected,
         )
+        _record_refused(db, now)
         pending = page.more or bool(refresh)
-        next_rules = pending_rules if recheck and refresh else rules
+        unread = recheck and bool(refresh)
+        if recheck:
+            selection_facts.settle(db, due)
         db.execute(
             """UPDATE state SET high=?,before=?,refresh=?,pending=?,migration=?,synced=?,rows_not_accepted=?,stop_rules=?""",
             (
@@ -311,11 +461,12 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
                 page.migration,
                 now,
                 len(page.rejected),
-                next_rules,
+                _mark(rules, now, pending=unread),
             ),
         )
         facts = selection_facts.reconcile(db, size=size) if not pending else {}
-        pruned = _prune(db, now, size)
+        # Totals cannot be corrected later. Retire no run before it is rechecked.
+        pruned = 0 if unread else _prune(db, now, size)
         total, unknown = db.execute(
             """SELECT (SELECT count(*) FROM runs),count(*) FROM runs INDEXED BY pending
                WHERE (stop_class IS NULL OR completed_at IS NULL) AND status='unknown'"""
@@ -329,6 +480,7 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             unknown=unknown,
             missing=page.missing,
             rows_not_accepted=len(page.rejected),
+            refused=_refused(db),
             more=pending,
             pruned=pruned,
             capacity_warning=total >= 0.8 * MAX_ROWS,
@@ -353,9 +505,8 @@ def read_evidence(
     try:
         with _store() as db:
             state = _ready(db)
-            if (
-                "stop_rules" not in state.keys()
-                or state["stop_rules"] != t3_runs.stop_rules_version()
+            if dict(state).get("stop_rules") != _mark(
+                t3_runs.run_rules_version(), state["synced"]
             ):
                 raise HarnessError("selection_sync_pending")
             result: dict[tuple[str, str], dict[str, int]] = {}
@@ -406,10 +557,55 @@ def report(*, days: int = 7) -> dict[str, Any]:
             days=days,
             rows_not_accepted=dict(state).get("rows_not_accepted", 0),
             lines=lines,
+            uncredited=db.execute(
+                """SELECT count(*) FROM runs WHERE completed_at BETWEEN ? AND ?
+                  AND executed_model IS NOT NULL AND line IS NULL""",
+                (start, end),
+            ).fetchone()[0],
             incomplete=start < max(state["floor"], state["retired_at"]),
+            refused=_refused(db),
             sync_age_seconds=max(0, int(end - state["synced"])),
+            sync_error=(_last_sync(db, end) or {}).get("error"),
             unrecorded_children=_unrecorded(db, start, end),
         )
+
+
+def unread_names(names: catalog.Catalog) -> dict[str, Any]:
+    """Runs filed under a line that no advice looks up, so that they are lost to it.
+
+    A line is looked up when T3 lists it or when someone asked for it by that
+    name, which also covers a model that T3 has withdrawn since.
+    """
+    with _store() as db:
+        rows = db.execute(
+            """SELECT instance,configured_model,coalesce(line,executed_model),
+              count(*),count(handback_at) FROM runs WHERE executed_model IS NOT NULL
+              GROUP BY 1,2,3"""
+        ).fetchall()
+    asked: dict[str, set[str]] = {}
+    for instance, configured, *_ in rows:
+        asked.setdefault(instance, set()).add(catalog.model_line(configured))
+    lost: dict[tuple[str, str, str], list[int]] = {}
+    unchecked = 0
+    for instance, configured, name, runs, handbacks in rows:
+        line = catalog.model_line(name)
+        if line in asked[instance]:
+            continue
+        listed = names.known_lines(instance)
+        if listed is None:
+            unchecked += runs
+        elif line not in listed:
+            key = (instance, line, catalog.model_line(configured))
+            count = lost.setdefault(key, [0, 0])
+            count[0] += runs
+            count[1] += handbacks
+    return {
+        "lines": [
+            dict(instance=i, line=line, asked=a, runs=n, handbacks=h)
+            for (i, line, a), (n, h) in sorted(lost.items())
+        ],
+        "unchecked": unchecked,
+    }
 
 
 def _bind(db: sqlite3.Connection, key: str) -> sqlite3.Row:
@@ -420,7 +616,8 @@ def _bind(db: sqlite3.Connection, key: str) -> sqlite3.Row:
             raise HarnessError("t3_run_source_changed")
         rows = t3_runs.latest_finished(key, state["salt"])
         if rows and rows[0][10] >= state["floor"]:
-            _merge(db, rows, "sync")
+            if _merge(db, rows, "sync"):
+                raise HarnessError("selection_identity_changed")
             row = db.execute(
                 "SELECT * FROM runs WHERE run_id=?", (rows[0][0],)
             ).fetchone()

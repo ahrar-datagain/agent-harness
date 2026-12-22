@@ -6,7 +6,7 @@ in the projected catalog, diagnostics, receipts or telemetry.
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
@@ -140,6 +140,41 @@ def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
 def model_line(slug: str) -> str:
     """Group an observed model ID by line without looking up today's catalog."""
     return _line(slug)[0]
+
+
+def credited(
+    asked: str, last: str | None, answered: Sequence[str] | None = None
+) -> tuple[str | None, str | None]:
+    """Name the model as T3 lists it, and the line a finished run counts for.
+
+    asked is the configured model, last the one that gave the final reply, and
+    answered every model that replied. The line is None unless one model did
+    the whole run, because evidence about two models is evidence about neither.
+    """
+    if last is None:
+        return None, None
+
+    def listed(name: str) -> str:
+        # Antigravity appends the effort. T3 also lists models whose own name
+        # ends in one, so only the name that was asked for settles which it is.
+        base, _, tier = name.lower().rpartition("-")
+        return asked if tier in _TIERS and base == asked.lower() else name
+
+    last = listed(last)
+    wanted, *models = (
+        _line(name)[:2] for name in (asked, last, *map(listed, answered or ()))
+    )
+    line = models[0][0]
+    if models[0] == wanted:
+        certain = True
+    elif line.rpartition("-")[2] in _TIERS:
+        # An effort, or part of another model's name. Nothing here can tell.
+        certain = False
+    else:
+        # Without a list, an earlier model stays unseen. A name with no version
+        # in it, such as "default", never promised a particular model.
+        certain = bool(answered) or not any(c.isdigit() for c in asked)
+    return last, line if certain and len(set(models)) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -600,6 +635,10 @@ class Catalog:
                 )
             self.providers[instance] = provider
         return self.providers[instance]
+
+    def known_lines(self, instance: str) -> frozenset[str] | None:
+        """Every line T3 lists here, retired ones included. None without a readable list."""
+        return frozenset(self._get(instance).lines) or None
 
     def usage_limits(self, instance: str) -> Report | None:
         """Return the projected windows for this same command's snapshot."""

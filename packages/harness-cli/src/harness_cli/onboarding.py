@@ -23,11 +23,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    catalog,
     colophon_tickets,
     gc,
     parity,
     paths,
     radar,
+    selection,
     skills,
     t3_runs,
     ui_proof,
@@ -37,7 +39,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
-from . import guard, hooks, review_hooks, rules, t3_sync, ticket_hooks
+from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import Check, agent_checks, git_checks, t3_check
@@ -338,6 +340,93 @@ def _worktree_check(
         "No T3 linked checkout observed by Radar.",
         "Start a read-only T3 child with isolation=worktree and record a Radar claim.",
         True,
+    )
+
+
+def run_names_check() -> Check:
+    """Fail when recorded runs are filed under a name that no advice looks up."""
+    code = "t3.run_names"
+    try:
+        found = selection.unread_names(catalog.Catalog())
+    except HarnessError as exc:
+        return Check(
+            "t3",
+            code,
+            "unknown",
+            f"Names of recorded runs were not checked ({exc.code}).",
+            "Run harness roster sync.",
+            note=True,
+        )
+    if found["lines"]:
+        names = ", ".join(
+            f"{row['instance']}/{row['line']} ({row['runs']} runs asked for as {row['asked']})"
+            for row in found["lines"]
+        )
+        return Check(
+            "t3",
+            code,
+            "you",
+            f"No advice reads these runs: {names}.",
+            "Run harness roster sync. If they remain, teach catalog.credited the new form of the name.",
+        )
+    if found["unchecked"]:
+        return Check(
+            "t3",
+            code,
+            "unknown",
+            f"Names of {found['unchecked']} recorded runs were not checked, because T3's model list is unavailable.",
+            "Refresh the provider status in T3.",
+            note=True,
+        )
+    return Check(
+        "t3", code, "ok", "Recorded runs use the names that advice reads.", note=True
+    )
+
+
+def run_sync_check() -> Check:
+    """Tell of a sync that failed or refused a run. Nobody reads its output later."""
+    code = "t3.run_sync"
+    try:
+        last = selection.last_sync()
+        refused = selection.refused_runs()
+    except HarnessError as exc:
+        return Check(
+            "t3",
+            code,
+            "unknown",
+            f"The record of model runs could not be read ({exc.code}).",
+            "Run harness roster sync.",
+            note=True,
+        )
+    if last is None:
+        return Check(
+            "t3",
+            code,
+            "unknown",
+            "No model runs are recorded.",
+            "Run harness roster sync.",
+            note=True,
+        )
+    age = roster_runs.age(last["age_seconds"])
+    if last["error"]:
+        return Check(
+            "t3",
+            code,
+            "you",
+            f"The last sync of model runs failed ({last['error']}). The last good one was {age} ago.",
+            "Run harness roster sync and correct what it reports.",
+        )
+    if refused["count"]:
+        named = "; ".join(map(roster_runs.refusal, refused["runs"]))
+        return Check(
+            "t3",
+            code,
+            "you",
+            f"T3 no longer shows {refused['count']} recorded runs as they were recorded: {named}.",
+            "Run harness roster sync. If they remain, find out what changed them in T3.",
+        )
+    return Check(
+        "t3", code, "ok", f"The last sync of model runs was {age} ago.", note=True
     )
 
 
@@ -1057,6 +1146,8 @@ def run(command: str, argv: Sequence[str]) -> int:
                 note=True,
             )
         )
+        result.checks.append(run_sync_check())
+        result.checks.append(run_names_check())
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )

@@ -9,15 +9,8 @@ from harness_core.catalog import Report
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS
 
-
-def _age(seconds: int | None) -> str:
-    if seconds is None:
-        return "unknown"
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    return f"{seconds // 3600}h {(seconds // 60) % 60}m"
+from . import roster_runs
+from .roster_runs import age
 
 
 def _problem(row: Report, *, listing: bool = False) -> str:
@@ -47,14 +40,14 @@ def _usage(usage: Report | None) -> str:
         details.append("usage probe unavailable")
     if usage["zero_spend_cap"]:
         details.append("zero spend cap")
-    return f"usage {_age(usage['age_seconds'])} old · " + (
+    return f"usage {age(usage['age_seconds'])} old · " + (
         ", ".join(details) or "no windows"
     )
 
 
 def _header(row: Report) -> str:
     policy = "limit" if row["age_enforced"] else "warn after"
-    return f"{row['providerInstanceId']} · catalog age {_age(row['age_seconds'])} ({policy} {row['max_age_hours']}h)"
+    return f"{row['providerInstanceId']} · catalog age {age(row['age_seconds'])} ({policy} {row['max_age_hours']}h)"
 
 
 def _line(row: Report) -> str:
@@ -96,8 +89,10 @@ def _samples(entry: Report, result: Report) -> None:
 
 def _advice(result: Report) -> None:
     order = result["preference"]
+    last = result["last_sync"]
+    synced = f" · last good sync {age(last['age_seconds'])} ago" if last else ""
     print(
-        f"{result['kind']} · {order['source']} · {order['observed_at']} · review by {order['review_by']} · local evidence {result['local_evidence']}"
+        f"{result['kind']} · {order['source']} · {order['observed_at']} · review by {order['review_by']} · local evidence {result['local_evidence']}{synced}"
     )
     for warning in result["warnings"]:
         print("Warning:", warning)
@@ -173,8 +168,6 @@ def _render(result: Report) -> None:
 
 def run(argv: Sequence[str]) -> int:
     if argv and argv[0] in ("sync", "choice", "handback", "outcome", "report"):
-        from harness_cli import roster_runs
-
         return roster_runs.run(argv)
     parser = argparse.ArgumentParser(
         prog="harness roster",

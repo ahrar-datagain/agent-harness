@@ -5,7 +5,7 @@ import json
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
-from harness_core import selection, t3_runs
+from harness_core import catalog, selection, t3_runs
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS, REASONS
 
@@ -61,9 +61,15 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 
 def _act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "sync":
-        return selection.sync()
+        result = selection.sync()
+        # Between two pages some runs still carry the names being corrected.
+        if not result["more"]:
+            result["unread"] = selection.unread_names(catalog.Catalog())
+        return result
     if args.action == "report":
-        return selection.report(days=args.days)
+        return selection.report(days=args.days) | {
+            "unread": selection.unread_names(catalog.Catalog())
+        }
     if args.action == "choice":
         run_id = selection.choice(
             args.key, kind=args.kind, recommended=args.recommended, reason=args.reason
@@ -89,6 +95,25 @@ def _act(args: argparse.Namespace) -> dict[str, Any]:
     return {"run_id": run_id}
 
 
+def age(seconds: int | None) -> str:
+    if seconds is None:
+        return "unknown"
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3600}h {(seconds // 60) % 60}m"
+
+
+def refusal(run: dict[str, Any]) -> str:
+    stored, found = run["stored"], run["found"]
+    if stored["thread_id"] != found["thread_id"]:
+        old, new = stored["thread_id"], found["thread_id"] or "unreadable"
+        return f"{run['run_id']} · thread {old} recorded, {new} in T3"
+    new = found["ordinal"] if found["ordinal"] is not None else "unreadable"
+    return f"{run['run_id']} · place {stored['ordinal']} recorded, {new} in T3"
+
+
 def _show(result: dict[str, Any]) -> None:
     if "run_id" in result:
         print("Recorded for run", result["run_id"])
@@ -97,6 +122,20 @@ def _show(result: dict[str, Any]) -> None:
         f"Source {result['source']} · child threads with nothing recorded {result['unrecorded_children']}"
     )
     print(f"Last sync page · rows not accepted: {result['rows_not_accepted']}")
+    for run in result["refused"]["runs"]:
+        print("Refused run", refusal(run))
+    if result["refused"]["count"] > len(result["refused"]["runs"]):
+        print(f"Refused runs in total {result['refused']['count']}")
+    if unread := result.get("unread"):
+        for row in unread["lines"]:
+            print(
+                f"No advice reads {row['instance']}/{row['line']} · {row['runs']} runs and "
+                f"{row['handbacks']} hand-backs lost to it · asked for {row['asked']}"
+            )
+        if unread["unchecked"]:
+            print(
+                f"Names of {unread['unchecked']} runs not checked. T3's model list is unavailable."
+            )
     if "runs" in result:
         print(
             f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired"
@@ -115,8 +154,16 @@ def _show(result: dict[str, Any]) -> None:
             print("Run detail at or above 80% of retention capacity.")
         return
     print(
-        f"First hand-backs in the last {result['days']} days · last sync {result['sync_age_seconds']}s ago"
+        f"First hand-backs in the last {result['days']} days · last good sync {age(result['sync_age_seconds'])} ago"
     )
+    if result["sync_error"]:
+        print(
+            f"The last sync failed ({result['sync_error']}). These figures are {age(result['sync_age_seconds'])} old."
+        )
+    if result["uncredited"]:
+        print(
+            f"{result['uncredited']} runs count for no model, because more than one answered or the name is unclear."
+        )
     if result["incomplete"]:
         print("Partial history for the selected window.")
     for row in result["lines"]:
@@ -137,6 +184,18 @@ def _show(result: dict[str, Any]) -> None:
         )
 
 
+def _stale() -> dict[str, str]:
+    """How old the evidence is that a failed command leaves in use."""
+    try:
+        last = selection.last_sync()
+    except HarnessError:
+        # The store itself is the problem, and its code is already in the result.
+        return {}
+    if last is None:
+        return {}
+    return {"last_good_sync": f"last good sync {age(last['age_seconds'])} ago"}
+
+
 def run(argv: Sequence[str]) -> int:
     args = _parse(argv)
     try:
@@ -145,6 +204,7 @@ def run(argv: Sequence[str]) -> int:
         result = {"error": exc.code}
         if args.action in ("sync", "report"):
             result["source"] = t3_runs.status()
+            result |= _stale()
         if exc.code == "selection_sync_pending":
             result["hint"] = "Run harness roster sync."
         print(json.dumps(result) if args.json else " · ".join(result.values()))
