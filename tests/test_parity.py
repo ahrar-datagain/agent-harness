@@ -7,6 +7,8 @@ import shlex
 import sqlite3
 import subprocess
 import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -15,7 +17,17 @@ import pytest
 
 import harness_cli
 from harness_cli import onboarding
-from harness_core import colophon_tickets, gc, land, parity, paths, radar
+from harness_core import (
+    colophon_tickets,
+    gc,
+    land,
+    locks,
+    parity,
+    paths,
+    radar,
+    work,
+)
+from harness_core.leak.model import LeakError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -1541,6 +1553,313 @@ def test_same_status_peer_change_is_reported(
         result = land.fast_forward(cfg, repo)
     assert not result["ok"] and "changed" in str(result["reasons"])
     assert (repo / "a").read_text() == "other"
+
+
+def _component(repo: Path) -> str:
+    """Give the root a submodule at `libs/comp`. Returns the submodule's next commit."""
+    comp = init(repo.parent / "comp")
+    git(
+        repo,
+        *("-c", "protocol.file.allow=always", "submodule", "--quiet", "add"),
+        *(str(comp), "libs/comp"),
+    )
+    git(repo, "commit", "-qm", "component")
+    following = commit(comp, "a", "next version")
+    git(repo / "libs/comp", "fetch", "-q", str(comp), "main:refs/remotes/origin/main")
+    return following
+
+
+def _move_component(checkout: Path, to: str) -> None:
+    git(checkout, "update-index", "--cacheinfo", f"160000,{to},libs/comp")
+    git(checkout, "commit", "-qm", "component")
+
+
+def _hook(repo: Path, does: str) -> None:
+    hook = repo / ".git/hooks/post-merge"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\n" + does + "\n")
+    hook.chmod(0o755)
+
+
+@contextmanager
+def _once_moved(happens: Callable[[], object], *, seconds: int = 60) -> Generator[None]:
+    """Something else happens in the root as soon as Git has moved it."""
+    run = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def merged(
+        repo: Path, args: list[str], *, timeout: int = 15
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] != "merge":
+            return run(repo, args, timeout=timeout)
+        assert timeout == 60
+        done = run(repo, args, timeout=seconds)
+        happens()
+        return done
+
+    with patch.object(land, "_run_git", merged):
+        yield
+
+
+def _again(cfg: paths.HarnessPaths, repo: Path) -> None:
+    """A second try applies nothing, and says that the source it should remove is there."""
+    again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert again["verdict"] == "ALREADY_APPLIED" and not again["ok"], again
+    assert again["apply_error"] == (
+        "The commit is on the root and the source is still here. Inspect harness gc"
+        " --worktrees --branches."
+    )
+    kept = land.land_branch(cfg, repo, ACTOR, "topic", apply=True, cleanup=False)
+    assert kept["verdict"] == "ALREADY_APPLIED" and kept["ok"], kept
+
+
+# What else can be different in the root once its commit is there, and what is said of it.
+BESIDE = {
+    "a submodule moves": "The commit names another version of the submodule"
+    " 'libs/comp', and a landing leaves its files as they are."
+    " Run `git -C {repo} submodule update --recursive -- libs/comp`.",
+    "a submodule goes": "The commit removes the submodule 'libs/comp', and Git keeps"
+    " its folder. Delete the folder when nothing in it is needed.",
+    "a submodule is edited": "A Git hook or somebody else changed 'libs/comp' in the"
+    " root meanwhile. Inspect with checkout-audit.",
+    "a hook writes": "A Git hook or somebody else changed 'built' in the root"
+    " meanwhile. Inspect with checkout-audit.",
+    "a hook commits": "The root has moved on to {head}, which holds it.",
+    "a hook does not end": "Git was stopped after 60 seconds. A Git hook may still be"
+    " running.",
+    "the line moves": LINE + " moved during the fast-forward.",
+    "Git fails": "The root could not be checked afterwards (leak_git_failed). Inspect"
+    " with checkout-audit.",
+}
+
+
+@pytest.mark.parametrize("case", BESIDE)
+def test_a_landing_that_moved_the_root_is_applied_whatever_else_changed(
+    cfg: paths.HarnessPaths, tmp_path: Path, case: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    following = _component(repo) if "submodule" in case else ""
+    folder = "alembic/versions"
+    (repo / folder).mkdir(parents=True)
+    commit(repo, f"{folder}/0001.py", "revision='0001'\ndown_revision=None")
+    git(repo, "update-ref", LINE, "HEAD")
+    slot = locks.allocate_migration(cfg, repo, ACTOR)["revision"]
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    commit(topic, f"{folder}/{slot}.py", f"revision='{slot}'\ndown_revision='0001'")
+    if case == "a submodule moves":
+        _move_component(topic, following)
+    elif case == "a submodule goes":
+        git(topic, "rm", "-q", "--cached", "libs/comp", ".gitmodules")
+        git(topic, "commit", "-qm", "no component")
+        (topic / ".gitmodules").unlink()
+    # The root went on by itself, so the landing makes commits of its own.
+    before = commit(repo, "other", "local")
+    failing = [False]
+    idle = parity.checkout_idle
+
+    def checked(root: Path) -> bool:
+        if failing[0]:
+            failing[0] = False
+            raise LeakError("leak_git_failed", rule="G.2")
+        return idle(root)
+
+    happens: dict[str, Callable[[], object]] = {
+        "a submodule is edited": lambda: (repo / "libs/comp/a").write_text("draft"),
+        "the line moves": lambda: git(repo, "update-ref", LINE, "HEAD~1"),
+        "Git fails": lambda: failing.__setitem__(0, True),
+    }
+    if case.startswith("a hook"):
+        _hook(
+            repo,
+            {
+                "a hook writes": "echo built > built",
+                "a hook commits": "git commit -q --allow-empty -m 'by a hook'",
+                "a hook does not end": "exec sleep 3",
+            }[case],
+        )
+    with (
+        patch.object(parity, "checkout_idle", checked),
+        _once_moved(
+            happens.get(case, lambda: None),
+            seconds=1 if case == "a hook does not end" else 60,
+        ),
+    ):
+        result = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    landed, head = result["landed_sha"], git(repo, "rev-parse", "HEAD")
+    assert result["applied"] and not result["ok"], result
+    assert landed != before and git(repo, "merge-base", landed, head) == landed
+    assert result["apply_error"] == (
+        f"Applied locally. {BESIDE[case].format(repo=repo, head=head[:12])}"
+        " The source was not cleaned up. Inspect harness gc --worktrees --branches."
+    )
+    assert topic.is_dir() and git(repo, "branch", "--list", "topic")
+    # The migration is on the root, so its number is taken.
+    assert not locks.list_migrations(cfg, repo)
+    if head == landed:
+        _again(cfg, repo)
+        assert git(repo, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("step", ["record", "slots", "first look", "cleanup"])
+def test_a_step_that_fails_after_the_commit_does_not_hide_it(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str,
+) -> None:
+    repo = init(tmp_path / "repo")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    tip = commit(tmp_path / "feature", "b", "feature")
+    owner, name = {
+        "record": (land, "_last_apply"),
+        "slots": (locks, "close_migration_slots"),
+        "first look": (land, "_state"),
+        "cleanup": (gc, "cleanup_worktrees_and_branches"),
+    }[step]
+    real = getattr(owner, name)
+
+    def fails(*args: Any, **kwargs: Any) -> Any:
+        if git(repo, "rev-parse", "HEAD") != tip:
+            return real(*args, **kwargs)
+        raise sqlite3.OperationalError("locked by another-agents-draft")
+
+    monkeypatch.chdir(repo)
+    typed = ["land", "topic", "--apply", "--workspace", str(repo)]
+    with patch.object(owner, name, fails):
+        assert harness_cli.main(typed) == 3
+    said = capsys.readouterr()
+    assert said.out.splitlines()[0] == (
+        f"APPLIED, do not re-apply: commit {tip} is on the root checkout of repo."
+    )
+    assert (
+        "[apply-error] Applied locally. The landing stopped after that"
+        " (OperationalError). Inspect with checkout-audit."
+    ) in said.out
+    assert "another-agents-draft" not in said.out + said.err
+    assert git(repo, "rev-parse", "HEAD") == tip
+    if step != "record":
+        _again(cfg, repo)
+
+
+def test_a_landing_that_moved_a_submodule_prints_the_commands_that_finish_it(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = init(tmp_path / "repo")
+    following = _component(repo)
+    git(repo, "update-ref", LINE, "HEAD")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    _move_component(tmp_path / "feature", following)
+    item = work.start_work(
+        cfg, repo, ACTOR, title="Move", offline=True, raw_files=["libs/comp"]
+    )["item"]["id"]
+    monkeypatch.chdir(repo)
+    where = ["--workspace", str(repo)]
+    capsys.readouterr()
+    assert (
+        harness_cli.main(["land", "topic", "--apply", "--keep", "--work", item, *where])
+        == 3
+    )
+    head = git(repo, "rev-parse", "HEAD")
+    first, second, close, *_ = capsys.readouterr().out.splitlines()
+    assert first == (
+        f"APPLIED, do not re-apply: commit {head} is on the root checkout of repo."
+    )
+    assert second.startswith(
+        f"Work {item} is still open: the landing is not finished. Applied locally."
+    )
+    # Both commands, run as printed. The line moves as a push would move it.
+    update = shlex.split(second.split("`")[1])
+    subprocess.run(update, check=True, capture_output=True, timeout=8)
+    assert git(repo / "libs/comp", "rev-parse", "HEAD") == following
+    assert not git(repo, "status", "--porcelain")
+    git(repo, "update-ref", LINE, "HEAD")
+    assert harness_cli.main(shlex.split(close.split("`")[1])[1:]) == 0
+    status = work.get_contract_spec(cfg, repo, ACTOR, work_id=item)["item"]["status"]
+    assert status == "landed"
+
+
+@pytest.mark.parametrize("how", ["ff-only", "source on the line"])
+def test_a_root_that_caught_up_says_so_whatever_else_changed(
+    cfg: paths.HarnessPaths, tmp_path: Path, how: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    tip = commit(tmp_path / "feature", "b", "published")
+    git(repo, "update-ref", LINE, tip)
+    _hook(repo, "echo built > built")
+    remark = (
+        "A Git hook or somebody else changed 'built' in the root meanwhile. Inspect"
+        " with checkout-audit."
+    )
+    if how == "ff-only":
+        report = land.fast_forward(cfg, repo)
+        assert (report["verdict"], report["apply_error"]) == ("FAST_FORWARDED", remark)
+    else:
+        report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+        assert report["apply_error"] == (
+            f"The root caught up with its cached line. {remark}"
+        )
+        assert report["verdict"] == "BLOCKED"
+    assert not report["ok"] and not report["applied"], report
+    assert git(repo, "rev-parse", "HEAD") == tip
+    # What the hook wrote is an edit like any other the next time.
+    assert land.fast_forward(cfg, repo)["verdict"] == "UP_TO_DATE"
+
+
+def test_a_root_ahead_of_its_line_is_not_said_to_have_changed(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    head = commit(repo, "b", "local")
+    git(repo, "branch", "topic")
+    report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert (report["verdict"], report["apply_error"]) == ("UP_TO_DATE", ""), report
+    assert report["ok"] and git(repo, "rev-parse", "HEAD") == head
+
+
+def test_a_fast_forward_that_was_undone_is_not_applied(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    before = git(repo, "rev-parse", "HEAD")
+    git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "feature"))
+    commit(tmp_path / "feature", "b", "feature")
+    with _once_moved(lambda: git(repo, "reset", "-q", "--hard", before)):
+        report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert (report["verdict"], report["applied"]) == ("BLOCKED", False)
+    assert report["apply_error"] == (
+        f"Somebody else moved the root to {before[:12]} meanwhile, which does not hold"
+        " the commit. Inspect with checkout-audit."
+    )
+    assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_what_else_changed_is_read_at_once_however_much_it_is(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    counts: list[int] = []
+    for many, more in ((1, ""), (200, " and 195 more")):
+        repo = init(tmp_path / f"group-{many}/repo")
+        following = _component(repo)
+        git(repo, "update-ref", LINE, "HEAD")
+        topic = tmp_path / f"feature-{many}"
+        git(repo, "worktree", "add", "-qb", "topic", str(topic))
+        _move_component(topic, following)
+        _hook(repo, f"for n in $(seq {many}); do echo x > built-$n; done")
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+            report = land.land_branch(
+                cfg, repo, ACTOR, "topic", apply=True, cleanup=False
+            )
+        counts.append(started.call_count)
+        assert report["applied"], report
+        assert f"{more} in the root meanwhile." in report["apply_error"]
+        assert "'built-1'" in report["apply_error"]
+    print("processes of a landing beside 1 and 200 files a hook wrote", counts)
+    assert counts[0] == counts[1]
 
 
 def test_pending_sibling_lands_separately_and_replays(

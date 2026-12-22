@@ -138,6 +138,16 @@ commit is not pushed yet, that the landing is not finished, that the close
 refused the item, or an error. With `--json` the same is in
 `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
 
+Something else in the root can change at the same moment: a Git hook writes a
+file, or somebody edits one. A step after the commit can fail too. The commit
+is on the root all the same, so the landing says `APPLIED`, names what else
+changed or failed, and exits 3. The migration numbers of the commit count as
+landed. Landing the same source again answers `ALREADY_APPLIED` while the root
+is at that commit, and exits 3 as long as a source it should clean up is there.
+A landing moves the pointer of a submodule and leaves the submodule's files as
+they are. It prints the `git submodule update` command that brings them along.
+`--ff-only --apply` answers `FAST_FORWARDED` in these cases, and exits 3 too.
+
 `doctor --workspace . --fix` can remove unused branches and clean linked
 checkouts already contained in the cached line. Patch equivalence alone
 does not permit automatic deletion. Review retained content, claims and

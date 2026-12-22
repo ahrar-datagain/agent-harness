@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import tarfile
@@ -727,58 +728,165 @@ def _peer_edits(repo: Path) -> Edits:
     return entries, ignored
 
 
-def _preserved(repo: Path, before: Edits) -> bool:
+def _disturbed(repo: Path, before: Edits) -> dict[str, Edit]:
+    """The edits that are not as they were before, and as they are now."""
     prior, hidden = before
     current, ignored = _peer_edits(repo)
+    changed: dict[str, Edit] = {}
     for name, entry in prior.items():
-        if name in current:
-            if current.pop(name) != entry:
-                return False
-        elif (
-            entry[0] != "??"
-            or not any(str(p) in ignored for p in Path(name).parents)
-            or _peer_file(repo, name, "??") != entry
+        now = current.pop(name, None)
+        if (
+            now is None
+            and entry[0] == "??"
+            and any(str(p) in ignored for p in Path(name).parents)
         ):
-            return False
-    return all(
-        entry[0] == "??" and any(str(p) in hidden for p in Path(name).parents)
-        for name, entry in current.items()
+            now = _peer_file(repo, name, "??")
+        if now != entry:
+            changed[name] = now or ("", 0, b"")
+    for name, entry in current.items():
+        if entry[0] != "??" or not any(str(p) in hidden for p in Path(name).parents):
+            changed[name] = entry
+    return changed
+
+
+def _preserved(repo: Path, before: Edits) -> bool:
+    return not _disturbed(repo, before)
+
+
+def _holds(repo: Path, commit: str, tip: str) -> bool:
+    return (
+        commit == tip
+        or _run_git(repo, ["merge-base", "--is-ancestor", tip, commit]).returncode == 0
     )
 
 
-def _advance(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> str:
-    """One final ref and edit check followed by one non-forcing root update."""
+def _named(names: list[str]) -> str:
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return ", ".join(map(repr, names[:5])) + more
+
+
+def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[str]:
+    """What a fast-forward to `tip` alone would not have left behind."""
+    said: list[str] = []
+    if (
+        state["line_oid"]
+        and parity.read(repo, "rev-parse", state["line"]).decode().strip()
+        != state["line_oid"]
+    ):
+        said.append(f"{state['line']} moved during the fast-forward.")
+    if not parity.checkout_idle(repo):
+        said.append("A Git operation is in progress in the root, or it hides edits.")
+    changed = _disturbed(repo, before)
+    # Git moves a submodule's pointer and leaves its files, and keeps the folder of one
+    # that is removed. An edit inside a submodule looks the same: the commits tell.
+    folders = {
+        name.rstrip("/"): name
+        for name, (code, mode, _) in changed.items()
+        if stat.S_ISDIR(mode) and code in (" M", "??")
+    }
+    landed = (
+        parity.read(
+            repo,
+            "--literal-pathspecs",
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            state["head_oid"],
+            tip,
+            "--",
+            *folders,
+        )
+        if folders
+        else b""
+    )
+    modules = sorted(folders.keys() & {os.fsdecode(p) for p in landed.split(b"\0")})
+    codes = {folder: changed.pop(folders[folder])[0] for folder in modules}
+    if moved := [folder for folder in modules if codes[folder] == " M"]:
+        update = ["git", "-C", str(repo), "submodule", "update", "--recursive", "--"]
+        said.append(
+            f"The commit names another version of the submodule {_named(moved)}, and a"
+            " landing leaves its files as they are."
+            f" Run `{shlex.join([*update, *moved])}`."
+        )
+    if kept := [folder for folder in modules if codes[folder] == "??"]:
+        said.append(
+            f"The commit removes the submodule {_named(kept)}, and Git keeps its folder."
+            " Delete the folder when nothing in it is needed."
+        )
+    if changed:
+        said.append(
+            f"A Git hook or somebody else changed {_named(sorted(changed))} in the root"
+            " meanwhile. Inspect with checkout-audit."
+        )
+    return said
+
+
+def _advance(
+    repo: Path, state: dict[str, Any], tip: str, before: Edits
+) -> tuple[bool, str]:
+    """One final ref and edit check followed by one non-forcing root update.
+
+    Whether the root holds `tip` now, and what there is to say about it. Where it does
+    not, that is the refusal. Where it does, it is what else changed: nothing after
+    the root has moved can turn the answer into a refusal.
+    """
     if error := _root_error(repo, state):
-        return error
+        return False, error
     refs = ["HEAD"] + ([state["line"]] if state["line_oid"] else [])
     expected = [state["head_oid"]] + ([state["line_oid"]] if state["line_oid"] else [])
     if parity.read(
         repo, "rev-parse", *refs
     ).decode().splitlines() != expected or not _preserved(repo, before):
-        return "Root edits or cached line changed before apply. Retry."
+        return False, "Root edits or cached line changed before apply. Retry."
     if tip == state["head_oid"]:
-        return ""
-    proc = _run_git(
-        repo, ["merge", "--ff-only", "--no-overwrite-ignore", tip], timeout=60
-    )
-    if proc.returncode:
-        return "Fast-forward refused. Inspect with checkout-audit."
-    expected[0] = tip
-    if (
-        parity.read(repo, "rev-parse", *refs).decode().splitlines() != expected
-        or not parity.checkout_idle(repo)
-        or not _preserved(repo, before)
-    ):
-        return "Root edits or cached line changed during fast-forward. Inspect with checkout-audit."
-    return ""
+        return True, ""
+    said: list[str] = []
+    merged = holds = False
+    try:
+        merge = ["merge", "--ff-only", "--no-overwrite-ignore", tip]
+        merged = holds = _run_git(repo, merge, timeout=60).returncode == 0
+    except subprocess.TimeoutExpired:
+        said.append("Git was stopped after 60 seconds.")
+    try:
+        # How the command ended does not say what it did. Where the root is does.
+        head = parity.read(repo, "rev-parse", "HEAD").decode().strip()
+        holds = _holds(repo, head, tip)
+        if not holds:
+            said.append(
+                f"Somebody else moved the root to {head[:12]} meanwhile, which does not"
+                " hold the commit."
+                if merged or head != state["head_oid"]
+                else "Fast-forward refused."
+            )
+            return False, " ".join([*said, "Inspect with checkout-audit."])
+        if said:
+            # The hooks of a merge run after the root has moved.
+            said.append("A Git hook may still be running.")
+        if head != tip:
+            said.append(f"The root has moved on to {head[:12]}, which holds it.")
+        said += _beside(repo, state, tip, before)
+    except (HarnessError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        if not holds:
+            raise
+        said.append(
+            f"The root could not be checked afterwards ({_reason(exc)})."
+            " Inspect with checkout-audit."
+        )
+    return True, " ".join(said)
 
 
-def _catch_up(repo: Path, state: dict[str, Any]) -> str:
+def _reason(exc: Exception) -> str:
+    return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+
+
+def _catch_up(repo: Path, state: dict[str, Any]) -> tuple[bool, str]:
+    """Bring a root that is behind to its cached line. Its answer is `_advance`'s."""
     if state["behind"] and (error := _overlap(repo, state)):
-        return error
-    return _advance(
-        repo, state, state["line_oid"] or state["head_oid"], _peer_edits(repo)
-    )
+        return False, error
+    tip = state["line_oid"] if state["behind"] else state["head_oid"]
+    return _advance(repo, state, tip, _peer_edits(repo))
 
 
 @workspace_policy.reader_scope()
@@ -790,17 +898,21 @@ def fast_forward(
         state = _state(config, workspace, repo)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
+    moved = False
     error = _root_error(repo, state) or (
         "Root ahead. Fast-forward is unavailable."
         if state["line_oid"] and state["ahead"]
-        else _catch_up(repo, state)
+        else ""
     )
+    if not error:
+        holds, error = _catch_up(repo, state)
+        moved = holds and bool(state["behind"])
     after = _state(config, workspace, repo)
     error = error or _changed_refs(after)
     return _result(
         after,
         "BLOCKED"
-        if error
+        if error and not moved
         else "LINE_UNPUBLISHED"
         if state.get("line_source") == "line_unpublished"
         else "NO_REMOTE_LINE"
@@ -955,7 +1067,14 @@ def land_branch(
         if _last_apply(
             config, ws, repo, source, state["head_oid"], source_sha
         ) and not _root_error(repo, state):
-            return _result(state, "ALREADY_APPLIED")
+            return _result(
+                state,
+                "ALREADY_APPLIED",
+                "The commit is on the root and the source is still here."
+                " Inspect harness gc --worktrees --branches."
+                if cleanup and local_source
+                else "",
+            )
         # Preserve all proof diagnostics even if the cached line is unavailable.
         if state["line_oid"] and state["behind"] and into_ref == state["branch"]:
             target_sha = state["line_oid"]
@@ -1353,6 +1472,7 @@ def land_branch(
     applied = False
     rechained: list[dict[str, Any]] = []
     apply_error = ""
+    remark = ""
     landed_sha = ""
     landed_tree_sha = ""
     tree_changed_on_land = False
@@ -1370,8 +1490,9 @@ def land_branch(
                 if state["behind"] and (error := _overlap(repo, state)):
                     return _result(state, "BLOCKED", error)
                 if not ahead:
-                    if error := _catch_up(repo, state):
-                        return _result(state, "BLOCKED", error)
+                    holds, remark = _catch_up(repo, state)
+                    if not holds:
+                        return _result(state, "BLOCKED", remark)
                 else:
                     original_edits = _peer_edits(repo)
                     candidate, candidate_tree = _prepare_candidate(
@@ -1406,8 +1527,9 @@ def land_branch(
                         return _result(
                             state, "BLOCKED", "Source changed before apply. Retry."
                         )
-                    if error := _advance(repo, state, candidate, original_edits):
-                        return _result(state, "BLOCKED", error)
+                    holds, remark = _advance(repo, state, candidate, original_edits)
+                    if not holds:
+                        return _result(state, "BLOCKED", remark)
                     landed_sha = candidate
                     landed_tree_sha = candidate_tree
                     rechained = migrations["rechain_needed"]
@@ -1427,76 +1549,26 @@ def land_branch(
                     )
             except parity.UnsafeCheckout as exc:
                 return unsafe_result(exc)
-            except (HarnessError, OSError, UnicodeError, SyntaxError) as exc:
-                reason = (
-                    exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-                )
+            except (
+                HarnessError,
+                OSError,
+                UnicodeError,
+                SyntaxError,
+                subprocess.SubprocessError,
+            ) as exc:
                 return _result(
                     state,
                     "BLOCKED",
-                    f"Could not prepare or apply integration ({reason}). Inspect with checkout-audit.",
+                    f"Could not prepare or apply integration ({_reason(exc)}). Inspect with checkout-audit.",
                 )
 
     cleanup_report: dict[str, Any] | None = None
     if applied:
         expected_line = state["line_oid"]
-        after = _state(config, ws, repo, unit)
-        if moved := _changed_refs(after):
-            apply_error = "Applied locally. " + moved
-        elif (
-            not landed_sha
-            or after["head_oid"] != landed_sha
-            or not landed_tree_sha
-            or after["line_oid"] != expected_line
-            or after["behind"]
-            or parity.read(
-                repo, "rev-list", "--count", target_sha + ".." + landed_sha
-            ).strip()
-            != str(len(commits) + int(bool(rechained))).encode()
-            or not parity.checkout_idle(repo)
-            or not _preserved(repo, original_edits)
-            or (not rechained and landed_tree_sha != predicted_tree_sha)
-        ):
-            apply_error = "Applied locally but the root, line or integrated tree changed. Inspect before retry."
-        elif cleanup and local_source:
-            cleanup_report = gc.cleanup_worktrees_and_branches(
-                ws,
-                config=config,
-                include_worktrees=cleanup_wt is not None,
-                include_branches=True,
-                apply=True,
-                only_repo=repo,
-                only_worktree=cleanup_wt,
-                only_branch=local_source["branch"],
-                landed_branch_oid=source_sha,
-                landed_head_oid=landed_sha,
-            )
-            warnings.extend(gc.cleanup_details(cleanup_report))
-            if (
-                not cleanup_report["deleted_branches"]
-                or any(
-                    cleanup_report[k]
-                    for k in (
-                        "skipped_branches",
-                        "skipped_worktrees",
-                        "skipped_folders",
-                        "issues",
-                    )
-                )
-                or (cleanup_wt and cleanup_wt.exists())
-            ):
-                apply_error = "Applied locally. Source cleanup incomplete. Inspect harness gc --worktrees --branches."
-        state = _state(config, ws, repo, unit)
-        if moved := _changed_refs(state):
-            apply_error = "Applied locally. " + moved
-        elif (
-            state["head_oid"] != landed_sha
-            or state["line_oid"] != expected_line
-            or not parity.checkout_idle(repo)
-            or not _preserved(repo, original_edits)
-        ):
-            apply_error = "Applied locally. Root changed during cleanup."
-        if not apply_error:
+        try:
+            # Both say only that the commit is on the root, so they come first. Whatever
+            # is left to do, a second try must not apply it again, and its migration
+            # numbers are taken.
             _last_apply(
                 config,
                 ws,
@@ -1517,11 +1589,80 @@ def land_branch(
                 status="landed",
                 force=True,
             )
-        else:
-            verdict = "BLOCKED"
+            after = _state(config, ws, repo, unit)
+            if remark:
+                apply_error = "Applied locally. " + remark
+                if cleanup and local_source:
+                    apply_error += " The source was not cleaned up. Inspect harness gc --worktrees --branches."
+            elif moved := _changed_refs(after):
+                apply_error = "Applied locally. " + moved
+            elif (
+                not landed_sha
+                or after["head_oid"] != landed_sha
+                or not landed_tree_sha
+                or after["line_oid"] != expected_line
+                or after["behind"]
+                or parity.read(
+                    repo, "rev-list", "--count", target_sha + ".." + landed_sha
+                ).strip()
+                != str(len(commits) + int(bool(rechained))).encode()
+                or not parity.checkout_idle(repo)
+                or not _preserved(repo, original_edits)
+                or (not rechained and landed_tree_sha != predicted_tree_sha)
+            ):
+                apply_error = "Applied locally but the root, line or integrated tree changed. Inspect before retry."
+            elif cleanup and local_source:
+                cleanup_report = gc.cleanup_worktrees_and_branches(
+                    ws,
+                    config=config,
+                    include_worktrees=cleanup_wt is not None,
+                    include_branches=True,
+                    apply=True,
+                    only_repo=repo,
+                    only_worktree=cleanup_wt,
+                    only_branch=local_source["branch"],
+                    landed_branch_oid=source_sha,
+                    landed_head_oid=landed_sha,
+                )
+                warnings.extend(gc.cleanup_details(cleanup_report))
+                if (
+                    not cleanup_report["deleted_branches"]
+                    or any(
+                        cleanup_report[k]
+                        for k in (
+                            "skipped_branches",
+                            "skipped_worktrees",
+                            "skipped_folders",
+                            "issues",
+                        )
+                    )
+                    or (cleanup_wt and cleanup_wt.exists())
+                ):
+                    apply_error = "Applied locally. Source cleanup incomplete. Inspect harness gc --worktrees --branches."
+            state = _state(config, ws, repo, unit)
+            if remark:
+                pass  # Said already, and nothing was cleaned up since.
+            elif moved := _changed_refs(state):
+                apply_error = "Applied locally. " + moved
+            elif (
+                state["head_oid"] != landed_sha
+                or state["line_oid"] != expected_line
+                or not parity.checkout_idle(repo)
+                or not _preserved(repo, original_edits)
+            ):
+                apply_error = "Applied locally. Root changed during cleanup."
+        except Exception as exc:
+            # The commit is on the root. An error that left here would hide that.
+            apply_error = apply_error or (
+                f"Applied locally. The landing stopped after that ({_reason(exc)})."
+                " Inspect with checkout-audit."
+            )
     elif apply and verdict == "UP_TO_DATE":
         state = _state(config, ws, repo, unit)
-        apply_error = _changed_refs(state)
+        if remark:
+            apply_error = "The root caught up with its cached line. " + remark
+        else:
+            apply_error = _changed_refs(state)
     if apply_error:
         verdict = "BLOCKED"
 
