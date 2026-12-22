@@ -2,7 +2,9 @@
 
 import json
 import os
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -81,7 +83,13 @@ class World:
     ) -> Outcome:
         stop = threading.Event()
         started = run_service.begin(
-            self.services, self.runs, self.job(argv, **more), size, "check", "a label"
+            self.services,
+            self.runs,
+            self.job(argv, **more),
+            size,
+            "check",
+            "a label",
+            stop,
         )
         if during is not None:
             during(started, stop)
@@ -176,15 +184,24 @@ def test_a_beating_caller_keeps_it(
 
 
 CALLER = """
-import sys, threading
+import os, sys, threading
 from pathlib import Path
 from harness_core import run_service as r
 runs = Path(sys.argv[1]) / "runs"
 services = r.UserServices(Path(sys.argv[1]))
 job = {"argv": sys.argv[2:], "cwd": "/", "env": {}, "umask": 63, "limit": 60}
-started = r.begin(services, runs, job, r.Size(1, r.GIB // 4, 0), "check", "")
+stop, find = threading.Event(), r.find
+if held := os.environ.get("NOT_YET"):
+    # Registered, and this caller has just seen it. It dies before it can hand the job over.
+    def seen(*asked):
+        run = find(*asked)
+        if run is not None and run.state == "active":
+            open(held, "w").close()
+        return None
+    r.find = seen
+started = r.begin(services, runs, job, r.Size(1, r.GIB // 4, 0), "check", "", stop)
 print("up", flush=True)
-r.follow(services, runs, started, threading.Event())
+r.follow(services, runs, started, stop)
 """
 
 
@@ -202,6 +219,87 @@ def test_a_killed_caller_leaves_a_folder_and_nothing_alive(world: World) -> None
     assert len(list(world.runs.iterdir())) == 1
     run_service.sweep(world.services, world.runs, world.services.runs())
     clean(world)
+
+
+@real
+@pytest.mark.parametrize("side", ["before it is registered", "after"])
+def test_a_job_of_a_caller_that_died_while_starting_never_begins(
+    world: World, side: str
+) -> None:
+    """Its place is given to the next one. So however late its service comes, it must have nothing to run."""
+    held, go, ran = (world.folder / name for name in ("held", "go", "ran"))
+    env = dict(os.environ)
+    if side == "after":
+        env["NOT_YET"] = str(held)
+        go.touch()
+    slow = world.folder / "bin/systemd-run"
+    slow.parent.mkdir()
+    slow.write_text(
+        f"#!/bin/sh\n[ -e {go} ] || touch {held}\nwhile [ ! -e {go} ]; do sleep .02; done\n"
+        f'exec {shutil.which("systemd-run")} "$@"  # {world.mark}\n'
+    )
+    slow.chmod(0o700)
+    env["PATH"] = f"{slow.parent}:{env['PATH']}"
+    command = ["sh", "-c", f"touch {ran}; sleep 60  # {world.mark}"]
+    caller = subprocess.Popen(
+        [sys.executable, "-c", CALLER, str(world.folder), *command], env=env
+    )
+    wait_for(held.exists)
+    time.sleep(0.3)
+    caller.kill()
+    caller.wait()
+    if side == "after":
+        assert [run.state for run in world.services.runs()] in ([], ["active"])
+    go.touch()
+    wait_for(lambda: world.left() == 0)
+    wait_for(lambda: not any(run.alive for run in world.services.runs()))
+    assert not ran.exists()
+    run_service.sweep(world.services, world.runs, world.services.runs())
+    clean(world)
+
+
+@real
+def test_a_job_that_was_handed_over_is_never_said_not_to_have_begun(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither a missing unit nor a record that cannot be read proves that nothing ran."""
+    ran = world.folder / "ran"
+    look = run_service.find
+
+    def late(services: run_service.Services, unit: str) -> Run | None:
+        time.sleep(0.5)
+        return look(services, unit)
+
+    monkeypatch.setattr(run_service, "find", late)
+    for text in ("{half", "[]", '{"outcome": "finished"}', None):
+
+        def spoil(
+            started: run_service.Started,
+            _stop: threading.Event,
+            text: str | None = text,
+        ) -> None:
+            started.process.wait(20)
+            record = world.runs / started.name / "result.json"
+            record.unlink()
+            if text is not None:
+                record.write_text(text)
+
+        done = world.run(["touch", str(ran)], during=spoil)
+        assert (done.outcome, done.reason) == ("lost", "no_result"), text
+        assert ran.exists()
+        ran.unlink()
+
+
+@real
+def test_a_run_cancelled_before_it_has_a_job_never_begins(world: World) -> None:
+    ran, stop = world.folder / "ran", threading.Event()
+    stop.set()
+    job = world.job(["touch", str(ran)])
+    started = run_service.begin(world.services, world.runs, job, ONE, "check", "", stop)
+    done = run_service.follow(world.services, world.runs, started, stop)
+    assert (done.outcome, done.ended) == ("cancelled", True)
+    wait_for(lambda: not world.services.runs())
+    assert not ran.exists() and not list(world.runs.iterdir())
 
 
 @real
@@ -418,7 +516,7 @@ def test_a_run_that_could_not_begin_in_time_is_not_started(
     slow.write_text("#!/bin/sh\nsleep 30\n")
     slow.chmod(0o700)
     monkeypatch.setattr(sys, "executable", str(slow))
-    monkeypatch.setattr(run_service, "START_S", 1)
+    monkeypatch.setattr(run_service, "START_S", 3)
     done = world.run(["true"])
     assert (done.outcome, done.reason) == ("not_started", "no_start_in_time")
     clean(world)
@@ -445,7 +543,13 @@ def test_one_call_lists_every_run(
 
     started = [
         run_service.begin(
-            world.services, world.runs, world.job(["sleep", "3"]), ONE, "check", str(n)
+            world.services,
+            world.runs,
+            world.job(["sleep", "3"]),
+            ONE,
+            "check",
+            str(n),
+            threading.Event(),
         )
         for n in range(6)
     ]
@@ -513,10 +617,10 @@ def test_a_manager_that_stops_answering_costs_no_result(
 
 
 @real
-def test_a_start_nobody_can_see_is_lost_and_no_refusal(
+def test_a_start_nobody_can_see_gets_no_job(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A refusal would say that the command never ran."""
+    """Without an answer nobody can tell whether the next caller would count it."""
     monkeypatch.setattr(run_service, "START_S", 3)
 
     class Blind(UserServices):
@@ -535,7 +639,8 @@ def test_a_start_nobody_can_see_is_lost_and_no_refusal(
 
     world.services = blind = Blind(world.folder)
     done = world.run(world.child())
-    assert (done.outcome, done.ended) == ("lost", False)
+    assert (done.outcome, done.reason) == ("not_started", "no_start_in_time")
+    assert not done.ended and world.left() == 0
     blind.blind = False
     wait_for(lambda: world.left() == 0)
     wait_for(lambda: not any(run.alive for run in world.services.runs()))
@@ -649,10 +754,42 @@ def test_a_command_inside_a_run_keeps_its_own_limit() -> None:
     )
 
 
+@pytest.mark.parametrize("sent", ["nothing", "half", "whole"])
+def test_a_job_whose_caller_goes_while_handing_it_over_never_begins(
+    tmp_path: Path, sent: str
+) -> None:
+    """Half a job is none. Behind a whole one the caller has to be there still."""
+    ran, address = tmp_path / "ran", tmp_path / "notify"
+    job = {
+        "argv": ["touch", str(ran)],
+        "cwd": "/",
+        "env": {"PATH": os.environ["PATH"], "BIG": "x" * 200_000},
+        "umask": 63,
+        "limit": 30,
+        "result": str(tmp_path / "result.json"),
+    }
+    data = json.dumps(job).encode() + b"\n"
+    body = {"nothing": b"", "half": data[:-1], "whole": data}[sent]
+    given = tmp_path / "given"
+    given.write_bytes(body)
+    worker = Path(run_service.__file__).with_name("_room_worker.py")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock, given.open() as line:
+        sock.bind(str(address))
+        done = subprocess.run(
+            [sys.executable, "-I", str(worker)],
+            stdin=line,
+            env={"NOTIFY_SOCKET": str(address)},
+            timeout=20,
+            check=False,
+        )
+        sock.settimeout(1)
+        assert sock.recv(100) == b"READY=1\nWATCHDOG=1"
+    assert done.returncode == 0
+    assert not ran.exists() and not (tmp_path / "result.json").exists()
+
+
 def test_the_supervisor_ends_with_its_caller(tmp_path: Path) -> None:
     """Without any manager: an input that closes is enough, and the record says why."""
-    import socket
-
     address = tmp_path / "notify"
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
         sock.bind(str(address))
@@ -676,6 +813,7 @@ def test_the_supervisor_ends_with_its_caller(tmp_path: Path) -> None:
             process.stdin.write(json.dumps(job).encode() + b"\n")
             process.stdin.flush()
             assert sock.recv(100) == b"READY=1\nWATCHDOG=1"
+            assert sock.recv(100) == b"WATCHDOG=1"  # For the job itself.
             process.stdin.write(b".")
             process.stdin.flush()
             assert sock.recv(100) == b"WATCHDOG=1"

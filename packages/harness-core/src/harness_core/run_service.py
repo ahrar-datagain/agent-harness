@@ -47,6 +47,7 @@ SILENCE_S: Final = 30
 START_S: Final = 20.0
 STOP_S: Final = 10
 _UNIT: Final = re.compile(r"harness-run-([0-9a-f]{8})-([0-9a-f]{16})\.service")
+_RECORD: Final = ("outcome", "exit_code", "reason", "ran_s")
 _NAME: Final = re.compile(r"[0-9a-f]{16}")
 _LIVE: Final = frozenset(
     ("active", "activating", "deactivating", "reloading", "refreshing", "maintenance")
@@ -206,7 +207,8 @@ class UserServices:
             "WatchdogSignal": "SIGKILL",
             # The supervisor keeps the limit. This is the last stop behind it.
             "RuntimeMaxSec": math.ceil(limit) + SILENCE_S,
-            "TimeoutStartSec": math.ceil(START_S),
+            # The caller gives up first, and says why. This one is for a caller that is gone.
+            "TimeoutStartSec": math.ceil(START_S) + STOP_S,
             "TimeoutStopSec": STOP_S,
             "TimeoutAbortSec": STOP_S,
         }
@@ -322,8 +324,15 @@ class Started:
     info: os.stat_result
     fd: int
     process: subprocess.Popen[bytes]
-    life: _Life
-    listed: bool
+    life: _Life | None
+    refused: str
+
+    def let_go(self) -> None:
+        """Say no more, or never have said anything. The supervisor then ends, and with it all of the run."""
+        if self.life is not None:
+            self.life.end()
+        elif self.process.stdin is not None:
+            self.process.stdin.close()
 
 
 def begin(
@@ -333,39 +342,57 @@ def begin(
     size: Size,
     purpose: str,
     label: str,
+    stop: threading.Event,
 ) -> Started:
-    """Create the run's folder and service. Returns once the manager counts the run, so whoever asks next does too."""
+    """Create the run's folder and service, then hand the job over. Only from then on can the command have begun.
+
+    The service starts without a job. It gets one when the manager lists it as active, so whoever asks next counts it
+    already. A caller that dies or is cancelled before that leaves a service with nothing to run.
+    """
     name = secrets.token_hex(8)
     unit = f"harness-run-{services.place}-{name}.service"
     folder = runs / name
     folder.mkdir(mode=0o700)
     fd = os.open(folder, tree.DIR | os.O_CLOEXEC)
-    life = None
+    process = life = None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         info = os.fstat(fd)
-        process = services.start(unit, size, purpose, label, job["limit"])
         body = json.dumps({**job, "result": str(folder / "result.json")}).encode()
-        life = _Life(process.stdin, body, BEAT_S)
-        life.start()
-        until = time.monotonic() + START_S
-        listed = False
-        while process.poll() is None and time.monotonic() < until:
-            try:
-                run = find(services, unit)
-                if run is not None and run.alive:
-                    listed = True
-                    break
-            except HarnessError:
-                pass  # The command may run already. One look without an answer is no reason to end it.
-            time.sleep(0.02)
+        process = services.start(unit, size, purpose, label, job["limit"])
+        refused = _refused(services, unit, process, stop)
+        if not refused:
+            life = _Life(process.stdin, body, BEAT_S)
+            life.start()
     except BaseException:
-        # A supervisor without its caller ends by itself, and with it the service.
-        if life is not None:
-            life.end()
+        if process is not None and process.stdin is not None:
+            process.stdin.close()
         os.close(fd)
         raise
-    return Started(unit, name, info, fd, process, life, listed)
+    return Started(unit, name, info, fd, process, life, refused)
+
+
+def _refused(
+    services: Services,
+    unit: str,
+    process: subprocess.Popen[bytes],
+    stop: threading.Event,
+) -> str:
+    """Wait until the manager lists the service as active. Otherwise the reason why it gets no job."""
+    until = time.monotonic() + START_S
+    while process.poll() is None:
+        if stop.is_set():
+            return "cancelled"
+        if time.monotonic() > until:
+            return "no_start_in_time"
+        try:
+            run = find(services, unit)
+            if run is not None and run.state == "active":
+                return ""
+        except HarnessError:
+            pass  # One look without an answer is no reason to give up.
+        time.sleep(0.02)
+    return "service_refused"
 
 
 def follow(
@@ -378,8 +405,8 @@ def follow(
 ) -> Outcome:
     """Wait for the end, then ask the manager what is left before anything is said or removed."""
     try:
-        if not run.listed and run.process.poll() is None:
-            run.life.end()
+        if run.refused:
+            run.let_go()
             run.process.kill()
         while True:
             try:
@@ -387,10 +414,10 @@ def follow(
                 break
             except subprocess.TimeoutExpired:
                 if stop.is_set():
-                    run.life.end()
-        run.life.end()
+                    run.let_go()
+        run.let_go()
         mine, ended = _left(services, run.unit)
-        result = _outcome(_record(run.fd), mine, run, ended, stop.is_set())
+        result = _outcome(_record(run.fd), mine, run, stop.is_set())
         outcome = Outcome(**result, waited_s=waited, run=run.name, ended=ended)
         if ended:
             try:
@@ -400,7 +427,7 @@ def follow(
                 pass  # The result stands. `harness machines` lists what is left.
         return outcome
     finally:
-        run.life.end()
+        run.let_go()
         os.close(run.fd)
 
 
@@ -456,31 +483,28 @@ def _outcome(
     record: Mapping[str, Any] | None,
     mine: Run | None,
     run: Started,
-    ended: bool,
     cancelled: bool,
 ) -> dict[str, Any]:
-    """Only the supervisor's own record says that the command finished."""
+    """What is proven. Only a job that was never handed over is known not to have begun, and only the supervisor's
+    own record says how one ended. What the manager does not show proves nothing."""
+    if run.refused:
+        if cancelled:
+            return {"outcome": "cancelled"}
+        return {"outcome": "not_started", "reason": run.refused}
     if record is not None and record["outcome"] == "cancelled" and not cancelled:
         return {"outcome": "lost", "reason": "caller_gave_up"}
     if record is not None:
-        return {
-            "outcome": record["outcome"],
-            "exit_code": record["exit_code"],
-            "reason": record["reason"],
-            "ran_s": record["ran_s"],
-        }
+        return dict(record)
     result = mine.result if mine is not None else ""
     if result == "oom-kill":
         return {"outcome": "out_of_memory"}
-    if result == "timeout" and mine is not None:
-        if not mine.age:
-            return {"outcome": "not_started", "reason": "no_start_in_time"}
+    if result == "timeout":
         return {"outcome": "timed_out", "reason": "last_stop"}
     if cancelled:
         return {"outcome": "cancelled"}
-    if not run.listed and mine is None and ended:
-        return {"outcome": "not_started", "reason": "service_refused"}
-    return {"outcome": "lost", "reason": result or "no_result"}
+    # The manager calls it a success when the supervisor ended by itself. That says nothing of the command.
+    reason = "no_result" if result in ("", "success") else result
+    return {"outcome": "lost", "reason": reason}
 
 
 def _record(fd: int) -> dict[str, Any] | None:
@@ -491,8 +515,9 @@ def _record(fd: int) -> dict[str, Any] | None:
             ),
             encoding="utf-8",
         ) as stream:
-            return json.load(stream)
-    except OSError, ValueError:
+            row = json.load(stream)
+            return {key: row[key] for key in _RECORD}
+    except OSError, ValueError, KeyError, TypeError:
         return None
 
 

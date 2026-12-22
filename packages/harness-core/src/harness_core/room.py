@@ -492,6 +492,7 @@ class Room:
                                         size,
                                         purpose,
                                         label,
+                                        stop,
                                     )
                             else:
                                 reason = "paused"

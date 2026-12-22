@@ -40,7 +40,7 @@ keeps the room it has, under its own time limit.
 | 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C. | No result. |
 | 137 | `out_of_memory` | Ended because it needed more than `--memory`. | Fails, or runs again with more memory. |
 | 70 | `lost` | It may have run in part and there is no result. | **No result, neither passed nor failed.** Start it again. |
-| 70 | `not_started` | The command could not be started. | No result. Correct what `reason` names. |
+| 70 | `not_started` | The command never began: it was never handed over, or could not be started. | No result. Correct what `reason` names. |
 | 70 | `incomplete` | Only with `--tests`: the run proves nothing, whatever pytest returned. | Never passes. Look at the named tests or files. |
 | 70 | `refused` | The request or the settings are wrong, or no manager answers. | No result. Correct the request. |
 
@@ -174,7 +174,9 @@ Each run is one transient service of your user service manager. Everything it
 starts is inside, also a process that opens a session of its own. All of it is
 ended when the command ends, at a limit, or when `harness run` ends. A
 caller that is stopped or hangs for 30 seconds loses its run, because it no
-longer says that it is there. The service manager is the only record of runs,
+longer says that it is there. The service starts empty and gets its command only
+when the manager lists it, so a caller that dies before leaves nothing that could
+still begin. The service manager is the only record of runs,
 so there is no list to repair after a crash.
 
 Know these limits:
