@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -2202,8 +2203,14 @@ def _gate(ws: Path, changed: list[str], ref: str = "") -> dict[str, Any]:
     )
 
 
+def _with_a_page(command: str) -> list[str]:
+    """The words of a printed command, with a page for each part to fill in."""
+    command = re.sub(r"<a page of [^>]*/\[id\][^>]*>", "/orders/42", command)
+    return shlex.split(re.sub(r"<a page of [^>]*>", "/teams/blue/edit", command))
+
+
 def _capture_as_printed(refused: dict[str, Any]) -> int:
-    """Run the one capture this refusal names, with a page for each part to fill in."""
+    """Run the one capture this refusal names."""
     assert not refused["ok"]
     lines = [*refused["reasons"], *(i["fix"] for i in refused["visual_issues"])]
     (command,) = {
@@ -2211,9 +2218,7 @@ def _capture_as_printed(refused: dict[str, Any]) -> int:
         for line in lines
         for named in re.findall(r"`(harness ui capture [^`]+)`", line)
     }
-    command = re.sub(r"<a page of [^>]*/\[id\][^>]*>", "/orders/42", command)
-    command = re.sub(r"<a page of [^>]*>", "/teams/blue/edit", command)
-    return harness_cli.main(shlex.split(command)[1:])
+    return harness_cli.main(_with_a_page(command)[1:])
 
 
 @pytest.mark.parametrize(
@@ -2341,3 +2346,130 @@ def test_a_capture_of_very_many_pages_is_still_a_command_a_shell_takes(
         # In one word they are more than a program is handed.
         monkeypatch.setattr(ui_proof, "_ROUTES_IN_A_WORD", len(pages))
         assert runs() == 126
+
+
+@pytest.mark.usefixtures("review_catalog")
+def test_every_command_a_line_about_screens_names_works(
+    box: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    printed_lines: Callable[[str], dict[str, re.Pattern[str]]],
+) -> None:
+    """Each line about screens, produced and then followed, in a folder of two repositories."""
+    monkeypatch.setenv("T3CODE_THREAD_ID", "author")
+    monkeypatch.setenv("CODEX_SESSION_ID", "a-session")
+    monkeypatch.setenv("HARNESS_AUTHOR_MODEL", "gpt-test-1")
+    followed: list[str] = []
+
+    def follow(line: str, **filled: str) -> str:
+        """Run every command of a line in order. What the last one printed."""
+        said = ""
+        for command in re.findall(r"`(harness [^`]+)`", line) or [line]:
+            for name, value in filled.items():
+                command = command.replace(f"<{name}>", value)
+            typed = _with_a_page(command)
+            assert typed[0] == "harness" and not re.search("<[^>]+>", command), line
+            capsys.readouterr()
+            assert harness_cli.main(typed[1:]) == 0, (command, capsys.readouterr())
+            said = capsys.readouterr().out
+        followed.append(line)
+        return said
+
+    def asked(*typed: str) -> str:
+        capsys.readouterr()
+        assert harness_cli.main(["ui", "status", *typed]) == 0
+        return capsys.readouterr().out
+
+    def shown() -> dict[str, Any]:
+        found = receipts.latest_visual_receipt(paths.resolve(), box, repo="web")
+        assert found and found["ok"]
+        return found
+
+    def sent_for_review() -> str:
+        """The capture the newest assignment of a reviewer is for."""
+        with receipts.open_db(paths.resolve(), box) as db:
+            row = db.execute(
+                "SELECT kind, receipt_id FROM review_dispatches ORDER BY rowid DESC"
+            ).fetchone()
+        assert row["kind"] == "visual"
+        return str(row["receipt_id"])
+
+    # Nothing is recorded: how to capture, for the repository that was asked about.
+    _pages(box / "web", ["/one", "/orders/[id]"])
+    (box / "admin/app/other/page.tsx").write_text("export default () => 1\n")
+    said = follow(asked("--repo", "admin"), **{"base-url": "http://localhost:3000"})
+    assert "Visual Receipt" in said and "(admin @" in said
+    flow = box.parent / "flow.json"
+    flow.write_text("{}")
+    walked: list[dict[str, Any]] = []
+
+    def walks(*_given: Any, **named: Any) -> dict[str, Any]:
+        walked.append(named)
+        return {"ok": True, "receipt": None}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ui_proof, "capture_walkthrough_proof", walks)
+        line = asked("--walkthrough", "--repo", "web", "--work", "LOCAL-1")
+        follow(line, url="http://localhost:3000", **{"flow.json": str(flow)})
+    assert [(w["repo_filter"], w["work_id"]) for w in walked] == [("web", "LOCAL-1")]
+
+    # A changed page that goes by a query parameter, and no capture of it.
+    trap = "export default () => (searchParams.get('view') === 'new' ? 1 : 2)\n"
+    page = "web/app/one/page.tsx"
+    (box / page).write_text(trap)
+    refused = _gate(box, [page])
+    first, last = refused["visual_issues"]
+    assert "harness" not in first["fix"] and first["command"] == last["command"]
+    follow(last["fix"])
+    assert sent_for_review() == shown()["visual_id"]
+    follow(first["command"])
+    assert _gate(box, [page])["ok"]
+    # The author's own provider passes it: another one is recommended.
+    seen = shown()
+    receipts.record_visual_review(
+        paths.resolve(),
+        box,
+        visual_id=seen["visual_id"],
+        verdict="pass",
+        reviewer_provider="codex",
+        author_provider="codex",
+    )
+    (line,) = [w for w in _gate(box, [page])["warnings"] if "same provider" in w]
+    assert f"--visual -- {page}`" in line
+    follow(line)
+    assert sent_for_review() == shown()["visual_id"] != seen["visual_id"]
+
+    # The same in a part that no page shows: which pages it is on.
+    part = "web/lib/part.tsx"
+    (box / "web/lib").mkdir()
+    (box / part).write_text(trap.replace("default ", "const part = "))
+    (alone,) = _gate(box, [part])["visual_issues"]
+    assert "No affected page routes detected." in follow(alone["command"])
+
+    # A page with a part to fill in was rejected: the capture the reviewer saw.
+    order = "web/app/orders/[id]/page.tsx"
+    (box / order).write_text("export default () => 2\n")
+    refused = _gate(box, [order])
+    assert _capture_as_printed(refused) == 0
+    seen = shown()
+    receipts.record_visual_review(
+        paths.resolve(),
+        box,
+        visual_id=seen["visual_id"],
+        verdict="fail",
+        reviewer_provider="claudeAgent",
+        summary="The total is cut off",
+    )
+    (box / ".harness.toml").write_text("[ui]\n")
+    (rejected,) = _gate(box, [order])["visual_issues"]
+    said = follow(rejected["command"])
+    assert "The total is cut off" in rejected["message"]
+    assert seen["visual_id"] in said and "fail (claudeAgent" in said
+
+    # A line that names a command and that nobody followed here is not known to work.
+    unread = [
+        at
+        for at, pattern in printed_lines("screens").items()
+        if not any(pattern.search(line) for line in followed)
+    ]
+    assert unread == []

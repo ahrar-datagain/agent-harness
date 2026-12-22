@@ -840,8 +840,8 @@ def detect_default_view_traps(
                                 "not a legacy fallback screen."
                             ),
                             "fix": (
-                                "Capture bare default route with `harness ui capture --url <base> --auto-routes` "
-                                "without `?view=...` query params and inspect visually."
+                                "Capture the bare default route, without `?view=...` query params, "
+                                "and inspect it visually."
                             ),
                         }
                     )
@@ -1053,6 +1053,7 @@ def analyze_ui_impact(
 _ROUTES_IN_A_WORD: Final = 100
 
 
+# harness: commands-about screens
 def capture_command(
     pages: Sequence[Mapping[str, Any]], base_url: str, files: Sequence[str]
 ) -> str:
@@ -2620,6 +2621,7 @@ def attach_visual_proof(
     }
 
 
+# harness: commands-about screens
 def evaluate_visual_gate(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2678,10 +2680,20 @@ def evaluate_visual_gate(
         holds=receipts.is_authenticated_capture_pass(config, ws, latest_any, makers),
         _verdicts=verdicts,
     )
-    explicitly_rejected = bool(
-        (latest_any is not None and latest_any.get("review_verdict") == "fail")
-        or sticky_rej is not None
-    )
+    rejected: tuple[str, str, str] | None = None
+    if latest_any is not None and latest_any.get("review_verdict") == "fail":
+        rejected = (
+            str(latest_any["visual_id"]),
+            str(latest_any.get("reviewer_provider") or ""),
+            str(latest_any.get("review_summary") or ""),
+        )
+    elif sticky_rej is not None:
+        rejected = (
+            sticky_rej.rejected_id,
+            sticky_rej.rejected_by,
+            sticky_rej.rejected_summary,
+        )
+    explicitly_rejected = rejected is not None
     needs_dynamic_proof = bool(
         eff_require_visual and not default_routes and dynamic_routes
     )
@@ -2719,6 +2731,17 @@ def evaluate_visual_gate(
     # not committed yet is part of the tree only where it is named.
     judged = ui_changed[:1] if ref else changed_files
     capture_cmd = capture_command(pages, base_hint, judged) if pages else ""
+    review_cmd = shlex.join(
+        [
+            "harness",
+            "consult",
+            "--visual",
+            "--",
+            *(ui_changed if ref else changed_files),
+        ]
+    )
+    # A landing asks about its source, which is not what lies where it is started.
+    run_it = "In the source checkout, run" if ref else "Run"
 
     valid_receipt: dict[str, Any] | None = None
     reasons: list[str] = []
@@ -2762,33 +2785,19 @@ def evaluate_visual_gate(
                 reasons = [
                     f"Dynamic-only UI route(s) affected ({routes_said(dynamic_routes)})"
                     " require explicit concrete visual proof:"
-                    f" {dyn_reasons[0].rstrip('.')}. Capture a page of each:"
+                    f" {dyn_reasons[0].rstrip('.')}. {run_it} this, with a page of each:"
                     f" `{capture_cmd}`."
                 ]
         else:
             reasons = [
                 f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."
             ]
-    elif explicitly_rejected:
-        rejected: tuple[str, str, str] | None = None
-        if latest_any is not None and latest_any.get("review_verdict") == "fail":
-            rejected = (
-                str(latest_any["visual_id"]),
-                str(latest_any.get("reviewer_provider") or ""),
-                str(latest_any.get("review_summary") or ""),
-            )
-        elif sticky_rej is not None:
-            rejected = (
-                sticky_rej.rejected_id,
-                sticky_rej.rejected_by,
-                sticky_rej.rejected_summary,
-            )
-        if rejected is not None:
-            reasons = [
-                f"Visual receipt {rejected[0]} was rejected by reviewer "
-                f"({rejected[1] or 'unknown'}): "
-                f"{rejected[2] or 'VISUAL_CHANGES_REQUESTED'}."
-            ]
+    elif rejected is not None:
+        reasons = [
+            f"Visual receipt {rejected[0]} was rejected by reviewer "
+            f"({rejected[1] or 'unknown'}): "
+            f"{rejected[2] or 'VISUAL_CHANGES_REQUESTED'}."
+        ]
 
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
@@ -2804,7 +2813,14 @@ def evaluate_visual_gate(
                 "line": trap["line"],
                 "message": trap["message"],
                 "fix": trap["fix"],
-                "command": capture_cmd if default_routes else "harness ui routes",
+                "command": capture_cmd
+                or shlex.join(
+                    [
+                        *("harness", "ui", "routes", f"--repo={repo_key}"),
+                        *([f"--ref={ref}"] if ref else []),
+                        *("--", trap["path"]),
+                    ]
+                ),
             }
         )
 
@@ -2813,7 +2829,9 @@ def evaluate_visual_gate(
             warnings.append(
                 f"Visual review on {valid_receipt['visual_id']} came from same provider "
                 f"({valid_receipt['reviewer_provider']}) as author ({valid_receipt['author_provider']}); "
-                "recommend opposite-provider visual review via `harness consult --visual`."
+                "recommend opposite-provider visual review. A capture takes one verdict,"
+                f" so take a new one: {run_it[0].lower()}{run_it[1:]} `{capture_cmd}`, then"
+                f" `{review_cmd}`."
             )
 
     if (default_routes and valid_receipt is None) or explicitly_rejected:
@@ -2834,10 +2852,14 @@ def evaluate_visual_gate(
                 else repo_key,
                 "line": 1,
                 "message": msg,
-                "fix": f"Run `{capture_cmd}` and visually verify screenshots with `harness consult --visual`."
+                "fix": f"{run_it} `{capture_cmd}` and visually verify screenshots with `{review_cmd}`."
                 if default_routes
                 else "Address the visual review findings and re-record a passing visual proof receipt.",
-                "command": capture_cmd if default_routes else "harness ui status",
+                "command": capture_cmd
+                if default_routes or rejected is None
+                else shlex.join(
+                    ["harness", "ui", "status", f"--receipt={rejected[0]}"]
+                ),
             }
         )
 
@@ -2901,9 +2923,20 @@ def _host_showed_text(rec: Mapping[str, Any]) -> list[str]:
     return [f"  author's model when the verdict was given: {said}"]
 
 
-def format_visual_receipt_text(rec: Mapping[str, Any] | None) -> str:
+def _asked_with(**given: str) -> str:
+    """The options a question was asked with, for the command that answers it."""
+    return "".join(
+        f" --{name}={shlex.quote(value)}" for name, value in given.items() if value
+    )
+
+
+# harness: commands-about screens
+def format_visual_receipt_text(rec: Mapping[str, Any] | None, *, repo: str = "") -> str:
     if rec is None:
-        return "Visual proof: none recorded yet. Run `harness ui capture --url <base-url> --auto-routes`."
+        return (
+            "Visual proof: none recorded yet. Run `harness ui capture --url <base-url>"
+            f" --auto-routes{_asked_with(repo=repo)}`."
+        )
     status = "OK" if rec.get("ok") else "FAILED"
     routes_s = ", ".join(cast(list[str], rec.get("routes", []))) or "(none)"
     review = str(rec.get("review_verdict", "pending"))
@@ -4550,6 +4583,7 @@ def _origin_of(url: str) -> str:
     return f"{scheme}://{host}:{port}"
 
 
+# harness: commands-about record
 def capture_walkthrough_proof(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5279,9 +5313,15 @@ def evaluate_walkthrough_gate(
     }
 
 
-def format_walkthrough_receipt_text(rec: Mapping[str, Any] | None) -> str:
+# harness: commands-about screens
+def format_walkthrough_receipt_text(
+    rec: Mapping[str, Any] | None, *, repo: str = "", work_id: str = ""
+) -> str:
     if rec is None:
-        return "Walkthrough proof: none recorded yet. Run `harness ui walkthrough --url <url> --flow <flow.json>`."
+        return (
+            "Walkthrough proof: none recorded yet. Run `harness ui walkthrough --url"
+            f" <url> --flow <flow.json>{_asked_with(repo=repo, work=work_id)}`."
+        )
     status = "OK" if rec.get("ok") else "FAILED"
     review = str(rec.get("review_verdict", "pending"))
     if rec.get("reviewer_provider"):

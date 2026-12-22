@@ -3835,7 +3835,11 @@ def run_ui(argv: Sequence[str]) -> int:
         if as_json:
             print(json.dumps({"workspace": str(ws), "receipt": wrec}, indent=2))
         else:
-            print(ui_proof.format_walkthrough_receipt_text(wrec))
+            print(
+                ui_proof.format_walkthrough_receipt_text(
+                    wrec, repo=repo_rel, work_id=getattr(opts, "work_id", "")
+                )
+            )
         return 0
 
     rec = receipts.latest_visual_receipt(
@@ -3848,5 +3852,5 @@ def run_ui(argv: Sequence[str]) -> int:
     if as_json:
         print(json.dumps({"workspace": str(ws), "receipt": rec}, indent=2))
     else:
-        print(ui_proof.format_visual_receipt_text(rec))
+        print(ui_proof.format_visual_receipt_text(rec, repo=repo_rel))
     return 0

@@ -116,8 +116,8 @@ _TS_IO_RE: Final = re.compile(
 
 
 # A command somebody is told to type, and the mark above the function that prints it. A
-# mark carries one of these words: a test follows each command about an item.
-COMMANDS_ABOUT: Final[tuple[str, ...]] = ("item", "ticket", "reviewer", "run", "record")
+# mark carries one of these words: a test follows each command about an item or screens.
+COMMANDS_ABOUT: Final = ("item", "screens", "ticket", "reviewer", "run", "record")
 _NAMED_COMMAND: Final = re.compile(r"\bharness (?:work|verify|consult|ui|land) ")
 _COMMAND_MARK: Final = re.compile(
     r"^[ \t]*# harness: commands-about\b[ \t]*(.*?)[ \t]*$", re.M
@@ -419,7 +419,8 @@ def _scan_python(
                 line=command.line,
                 message=f"{command.function or 'This'} names a harness command and does not say what it is about.",
                 fix=f"Put `# harness: commands-about {COMMANDS_ABOUT[0]}` on the line above the function, and follow the"
-                f" command in tests/test_certification_states.py. For a command about something else, use {others}.",
+                f" command in tests/test_certification_states.py. For a command about something else, use {others}."
+                " One about `screens` is followed in tests/test_ui_visual_proof.py.",
             )
             for command in unmarked.values()
         )

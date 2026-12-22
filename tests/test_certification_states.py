@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,6 @@ from harness_core import (
     paths,
     radar,
     receipts,
-    sensors,
     t3_runs,
     ui_proof,
     verify,
@@ -6960,26 +6960,6 @@ def _follow_what_is_said_where_no_commit_can_be_placed(
     me.follow(_one(said, "No repository this item touches"), wid)
 
 
-def _lines_that_name_a_command() -> dict[str, re.Pattern[str]]:
-    """Every text of the code that names a command about a work item, by the mark at its function.
-
-    `sensors.named_commands` reads the marks, and its rule asks for one at every function
-    of a module that has any. So what is followed here is said where the line is written.
-    """
-    found: dict[str, re.Pattern[str]] = {}
-    core = Path(str(work.__file__)).parent
-    for source in sorted(core.rglob("*.py")):
-        for said in sensors.named_commands(source.read_text()):
-            assert said.about, f"{source.name}:{said.line} has no commands-about mark"
-            if said.about == "item":
-                pattern = "".join(
-                    ".*" if part is None else re.escape(part) for part in said.parts
-                )
-                at = f"{source.name}:{said.function}:{pattern[:70]}"
-                found[at] = re.compile(pattern, re.DOTALL)
-    return found
-
-
 def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -6987,6 +6967,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     review_catalog: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    printed_lines: Callable[[str], dict[str, re.Pattern[str]]],
 ) -> None:
     """Each line a close, an attach or a landing can print, produced and then followed.
 
@@ -7013,7 +6994,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     # A line that names a command and that nobody followed here is not known to work.
     unread = [
         at
-        for at, pattern in _lines_that_name_a_command().items()
+        for at, pattern in printed_lines("item").items()
         if not any(pattern.search(line) for line in followed)
     ]
     assert unread == []
