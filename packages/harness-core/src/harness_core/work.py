@@ -2547,6 +2547,20 @@ def _format_receipt_comment(
     return "\n".join(lines)
 
 
+def _tree_unread(error: HarnessError) -> str:
+    """The line for a tree or a commit that could not be read. Nothing is decided on a guess."""
+    if error.detail.get("reason") == "git_did_not_answer":
+        named = str(error.detail.get("repo") or "")
+        # Error text carries tokens only: a name that is not one does not survive in it.
+        where = "a repository of this item" if named in ("", "redacted") else named
+        return (
+            f"live_tree_resolution_failed: Git did not answer in time for {where}, so"
+            " the commit that names its tree could not be read. Nothing was decided."
+            " Run the command again."
+        )
+    return f"live_tree_resolution_failed: {error.detail}"
+
+
 class CloseSubject(NamedTuple):
     """What one close is about: a tree for every repository the item touches.
 
@@ -2582,7 +2596,11 @@ def close_subject(
         if repo is None:
             raise HarnessError("unknown_landed_member", detail={"repository": member})
         commit = receipts.git_commit_id(repo, ref)
-        tree = receipts.git_tree_sha_for_commit(repo, commit) if commit else None
+        tree = (
+            receipts.git_tree_sha_for_commit(repo, commit, must_answer=True)
+            if commit
+            else None
+        )
         if not commit or not tree:
             raise HarnessError(
                 "invalid_landed_sha",
@@ -2595,7 +2613,9 @@ def close_subject(
     for member, tree in live.items():
         # The checked-out commit names this tree only where nothing is uncommitted.
         head = receipts.git_commit_id(repos[member]) if member in repos else None
-        if head and receipts.git_tree_sha_for_commit(repos[member], head) == tree:
+        if head and tree == receipts.git_tree_sha_for_commit(
+            repos[member], head, must_answer=True
+        ):
             commits[member] = head
     if not trees:
         return CloseSubject(whole, whole_tree, live, commits)
@@ -2760,7 +2780,7 @@ def submit_work(
         )
     except HarnessError as exc:
         if exc.code == "live_tree_resolution_failed":
-            live_tree_err = f"live_tree_resolution_failed: {exc.detail}"
+            live_tree_err = _tree_unread(exc)
         else:
             raise
     if (
@@ -3042,14 +3062,16 @@ def land_work(
     # (an unresolvable one is refused loudly) where it names one, and each other
     # repository as it lies there.
     item_files = cast(list[str], item.get("files") or [])
-    landed = _landed_members(ws, item_files, landed_sha) if landed_sha.strip() else {}
+    landed: dict[str, str] = {}
     subject: CloseSubject | None = None
     live_tree_err = ""
     try:
+        if landed_sha.strip():
+            landed = _landed_members(ws, item_files, landed_sha)
         subject = close_subject(ws, item_files, landed)
     except HarnessError as exc:
         if exc.code == "live_tree_resolution_failed":
-            live_tree_err = f"live_tree_resolution_failed: {exc.detail}"
+            live_tree_err = _tree_unread(exc)
         else:
             raise
     # What the comment and the release below name: the one landed repository, else the whole.
@@ -5984,7 +6006,7 @@ def evaluate_completion_decision(
                 return _undecided(
                     wid,
                     gen,
-                    [f"live_tree_resolution_failed: {exc.detail}"],
+                    [_tree_unread(exc)],
                     len(req_criteria),
                 )
             raise

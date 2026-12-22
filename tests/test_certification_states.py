@@ -2346,6 +2346,78 @@ def _twins(root: Path) -> str:
     return commit
 
 
+GIT_SILENT = (
+    "live_tree_resolution_failed: Git did not answer in time for {repo}, so the commit"
+    " that names its tree could not be read. Nothing was decided. Run the command"
+    " again."
+)
+
+
+def _git_never_answers(
+    monkeypatch: pytest.MonkeyPatch, where: Path | None = None
+) -> None:
+    """Git runs out of time whenever it is asked which commit a name is, here or everywhere."""
+    run: Any = subprocess.run
+
+    def silent(*given: Any, **named: Any) -> Any:
+        command: Any = given[0] if given else named["args"]
+        asked = "rev-parse" in command and str(command[-1]).endswith("^{commit}")
+        if asked and (where is None or str(where) in command):
+            raise subprocess.TimeoutExpired(command, 5)
+        return run(*given, **named)
+
+    monkeypatch.setattr(subprocess, "run", silent)
+
+
+@pytest.mark.parametrize("walkthrough", [False, True])
+def test_git_that_does_not_answer_refuses_the_close_and_is_never_read_as_no_commit(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    walkthrough: bool,
+) -> None:
+    # A clean repository: its checked-out commit names its tree.
+    wid = _proved(cfg, group, 1000)
+    assert _decide(cfg, group, wid, 1005)["ok"]
+    with monkeypatch.context() as patch:
+        _git_never_answers(patch)
+        refused = _decide(cfg, group, wid, 1006, require_walkthrough=walkthrough)
+        closed = work.done_work(
+            cfg, group, WRITER, work_id=wid, release_resources=False, now=1007
+        )
+    # Nothing is decided on a guess: not "no commit", not "uncommitted changes".
+    assert not refused["ok"] and refused["reasons"] == [GIT_SILENT.format(repo="api")]
+    assert not closed["ok"] and closed["status"] != "done"
+    assert closed["reasons"] == [GIT_SILENT.format(repo="api")]
+    # Asked again when Git answers, the same item closes.
+    assert _decide(cfg, group, wid, 1008)["ok"]
+
+
+def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_not_answer(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "twins"
+    commit = _twins(root)
+    both = ["api/a.txt", "docs/a.txt"]
+    # Each repository moves on, so neither has the shared commit checked out.
+    for member in ("api", "docs"):
+        (root / member / "a.txt").write_text(f"changed in {member}")
+        _git(root / member, "commit", "-qam", "ahead")
+    wid = _by_hand(cfg, root, both, 1000)
+    # Git answers: nothing says which repository was meant.
+    with pytest.raises(HarnessError) as unclear:
+        work.land_work(cfg, root, WRITER, work_id=wid, landed_sha=commit, now=1005)
+    assert unclear.value.code == "ambiguous_landed_sha"
+    # One of the two does not answer: the close is refused, and no repository is picked.
+    with monkeypatch.context() as patch:
+        _git_never_answers(patch, root / "docs")
+        refused = work.land_work(
+            cfg, root, WRITER, work_id=wid, landed_sha=commit, now=1006
+        )
+    assert not refused["ok"] and refused["status"] != "landed"
+    assert refused["reasons"] == [GIT_SILENT.format(repo="docs")]
+
+
 def _by_hand(cfg: paths.HarnessPaths, root: Path, files: list[str], now: int) -> str:
     """An item whose one criterion is met by an entry made by hand."""
     wid = work.start_work(

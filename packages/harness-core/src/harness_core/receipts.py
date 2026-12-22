@@ -567,8 +567,16 @@ def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str 
         return None
 
 
-def _git_object_id(repo: Path, ref: str, kind: str) -> str | None:
-    """The ID of the commit or tree a ref names here. A ref is never read as an option."""
+def _git_object_id(
+    repo: Path, ref: str, kind: str, *, must_answer: bool = False
+) -> str | None:
+    """The ID of the commit or tree a ref names here. A ref is never read as an option.
+
+    None is Git's answer that the ref names no such object. Where Git gives no answer,
+    because it ran out of time or could not be started, that is not the same thing:
+    with `must_answer` it is `live_tree_resolution_failed`, so nothing is decided on a
+    guess. Without it the caller reads None, as it did.
+    """
     try:
         proc = subprocess.run(
             [
@@ -585,21 +593,32 @@ def _git_object_id(repo: Path, ref: str, kind: str) -> str | None:
             timeout=5,
             check=False,
         )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
     except OSError, subprocess.SubprocessError:
+        if must_answer:
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": repo.name, "reason": "git_did_not_answer"},
+            ) from None
         return None
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
     return None
 
 
-def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:
+def git_tree_sha_for_commit(
+    repo: Path, ref: str = "HEAD", *, must_answer: bool = False
+) -> str | None:
     """Read the exact git tree SHA of a committed ref (e.g. a branch or worktree HEAD)."""
-    return _git_object_id(repo, ref, "tree")
+    return _git_object_id(repo, ref, "tree", must_answer=must_answer)
 
 
 def git_commit_id(repo: Path, ref: str = "HEAD") -> str | None:
-    """The full ID of the commit that a ref or a shortened ID names in this repository."""
-    return _git_object_id(repo, ref, "commit")
+    """The full ID of the commit that a ref or a shortened ID names in this repository.
+
+    None means the repository has no such commit. A Git that does not answer is never
+    read as that: it raises `live_tree_resolution_failed`.
+    """
+    return _git_object_id(repo, ref, "commit", must_answer=True)
 
 
 def targets_hash_for(targets: Sequence[str]) -> str:
