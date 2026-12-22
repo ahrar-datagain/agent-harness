@@ -282,7 +282,7 @@ def test_correction_statement_count(
     assert not selection.sync(size=1001)["more"]
     monkeypatch.setattr(sqlite3, "connect", connect)
     assert set(stored("line").values()) == {"gemini-neon"}
-    assert len(calls) == 68
+    assert len(calls) == 69
 
 
 @pytest.mark.parametrize("models", [["not a name"], [NEON, 4], "text", 7, {"a": NEON}])
@@ -786,6 +786,47 @@ def test_a_run_that_ended_stays_fixed_while_it_waits_again(
     _set(host, "n-1", "status='completed',completed_at='2026-01-06T00:09:00+00:00'")
     assert selection.sync()["refused"]["count"] == 1
     assert stored(*fields, "verdict", "recommended") == kept
+
+
+def test_the_first_sync_after_an_upgrade_keeps_an_end_it_has_just_read(
+    host: Path,
+) -> None:
+    """That sync also reads the stored rows again. The one of a run that has moved since is older than what T3 says."""
+    add(host, "n-1", NEON, NEON, [NEON])
+    add(host, "n-3", NEON, NEON, [NEON])
+    end = "status='completed',completed_at='2026-01-06T00:05:00+00:00'"
+    _set(host, "n-1", "status='running',completed_at=NULL")
+    drain()
+    _as_the_older_build_left_it()
+    # The second one is refused, so what is stored of it is still read again.
+    _set(host, "n-1", "ordinal=2," + end)
+    _set(host, "n-3", "ordinal=9")
+    (refused,) = selection.sync()["refused"]["runs"]
+    assert refused["run_id"] == "n-3"
+    now = stored("ordinal", "status", "line")
+    assert now["n-1"] == (2, "completed", "gemini-neon")
+    assert now["n-3"] == (3, "completed", "gemini-neon")
+    # A review that is read only later still finds the run it was about.
+    _set(host, "n-1", "status='waiting',completed_at=NULL")
+    assert selection.sync()["refused"]["count"] == 1
+    _set(host, "n-1", _put("modelSelection.model", f"'{CARBON}'") + "," + end)
+    assert selection.sync()["refused"]["count"] == 2
+    assert stored("configured_model")["n-1"] == NEON
+
+
+def test_a_mark_on_a_run_that_never_began_does_not_stop_its_start(host: Path) -> None:
+    """Cancelled while it waited, marked, and then put into the queue once more."""
+    add(host, "n-1", NEON, NEON, [NEON])
+    begun = _put("startedAt", "NULL")
+    _set(host, "n-1", "status='cancelled',completed_at=requested_at," + begun)
+    drain()
+    selection.handback("n-1", clean=False, kind="writer")
+    _set(host, "n-1", "status='queued',completed_at=NULL")
+    assert selection.sync()["refused"]["count"] == 0
+    _set(host, "n-1", "status='running'," + _put("startedAt", "requested_at"))
+    assert selection.sync()["refused"]["count"] == 0
+    status, started = stored("status", "started_at")["n-1"]
+    assert status == "running" and started is not None
 
 
 def test_a_check_or_review_during_a_run_does_not_fix_it(host: Path) -> None:

@@ -223,8 +223,8 @@ def _merge(
          SELECT value->>0,value->>1,value->>2,0,NULL,NULL,NULL,NULL FROM json_each(?)),
        pairs AS (
          SELECT r.run_id,r.thread_id,r.ordinal,i.thread_id found_thread,i.ordinal found_ordinal,
-           r.started_at IS NOT NULL AND r.completed_at IS NOT NULL
-             OR r.run_id IN (SELECT run_id FROM ended) OR {_MARKED} ran,
+           r.started_at IS NOT NULL AND (r.completed_at IS NOT NULL
+             OR r.run_id IN (SELECT run_id FROM ended) OR {_MARKED}) ran,
            i.thread_id IS NOT r.thread_id thread,i.ordinal IS NOT r.ordinal place,
            whole AND {_other_time("requested_at")} request,
            whole AND {_other_time("started_at")} start,
@@ -243,6 +243,11 @@ def _merge(
             """DELETE FROM incoming WHERE (run_id,thread_id,ordinal) IN
             (SELECT run_id,found_thread,found_ordinal FROM moved WHERE swapped)"""
         )
+    # A page can bring a run twice: as T3 returned it, and after that as it is stored here,
+    # to be read again (`_forgotten`). The stored one counts only where the other was refused.
+    db.execute(
+        "DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)"
+    )
     # The end leaves the row of a run that waits again. That it had one is kept.
     db.execute(
         """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
