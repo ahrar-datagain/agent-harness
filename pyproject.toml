@@ -53,5 +53,6 @@ typeCheckingMode = "strict"
 [tool.pytest.ini_options]
 testpaths = ["packages", "tests"]
 addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
+markers = ["harness_serial_file: run all tests in this file in one pytest part"]
 xfail_strict = true
 filterwarnings = ["error"]
