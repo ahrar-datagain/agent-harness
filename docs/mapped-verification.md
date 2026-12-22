@@ -97,6 +97,16 @@ Run with the settings on the line named in the message. To rename a test,
 first land the new test and its mapping while keeping the old file. Then
 land the source change and remove the old test.
 
+If the landing line has no settings file yet, the first one can add test
+mappings. Its command must still match the default pytest or Node command
+to supply proof. A plain container outside Git can declare the command it
+needs and uses the digest comparison below.
+
+Approval covers the mappings and test command in `.harness.toml`.
+It does not approve the contents of `pytest.ini` or the test framework's
+other configuration. Those files can still change selection, for example
+through `addopts`. Review changes to them separately.
+
 Where Git holds no version, compare the effective mapping for each subject
 and the member's commands with what the run recorded. A real change means
 that the earlier run cannot count. Comments, key order, repeated test names

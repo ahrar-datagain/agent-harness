@@ -223,7 +223,9 @@ def _owner_settings(root: Path) -> ApprovedSettings:
         for first in (True, False):
             entry = _committed_settings(repo, path, revision, line)
             if entry is None:
-                return ApprovedSettings()
+                return ApprovedSettings(
+                    root, revision, line=line.removeprefix(parity.REMOTE)
+                )
             mode, body = entry
             try:
                 if mode not in (b"100644", b"100755"):
@@ -267,6 +269,10 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
             ):
                 result[repo] = chosen
                 break
+            if chosen.revision:
+                # A line without a settings file still requires the default command.
+                # A lower-ranked owner can still supply committed settings.
+                result[repo] = chosen
             if chosen.policy:
                 try:
                     scoped = verify_policy.for_workspace(chosen.policy, ws, root)
@@ -654,6 +660,10 @@ def _requirement_gap(
     """Extra checks are welcome. Each required file must cover its own source."""
     policy = approved.policy
     if not policy:
+        if approved.revision and not approved.issue:
+            for kind, _, key in batches:
+                if not verify_plan.default_runner(kind, key):
+                    return f"{approved.line} has no settings file and requires the default {kind} command."
         return ""
     owner = member["owner"]
     deleted = set(member["targets"]) - files.keys()

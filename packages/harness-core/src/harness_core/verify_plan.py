@@ -66,9 +66,27 @@ def _declared(owner: str, step: str, policy: VerifyPolicy) -> tuple[str, ...] | 
 
 def portable_runner(owner: str, step: str, policy: VerifyPolicy) -> str:
     """Portable requirement, independent of executable lookup and machine identity."""
-    declared = _declared(owner, step, policy)
-    # The isolation stack extends VerifyPolicy. Older policies use the ordinary runner.
-    isolated = getattr(policy, "isolate_tests", False)
+    return _runner_key(
+        step, _declared(owner, step, policy), getattr(policy, "isolate_tests", False)
+    )
+
+
+def default_runner(step: str, key: str) -> bool:
+    """Compare the bound declaration, without resolving tools in a different checkout."""
+    if key == _runner_key(step, None, False):
+        return True
+    if step == PYTEST:
+        return any(
+            key == _runner_key(step, (f"{env}/bin/python", "-m", "pytest"), False)
+            for env in _PYTHON_ENVS
+        )
+    return step == NODE and key == _runner_key(step, ("node", "--test"), False)
+
+
+_PYTHON_ENVS = (".venv", "venv")
+
+
+def _runner_key(step: str, declared: tuple[str, ...] | None, isolated: bool) -> str:
     protocol = PRIVATE_HOME_PROTOCOL if isolated else None
     spec = (step, "execution-v1", isolated, protocol, declared)
     return hashlib.sha256(json.dumps(spec, separators=(",", ":")).encode()).hexdigest()
@@ -83,7 +101,7 @@ def _command(repo: Path, owner: str, step: str, policy: VerifyPolicy) -> list[st
     elif step == PYTEST:
         if not _pytest_declared(repo):
             return []
-        for env in (".venv", "venv"):
+        for env in _PYTHON_ENVS:
             python = repo / env / "bin/python"
             if python.is_file():
                 return [str(python), "-m", "pytest"]

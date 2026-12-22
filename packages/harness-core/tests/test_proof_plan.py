@@ -1974,3 +1974,33 @@ def test_committed_rename_names_the_approving_line_and_both_landings(
         work.verify_work(cfg, repo, actor, work_id=wid, use_cache=False)
     assert "origin/main" in refused.value.said and "other.py" in refused.value.said
     assert "uncommitted" not in refused.value.said
+
+
+@pytest.mark.parametrize("command", ["implicit", "default", "exclude"])
+def test_first_policy_on_a_branch_cannot_exclude_a_test(
+    repo: Path, command: str
+) -> None:
+    from harness_core import proof_plan
+
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-qc", "feature")
+    declared = "[verify]\n"
+    if command != "implicit":
+        argv = [".venv/bin/python", "-m", "pytest"]
+        if command == "exclude":
+            argv.append("--deselect=test_service.py::test_broken")
+            with (repo / "test_service.py").open("a") as out:
+                out.write("\n\ndef test_broken():\n    assert False\n")
+            git(repo, "add", "--", "test_service.py")
+        declared = '[verify.commands."."]\npytest = ' + json.dumps(argv) + "\n"
+    _commit_settings(repo, declared)
+    row = _run(repo)
+    note = proof_plan.recorded(row, ["service.py"])
+    assert note
+    if command == "exclude":
+        assert note["grade"] == "surroundings"
+        assert "origin/main" in note["message"] and "pytest" in note["message"]
+        assert _reason(repo, row) == proof_plan.POLICY_DIRTY
+    else:
+        assert note["grade"] == "exact_tree"
+        assert _reason(repo, row) == ""
