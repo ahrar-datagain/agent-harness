@@ -118,7 +118,7 @@ def edit(
     done = Edited()
     # One file each, and few of them: the index file, the list notes, the notes that link to what left.
     for rel in dict.fromkeys(targets):
-        path = store.real / rel
+        path = store.folder / rel
         got = _read(path, limit)
         if got is None:
             if os.path.lexists(path):

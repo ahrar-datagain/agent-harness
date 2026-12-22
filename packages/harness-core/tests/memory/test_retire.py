@@ -30,7 +30,7 @@ def config(tmp_path: Path) -> paths.HarnessPaths:
 def store(config: paths.HarnessPaths, tmp_path: Path) -> stores.Store:
     folder = tmp_path / "project" / "memory"
     folder.mkdir(parents=True)
-    return stores.project_stores(config, tmp_path, RULES, explicit=folder)[0][0]
+    return stores.Store("project", folder, True, rules=RULES)
 
 
 def note(
@@ -42,7 +42,7 @@ def note(
     body: str = "",
     description: str = "",
 ) -> Path:
-    path = store.real / f"{name}.md"
+    path = store.folder / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     said = description or f"About {Path(name).name}"
     path.write_text(
@@ -57,7 +57,7 @@ def planned(
     config: paths.HarnessPaths, store: stores.Store, days: int = 60
 ) -> tuple[retire.Plan, int]:
     state = stores.state_dir(config, store)
-    with index.Index(store.real, state, max_note_bytes=LIMIT) as cache:
+    with index.Index(store.folder, state, max_note_bytes=LIMIT) as cache:
         cache.refresh(refresh_seconds=0, force=True)
         before = cache.statements
         plan = retire.plan(cache, days=days)
@@ -74,9 +74,9 @@ def rows(run: archive.Run) -> list[dict[str, Any]]:
 def snapshot(store: stores.Store) -> dict[str, tuple[bytes, int]]:
     """Every file of the store: its bytes, and its time for everything but the index."""
     out: dict[str, tuple[bytes, int]] = {}
-    for path in sorted(store.real.rglob("*")):
+    for path in sorted(store.folder.rglob("*")):
         if path.is_file():
-            rel = path.relative_to(store.real).as_posix()
+            rel = path.relative_to(store.folder).as_posix()
             out[rel] = (
                 path.read_bytes(),
                 0 if path.name == "MEMORY.md" else path.stat().st_mtime_ns,
@@ -114,9 +114,9 @@ def a_project(store: stores.Store) -> None:
         days=100,
         body=f"- [[old-status]] — first cut\n- [[old-status]] and [[newest]]\n{many}",
     )
-    (store.real / "api-token-notes.md").write_text("never opened\n")
-    os.utime(store.real / "api-token-notes.md", (T0 - 900 * DAY, T0 - 900 * DAY))
-    (store.real / "MEMORY.md").write_text(
+    (store.folder / "api-token-notes.md").write_text("never opened\n")
+    os.utime(store.folder / "api-token-notes.md", (T0 - 900 * DAY, T0 - 900 * DAY))
+    (store.folder / "MEMORY.md").write_text(
         "- [Old status](old-status.md) — where it stood\n"
         "- [Newest](newest.md) — today\n"
         "- [Pair](old-pair-a.md) with [Old status](old-status.md)\n"
@@ -161,7 +161,7 @@ def test_the_plan_costs_the_same_statements_for_one_note_and_for_a_thousand(
     for size in (1, 1000):
         folder = tmp_path / f"memory-{size}"
         folder.mkdir()
-        store = stores.project_stores(config, tmp_path, RULES, explicit=folder)[0][0]
+        store = stores.Store("project", folder, True, rules=RULES)
         for n in range(size):
             note(store, f"status-{n}", days=100, body=f"[[status-{(n + 1) % size}]]")
         note(store, "today")
@@ -219,7 +219,7 @@ def test_undo_syncs_its_record_once_for_a_store_however_many_notes_it_puts_back(
     for size in (1, 60):
         folder = tmp_path / f"memory-{size}"
         folder.mkdir()
-        store = stores.project_stores(config, tmp_path, RULES, explicit=folder)[0][0]
+        store = stores.Store("project", folder, True, rules=RULES)
         note(store, "today")
         for n in range(size):
             note(store, f"status-{n}", days=100)
@@ -277,17 +277,17 @@ def test_a_run_moves_the_notes_and_brings_the_index_and_the_lists_up_to_date(
     moved = [rel for rel, _ in outcome.moved]
     assert moved == [move.rel for move in plan.moves] and outcome.skipped == []
     for rel, kept in outcome.moved:
-        assert not (store.real / rel).exists()
+        assert not (store.folder / rel).exists()
         assert (kept.read_bytes(), kept.stat().st_mtime_ns) == before[rel]
         assert kept == run.folder / store.id / "notes" / rel
-    assert (store.real / "MEMORY.md").read_text() == (
+    assert (store.folder / "MEMORY.md").read_text() == (
         "- [Newest](newest.md) — today\n" + links.POINTER + "\n"
     )
-    plans = (store.real / "plans.md").read_text()
+    plans = (store.folder / "plans.md").read_text()
     assert (
         "- old-status (archived) and [[newest]]\n" in plans and "first cut" not in plans
     )
-    assert (store.real / "plans.md").stat().st_mtime_ns == before["plans.md"][1]
+    assert (store.folder / "plans.md").stat().st_mtime_ns == before["plans.md"][1]
     assert outcome.edited.files == ["MEMORY.md", "plans.md"]
     assert (outcome.edited.lines_dropped, outcome.edited.links_rewritten) == (3, 1)
     manifest = rows(run)
@@ -301,14 +301,14 @@ def test_a_run_moves_the_notes_and_brings_the_index_and_the_lists_up_to_date(
     first = manifest[1]
     assert first == {
         "op": "move",
-        "from": str(store.real / "old-pair-a.md"),
+        "from": str(store.folder / "old-pair-a.md"),
         "to": str(run.folder / store.id / "notes" / "old-pair-a.md"),
         "sha256": hashlib.sha256(before["old-pair-a.md"][0]).hexdigest(),
         "size": len(before["old-pair-a.md"][0]),
         "rule": "status",
     }
     # Nothing else was touched, and the credential-named file is where it was.
-    assert (store.real / "api-token-notes.md").read_text() == "never opened\n"
+    assert (store.folder / "api-token-notes.md").read_text() == "never opened\n"
     # A second run finds nothing more to do.
     again, _ = planned(config, store)
     assert again.moves == ()
@@ -327,7 +327,7 @@ def test_a_list_that_lost_most_of_its_lines_is_an_ordinary_note_from_then_on(
     plan, _ = planned(config, store)
     assert plan.lists == ("plans.md",) and len(plan.moves) == 6
     retire.apply(config, store, plan, run_for(config), limit=LIMIT)
-    assert (store.real / "plans.md").read_text().count("[[") == 4
+    assert (store.folder / "plans.md").read_text().count("[[") == 4
     # Four links left: it is no longer a list, so the next run judges it as the old status note it is.
     after, _ = planned(config, store)
     assert after.lists == () and [move.rel for move in after.moves] == ["plans.md"]
@@ -341,33 +341,15 @@ def test_a_name_that_a_note_which_stays_also_answers_to_is_not_reworded(
     note(store, "2025/rollout", days=100)
     note(store, "rollout", kind="reference")
     note(store, "old-alone", days=100)
-    (store.real / "MEMORY.md").write_text(
+    (store.folder / "MEMORY.md").write_text(
         "- [[rollout]] — the plan\n- [Old](2025/rollout.md)\n- [[old-alone]]\n- [Now](rollout.md)\n"
     )
     plan, _ = planned(config, store)
     assert [move.rel for move in plan.moves] == ["2025/rollout.md", "old-alone.md"]
     retire.apply(config, store, plan, run_for(config), limit=LIMIT)
-    assert (store.real / "MEMORY.md").read_text() == (
+    assert (store.folder / "MEMORY.md").read_text() == (
         "- [[rollout]] — the plan\n- [Now](rollout.md)\n" + links.POINTER + "\n"
     )
-
-
-def test_a_linked_folder_is_never_written_through(
-    config: paths.HarnessPaths, store: stores.Store, tmp_path: Path
-) -> None:
-    a_project(store)
-    door = tmp_path / "door"
-    door.symlink_to(store.real)
-    linked = stores.project_stores(config, tmp_path, RULES, explicit=door)[0][0]
-    assert linked.linked
-    before = snapshot(store)
-    plan, _ = planned(config, linked)
-    assert len(plan.moves) == 5
-    run = run_for(config)
-    with pytest.raises(HarnessError) as caught:
-        retire.apply(config, linked, plan, run, limit=LIMIT)
-    assert caught.value.code == "memory_store_linked"
-    assert snapshot(store) == before and len(rows(run)) == 1
 
 
 def test_every_intent_is_on_disk_before_the_first_note_moves(
@@ -394,10 +376,10 @@ def test_a_note_saved_or_removed_while_the_run_was_looking_is_not_moved(
     a_project(store)
     plan, _ = planned(config, store)
     # After the plan: one note is saved again, one is removed.
-    (store.real / "old-pair-a.md").write_text("saved again after the plan was made\n")
-    (store.real / "old-pair-b.md").unlink()
+    (store.folder / "old-pair-a.md").write_text("saved again after the plan was made\n")
+    (store.folder / "old-pair-b.md").unlink()
     # After the run has hashed it and before it moves it: another one is saved again.
-    late = store.real / "old-status.md"
+    late = store.folder / "old-status.md"
     real = archive.digest
 
     def another_session_saves(path: Path) -> tuple[str, int, os.stat_result]:
@@ -422,14 +404,14 @@ def test_a_note_saved_or_removed_while_the_run_was_looking_is_not_moved(
         "labelled-ref.md",
     ]
     assert late.read_text() == "saved in that moment\n"
-    assert (store.real / "old-pair-a.md").read_text().startswith("saved again")
+    assert (store.folder / "old-pair-a.md").read_text().startswith("saved again")
     manifest = rows(run)
     assert [row["op"] for row in manifest[1:5]] == ["move", "move", "move", "restore"]
     restore = manifest[4]
     assert (restore["note"], restore["reason"]) == (str(late), "changed")
     assert not Path(restore["archived"]).exists()
     # The index still names old-status, which stayed, and lost nothing it should keep.
-    index_text = (store.real / "MEMORY.md").read_text()
+    index_text = (store.folder / "MEMORY.md").read_text()
     assert "[Old status](old-status.md) — where it stood" in index_text
 
 
@@ -452,10 +434,12 @@ def test_undo_puts_a_run_back_byte_for_byte_and_a_second_undo_changes_nothing(
     assert len(would.restored) == 5 and len(would.unedited) == 2 and would.left == []
     assert snapshot(store) == after and len(rows(run)) == 8
     done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert sorted(done.restored) == sorted(str(store.real / m.rel) for m in plan.moves)
+    assert sorted(done.restored) == sorted(
+        str(store.folder / m.rel) for m in plan.moves
+    )
     assert sorted(done.unedited) == [
-        str(store.real / "MEMORY.md"),
-        str(store.real / "plans.md"),
+        str(store.folder / "MEMORY.md"),
+        str(store.folder / "plans.md"),
     ]
     assert done.left == [] and done.set_aside == []
     assert snapshot(store) == before
@@ -469,8 +453,8 @@ def test_undo_puts_a_run_back_byte_for_byte_and_a_second_undo_changes_nothing(
     assert (again.restored, again.unedited, again.left) == ([], [], [])
     assert again.already == 7 and snapshot(store) == before
     # What was put back is the owner's again: edited afterwards, it is not a step left undone.
-    (store.real / "MEMORY.md").write_text("rewritten by hand after the undo\n")
-    (store.real / "old-status.md").write_text("rewritten by hand after the undo\n")
+    (store.folder / "MEMORY.md").write_text("rewritten by hand after the undo\n")
+    (store.folder / "old-status.md").write_text("rewritten by hand after the undo\n")
     later = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
     assert (later.restored, later.unedited, later.left, later.already) == (
         [],
@@ -478,7 +462,7 @@ def test_undo_puts_a_run_back_byte_for_byte_and_a_second_undo_changes_nothing(
         [],
         7,
     )
-    assert (store.real / "old-status.md").read_text().startswith("rewritten by hand")
+    assert (store.folder / "old-status.md").read_text().startswith("rewritten by hand")
 
 
 def test_undo_leaves_and_names_what_is_no_longer_as_the_run_left_it(
@@ -491,10 +475,10 @@ def test_undo_leaves_and_names_what_is_no_longer_as_the_run_left_it(
     kept = dict(outcome.moved)
     # Since the run: a new note took one name, one archived copy was altered, one was lost, and the index
     # was edited by hand.
-    (store.real / "old-pair-a.md").write_text("a new note under the old name\n")
+    (store.folder / "old-pair-a.md").write_text("a new note under the old name\n")
     kept["old-pair-b.md"].write_text("not what was archived\n")
     kept["labelled-ref.md"].unlink()
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text(index_file.read_text() + "- a line added by hand\n")
     edited = index_file.read_text()
     # A dry run names the same things, and changes none of them.
@@ -505,18 +489,18 @@ def test_undo_leaves_and_names_what_is_no_longer_as_the_run_left_it(
     assert sorted(would.left) == sorted(done.left) and would.restored == done.restored
     assert sorted(done.left) == [
         (str(index_file), "changed"),
-        (str(store.real / "labelled-ref.md"), "archived_copy_missing"),
-        (str(store.real / "old-pair-a.md"), "occupied"),
-        (str(store.real / "old-pair-b.md"), "archived_copy_changed"),
+        (str(store.folder / "labelled-ref.md"), "archived_copy_missing"),
+        (str(store.folder / "old-pair-a.md"), "occupied"),
+        (str(store.folder / "old-pair-b.md"), "archived_copy_changed"),
     ]
     assert sorted(done.restored) == [
-        str(store.real / "labelled-heading.md"),
-        str(store.real / "old-status.md"),
+        str(store.folder / "labelled-heading.md"),
+        str(store.folder / "old-status.md"),
     ]
-    assert done.unedited == [str(store.real / "plans.md")]
+    assert done.unedited == [str(store.folder / "plans.md")]
     assert index_file.read_text() == edited
     assert (
-        store.real / "old-pair-a.md"
+        store.folder / "old-pair-a.md"
     ).read_text() == "a new note under the old name\n"
     assert kept["old-pair-a.md"].exists() and kept["old-pair-b.md"].exists()
 
@@ -570,7 +554,7 @@ def test_the_first_run_made_before_this_command_existed_is_undone_too(
     pristine = "- [One](moved-one.md)\n- [Two](moved-two.md)\n- [Kept](kept.md)\n"
     first_edit = "- [Kept](kept.md)\n- Archived notes (2 old status notes): elsewhere\n"
     repaired = first_edit + "- [One](moved-one.md)\n"
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text(repaired)
     before = snapshot(store)
     run = archive.Run(
@@ -589,7 +573,7 @@ def test_the_first_run_made_before_this_command_existed_is_undone_too(
 
     manifest: list[dict[str, Any]] = []
     for name in ("moved-one", "moved-two"):
-        source = store.real / f"{name}.md"
+        source = store.folder / f"{name}.md"
         manifest.append(
             {
                 "op": "move",
@@ -599,7 +583,7 @@ def test_the_first_run_made_before_this_command_existed_is_undone_too(
                 "rule": "status",
             }
         )
-    os.rename(store.real / "moved-two.md", project / "notes" / "moved-two.md")
+    os.rename(store.folder / "moved-two.md", project / "notes" / "moved-two.md")
     manifest.append(
         {
             "op": "edit",
@@ -613,7 +597,7 @@ def test_the_first_run_made_before_this_command_existed_is_undone_too(
     manifest.append(
         {
             "op": "restore",
-            "note": str(store.real / "moved-one.md"),
+            "note": str(store.folder / "moved-one.md"),
             "archived": str(project / "notes" / "moved-one.md"),
             "sha256": manifest[0]["sha256"],
             "size": 1,
@@ -638,17 +622,19 @@ def test_the_first_run_made_before_this_command_existed_is_undone_too(
     # edited twice by the run, and both steps are seen as they would go.
     as_left = snapshot(store)
     would = retire.undo(config, run, known(config, store), limit=LIMIT, apply=False)
-    assert would.restored == [str(store.real / "moved-two.md")] and would.left == []
+    assert would.restored == [str(store.folder / "moved-two.md")] and would.left == []
     assert would.unedited == [str(index_file), str(index_file)]
     assert not (config.memory_dir / "stores").exists()
     assert len(rows(run)) == len(manifest) and snapshot(store) == as_left
     done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert done.left == [] and done.restored == [str(store.real / "moved-two.md")]
+    assert done.left == [] and done.restored == [str(store.folder / "moved-two.md")]
     assert done.unedited == [str(index_file), str(index_file)]
     assert index_file.read_text() == pristine
-    assert (store.real / "moved-two.md").stat().st_mtime_ns == (T0 - 100 * DAY) * 10**9
+    assert (store.folder / "moved-two.md").stat().st_mtime_ns == (
+        T0 - 100 * DAY
+    ) * 10**9
     assert snapshot(store)["moved-one.md"] == before["moved-one.md"]
-    assert sorted(p.name for p in store.real.iterdir()) == [
+    assert sorted(p.name for p in store.folder.iterdir()) == [
         "MEMORY.md",
         "kept.md",
         "moved-one.md",
@@ -696,7 +682,7 @@ def test_undoing_a_replacement_brings_the_old_note_back_and_keeps_the_new_one(
     ((note_path, kept),) = done.set_aside
     assert note_path == str(old) and Path(kept).read_bytes() == second
     assert not same.archived.exists()
-    assert sorted(p.name for p in store.real.iterdir()) == ["cache-rule.md"]
+    assert sorted(p.name for p in store.folder.iterdir()) == ["cache-rule.md"]
     # Under another name: the old note comes back, the new one stays and is named.
     other = write.add(
         config,
@@ -718,7 +704,7 @@ def test_the_archive_cache_holds_this_stores_archived_notes_and_nothing_else(
     # A store that is one of Claude's project folders, as the first run knew it: by the folder's name.
     claude = tmp_path / "home" / ".claude" / "projects" / "-work-app" / "memory"
     claude.mkdir(parents=True)
-    first = stores.project_stores(config, tmp_path, RULES, explicit=claude)[0][0]
+    first = stores.Store("project", claude, True, rules=RULES)
     legacy = archive.root(config) / "run-20261221T051614" / "-work-app"
     (legacy / "notes" / "topic").mkdir(parents=True)
     (legacy / "notes" / "topic" / "bettong.md").write_text(
@@ -758,7 +744,7 @@ def test_the_archive_cache_holds_this_stores_archived_notes_and_nothing_else(
     ]
     for word in ("numbat", "quoll", "bilby", "potoroo"):
         assert found(first, word) == [], word
-    assert found(store, "numbat") == [(run.name, store.real / "numbat-plan.md")]
+    assert found(store, "numbat") == [(run.name, store.folder / "numbat-plan.md")]
     for word in ("dunnart", "bettong", "quoll"):
         assert found(store, word) == [], word
 

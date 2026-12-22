@@ -102,7 +102,7 @@ def config(tmp_path: Path) -> paths.HarnessPaths:
 def store(config: paths.HarnessPaths, tmp_path: Path) -> stores.Store:
     folder = tmp_path / "project" / "memory"
     folder.mkdir(parents=True)
-    return stores.project_stores(config, tmp_path, RULES, explicit=folder)[0][0]
+    return stores.Store("project", folder, True, rules=RULES)
 
 
 def rows(run: archive.Run) -> list[dict[str, object]]:
@@ -121,12 +121,12 @@ LIST = "# Plans\n\n- [[old-plan]]\n- [[live-rule]] and [[old-plan]]\n"
 def test_an_edited_file_is_recorded_first_and_its_original_is_kept_whole(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
-    index, plans = store.real / "MEMORY.md", store.real / "plans.md"
+    index, plans = store.folder / "MEMORY.md", store.folder / "plans.md"
     index.write_text(INDEX)
     plans.write_text(LIST)
     os.chmod(plans, 0o644)
     os.utime(plans, (1_700_000_000, 1_700_000_000))
-    untouched = store.real / "live-rule.md"
+    untouched = store.folder / "live-rule.md"
     untouched.write_text("no links here\n")
     run = archive.Run.create(config, tool="test")
     done = links.edit(
@@ -157,7 +157,7 @@ def test_an_edited_file_is_recorded_first_and_its_original_is_kept_whole(
         assert Path(str(row["original"])).read_text() == before
         assert row["written_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert second["mtime_ns"] == 1_700_000_000 * 10**9
-    assert sorted(p.name for p in store.real.iterdir()) == [
+    assert sorted(p.name for p in store.folder.iterdir()) == [
         "MEMORY.md",
         "live-rule.md",
         "plans.md",
@@ -183,7 +183,7 @@ def test_an_edited_file_is_recorded_first_and_its_original_is_kept_whole(
 def test_a_file_saved_by_someone_else_while_it_was_being_edited_is_left_as_they_saved_it(
     config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    index = store.real / "MEMORY.md"
+    index = store.folder / "MEMORY.md"
     index.write_text(INDEX)
     theirs = INDEX + "- [Another](another.md) — saved by another session\n"
     real = archive.swap_in
@@ -203,7 +203,7 @@ def test_a_file_saved_by_someone_else_while_it_was_being_edited_is_left_as_they_
     )
     assert (done.files, done.left) == ([], [("MEMORY.md", "changed")])
     assert index.read_text() == theirs
-    assert sorted(p.name for p in store.real.iterdir()) == ["MEMORY.md"]
+    assert sorted(p.name for p in store.folder.iterdir()) == ["MEMORY.md"]
     assert [row["op"] for row in rows(run)] == ["format", "edit", "abandoned"]
     assert rows(run)[2]["to"] == rows(run)[1]["original"]
 
@@ -212,8 +212,8 @@ def test_a_generated_start_map_is_never_edited_line_by_line(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
     generated = startmap.sealed("# Notes\n\n- [Old plan](old-plan.md) — first cut\n")
-    (store.real / "MEMORY.md").write_text(generated)
-    (store.real / "plans.md").write_text(LIST)
+    (store.folder / "MEMORY.md").write_text(generated)
+    (store.folder / "plans.md").write_text(LIST)
     run = archive.Run.create(config, tool="test")
     done = links.edit(
         store,
@@ -225,15 +225,15 @@ def test_a_generated_start_map_is_never_edited_line_by_line(
     )
     # Its own command writes it again; an edit here would make it look hand-written.
     assert done.files == ["plans.md"] and done.left == []
-    assert (store.real / "MEMORY.md").read_text() == generated
+    assert (store.folder / "MEMORY.md").read_text() == generated
 
 
 def test_a_linked_or_oversize_file_is_reported_and_never_edited(
     config: paths.HarnessPaths, store: stores.Store, tmp_path: Path
 ) -> None:
     (tmp_path / "elsewhere.md").write_text(INDEX)
-    (store.real / "MEMORY.md").symlink_to(tmp_path / "elsewhere.md")
-    (store.real / "plans.md").write_text(LIST)
+    (store.folder / "MEMORY.md").symlink_to(tmp_path / "elsewhere.md")
+    (store.folder / "plans.md").write_text(LIST)
     run = archive.Run.create(config, tool="test")
     done = links.edit(
         store, run, ["MEMORY.md", "plans.md"], gone("old-plan.md", "old-plan"), limit=10
@@ -243,5 +243,5 @@ def test_a_linked_or_oversize_file_is_reported_and_never_edited(
         ("plans.md", "unreadable"),
     ]
     assert (tmp_path / "elsewhere.md").read_text() == INDEX
-    assert (store.real / "plans.md").read_text() == LIST
+    assert (store.folder / "plans.md").read_text() == LIST
     assert [row["op"] for row in rows(run)] == ["format"]

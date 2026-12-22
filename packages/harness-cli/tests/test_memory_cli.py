@@ -215,7 +215,7 @@ def test_project_notes_are_not_returned_to_other_callers(
     assert answer["results"] == [] and answer["provider"] == provider
     code, out, err = run(capsys, "status")
     assert code == 0 and "build-cache" not in out and str(world.folder) not in out
-    assert "project notes: not returned to this caller" in out
+    assert "project notes are not returned to this caller" in out
     assert run(capsys, "status", "--all-projects")[0] == 3
     # Nothing was indexed for a caller who may not read: no cache exists for the project store.
     assert not (world.home / ".local/state/agent-harness/memory/stores").exists()
@@ -352,7 +352,7 @@ def test_status_counts_and_warns_before_a_limit_is_reached(
     report = json.loads(out)
     assert code == 0 and not err and report["provider"] == "claude"
     (store,) = report["stores"]
-    assert store["folder"] == str(world.folder) and store["rule"] == "derived"
+    assert store["folder"] == str(world.folder)
     assert store["notes"] == 2 and store["types"] == {"feedback": 1, "project": 1}
     assert store["unopened"] == 1 and store["oversize"] == 0
     index_file: dict[str, Any] = store["index_file"]
@@ -1106,14 +1106,12 @@ def test_while_the_notes_are_read_for_the_first_time_nobody_hears_that_there_are
     monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
     (world.checkout / ".harness.toml").write_text(OPT_IN)
     config = paths.resolve({"HOME": str(world.home)})
-    (store,), _ = stores.project_stores(
-        config, world.checkout, policy.MemoryPolicy(), env={}
-    )
+    (store,) = stores.project_stores(config, world.checkout, env={})
     state = stores.state_dir(config, store)
     asked = (("find", "cache"), ("find", "cache", "--json"))
     # First while the other process makes the file, then while it reads the notes into it.
     for made in (False, True):
-        with index.Index(store.real, state, max_note_bytes=4096) as other:
+        with index.Index(store.folder, state, max_note_bytes=4096) as other:
             holder = sqlite3.connect(other.path, isolation_level=None)
             if not made:
                 holder.execute("PRAGMA user_version=0")
@@ -1162,9 +1160,7 @@ def test_what_was_retired_is_told_when_another_folder_has_to_wait(
     (folder / "shop.md").write_text("The shop\n")
     old = aged(world, "old-status", 100, kind="project")
     config = paths.resolve({"HOME": str(world.home)})
-    found, _ = stores.project_stores(
-        config, tmp_path / "work", policy.MemoryPolicy(), env={}
-    )
+    found = stores.project_stores(config, tmp_path / "work", env={})
     (shop,) = [store for store in found if store.checkout == other]
     with index.Index(
         folder, stores.state_dir(config, shop), max_note_bytes=4096
@@ -1194,9 +1190,7 @@ def test_a_note_is_replaced_while_another_process_reads_the_notes(
     monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
     assert run(capsys, "find", "cache")[0] == 0
     config = paths.resolve({"HOME": str(world.home)})
-    (store,), _ = stores.project_stores(
-        config, world.checkout, policy.MemoryPolicy(), env={}
-    )
+    (store,) = stores.project_stores(config, world.checkout, env={})
     holder = held(stores.state_dir(config, store) / index.FILENAME)
     try:
         code, out, _ = run(
@@ -1216,9 +1210,7 @@ def test_notes_that_were_found_are_given_while_the_replaced_index_is_being_read(
     (world.folder / notes.INDEX_NAME).write_text("- The cache was moved in May\n")
     assert run(capsys, "map", "--write")[0] == 0
     config = paths.resolve({"HOME": str(world.home)})
-    (store,), _ = stores.project_stores(
-        config, world.checkout, policy.MemoryPolicy(generated_map=True), env={}
-    )
+    (store,) = stores.project_stores(config, world.checkout, env={})
     kept = startmap.kept_index(config, store, store.rules)
     assert kept is not None
     with kept:
@@ -1325,17 +1317,13 @@ def test_in_a_container_each_repository_says_who_reads_its_notes(
         assert answer["project"]["stores_refused"] == 1
         assert "the notes of shop are not returned to this caller" in err
         code, out, _ = run(capsys, "status")
-        assert code == 0 and "project notes of shop: not returned" in out
+        assert code == 0 and "the notes of shop are not returned" in out
         assert str(folder) not in out and world.folder.name in out
         code, out, err = run(capsys, "retire", "--days", "1")
         assert code == 0 and str(folder) not in out and "notes of shop" in err
     # What is about the refused repository alone is refused whole.
     world.patch.chdir(other)
-    for argv in (
-        ("map",),
-        (*ADD, "x"),
-        ("find", "cache", "--dir", str(folder), "--scope", "project"),
-    ):
+    for argv in (("map",), (*ADD, "x")):
         code, out, _ = run(capsys, *argv)
         assert code == 3 and not out, argv
     # From the other repository the same caller records as before, and a Claude session gets both.
@@ -1345,6 +1333,59 @@ def test_in_a_container_each_repository_says_who_reads_its_notes(
     code, out, err = run(capsys, "find", "cache", "--json")
     names = {r["name"] for r in json.loads(out)["results"]}
     assert code == 0 and not err and {"shop-cache", "build-cache"} <= names
+
+
+def test_no_way_of_asking_gets_around_a_projects_own_rule(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """From a project that is open to Codex, for the notes of one that is not."""
+    world.readers("claude")
+    world.note("private-plan", "The violetleaf plan", "Text.")
+    assert run(capsys, "find", "violetleaf")[0] == 0  # there is a cache of it now
+    mine = tmp_path / "work" / "open"
+    (mine / ".git").mkdir(parents=True)
+    (mine / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    own = world.home / ".claude/projects" / stores.folder_name(mine) / "memory"
+    own.mkdir(parents=True)
+    world.patch.chdir(mine)
+    before = files_of(world.home)
+
+    def kept_from(provider: str, *argv: str) -> None:
+        world.be(provider)
+        code, out, err = run(capsys, *argv)
+        for private in ("violetleaf", "private-plan", str(world.folder)):
+            assert private not in out + err, argv
+        assert code in (0, 3), argv
+
+    # A session of the open project that was told to use the other's folder, by what it inherits.
+    world.patch.setenv("CLAUDE_CODE_PROJECT_DIR_NAME", world.folder.parent.name)
+    for argv in (("find", "violetleaf"), ("map",), ("status",), ("retire",)):
+        kept_from("codex", *argv)
+    code, _, err = run(capsys, "find", "violetleaf", "--scope", "project")
+    assert code == 3 and "CLAUDE_CODE_PROJECT_DIR_NAME" in err
+    assert "nobody can say whose they are, so nobody gets them" in err
+    world.patch.delenv("CLAUDE_CODE_PROJECT_DIR_NAME")
+    # A setting that says the same, and a link that leads there.
+    (mine / ".claude").mkdir()
+    setting = mine / ".claude" / "settings.json"
+    setting.write_text(json.dumps({"autoMemoryDirectory": str(world.folder)}))
+    kept_from("codex", "find", "violetleaf")
+    assert "autoMemoryDirectory" in run(capsys, "find", "violetleaf")[2]
+    setting.unlink()
+    own.rmdir()
+    own.symlink_to(world.folder)
+    for argv in (("find", "violetleaf"), ("map",), ("status",), ("status", "--json")):
+        kept_from("codex", *argv)
+    kept_from("codex", "status", "--all-projects")
+    # Nor can the folder be named any more, on the command line or in a policy file.
+    for where in (world.folder, world.folder / "..", world.home / ".local/state"):
+        code, out, _ = run(capsys, "find", "violetleaf", "--dir", str(where))
+        assert code == 2 and not out
+    (mine / ".harness.toml").write_text(f'[memory]\ndir = "{world.folder}"\n')
+    code, out, err = run(capsys, "find", "violetleaf")
+    assert code == 1 and not out and "key=memory.dir" in err
+    own.unlink()
+    assert files_of(world.home) == before  # and no cache was made on the way
 
 
 def test_nobody_hears_that_notes_are_withheld_where_there_are_none(
@@ -1382,12 +1423,6 @@ def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
     assert code == 0 and not err and json.loads(out)["project"] is None
     code, _, err = run(capsys, *ADD, "Keep the pool at 20", "--scope", "machine")
     assert code == 1 and "memory_private_list_required" in err
-    # A folder that would be passed over is refused, not passed over in silence.
-    for argv in (("find", "cache"), (*ADD, "Keep the pool at 20")):
-        code, _, err = run(
-            capsys, *argv, "--scope", "machine", "--dir", str(world.folder)
-        )
-        assert code == 2 and "--dir names a project" in err
 
 
 def test_other_projects_are_for_a_claude_session_or_a_person(
@@ -1416,7 +1451,6 @@ def test_other_projects_are_for_a_claude_session_or_a_person(
             ("retire", "--all-projects"),
             ("retire", "--undo", done["run"]),
             ("retire", "--undo", done["run"], "--apply"),
-            ("find", "plan", "--dir", str(other), "--scope", "project"),
         ):
             code, out, err = run(capsys, *argv)
             assert code == 3 and not out and "-another-project" not in err, argv
@@ -1433,9 +1467,8 @@ def test_other_projects_are_for_a_claude_session_or_a_person(
     for provider in ("shell", "claude"):
         world.be(provider)
         assert run(capsys, "status", "--all-projects")[0] == 0
-        for where in ((), ("--dir", str(other))):
-            code, out, _ = run(capsys, "retire", "--undo", done["run"], *where)
-            assert code == 1 and "occupied: " in out and "would put back" in out
+        code, out, _ = run(capsys, "retire", "--undo", done["run"])
+        assert code == 1 and "occupied: " in out and "would put back" in out
 
 
 def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:

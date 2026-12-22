@@ -71,13 +71,10 @@ def _given(
     chosen = _set(workspace)
     if not chosen:
         return []
-    canonical = radar.canonical_workspace(workspace)
-    found, _ = stores.project_stores(config, workspace, policy.load(canonical))
     return [
         store
-        for store in found
-        # A folder named by the policy itself (`dir`) belongs to the whole workspace.
-        if (store.checkout is None or store.checkout in chosen)
+        for store in stores.project_stores(config, workspace)
+        if store.checkout in chosen
         and store.present
         and stores.may_read(store, provider)
     ]
@@ -107,7 +104,7 @@ def tidy(
     for store in _given(config, workspace, provider):
         rules = store.rules
         cache = index.Index(
-            store.real,
+            store.folder,
             stores.state_dir(config, store),
             max_note_bytes=rules.max_note_bytes,
         )
@@ -117,7 +114,7 @@ def tidy(
                 chosen = len(retire.plan(cache, days=rules.retire_after_days).moves)
         except index.Busy:
             chosen = None
-        with os.scandir(store.real) as listing:
+        with os.scandir(store.folder) as listing:
             waiting = tuple(
                 Path(entry.path)
                 for entry in listing
@@ -125,7 +122,7 @@ def tidy(
                 and ts - entry.stat(follow_symlinks=False).st_mtime > _LEFT_BEHIND_S
             )
         if chosen or chosen is None or waiting:
-            found.append(Tidy(store.real, chosen, tuple(sorted(waiting))))
+            found.append(Tidy(store.folder, chosen, tuple(sorted(waiting))))
     return found
 
 
@@ -178,7 +175,7 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
             True,
             "Notes: no folder of project notes for this caller.",
         )
-    count = sum(_notes_in(store.real) for store in given)
+    count = sum(_notes_in(store.folder) for store in given)
     problems: list[tuple[str, str]] = []
     for store in given:
         problem = _index_problem(store)
@@ -205,7 +202,7 @@ def _notes_in(folder: Path) -> int:
 
 def _index_problem(store: stores.Store) -> tuple[str, str] | None:
     """What is wrong with a store's index file, and the command that helps."""
-    path = store.real / notes.INDEX_NAME
+    path = store.folder / notes.INDEX_NAME
     write = "Run harness memory map --write."
     kind, size, lines = startmap.standing(path, store.rules)
     if store.rules.generated_map:

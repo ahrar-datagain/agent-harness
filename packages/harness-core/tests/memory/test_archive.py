@@ -24,7 +24,7 @@ def config(tmp_path: Path) -> paths.HarnessPaths:
 def store(config: paths.HarnessPaths, tmp_path: Path) -> stores.Store:
     folder = tmp_path / "project" / "memory"
     folder.mkdir(parents=True)
-    return stores.project_stores(config, tmp_path, RULES, explicit=folder)[0][0]
+    return stores.Store("project", folder, True, rules=RULES)
 
 
 def test_a_removal_leaves_whatever_took_the_name(tmp_path: Path) -> None:
@@ -88,7 +88,7 @@ def test_putting_back_that_stopped_between_its_two_steps_is_finished_already(
     config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once the note stands under its name again, the run may stop before the archived name goes."""
-    old = store.real / "old-status.md"
+    old = store.folder / "old-status.md"
     old.write_text(
         "---\nname: old-status\ndescription: OBSOLETE step\nmetadata:\n  type: project\n---\nText\n"
     )
@@ -119,7 +119,7 @@ def test_a_save_into_the_file_that_was_just_replaced_is_kept(
     config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A program that had the index file open can write into it after the start map took its name."""
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text("- a line kept by hand\n")
     real = archive.swap_in
 
@@ -137,5 +137,5 @@ def test_a_save_into_the_file_that_was_just_replaced_is_kept(
             startmap.write(config, store, RULES, text, 0)
     assert caught.value.code == "memory_file_changed_twice"
     assert index_file.read_text() == text
-    (aside,) = [p for p in store.real.iterdir() if ".replaced-" in p.name]
+    (aside,) = [p for p in store.folder.iterdir() if ".replaced-" in p.name]
     assert aside.read_text().endswith("- saved a moment later\n")

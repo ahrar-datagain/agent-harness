@@ -36,7 +36,6 @@ class MemoryPolicy:
     retire_after_days: int = 60
     refresh_seconds: int = 300
     max_note_bytes: int = 4 << 20
-    dir: str = ""
 
 
 def in_words(readers: Sequence[str]) -> str:
@@ -80,10 +79,6 @@ def validate_memory(raw: Mapping[str, Any]) -> MemoryPolicy:
             out[key] = _integer(key, value, 1)
         elif key == "refresh_seconds":
             out[key] = _integer(key, value, 0)
-        elif key == "dir":
-            if type(value) is not str or not value.startswith(("/", "~/")):
-                raise _bad(key, "expected_absolute_or_home_path")
-            out[key] = value
         else:
             raise _bad(key, "unknown_key")
     return MemoryPolicy(**out)

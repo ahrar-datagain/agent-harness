@@ -173,13 +173,12 @@ def apply(
 ) -> Outcome:
     """Move what ``plan`` chose out of ``store`` into ``run``, then bring the index and the list notes up to date.
     ``edit_index`` is false where the index file is a generated start map, which is written again instead."""
-    if store.linked:
-        raise HarnessError("memory_store_linked")
+    stores.usable(store)
     outcome = Outcome()
     with files.exclusive_lock(stores.state_dir(config, store) / stores.LOCK):
         intents: list[dict[str, Any]] = []
         for move in plan.moves:
-            path = store.real / move.rel
+            path = store.folder / move.rel
             try:
                 sha, size, info = archive.digest(path)
             except OSError, HarnessError:
@@ -203,7 +202,7 @@ def apply(
         # One rename each: a note moves by itself, so that what is kept is what stood there.
         for row in intents:
             source, kept = Path(row["from"]), Path(row["to"])
-            rel = source.relative_to(store.real).as_posix()
+            rel = source.relative_to(store.folder).as_posix()
             try:
                 arrived = run.take(source, kept)
             except FileNotFoundError:
@@ -265,7 +264,7 @@ def _archived(
 
     def fate(kind: str, target: str) -> str | None:
         if kind == "file":
-            if target in gone and not os.path.lexists(store.real / target):
+            if target in gone and not os.path.lexists(store.folder / target):
                 return links.ARCHIVED
         elif target in left and target not in stay:
             return links.ARCHIVED
@@ -283,8 +282,8 @@ def archive_cache(
     A store is known in a run by its id. The first run on a machine was made by a one-off script that used the
     name of Claude's project folder instead, so that name counts too for a store that is such a folder."""
     keys = {store.id}
-    if store.real.name == "memory" and store.real.parent.parent.name == "projects":
-        keys.add(store.real.parent.name)
+    if store.folder.name == "memory" and store.folder.parent.parent.name == "projects":
+        keys.add(store.folder.parent.name)
 
     def wanted(rel: str, folder: bool) -> bool:
         parts = rel.split("/")
@@ -305,7 +304,7 @@ def archive_cache(
 def archived_from(store: stores.Store, rel: str) -> tuple[str, Path]:
     """The run an archived note is in and where it stood, from its path inside the archive."""
     run, _key, _notes, *rest = rel.split("/")
-    return run, store.real.joinpath(*rest)
+    return run, store.folder.joinpath(*rest)
 
 
 # --- undo -----------------------------------------------------------------------------------------------------
@@ -330,13 +329,10 @@ class Undone:
 def _store_of(
     path: Path, known: Sequence[stores.Store]
 ) -> tuple[stores.Store, str] | None:
-    """The store ``path`` belongs to and its path inside it, by the store's folder as written or as resolved."""
+    """The store ``path`` belongs to and its path inside it."""
     for store in known:
-        for base in (store.real, store.folder):
-            try:
-                return store, path.relative_to(base).as_posix()
-            except ValueError:
-                continue
+        if path.is_relative_to(store.folder):
+            return store, path.relative_to(store.folder).as_posix()
     return None
 
 
@@ -402,11 +398,6 @@ def undo(
         store, rel = found
         by_store.setdefault(store.id, (store, []))[1].append((row, rel))
     for store, steps in by_store.values():
-        if store.linked:
-            result.left.extend(
-                (str(store.real / rel), "store_linked") for _, rel in steps
-            )
-            continue
         # A dry run only looks: it takes no lock and leaves nothing behind, not even a state folder.
         lock = (
             files.exclusive_lock(stores.state_dir(config, store) / stores.LOCK)
@@ -421,7 +412,7 @@ def undo(
             try:
                 # One file each: a note or an edited file is put back where it stood.
                 for row, rel in steps:
-                    path = store.real / rel
+                    path = store.folder / rel
                     if row["op"] == "edit":
                         key = (str(row["file"]), str(row["written_sha256"]))
                         if str(row["original"]) in abandoned:
@@ -462,7 +453,7 @@ def undo(
     back = set(result.restored)
     for note, row in added.items():
         former = _store_of(Path(str(row.get("replaces", ""))), known)
-        if former is None or str(former[0].real / former[1]) not in back:
+        if former is None or str(former[0].folder / former[1]) not in back:
             continue
         if str(row.get("replaces")) != note and os.path.lexists(note):
             result.replacements.append(note)

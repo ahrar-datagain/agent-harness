@@ -119,7 +119,7 @@ def inside(store: stores.Store, given: str) -> str:
     candidate = Path(text)
     if candidate.is_absolute():
         try:
-            rel = Path(os.path.normpath(candidate)).relative_to(store.real).as_posix()
+            rel = Path(os.path.normpath(candidate)).relative_to(store.folder).as_posix()
         except ValueError:
             raise _refuse("memory_note_not_found", reason="outside_store") from None
     else:
@@ -128,7 +128,7 @@ def inside(store: stores.Store, given: str) -> str:
         raise _refuse("memory_note_not_found", reason="outside_store")
     if rel == notes.INDEX_NAME or notes.credential_named(rel):
         raise _refuse("memory_note_not_found", reason="not_a_plain_note")
-    target = store.real / rel
+    target = store.folder / rel
     if target.is_symlink() or not target.is_file():
         raise _refuse("memory_note_not_found", reason="no_such_note")
     if Path(os.path.realpath(target)) != target or any(
@@ -163,12 +163,9 @@ def add(
 ) -> Written:
     """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `inside` reads it."""
     check(draft)
-    if not store.present:
-        raise _refuse("memory_store_missing")
-    if store.linked:
-        raise _refuse("memory_store_linked")
+    stores.usable(store)
     rel = inside(store, replaces) if replaces else ""
-    supersedes = _name_of(store.real / rel) if rel else ""
+    supersedes = _name_of(store.folder / rel) if rel else ""
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
     data = text.encode("utf-8")
     if len(data) > policy.max_note_bytes:
@@ -197,7 +194,7 @@ def add(
                 pattern=found[0].pattern_id,
                 count=len(found),
             )
-    path = store.real / f"{draft.name}.md"
+    path = store.folder / f"{draft.name}.md"
     left_out = tuple(sorted(notes.credential_lines(text)))
     following = (
         _following(config, store, policy, rel, supersedes, draft.name) if rel else None
@@ -210,7 +207,7 @@ def add(
                 config, store, policy, clock=clock, locked=True
             )
             return Written(path, None, None, left_out, written, failed)
-        former = store.real / rel
+        former = store.folder / rel
         same_name = former == path
         if not same_name and os.path.lexists(path):
             raise _refuse("memory_note_exists")
@@ -337,7 +334,7 @@ def _following(
     try:
         state = stores.state_dir(config, store)
         with index.Index(
-            store.real, state, max_note_bytes=policy.max_note_bytes
+            store.folder, state, max_note_bytes=policy.max_note_bytes
         ) as cache:
             cache.look()
             targets += cache.linkers([Path(rel).name, *sorted(old_names)])

@@ -230,9 +230,8 @@ def write(
 
     Nothing is written when the file already holds this text. A file that was not generated is kept first, and
     the map takes its place in one step, so a save someone made in between is kept too, never overwritten."""
-    if store.linked:
-        raise HarnessError("memory_store_linked")
-    path = store.real / notes.INDEX_NAME
+    stores.usable(store)
+    path = store.folder / notes.INDEX_NAME
     data = text.encode()
     there = _there(path, policy.max_note_bytes)
     if there is None:
@@ -297,8 +296,7 @@ def restore(
 ) -> Restored:
     """Put the latest hand-kept index file back in place of the map. A map that somebody edited is kept first.
     Refused when the file there now is kept by hand itself: it is the newer one."""
-    if store.linked:
-        raise HarnessError("memory_store_linked")
+    stores.usable(store)
     history = stores.state_dir(config, store) / HISTORY
     try:
         with os.scandir(history) as listing:
@@ -318,7 +316,7 @@ def restore(
     data = latest.read_bytes()
     if archive.sha256(data) != latest.stem:
         raise HarnessError("memory_map_history_changed", paths=[latest])
-    path = store.real / notes.INDEX_NAME
+    path = store.folder / notes.INDEX_NAME
     with files.exclusive_lock(stores.state_dir(config, store) / stores.LOCK):
         there = _there(path, policy.max_note_bytes)
         if there is None:
@@ -351,10 +349,12 @@ def regenerate(
 ) -> Written | None:
     """Bring the map up to date after a command changed the store's notes. Nothing happens unless the workspace
     opted in. Written under the store's lock: ``locked`` says the caller already holds it."""
-    if not policy.generated_map or not store.present or store.linked:
+    if not policy.generated_map or not store.present:
         return None
     state = stores.state_dir(config, store)
-    with index.Index(store.real, state, max_note_bytes=policy.max_note_bytes) as cache:
+    with index.Index(
+        store.folder, state, max_note_bytes=policy.max_note_bytes
+    ) as cache:
         cache.look()
         text, named = build(cache, policy)
     if locked:

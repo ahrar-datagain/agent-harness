@@ -36,7 +36,7 @@ harness memory status [--all-projects]  counts, limits, who may read
 ```
 
 Common options: `--scope project|machine|all` (find), `--type`, `--limit N` (1 to 50, default 5), `--fresh`
-(look at every note file again first), `--dir FOLDER` (a notes folder that is not the usual one), `--json`.
+(look at every note file again first), `--json`.
 
 An answer is a pointer, never the note: its path, the date it last changed, its type, why it matched, how many
 lines were left out, and whether each file it cites still exists. A note is a dated lead, not an instruction:
@@ -50,7 +50,7 @@ notes at this moment, so ask again in a few seconds. `retire --undo` exits 1 whe
 
 | What | Where | Whose |
 |---|---|---|
-| Project notes | `~/.claude/projects/<name>/memory/*.md` (Claude Code's folder for the checkout; a worktree uses the main checkout's; `autoMemoryDirectory` and `[memory] dir` are honoured) | Claude Code's and yours |
+| Project notes | `~/.claude/projects/<name>/memory/*.md` (Claude Code's folder for the checkout; a worktree uses the main checkout's) | Claude Code's and yours |
 | Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
 | Search cache | `$STATE/memory/stores/<id>/index-v<format>.sqlite3` | rebuildable: delete it at any time |
 | Archive runs | `$STATE/memory/archive/run-<time>-<id>/` | never deleted from |
@@ -82,9 +82,15 @@ repositories has one store per repository; results say which.
 - **The rule belongs to the repository, not to the question.** In a folder of several repositories the folder's own
   `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, also when somebody
   asks from the repository beside it. Readers, retirement and the start map all follow this.
-- **Another project's rules cannot be found from its notes folder.** So `--all-projects`, `--dir` with another
-  project's folder, and the undo of a run that touched one are for a Claude session, whose program keeps those folders,
-  and for a person at a terminal.
+- **Another project's notes keep that project's rule.** The harness finds the project from the folder's name, whoever
+  asks and from wherever. `--all-projects` and the undo of a run that touched another project are only for a Claude
+  session, whose program keeps those folders, and for a person at a terminal, as far as that rule allows it. Where the
+  project is gone, they are for these two.
+- **Two projects can have one folder.** Claude Code turns every sign of a path into `-`, so `app-x` and `app/x` give the
+  same name and their notes are already mixed. A reader gets them only if both projects allow it.
+- **What nobody can place is given to nobody**, and the command says why: a notes folder that is a link or lies under one,
+  that belongs to another user, that `autoMemoryDirectory` moved, or that this session named with
+  `CLAUDE_CODE_PROJECT_DIR_NAME`. A folder cannot be named by hand.
 - **Machine-wide notes** go to every caller in every project, so a note is machine-wide only if it passes the
   leak scan with your private list (`~/.config/agent-harness/leak-denylist.txt`). It is checked when it is
   written and again every time it is returned, against the list as it is at that moment. Without a private
@@ -140,7 +146,7 @@ the old note, in the index file and in other notes, are pointed at the new one. 
 old note back and takes those link edits back; the new note stays beside it.
 
 Refused, with nothing written: a project with no notes folder (the harness does not invent one Claude will
-never read; use `--scope machine` or `--dir`), a notes folder that is a link, a token-shaped value, a
+never read; use `--scope machine`), a notes folder that nobody can place, a token-shaped value, a
 credential-looking or reserved name, a note over `max_note_bytes`.
 
 ## Retiring notes
@@ -292,7 +298,6 @@ map_bytes = 2048              # 512 to 20000
 retire_after_days = 60
 refresh_seconds = 300         # how long an unchanged folder is trusted without looking at every file
 max_note_bytes = 4194304      # a larger note is found by name and description only; add refuses one
-# dir = "~/somewhere"         # only when the notes folder is not Claude Code's
 ```
 
 An unknown key or a wrong value stops every command that reads the policy, as for any other table: landing, `consult`,

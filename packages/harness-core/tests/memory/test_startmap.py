@@ -1,6 +1,7 @@
 """The generated start map: what it says, how much it may say, and that it never costs a hand-written file.
 Every note and name here is synthetic."""
 
+import dataclasses
 import errno
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def config(tmp_path: Path) -> paths.HarnessPaths:
 def store(config: paths.HarnessPaths, tmp_path: Path) -> stores.Store:
     folder = tmp_path / "project" / "memory"
     folder.mkdir(parents=True)
-    return stores.project_stores(config, tmp_path, OPTED, explicit=folder)[0][0]
+    return stores.Store("project", folder, True, rules=OPTED)
 
 
 def note(
@@ -41,7 +42,7 @@ def note(
     description: str = "",
 ) -> None:
     body = "\n".join(f"- [[topic-{n}]]" for n in range(links))
-    path = store.real / f"{name}.md"
+    path = store.folder / f"{name}.md"
     path.write_text(
         f"---\nname: {name}\ndescription: {description or 'About ' + name}\nmetadata:\n  type: {kind}\n"
         f"---\n\n{body}\n"
@@ -53,7 +54,7 @@ def built(
     config: paths.HarnessPaths, store: stores.Store, rules: policy.MemoryPolicy = OPTED
 ) -> tuple[str, int, int]:
     state = stores.state_dir(config, store)
-    with index.Index(store.real, state, max_note_bytes=rules.max_note_bytes) as cache:
+    with index.Index(store.folder, state, max_note_bytes=rules.max_note_bytes) as cache:
         cache.refresh(refresh_seconds=0, force=True)
         before = cache.statements
         text, named = startmap.build(cache, rules)
@@ -98,7 +99,7 @@ def test_the_map_never_passes_its_budget_and_costs_the_same_at_any_size(
     for size in (0, 1, 600):
         folder = tmp_path / f"memory-{size}"
         folder.mkdir()
-        store = stores.project_stores(config, tmp_path, rules, explicit=folder)[0][0]
+        store = stores.Store("project", folder, True, rules=rules)
         for n in range(size):
             note(store, f"rule-{n:04}", "feedback", age=n, description="é" * 300)
         if not size:
@@ -147,7 +148,7 @@ def test_a_hand_written_index_is_kept_before_the_map_takes_its_place_and_comes_b
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
     note(store, "build-cache", "feedback")
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text(HAND)
     os.chmod(index_file, 0o640)
     first = startmap.regenerate(config, store, OPTED, clock=ManualClock(T0 * 10**9))
@@ -158,7 +159,7 @@ def test_a_hand_written_index_is_kept_before_the_map_takes_its_place_and_comes_b
     )
     assert startmap.is_generated(index_file.read_text())
     assert (index_file.stat().st_mode & 0o777) == 0o640
-    assert sorted(p.name for p in store.real.iterdir()) == [
+    assert sorted(p.name for p in store.folder.iterdir()) == [
         "MEMORY.md",
         "build-cache.md",
     ]
@@ -184,7 +185,7 @@ def test_going_back_returns_the_index_kept_by_hand_and_never_an_edited_map(
 ) -> None:
     """Claude Code tells its sessions to add a line to MEMORY.md, so a map is edited sooner or later."""
     note(store, "build-cache", "feedback")
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text(HAND)
     os.chmod(index_file, 0o640)
     startmap.regenerate(config, store, OPTED, clock=ManualClock(T0 * 10**9))
@@ -224,7 +225,7 @@ def test_an_index_kept_by_hand_since_is_never_replaced_by_an_older_one(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
     note(store, "build-cache", "feedback")
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text(HAND)
     startmap.regenerate(config, store, OPTED, clock=ManualClock(T0 * 10**9))
     newer = "- written since, kept nowhere\n"
@@ -247,7 +248,7 @@ def test_an_index_file_that_is_a_link_or_too_large_is_left_alone(
     config: paths.HarnessPaths, store: stores.Store, tmp_path: Path
 ) -> None:
     note(store, "build-cache", "feedback")
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text(HAND)
     startmap.regenerate(config, store, OPTED)
     index_file.unlink()
@@ -277,7 +278,7 @@ def test_a_note_is_recorded_even_if_the_map_cannot_follow(
     config: paths.HarnessPaths, store: stores.Store, tmp_path: Path
 ) -> None:
     """A call that failed for the map would be made again, and would find its own note in the way."""
-    (store.real / "MEMORY.md").symlink_to(tmp_path / "elsewhere.md")
+    (store.folder / "MEMORY.md").symlink_to(tmp_path / "elsewhere.md")
     draft = write.Draft("cache-rule", "Keep the cache outside", "feedback")
     done = write.add(config, store, draft, OPTED)
     assert done.path.is_file() and done.map is None
@@ -285,13 +286,13 @@ def test_a_note_is_recorded_even_if_the_map_cannot_follow(
     newer = write.Draft("cache-rule-2", "Keep the cache on the fast disk", "feedback")
     done = write.add(config, store, newer, OPTED, replaces="cache-rule")
     assert done.archived is not None and done.map_failed == "memory_map_unwritable"
-    assert (store.real / "MEMORY.md").is_symlink()
+    assert (store.folder / "MEMORY.md").is_symlink()
 
 
 def test_a_note_is_recorded_even_if_the_disk_has_no_room_for_the_map(
     config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (store.real / "MEMORY.md").write_text(HAND)
+    (store.folder / "MEMORY.md").write_text(HAND)
 
     def full(*_: object, **__: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -300,36 +301,33 @@ def test_a_note_is_recorded_even_if_the_disk_has_no_room_for_the_map(
     draft = write.Draft("cache-rule", "Keep the cache outside", "feedback")
     done = write.add(config, store, draft, OPTED)
     assert done.path.is_file() and done.map_failed == "memory_map_unwritable"
-    assert (store.real / "MEMORY.md").read_text() == HAND
+    assert (store.folder / "MEMORY.md").read_text() == HAND
 
 
 def test_nothing_is_written_without_the_opt_in_or_through_a_link_or_with_nothing_kept(
     config: paths.HarnessPaths, store: stores.Store, tmp_path: Path
 ) -> None:
     note(store, "build-cache", "feedback")
-    (store.real / "MEMORY.md").write_text(HAND)
+    (store.folder / "MEMORY.md").write_text(HAND)
     assert startmap.regenerate(config, store, policy.MemoryPolicy()) is None
-    assert (store.real / "MEMORY.md").read_text() == HAND and history(
+    assert (store.folder / "MEMORY.md").read_text() == HAND and history(
         config, store
     ) == []
     with pytest.raises(HarnessError) as caught:
         startmap.restore(config, store, OPTED)
     assert caught.value.code == "memory_map_no_history"
-    door = tmp_path / "door"
-    door.symlink_to(store.real)
-    linked = stores.project_stores(config, tmp_path, OPTED, explicit=door)[0][0]
-    assert startmap.regenerate(config, linked, OPTED) is None
+    unclear = dataclasses.replace(store, unclear="link")
     with pytest.raises(HarnessError) as caught:
-        startmap.write(config, linked, OPTED, startmap.sealed("x\n"), 0)
-    assert caught.value.code == "memory_store_linked"
-    assert (store.real / "MEMORY.md").read_text() == HAND
+        startmap.write(config, unclear, OPTED, startmap.sealed("x\n"), 0)
+    assert caught.value.code == "memory_store_unclear"
+    assert (store.folder / "MEMORY.md").read_text() == HAND
 
 
 def test_a_folder_with_no_index_gets_one_and_an_index_saved_meanwhile_is_not_overwritten(
     config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     note(store, "build-cache", "feedback")
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     made = startmap.regenerate(config, store, OPTED)
     assert made is not None and made.changed and made.kept is None
     assert startmap.is_generated(index_file.read_text())
@@ -350,7 +348,7 @@ def test_a_folder_with_no_index_gets_one_and_an_index_saved_meanwhile_is_not_ove
         startmap.regenerate(config, store, OPTED)
     assert caught.value.code == "memory_map_changed"
     assert index_file.read_text() == theirs
-    assert sorted(p.name for p in store.real.iterdir()) == [
+    assert sorted(p.name for p in store.folder.iterdir()) == [
         "MEMORY.md",
         "build-cache.md",
         "second.md",
@@ -360,7 +358,7 @@ def test_a_folder_with_no_index_gets_one_and_an_index_saved_meanwhile_is_not_ove
 def test_recording_and_replacing_a_note_keep_the_map_current_without_editing_it_by_hand(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
-    index_file = store.real / "MEMORY.md"
+    index_file = store.folder / "MEMORY.md"
     index_file.write_text("- [Cache](cache-rule.md) — by hand\n")
     first = write.add(
         config,
@@ -388,11 +386,9 @@ def test_recording_and_replacing_a_note_keep_the_map_current_without_editing_it_
     assert "[cache-location](cache-location.md)" in text and "cache-rule" not in text
     assert "MEMORY.md" not in second.relinked and len(history(config, store)) == 1
     # Without the opt-in the hand-written index is only ever touched to keep its links right.
-    other = store.real.parent / "other"
+    other = store.folder.parent / "other"
     other.mkdir()
-    plain = stores.project_stores(config, other, policy.MemoryPolicy(), explicit=other)[
-        0
-    ][0]
+    plain = stores.Store("project", other, True)
     (other / "MEMORY.md").write_text(HAND)
     third = write.add(
         config,
@@ -412,7 +408,7 @@ def test_the_hand_written_index_is_kept_as_it_was_not_as_a_replacement_would_hav
 ) -> None:
     note(store, "cache-rule", "feedback")
     pristine = "- [Cache](cache-rule.md) — by hand, never touched by the harness\n"
-    (store.real / "MEMORY.md").write_text(pristine)
+    (store.folder / "MEMORY.md").write_text(pristine)
     # The first command in an opted-in workspace is a replacement, which would otherwise retarget that link.
     done = write.add(
         config,

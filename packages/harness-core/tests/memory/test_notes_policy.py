@@ -256,12 +256,9 @@ def test_policy_defaults_and_a_full_table() -> None:
             "retire_after_days": 30,
             "refresh_seconds": 0,
             "max_note_bytes": 1024,
-            "dir": "~/notes",
         }
     )
-    assert full == policy.MemoryPolicy(
-        ("claude", "codex"), True, 8000, 30, 0, 1024, "~/notes"
-    )
+    assert full == policy.MemoryPolicy(("claude", "codex"), True, 8000, 30, 0, 1024)
 
 
 @pytest.mark.parametrize(
@@ -279,7 +276,7 @@ def test_policy_defaults_and_a_full_table() -> None:
         ("retire_after_days", 0),
         ("refresh_seconds", -1),
         ("max_note_bytes", "4MiB"),
-        ("dir", "relative/notes"),
+        ("dir", "~/notes"),
     ],
 )
 def test_policy_refuses_what_it_does_not_understand(key: str, value: Any) -> None:

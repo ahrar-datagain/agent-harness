@@ -50,13 +50,12 @@ from harness_core.memory import (
 LIMIT_MAX: Final = 50
 WARN_SHARE: Final = 0.8
 """`status` warns when an index file or the largest note reaches this share of its limit."""
-_REFUSED: Final = (
-    "memory: {what} not returned to this caller (provider={provider}; {why}). {rest}"
-)
+_FOR_KEEPERS: Final = "another project's notes are for a Claude session or a person, and only as far as its own rules allow it"
 _TO_OPEN: Final = (
     " Only the owner or the lead opens them, never the agent that asks, with these two lines in the project's "
     ".harness.toml: [memory] and project_readers = {names}"
 )
+_WHY_UNCLEAR: Final = "nobody can say whose they are, so nobody gets them: {reason}"
 _CLOSED: Final = (
     "memory: no project notes are read or changed while the policy file that holds for them cannot be read. "
     "Machine-wide notes are still there with --scope machine."
@@ -66,9 +65,9 @@ _HINTS: Final = {
     "memory_note_not_found": "No such note in this store. Name it by the path `harness memory find` printed, or by its file name.",
     "memory_store_missing": (
         "Claude Code has no notes folder for this project yet (it makes one when it first saves a note here), and "
-        "the harness does not invent one. Record the note machine-wide with --scope machine, or name the folder with --dir."
+        "the harness does not invent one. Record the note machine-wide with --scope machine."
     ),
-    "memory_store_linked": "The notes folder is a link. The harness reads through it and never writes through it.",
+    "memory_store_unclear": "Nobody can say whose these notes are, so nothing is read or written there.",
     "memory_note_has_credential": (
         "The note holds a token-shaped value on the line given. Take the value out and say where it is kept instead."
     ),
@@ -128,9 +127,6 @@ _HINTS: Final = {
 _ARCHIVED: Final = (
     "These notes were retired or replaced: read them as history, not as the current state. "
     "`harness memory retire --list` shows the runs, and `--undo RUN` brings one back."
-)
-_DIR_IS_A_PROJECT: Final = (
-    "--dir names a project's notes folder: not with --scope machine"
 )
 _FIRST_READING: Final = "another process is reading these notes for the first time: ask again in a few seconds"
 _ADVICE: Final = (
@@ -198,7 +194,7 @@ class Reach:
         """The refused stores worth a word. Beside notes that are given, one that has no notes yet is not."""
         if not self.given:
             return self.refused
-        return [store for store in self.refused if store.present]
+        return [store for store in self.refused if store.present or store.unclear]
 
     @property
     def readers(self) -> list[str]:
@@ -206,29 +202,46 @@ class Reach:
         found = self.withheld or self.given
         return list(dict.fromkeys(r for store in found for r in stores.readers(store)))
 
-    def refuse(self, rest: str) -> None:
-        """Say what is not given and why. A repository of this workspace is named, another project is only counted."""
-        said = self.withheld or self.refused
-        ours = [store for store in said if not store.foreign]
-        others = len(said) - len(ours)
-        if ours:
-            some = self.given or others
-            names = ", ".join(s.checkout.name for s in ours if s.checkout)
-            what = (
-                f"the notes of {names} are" if some and names else "project notes are"
-            )
-            readers = list(dict.fromkeys(r for s in ours for r in stores.readers(s)))
-            named = self.provider in policy.READERS
-            opened = [*readers, self.provider] if named else ["any"]
-            why = f"they are for {policy.in_words(readers)} only"
-            self._say(what, why, rest + _TO_OPEN.format(names=json.dumps(opened)))
-        if others:
-            why = "its rules are not known here, so only a Claude session or a person gets to it"
-            self._say(f"the notes of {others} other project(s) are", why, rest)
+    @property
+    def reason(self) -> str:
+        unclear = self.withheld and all(store.unclear for store in self.withheld)
+        return "folder_unclear" if unclear else "reader_not_allowed"
 
-    def _say(self, what: str, why: str, rest: str) -> None:
-        said = _REFUSED.format(what=what, provider=self.provider, why=why, rest=rest)
-        print(said, file=sys.stderr)
+    def reasons(self) -> list[tuple[str, str, str]]:
+        """What is not given, why, and what would open it. A repository of this workspace is named, another project is
+        only counted."""
+        said = self.withheld or self.refused
+        kinds: dict[tuple[str, bool], list[stores.Store]] = {}
+        for store in said:
+            kinds.setdefault((store.unclear, store.foreign), []).append(store)
+        out: list[tuple[str, str, str]] = []
+        for (unclear, foreign), group in kinds.items():
+            names = ", ".join(s.checkout.name for s in group if s.checkout)
+            what = "project notes are"
+            if foreign:
+                what = f"the notes of {len(group)} other project(s) are"
+            elif self.given or len(kinds) > 1:
+                what = f"the notes of {names} are"
+            why, opened = _FOR_KEEPERS, ""
+            if unclear:
+                why = _WHY_UNCLEAR.format(reason=stores.UNCLEAR[unclear])
+            elif not foreign:
+                readers = list(
+                    dict.fromkeys(r for s in group for r in stores.readers(s))
+                )
+                why = f"they are for {policy.in_words(readers)} only"
+                named = self.provider in policy.READERS
+                more = [*readers, self.provider] if named else ["any"]
+                opened = _TO_OPEN.format(names=json.dumps(more))
+            out.append((what, why, opened))
+        return out
+
+    def refuse(self, rest: str) -> None:
+        for what, why, opened in self.reasons():
+            print(
+                f"memory: {what} not returned to this caller (provider={self.provider}; {why}). {rest}{opened}",
+                file=sys.stderr,
+            )
 
 
 def _limits(workspace: Path) -> policy.MemoryPolicy:
@@ -244,9 +257,7 @@ def _limits(workspace: Path) -> policy.MemoryPolicy:
         return policy.MemoryPolicy()
 
 
-def _reach(
-    args: argparse.Namespace, *, everywhere: bool = False, project: bool = True
-) -> Reach:
+def _reach(*, everywhere: bool = False, project: bool = True) -> Reach:
     """The stores of this workspace, or with ``everywhere`` those of all projects, by whether the caller gets them.
     Without ``project`` none is looked for: what is only about machine-wide notes does not depend on them."""
     config = paths.resolve()
@@ -256,17 +267,13 @@ def _reach(
         return Reach(config, workspace, _limits(workspace), provider, [])
     try:
         rules = policy.load(workspace)
-        found, warnings = stores.project_stores(
-            config, workspace, rules, explicit=args.dir
-        )
+        found = stores.project_stores(config, workspace)
+        if everywhere:
+            found = stores.all_project_stores(config, own=found)
     except HarnessError as exc:
         if exc.code.startswith("workspace_policy"):
             print(_CLOSED, file=sys.stderr)
         raise
-    for warning in warnings:
-        print(f"memory: warning {warning}", file=sys.stderr)
-    if everywhere:
-        found = stores.all_project_stores(config, own=found)
     return Reach(config, workspace, rules, provider, found)
 
 
@@ -304,10 +311,10 @@ def _ask(
         if not base.is_dir():
             return [], None
         cache = retire.archive_cache(config, store, max_note_bytes=rules.max_note_bytes)
-    elif not store.present or not _has_notes(store.real):
+    elif not store.present or not _has_notes(store.folder):
         return [], None
     else:
-        base = store.real
+        base = store.folder
         cache = index.Index(
             base, stores.state_dir(config, store), max_note_bytes=rules.max_note_bytes
         )
@@ -487,9 +494,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         cli.error("give words, --path FILE or --topic WORDS")
     if not 1 <= args.limit <= LIMIT_MAX:
         cli.error(f"--limit is from 1 to {LIMIT_MAX}")
-    if args.dir and args.scope == "machine":
-        cli.error(_DIR_IS_A_PROJECT)
-    reach = _reach(args, project=args.scope != "machine")
+    reach = _reach(project=args.scope != "machine")
     config = reach.config
     project: dict[str, Any] = {
         "available": not reach.withheld,
@@ -498,7 +503,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     if reach.withheld:
         project = {
             **project,
-            "reason": "reader_not_allowed",
+            "reason": reach.reason,
             "stores_refused": len(reach.withheld),
         }
     targets: list[stores.Store] = []
@@ -513,9 +518,8 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             if nothing:
                 return 3
         elif not any(store.present for store in targets):
-            rule = ", ".join(dict.fromkeys(store.source for store in targets))
             remarks.append(
-                f"no notes folder for this project (looked in {len(targets)} place(s), rule: {rule})"
+                f"no notes folder for this project (looked in {len(targets)} place(s))"
             )
     if args.scope != "project":
         targets.append(stores.machine_store(config, reach.rules))
@@ -625,9 +629,7 @@ def _describe(config: paths.HarnessPaths, store: stores.Store) -> dict[str, Any]
     info: dict[str, Any] = {
         "scope": store.scope,
         "folder": str(store.folder),
-        "rule": store.source,
         "present": store.present,
-        "linked": store.linked,
         "notes": 0,
         "types": {},
         "bytes": 0,
@@ -641,8 +643,8 @@ def _describe(config: paths.HarnessPaths, store: stores.Store) -> dict[str, Any]
         "unreadable": 0,
         "lines_left_out": 0,
         "first_reading": False,
-        "index_file": _index_file(store.real) if store.present else None,
-        # Of another project the rules are not known here, so what is measured is measured against the usual ones.
+        "index_file": _index_file(store.folder) if store.present else None,
+        # What another project has agreed on is for its own sessions.
         "policy": None
         if store.foreign
         else {
@@ -651,9 +653,9 @@ def _describe(config: paths.HarnessPaths, store: stores.Store) -> dict[str, Any]
         },
         "limit_bytes": rules.max_note_bytes,
     }
-    if store.present and _has_notes(store.real):
+    if store.present and _has_notes(store.folder):
         state = stores.state_dir(config, store)
-        cache = index.Index(store.real, state, max_note_bytes=rules.max_note_bytes)
+        cache = index.Index(store.folder, state, max_note_bytes=rules.max_note_bytes)
         try:
             idx = cache.__enter__()
         except index.Busy:
@@ -684,11 +686,9 @@ def _share(part: int, whole: int) -> str:
 
 def _store_lines(info: dict[str, Any]) -> list[str]:
     title = "machine-wide store" if info["scope"] == "machine" else "project store"
-    head = f"{title}: {info['folder']} (rule: {info['rule']})"
+    head = f"{title}: {info['folder']}"
     if not info["present"]:
         return [head + ": no notes folder"]
-    if info["linked"]:
-        head += " (a link: read, never written through)"
     types: dict[str, int] = info["types"]
     kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(types.items()))
     if info["first_reading"]:
@@ -730,16 +730,17 @@ def _policy_line(rules: dict[str, Any]) -> str:
     return "policy: " + " ".join(
         f"{key}={str(value).lower() if type(value) is bool else value}"
         for key, value in shown.items()
-        if key != "dir"
     )
 
 
 def _status(args: argparse.Namespace) -> int:
-    reach = _reach(args, everywhere=args.all_projects)
+    reach = _reach(everywhere=args.all_projects)
     config = reach.config
     if reach.withheld and args.all_projects:
-        reach.refuse("Nothing was read.")
-        return 3
+        if reach.provider not in policy.KEEPERS:
+            reach.refuse("Nothing was read.")
+            return 3
+        reach.refuse("The others are looked at.")
     described = [_describe(config, store) for store in reach.given]
     machine = _describe(config, stores.machine_store(config, reach.rules))
     project: dict[str, Any] = {
@@ -772,11 +773,10 @@ def _status(args: argparse.Namespace) -> int:
     if not reach.withheld:
         out[0] += "; project notes: returned to this caller"
     else:
-        names = ", ".join(s.checkout.name for s in reach.withheld if s.checkout)
-        out.append(
-            f"project notes{f' of {names}' if reach.given and names else ''}: not returned to this caller "
-            f"(they are for {policy.in_words(reach.readers)} only)"
-        )
+        out += [
+            f"{what} not returned to this caller ({why})"
+            for what, why, _ in reach.reasons()
+        ]
     for info in described:
         out += _store_lines(info)
         if info["policy"] and info["policy"] != own:
@@ -824,7 +824,7 @@ def _copied(
             rel = write.inside(store, given)
         except HarnessError:
             continue
-        text = (store.real / rel).read_text(encoding="utf-8", errors="replace")
+        text = (store.folder / rel).read_text(encoding="utf-8", errors="replace")
         note = notes.parse(text, stem=Path(rel).stem)
         return write.Draft(
             name=args.name or Path(rel).stem,
@@ -843,9 +843,7 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         )
     if not args.source and not (args.type and args.name and args.description):
         cli.error("--type, --name and --description are required")
-    if args.dir and machine and not args.source:
-        cli.error(_DIR_IS_A_PROJECT)
-    reach = _reach(args, project=not machine or bool(args.source))
+    reach = _reach(project=not machine or bool(args.source))
     config = reach.config
     target = (
         stores.machine_store(config, reach.rules)
@@ -883,9 +881,9 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "lines_left_out": list(written.left_out),
             "map_written": bool(written.map and written.map.changed),
             "map_failed": written.map_failed or None,
-            "relinked": [str(target.real / rel) for rel in written.relinked],
+            "relinked": [str(target.folder / rel) for rel in written.relinked],
             "not_relinked": [
-                {"path": str(target.real / rel) if rel else None, "why": why}
+                {"path": str(target.folder / rel) if rel else None, "why": why}
                 for rel, why in written.not_relinked
             ],
         }
@@ -900,10 +898,10 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         )
         out.append(f"replaced: {written.replaced}, {kept}")
     if written.relinked:
-        where = ", ".join(str(target.real / rel) for rel in written.relinked)
+        where = ", ".join(str(target.folder / rel) for rel in written.relinked)
         out.append(f"links now point at the new note in: {where}")
     out += [
-        f"still points at the old note ({why}): {target.real / rel}"
+        f"still points at the old note ({why}): {target.folder / rel}"
         if rel
         else "other notes were not searched for links to the old note: the search cache could not be used just now"
         for rel, why in written.not_relinked
@@ -920,7 +918,7 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
 def _map_said(
     store: stores.Store, written: startmap.Written | None, failed: str = ""
 ) -> None:
-    path = store.real / notes.INDEX_NAME
+    path = store.folder / notes.INDEX_NAME
     if failed:
         print(
             f"memory: the start map could not be brought up to date ({failed}): {path}. "
@@ -945,17 +943,16 @@ def _map_again(config: paths.HarnessPaths, store: stores.Store) -> None:
 def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     if args.write and args.restore:
         cli.error("--write and --restore undo each other: give one")
-    reach = _reach(args)
+    reach = _reach()
     config = reach.config
     store = stores.writing_store(reach.found, Path.cwd())
     if store in reach.refused:
         dataclasses.replace(reach, found=[store]).refuse("Nothing was read or changed.")
         return 3
     rules = store.rules
-    path = store.real / notes.INDEX_NAME
+    path = store.folder / notes.INDEX_NAME
     try:
-        if not store.present:
-            raise HarnessError("memory_store_missing")
+        stores.usable(store)
         if args.restore:
             back = startmap.restore(config, store, rules)
             until = notes.utc_date(back.until_ns // 1_000_000_000)
@@ -989,7 +986,7 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             return 0
         state = stores.state_dir(config, store)
         with index.Index(
-            store.real, state, max_note_bytes=rules.max_note_bytes
+            store.folder, state, max_note_bytes=rules.max_note_bytes
         ) as cache:
             cache.look()
             text, named = startmap.build(cache, rules)
@@ -1005,8 +1002,6 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         if args.write:
             if not rules.generated_map:
                 raise HarnessError("memory_map_not_opted_in")
-            if store.linked:
-                raise HarnessError("memory_store_linked")
             with files.exclusive_lock(state / stores.LOCK):
                 written = startmap.write(config, store, rules, text, named)
             document.update(
@@ -1056,23 +1051,22 @@ def _retire_store(
     note is about to move."""
     rules = store.rules
     days = rules.retire_after_days if asked_days is None else asked_days
-    # Another project's index file is not ours to replace: whether it asked for a map is not known here.
-    mapped = rules.generated_map and not store.foreign
-    if not store.present or not _has_notes(store.real):
+    mapped = rules.generated_map
+    if not store.present or not _has_notes(store.folder):
         return None
     state = stores.state_dir(config, store)
-    with index.Index(store.real, state, max_note_bytes=rules.max_note_bytes) as cache:
+    with index.Index(store.folder, state, max_note_bytes=rules.max_note_bytes) as cache:
         # Every note file is looked at again: a run acts on what is there now, not on the last look.
         cache.look()
         plan = retire.plan(cache, days=days)
     report: dict[str, Any] = {
         "scope": store.scope,
-        "folder": str(store.real),
+        "folder": str(store.folder),
         "days": days,
         "notes": plan.notes,
         "would_move": [
             {
-                "path": str(store.real / move.rel),
+                "path": str(store.folder / move.rel),
                 "rule": move.rule,
                 "last_changed": notes.utc_date(move.mtime_ns // 1_000_000_000),
             }
@@ -1083,9 +1077,6 @@ def _retire_store(
     }
     if not (apply and plan.moves):
         return report
-    if store.linked:
-        report["not_done"] = "the notes folder is a link"
-        return report
     if not run:
         run.append(archive.Run.create(config, tool="harness memory retire"))
     outcome = retire.apply(
@@ -1094,15 +1085,16 @@ def _retire_store(
     if mapped and outcome.moved:
         _map_again(config, store)
     report.update(
-        moved=[str(store.real / rel) for rel, _ in outcome.moved],
+        moved=[str(store.folder / rel) for rel, _ in outcome.moved],
         skipped=[
-            {"path": str(store.real / rel), "why": why} for rel, why in outcome.skipped
+            {"path": str(store.folder / rel), "why": why}
+            for rel, why in outcome.skipped
         ],
-        edited=[str(store.real / rel) for rel in outcome.edited.files],
+        edited=[str(store.folder / rel) for rel in outcome.edited.files],
         lines_dropped=outcome.edited.lines_dropped,
         links_reworded=outcome.edited.links_rewritten,
         not_edited=[
-            {"path": str(store.real / rel), "why": why}
+            {"path": str(store.folder / rel), "why": why}
             for rel, why in outcome.edited.left
         ],
     )
@@ -1131,8 +1123,6 @@ def _retire_lines(report: dict[str, Any]) -> list[str]:
         ]
         if len(planned) > SHOWN:
             out.append(f"    … and {len(planned) - SHOWN} more (--json names them all)")
-        if "not_done" in report:
-            out.append(f"  nothing moved here: {report['not_done']}")
         return out
     skipped: list[dict[str, str]] = report["skipped"]
     out.append(
@@ -1241,7 +1231,7 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         return 0
     if args.days is not None and args.days < 1:
         cli.error("--days is 1 or more")
-    reach = _reach(args, everywhere=bool(args.all_projects or args.undo))
+    reach = _reach(everywhere=bool(args.all_projects or args.undo))
     own = [store for store in reach.given if not store.foreign]
     run: list[archive.Run] = []
     reports: list[dict[str, Any]] = []
@@ -1260,7 +1250,8 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
                     _map_again(config, store)
             return status
         if reach.withheld:
-            none = args.all_projects or not reach.given
+            keeps = reach.provider in policy.KEEPERS
+            none = not reach.given or (args.all_projects and not keeps)
             reach.refuse(
                 "Nothing was read or changed." if none else "The others are looked at."
             )
@@ -1271,10 +1262,10 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
                 report = _retire_store(config, store, args.days, run, args.apply)
             except index.Busy as exc:
                 # Before anything moved in this folder. What was done in the others stands and is told below.
-                waiting.append(str(store.real))
+                waiting.append(str(store.folder))
                 print(
                     f"memory: not looked at, because another process is reading these notes now ({exc.code}): "
-                    f"{store.real}. Run it again in a few seconds.",
+                    f"{store.folder}. Run it again in a few seconds.",
                     file=sys.stderr,
                 )
                 continue
@@ -1433,13 +1424,8 @@ def run(argv: Sequence[str]) -> int:
         help="put back the latest hand-written MEMORY.md that a generated map replaced",
     )
     for command in (find, status, add, retired, mapped):
-        command.add_argument(
-            "--dir", type=Path, help="the notes folder, when it is not the usual one"
-        )
         command.add_argument("--json", action="store_true")
     args = cli.parse_args(argv)
-    if args.dir is not None:
-        args.dir = Path(os.path.abspath(args.dir))
     try:
         # One reading of each policy file, however many repositories the workspace has.
         with workspace_policy.command_scope(report_warnings=False):
