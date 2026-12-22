@@ -215,7 +215,8 @@ each index file's size against Claude Code's limits (20,000 bytes, 150 lines) wi
 Only where a `[memory]` table is set, for the workspace or for one of its repositories. Everywhere else these commands
 print what they always printed.
 
-- `harness brief` and a handoff: one line on how to ask and record.
+- `harness brief` and a handoff: one line on how to ask and record. A session hears it at its start, also when the
+  brief would otherwise have nothing to say.
 - `harness gc`: how many notes could be retired, and a file that a stopped command left beside the notes. This is
   advice. It changes no exit status, and `--fix` does nothing about it.
 - `harness doctor`: one row with the number of notes, and what the index file needs, if anything.

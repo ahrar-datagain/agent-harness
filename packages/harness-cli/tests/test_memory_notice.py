@@ -127,6 +127,22 @@ def test_nothing_is_said_or_made_where_no_table_is_set(
     assert {p.name: p.stat().st_mtime_ns for p in folder.iterdir()} == before
 
 
+def test_a_session_hears_at_its_start_how_to_ask_only_where_the_table_is_set(
+    repo: Repo,
+) -> None:
+    checkout, _ = repo("work/app")
+
+    def at_the_start() -> list[str]:
+        text, _ = radar.build_brief(
+            paths.resolve(), checkout, quiet_if_clean=True, shm_root=checkout
+        )
+        return text.splitlines()
+
+    assert at_the_start() == []
+    (checkout / ".harness.toml").write_text(SET)
+    assert at_the_start()[1:] == [notice.HINT]
+
+
 def test_where_the_table_is_set_each_says_its_one_thing(
     repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
