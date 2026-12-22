@@ -325,12 +325,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     "ALTER TABLE receipts ADD COLUMN unselected_importers INTEGER"
                 )
             if "proof_plan_json" not in verification_cols:
-                # Pin just the existing IDs under the same BEGIN IMMEDIATE as
-                # the ALTER. Later inserts can reuse rowids after pruning.
                 conn.execute("ALTER TABLE receipts ADD COLUMN proof_plan_json TEXT")
-                conn.execute(
-                    "UPDATE receipts SET proof_plan_json=json_object('legacy_receipt', receipt_id)"
-                )
             for table, columns in (
                 ("receipts", verification_cols),
                 ("visual_receipts", vis_cols),
@@ -871,20 +866,16 @@ def _source_fields(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
-    if "proof_plan_json" not in row.keys():
-        return {"proof_plan": None, "proof_legacy": True}
-    raw = row["proof_plan_json"]
-    if raw is None:
-        return {"proof_plan": None, "proof_legacy": False}
+    # Older clients omit the column even if an upgrade has already added it.
+    if "proof_plan_json" not in row.keys() or row["proof_plan_json"] is None:
+        return {"proof_plan": None}
     try:
-        plan = json.loads(raw)
+        plan = json.loads(row["proof_plan_json"])
     except ValueError, RecursionError:
         plan = None
-    if plan == {"legacy_receipt": row["receipt_id"]}:
-        return {"proof_plan": None, "proof_legacy": True}
     if not isinstance(plan, dict):
         plan = {"reason": "invalid"}
-    return {"proof_plan": plan, "proof_legacy": False}
+    return {"proof_plan": plan}
 
 
 def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
@@ -955,12 +946,13 @@ def save_receipt(
     targets_json = json.dumps(list(targets), separators=(",", ":"))
     sensors_json = json.dumps(list(sensor_findings), separators=(",", ":"))
     steps_json = json.dumps(list(steps), separators=(",", ":"))
-    plan_json = json.dumps(
-        proof_plan
-        if proof_plan and proof_plan.get("version") == 1
-        else {"version": 1, "reason": "unknown"},
-        separators=(",", ":"),
-    )
+    if not proof_plan or proof_plan.get("version") != 1:
+        proof_plan = (
+            {"version": 1, "scope": "untested"}
+            if ok and not run_tests
+            else {"version": 1, "reason": "unknown"}
+        )
+    plan_json = json.dumps(proof_plan, separators=(",", ":"))
 
     step_rows = [
         (
@@ -1231,12 +1223,13 @@ def source_proof(
     reason = verify.proof_refusals(workspace, [(record, True)])[
         (record["receipt_id"], True)
     ]
-    if reason not in ("", proof_plan.LOCAL):
+    if reason not in ("", proof_plan.LOCAL, "proof_identity_missing"):
         return None
     return {
         **record,
         "portable_proof": True,
         "local_surroundings": reason == proof_plan.LOCAL,
+        "legacy_proof": reason == "proof_identity_missing",
     }
 
 

@@ -1097,7 +1097,13 @@ def land_branch(
     warnings: list[str] = [advice] if advice else []
     if cached_receipt and cached_receipt.get("local_surroundings"):
         warnings.append(
-            "The source tests ran with uncommitted files or incomplete information about them."
+            "The source tests ran with uncommitted files or incomplete information about them. "
+            "There is no run on the exact tree in this proof."
+        )
+    if cached_receipt and cached_receipt.get("legacy_proof"):
+        warnings.append(
+            "This proof was recorded before portable test identities existed. "
+            "Run harness verify --no-cache on the changed paths in the source checkout to renew it."
         )
     for env, profile in workspace_policy.landing_profiles(ws).items():
         if profile.repos.get(repo_key) == ():

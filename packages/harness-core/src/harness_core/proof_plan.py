@@ -259,8 +259,6 @@ def _precheck(row: Row, need: bool) -> str | None:
             for s in steps
         ):
             return UNBOUND
-        if row.get("proof_legacy") is not True:
-            return "proof_legacy_after_upgrade"
         if need and not (
             row.get("run_tests")
             and any(
@@ -276,7 +274,9 @@ def _precheck(row: Row, need: bool) -> str | None:
     if type(version) is not int or version != 1:
         return UNBOUND
     if not row.get("run_tests"):
-        return NO_TESTS
+        if need:
+            return NO_TESTS
+        return "" if cast(Row, plan).get("scope") == "untested" else UNBOUND
     if cast(Row, plan).get("scope") not in ("tree", "local", "moved", "unknown"):
         return UNBOUND
     return None

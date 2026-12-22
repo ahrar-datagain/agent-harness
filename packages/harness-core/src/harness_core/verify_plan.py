@@ -64,14 +64,7 @@ def portable_runner(owner: str, step: str, policy: VerifyPolicy) -> str:
     # The isolation stack extends VerifyPolicy. Older policies use the ordinary runner.
     isolated = getattr(policy, "isolate_tests", False)
     protocol = PRIVATE_HOME_PROTOCOL if isolated else None
-    spec = (
-        step,
-        "execution-v1",
-        isolated,
-        protocol,
-        declared,
-        policy.test_idle_seconds,
-    )
+    spec = (step, "execution-v1", isolated, protocol, declared)
     return hashlib.sha256(json.dumps(spec, separators=(",", ":")).encode()).hexdigest()
 
 

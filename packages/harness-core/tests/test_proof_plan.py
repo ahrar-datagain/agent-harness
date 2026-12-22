@@ -123,10 +123,7 @@ def test_uncertain_or_incomplete_evidence_never_upgrades(repo: Path) -> None:
     ]
     for plan in invalid:
         assert _reason(repo, dict(row, proof_plan=plan)) == "proof_inputs_unbound"
-    assert (
-        _reason(repo, dict(row, proof_legacy=True, proof_plan=None))
-        == "proof_inputs_unbound"
-    )
+    assert _reason(repo, dict(row, proof_plan=None)) == "proof_inputs_unbound"
     row["steps"][-1]["execution"]["attempts"][-1]["complete"] = False
     assert _reason(repo, row) == "no_executed_tests"
 
@@ -213,7 +210,6 @@ def _direct(repo: Path) -> dict[str, Any]:
 def test_new_writes_are_never_legacy(repo: Path) -> None:
     row = _direct(repo)
     assert row["proof_plan"]["reason"] == "unknown"
-    assert not row["proof_legacy"]
     assert _reason(repo, row) == "proof_inputs_unbound"
     row = _run(repo)
     cfg = paths.resolve()
@@ -223,7 +219,7 @@ def test_new_writes_are_never_legacy(repo: Path) -> None:
             (row["receipt_id"],),
         )
     changed = receipts.get_receipt(cfg, repo, row["receipt_id"])
-    assert changed and not changed["proof_legacy"]
+    assert changed and changed["proof_plan"] is None
     assert _reason(repo, changed) == "proof_inputs_unbound"
     with receipts.open_db(cfg, repo, write=True) as db:
         db.execute("UPDATE receipts SET proof_plan_json='not-json'")
@@ -231,73 +227,121 @@ def test_new_writes_are_never_legacy(repo: Path) -> None:
     assert changed and _reason(repo, changed) == "proof_inputs_unbound"
 
 
-def test_pin_is_atomic_with_older_client_open(repo: Path) -> None:
+def test_upgrade_preserves_old_rows_without_rewriting_them(repo: Path) -> None:
     cfg = paths.resolve()
     rid = _direct(repo)["receipt_id"]
-    # Recreate an older schema with a passing pre-plan step.
     db = sqlite3.connect(receipts.db_path(cfg, repo), isolation_level=None)
 
     def columns() -> list[str]:
         return [r[1] for r in db.execute("PRAGMA table_info(receipts)")]
 
     try:
-        if "proof_plan_json" in columns():
-            db.execute("ALTER TABLE receipts DROP COLUMN proof_plan_json")
+        db.execute("ALTER TABLE receipts DROP COLUMN proof_plan_json")
         initial = receipts.get_receipt(cfg, repo, rid)
-        assert initial and initial["proof_legacy"]
-        assert _reason(repo, initial) == "proof_identity_missing"
-        assert "proof_plan_json" not in columns()
-        # Terminate the upgrading process between the schema change and the pin.
-        program = """
-import os,sqlite3,sys
-from pathlib import Path
-from harness_core import paths, receipts
-connect=sqlite3.connect
-def trace(statement):
-    if 'UPDATE receipts SET proof_plan_json' in statement:
-        os._exit(73)
-def observed(*args, **kwargs):
-    db=connect(*args, **kwargs)
-    db.set_trace_callback(trace)
-    return db
-sqlite3.connect=observed
-with receipts.open_db(paths.resolve(),Path(sys.argv[1]),write=True):
-    pass
-"""
-        child = subprocess.run(
-            [sys.executable, "-IB", "-c", program, str(repo)],
-            capture_output=True,
-            timeout=30,
-        )
-        assert child.returncode == 73, child.stderr
+        assert initial and _reason(repo, initial) == "proof_identity_missing"
         assert "proof_plan_json" not in columns()
         with receipts.open_db(cfg, repo, write=True):
             pass
         assert "proof_plan_json" in columns()
-        pinned = receipts.get_receipt(cfg, repo, rid)
-        assert pinned and pinned["proof_legacy"] and pinned["proof_plan"] is None
-        assert _reason(repo, pinned) == "proof_identity_missing"
-        db.execute("DELETE FROM receipts")
+        assert db.execute("SELECT proof_plan_json FROM receipts").fetchone()[0] is None
         db.execute(
             """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,
             policy_hash,run_tests,ok,steps_json,created_at)
             VALUES('old-client','repo','t','x','f','p',1,1,?,1)""",
             (json.dumps([{"name": "pytest-mapped", "ok": True}]),),
         )
-        later = receipts.get_receipt(cfg, repo, "old-client")
-        assert later and not later["proof_legacy"]
-        assert _reason(repo, later) == "proof_legacy_after_upgrade"
-        db.execute(
-            "UPDATE receipts SET proof_plan_json=json_object('legacy_receipt',?)",
-            (rid,),
-        )
-        forged = receipts.get_receipt(cfg, repo, "old-client")
-        assert forged and _reason(repo, forged) == "proof_inputs_unbound"
+        for key in (rid, "old-client"):
+            later = receipts.get_receipt(cfg, repo, key)
+            assert later and _reason(repo, later) == "proof_identity_missing"
     finally:
         db.close()
 
 
-def test_legacy_predicate_requires_both_the_pin_and_historical_shape(
+@pytest.mark.parametrize("run_tests", [True, False])
+@pytest.mark.parametrize("need", [True, False])
+def test_new_without_execution(repo: Path, run_tests: bool, need: bool) -> None:
+    target = "other.py" if run_tests else "service.py"
+    result = verify.verify_changed(
+        paths.resolve(),
+        repo,
+        radar.current_actor(),
+        [target],
+        run_tests=run_tests,
+        use_cache=False,
+    )
+    assert result["ok"] and not result["receipt"]["run_tests"]
+    row = result["receipt"]
+    assert row["proof_plan"] is not None
+    outcome = verify.proof_refusals(repo, [(row, need), (row, not need)])
+    assert outcome[(row["receipt_id"], True)] == "no_executed_tests"
+    assert outcome[(row["receipt_id"], False)] == ""
+    stripped = dict(row, proof_plan=None)
+    assert _reason(repo, stripped, True) == "no_executed_tests"
+    assert _reason(repo, stripped, False) == "proof_identity_missing"
+
+
+def test_idle_timeout_changes_cache_only(repo: Path) -> None:
+    row = _run(repo)
+    (repo.parent / "t3.json").write_text("{}")
+    (repo.parent / ".harness.toml").write_text("[verify]\ntest_idle_seconds = 875\n")
+    assert verify_policy.load(repo).test_idle_seconds == 875
+    assert not verify.matches_receipt(repo, row)
+    assert _reason(repo, row) == ""
+
+
+def test_source_from_older_client_before_or_after_upgrade(repo: Path) -> None:
+    import time
+
+    from harness_core import land
+
+    git(repo, "switch", "-qc", "feature")
+    (repo / "service.py").write_text("value = 1  # edit\n")
+    git(repo, "commit", "-qm", "source", "--", "service.py")
+    cfg = paths.resolve()
+    row = _run(repo)
+    git(repo, "switch", "-q", "main")
+    step = {
+        "name": "pytest-mapped",
+        "repo": repo.name,
+        "ok": True,
+        "duration_ms": 0.1,
+        "command": ["/example/.venv/bin/pytest", "-q", "test_service.py"],
+    }
+    now = int(time.time())
+
+    def preview():
+        return land.land_branch(
+            cfg, repo, radar.current_actor(), "feature", into_ref="main", run_tests=True
+        )
+
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET proof_plan_json=NULL,steps_json=?,policy_hash='old',created_at=? WHERE receipt_id=?",
+            (json.dumps([step]), now - 3540, row["receipt_id"]),
+        )
+    ready = preview()
+    assert (
+        ready["verdict"] == "READY"
+        and ready["receipt"]["receipt_id"] == row["receipt_id"]
+    )
+    assert "before" in str(ready["warnings"]) and "--no-cache" in str(ready["warnings"])
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute("UPDATE receipts SET created_at=?", (now - 7200,))
+    assert preview()["verdict"] == "BLOCKED"
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute("UPDATE receipts SET created_at=?,steps_json='[]'", (now,))
+    assert preview()["verdict"] == "BLOCKED"
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute("UPDATE receipts SET steps_json=?", (json.dumps([step]),))
+        db.execute(
+            """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,run_tests,ok,created_at)
+                     SELECT 'later',repo,tree_sha,targets_hash,files_digest,'other',0,0,created_at-1 FROM receipts WHERE receipt_id=?""",
+            (row["receipt_id"],),
+        )
+    assert preview()["verdict"] == "BLOCKED"
+
+
+def test_legacy_predicate_requires_historical_shape(
     repo: Path,
 ) -> None:
     step: dict[str, Any] = dict(
@@ -312,14 +356,12 @@ def test_legacy_predicate_requires_both_the_pin_and_historical_shape(
         ok=True,
         run_tests=True,
         steps=[step],
-        proof_legacy=True,
         proof_plan=None,
     )
     assert _reason(repo, row) == "proof_identity_missing"
     assert _reason(repo, row, False) == "proof_identity_missing"
     assert _reason(repo, dict(row, steps=[])) == "no_executed_tests"
     assert _reason(repo, dict(row, run_tests=False)) == "no_executed_tests"
-    assert _reason(repo, dict(row, proof_legacy=False)) == "proof_legacy_after_upgrade"
     markers: list[dict[str, Any]] = [
         {"plan_hash": "mapped-v2:tree:abc"},
         {"execution": {}},
@@ -449,6 +491,7 @@ def test_landing_surroundings_and_later_failure(repo: Path) -> None:
         and ready["receipt"]["receipt_id"] == row["receipt_id"]
     )
     assert "uncommitted" in str(ready["warnings"])
+    assert "no run on the exact tree" in str(ready["warnings"])
     with receipts.open_db(paths.resolve(), repo, write=True) as db:
         db.execute(
             """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,run_tests,ok,created_at)
