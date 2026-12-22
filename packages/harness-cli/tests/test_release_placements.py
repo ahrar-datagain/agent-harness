@@ -29,7 +29,7 @@ import harness_cli
 from harness_cli import skills as authoring
 from harness_cli.discovery import discover
 from harness_core import files, paths, skills
-from harness_core.skills import bundle, ownership
+from harness_core.skills import bundle, ownership, swap
 from harness_core.skills import install as placing
 
 from .test_onboarding import agent, program
@@ -787,7 +787,7 @@ def test_the_line_for_an_interrupted_placement_that_was_replaced_settles_it(
     # A look says that a repair goes on from here. It does, and says what is left.
     said = row(doctor(capsys)[1], "Claude Code / example")
     assert (said["state"], said["message"].partition("  ")[2], said["next"]) == (
-        "you",
+        "fix",
         "left as it is. An installation from the release was interrupted here, "
         "and its place holds something else now.",
         "Run harness doctor --fix. It ends the installation and names the next step.",
@@ -1208,3 +1208,92 @@ def test_the_installed_older_build_refuses_release_placements_and_changes_nothin
         assert (
             surface(homes["claude"], homes["antigravity"], state_folders()[1]) == before
         )
+
+
+@pytest.mark.parametrize("moving", [False, True])
+def test_what_the_line_about_a_volume_says_ends_with_the_releases_skills(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    moving: bool,
+) -> None:
+    agent(home, "claude")
+    if moving:
+        from_checkout(capsys)
+    release(tmp_path, REV_A)
+    folder = folders(home)["claude"]
+    if not moving:
+        assert run(capsys, "skills", "install")[0] == 0
+        release(tmp_path, REV_B, "Text of the next release.")
+    own = folder / "my-own"
+    own.mkdir()
+    (own / "SKILL.md").write_text("mine")
+
+    def unable(*_: object) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "supported", unable)
+        if moving:
+            code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
+            assert code == 1 and "Copy only your own skills into it" in out
+        else:
+            line = row(doctor(capsys, "doctor", "--fix")[1], "Claude Code / second")
+            assert line["state"] == "you"
+            assert "Put the agent's whole skills folder aside." in line["next"]
+
+    # Letter for letter: aside, an empty one elsewhere, a link to it, the own skills, doctor.
+    aside, elsewhere = home / "skills-aside", tmp_path / "volume/skills"
+    folder.rename(aside)
+    elsewhere.mkdir(parents=True)
+    folder.symlink_to(elsewhere)
+    shutil.copytree(aside / "my-own", folder / "my-own")
+    code, rows = doctor(capsys, "doctor", "--fix")
+    assert all(item["state"] == "ok" for item in rows), rows
+    text = "Text of the installed release." if moving else "Text of the next release."
+    for name in ("example", "second"):
+        assert (folder / name).resolve().is_relative_to(state_folders()[2].resolve())
+    assert text in (folder / "second/SKILL.md").read_text()
+    assert (folder / "my-own/SKILL.md").read_text() == "mine"
+
+
+@pytest.mark.parametrize("names", [("second",), ("example", "second")])
+def test_an_interrupted_placement_that_was_replaced_is_reason_enough_for_a_repair(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    names: tuple[str, ...],
+) -> None:
+    """Nothing else is wrong. Doctor still has to do what its own line says, and not say it again."""
+    agent(home, "claude")
+    release(tmp_path, REV_A, names=names)
+    assert run(capsys, "skills", "install")[0] == 0
+    release(tmp_path, REV_B, "Text of the next release.", names=names)
+    real: Callable[..., Any] = getattr(placing, "_retain")
+
+    def stopped(dest: ownership.Destination, *args: Any) -> Any:
+        if dest.path.name == "second":
+            raise OSError(5, "stopped")
+        return real(dest, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "_retain", stopped)
+        run(capsys, "skills", "install")
+    link = folders(home)["claude"] / "second"
+    link.unlink()
+    link.mkdir()
+    (link / "SKILL.md").write_text("mine")
+
+    code, rows = doctor(capsys)
+    line = row(rows, "Claude Code / second")
+    assert (code, line["state"]) == (3, "fix")
+    assert "It ends the installation and names the next step." in line["next"]
+    assert [item["state"] for item in rows].count("fix") == 1
+    # Once is enough, and the next line is about what stands there now.
+    line = left(capsys)
+    assert "interrupted" not in line["message"] and "--take" in line["next"]
+    assert (link / "SKILL.md").read_text() == "mine"
+    take_and_close(line, capsys)
+    assert "Text of the next release." in (link / "SKILL.md").read_text()

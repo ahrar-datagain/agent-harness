@@ -1060,6 +1060,8 @@ class Refusal:
     code: str
     # Shown even when the placement itself is in order: a move not yet closed.
     always: bool = False
+    # A repair settles it, so it is a reason to start one.
+    repair: bool = False
 
 
 @dataclass(frozen=True)
@@ -1231,15 +1233,27 @@ def _unproven(row: placements.Placement) -> str:
     return f"{what} stands there that no record proves is the harness's own.{compared}"
 
 
-# Nothing the harness can do on the volume of this agent's folder.
-_VOLUME = {
-    "skill_identity_probe_failed",
-    "skill_identity_unproven",
-    "skill_identity_unsupported",
-    "skill_link_upgrade_unsupported",
-    "skill_quarantine_unsupported",
-    "skill_swap_probe_failed",
-    "skill_swap_unsupported",
+# Nothing the harness can do where this agent's folder is. A record belongs to one
+# place and to the objects in it, so what is moved to another volume by hand is
+# nobody's there. A new folder needs no old record.
+_ELSEWHERE = (
+    "left alone. This volume cannot exchange folders and links safely.",
+    "Put the agent's whole skills folder aside. Make an empty one on another volume, such as that of your "
+    "home folder, and link to it from the old place. Copy only your own skills into it, then run harness "
+    "doctor --fix. It places the installed release's skills there.",
+)
+_NOT_HERE = {
+    "skill_identity_probe_failed": _ELSEWHERE,
+    "skill_identity_unproven": _ELSEWHERE,
+    "skill_identity_unsupported": _ELSEWHERE,
+    "skill_link_upgrade_unsupported": _ELSEWHERE,
+    "skill_quarantine_unsupported": _ELSEWHERE,
+    "skill_swap_probe_failed": _ELSEWHERE,
+    "skill_swap_unsupported": _ELSEWHERE,
+    "skill_stage_exposed": (
+        "left alone. What it replaces would be kept beside this folder, and an agent reads skills there.",
+        "Put this agent's skills folder outside that agent's one and run harness doctor --fix.",
+    ),
 }
 
 
@@ -1266,6 +1280,7 @@ def _unsettled(
                 "and its place holds something else now.",
                 "Run harness doctor --fix. It ends the installation and names the next step.",
                 "skill_pending",
+                repair=True,
             )
         return Refusal(
             "left as it is. Something stands there that no record proves is the harness's own.",
@@ -1274,24 +1289,13 @@ def _unsettled(
         )
     if row.action != "failed" or code == "skill_pending":
         return None
-    if code == "skill_stage_exposed":
-        return Refusal(
-            "left alone. What it replaces would be kept beside this folder, and an agent reads skills there.",
-            "Put this agent's skills folder outside that agent's one and run harness doctor --fix.",
-            code,
-        )
+    if code in _NOT_HERE:
+        return Refusal(*_NOT_HERE[code], code)
     if code in ("skill_io_error", "skill_stage_unavailable"):
         return Refusal(
             "left alone. The system refused a step here.",
             "Check the free space and the permissions of the agent's skills folder, of the folder above it "
             "and of this skill's own folder. Then run harness doctor --fix.",
-            code,
-        )
-    if code in _VOLUME:
-        return Refusal(
-            "left alone. This volume cannot exchange folders and links safely.",
-            "Put the agent's skills folder on another volume, such as that of your home folder, "
-            "and run harness doctor --fix.",
             code,
         )
     if seen is not None and interrupted:
@@ -2343,6 +2347,8 @@ def _step_words(
         what, fix = _UNMOVED[step.reason]
         words = {**ways, "lost": lost}
         return f"{what.format(**words)} {fix.format(**words)} [{step.reason}]"
+    if step.reason in _NOT_HERE:
+        return f"{' '.join(_NOT_HERE[step.reason])} [{step.reason}]"
     if step.action in ("refused", "failed"):
         what, fix, code = link_refusal(
             step.reason,

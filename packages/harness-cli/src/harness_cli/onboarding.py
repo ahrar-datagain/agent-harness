@@ -230,7 +230,8 @@ def link_check(
 ) -> Check:
     """``release``: the row is judged against the installed release, not a checkout."""
     if note is not None and (row.state != "ok" or note.always):
-        return Check("skills", "skills.link", "you", f"{label}  {note.what}", note.fix)
+        whose = "fix" if note.repair else "you"
+        return Check("skills", "skills.link", whose, f"{label}  {note.what}", note.fix)
     retry = RELEASE_RETRY if release else RETRY
     action = authoring.link_action(row.action)
     if action and row.action.startswith("would_"):
