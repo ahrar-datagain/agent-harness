@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from harness_core import handoff, locks, radar, tasks
-from harness_core.coordination import board, delivery, focus, updates
+from harness_core.coordination import board, delivery, updates
 from harness_core.coordination.store import Doc
 from harness_core.coordination.view import GraphError, View
 from harness_guardd import team_gate
@@ -135,15 +135,9 @@ def test_reopened_claim_survives_verification(tmp_path: Path) -> None:
     assert not team_gate.conflict_check(p.store, LEAD, ["src/app.py"], child="reader")
 
 
-@pytest.mark.parametrize("past", [False, True])
-def test_reopen_delivers_to_each_role_once_even_at_head(
-    tmp_path: Path, past: bool
-) -> None:
+def test_reopen_delivers_to_each_role_once(tmp_path: Path) -> None:
     p = reopened(tmp_path)
     head = p.board()["position"]
-    if past:
-        with p.store.open(write=True) as db:
-            db.execute("UPDATE relay SET cursor=?", (head,))
     with p.store.open(write=True) as db:
         v = View(p.store, db, LEAD)
         assert updates.prepare_outbox(v, 50) == head
@@ -162,74 +156,30 @@ def test_reopen_delivers_to_each_role_once_even_at_head(
     ]
 
 
-def test_deleted_attempt_is_repaired_with_same_identity(tmp_path: Path) -> None:
-    p = reopened(tmp_path)
-    head = p.board()["position"]
-    updates.inbox_page(p.store, NEXT, consume=True)
-    updates.inbox_page(p.store, JUDGE, consume=True)
-    sent: list[tuple[str, str]] = []
-
-    def old_overlap(body: Doc) -> Doc:
-        if body["inspect"]:
-            return dict(verified=True, status="running")
-        sent.append((body["batch"], body["text"]))
-        if len(sent) == 1:
-            with p.store.open(write=True) as db:
-                assert (
-                    db.execute(
-                        "DELETE FROM outbox WHERE actor=? AND status='uncertain'",
-                        (AUTHOR,),
-                    ).rowcount
-                    == 1
-                )
-        return dict(delivery="steered", runId="run", messageId="message")
-
-    transport = single_receiver(old_overlap)
-    delivery.relay(p.store, LEAD, transport=transport)
-    delivery.relay(p.store, LEAD, transport=transport)
-    delivery.relay(p.store, LEAD, transport=transport)
-    assert len(sent) == 2 and sent[0] == sent[1]
-    assert f"base v{head}" in sent[0][1]
-    updates.inbox_page(p.store, AUTHOR, consume=True)
-    assert delivery.relay(p.store, LEAD, transport=transport)["steered"] == 0
-
-
-def test_recovery_tracks_second_version_without_replaying_deferred_or_uncertain(
-    tmp_path: Path,
+def test_older_relay_miss_stays_visible_to_recipient_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = reopened(tmp_path)
-    first = p.board()["position"]
-    body: Doc = dict(version=first, source="record", note="third", request="repeat")
-    latest = p.send("topic", "shape", **body)["version"]
-    assert p.send("topic", "shape", **body)["replayed"]
+    head = p.board()["position"]
     with p.store.open(write=True) as db:
-        db.execute("UPDATE relay SET cursor=?", (latest,))
-        focus.reconcile(db)
-        assert not db.execute("SELECT 1 FROM invalidated").fetchone()
-        v = View(p.store, db, LEAD)
-        updates.prepare_outbox(v, 50)
-        assert sorted(
-            tuple(r) for r in db.execute("SELECT actor,upto FROM outbox")
-        ) == sorted((actor, latest) for actor in [AUTHOR, NEXT, JUDGE])
-        db.execute("UPDATE outbox SET status='deferred',retry=3,next_retry_at=42")
-        db.execute(
-            "UPDATE outbox SET status='uncertain',through=upto,batch='original' WHERE actor=?",
-            (NEXT,),
-        )
-        before = list(db.execute("SELECT * FROM outbox ORDER BY actor"))
-        updates.prepare_outbox(v, 50)
-        assert before == list(db.execute("SELECT * FROM outbox ORDER BY actor"))
-        db.execute("DELETE FROM outbox")
-    p.verify("base")
-    p.verify("consumer", NEXT)
-    with p.store.open(write=True) as db:
-        db.execute("UPDATE relay SET cursor=(SELECT updated FROM project)")
-        updates.prepare_outbox(View(p.store, db, LEAD), 50)
+        db.execute("UPDATE relay SET cursor=?", (head,))
+        db.execute("UPDATE sessions SET hinted=? WHERE actor=?", (head - 1, AUTHOR))
+        instance = db.execute("SELECT instance FROM project").fetchone()[0]
+        assert updates.prepare_outbox(View(p.store, db, LEAD), 50) == head
         assert not db.execute("SELECT 1 FROM outbox").fetchone()
+    monkeypatch.setenv("T3CODE_THREAD_ID", "beta")
+    policy: Doc = dict(
+        roots=[str(p.root)], mode="notify", context="signals", instance=instance
+    )
+    event: Doc = dict(hook_event_name="UserPromptSubmit", cwd=str(p.root))
+    notice = team_gate.handle(p.store, event, policy, "claude", "UserPromptSubmit")
+    assert "input_changed on base" in str(notice)
+    assert updates.inbox_page(p.store, AUTHOR)["events"]
 
 
-def test_recovery_does_not_expose_a_lost_assignment_during_inspection(
-    tmp_path: Path,
+@pytest.mark.parametrize("lose_role", [False, True])
+def test_delta_uses_current_assignment_after_inspection(
+    tmp_path: Path, lose_role: bool
 ) -> None:
     p = reopened(tmp_path)
     p.work("other")
@@ -237,15 +187,20 @@ def test_recovery_does_not_expose_a_lost_assignment_during_inspection(
     updates.inbox_page(p.store, NEXT, consume=True)
     sent: list[str] = []
 
-    def revoke(body: Doc) -> Doc:
+    def change(body: Doc) -> Doc:
         if body["inspect"]:
-            p.send("assign", "base", version=p.task("base")["version"], owner=NEXT)
+            if lose_role:
+                p.send("assign", "base", version=p.task("base")["version"], owner=NEXT)
+            else:
+                p.send("label", member=JUDGE, label="Reviewer")
             return dict(verified=True, status="running")
         sent.append(body["text"])
         return dict(delivery="steered", runId="run", messageId="message")
 
-    delivery.relay(p.store, LEAD, transport=single_receiver(revoke))
-    assert sent == [delivery.NOTICE]
+    delivery.relay(p.store, LEAD, transport=single_receiver(change))
+    assert len(sent) == 1
+    assert "work on other" in sent[0]
+    assert ("input_changed on base" in sent[0]) is not lose_role
 
 
 def test_offline_owner_count_includes_scheduled_review(tmp_path: Path) -> None:
@@ -263,57 +218,3 @@ def test_offline_owner_count_includes_scheduled_review(tmp_path: Path) -> None:
         t["id"] for t in data["state"]["tasks"] if t["status"] not in data["closed"]
     } == {"live", "duty"}
     assert "t.owner && !closed.includes(t.status)" in page
-
-
-def test_recovery_statement_count_is_independent_of_fanout(tmp_path: Path) -> None:
-    from harness_core.coordination.store import actor_for_thread, canonical
-
-    from .test_coordination_cost import seed
-
-    def observe(size: int) -> tuple[int, int]:
-        base = tmp_path / str(size)
-        base.mkdir()
-        p = Project(base)
-        p.send("topic", "shared", source="record", note="first", version=0)
-        seed(p.store, size, AUTHOR)
-        recipients = [(actor_for_thread(str(i)), str(i)) for i in range(size)]
-        with p.store.open(write=True) as db:
-            db.execute(
-                "INSERT INTO routes SELECT value->>0,value->>1 FROM json_each(?)",
-                (canonical(recipients),),
-            )
-            db.execute(
-                "UPDATE tasks SET owner=j.value->>0 FROM json_each(?) j WHERE tasks.id='n'||(j.key+3)",
-                (canonical(recipients),),
-            )
-            db.execute(
-                """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
-                SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks""",
-                (JUDGE,),
-            )
-            focus.reconcile(db)
-        changed = p.send("topic", "shared", source="record", note="second", version=2)[
-            "position"
-        ]
-        with p.store.open(write=True) as db:
-            db.execute("UPDATE relay SET cursor=?", (changed,))
-            v = View(p.store, db, LEAD)
-            sql: list[str] = []
-            db.set_trace_callback(sql.append)
-            try:
-                assert updates.prepare_outbox(v, 50) == changed
-                first = len(sql)
-                sql.clear()
-                assert updates.prepare_outbox(v, 50) == changed
-                second = len(sql)
-            finally:
-                db.set_trace_callback(None)
-            assert (
-                db.execute(
-                    "SELECT COUNT(*) FROM outbox WHERE upto=?", (changed,)
-                ).fetchone()[0]
-                == size
-            )
-            return first, second
-
-    assert observe(1) == observe(1000)

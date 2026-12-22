@@ -28,7 +28,7 @@ WITH RECURSIVE page_inputs(id) AS MATERIALIZED (
 SELECT t.id,max(t.seq,coalesce(max(f.seq),0)),coalesce(p.reviewed,p.submitted,0),
        CASE WHEN p.verdict='pass' AND p.judge IS NOT NULL AND p.author=t.owner
          AND t.hold IS NULL AND NOT t.cancelled THEN p.version END,
-       CASE WHEN :pins THEN t.input_pins END,NULL
+       t.input_pins,NULL
  FROM page_inputs d CROSS JOIN tasks t ON t.id=d.id
  LEFT JOIN proofs p ON p.task=t.id LEFT JOIN needs u ON u.task=t.id
  LEFT JOIN topics f ON f.id=u.topic GROUP BY t.id
@@ -324,24 +324,24 @@ class View:
             raise GraphError("missing", missing, wide=self.wide)
         return rows
 
-    def _input_graph(
-        self, ids: Iterable[str], *, check_pins: bool
-    ) -> tuple[dict[str, _Input], dict[str, list[str]], set[str]]:
+    def _resolve_inputs(self, rows: list[Doc]) -> None:
         """Reduce each reachable task once, including private prerequisites."""
+        if not rows:
+            return
         cur = self.db.cursor()
         cur.row_factory = None
         nodes: dict[str, _Input] = {}
         parents: dict[str, list[str]] = defaultdict(list)
         pinned: list[str] = []
-        page = canonical(list(ids))
+        page = canonical([t["id"] for t in rows])
         for name, version, publication, passed, pins, upstream in cur.execute(
-            _INPUTS, {"page": page, "pins": check_pins}
+            _INPUTS, {"page": page}
         ):
             if upstream is not None:
                 parents[name].append(upstream)
             else:
                 nodes[name] = _Input(version, publication, passed)
-                if check_pins and self.meta["tenant"] and pins != "[]":
+                if self.meta["tenant"] and pins != "[]":
                     pinned.append(name)
 
         for child, inputs in parents.items():
@@ -363,41 +363,6 @@ class View:
             raise GraphError(
                 "cycle", cast(list[str], exc.args[1]), wide=self.wide
             ) from None
-        return nodes, parents, stale
-
-    def changed_passes(self, through: int) -> dict[str, int]:
-        """Current input versions that outgrew an independent pass.
-
-        Include a rebuilt projection where the original retired watch is
-        gone. A second edit may not retire another edition. Use the same
-        version reduction as the board, without reading external decisions
-        under the writer lock. They cannot create team event positions.
-        """
-        candidates = dict(
-            self.db.execute(
-                f"""SELECT t.id,p.version FROM ({focus.active(True, complete=True)}) a
-                CROSS JOIN tasks t ON t.id=a.id CROSS JOIN proofs p ON p.task=t.id
-                WHERE p.verdict='pass' AND p.judge IS NOT NULL AND p.author=t.owner
-                  AND p.version>=t.seq AND p.version<:through AND t.input_pins='[]'
-                  AND (t.owner IN (SELECT actor FROM routes) OR t.reviewer IN (SELECT actor FROM routes))""",
-                {"after": 0, "through": through},
-            )
-        )
-        if not candidates:
-            return {}
-        nodes, _, _ = self._input_graph(candidates, check_pins=False)
-        return {
-            name: nodes[name].version
-            for name, prior in candidates.items()
-            if prior < nodes[name].version <= through
-        }
-
-    def _resolve_inputs(self, rows: list[Doc]) -> None:
-        if not rows:
-            return
-        nodes, parents, stale = self._input_graph(
-            (t["id"] for t in rows), check_pins=True
-        )
 
         for row in rows:
             name = row["id"]

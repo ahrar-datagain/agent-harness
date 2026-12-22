@@ -651,10 +651,10 @@ requested. Do not edit trust records by hand.
   drain fresh changes. For `pending`, reconcile the retained receipts.
   Never busy-loop an unavailable recipient. A committed task update keeps its own success
   receipt even if the notification fails. Check delivery separately.
-  The relay also checks for current invalidations missed at an earlier
-  position, without rewinding the event cursor. During an update an
-  older process can delete an in-flight receipt, so the same task and
-  version may appear twice as a reminder to catch up.
+  If an older relay passed over a change during an update, the recipient's
+  next team hook can still show it. The hook tracks its own position.
+  Use `harness team inbox` or `harness team catch-up` for an explicit
+  read. Delivery does not replay earlier windows.
 
 Provider sessions may cache registrations. A successful local mode change
 or removal records the previous pin, so the matching old command can

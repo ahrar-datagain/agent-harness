@@ -579,54 +579,23 @@ def inbox_page(
         return data
 
 
-def prepare_outbox(
-    v: View, limit: int, *, reopened: dict[str, tuple[int, str]] | None = None
-) -> int:
+def prepare_outbox(v: View, limit: int) -> int:
     # Prune stale outbox rows for actors who are no longer active members (e.g., settled/cancelled tasks).
     v.db.execute(f"DELETE FROM outbox WHERE NOT ({member('outbox')})")
     after = v.db.execute("SELECT cursor FROM relay").fetchone()[0]
     args = _args(v, after, limit)
     end = _cursor(v.db, args)
-    # Reconnect an old cursor to present obligations, never to old history.
-    # Use the same routed, non-self and acknowledgement floors as fresh work.
-    current = v.changed_passes(end)
-    if end == after and not current:
+    if end == after:
         return end
-    recovery: dict[str, tuple[int, str]] = {}
-    if current:
-        for actor, version, task in v.db.execute(
-            """WITH changed AS MATERIALIZED (
-                SELECT j.key task,j.value seq,t.owner,t.reviewer,e.actor sender
-                FROM json_each(?) j CROSS JOIN tasks t ON t.id=j.key
-                CROSS JOIN events e ON e.seq=j.value
-            ), roles AS (
-                SELECT owner actor,seq,task FROM changed WHERE owner!=sender
-                UNION ALL SELECT reviewer,seq,task FROM changed WHERE reviewer!=sender
-            )
-            SELECT a.actor,a.seq,a.task FROM roles a
-            JOIN routes b ON b.actor=a.actor LEFT JOIN sessions s ON s.actor=a.actor
-            WHERE a.seq>coalesce(s.announced,0) AND a.actor NOT IN (SELECT actor FROM retired)""",
-            (json.dumps(current),),
-        ):
-            recovery[actor] = max(recovery.get(actor, (0, "")), (version, task))
-    if reopened is not None:
-        reopened.update(recovery)
-    args["recovery"] = json.dumps(recovery)
     args["relay"] = True
     v.db.execute(
         IMPACT
         + f"""
-        , notices(recipient,seq) AS (
-            SELECT a.recipient,a.seq FROM affected a JOIN window w ON w.seq=a.seq
-                WHERE a.recipient!=w.actor
-            UNION ALL SELECT key,value->>0 FROM json_each(:recovery)
-        )
         INSERT INTO outbox(actor,upto,status,next_retry_at)
-        SELECT a.recipient,max(a.seq),'ready',0 FROM notices a
-        JOIN routes b ON b.actor=a.recipient
+        SELECT a.recipient,max(a.seq),'ready',0 FROM affected a
+        JOIN window w ON w.seq=a.seq JOIN routes b ON b.actor=a.recipient
         LEFT JOIN sessions s ON s.actor=a.recipient
-        LEFT JOIN retired old ON old.actor=a.recipient
-        WHERE old.actor IS NULL AND a.seq>coalesce(s.announced,0)
+        WHERE a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
           AND {member("b")}
         GROUP BY a.recipient
         ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),retry=0,next_retry_at=0,
@@ -636,8 +605,7 @@ def prepare_outbox(
             WHERE excluded.upto>outbox.upto""",
         args,
     )
-    if end != after:
-        v.db.execute("UPDATE relay SET cursor=?", (end,))
+    v.db.execute("UPDATE relay SET cursor=?", (end,))
     return end
 
 
