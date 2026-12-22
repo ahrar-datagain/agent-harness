@@ -157,6 +157,7 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
     }
 
 
+# harness: commands-about item
 def _member_issues(
     snap: Row,
     repo: Row,
@@ -289,14 +290,32 @@ def _member_issues(
     published = parity.reached(Path(path), line or head, tips_to_read, trees=trees)
     if not line:
         published.clear()
-    # Naming an older published commit does not hide later local work on
-    # these files. Nor should a later, unrelated commit prevent the retry.
-    if named and selected in published and head in candidates and head not in published:
+    # A named close judges the published commit. An ordinary close judges
+    # HEAD, even when the only local changes are somebody else's.
+    if (
+        line
+        and head in candidates
+        and head not in published
+        and ((named and selected in published) or (not named and selected == head))
+    ):
         changed = parity.read(
             Path(path), "diff", "--name-only", "--no-renames", "-z", line, head, "--"
         )
         if not any(_matches(files, os.fsdecode(f)) for f in changed.split(b"\0") if f):
             del candidates[head]
+            if not named:
+                pins = {s["commit"] for s in sources} & published
+                commit = pins.pop() if len(pins) == 1 else "<commit>"
+                command = ["harness", "work", "land", wid, "--sha", commit]
+                if len(snap["repos"]) > 1:
+                    command.append(f"--repo={name}")
+                command += ["--workspace", snap["workspace"]]
+                refuse(
+                    "parity_item_unpublished",
+                    f"As of the last fetch or push, {label} does not contain HEAD {head}."
+                    " The local changes do not touch this item's files. Close by its published commit.",
+                    shlex.join(command),
+                )
     can_push = repo["ahead"] and not repo["behind"] and repo.get("push_command")
     carried = {head}
     if (
@@ -377,7 +396,9 @@ def close_projection(
     except HarnessError:
         grouped = {}
         issues.append(_issue("parity_scope_unknown", root.name, files, doctor))
-    keys = set(grouped) | set(scope)
+    # With no files, the initial binding lists every checkout. It says
+    # nothing about ownership. An explicit landing still names its result.
+    keys = set(grouped) | set(scope) if files else set(landed)
     # Older bindings may call a submodule a member. Its gitlink is
     # published by the containing repository, not a second landing.
     if root in members.values() and keys - members.keys():

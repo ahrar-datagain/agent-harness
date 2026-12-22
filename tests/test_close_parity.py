@@ -488,3 +488,58 @@ def test_local_only_close_still_needs_no_submit(
     wid = start(config, root, "item")
     change(root, "local")
     assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+def test_a_fileless_item_does_not_inherit_the_repositories_work(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root)
+    change(root, "unrelated")
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+@pytest.mark.parametrize("submitted", [True, False])
+def test_an_unrelated_local_commit_points_to_the_items_published_result(
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    submitted: bool,
+) -> None:
+    import shlex
+
+    import harness_cli
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    ws = tmp_path / "shared folder"
+    repo = init(ws / "api")
+    init(ws / "web")
+    git(repo, "remote", "add", "origin", str(tmp_path / "offline"))
+    files = ["api/item", "web/item"]
+    wid = start(config, ws, *files)
+    mine = change(repo, "published")
+    if submitted:
+        assert work.submit_work(config, ws, WRITER, work_id=wid, raw_paths=files)["ok"]
+    git(repo, "update-ref", LINE, mine)
+    other = change(repo, "local", "elsewhere")
+    before = saved(config, ws)
+    capsys.readouterr()
+    assert harness_cli.main(["work", "done", wid, "--workspace", str(ws)]) == 3
+    said = capsys.readouterr().out
+    assert "push origin" not in said and other in said and "do not touch" in said
+    assert saved(config, ws) == before
+    command = next(
+        part for part in said.split("`") if part.startswith("harness work land ")
+    )
+    assert (mine if submitted else "<commit>") in command
+    typed = shlex.split(command.replace("<commit>", mine))
+    assert "--repo=api" in typed and harness_cli.main(typed[1:]) == 0, (
+        capsys.readouterr()
+    )
+    assert (
+        work.get_contract_spec(config, ws, WRITER, work_id=wid)["item"]["landed_sha"]
+        == mine
+    )
+    assert git(repo, "rev-parse", LINE).decode().strip() == mine
+    assert git(repo, "rev-parse", "HEAD").decode().strip() == other

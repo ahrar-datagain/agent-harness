@@ -99,7 +99,13 @@ item's commit as of the last fetch or push. The check runs offline. It also chec
 the item's own source tips and changed or new files, including those in a linked
 checkout. Another person's unrelated edits do not keep the item open.
 A published branch may stay. The close names it and removes nothing.
-Without a remote, a local close still needs no submission.
+Without a remote, a local close still needs no submission. An item without
+files does not inherit the entire workspace's unpublished work.
+
+`harness work done` judges HEAD. If someone committed unrelated changes after
+your push, leave their commits alone. Follow the printed `harness work land`
+command to close by your own published commit. Where the item has no single
+recorded result on the line, replace `<commit>` with its published commit ID.
 
 A submission saves its committed tip. A landing with `--work` saves the result even
 if the source disappears. For a replay the exact recorded source and result count
