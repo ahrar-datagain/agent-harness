@@ -1024,7 +1024,13 @@ def test_settings_diagnosis_is_per_receipt(
             (str(n), True): expected if n % 2 == 0 else "test_plan_changed"
             for n in range(count)
         }
-        assert calls == ["cat-file", "settings"]
+        assert calls == [
+            "cat-file",
+            "for-each-ref",
+            "symbolic-ref",
+            "rev-parse",
+            "settings",
+        ]
 
 
 def test_member_branch_advice_names_the_working_checkout_route(
@@ -1411,3 +1417,77 @@ def test_a_receipt_of_all_a_source_changed_counts_after_a_part_of_it_landed(
     assert report["receipt"]["receipt_id"] == row["receipt_id"]
     # Shown is only what comes in.
     assert report["changed_files"] == ["service.py"] and report["ahead"] == 1
+
+
+def test_plain_parent_cannot_hide_a_committed_member_policy(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    root = repo.parent
+    (root / "t3.json").write_text("{}")
+    (root / ".harness.toml").write_text("[verify]\n")
+    required = '[verify.mappings]\n"service.py"=["other.py"]\n'
+    _commit_settings(repo, required)
+    # The unversioned parent selects only the neighbouring test.
+    row = _run(repo)
+    assert row["proof_plan"]["settings_issue"] == "different"
+    assert row["proof_plan"]["scope"] == "local"
+    chosen = proof_plan.approved_settings(repo, [repo])[repo]
+    assert (
+        chosen.owner == repo
+        and chosen.revision == git(repo, "rev-parse", "HEAD").decode().strip()
+    )
+    assert chosen.policy and chosen.policy.mappings == {"service.py": ("other.py",)}
+
+
+def test_missing_parent_settings_have_precedence_over_the_live_member(
+    repo: Path,
+) -> None:
+    from harness_core import proof_plan
+
+    member = repo / "member"
+    _init(member)
+    _commit_settings(member, "[verify]\n")
+    _commit_settings(
+        repo, '[verify.mappings]\n"member/service.py"=["member/other.py"]\n'
+    ).unlink()
+    row = _run(member)
+    assert row["proof_plan"]["settings_issue"] == "different"
+    chosen = proof_plan.approved_settings(member, [member])[member]
+    assert chosen.owner == repo and chosen.policy
+    assert chosen.policy.mappings == {"service.py": ("other.py",)}
+
+
+def test_policy_is_pinned_to_the_landing_line_and_missing_line_is_unknown(
+    repo: Path,
+) -> None:
+    from harness_core import proof_plan
+
+    _commit_settings(repo, '[verify.mappings]\n"service.py"=["other.py"]\n')
+    approved = git(repo, "rev-parse", "HEAD").decode().strip()
+    git(repo, "update-ref", "refs/remotes/origin/main", approved)
+    git(repo, "switch", "-qc", "parked")
+    path = _commit_settings(repo, "[verify]\n")
+    found = proof_plan.approved_settings(repo, [repo])[repo]
+    assert found.revision == approved and found.policy
+    assert found.policy.mappings == {"service.py": ("other.py",)}
+    path.write_text('[parity]\nline = "origin/absent"\n')
+    assert proof_plan.approved_settings(repo, [repo])[repo].issue == "unknown"
+
+
+def test_invalid_git_ancestor_names_the_folder_to_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import proof_plan
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".git").mkdir()
+    group = tmp_path / "group"
+    group.mkdir()
+    (group / ".harness.toml").write_text("[verify]\n")
+    found = proof_plan.approved_settings(group, [group])[group]
+    assert found.issue == "unknown"
+    note = proof_plan.explain(
+        proof_plan.LOCAL,
+        {"proof_plan": {"settings_issue": found.issue, "paths": [".harness.toml"]}},
+    )
+    assert ".git" in note and "settings folder" in note

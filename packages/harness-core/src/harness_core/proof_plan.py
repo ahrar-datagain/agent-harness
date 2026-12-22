@@ -11,6 +11,7 @@ import subprocess
 import tomllib
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -46,13 +47,14 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
-def _settings_digest(policy: verify_policy.VerifyPolicy | bytes) -> str:
-    """Use the live loader's validator and defaults for committed TOML too."""
-    if isinstance(policy, bytes):
-        table: object = tomllib.loads(policy.decode("utf-8")).get("verify", {})
-        if not isinstance(table, dict):
-            raise ValueError("invalid verification settings")
-        policy = verify_policy.validate_verify(cast(Row, table))
+def _parse_settings(body: bytes) -> verify_policy.VerifyPolicy:
+    table: object = tomllib.loads(body.decode("utf-8")).get("verify", {})
+    if not isinstance(table, dict):
+        raise ValueError("invalid verification settings")
+    return verify_policy.validate_verify(cast(Row, table))
+
+
+def _settings_digest(policy: verify_policy.VerifyPolicy) -> str:
     policy = policy.original or policy
     # Idle limits cannot change which tests and command a finished run required.
     return _SETTINGS_VERSION + _digest(
@@ -79,17 +81,24 @@ def _tree_contains(tree: bytes, name: bytes, oid_bytes: int) -> bool:
     return False
 
 
-def _committed_settings(repo: Path, path: str) -> tuple[bytes, bytes] | None:
+def _committed_settings(
+    repo: Path, path: str, revision: str, ref: str
+) -> tuple[bytes, bytes] | None:
     """Read the entry and its containing trees without following a link."""
     parts = os.fsencode(path).split(b"/")
-    names = [b"HEAD:" + b"/".join(parts[:i]) for i in range(len(parts) + 1)]
+    names = [
+        revision.encode("ascii") + b":" + b"/".join(parts[:i])
+        for i in range(len(parts) + 1)
+    ]
     response = parity.read(
         repo,
         "cat-file",
         "--batch-command=%(objectname) %(objectmode) %(objecttype) %(objectsize)",
         "-Z",
         data=b"".join(b"contents " + name + b"\0" for name in names)
-        + b"info HEAD^{tree}\0",
+        + b"info "
+        + os.fsencode(ref)
+        + b"^{tree}\0",
     )
     before = response[: response.index(b"\0")]
     oid, mode, kind, size = before.split(b" ")
@@ -137,30 +146,86 @@ def _committed_settings(repo: Path, path: str) -> tuple[bytes, bytes] | None:
     return mode, body
 
 
-def settings_issue(ws: Path, loaded: str) -> str:
-    """Compare what selected the tests, even if the working file has changed since."""
-    location = workspace_policy.location(ws)
-    for root in location.roots:
-        # parity.read restricts Git discovery to its working directory. A
-        # workspace can own settings in a subfolder of a larger repository.
-        repo = next((p for p in (root, *root.parents) if (p / ".git").exists()), None)
-        if repo is None:
-            continue
+@dataclass(frozen=True)
+class ApprovedSettings:
+    """One observation of an owner's commit. No policy means unversioned or unavailable."""
+
+    owner: Path | None = None
+    revision: str = ""
+    policy: verify_policy.VerifyPolicy | None = None
+    issue: str = ""
+
+
+def _owner_settings(root: Path, lines: Row) -> ApprovedSettings:
+    repo = next((p for p in (root, *root.parents) if os.path.lexists(p / ".git")), None)
+    if repo is None:
+        return ApprovedSettings()
+    try:
+        refs, upstreams = parity.ref_inventory(repo)
+        branch = os.fsdecode(
+            parity.read(repo, "symbolic-ref", "--quiet", "HEAD", missing=True)
+        ).strip()
+        override = parity.line_override(lines, repo.name)
+        line, _ = parity.resolve_line(refs, upstreams, branch, override)
+        if line:
+            revision = refs[line]
+        else:
+            revision = os.fsdecode(
+                parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
+            ).strip()
+        if not OID.fullmatch(revision):
+            raise ValueError("invalid settings revision")
         path = (root / ".harness.toml").relative_to(repo).as_posix()
-        try:
-            entry = _committed_settings(repo, path)
-        except HarnessError, OSError, subprocess.TimeoutExpired, ValueError:
-            return "unknown"
-        if entry is None:
-            continue
-        mode, body = entry
+        entry = _committed_settings(repo, path, revision, line or "HEAD")
+    except HarnessError, KeyError, OSError, subprocess.TimeoutExpired, ValueError:
+        return ApprovedSettings(root, issue="unknown")
+    if entry is None:
+        return ApprovedSettings()
+    mode, body = entry
+    try:
         if mode not in (b"100644", b"100755"):
-            return "invalid"
-        try:
-            committed = _settings_digest(body)
-        except HarnessError, ValueError, RecursionError, OverflowError:
-            return "invalid"
-        return "different" if loaded != committed else ""
+            raise ValueError("invalid settings file")
+        policy = _parse_settings(body)
+    except HarnessError, ValueError, RecursionError, OverflowError:
+        return ApprovedSettings(root, revision, issue="invalid")
+    return ApprovedSettings(root, revision, policy)
+
+
+def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSettings]:
+    """First committed policy in rank order, once per owning folder, never a mirror."""
+    if not repos:
+        return {}
+    roots = workspace_policy.location(ws).owners
+    lines = parity.policy(ws)
+    seen: dict[Path, ApprovedSettings] = {}
+    result: dict[Path, ApprovedSettings] = {}
+    for repo in repos:
+        result[repo] = ApprovedSettings()
+        for root in (*roots, radar.canonical_workspace(repo)):
+            if root not in seen:
+                seen[root] = _owner_settings(root, lines)
+            chosen = seen[root]
+            if chosen.issue:
+                result[repo] = chosen
+                break
+            if chosen.policy:
+                try:
+                    scoped = verify_policy.for_workspace(chosen.policy, ws, root)
+                except HarnessError:
+                    result[repo] = replace(chosen, policy=None, issue="invalid")
+                else:
+                    result[repo] = replace(chosen, policy=scoped)
+                break
+    return result
+
+
+def settings_issue(ws: Path, loaded: str, repos: Sequence[Path] | None = None) -> str:
+    """Compare what selected the tests, even if the working file has changed since."""
+    for choice in approved_settings(ws, repos if repos is not None else [ws]).values():
+        if choice.issue:
+            return choice.issue
+        if choice.policy and loaded != _settings_digest(choice.policy):
+            return "different"
     return ""
 
 
@@ -360,7 +425,7 @@ def explain(
             return (
                 "Git could not confirm the owning workspace's committed settings for this run. "
                 f"This run cannot prove the exact tree. Affected paths include {names}. "
-                f"Check repository access. {rerun}"
+                f"Check repository access, the landing line and the nearest .git in or above the settings folder. {rerun}"
             )
         return (
             "The tests ran with uncommitted files or incomplete information about them. "
@@ -581,7 +646,7 @@ def record(
             **_sample(unbound),
         }
     digest = _settings_digest(policy)
-    settings = settings_issue(ws, digest)
+    settings = settings_issue(ws, digest, list(grouped))
     if settings:
         outside.add(".harness.toml")
     if detail:

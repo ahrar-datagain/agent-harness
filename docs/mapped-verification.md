@@ -67,18 +67,13 @@ interpreter switches and other state outside the tree can also change
 the result. Only running on a clean export isolates the run from extra
 checkout files. The execution environment still matters.
 
-A linked checkout takes its settings from the owning workspace. In
-a multi-repository workspace the parent folder's `.harness.toml` can
-replace a repository's committed settings unless the repository itself
-is enrolled as a team. The verifier checks only the selected owner.
-
-When a run finishes, the verifier compares the settings it loaded with
-the owner's current `HEAD` version of that file, even if the owner has
-another branch checked out. A difference or an unreadable committed
-version gives the run the `surroundings` grade. An edit that leaves the
-effective settings unchanged adds no penalty in a linked checkout, but
-the ordinary file inventory still sees the edit in the checkout where
-it was made.
+A linked checkout takes its live settings from the owning workspace.
+For proof, the verifier checks the first committed settings in owner order.
+A missing working file or an untracked parent file cannot hide a committed
+owner or member policy. Settings use the owner's cached landing line when
+available and its current HEAD otherwise. An explicitly configured line that
+is missing, a damaged repository or an unreadable policy cannot establish
+a match. Check the nearest Git directory in or above the settings folder.
 
 Where Git has no version of the settings file, the file as it stands
 is the policy. Changes to an ignored file or a file outside Git have

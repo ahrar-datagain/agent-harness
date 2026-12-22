@@ -33,6 +33,7 @@ class Location:
     roots: tuple[Path, ...]
     path: Path | None
     shadowed: tuple[Path, ...]
+    owners: tuple[Path, ...]
 
 
 type Owner = Path | tuple[Path, ...]
@@ -206,7 +207,7 @@ def location(workspace: Path) -> Location:
     # from a lower-priority checkout or its legacy sidecars.
     alternatives = files[1:] + tuple(root / _FILENAME for root in mirrors)
     shadowed = tuple(p for p in alternatives if _shadowed(path, p))
-    result = Location((path.parent,) if path else roots, path, shadowed)
+    result = Location((path.parent,) if path else roots, path, shadowed, roots)
     if scope is not None:
         scope.locations[start] = result
     if result.shadowed:
