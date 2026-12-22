@@ -131,11 +131,25 @@ def test_model_scoped_window_1118_synthetic_replay(
         now=later,
     )
     result = run(capsys, "advise", "--kind", "hard_change", now=later)
-    fable, opus, _ = result["candidates"]
-    assert fable["capacity"] == "exhausted" and not fable["eligible"]
+    opus, fable, _ = result["candidates"]
     assert opus["capacity"] == "tight" and opus["eligible"]
+    assert fable["capacity"] == "exhausted" and not fable["eligible"]
     assert result["recommended"] == "claudeAgent/claude-opus"
     assert result["target"]["model"] == "claude-opus-2"
+
+    provider(
+        review_catalog,
+        "claudeAgent",
+        ["claude-fable-3", "claude-opus-2"],
+        [window(52, "seven_day"), window(99, "seven_day_opus")],
+        now=later,
+    )
+    fallback = run(capsys, "advise", "--kind", "hard_change", now=later)
+    opus_fb, fable_fb, _ = fallback["candidates"]
+    assert opus_fb["capacity"] == "exhausted" and not opus_fb["eligible"]
+    assert fable_fb["capacity"] == "tight" and fable_fb["eligible"]
+    assert fallback["recommended"] == "claudeAgent/claude-fable"
+    assert fallback["target"]["model"] == "claude-fable-3"
 
 
 @pytest.mark.parametrize(
@@ -601,32 +615,33 @@ def test_packaged_working_order(
         "writer": (
             [
                 "codex/gpt-astra",
+                "claudeAgent/claude-opus",
                 "claudeAgent/claude-fable",
                 "antigravity/gemini-neon",
-                "claudeAgent/claude-opus",
             ],
             "xhigh",
             "2026-12-22",
         ),
         "hard_change": (
             [
-                "claudeAgent/claude-fable",
                 "claudeAgent/claude-opus",
+                "claudeAgent/claude-fable",
                 "codex/gpt-astra",
             ],
             "xhigh",
-            "2026-12-21",
+            "2026-12-22",
         ),
         "design": (
-            ["claudeAgent/claude-fable", "claudeAgent/claude-opus"],
+            ["claudeAgent/claude-opus", "claudeAgent/claude-fable"],
             "xhigh",
-            "2026-12-21",
+            "2026-12-22",
         ),
     }
     for kind in ("review", "evaluate", "plan_challenge", "audit", "research"):
         expected[kind] = (
             [
                 "antigravity/gemini-neon",
+                "claudeAgent/claude-opus",
                 "claudeAgent/claude-fable",
                 "codex/gpt-astra",
             ],

@@ -7,30 +7,30 @@ max_usage_age_minutes = 30
 
 [[preferences]]
 kinds = ["writer"]
-lines = ["codex/gpt-astra", "claudeAgent/claude-fable", "antigravity/gemini-neon", "claudeAgent/claude-opus"]
+lines = ["codex/gpt-astra", "claudeAgent/claude-opus", "claudeAgent/claude-fable", "antigravity/gemini-neon"]
 effort = "xhigh"
 observed_at = 2026-12-22
 review_by = 2027-01-20
 
 [[preferences]]
 kinds = ["hard_change"]
-lines = ["claudeAgent/claude-fable", "claudeAgent/claude-opus", "codex/gpt-astra"]
+lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra"]
 effort = "xhigh"
-observed_at = 2026-12-21
+observed_at = 2026-12-22
 review_by = 2027-01-20
 
 [[preferences]]
 kinds = ["review", "evaluate", "plan_challenge", "audit", "research"]
-lines = ["antigravity/gemini-neon", "claudeAgent/claude-fable", "codex/gpt-astra"]
+lines = ["antigravity/gemini-neon", "claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra"]
 effort = "xhigh"
 observed_at = 2026-12-22
 review_by = 2027-01-20
 
 [[preferences]]
 kinds = ["design"]
-lines = ["claudeAgent/claude-fable", "claudeAgent/claude-opus"]
+lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable"]
 effort = "xhigh"
-observed_at = 2026-12-21
+observed_at = 2026-12-22
 review_by = 2027-01-20
 
 [[preferences]]
