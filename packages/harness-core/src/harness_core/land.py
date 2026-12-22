@@ -23,6 +23,7 @@ import stat
 import subprocess
 import tarfile
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Concatenate, cast
@@ -384,15 +385,16 @@ def _steps(
     target: str,
     commits: list[tuple[str, str]],
     predicted: str,
-) -> tuple[list[Step], list[str], str]:
+) -> tuple[list[Step], list[str], str, list[str]]:
     """The commits a replay onto `target` adds, each with the tree it leaves there.
 
     `commits` are the incoming ones in their order, each with its own tree. The change of
     the source up to each of them is merged with the target, all in one Git call. A commit
     that then changes nothing is on the target already: it is in the second list. The
-    third answer names the first commit that cannot be merged, although the tip can.
+    third answer names the first commit that cannot be merged, although the tip can, and
+    the last one its files.
     """
-    trees = [predicted]
+    merged = [merge_preview.Preview(predicted, (), "")]
     if earlier := [commit for commit, _ in commits[:-1]]:
         data = "".join(f"{base} -- {target} {commit}\n" for commit in earlier)
         raw = parity.read(
@@ -402,10 +404,9 @@ def _steps(
             data=data.encode("ascii"),
         )
         try:
-            merged = merge_preview.parse_previews(raw, len(earlier))
+            merged = merge_preview.parse_previews(raw, len(earlier)) + merged
         except ValueError:
             raise HarnessError("land_merge_unreadable") from None
-        trees = [*(preview.tree for preview in merged), predicted]
     before, own = (
         parity.read(repo, "rev-parse", f"{target}^{{tree}}", f"{base}^{{tree}}")
         .decode()
@@ -413,16 +414,16 @@ def _steps(
     )
     steps: list[Step] = []
     there: list[str] = []
-    for (commit, tree), left in zip(commits, trees, strict=True):
+    for (commit, tree), (left, clash, _) in zip(commits, merged, strict=True):
         if not left:
-            return [], [], commit
+            return [], [], commit, sorted(clash)
         # A commit that its author made empty is one they wanted, as it is for Git.
         if left == before and tree != own:
             there.append(commit)
         else:
             steps.append((commit, left))
         before, own = left, tree
-    return steps, there, ""
+    return steps, there, "", []
 
 
 def _replay(repo: Path, target: str, source: str, steps: list[Step]) -> str:
@@ -584,6 +585,182 @@ def _prepare_candidate(
     if not tree:
         raise HarnessError("land_integrated_tree_missing")
     return tip, tree
+
+
+@dataclass(frozen=True)
+class Incoming:
+    """What a source brings onto a target. Everything in it is named by its ID."""
+
+    target: str
+    source: str
+    # Where the source begins: the commit it shares with the target, or the one given.
+    fork: str
+    # Up to here the source is on the target already. What it did after that is merged.
+    base: str
+    # How many commits of the target the source has not seen.
+    behind: int
+    # Whether the commits follow each other one by one from the fork. No others are replayed.
+    linear: bool
+    # What the target does not hold, the oldest first, each with its own tree.
+    commits: list[Step]
+    # Of these, whose change the target has already, and the ones that come in.
+    there: list[str]
+    fresh: list[Step]
+    # Those with the tree that each leaves on the target. None: the source goes on as it is.
+    steps: list[Step] | None
+    # What all of it leaves on the target. Empty when it cannot be merged.
+    tree: str
+    # The files that conflict, at the tip or at this earlier commit alone.
+    conflicts: list[str]
+    clashing: str
+    error: str
+    # The files that change on the target, and with them all that the source ever changed.
+    # The checks ask about both, so a receipt of all it ever changed counts.
+    changes: list[str]
+    files: list[str]
+    migrations: dict[str, Any]
+    # The earlier landing that this source goes on from.
+    landed: landings.Landing | None = None
+
+
+def plan(
+    repo: Path,
+    target: str,
+    source: str,
+    *,
+    base: str = "",
+    landed: Sequence[landings.Landing] = (),
+    called: tuple[str, str] = ("", ""),
+) -> Incoming:
+    """What a landing of `source` would bring onto `target`, both of them commit IDs.
+
+    It writes nothing but objects, so `repo` can be a bare one too. `base` is the parent
+    of the first commit that belongs to the source, where that is known: what is before it
+    does not come along, and is not searched for. `landed` are earlier landings of the
+    source, the latest first. `called` says how the two are named in a refusal.
+    """
+    source_label, target_ref = called[0] or source[:12], called[1] or target[:12]
+    mb_p = _run_git(repo, ["merge-base", target, source])
+    # One is Git's no. Any other status is a question it could not answer.
+    if mb_p.returncode not in (0, 1):
+        raise _unreadable(repo)
+    if mb_p.returncode and parity.history_cut(repo):
+        raise Refused(
+            "history_cut",
+            f"The history here is cut (a shallow clone), and the commit that"
+            f" {source_label} shares with {target_ref} is not in it. Run"
+            f" {_in(repo, 'fetch', '--unshallow')}.",
+        )
+    if mb_p.returncode:
+        raise Refused(
+            "no_merge_base",
+            f"{source_label} and {target_ref} have no common commit. Make a branch from"
+            f" {target[:12]}, bring the commits onto it with `git cherry-pick`, and"
+            " land that branch.",
+        )
+    fork = shared = mb_p.stdout.strip()
+
+    # A single best base can leave other shared commits in the range.
+    # Ask for parents in the same walk so preview can enforce replay's rule.
+    commits_p = _run_git(
+        repo,
+        [
+            *("rev-list", "--reverse", "--no-commit-header", "--format=%H %T %P"),
+            *(source, "^" + target, *(["^" + base] if base else [])),
+        ],
+    )
+    behind_p = _run_git(repo, ["rev-list", "--count", f"{source}..{target}"])
+    if commits_p.returncode or behind_p.returncode:
+        raise _unreadable(repo)
+    rows = [row.split() for row in commits_p.stdout.splitlines()]
+    commits = [(row[0], row[1]) for row in rows]
+    # The given base, unless the target holds the first commits after it as they are.
+    if base and rows and rows[0][2:] != [shared]:
+        fork = base
+    before = [fork, *(commit for commit, _ in commits)]
+    linear = all(row[2:] == [parent] for row, parent in zip(rows, before, strict=False))
+    if base and not (linear and _contains(repo, source, base)):
+        raise Refused(
+            "invalid_base",
+            f"The commits of {source_label} do not follow each other from {base[:12]}.",
+        )
+    files_p = _run_git(
+        repo,
+        ["diff", "--no-renames", "--name-only", "-z", f"{fork}..{source}", "--"],
+    )
+    if files_p.returncode:
+        raise _unreadable(repo)
+    files = [f for f in files_p.stdout.split("\x00") if f]
+
+    # What a replay leaves out: commits that are on the target already. Up to the last
+    # landing of this source its record says so. The target can have changed the same lines
+    # since then, so what comes in is merged against that commit, not against the fork.
+    replayed = bool(commits) and linear and target != fork
+    since, there = fork, list[str]()
+    last: landings.Landing | None = None
+    if replayed:
+        order = [commit for commit, _ in commits]
+        last = next(
+            (x for x in landed if x.source_oid in order and _counts(repo, target, x)),
+            None,
+        )
+        if last:
+            there = order[: order.index(last.source_oid) + 1]
+            since = last.source_oid
+    fresh = commits[len(there) :]
+    tree, conflicts, error = (
+        _merge_tree_preview(repo, target, source, since if there or base else "")
+        if fresh
+        else ("", [], "")
+    )
+    steps: list[Step] | None = None
+    clashing = ""
+    if replayed and tree:
+        try:
+            steps, more, clashing, conflicts = _steps(repo, since, target, fresh, tree)
+        except HarnessError as exc:
+            error = f"The commits could not be merged one by one ({exc.code})."
+        else:
+            there += more
+            left_out = set(there)
+            fresh = [entry for entry in fresh if entry[0] not in left_out]
+            for commit, _ in commits:
+                if commit not in left_out:
+                    break
+                since = commit
+    changes = files if fresh else []
+    if fresh and tree and target != fork:
+        changes = [
+            os.fsdecode(name)
+            for name in parity.read(
+                repo,
+                *("diff-tree", "-r", "--no-renames", "--name-only", "-z"),
+                *(target, tree),
+            ).split(b"\0")
+            if name
+        ]
+        # A source that took back what was landed changes the target and not its own fork.
+        files = sorted({*files, *changes})
+    return Incoming(
+        *(target, source, fork, since, int(behind_p.stdout), linear, commits, there),
+        *(fresh, steps, tree, conflicts, clashing, error, changes, files),
+        _inspect_range_migrations(repo, since, source, target),
+        last,
+    )
+
+
+def prepare(repo: Path, comes: Incoming) -> tuple[str, str]:
+    """The commit that a landing puts on the target, and its tree, on no branch yet.
+
+    Who commits is asked of `repo`, so a bare one needs a name and an address too.
+    """
+    if comes.error or comes.conflicts or not comes.tree:
+        raise HarnessError("land_not_mergeable")
+    if comes.steps is None and comes.target != comes.fork:
+        raise HarnessError("land_not_linear")
+    return _prepare_candidate(
+        *(repo, comes.target, comes.source, comes.steps, comes.tree, comes.migrations)
+    )
 
 
 def _inspect_range_migrations(
@@ -1756,128 +1933,24 @@ def land_branch(
             state, "BLOCKED", "Cannot land the integration checkout onto itself."
         )
 
-    mb_p = _run_git(repo, ["merge-base", target_sha, source_sha])
-    # One is Git's no. Any other status is a question it could not answer.
-    if mb_p.returncode not in (0, 1):
-        raise _unreadable(repo)
-    if mb_p.returncode and parity.history_cut(repo):
-        raise Refused(
-            "history_cut",
-            f"The history here is cut (a shallow clone), and the commit that"
-            f" {source_label} shares with {target_ref} is not in it. Run"
-            f" {_in(repo, 'fetch', '--unshallow')}.",
-        )
-    if mb_p.returncode:
-        raise Refused(
-            "no_merge_base",
-            f"{source_label} and {target_ref} have no common commit. Make a branch from"
-            f" {target_sha[:12]}, bring the commits onto it with `git cherry-pick`, and"
-            " land that branch.",
-        )
-    merge_base = mb_p.stdout.strip()
-
-    counts_p = _run_git(
-        repo, ["rev-list", "--left-right", "--count", f"{target_sha}...{source_sha}"]
+    comes = plan(
+        repo,
+        target_sha,
+        source_sha,
+        landed=[landed] if landed else [],
+        called=(source_label, target_ref),
     )
-    behind, ahead = 0, 0
-    if counts_p.returncode == 0:
-        parts = counts_p.stdout.strip().split()
-        if len(parts) == 2:
-            behind, ahead = int(parts[0]), int(parts[1])
-
-    if counts_p.returncode or len(counts_p.stdout.split()) != 2:
-        raise _unreadable(repo)
-    # A single best base can leave other shared commits in the range.
-    # Ask for parents in the same walk so preview can enforce replay's rule.
+    ahead, new = len(comes.commits), len(comes.fresh)
+    changed_files, predicted_tree_sha = comes.files, comes.tree
+    migrations = comes.migrations
     incoming = f"{target_sha}..{source_sha}"
-    commits_p = _run_git(
-        repo,
-        [
-            *("rev-list", "--reverse", "--no-commit-header"),
-            *("--format=%H %T %P", incoming),
-        ],
-    )
-    commits: list[tuple[str, str]] = []
-    previous = merge_base
-    linear = True
-    for row in commits_p.stdout.splitlines():
-        commit, tree, *parents = row.split()
-        if parents != [previous]:
-            linear = False
-        commits.append((commit, tree))
-        previous = commit
-
-    files_p = _run_git(
-        repo,
-        [
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            f"{merge_base}..{source_sha}",
-            "--",
-        ],
-    )
-    if files_p.returncode or commits_p.returncode or len(commits) != ahead:
-        raise _unreadable(repo)
-    changed_files = [f for f in files_p.stdout.split("\x00") if f]
-
-    # What a replay leaves out: commits that are on the target already. Up to the last
-    # landing of this source its record says so. The root can have changed the same lines
-    # since then, so what comes in is merged against that commit, not against the fork.
-    replayed = ahead > 0 and linear and target_sha != merge_base
-    base, there = merge_base, list[str]()
-    if replayed:
-        order = [commit for commit, _ in commits]
-        if landed and landed.source_oid in order and _counts(repo, target_sha, landed):
-            there = order[: order.index(landed.source_oid) + 1]
-            base = landed.source_oid
     back = (
-        _taken_back(repo, target_sha, landed, fork=merge_base, left_out=bool(there))
+        _taken_back(
+            repo, target_sha, landed, fork=comes.fork, left_out=comes.landed is not None
+        )
         if landed
         else ""
     )
-    fresh = commits[len(there) :]
-    predicted_tree_sha, conflicts, merge_tree_error = (
-        _merge_tree_preview(repo, target_sha, source_sha, base if there else "")
-        if fresh
-        else ("", [], "")
-    )
-    steps: list[Step] | None = None
-    clashing = ""
-    if replayed and predicted_tree_sha:
-        try:
-            steps, more, clashing = _steps(
-                repo, base, target_sha, fresh, predicted_tree_sha
-            )
-        except HarnessError as exc:
-            merge_tree_error = (
-                f"The commits could not be merged one by one ({exc.code})."
-            )
-        else:
-            there += more
-            left_out = set(there)
-            fresh = [entry for entry in fresh if entry[0] not in left_out]
-            for commit, _ in commits:
-                if commit not in left_out:
-                    break
-                base = commit
-    new = len(fresh)
-    shown_files = changed_files if new else []
-    if new and predicted_tree_sha and target_sha != merge_base:
-        shown_files = [
-            os.fsdecode(name)
-            for name in parity.read(
-                repo,
-                *("diff-tree", "-r", "--no-renames", "--name-only", "-z"),
-                *(target_sha, predicted_tree_sha),
-            ).split(b"\0")
-            if name
-        ]
-        # A source that took back what was landed changes the root and not its own fork.
-        # The checks ask about both, so a receipt of all it ever changed still counts.
-        changed_files = sorted({*changed_files, *shown_files})
-    migrations = _inspect_range_migrations(repo, base, source_sha, target_sha)
 
     # Use commit objects, including intermediate revisions and their before-images.
     leak_hits: list[dict[str, Any]] = []
@@ -1910,7 +1983,7 @@ def land_branch(
     sensor_findings, sensor_scan_error = (
         ([], "")
         if absent
-        else _scan_commit_sensors(repo, left or source_sha, shown_files)
+        else _scan_commit_sensors(repo, left or source_sha, comes.changes)
     )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.
@@ -2044,9 +2117,9 @@ def land_branch(
         warnings.append(f"A landing would stop now: {stop}")
     if back:
         warnings.append(back)
-    if there and new:
+    if comes.there and new:
         warnings.append(
-            f"{len(there)} of the {ahead} incoming commits are on {target_ref} already"
+            f"{len(comes.there)} of the {ahead} incoming commits are on {target_ref} already"
             " and are not added again."
         )
     if damaged:
@@ -2172,7 +2245,7 @@ def land_branch(
     if (
         apply
         and new
-        and not conflicts
+        and not comes.conflicts
         and predicted_tree_sha
         and source_tree_sha
         and predicted_tree_sha != source_tree_sha
@@ -2202,16 +2275,18 @@ def land_branch(
             if ahead
             else f"{source_label} has 0 commits ahead of {target_ref}."
         )
-    elif target_sha != merge_base and not linear:
+    elif target_sha != comes.fork and not comes.linear:
         verdict = "BLOCKED"
         reasons.append(
             "The incoming commits cannot be replayed as a linear history. "
             f"In the source checkout, run git merge --no-edit {target_sha}, "
             "resolve any conflicts, verify again and retry the landing."
         )
-    if conflicts:
+    if comes.conflicts and not comes.clashing:
         verdict = "CONFLICT"
-        reasons.append(f"{len(conflicts)} merge conflict(s) against {target_ref}.")
+        reasons.append(
+            f"{len(comes.conflicts)} merge conflict(s) against {target_ref}."
+        )
     if absent:
         # What nobody has looked at does not land. That is no finding about it.
         verdict = "BLOCKED"
@@ -2219,14 +2294,15 @@ def land_branch(
             f"The content of {_named(absent)} is not here, so these commits could not be"
             f" scanned for secrets. {_fetch_content(repo, source_label)}"
         )
-    elif merge_tree_error:
+    elif comes.error:
         verdict = "BLOCKED"
-        reasons.append(merge_tree_error)
-    if clashing:
+        reasons.append(comes.error)
+    if comes.clashing:
         verdict = "BLOCKED"
         reasons.append(
-            f"Commit {clashing[:12]} conflicts with {target_ref}, although the tip of"
-            " the source does not. In the source checkout, run"
+            f"Commit {comes.clashing[:12]} conflicts with {target_ref} in"
+            f" {_named(comes.conflicts)}, although the tip of the source does not. In the"
+            " source checkout, run"
             f" git rebase {target_sha}, verify again and retry the landing."
         )
     if leak_hits:
@@ -2290,7 +2366,9 @@ def land_branch(
                     parity.checked_checkout(cleanup_wt, main=repo)
                 # Refuse known overlaps and protected files before moving even a behind root.
                 if new and (
-                    error := _overlap(repo, state, [commit for commit, _ in fresh])
+                    error := _overlap(
+                        repo, state, [commit for commit, _ in comes.fresh]
+                    )
                 ):
                     return _result(state, "BLOCKED", error)
                 if state["behind"] and (error := _overlap(repo, state)):
@@ -2308,14 +2386,7 @@ def land_branch(
                         )
                 else:
                     original_edits = _peer_edits(repo)
-                    candidate, candidate_tree = _prepare_candidate(
-                        repo,
-                        target_sha,
-                        source_sha,
-                        steps,
-                        predicted_tree_sha,
-                        migrations,
-                    )
+                    candidate, candidate_tree = prepare(repo, comes)
                     if cleanup and cleanup_wt:
                         parity.checked_checkout(cleanup_wt, main=repo)
                         _, held = parity.cleanup_contents(
@@ -2487,7 +2558,7 @@ def land_branch(
         leak_hits=leak_hits,
         sensor_findings=sensor_findings,
         failed_steps=failed_steps,
-        conflicts=conflicts,
+        conflicts=comes.conflicts,
         visual_issues=(
             cast(list[dict[str, Any]], visual_gate.get("visual_issues", []))
             if visual_gate is not None
@@ -2508,7 +2579,7 @@ def land_branch(
         meta={
             "verdict": verdict,
             "applied": applied,
-            "conflicts": len(conflicts),
+            "conflicts": len(comes.conflicts),
             "leaks": len(leak_hits),
             "sensors": len(sensor_findings),
             "receipt_hit": bool(
@@ -2536,11 +2607,11 @@ def land_branch(
         "landed_tree_sha": landed_tree_sha,
         "tree_changed_on_land": tree_changed_on_land,
         "ahead": new,
-        "behind": behind,
-        "commits": [commit[:12] for commit, _ in fresh],
-        "already_there": [commit[:12] for commit in there],
-        "changed_files": shown_files,
-        "conflicts": conflicts,
+        "behind": comes.behind,
+        "commits": [commit[:12] for commit, _ in comes.fresh],
+        "already_there": [commit[:12] for commit in comes.there],
+        "changed_files": comes.changes,
+        "conflicts": comes.conflicts,
         "migrations": migrations,
         "leak_hits": leak_hits,
         "sensor_findings": sensor_findings,

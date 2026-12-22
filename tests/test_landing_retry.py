@@ -515,11 +515,53 @@ def test_a_commit_that_conflicts_although_the_tip_does_not_is_said_before_the_ap
         report = land.land_branch(cfg, root, ACTOR, "topic", apply=apply)
         assert report["verdict"] == "BLOCKED" and not report["applied"], report
         assert report["reasons"] == [
-            f"Commit {clashing[:12]} conflicts with HEAD, although the tip of the source"
-            f" does not. In the source checkout, run git rebase {target}, verify again"
-            " and retry the landing."
+            f"Commit {clashing[:12]} conflicts with HEAD in 'a', although the tip of the"
+            f" source does not. In the source checkout, run git rebase {target}, verify"
+            " again and retry the landing."
         ]
+        assert report["conflicts"] == ["a"]
     assert git(root, "rev-parse", "HEAD") == target
+
+
+def test_a_plan_leaves_out_what_is_before_its_base_and_needs_no_checkout(
+    root: Path, tmp_path: Path
+) -> None:
+    left_out = commit(task(root), "b", "held back")
+    commit(task(root), "d", "feature")
+    clash = commit(task(root), "a", "for a moment")
+    source = commit(task(root), "a", "initial")
+    target = commit(root, "c", "local")
+    # Nothing but objects is asked for, and nothing but objects is written.
+    pool = tmp_path / "pool.git"
+    git(root, "init", "-q", "--bare", str(pool))
+    (pool / "objects/info/alternates").write_text(f"{root / '.git/objects'}\n")
+    git(pool, "config", "user.email", "user@example.org")
+    git(pool, "config", "user.name", "Writer")
+
+    everything = land.plan(pool, target, source)
+    assert everything.files == ["b", "d"] and len(everything.commits) == 4
+    comes = land.plan(pool, target, source, base=left_out)
+    assert (comes.fork, comes.base, comes.behind) == (left_out, left_out, 1)
+    assert comes.changes == comes.files == ["d"] and comes.landed is None
+    tip, tree = land.prepare(pool, comes)
+    assert tree == comes.tree
+    assert git(pool, "ls-tree", "--name-only", tip).split() == ["a", "c", "d"]
+    said = git(pool, "log", "--reverse", "--format=%s", f"{target}..{tip}")
+    assert said.splitlines() == ["d feature", "a for a moment", "a initial"]
+    # The result can be the target of the next one. "d" is there and is not added again.
+    more = land.plan(pool, tip, source)
+    assert more.changes == ["b"] and more.there == [everything.commits[1][0]]
+    assert git(pool, "for-each-ref") == "" and git(root, "rev-parse", "main") == target
+
+    with pytest.raises(land.Refused) as refused:
+        land.plan(pool, target, source, base=target)
+    assert refused.value.code == "invalid_base"
+    other = commit(root, "a", "local")
+    stops = land.plan(pool, other, source, base=left_out)
+    assert (stops.clashing, stops.conflicts) == (clash, ["a"])
+    with pytest.raises(HarnessError) as unprepared:
+        land.prepare(pool, stops)
+    assert unprepared.value.code == "land_not_mergeable"
 
 
 def test_a_landed_migration_is_not_chained_again(
