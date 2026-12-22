@@ -5,8 +5,16 @@ import itertools
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import Generator
+
+# The guard below calls these by their own names, and nothing that looks them up in `os` again, as
+# `os.path.realpath` does. A test that replaces one of them there, to count or to break the calls of
+# the code under test, neither sees the guard nor blinds it.
+from os import PathLike, fspath, getcwd, lstat, readlink
+from os.path import normpath
 from pathlib import Path
+from stat import S_ISDIR, S_ISLNK
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -20,60 +28,221 @@ CACHES = {
 }
 
 
-def _folder(variable: str, default: str) -> Path:
-    return Path(os.environ.get(variable) or HOME / default)
+def _folders(variable: str, default: str) -> tuple[Path, ...]:
+    """The usual folder, and the one that the shell of this run names instead."""
+    named = os.environ.get(variable)
+    return (HOME / default, *([Path(named)] if named else []))
 
 
-_CACHE = _folder("XDG_CACHE_HOME", ".cache")
-_T3 = _folder("T3CODE_HOME", ".t3")
+_CACHE = _folders("XDG_CACHE_HOME", ".cache")[-1]
+_STATE = [
+    *(
+        folder / "agent-harness"
+        for folder in _folders("XDG_STATE_HOME", ".local/state")
+    ),
+    *(folder / "agent-harness" for folder in _folders("XDG_CONFIG_HOME", ".config")),
+    *(folder / "agent-harness" for folder in _folders("XDG_DATA_HOME", ".local/share")),
+    *(
+        home / part
+        for home in _folders("T3CODE_HOME", ".t3")
+        for part in ("userdata", "caches")
+    ),
+]
+# As written and with every link followed, so that neither way in is missed.
 MACHINE = tuple(
-    str(folder)
-    for folder in (
-        _folder("XDG_STATE_HOME", ".local/state") / "agent-harness",
-        _folder("XDG_CONFIG_HOME", ".config") / "agent-harness",
-        _folder("XDG_DATA_HOME", ".local/share") / "agent-harness",
-        _T3 / "userdata",
-        _T3 / "caches",
-    )
+    {
+        f(folder) + os.sep
+        for folder in _STATE
+        for f in (os.path.abspath, os.path.realpath)
+    }
 )
-_WATCHED = {
-    "open",
-    "sqlite3.connect",
-    "os.listdir",
-    "os.scandir",
-    "os.mkdir",
-    "os.rename",
-    "os.remove",
+# Which arguments are paths, each with the argument that holds the folder it is relative to.
+# `open` does not tell that folder, so a file opened below an open folder is not seen.
+_WATCHED: dict[str, tuple[tuple[int, int | None], ...]] = {
+    **dict.fromkeys(
+        ("open", "sqlite3.connect", "os.listdir", "os.scandir", "os.chdir"),
+        ((0, None),),
+    ),
+    **dict.fromkeys(
+        ("os.truncate", "os.setxattr", "os.removexattr", "os.getxattr", "os.listxattr"),
+        ((0, None),),
+    ),
+    "os.mkdir": ((0, 2),),
+    "os.rmdir": ((0, 1),),
+    "os.remove": ((0, 1),),
+    "os.chmod": ((0, 2),),
+    "os.chown": ((0, 3),),
+    "os.utime": ((0, 3),),
+    "os.rename": ((0, 2), (1, 3)),
+    "os.link": ((0, 2), (1, 3)),
+    # What a link points to is only text. Whoever follows it is seen then.
+    "os.symlink": ((1, 2),),
 }
+_ENCODING = (sys.getfilesystemencoding(), sys.getfilesystemencodeerrors())
 _reached: list[str] = []
+_folders_seen: dict[str, str] = {}
 
 
-def _path(value: object) -> str:
-    if isinstance(value, os.PathLike):
-        value = os.fspath(value)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+def _path(value: object, folder: object) -> str:
+    """The absolute path that a call names, as it is written, or nothing if it names none."""
+    if isinstance(value, PathLike):
+        value = fspath(value)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
     if isinstance(value, bytes):
-        value = os.fsdecode(value)
-    if not isinstance(value, str):
+        value = value.decode(*_ENCODING)
+    if not isinstance(value, str) or not value:
         return ""
-    return unquote(urlsplit(value).path) if value.startswith("file:") else value
+    if value.startswith("file:"):
+        value = unquote(urlsplit(value).path)
+    if value.startswith("/"):
+        return value
+    if isinstance(folder, int) and folder >= 0:
+        return f"/proc/self/fd/{folder}/{value}"
+    try:
+        return f"{getcwd()}/{value}"
+    except OSError:
+        return ""  # the folder is gone, and the call finds nothing either
+
+
+def _leads_to(path: str, left: list[None]) -> str:
+    """Where a path leads with every link followed. `left` has one item for each link that may still be followed.
+
+    Almost every file is opened in a folder that was looked at before, so folders are remembered. One can turn
+    into a link only after `os.symlink` or `os.rename`, and then all of them are forgotten."""
+    if (known := _folders_seen.get(path)) is not None or not path:
+        return known or ""
+    above, _, name = path.rpartition("/")
+    folder = _leads_to(above, left)
+    if name in ("", "."):
+        return folder
+    if name == "..":
+        return folder.rpartition("/")[0]
+    real = f"{folder}/{name}"
+    try:
+        mode = lstat(real).st_mode
+        if S_ISLNK(mode):
+            if not left:
+                return real  # a circle, which the call refuses as well
+            left.pop()
+            target = readlink(real)
+            return _leads_to(
+                target if target.startswith("/") else f"{folder}/{target}", left
+            )
+    except OSError, ValueError:
+        return real  # it does not exist, or not yet
+    # What stands behind the number of an open file changes from one moment to the next.
+    if S_ISDIR(mode) and not real.startswith("/proc/"):
+        _folders_seen[path] = real
+    return real
 
 
 def _keep_out(event: str, args: tuple[object, ...]) -> None:
     """Refuse before the call, so that even a test that does this leaves no trace."""
-    if event not in _WATCHED:
+    watched = _WATCHED.get(event)
+    if watched is None:
         return
-    for name in map(_path, args[:2]):
-        if name.startswith(MACHINE):
-            _reached.append(name)
-            raise PermissionError(f"a test reached for {name}")
+    if event in ("os.symlink", "os.rename") or len(_folders_seen) > 50_000:
+        _folders_seen.clear()
+    for at, base in watched:
+        name = _path(args[at], args[base] if base is not None else None)
+        if not name:
+            continue
+        # As it is written too: a link on the way may lead out of the folder again.
+        for path in (normpath(name), _leads_to(name, [None] * 40)):
+            if f"{path}/".startswith(MACHINE):
+                _reached.append(path)
+                raise PermissionError(f"a test reached for {path}")
+
+
+def _fail_if_reached() -> None:
+    if not _reached:
+        return
+    path = _reached[0]
+    _reached.clear()
+    pytest.fail(
+        f"this test reached for {path}, which belongs to the machine it runs on. "
+        "Give the code under test a folder of the test's own.",
+        pytrace=False,
+    )
+
+
+def _leave_the_home_of_this_machine(home: Path) -> None:
+    for key in tuple(os.environ):
+        if key == "T3CODE_HOME" or (
+            key.startswith("XDG_") and key not in ("XDG_RUNTIME_DIR", "XDG_DATA_DIRS")
+        ):
+            del os.environ[key]
+    for key, folder in CACHES.items():
+        os.environ.setdefault(key, str(_CACHE / folder))
+    os.environ["HOME"] = str(home)
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    # Before any test file is imported, because importing one runs its code.
+    shell = dict(os.environ)
+    home = tempfile.TemporaryDirectory(prefix="harness-tests-")
+
+    def restore() -> None:
+        os.environ.clear()
+        os.environ.update(shell)
+        home.cleanup()
+
+    config.add_cleanup(restore)
+    _leave_the_home_of_this_machine(Path(home.name))
     sys.addaudithook(_keep_out)
     config.addinivalue_line(
         "markers",
         "ambient_agent_identity: explicitly use the test runner's real agent identity",
     )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(
+    collector: pytest.Collector,
+) -> Generator[None, pytest.CollectReport, pytest.CollectReport]:
+    report = yield
+    try:
+        _fail_if_reached()
+    except pytest.fail.Exception as exc:
+        report.outcome = "failed"
+        report.longrepr = str(exc)
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup() -> Generator[None]:
+    try:
+        return (yield)
+    finally:
+        _fail_if_reached()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call() -> Generator[None]:
+    try:
+        return (yield)
+    finally:
+        _fail_if_reached()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown() -> Generator[None]:
+    try:
+        return (yield)
+    finally:
+        _fail_if_reached()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionfinish(session: pytest.Session) -> Generator[None]:
+    """Nothing is left to report a refusal after the last test, so the run itself fails."""
+    try:
+        return (yield)
+    finally:
+        try:
+            _fail_if_reached()
+        except pytest.fail.Exception as exc:
+            session.config.get_terminal_writer().line(f"\n{exc}", red=True)
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 _count = itertools.count()
@@ -82,34 +251,23 @@ _count = itertools.count()
 @pytest.fixture(autouse=True)
 def no_state_of_this_machine(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> Generator[None]:
+) -> None:
     """Every test starts with an empty home of its own, and keeps out of the machine's.
 
     `HOME` moves and the `XDG_*` folders and `T3CODE_HOME` are unset, so a test that then
     sets any one of them gets what it expects, whatever the shell had set. A process that a
     test starts inherits this. If the test process itself still reaches for the harness's or
-    T3's real files, by an absolute path or the password database, the call is refused and
-    the test fails with one line, also when the code under test hides the refusal.
+    T3's real files, by an absolute or relative path, a link or the password database, the
+    call is refused and the test fails with one line, also when the code under test hides
+    the refusal. The same holds while the test files are imported and after the last test.
+
+    This finds mistakes. It is no wall: a process that a test starts is not watched, Python
+    does not tell when a file's status is read, and `open` does not tell which open folder a
+    name is relative to.
     """
     home = tmp_path_factory.getbasetemp() / "homes" / str(next(_count))
     home.mkdir(parents=True)
-    for key in tuple(os.environ):
-        if key == "T3CODE_HOME" or (
-            key.startswith("XDG_") and key not in ("XDG_RUNTIME_DIR", "XDG_DATA_DIRS")
-        ):
-            monkeypatch.delenv(key)
-    for key, folder in CACHES.items():
-        if key not in os.environ:
-            monkeypatch.setenv(key, str(_CACHE / folder))
     monkeypatch.setenv("HOME", str(home))
-    _reached.clear()
-    yield
-    if _reached:
-        pytest.fail(
-            f"this test reached for {_reached[0]}, which belongs to the machine it runs on. "
-            "Give the code under test a folder of the test's own.",
-            pytrace=False,
-        )
 
 
 @pytest.fixture(autouse=True)
