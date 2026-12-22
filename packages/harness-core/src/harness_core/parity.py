@@ -497,8 +497,8 @@ def resolve_line(
     return None, "missing"
 
 
-def deletion_base(ws: Path, repo: Path) -> str | None:
-    """Use HEAD without a line. None means a line exists but has no unique fork."""
+def deletion_base(ws: Path, repo: Path) -> tuple[str | None, str]:
+    """Return the comparison tree and any configured line missing locally."""
     root = radar.canonical_workspace(repo)
     refs, upstreams = ref_inventory(root)
     checkout = worktrees(root)[0]
@@ -508,13 +508,13 @@ def deletion_base(ws: Path, repo: Path) -> str | None:
     if not target:
         # Without a line, only a linked checkout has a separate integration HEAD.
         if override or root == repo:
-            return "HEAD"
+            return "HEAD", override
         target = checkout.get("HEAD")
     if not target:
-        return "HEAD"
+        return "HEAD", ""
     bases = read(repo, "merge-base", "--all", "HEAD", target, missing=True)
     candidates = [oid(os.fsdecode(value)) for value in bases.splitlines()]
-    return candidates[0] if len(candidates) == 1 else None
+    return (candidates[0] if len(candidates) == 1 else None), ""
 
 
 def dirty_entries(

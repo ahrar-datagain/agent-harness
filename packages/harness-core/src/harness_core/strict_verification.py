@@ -57,8 +57,14 @@ def classify_missing(
             try:
                 args: list[str] = []
                 if not status.unborn:
-                    base = parity.deletion_base(ws, repo)
-                    if base is None:
+                    base, missing_line = parity.deletion_base(ws, repo)
+                    if missing_line:
+                        message = (
+                            f"The configured landing line {missing_line!r} is missing locally. "
+                            "A committed deletion cannot be confirmed."
+                        )
+                        fix = "Check the path and the configured line, then refresh the local ref."
+                    elif base is None:
                         message = (
                             "The branch and its landing line do not have exactly one common ancestor. "
                             "A committed deletion cannot be confirmed."

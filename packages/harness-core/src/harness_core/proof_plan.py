@@ -35,12 +35,49 @@ UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
 NO_TESTS = "no_executed_tests"
 _RUNNERS = (verify_plan.PYTEST, verify_plan.NODE)
+_SETTINGS_VERSION = "verify-settings-v1:"
 
 
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
     ).hexdigest()
+
+
+def _settings_digest(policy: verify_policy.VerifyPolicy) -> str:
+    # Idle limits cannot change which tests and command a finished run required.
+    return _SETTINGS_VERSION + _digest(
+        (
+            _SETTINGS_VERSION,
+            policy.mappings,
+            policy.commands,
+            getattr(policy, "isolate_tests", False),
+        )
+    )
+
+
+def settings_issue(ws: Path) -> str:
+    """Only tracked edits add a condition beyond the checkout's normal inventory."""
+    location = workspace_policy.location(ws)
+    for root in location.roots:
+        if not (root / ".git").exists():
+            continue
+        try:
+            status = parity.read(
+                root,
+                "status",
+                "--porcelain",
+                "-z",
+                "--no-renames",
+                "--untracked-files=no",
+                "--",
+                ".harness.toml",
+            )
+        except HarnessError:
+            return "unknown"
+        if status:
+            return "modified"
+    return ""
 
 
 def _names(python: list[str], node: list[str]) -> set[str]:
@@ -218,6 +255,17 @@ def explain(
         rerun += " in the source checkout"
     rerun += "."
     if reason == LOCAL:
+        settings = plan.get("settings_issue")
+        if settings == "modified":
+            return (
+                "The owning workspace has uncommitted changes to .harness.toml. "
+                f"This run cannot prove the exact tree. Affected paths include {names}."
+            )
+        if settings == "unknown":
+            return (
+                "Git could not confirm clean settings in the owning workspace. "
+                f"This run cannot prove the exact tree. Affected paths include {names}."
+            )
         return (
             "The tests ran with uncommitted files or incomplete information about them. "
             "There is no run on the exact tree in this proof."
@@ -231,8 +279,8 @@ def explain(
         return f"{detail or GIT_DETAIL} Affected paths include {names}. {rerun}"
     if reason == POLICY_DIRTY:
         return (
-            "The required test plan changed. The effective .harness.toml has uncommitted changes. "
-            f"Commit or revert that file in the settings checkout first. {rerun}"
+            "The required plan and verification settings changed. "
+            f"Commit or revert the edit to .harness.toml in the owning workspace. {rerun}"
         )
     if reason == UNBOUND:
         if plan.get("scope") == "plain":
@@ -253,7 +301,10 @@ def explain(
         failed = row.get("failed_later") or row.get("receipt_id")
         return f"The latest check of the same paths and tree failed ({failed}). Fix the failure. {rerun}"
     if reason == CHANGED:
-        return f"The required tests or runner changed for {names}. {rerun}"
+        return (
+            f"The required tests or runner changed for {names}. "
+            f"Check the mappings and command in the owning workspace's .harness.toml. {rerun}"
+        )
     if reason == "proof_stale":
         return f"The proof expired or its timestamp is in the future. Check the clock. {rerun}"
     if reason == NO_TESTS:
@@ -346,6 +397,7 @@ def record(
     final: dict[Path, list[verify_plan.Plan]],
     *,
     check_deletions: bool,
+    settings: str,
 ) -> Row:
     """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
@@ -427,6 +479,8 @@ def record(
             "batch_failed": batch_failed,
             **_sample(unbound),
         }
+    if settings:
+        outside.add(".harness.toml")
     if detail:
         scope = "unknown"
     elif reuse_error:
@@ -438,10 +492,19 @@ def record(
         )
     elif outside:
         scope = "local"
-        detail = "uncommitted files present during the run"
+        detail = (
+            "settings status unavailable"
+            if settings == "unknown"
+            else "uncommitted files present during the run"
+        )
+    sample = _sample(outside | movement)
+    if settings and ".harness.toml" not in sample["paths"]:
+        sample["paths"][-1] = ".harness.toml"
     return {
         "version": 1,
         "scope": scope,
+        "settings_digest": _settings_digest(policy),
+        "settings_issue": settings,
         "members": members,
         "detail": detail,
         "surroundings": _digest(
@@ -451,7 +514,7 @@ def record(
                 for p in batch
             ]
         ),
-        **_sample(outside | movement),
+        **sample,
     }
 
 
@@ -677,25 +740,6 @@ def _check(
     return "" if row["proof_plan"]["scope"] == "tree" else LOCAL
 
 
-def _changed_reason(ws: Path) -> str:
-    """Check the owning settings file once, only when a plan actually differs."""
-    location = workspace_policy.location(ws)
-    roots = (location.path.parent,) if location.path else location.roots
-    for root in roots:
-        if (root / ".git").exists() and parity.read(
-            root,
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            "--ignored=matching",
-            "--",
-            ".harness.toml",
-        ):
-            return POLICY_DIRTY
-    return CHANGED
-
-
 def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
     if not asks:
         return {}
@@ -746,12 +790,17 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
         except KeyError, ValueError, TypeError, IndexError, AttributeError:
             results[key] = UNBOUND
     if CHANGED in results.values():
-        try:
-            changed = _changed_reason(ws)
-        except HarnessError:
-            changed = GIT_UNAVAILABLE
-        return {
-            key: changed if reason == CHANGED else reason
-            for key, reason in results.items()
-        }
+        current = _settings_digest(policy)
+        changed = [
+            key
+            for key, (row, _) in pending.items()
+            if results[key] == CHANGED
+            and isinstance(previous := _plan(row).get("settings_digest"), str)
+            and previous.startswith(_SETTINGS_VERSION)
+            and len(previous) == len(current)
+            and OID.fullmatch(previous.removeprefix(_SETTINGS_VERSION))
+            and previous != current
+        ]
+        if changed and settings_issue(ws) == "modified":
+            results.update(dict.fromkeys(changed, POLICY_DIRTY))
     return results

@@ -748,6 +748,8 @@ def run_verify_changed(argv: Sequence[str]) -> int:
                 "  The verification result stands, but it cannot prove this tree. "
                 + proof["message"]
             )
+        elif proof and proof["grade"] == "surroundings":
+            print("  " + proof["message"])
         _print_comparison(report)
         for hit in report["leak_hits"]:
             print(

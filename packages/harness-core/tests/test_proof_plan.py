@@ -86,11 +86,11 @@ def test_relevant_policy_and_command_only(repo: Path) -> None:
     policy.write_text('[verify.mappings]\n"elsewhere.py" = ["other.py"]\n')
     assert _reason(repo, row) == ""
     policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
-    assert _reason(repo, row) == "proof_policy_dirty"
+    assert _reason(repo, row) == "test_plan_changed"
     policy.write_text(
         '[verify.commands."."]\npytest = [".venv/bin/python", "-m", "pytest", "-x"]\n'
     )
-    assert _reason(repo, row) == "proof_policy_dirty"
+    assert _reason(repo, row) == "test_plan_changed"
 
 
 @pytest.mark.parametrize("filename", ["test_service.py", "conftest.py", "pytest.ini"])
@@ -739,14 +739,16 @@ def test_branch_explains_which_settings_or_paths_to_fix(repo: Path) -> None:
     git(repo, "switch", "-q", "main")
     policy = repo / ".harness.toml"
     policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    untracked = preview()
+    assert untracked["code"] == "test_plan_changed"
+    assert "commit or revert" not in untracked["message"].lower()
+    git(repo, "add", "--", policy.name)
     dirty = preview()
     assert dirty["code"] == "proof_policy_dirty" and dirty["paths"] == [policy.name]
     assert (
         "commit or revert" in dirty["message"].lower()
         and policy.name in dirty["message"]
     )
-    git(repo, "add", "--", policy.name)
-    assert preview()["code"] == "proof_policy_dirty"
     git(repo, "commit", "-qm", "different plan")
     changed = preview()
     assert changed["code"] == "test_plan_changed"
@@ -812,3 +814,199 @@ def test_failed_clean_filter_describes_the_batch(repo: Path) -> None:
     assert "batch" in info["message"] and "clean filter" in info["message"]
     assert "test_service.py" not in info["paths"]
     assert info["path_count"] == 5 and "and 2 more" in info["message"]
+
+
+def _linked_checkout(repo: Path, target: Path) -> None:
+    git(repo, "worktree", "add", "-qb", "feature", str(target))
+    (target / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (target / "service.py").write_text("value = 1  # feature\n")
+    git(target, "commit", "-qm", "change", "--", "service.py")
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_linked_verification_reports_dirty_owner_on_run_hit_and_landing(
+    repo: Path, capsys: pytest.CaptureFixture[str], staged: bool
+) -> None:
+    import harness_cli
+    from harness_core import land
+
+    policy = repo / ".harness.toml"
+    policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    (repo / "other.py").write_text("def test_other():\n    assert False\n")
+    git(repo, "add", "--", policy.name, "other.py")
+    git(repo, "commit", "-qm", "require failing test")
+    linked = repo.parent / "linked"
+    _linked_checkout(repo, linked)
+    args = ["verify", "--workspace", str(linked), "service.py"]
+    assert harness_cli.main(args) == 3
+    assert "other.py" in capsys.readouterr().out
+    policy.write_text("[verify]\n")
+    if staged:
+        git(repo, "add", "--", policy.name)
+    assert git(linked, "status", "--porcelain") == b""
+    for cached in (False, True):
+        assert harness_cli.main(args) == 0
+        output = capsys.readouterr().out
+        assert ("[receipt cached]" in output) == cached
+        assert ".harness.toml" in output and "owning workspace" in output
+    assert harness_cli.main([*args, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    proof = report["verification_proof"]
+    assert proof["grade"] == "surroundings" and proof["paths"] == [policy.name]
+    assert _reason(repo, report["receipt"]) == "proof_surroundings_local"
+    landed = land.land_branch(
+        paths.resolve(),
+        repo,
+        radar.current_actor(),
+        "feature",
+        into_ref="main",
+        run_tests=True,
+    )
+    assert landed["verdict"] == "READY", landed["reasons"]
+    assert landed["verification_proof"]["grade"] == "surroundings"
+    assert policy.name in str(landed["warnings"])
+    git(repo, "commit", "-qm", "record settings", "--", policy.name)
+    assert _reason(repo, report["receipt"]) == "proof_surroundings_local"
+    assert _reason(repo, _run(linked)) == ""
+
+
+def test_plain_workspace_settings_record_the_effective_values(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    root = repo.parent
+    _init(root / "second")
+    (root / "t3.json").write_text("{}")
+    policy = root / ".harness.toml"
+    rules = [
+        '"repo/service.py" = ["repo/other.py"]',
+        '"second/service.py" = ["second/other.py"]',
+    ]
+    policy.write_text("[verify.mappings]\n" + "\n".join(rules))
+    row = _run(root, "repo/service.py")
+    proof = proof_plan.describe(_reason(root, row), row)
+    assert proof["grade"] == "exact_tree"
+    digest = row["proof_plan"]["settings_digest"]
+    assert digest.startswith("verify-settings-v1:")
+    policy.write_text("# reordered\n[verify.mappings]\n" + "\n".join(reversed(rules)))
+    assert _run(root, "repo/service.py")["proof_plan"]["settings_digest"] == digest
+    assert str(root) not in json.dumps(row["proof_plan"])
+
+
+def test_untracked_settings_in_another_checkout_keep_original_grade(repo: Path) -> None:
+    linked = repo.parent / "linked"
+    _linked_checkout(repo, linked)
+    (repo / ".harness.toml").write_text(
+        '[verify.mappings]\n"service.py" = ["other.py"]\n'
+    )
+    original, other = _run(repo), _run(linked)
+    assert _reason(repo, original) == "proof_surroundings_local"
+    assert _reason(repo, other) == ""
+    assert (
+        original["proof_plan"]["settings_digest"]
+        == other["proof_plan"]["settings_digest"]
+    )
+
+
+@pytest.mark.parametrize("state", ["untracked", "ignored", "tracked"])
+def test_settings_diagnosis_is_per_receipt(
+    repo: Path, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copy import deepcopy
+
+    from harness_core import parity, proof_plan
+
+    policy = repo / ".harness.toml"
+    policy.write_text("[verify]\n")
+    if state == "tracked":
+        git(repo, "add", "--", policy.name)
+        git(repo, "commit", "-qm", "tracked")
+    if state == "ignored":
+        with (repo / ".git/info/exclude").open("a") as stream:
+            stream.write(policy.name + "\n")
+    original = _run(repo)
+    plan = original["proof_plan"]
+    assert plan["scope"] == ("local" if state == "untracked" else "tree")
+    obsolete = deepcopy(original)
+    obsolete["proof_plan"]["members"][0]["plan"] = "previous protocol"
+    if state == "tracked":
+        policy.write_text("[verify]\ntest_idle_seconds = 875\n")
+    assert _reason(repo, obsolete) == "test_plan_changed"
+    policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    recent = _run(repo)
+    assert _reason(repo, recent) == (
+        "" if state == "ignored" else "proof_surroundings_local"
+    )
+    assert plan["settings_digest"] != recent["proof_plan"]["settings_digest"]
+    legacy = deepcopy(original)
+    del legacy["proof_plan"]["settings_digest"]
+    assert _reason(repo, legacy) == "test_plan_changed"
+    legacy["proof_plan"]["settings_digest"] = "verify-settings-v0:" + "0" * 64
+    assert _reason(repo, legacy) == "test_plan_changed"
+    current = deepcopy(recent)
+    current["proof_plan"]["members"][0]["plan"] = "previous protocol"
+    expected = "proof_policy_dirty" if state == "tracked" else "test_plan_changed"
+    reason = _reason(repo, original)
+    assert reason == expected
+    advice = proof_plan.explain(reason, original)
+    assert ("commit or revert" in advice.lower()) == (state == "tracked")
+    assert ".harness.toml" in advice and "--no-cache" in advice
+    read = parity.read
+    calls: list[str] = []
+
+    def spy(root: Path, *args: str, **kwargs: Any) -> bytes:
+        calls.append(args[0])
+        return read(root, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", spy)
+    for count in (1, 1000):
+        calls.clear()
+        asks = [
+            (dict(original if n % 2 == 0 else current, receipt_id=str(n)), True)
+            for n in range(count)
+        ]
+        results = verify.proof_refusals(repo, asks)
+        assert results == {
+            (str(n), True): expected if n % 2 == 0 else "test_plan_changed"
+            for n in range(count)
+        }
+        assert calls == ["cat-file", "status"]
+
+
+def test_member_branch_advice_names_the_working_checkout_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import land
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    ws, task = tmp_path / "group", tmp_path / "task"
+    ws.mkdir()
+    task.mkdir()
+    for name in ("alpha", "beta"):
+        _init(ws / name)
+        _linked_checkout(ws / name, task / name)
+
+    def preview(source: str):
+        return land.land_branch(
+            paths.resolve(),
+            ws,
+            radar.current_actor(),
+            source,
+            repo_rel="alpha",
+            into_ref="main",
+            run_tests=True,
+        )
+
+    for code in ("proof_missing", "proof_other_targets"):
+        if code == "proof_other_targets":
+            _run(task, "alpha/service.py")
+        result = preview("feature")
+        assert result["verdict"] == "BLOCKED"
+        info = result["verification_proof"]
+        assert info["code"] == code
+        assert info["message"] in " ".join(result["reasons"])
+        assert "task checkout" in info["message"] and "--run-tests" in info["message"]
+        assert "harness verify" not in info["message"]
+    ready = preview(str(task))
+    assert ready["verdict"] == "READY", ready["reasons"]
+    assert ready["receipt"]["run_tests"]

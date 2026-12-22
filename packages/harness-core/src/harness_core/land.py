@@ -1114,6 +1114,15 @@ def land_branch(
                     targets=changed_files,
                     command="harness verify --no-cache",
                 )
+            if repo != ws and verification_proof["code"] in (
+                "proof_missing",
+                "proof_other_targets",
+            ):
+                verification_proof["message"] = (
+                    "A branch name cannot match the workspace receipt for this member. "
+                    "Run harness land --run-tests with the path to the clean task checkout "
+                    "as the source and keep the same --repo selection."
+                )
             missing_tests_error = (
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
                 f"with executed tests covering {len(changed_files)} changed file(s) for "

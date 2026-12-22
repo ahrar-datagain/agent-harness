@@ -942,3 +942,27 @@ def test_strict_describes_what_the_test_file_result_proves(
         note = capsys.readouterr().out
     assert "test file ran and passed" in note
     assert "does not show that the test called the changed code" in note
+
+
+def test_absent_configured_line_is_named_on_refusal(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".harness.toml").write_text('[parity]\nline = "origin/absent"\n')
+    (repo / "gone.py").touch()
+    (repo / "unstaged.py").touch()
+    git(repo, "add", "--", "gone.py", "unstaged.py", ".harness.toml")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "rm", "-q", "--", "gone.py")
+    git(repo, "commit", "-qm", "removed")
+    (repo / "unstaged.py").unlink()
+    result = _invoke(capsys, repo, "land-check", "--strict", "gone.py", expected=3)
+    (issue,) = result["actionable_failures"]
+    assert issue["rule"] == "strict.missing_target"
+    assert "origin/absent" in issue["message"]
+    assert _invoke(capsys, repo, "land-check", "--strict", "unstaged.py", expected=0)[
+        "ok"
+    ]
