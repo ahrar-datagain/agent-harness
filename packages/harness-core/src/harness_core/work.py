@@ -253,6 +253,7 @@ CREATE TABLE IF NOT EXISTS work_items(
   files_json TEXT NOT NULL DEFAULT '[]',
   scope_json TEXT NOT NULL DEFAULT '{}',
   landed_on_json TEXT NOT NULL DEFAULT '{}',
+  judged_version INTEGER NOT NULL DEFAULT 0,
   last_receipt_id TEXT NOT NULL DEFAULT '',
   last_tree_sha TEXT NOT NULL DEFAULT '',
   last_review_ref TEXT NOT NULL DEFAULT '',
@@ -403,6 +404,21 @@ CREATE INDEX IF NOT EXISTS work_events_lifecycle ON work_events(work_id, id DESC
 """
 
 
+# The mark of a workspace whose settings require a deployment before an item closes.
+_DEPLOYMENT_REQUIRED: Final = "deployment_required"
+# What every program that writes to this store keeps to, whatever version it is
+# (`receipts.RULES`). Where a deployment is required, an item is closed as done or landed
+# only by a write that says it was judged: it sets `judged_version` to the version it
+# makes. A version that does not know the requirement does not set it. Its close fails,
+# and the item stays open.
+RULES: Final = {
+    "work_items_close_judged": f"""BEFORE UPDATE OF status ON work_items
+      WHEN NEW.status IN ('done','landed') AND NEW.judged_version != NEW.version
+        AND EXISTS (SELECT 1 FROM meta WHERE key='{_DEPLOYMENT_REQUIRED}')
+      BEGIN SELECT RAISE(ABORT, 'a deployment is required here, and this version of the harness does not ask for it'); END"""
+}
+
+
 def db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
     return config.state / "work" / (radar.workspace_id(workspace) + ".sqlite3")
 
@@ -436,6 +452,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             if "landed_on_json" not in cols:
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN landed_on_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "judged_version" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN judged_version INTEGER NOT NULL DEFAULT 0"
                 )
             if "version" not in cols:
                 conn.execute(
@@ -485,6 +505,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 )
             # Remove legacy non-partial `work_items_synced` index so SQLite always seeks `work_items_pending_queue`.
             conn.execute("DROP INDEX IF EXISTS work_items_synced")
+            receipts.put_rules_in(conn, RULES)
             try:
                 os.chmod(path, 0o600)
             except OSError:
@@ -505,7 +526,22 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
 
 def drop_store_rules(config: paths.HarnessPaths, workspace: Path) -> list[str]:
     """Take the rules out of this workspace's stores before it goes back to an older version."""
-    return receipts.drop_store_rules(config, workspace)
+    dropped = receipts.drop_store_rules(config, workspace)
+    if db_path(config, workspace).is_file():
+        with open_db(config, workspace, write=True) as conn:
+            dropped += receipts.take_rules_out(conn, RULES)
+    return dropped
+
+
+def _mark_required(conn: sqlite3.Connection, required: bool) -> None:
+    """Keep in the store whether this workspace's settings require a deployment (`RULES`)."""
+    if required:
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?, '1') ON CONFLICT(key) DO NOTHING",
+            (_DEPLOYMENT_REQUIRED,),
+        )
+    else:
+        conn.execute("DELETE FROM meta WHERE key=?", (_DEPLOYMENT_REQUIRED,))
 
 
 def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
@@ -3214,6 +3250,7 @@ def submit_work(
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
     subject = close_subject(ws, all_scope_paths, only_here=True)
     absent = receipts.repositories_not_here(ws, all_scope_paths)
+    required = ui_proof.deployments_required(ws, purpose="inspect")
     pending = deployment_pending(
         ui_proof.deployments_asked(
             ws, subject.trees, purpose="inspect", landed_on=item["landed_on"]
@@ -3333,6 +3370,8 @@ def submit_work(
     model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
+        if required:
+            _mark_required(conn, True)
         live, files, scope = _extend_scope(conn, item["id"], submitted, binding)
         cur_pending = live["pending_sync"]
         if new_pending_op is not None:
@@ -3489,6 +3528,7 @@ def await_deployment(
         # have closed it since the landing was judged. It stays closed.
         _refuse_closed(item)
         _record_other_thread(conn, item["id"], actor, "land", True, ts)
+        _mark_required(conn, True)
         conn.execute(
             "UPDATE work_items SET status='awaiting_deployment', certified=0,"
             " landed_on_json=?, version=version+1, updated_at=? WHERE id=?",
@@ -3562,8 +3602,8 @@ def _take_back_close(
             return
         conn.execute(
             "UPDATE work_items SET status=?, certified=?, landed_sha=?,"
-            " pending_sync_json=?, synced=?, version=version+1, updated_at=?"
-            " WHERE id=?",
+            " pending_sync_json=?, synced=?, version=version+1,"
+            " judged_version=version+1, updated_at=? WHERE id=?",
             (
                 item["status"],
                 int(item["certified_cached"]),
@@ -3614,6 +3654,8 @@ def land_work(
     Where it is None the commit is looked for by its ID. `on_screen` is handed to the decision
     as it is: see `FOR_THE_SCREEN`.
     """
+    from harness_core import ui_proof
+
     actor = _identified(actor)
     ws = workspace.resolve()
     workspace_policy.validate(ws, purpose="environment")
@@ -3796,6 +3838,8 @@ def land_work(
         # A call made below and sent again by `work sync` is one call for Colophon.
         **({"idempotency_key": idem} if send_now else {}),
     }
+    # Read strictly, so settings that require nothing any more take the mark away.
+    required = ui_proof.deployments_required(ws, purpose="land")
     # The close is written first, and only for the version that was judged. The ticket
     # call is in the item's queue from then on. It is made, and the claims are released,
     # only after that: a close that lost a race has done nothing.
@@ -3807,6 +3851,7 @@ def land_work(
         ).fetchone()
         if live_row is None:
             raise changed
+        _mark_required(conn, required)
         conn.execute(
             """UPDATE work_items
                SET status=?,
@@ -3815,6 +3860,7 @@ def land_work(
                    pending_sync_json=?,
                    synced=0,
                    version=version + 1,
+                   judged_version=version + 1,
                    updated_at=?
                WHERE id=?""",
             (

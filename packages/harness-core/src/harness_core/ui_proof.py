@@ -626,6 +626,12 @@ def resolve_environment(
     )
 
 
+def deployments_required(workspace: Path, *, purpose: workspace_policy.Purpose) -> bool:
+    """Whether the settings require a deployment for any line of any repository here."""
+    profiles = workspace_policy.landing_profiles(workspace, purpose=purpose).values()
+    return any(p.required or any(p.repos.values()) for p in profiles)
+
+
 def policy_at(workspace: Path, environment: str) -> tuple[str, UiPolicy]:
     """The settings a capture in this environment is made and judged by.
 

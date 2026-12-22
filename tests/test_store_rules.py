@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import harness_cli
-from harness_core import paths, radar, receipts
+from harness_core import colophon_tickets, paths, radar, receipts, work
 
 WRITER = radar.Actor("writer", "codex", True)
 FILE = ["app.py"]
@@ -41,6 +41,7 @@ def ws(tmp_path: Path) -> Path:
         ("init", "-q", "-b", "main"),
         ("add", "--", "app.py"),
         ("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "a"),
+        ("update-ref", "refs/remotes/origin/main", "HEAD"),
     ):
         subprocess.run(["git", "-C", str(root), *args], check=True, timeout=60)
     return root
@@ -124,6 +125,98 @@ def test_an_older_version_removes_no_rejection_before_the_pass_it_followed(
             assert [row[0] for row in rows] == left
 
 
+# How the versions before the rules write a close, word for word.
+CLOSE = """UPDATE work_items
+               SET status=?,
+                   certified=?,
+                   landed_sha=CASE WHEN ? != '' THEN ? ELSE landed_sha END,
+                   pending_sync_json=?,
+                   synced=CASE WHEN ? = 1 THEN 0 ELSE synced END,
+                   version=version + 1,
+                   updated_at=?
+               WHERE id=?"""
+REQUIRED = """[land.environments.stage]
+base_url = "https://app.example.org"
+require_deployed_on = ["origin/main"]
+"""
+
+
+def _started(cfg: paths.HarnessPaths, ws: Path) -> str:
+    return work.start_work(
+        cfg, ws, WRITER, title="Item", offline=True, raw_files=FILE, now=1000
+    )["item"]["id"]
+
+
+def _status(cfg: paths.HarnessPaths, ws: Path, wid: str) -> str:
+    item = work.get_contract_spec(cfg, ws, WRITER, work_id=wid)["item"]
+    return str(item["status"])
+
+
+def _older_close(
+    cfg: paths.HarnessPaths, ws: Path, wid: str, status: str = "done"
+) -> None:
+    with closing(sqlite3.connect(work.db_path(cfg, ws))) as db, db:
+        db.execute(CLOSE, (status, 0, "", "", "[]", 0, 1001, wid))
+
+
+def test_an_older_version_closes_no_item_where_a_deployment_is_required(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    (ws / ".harness.toml").write_text(REQUIRED)
+    wid = _started(cfg, ws)
+    work.submit_work(cfg, ws, WRITER, work_id=wid, publish_comment=False)
+    for status in ("done", "landed"):
+        with pytest.raises(sqlite3.IntegrityError, match="a deployment is required"):
+            _older_close(cfg, ws, wid, status)
+    assert _status(cfg, ws, wid) == "submitted"
+    # What claims nothing goes through, and so does all other work.
+    _older_close(cfg, ws, wid, "closed_unverified")
+    assert _status(cfg, ws, wid) == "closed_unverified"
+    with closing(sqlite3.connect(work.db_path(cfg, ws))) as db, db:
+        db.execute("UPDATE work_items SET status='in_progress', version=version+1")
+    # A line that is never deployed asks nothing, and no more does a missing setting:
+    # the next close of this version says so in the store.
+    (ws / ".harness.toml").write_text("")
+    assert work.done_work(cfg, ws, WRITER, work_id=wid)["ok"]
+    _older_close(cfg, ws, wid)
+
+
+def test_an_older_version_closes_as_before_where_nothing_is_required(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    wid = _started(cfg, ws)
+    work.submit_work(cfg, ws, WRITER, work_id=wid, publish_comment=False)
+    _older_close(cfg, ws, wid)
+    assert _status(cfg, ws, wid) == "done"
+
+
+def test_a_closed_item_is_put_back_as_closed_where_a_deployment_is_required(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wid = _started(cfg, ws)
+    assert work.done_work(cfg, ws, WRITER, work_id=wid)["ok"]
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute("UPDATE work_items SET colophon_key='DEMO-1'")
+    (ws / ".harness.toml").write_text(REQUIRED)
+
+    def signed_in(**_: object) -> colophon_tickets.ColophonStatus:
+        return colophon_tickets.ColophonStatus(
+            available=True, authenticated=True, tickets_enabled=True
+        )
+
+    def refused(*_: object, **__: object) -> None:
+        raise colophon_tickets.TicketCallError("colophon_comment_failed", uncut="no")
+
+    monkeypatch.setattr(colophon_tickets, "whoami", signed_in)
+    monkeypatch.setattr(colophon_tickets, "comment_issue", refused)
+    # Closed once more, and Colophon refuses the comment: the item stays what it was.
+    with pytest.raises(colophon_tickets.TicketCallError):
+        work.done_work(
+            cfg, ws, WRITER, work_id=wid, unverified_close=True, unverified_reason="x"
+        )
+    assert _status(cfg, ws, wid) == "done"
+
+
 # Another program on the same store: it is reading when the upgrade is made, and removes
 # what is past its days afterwards.
 OTHER_PROGRAM = f"""
@@ -200,17 +293,18 @@ def test_the_rules_come_out_with_one_command_and_go_in_again_with_the_next_write
     assert "dropped none" in capsys.readouterr().out
     assert not receipts.db_path(cfg, ws).exists()
     _, failed = _pass_then_failure(cfg, ws)
-    store = receipts.db_path(cfg, ws)
-    assert _rules(store) == set(receipts.RULES)
+    _started(cfg, ws)
+    store, items = receipts.db_path(cfg, ws), work.db_path(cfg, ws)
+    assert _rules(store) == set(receipts.RULES) and _rules(items) == set(work.RULES)
     assert harness_cli.main([*take_out, "--land-transition", "done"]) == 2
     assert "takes no other setting" in capsys.readouterr().err
     assert _rules(store) == set(receipts.RULES)
     assert harness_cli.main(take_out) == 0
     said = capsys.readouterr().out
-    assert all(name in said for name in receipts.RULES)
+    assert all(name in said for name in (*receipts.RULES, *work.RULES))
     assert "The next command of this version that writes puts them in again." in said
     # An older version then removes as it always did.
-    assert _rules(store) == set()
+    assert _rules(store) == set() and _rules(items) == set()
     with closing(sqlite3.connect(store)) as db, db:
         db.execute(BY_DAYS[0], (950,))
     assert failed not in _runs(cfg, ws)
