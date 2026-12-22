@@ -22,7 +22,7 @@ import shlex
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -5565,7 +5565,7 @@ def revoke_waiver(
 # with them empty unless its caller says it prints to the person who ran the command
 # (`on_screen`). So whatever stores a decision, packs it, hands it on or sends it
 # carries none of this without having to know of it.
-FOR_THE_SCREEN: Final = ("verification_proof",)
+FOR_THE_SCREEN: Final = ("verification_proof", "rejected_reviews")
 
 
 class LocalRefusal(HarnessError):
@@ -6067,6 +6067,7 @@ def _undecided(
         "unresolved": [],
         "waivers_used": [],
         "verification_proof": {},
+        "rejected_reviews": {},
         "reasons": list(reasons),
     }
 
@@ -6094,15 +6095,10 @@ def without_certification(
 
 
 # harness: commands-about item
-def _review_shortfall(
-    review: receipts.TreeVerdict | None, files: Sequence[str], item: Mapping[str, Any]
-) -> str:
-    """Why no code review evaluates these files, and the command that asks for one."""
+def _ask_for_review(files: Sequence[str], item: Mapping[str, Any]) -> str:
+    """The command that asks for a code review of these files, or how to name some first."""
     if not files:
-        said = (
-            "evaluation_does_not_cover: this item names no files, so no code review can"
-            " be shown to cover it."
-        )
+        said = " This item names no files, so no code review can be shown to cover it."
         if not is_closed(item):
             return (
                 f"{said} Record them with `harness work verify {item['id']} --files"
@@ -6118,10 +6114,40 @@ def _review_shortfall(
             else " It has no ticket to reopen it from."
         )
     named = shlex.join(files) if len(files) <= 4 else "<its files>"
-    ask = (
+    return (
         " Ask for a code review of its files: `harness consult --work-id"
         f" {item['id']} -- {named}`."
     )
+
+
+# No tree holds such a file, so it can change after a review and nothing would show it.
+FILE_IN_NO_REPOSITORY: Final = (
+    "a file of the item lies in no repository, so nothing shows that it is still as a"
+    " review saw it. The item closes as verified. To have the work certified, start a"
+    " fresh item for its files that lie in a repository."
+)
+
+
+def _review_shortfall(
+    review: receipts.TreeVerdict | None,
+    files: Sequence[str],
+    item: Mapping[str, Any],
+    apart: Sequence[str],
+) -> str:
+    """Why no code review evaluates these files, and the command that asks for one.
+
+    `apart` are the item's repositories where they are several and a pass covers its
+    files in each: two reviews that together saw everything, and none that saw it whole.
+    """
+    ask = _ask_for_review(files, item)
+    if not files:
+        return f"evaluation_does_not_cover:{ask}"
+    if apart:
+        return (
+            f"evaluation_in_parts: this item's files in {' and in '.join(apart)} were"
+            " passed by separate code reviews, and none of them judged the item as a"
+            " whole. One review of all its files evaluates it." + ask
+        )
     if review is not None and review.unreadable_id:
         return (
             f"evaluation_paths_unreadable: code review {review.unreadable_id} stores a"
@@ -6143,6 +6169,37 @@ def _review_shortfall(
         f"evaluation_does_not_cover: code review {review.passed_id} passed this tree,"
         " but the paths it was given do not include every file of this item." + ask
     )
+
+
+def _held_by(
+    verdicts: Iterable[receipts.TreeVerdict],
+    files: Sequence[str],
+    item: Mapping[str, Any],
+) -> list[tuple[str, receipts.TreeVerdict]]:
+    """Each rejection that stands, once, with the line that says how this item gets past it.
+
+    One code review can reject several of the item's repositories. What it was given can
+    be somebody else's work, so the line says only that it was not this item's files.
+    """
+    found: dict[tuple[str, str], list[receipts.TreeVerdict]] = {}
+    for verdict in verdicts:
+        if verdict.stands:
+            found.setdefault((verdict.kind, verdict.rejected_id), []).append(verdict)
+    held: list[tuple[str, receipts.TreeVerdict]] = []
+    for (kind, _), group in found.items():
+        one = dataclasses.replace(group[0], repo=" and ".join(v.repo for v in group))
+        if kind != "review" or one.no_judge:
+            held.append((one.reason(), one))
+            continue
+        elsewhere = (
+            " It was given other files than this item's, and it is a verdict on the"
+            " whole tree."
+            if all(v.rejected_elsewhere for v in group)
+            else ""
+        )
+        said = one.reason("this item's files there") + elsewhere
+        held.append((said + _ask_for_review(files, item), one))
+    return held
 
 
 # harness: commands-about item
@@ -6875,11 +6932,8 @@ def evaluate_completion_decision(
         else f" To close the item as it is: `harness work done {wid} --unverified-close"
         " --reason ...`."
     )
-    reasons.extend(
-        f"evaluation_rejected: {v.reason()}{close_it}"
-        for v in verdicts.values()
-        if v.stands
-    )
+    held = _held_by(verdicts.values(), files, left)
+    reasons.extend(f"evaluation_rejected: {said}{close_it}" for said, _ in held)
     ok = len(reasons) == 0
 
     # Certification has three parts. Each is worked out here, each time it is stated.
@@ -6928,6 +6982,11 @@ def evaluate_completion_decision(
     review = None if eff_wt or eff_eval else verdicts.get(("review", eff_repo))
     if review is not None and review.tree_sha != eff_tree:
         review = None
+    outside = (
+        review is not None
+        and bool(review.evaluated_id)
+        and receipts.names_a_file_outside(ws, files)
+    )
     evaluation = {"kind": "", "id": "", "identity_source": "none"}
     if walked is not None and walked.get("evaluation_counts"):
         evaluation = {
@@ -6935,7 +6994,7 @@ def evaluate_completion_decision(
             "id": str(walked["walkthrough_id"]),
             "identity_source": str(walked["evaluator_identity_source"]),
         }
-    elif review is not None and review.evaluated_id:
+    elif review is not None and review.evaluated_id and not outside:
         evaluation = {
             "kind": "review",
             "id": review.evaluated_id,
@@ -6957,8 +7016,15 @@ def evaluate_completion_decision(
             f" --mode evaluate --work-id {wid} --walkthrough-receipt"
             f" {walked['walkthrough_id']}`."
         )
+    elif outside:
+        missing.append(f"evaluation_does_not_cover: {FILE_IN_NO_REPOSITORY}")
     else:
-        missing.append(_review_shortfall(review, files, after))
+        members = [m for m in judged if m != eff_repo]
+        parts = [verdicts.get(("review", member)) for member in members]
+        whole = bool(parts) and all(v is not None and v.evaluated_id for v in parts)
+        missing.append(
+            _review_shortfall(review, files, after, members if whole else ())
+        )
     matches: dict[str, Any] = (
         cast(dict[str, Any], evaluator_receipt.get("deployment_matches", {}))
         if evaluator_receipt
@@ -7024,6 +7090,14 @@ def evaluate_completion_decision(
         "verification_proof": {
             code: said if isinstance(said, dict) else _proof_said(run_after, *said)
             for code, said in receipt_said.items()
+        },
+        "rejected_reviews": {
+            v.rejected_id: {
+                "given": list(v.rejected_paths),
+                "asked_for_by": v.rejected_for,
+                "summary": v.rejected_summary,
+            }
+            for _, v in held
         },
         "reasons": reasons,
     }

@@ -1394,7 +1394,7 @@ def _closed_item_ways(exc: HarnessError) -> tuple[str, list[tuple[str, str]]]:
 
 
 def _print_proof(res: Mapping[str, Any]) -> None:
-    """What the proof matcher says about a criterion's receipt, where it has something to say.
+    """What the proof matcher says about a criterion's receipt, and what a rejected review was given.
 
     These lines can name paths of this checkout. They are printed here and are in no
     reason, record or ticket: a decision carries them only for the command that asks
@@ -1405,6 +1405,15 @@ def _print_proof(res: Mapping[str, Any]) -> None:
     for code, row in told.items():
         if row.get("code") and row.get("message"):
             print(f"    {code}: {row['message']}")
+    held = cast(dict[str, dict[str, Any]], decision.get("rejected_reviews") or {})
+    for review_id, row in held.items():
+        given = ", ".join(row["given"]) or "paths it did not record"
+        said = " ".join(row["summary"].split())
+        print(
+            f"    {review_id} was given {given}."
+            f" Asked for by thread {row['asked_for_by'] or 'unknown'}."
+            + (f" The reviewer: {said}" if said else "")
+        )
 
 
 def _refusal_object(code: str, hint: str, **commands: object) -> str:

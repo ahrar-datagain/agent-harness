@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from harness_core import paths, radar, receipts, ui_proof, work
+from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -42,7 +43,10 @@ def _live(ws: Path, files: list[str]) -> receipts.TreeFingerprint:
     """The tree an item on these files is decided on."""
     repo, tree, _ = receipts.workspace_live_repo_trees(ws, files)
     return replace(
-        receipts.compute_tree_fingerprint(ws, files), repo=repo, tree_sha=tree
+        receipts.compute_tree_fingerprint(ws, files),
+        repo=repo,
+        tree_sha=tree,
+        repo_trees={repo: tree},
     )
 
 
@@ -109,9 +113,13 @@ def _judge(
     *,
     rec: dict[str, Any] | None = None,
     assigned: bool = True,
+    given: tuple[str, ...] = ("app.py",),
     **scope: Any,
 ) -> dict[str, Any]:
-    """Record one verdict of a kind on the tree, on a capture of its own unless one is given."""
+    """Record one verdict of a kind on the tree, on a capture of its own unless one is given.
+
+    `given` are the paths the tree was made from, which a code review records.
+    """
     rec = _capture(cfg, ws, kind, fp, now, **scope) if rec is None else rec
     said = verdict if kind != "review" or verdict == "pass" else "changes_requested"
     who: dict[str, Any] = dict(
@@ -145,7 +153,7 @@ def _judge(
         )
     if kind == "review":
         return receipts.save_review_receipt(
-            cfg, ws, EVALUATOR, fingerprint=fp, author_provider="", **who
+            cfg, ws, EVALUATOR, fingerprint=fp, author_provider="", targets=given, **who
         )
     who.update(caller_thread=EVALUATOR.thread_id, caller_provider="claude")
     if kind == "visual":
@@ -379,10 +387,16 @@ def test_a_rejected_tree_blocks_an_item_whatever_its_criteria_or_flags(
     assert (
         f"{said} {_id(rejected)} on {fp.repo} was rejected by claudeAgent" in stands[0]
     )
-    assert (
-        f"until that tree changes or a newer independent {said} passes it" in stands[0]
-    )
-    assert f"`harness work done {wid} --unverified-close --reason ...`" in stands[0]
+    of = "this item's files there" if kind == "review" else "it"
+    ways = [
+        f"until that tree changes or a newer independent {said} passes {of}.",
+        f"`harness work done {wid} --unverified-close --reason ...`",
+    ]
+    if kind == "review":
+        # What clears it comes first, then the close that does without.
+        ways.insert(1, f"`harness consult --work-id {wid} -- app.py`")
+    where = [stands[0].find(way) for way in ways]
+    assert -1 not in where and where == sorted(where), stands[0]
     assert blocked["satisfied_count"] == 1
     # Nobody is left holding an item that cannot be closed: the lower close stays open.
     refused = work.done_work(cfg, ws, WRITER, work_id=wid, now=1031)
@@ -428,7 +442,13 @@ def _sibling_pass(
     )
     if kind == "review":
         return receipts.save_review_receipt(
-            cfg, ws, SIBLING, fingerprint=fp, author_provider="", **who
+            cfg,
+            ws,
+            SIBLING,
+            fingerprint=fp,
+            author_provider="",
+            targets=["app.py"],
+            **who,
         )
     who.update(caller_thread=SIBLING.thread_id, caller_provider="codex")
     if kind == "visual":
@@ -461,12 +481,18 @@ def test_a_pass_by_the_owners_own_model_family_clears_nothing_for_its_item(
             cfg, ws, kind=kind, repo=fp.repo, tree_sha=fp.tree_sha, work_id=wid
         )
 
-    held = standing(mine)
-    assert held is not None and held.stands and held.passed_id == ""
-    assert standing(theirs) is None
+    if kind == "review":
+        # Which files a pass was of decides here, and this lookup is not told them.
+        with pytest.raises(HarnessError, match="review_needs_the_items_files"):
+            standing(mine)
+    else:
+        held = standing(mine)
+        assert held is not None and held.stands and held.passed_id == ""
+        assert standing(theirs) is None
     # A judge of another family clears it for the writer's item.
     _judge(cfg, ws, kind, fp, "pass", 1040)
-    assert _decide(cfg, ws, mine, 1050)["ok"] and standing(mine) is None
+    assert _decide(cfg, ws, mine, 1050)["ok"]
+    assert kind == "review" or standing(mine) is None
 
 
 def test_a_blocked_item_can_still_be_closed_as_unverified(
@@ -655,19 +681,20 @@ def test_a_code_review_of_both_repositories_blocks_an_item_on_those_two(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:
     both, files, trees, wid = _two_repositories(cfg, tmp_path)
-    # A review of files in two repositories is recorded under the pair, not under either.
+    # A review of files in two repositories is one verdict on each, and named once.
     reviewed = receipts.compute_tree_fingerprint(both, files)
     assert reviewed.repo == "api,web" and reviewed.repo_trees == trees
-    rejected = _judge(cfg, both, "review", reviewed, "fail", 1010)
+    given = tuple(files)
+    rejected = _judge(cfg, both, "review", reviewed, "fail", 1010, given=given)
     blocked = _decide(cfg, both, wid, 1011)
     assert [
         r
         for r in blocked["reasons"]
         if r.startswith(
-            f"evaluation_rejected: code review {rejected['review_id']} on api,web "
+            f"evaluation_rejected: code review {rejected['review_id']} on api and web "
         )
     ]
-    _judge(cfg, both, "review", reviewed, "pass", 1020)
+    _judge(cfg, both, "review", reviewed, "pass", 1020, given=given)
     assert _decide(cfg, both, wid, 1021)["ok"]
 
 
@@ -681,7 +708,7 @@ def test_a_rejection_on_either_repository_blocks_the_item(
         repo="api",
         tree_sha=trees["api"],
     )
-    rejected = _judge(cfg, both, "review", api, "fail", 1010)
+    rejected = _judge(cfg, both, "review", api, "fail", 1010, given=("api/main.py",))
     blocked = _decide(cfg, both, wid, 1011)
     assert not blocked["ok"]
     assert [r for r in blocked["reasons"] if r.startswith("evaluation_rejected:")] == [
@@ -696,6 +723,374 @@ def test_a_rejection_on_either_repository_blocks_the_item(
         for r in _decide(cfg, both, wid, 1012)["reasons"]
         if r.startswith("evaluation_rejected:")
     ]
+
+
+def _container(tmp_path: Path, *names: str) -> Path:
+    """A plain folder of repositories, each with one committed file, `main.py`."""
+    root = tmp_path / "container"
+    for name in names:
+        (root / name).mkdir(parents=True)
+        (root / name / "main.py").write_text("1\n")
+        _git(root / name, "init", "-q")
+        _git(root / name, "add", ".")
+        _git(root / name, "commit", "-q", "-m", "base")
+    return root
+
+
+def _on_files(cfg: paths.HarnessPaths, root: Path, files: list[str], now: int) -> str:
+    """An item on these files that an entry made by hand proves."""
+    wid = work.start_work(
+        cfg, root, WRITER, title=f"On {files}", offline=True, raw_files=files, now=now
+    )["item"]["id"]
+    criterion = {"code": "AC-1", "text": "Looked at", "proof_class": "manual"}
+    work.define_contract(cfg, root, WRITER, work_id=wid, criteria=[criterion], now=now)
+    work.record_proof_attempt(
+        cfg,
+        root,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="manual",
+        candidate_sha=receipts.workspace_live_repo_trees(root, files)[1],
+        note="seen",
+        ok=True,
+        now=now,
+    )
+    return wid
+
+
+def _reviewed(
+    cfg: paths.HarnessPaths, root: Path, given: list[str], verdict: str, now: int
+) -> str:
+    """The ID of an assigned code review of these paths, recorded with them."""
+    fp = receipts.compute_tree_fingerprint(root, given)
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        root,
+        WRITER,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        author_provider="codex",
+        target_provider="claudeAgent",
+        target_model=MODEL,
+        manifest_sha=receipts.review_manifest_sha(fp),
+        now=now,
+    )
+    return receipts.save_review_receipt(
+        cfg,
+        root,
+        EVALUATOR,
+        fingerprint=fp,
+        author_provider="",
+        reviewer_provider="claudeAgent",
+        reviewer_model=MODEL,
+        reviewer_thread=EVALUATOR.thread_id,
+        reviewer_run_id=f"run-{now}",
+        dispatch_id=assignment["dispatch_id"],
+        require_independent=True,
+        verdict=verdict,
+        targets=given,
+        now=now,
+    )["review_id"]
+
+
+def _held(
+    cfg: paths.HarnessPaths, root: Path, wid: str, now: int
+) -> tuple[list[str], str]:
+    """The reviews whose rejection holds the item, and the review that evaluates it."""
+    decided = _decide(cfg, root, wid, now)
+    held = [r for r in decided["reasons"] if r.startswith("evaluation_rejected:")]
+    # A rejection holds the item, or the item closes. A changed tree is not the one the
+    # entry by hand was made for, and says so.
+    others = [r for r in decided["reasons"] if "does not match target tree" not in r]
+    assert others == held and decided["ok"] == (not decided["reasons"])
+    return (
+        [r.split("code review ")[1].split()[0] for r in held],
+        decided["certification"]["basis"]["evaluation"]["id"],
+    )
+
+
+API, WEB, LIB = "api/main.py", "web/main.py", "lib/main.py"
+
+
+def test_a_review_of_several_repositories_is_a_verdict_on_each_of_them(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web", "lib")
+    items = {
+        name: _on_files(cfg, root, files, 1000 + n)
+        for n, (name, files) in enumerate(
+            {"api": [API], "web": [WEB], "lib": [LIB], "both": [API, WEB]}.items()
+        )
+    }
+
+    def state(now: int) -> dict[str, tuple[list[str], str]]:
+        return {name: _held(cfg, root, wid, now) for name, wid in items.items()}
+
+    # A rejection stands for every item that touches one of the review's repositories,
+    # and is named once for an item in both.
+    rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
+    assert state(1011) == {
+        "api": ([rejected], ""),
+        "web": ([rejected], ""),
+        "lib": ([], ""),
+        "both": ([rejected], ""),
+    }
+    # A pass clears it repository by repository, and evaluates the item it covers.
+    on_api = _reviewed(cfg, root, [API], "pass", 1020)
+    assert state(1021) == {
+        "api": ([], on_api),
+        "web": ([rejected], ""),
+        "lib": ([], ""),
+        "both": ([rejected], ""),
+    }
+    # Two passes, one for each repository, clear it. Nobody judged the item in both.
+    on_web = _reviewed(cfg, root, [WEB], "pass", 1030)
+    assert state(1031) == {
+        "api": ([], on_api),
+        "web": ([], on_web),
+        "lib": ([], ""),
+        "both": ([], ""),
+    }
+    # One review of all three evaluates every item on the trees it was given.
+    every = _reviewed(cfg, root, [API, WEB, LIB], "pass", 1040)
+    assert state(1041) == {name: ([], every) for name in items}
+    # A changed tree is another tree, for that repository alone.
+    (root / "web/main.py").write_text("2\n")
+    after = state(1042)
+    assert after["api"] == ([], every) and after["lib"] == ([], every)
+    assert after["web"] == ([], "") and after["both"] == ([], "")
+
+
+def test_a_pass_that_leaves_out_a_file_in_one_repository_evaluates_nothing(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    (root / "api/other.py").write_text("1\n")
+    _git(root / "api", "add", ".")
+    _git(root / "api", "commit", "-q", "-m", "another file")
+    wid = _on_files(cfg, root, [API, "api/other.py"], 1000)
+    rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
+    # A rejection is about the tree, whatever its paths were.
+    assert _held(cfg, root, wid, 1011) == ([rejected], "")
+    # What clears it for an item is about the item's files. This pass left one out.
+    _reviewed(cfg, root, [API, WEB], "pass", 1020)
+    assert _held(cfg, root, wid, 1021) == ([rejected], "")
+    whole = _reviewed(cfg, root, ["api", WEB], "pass", 1030)
+    assert _held(cfg, root, wid, 1031) == ([], whole)
+
+
+def _two_files(tmp_path: Path) -> Path:
+    """One repository beside another, with a second committed file, `other.py`."""
+    root = _container(tmp_path, "api", "web")
+    (root / "api/other.py").write_text("1\n")
+    _git(root / "api", "add", ".")
+    _git(root / "api", "commit", "-q", "-m", "another file")
+    return root
+
+
+OTHER = "api/other.py"
+
+
+def test_a_writer_held_by_a_review_of_other_files_is_told_what_clears_it(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _two_files(tmp_path)
+    theirs = _on_files(cfg, root, [API], 1000)
+    mine = _on_files(cfg, root, [OTHER], 1001)
+    # A verdict is about the tree: in a shared checkout it holds every item there.
+    rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
+    assert _held(cfg, root, theirs, 1011) == ([rejected], "")
+    line = (
+        f"evaluation_rejected: code review {rejected} on api was rejected by"
+        " claudeAgent. It stands until that tree changes or a newer independent code"
+        " review passes this item's files there."
+    )
+    ask = " Ask for a code review of its files: `harness consult --work-id"
+    close = " To close the item as it is: `harness work done"
+    elsewhere = (
+        " It was given other files than this item's, and it is a verdict on the whole"
+        " tree."
+    )
+    seen = _decide(cfg, root, mine, 1012, on_screen=True)
+    assert seen["reasons"] == [
+        f"{line}{elsewhere}{ask} {mine} -- {OTHER}`.{close} {mine} --unverified-close"
+        " --reason ...`."
+    ]
+    # Whose files they were is for the screen of the command, and in no record.
+    assert seen["rejected_reviews"] == {
+        rejected: {"given": [API, WEB], "asked_for_by": "writer", "summary": ""}
+    }
+    kept = _decide(cfg, root, mine, 1012)
+    assert kept["rejected_reviews"] == {} and API not in json.dumps(kept)
+    # The one whose files they were is not told that they were somebody else's.
+    (told,) = _decide(cfg, root, theirs, 1012)["reasons"]
+    assert elsewhere not in told and f"{ask} {theirs} -- {API}`." in told
+
+
+def test_a_pass_lifts_no_rejection_of_a_file_it_did_not_look_at(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _two_files(tmp_path)
+    theirs = _on_files(cfg, root, [API], 1000)
+    mine = _on_files(cfg, root, [OTHER], 1001)
+    rejected = _reviewed(cfg, root, [API], "changes_requested", 1010)
+    # A pass of my file frees my item, and theirs stays held.
+    on_mine = _reviewed(cfg, root, [OTHER], "pass", 1020)
+    assert _held(cfg, root, mine, 1021) == ([], on_mine)
+    assert _held(cfg, root, theirs, 1021) == ([rejected], "")
+    # A pass of their file frees theirs. It is newer, and takes nothing from mine.
+    on_theirs = _reviewed(cfg, root, [API], "pass", 1030)
+    assert _held(cfg, root, theirs, 1031) == ([], on_theirs)
+    assert _held(cfg, root, mine, 1031) == ([], on_mine)
+    # A pass that says nothing of what it was given was of no file.
+    again = _reviewed(cfg, root, [API], "changes_requested", 1040)
+    silent = _reviewed(cfg, root, [API], "pass", 1050)
+    with receipts.open_db(cfg, root, write=True) as db:
+        db.execute(
+            "UPDATE review_receipts SET targets_json=NULL WHERE review_id=?", (silent,)
+        )
+    assert _held(cfg, root, theirs, 1051) == ([again], "")
+
+
+def test_an_item_that_names_no_files_is_cleared_by_no_pass(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api")
+    wid = _on_files(cfg, root, [], 1000)
+    rejected = _reviewed(cfg, root, [API], "changes_requested", 1010)
+    _reviewed(cfg, root, ["api"], "pass", 1020)
+    # It has nothing a pass could cover. Covering nothing is not covering everything.
+    assert _held(cfg, root, wid, 1021) == ([rejected], "")
+    (told,) = _decide(cfg, root, wid, 1021)["reasons"]
+    assert (
+        " This item names no files, so no code review can be shown to cover it. Record"
+        f" them with `harness work verify {wid} --files <paths>`, then ask for a code"
+        f" review of them: `harness consult --work-id {wid} -- <paths>`." in told
+    )
+
+
+def test_a_file_in_no_repository_leaves_the_item_without_an_evaluation(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    (root / "notes.md").write_text("beside the repositories\n")
+    wid = _on_files(cfg, root, [API], 1000)
+    # An item of today cannot be given such a file. An older build's could.
+    with work.open_db(cfg, root, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET files_json=? WHERE id=?",
+            (json.dumps([API, "notes.md"]), wid),
+        )
+    beside = _on_files(cfg, root, [WEB], 1001)
+    given = [API, WEB, "notes.md"]
+    rejected = _reviewed(cfg, root, given, "changes_requested", 1010)
+    assert _held(cfg, root, wid, 1011) == ([rejected], "")
+    passed = _reviewed(cfg, root, given, "pass", 1020)
+    # The other item's file is in a tree the review passed.
+    assert _held(cfg, root, beside, 1021) == ([], passed)
+    # No tree holds the note: it can change after the review and nothing would show it.
+    (root / "notes.md").write_text("changed since\n")
+    assert _held(cfg, root, wid, 1022) == ([], "")
+    assert _decide(cfg, root, wid, 1022)["certification"]["reasons"][-1] == (
+        "evaluation_does_not_cover: a file of the item lies in no repository, so nothing"
+        " shows that it is still as a review saw it. The item closes as verified. To"
+        " have the work certified, start a fresh item for its files that lie in a"
+        " repository."
+    )
+
+
+def test_two_reviews_of_the_parts_clear_an_item_and_do_not_evaluate_it(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    wid = _on_files(cfg, root, [API, WEB], 1000)
+    rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
+    _reviewed(cfg, root, [API], "pass", 1020)
+    (told,) = _decide(cfg, root, wid, 1021)["reasons"]
+    # The pass covers the item's files in one repository: the other still holds it.
+    assert f"code review {rejected} on web was rejected" in told
+    _reviewed(cfg, root, [WEB], "pass", 1030)
+    decided = _decide(cfg, root, wid, 1031)
+    assert decided["ok"] and decided["certification"]["state"] == "verified"
+    assert decided["certification"]["reasons"][-1] == (
+        "evaluation_in_parts: this item's files in api and in web were passed by"
+        " separate code reviews, and none of them judged the item as a whole. One"
+        " review of all its files evaluates it. Ask for a code review of its files:"
+        f" `harness consult --work-id {wid} -- {API} {WEB}`."
+    )
+
+
+def test_a_pass_of_the_whole_item_ends_with_a_rejection_of_one_part(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    wid = _on_files(cfg, root, [API, WEB], 1000)
+    whole = _reviewed(cfg, root, [API, WEB], "pass", 1010)
+    assert _held(cfg, root, wid, 1011) == ([], whole)
+    rejected = _reviewed(cfg, root, [API], "changes_requested", 1020)
+    assert _held(cfg, root, wid, 1021) == ([rejected], "")
+    # The part passes again. Nobody has judged the whole since it was rejected.
+    _reviewed(cfg, root, [API], "pass", 1030)
+    assert _held(cfg, root, wid, 1031) == ([], "")
+    again = _reviewed(cfg, root, [API, WEB], "pass", 1040)
+    assert _held(cfg, root, wid, 1041) == ([], again)
+
+
+def test_what_an_older_build_stored_means_what_it_meant(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    both = _on_files(cfg, root, [API, WEB], 1000)
+    alone = _on_files(cfg, root, [API], 1001)
+    rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
+
+    def as_the_older_build_left_it() -> None:
+        with receipts.open_db(cfg, root, write=True) as db:
+            db.execute("UPDATE review_receipts SET by_repository=0")
+            db.execute("DELETE FROM review_trees")
+
+    # It knows only the two together: the item on exactly those two, and no other.
+    as_the_older_build_left_it()
+    assert _held(cfg, root, both, 1011) == ([rejected], "")
+    assert _held(cfg, root, alone, 1011) == ([], "")
+    # A pass of this build clears it where it covers the item, in one order with it,
+    whole = _reviewed(cfg, root, [API, WEB], "pass", 1020)
+    assert _held(cfg, root, both, 1021) == ([], whole)
+    assert _held(cfg, root, alone, 1021) == ([], whole)
+    # and a pass of that build clears a rejection of this one the same way.
+    again = _reviewed(cfg, root, [API, WEB], "changes_requested", 1030)
+    assert _held(cfg, root, both, 1031) == ([again], "")
+    passed = _reviewed(cfg, root, [API, WEB], "pass", 1040)
+    with receipts.open_db(cfg, root, write=True) as db:
+        db.execute(
+            "UPDATE review_receipts SET by_repository=0 WHERE review_id=?", (passed,)
+        )
+        db.execute("DELETE FROM review_trees WHERE review_id=?", (passed,))
+    assert _held(cfg, root, alone, 1041)[0] == [again]
+    # That build prunes its own table only. What it leaves behind is no verdict.
+    with receipts.open_db(cfg, root, write=True) as db:
+        db.execute("DELETE FROM review_receipts WHERE review_id=?", (again,))
+    assert _held(cfg, root, alone, 1042) == ([], whole)
+
+
+def test_a_landing_finds_the_review_that_also_held_another_repository(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    trees = receipts.compute_tree_fingerprint(root, [API, WEB]).repo_trees
+
+    def newest(repo: str) -> tuple[str, bool]:
+        found = receipts.latest_review_receipt(
+            cfg, root, repo=repo, tree_sha=trees[repo]
+        )
+        return (found["review_id"], found["authenticated"]) if found else ("", False)
+
+    assert newest("api") == ("", False)
+    both = _reviewed(cfg, root, [API, WEB], "pass", 1010)
+    assert newest("api") == newest("web") == (both, True)
+    alone = _reviewed(cfg, root, [API], "changes_requested", 1010)
+    assert newest("api") == (alone, True) and newest("web") == (both, True)
 
 
 def test_a_pass_that_no_longer_holds_in_full_does_not_clear_a_rejection_for_its_own_item(
@@ -878,6 +1273,93 @@ def _traced(
         patch.setattr(sqlite3, "connect", trace)
         answer = call()
     return answer, (len(opened), len(statements)), steps[0]
+
+
+def test_reviews_of_several_repositories_cost_the_same_however_many_there_are(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    fp = receipts.compute_tree_fingerprint(root, [API, WEB])
+    judged = {fp.repo: fp.tree_sha, **fp.repo_trees}
+    rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
+    passed = _reviewed(cfg, root, [API, WEB], "pass", 1020)
+
+    def read() -> dict[tuple[str, str], receipts.TreeVerdict]:
+        return receipts.tree_verdicts(cfg, root, judged, files=[API, WEB])
+
+    def answer(seen: dict[tuple[str, str], receipts.TreeVerdict]) -> None:
+        for repo in judged:
+            one = seen["review", repo]
+            assert not one.stands and one.evaluated_id == passed
+            assert one.rejected_id == (rejected if repo in fp.repo_trees else "")
+
+    few = _traced(monkeypatch, read)
+    answer(few[0])
+    # A thousand reviews of the same two trees from before these, and a thousand other
+    # repositories that the one that counts was given as well.
+    numbers = json.dumps(list(range(1, 1001)))
+    with receipts.open_db(cfg, root, write=True) as db:
+        db.execute(
+            """INSERT INTO review_receipts(rowid,review_id,repo,tree_sha,targets_hash,
+                 author_provider,reviewer_provider,verdict,created_at,by_repository)
+               SELECT -value,'old-'||value,?,?,'t','codex','claudeAgent',
+                 CASE WHEN value%2 THEN 'fail' ELSE 'pass' END,1,1 FROM json_each(?)""",
+            (fp.repo, fp.tree_sha, numbers),
+        )
+        db.execute(
+            """INSERT INTO review_trees(seq,review_id,repo,tree_sha,verdict,
+                 cross_provider,created_at)
+               SELECT 2*r.rowid-t.key,r.review_id,json_extract(t.value,'$[0]'),
+                 json_extract(t.value,'$[1]'),r.verdict,1,1
+                 FROM review_receipts r, json_each(?) t WHERE r.rowid<0""",
+            (json.dumps(sorted(fp.repo_trees.items())),),
+        )
+        db.execute(
+            """INSERT INTO review_trees(review_id,repo,tree_sha,verdict,cross_provider,
+                 created_at) SELECT ?,'more-'||value,?,'pass',1,1020 FROM json_each(?)""",
+            (passed, "e" * 40, numbers),
+        )
+    many = _traced(monkeypatch, read)
+    answer(many[0])
+    assert many[1] == few[1] and many[2] <= few[2] + 200
+    # What does grow: a newer pass that was given one of the two only is stepped over.
+    with receipts.open_db(cfg, root, write=True) as db:
+        db.execute(
+            """INSERT INTO review_receipts(review_id,repo,tree_sha,targets_hash,
+                 author_provider,reviewer_provider,verdict,created_at,by_repository)
+               SELECT 'new-'||value,'api',?,'t','codex','claudeAgent','pass',2000,1
+                 FROM json_each(?)""",
+            (fp.repo_trees["api"], numbers),
+        )
+        db.execute(
+            """INSERT INTO review_trees(review_id,repo,tree_sha,verdict,cross_provider,
+                 created_at)
+               SELECT review_id,repo,tree_sha,verdict,1,created_at FROM review_receipts
+                WHERE review_id LIKE 'new-%'"""
+        )
+    over = _traced(monkeypatch, read)
+    answer(over[0])
+    assert over[1] == few[1] and over[2] <= many[2] + 1_000 * 200
+    print("reads, VM steps at 2, 1,002 and 2,002 reviews:", few[1:], many[1:], over[1:])
+
+    # Recording one costs the same statements for one repository and for a thousand.
+    def record(trees: dict[str, str]) -> Any:
+        repo, tree = receipts.tree_subject(trees)
+        given = replace(fp, repo=repo, tree_sha=tree, repo_trees=trees)
+        return lambda: receipts.save_review_receipt(
+            cfg,
+            root,
+            EVALUATOR,
+            fingerprint=given,
+            author_provider="codex",
+            reviewer_provider="claudeAgent",
+            now=3000,
+        )
+
+    one = _traced(monkeypatch, record({"api": "a" * 40}))
+    wide = _traced(monkeypatch, record({f"r{n}": "a" * 40 for n in range(1_000)}))
+    assert wide[1] == one[1]
+    print("recording, at 1 and at 1,000 repositories:", one[1], wide[1])
 
 
 def test_the_decision_reads_the_same_however_many_ids_had_a_hand_in_the_item(

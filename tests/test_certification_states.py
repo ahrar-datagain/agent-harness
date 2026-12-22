@@ -929,7 +929,11 @@ def test_the_close_prints_the_state_and_what_is_missing(
             # What stands against it is said, and not to close it once more.
             f"  - evaluation_rejected: code review {rejected['review_id']} on api was"
             " rejected by claudeAgent. It stands until that tree changes or a newer"
-            " independent code review passes it.",
+            " independent code review passes this item's files there. Ask for a code"
+            f" review of its files: `harness consult --work-id {wid} -- api/a.txt`.",
+            # What it was given and who asked is for the person at the screen only.
+            f"    {rejected['review_id']} was given api/a.txt. Asked for by thread"
+            " writer.",
         ]
 
 
@@ -1664,8 +1668,8 @@ PATHS: dict[str, tuple[list[str], list[str]]] = {
         ("a caller with no model that names it", ""),
         ("a caller of the only family left", "only_the_callers_family_is_left"),
         ("a caller of the only family allowed", "no_assignment"),
-        ("a file of another repository too", "paths_reach_beyond_item"),
-        ("a file in no repository too", "paths_reach_beyond_item"),
+        ("a file of another repository too", ""),
+        ("a file in no repository too", ""),
         ("a folder that holds an ignored file", "paths_reach_beyond_item"),
         ("somebody else's uncommitted file", "other_files_uncommitted"),
         ("somebody else's file in one of two repositories", "other_files_uncommitted"),
@@ -4461,10 +4465,12 @@ def _follow_what_is_said_about_a_verdict(me: _Person) -> None:
     _review(me.cfg, me.ws, TARGET, now, verdict="fail")
     said = me.types(3, "work", "done", wid, "--keep-resources")
     me.follow(_one(said, "evaluation_rejected"), wid)
-    # Closed that way, it is told what stands against it and not to close it again.
+    # Closed that way, it is told what stands against it and what clears it, and not to
+    # close it again.
     typed = ["work", "done", wid, "--unverified-close", "--reason", "known"]
     line = _one(me.types(0, *typed, "--keep-resources"), "  - evaluation_rejected")
-    assert "was rejected by claudeAgent" in line and "`harness" not in line
+    assert "was rejected by claudeAgent" in line and "`harness work" not in line
+    me.follow(line, wid)
 
     # No browser is opened: what is asked of it says which item the command is for.
     walked_for: list[str] = []
@@ -4546,8 +4552,11 @@ def _follow_what_the_router_says(me: _Person) -> None:
         _second_member(me.ws)
     wid = me.item(TARGET)
     me.follow(note(wid, "api/a"), wid)
-    # The review of two repositories' files, and the one beside somebody else's file.
-    me.follow(note(wid, *BOTH), wid)
+    # The review that was given a file Git ignores, and the one beside somebody else's.
+    with (me.ws / "api/.git/info/exclude").open("a") as ignored:
+        ignored.write("kept.log\n")
+    (me.ws / "api/kept.log").write_text("what a run left behind\n")
+    me.follow(note(wid, *TARGET, "api/kept.log"), wid)
     me.prove(wid, me.ran(TARGET))
     others = _others_note(me.ws)
     line = note(wid, *TARGET)

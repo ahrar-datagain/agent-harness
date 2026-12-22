@@ -1033,15 +1033,15 @@ def _said_of_a_pass(work_id: str) -> dict[str, Any]:
 def _judged_apart(
     workspace: Path,
     item: Mapping[str, Any],
-    assignment: Mapping[str, Any],
+    given: Mapping[str, str],
     ask: str,
 ) -> tuple[str, str]:
     """Why a close of the checkout will not look for this review although it covers the item. Empty where it will.
 
-    A verdict is about the tree its assignment names: every repository the paths given
-    lie in, taken together. The close looks for one about its own subject
-    (`work.close_subject`): the repositories the item's files lie in, with everything
-    uncommitted there. A command is named only where it leads to a pass that counts.
+    A verdict is about each repository the paths given lie in, at the tree `given` has
+    for it. The close looks for one about every repository of its own subject
+    (`work.close_subject`): those the item's files lie in, with everything uncommitted
+    there. A command is named only where it leads to a pass that counts.
     """
     work_id, files = str(item["id"]), cast(list[str], item["files"])
     try:
@@ -1050,28 +1050,20 @@ def _judged_apart(
         if exc.code != "live_tree_resolution_failed":
             raise
         return "tree_unread", work.tree_unread(exc)
-    given = (assignment["repo"], assignment["tree_sha"])
-    if given == (asked.repo, asked.tree_sha):
+    if not asked.trees or receipts.names_a_file_outside(workspace, files):
+        return "item_file_in_no_repository", work.FILE_IN_NO_REPOSITORY
+    apart = sorted(r for r, tree in asked.trees.items() if given.get(r) != tree)
+    if not apart:
         return "", ""
     # What a review of the item's own files would be about.
-    own = receipts.compute_tree_fingerprint(workspace, files)
-    if own.repo != asked.repo or not asked.trees:
-        return (
-            "item_file_in_no_repository",
-            "a file of the item lies in no repository, so no review of all its files is"
-            " about the tree the close judges. It closes as verified. To have the work"
-            " certified, start a fresh item for its files that lie in a repository.",
-        )
-    if given != (own.repo, own.tree_sha):
+    own = receipts.compute_tree_fingerprint(workspace, files).repo_trees
+    if any(given.get(r) != own.get(r) for r in apart):
         return (
             "paths_reach_beyond_item",
-            "the paths given reach beyond the item's files, and a verdict is about all"
-            " of them together. The close looks for one about the item's own files. Ask"
-            f" for a review of those alone: {ask}.",
+            "the paths given take in files beside the item's own that the close does not"
+            " judge with it: files Git ignores, or a part of what is uncommitted there."
+            f" Ask for a review of the item's files alone: {ask}.",
         )
-    apart = sorted(
-        r for r, tree in asked.trees.items() if own.repo_trees.get(r) != tree
-    )
     if len(apart) > 1:
         # A landing names the commit of one repository. The others are judged as they lie.
         return (
@@ -1104,7 +1096,7 @@ def _counts_at_the_close(
     paths_given: Sequence[str],
     *,
     screenshots: bool,
-    assignment: Mapping[str, Any] | None,
+    given: Mapping[str, str] | None,
     unbound: str,
     walkthrough_required: bool,
 ) -> dict[str, Any]:
@@ -1116,8 +1108,9 @@ def _counts_at_the_close(
     said, with its reason and a command for this item: `can_count` is true only for a
     pass a close can count as the item is now. Two of those take a certain close, which
     `code` and `note` name: a closed item is closed again, and an item with other
-    uncommitted files beside its own is closed by commit. `assignment` is what binds a
-    verdict to this review; where there is none, `unbound` says why.
+    uncommitted files beside its own is closed by commit. `given` has the tree of each
+    repository the review was given, where an assignment binds a verdict to it. Where
+    none does it is None, and `unbound` says why.
     """
     if not said["can_count"]:
         return said
@@ -1158,13 +1151,13 @@ def _counts_at_the_close(
             "the paths given do not include every file of the item. Ask for a review"
             f" of its files: {ask}.",
         )
-    elif assignment is None:
+    elif given is None:
         code, why = (
             "no_assignment",
             f"no assignment binds a verdict to it, so its verdict is advice only. {unbound}",
         )
     else:
-        code, why = _judged_apart(workspace, item, assignment, ask)
+        code, why = _judged_apart(workspace, item, given, ask)
         if code == "other_files_uncommitted":
             return {**said, "code": code, "note": why}
     if not code and closed:
@@ -2130,7 +2123,7 @@ def build_consult_packet(
             targets,
             screenshots=pictures
             or (dispatch_fields is not None and dispatch_fields["kind"] != "review"),
-            assignment=dispatch_record,
+            given=fp_now.repo_trees if dispatch_record and fp_now else None,
             unbound="The brief was withheld by the leak screen."
             if leak_hits
             else "The reviewer is of the model family of whoever asks. A thread of"

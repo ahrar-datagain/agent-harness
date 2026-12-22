@@ -136,9 +136,10 @@ verdict to the review. The last is so when the caller's own model is not known: 
 `--author-model`. A review of screenshots evaluates no item, so the item's producers do not decide who
 gets it.
 
-A verdict is about all the paths given, taken together, and the close looks for one about the item's
-own files. So a pass is not counted either where the paths reach beyond them into another repository,
-or where they name a folder that also holds files Git ignores. The command names the review to ask for.
+A review may be given more than the item's files, in the same repository or in others. Its pass does
+not count where the paths take in a file Git ignores, because the close does not judge that file with
+the item, and none counts for an item with a file in no repository. The command names the review to ask
+for.
 
 Two passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
 For a closed item (`item_closed`) it is the item's next close. Where other uncommitted files lie beside
@@ -151,6 +152,29 @@ An owner that gave an item up is still one of its parties. When another thread t
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside
 the new owner's. An item started by a thread of one family and taken over by a thread of a second
 can be certified only by a third, so start an item from the thread that will do the work.
+
+## What a code review says about an item
+
+A code review is a verdict on each repository it was given, at that repository's tree.
+
+- **A rejection holds the tree.** It stands for every item that touches one of those repositories at
+  that tree, whatever paths the review was given. Where several writers share one checkout, one
+  rejection therefore holds the others too, until the tree changes or their own files are passed.
+- **A pass is of files.** For an item, a rejection is cleared by a newer pass of an independent judge
+  whose paths cover the item's files in that repository. A pass that did not look at a file of the
+  item lifts nothing for it. An item that names no files has nothing a pass could cover, so no pass
+  clears it: record its files first.
+- **One review evaluates.** The evaluation of an item in several repositories is one review that covers
+  its files in all of them. Two reviews of the parts clear a rejection and evaluate nothing
+  (`evaluation_in_parts`).
+
+The line of a refused close names the review to ask for, and says so where the rejected review was
+given other files than the item's. Which files, who asked and what the reviewer wrote are printed under
+it, and with `--json` are in `decision.rejected_reviews`. Like the names above, they are recorded
+nowhere.
+
+A review an older build recorded names its repositories together only. It counts for an item in exactly
+those, as it did.
 
 ## When a family cannot be known
 

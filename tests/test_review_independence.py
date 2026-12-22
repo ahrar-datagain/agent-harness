@@ -1654,8 +1654,10 @@ def test_a_role_added_later_is_refused_as_approver_and_its_pass_clears_nothing(
     lead = radar.Actor("lead", "claude", True)
     wid = _lead_item(cfg, tmp_path, lead)
     helper = radar.Actor("helper", "codex", True)
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute("UPDATE work_items SET files_json=? WHERE id=?", ('["app.py"]', wid))
     # A code review asks for changes on the item's tree. The helper, assigned to review
-    # that tree for someone else, passes it later.
+    # the same file for someone else, passes it later.
     receipts.save_review_receipt(
         cfg,
         tmp_path,
@@ -1669,6 +1671,8 @@ def test_a_role_added_later_is_refused_as_approver_and_its_pass_clears_nothing(
     )
     assignment = _assign(cfg, tmp_path, "review", {})
     _verdict(cfg, tmp_path, "review", {}, assignment["dispatch_id"], reviewer=helper)
+    with receipts.open_db(cfg, tmp_path, write=True) as db:
+        db.execute("UPDATE review_receipts SET targets_json=?", ('["app.py"]',))
 
     def standing() -> list[str]:
         decided = work.evaluate_completion_decision(
