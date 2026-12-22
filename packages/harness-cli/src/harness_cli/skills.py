@@ -4,16 +4,17 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import Never
+from typing import NamedTuple, Never
 
 from harness_core import files, leak, paths, skills
-from harness_core.errors import HarnessError, relativise
+from harness_core.errors import HarnessError, Roots, relativise
 from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.scan import Scanner
 from harness_core.skills import (
@@ -1081,6 +1082,173 @@ def _reference(found: bundle.Reference) -> list[str]:
     ]
 
 
+class _Stage(NamedTuple):
+    """Where a written path has led after some of its names."""
+
+    # The place reached: as the system finds it, and by letters where it finds nothing.
+    at: str
+    # That place is in a folder the listing shows.
+    inside: bool
+    # The system found every name so far.
+    found: bool
+    # The place the system reaches is in a folder the listing shows. Where it
+    # reaches nothing: the last folder it did reach is.
+    reach: bool
+
+
+class _Shown:
+    """What the listing shows of a link's text and of the place that text names.
+
+    A path is shown from the folder the harness names that holds it, and its
+    letters decide which that is. A link's text is letters too, but the system
+    reads them through every link on the way: past a link that lies inside a
+    named folder and leads out of all of them, the names in a text are names
+    of folders that are shown nowhere else. So each name of a text is asked
+    about once, where the system finds it. A name is shown only if the system
+    looked it up in a folder that is shown, and nothing of a text is shown
+    whose end is in no such folder.
+    """
+
+    def __init__(self, roots: Roots, display: Callable[[str], str]) -> None:
+        self.roots = roots
+        self.display = display
+        # What a path outside every folder the harness names is shown as.
+        self.hidden = relativise("", roots)
+        # The folders a path is shown from, each by its letters and where it really is.
+        named = {
+            os.path.normpath(root.path)
+            for root in roots
+            if relativise(root.path, (root,)) != self.hidden
+        }
+        self.named = tuple(folder.rstrip("/") + "/" for folder in named)
+        # Where a path has led after each name of it, by the names passed.
+        self.stages: dict[str, _Stage] = {}
+
+    def _inside(self, place: str) -> bool:
+        place = place.rstrip("/") + "/"
+        return any(place.startswith(folder) for folder in self.named)
+
+    def _own(self, names: Sequence[str]) -> int | None:
+        """How many names of a path spelt this way spell the named folder that holds it. None where none does."""
+        spelt = "/" + "".join(name + "/" for name in names)
+        held = [folder for folder in self.named if spelt.startswith(folder)]
+        return max(folder.count("/") for folder in held) - 1 if held else None
+
+    def _step(self, stage: _Stage, name: str) -> _Stage:
+        at, found = stage.at, stage.found
+        if name == "..":
+            at = os.path.dirname(at)
+        else:
+            at = os.path.join(at, name)
+            try:
+                # Asked also below a name the system does not find: a link
+                # there is one a reader of the text would follow.
+                if stat.S_ISLNK(os.lstat(at).st_mode):
+                    try:
+                        at = os.path.realpath(at, strict=True)
+                    except OSError:
+                        # As far as the system reaches, and by letters from there.
+                        at, found = os.path.realpath(at), False
+            except OSError, ValueError:
+                found = False
+        inside = self._inside(at)
+        return _Stage(at, inside, found, inside if stage.found else stage.reach)
+
+    def _walk(self, path: str) -> tuple[list[str], list[_Stage]]:
+        """The names of an absolute path and where it has led before each and after the last.
+
+        Read one name at a time, as the system reads it. One look at each
+        name, and none again for a name another path passed the same way. A
+        name the system does not find is read by its letters from the last
+        folder it did find.
+        """
+        top = self._inside("/")
+        names = [name for name in path.split("/") if name not in ("", ".")]
+        stages = [_Stage("/", top, True, top)]
+        passed = ""
+        for name in names:
+            passed += "/" + name
+            known = self.stages.get(passed)
+            if known is None:
+                known = self.stages[passed] = self._step(stages[-1], name)
+            stages.append(known)
+        return names, stages
+
+    def _place(self, path: Path) -> str | None:
+        """A path as it is shown, or None where it is not."""
+        shown = relativise(path, self.roots)
+        if shown == self.hidden or not path.is_absolute():
+            return None
+        names, stages = self._walk(os.fspath(path))
+        if not stages[-1].reach:
+            return None
+        # The names left when each ``..`` has taken back the name before it:
+        # the place a reader works out from the letters.
+        left: list[int] = []
+        for index, name in enumerate(names):
+            if name != "..":
+                left.append(index)
+            elif left:
+                left.pop()
+        own = self._own([names[index] for index in left])
+        if own is None:
+            # By its letters it is in no named folder, so it is shown from
+            # where the system finds it. That has to be where this path leads.
+            real = os.path.realpath(os.path.normpath(path))
+            return shown if real == stages[-1].at else None
+        # A named folder's own name stands for the names that spell it. Each
+        # name after them was looked up in the place the path had led to.
+        return shown if all(stages[index].inside for index in left[own:]) else None
+
+    def path(self, path: Path) -> str:
+        """A place: where a link's text points, or where the system finds it leads."""
+        shown = self._place(path)
+        return self.hidden if shown is None else self.display(shown)
+
+    def text(self, text: str, target: Path) -> str:
+        """A link's text letter for letter, its start shown the way a path is.
+
+        Hidden wherever the place it names is, and wherever one of the names
+        it would show was looked up in a folder that is not shown: that name
+        is such a folder's.
+        """
+        if self._place(target) is None:
+            return self.hidden
+        names, stages = self._walk(os.fspath(target))
+
+        def looked_up_inside(first: int) -> bool:
+            return all(
+                stages[index].inside
+                for index in range(first, len(names))
+                if names[index] != ".."
+            )
+
+        if not text.startswith("/"):
+            # Shown as it is: every name of it, from the link's own folder on.
+            own = sum(1 for part in text.split("/") if part not in ("", "."))
+            return (
+                self.display(text)
+                if looked_up_inside(len(names) - own)
+                else self.hidden
+            )
+        # The system reads any number of slashes at the start as one.
+        parts = text.lstrip("/").split("/")
+        odd = next(
+            (at for at, part in enumerate(parts) if part in ("", ".", "..")),
+            len(parts),
+        )
+        head = relativise("/" + "/".join(parts[:odd]), self.roots)
+        if head == self.hidden:
+            return self.hidden
+        # Up to the first name that is not a plain one, the start is shown as
+        # a path is. From the named folder's own name on, each name is shown.
+        spelt = self._own(parts[:odd])
+        if not looked_up_inside(odd if spelt is None else spelt):
+            return self.hidden
+        rest = "/".join(parts[odd:])
+        return self.display(head + ("/" + rest if rest else ""))
+
+
 def _listing(args: argparse.Namespace) -> int:
     config = paths.resolve()
     ruleset, _ = rules(args, quiet=True)
@@ -1112,42 +1280,8 @@ def _listing(args: argparse.Namespace) -> int:
         homes, state_dir=config.skills_dir, store=store, reference=found
     )
     # The key that names an outside path is created on first use. Never create it here.
-    roots = config.roots()
-
-    # What a path outside every folder the harness names is shown as.
-    hidden = relativise("", roots)
-
-    def show(path: Path) -> str:
-        return scanner.display(relativise(path, roots))
-
-    def written(text: str, target: Path) -> str:
-        """A link's text letter for letter, its place shown the way a path is.
-
-        A text that goes back up may pass folders that are not shown anywhere
-        else. Each folder it passes from there on is asked about, by its
-        letters as a reader takes them, and one that would not be shown hides
-        the whole text.
-        """
-        if relativise(target, roots) == hidden:
-            return hidden
-        parts = target.parts
-        if ".." in parts:
-            for end in range(parts.index(".."), len(parts) + 1):
-                passed = os.path.normpath(os.path.join(*parts[:end]))
-                if relativise(passed, roots) == hidden:
-                    return hidden
-        if not text.startswith("/"):
-            return scanner.display(text)
-        names = text.split("/")
-        odd = next(
-            (at for at, part in enumerate(names) if at and part in ("", ".", "..")),
-            len(names),
-        )
-        head = relativise("/".join(names[:odd]) or "/", roots)
-        if head == hidden:
-            return hidden
-        rest = "/".join(names[odd:])
-        return scanner.display(head + ("/" + rest if rest else ""))
+    shown = _Shown(config.roots(), scanner.display)
+    show, written = shown.path, shown.text
 
     if args.json:
         document = result.to_dict(show, scanner.display, written)

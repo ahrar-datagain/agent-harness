@@ -615,6 +615,11 @@ class _Survey:
             return fd
         if key in self.refused:
             raise _Unproved(self.refused[key])
+        # Room is made before the walk opens anything, so the folders kept are
+        # never more than the stated number, also for a moment.
+        while len(self.kept) >= KEPT:
+            _, (_, oldest, _) = self.kept.popitem(last=False)
+            oldest.close()
         closing = ExitStack()
         passed: Identity | None = None
         try:
@@ -636,9 +641,6 @@ class _Survey:
                 self.refused[key] = verdict
             raise _Unproved(verdict) from None
         self.kept[key] = fd, closing, passed
-        while len(self.kept) > KEPT:
-            _, (_, oldest, _) = self.kept.popitem(last=False)
-            oldest.close()
         return fd
 
     def proves(
@@ -668,23 +670,26 @@ class _Survey:
         spec = self.spec
         assert spec is not None
         key = (*_ident(os.fstat(at)), name, checkout)
-        if key not in self.compared:
-            # Bounded: a folder larger than the release stops the walk where that is certain.
-            issue = self.visits[checkout].compare(
-                place, spec.release_id, spec.skills[name], bounded=True, at=at
-            )
-            verdict: Verdict
-            if issue is None:
-                verdict = "match", None
-            elif issue == "skill_tree_unreadable":
-                verdict = "unreadable", issue
-            elif issue == "skill_tree_leftovers":
-                # Stopped before the end, so whether it matches is not known.
-                verdict = "not_compared", issue
-            else:
-                verdict = "differs", issue
-            self.compared[key] = verdict
-        return self.compared[key]
+        if key in self.compared:
+            return self.compared[key]
+        # Bounded: a folder larger than the release stops the walk where that is certain.
+        issue = self.visits[checkout].compare(
+            place, spec.release_id, spec.skills[name], bounded=True, at=at
+        )
+        verdict: Verdict
+        if issue is None:
+            verdict = "match", None
+        elif issue == "skill_tree_unreadable":
+            # A failure of the system may pass, so the next placement that
+            # reaches this folder has it read again, as `keeps` does for a walk.
+            return "unreadable", issue
+        elif issue == "skill_tree_leftovers":
+            # Stopped before the end, so whether it matches is not known.
+            verdict = "not_compared", issue
+        else:
+            verdict = "differs", issue
+        self.compared[key] = verdict
+        return verdict
 
     def held(self, dest: Destination) -> tuple[Receipt | None, str | None]:
         """The receipt of a destination from the one pass, or why it cannot be used.
@@ -901,8 +906,13 @@ def inventory(
                 # The one pass over a home: each name and whether it is a link.
                 # Names and listed types only, so an entry the harness does not
                 # know costs no further look.
-                with os.scandir(fd) as found:
-                    entries = {entry.name: entry.is_symlink() for entry in found}
+                try:
+                    with os.scandir(fd) as found:
+                        entries = {entry.name: entry.is_symlink() for entry in found}
+                except OSError:
+                    # Opened and not listed, as when no descriptor is left for the listing.
+                    views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
+                    continue
                 listed += len(entries)
                 names = set(shipped)
                 names.update(

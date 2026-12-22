@@ -2144,8 +2144,9 @@ def test_the_work_per_link_is_fixed_at_one_and_at_a_thousand(
     each = (many["opens"] - one["opens"]) / 999
     assert each == (many["opens"] - one["opens"]) // 999
     assert each <= (2 if layout == "one tree" else depth + 6) + depth + 3
-    # A thousand trees never hold a thousand descriptors.
-    assert most <= placements.KEPT + 3
+    # A thousand trees never hold a thousand descriptors: the folders kept,
+    # and one more while a tree is walked or a skill's folder is read.
+    assert most <= placements.KEPT + 1
 
 
 def test_the_records_folder_is_judged_by_the_walk_that_follows_no_link(
@@ -2190,3 +2191,135 @@ def test_a_recorded_link_into_another_listed_folder_is_compared_after_that_folde
     found = rows(world.list(second, first))
     assert facts(found["second", "example"])[:3] == ("other_link", "match", None)
     assert facts(found["first", "example"])[:2] == ("directory", "match")
+
+
+def test_a_home_that_cannot_be_listed_reads_unreadable_and_the_listing_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder opens and its listing fails, as when no descriptor is left for it."""
+    first, second = world.home("first"), world.home("second")
+    repo = tree_of(world, world.base / "repo")
+    link(world, first, "example", repo / "skills/example")
+    link(world, second, "example", repo / "skills/example")
+    real = os.scandir
+
+    def scandir(target: Any = ".") -> Any:
+        if isinstance(target, int) and _where(target) == first.skills_dir.resolve():
+            raise OSError(errno.EMFILE, "no descriptor left")
+        return real(target)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    result = world.list(first, second)
+    monkeypatch.undo()
+    assert [(view.state, view.reason) for view in result.homes] == [
+        ("unreadable", "skill_tree_unreadable"),
+        ("ok", None),
+    ]
+    assert facts(rows(result)["second", "example"])[:2] == ("checkout_link", "match")
+
+
+SYSTEM_CALLS = ("open", "stat", "lstat", "readlink", "scandir", "listdir", "fstat")
+
+
+def test_no_failing_system_call_ends_the_listing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every open, list and look of a listing fails in turn, one call at a time. The listing still returns.
+
+    Links into a release and into a checkout as the harness places them, a
+    copied folder, a recorded link into a tree and one into another listed
+    folder, a link into a bundle that no record names, a broken link, a loop,
+    a link to a file and an absent home, with the census and without it.
+    """
+    released, linked, plain, mixed = (
+        world.home(name) for name in ("released", "linked", "plain", "mixed")
+    )
+    world.from_release(released)
+    world.from_checkout(linked)
+    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    (plain.skills_dir / "second").symlink_to(world.base / "gone/skills/second")
+    (plain.skills_dir / "stray").symlink_to(world.root / "skills/example")
+    repo = tree_of(world, world.base / "repo")
+    link(world, mixed, "example", repo / "skills/example")
+    link(world, mixed, "second", plain.skills_dir / "example")
+    (mixed.skills_dir / "loop").symlink_to(mixed.skills_dir / "loop")
+    link(world, mixed, "a-file", repo / "skills/example/SKILL.md")
+    homes = (released, linked, plain, mixed, world.home("absent"))
+    real = {name: getattr(os, name) for name in SYSTEM_CALLS}
+
+    def run(census: bool, failing: tuple[str, int] | None) -> Counter[str]:
+        seen: Counter[str] = Counter()
+
+        def wrap(name: str) -> Any:
+            def call(*args: Any, **kwargs: Any) -> Any:
+                seen[name] += 1
+                if failing == (name, seen[name]):
+                    raise OSError(errno.EMFILE, "no descriptor left")
+                return real[name](*args, **kwargs)
+
+            return call
+
+        with monkeypatch.context() as patch:
+            for name in SYSTEM_CALLS:
+                patch.setattr(os, name, wrap(name))
+            try:
+                result = placements.inventory(
+                    homes,
+                    state_dir=world.state,
+                    store=world.store,
+                    reference=world.reference,
+                    census=census,
+                )
+            except BaseException as failure:
+                patch.undo()
+                raise AssertionError(
+                    f"census={census}: call {failing} ended the listing with {failure!r}"
+                ) from failure
+        # Whatever failed, every home has its line.
+        assert len(result.homes) == len(homes)
+        return seen
+
+    tried = 0
+    made: dict[bool, int] = {}
+    for census in (True, False):
+        calls = run(census, None)
+        # The calls a listing is made of are all made here, so each is tried.
+        assert all(calls[name] for name in SYSTEM_CALLS if name != "listdir")
+        for name in SYSTEM_CALLS:
+            for number in range(1, calls[name] + 1):
+                run(census, (name, number))
+                tried += 1
+        made[census] = sum(calls.values())
+    # Each call of both listings failed once, and each time the listing returned.
+    assert tried == made[True] + made[False] and min(made.values()) > 200, made
+
+
+def test_an_answer_from_a_failure_of_the_system_is_not_kept_for_the_next_home(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two homes reach one folder. The first comparison fails for want of a descriptor, the second is made."""
+    first, second = world.home("first"), world.home("second")
+    repo = tree_of(world, world.base / "repo")
+    link(world, first, "example", repo / "skills/example")
+    link(world, second, "example", repo / "skills/example")
+    real = os.open
+    failed: list[bool] = []
+
+    def open_(
+        path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if path == "SKILL.md" and not failed:
+            failed.append(True)
+            raise OSError(errno.EMFILE, "no descriptor left")
+        return real(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", open_)
+    found = rows(world.list(first, second))
+    monkeypatch.undo()
+    assert failed
+    assert facts(found["first", "example"])[:3] == (
+        "checkout_link",
+        "unreadable",
+        "skill_tree_unreadable",
+    )
+    assert facts(found["second", "example"])[:3] == ("checkout_link", "match", None)

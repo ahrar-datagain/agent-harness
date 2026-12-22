@@ -645,3 +645,214 @@ def test_a_data_folder_that_is_not_where_its_path_leads_is_refused(
     assert not out
     assert "The harness data folder is not the folder its path leads to." in err
     assert "So nothing was listed." in err and str(home) not in err
+
+
+def test_a_text_that_leads_outside_the_named_folders_is_not_shown_nor_the_place_it_names(
+    home: Path, export: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A link inside the home leads to a folder outside every folder the harness names.
+
+    By its letters a text through that link lies inside the home. The names in
+    it are the names of folders outside.
+    """
+    pin = seal(export)
+    install(REVISION)
+    publish = ["skills", "bundle", "--release-root", str(export), "--pin", pin]
+    assert harness_cli.main([*publish, "--revision", REVISION]) == 0
+    outside = tmp_path / "private-area"
+    for inner in ("kept-apart/nested/skills/example", "other-folder/skills/second"):
+        (outside / inner).mkdir(parents=True)
+    (home / "way-out").symlink_to(outside / "kept-apart")
+    # A link outside that leads back in, and one inside that leads up.
+    (outside / "side-door").symlink_to(home / "tree")
+    (home / "to-parent").symlink_to(tmp_path)
+    # Another way into the home, as where a home folder is itself a link.
+    (tmp_path / "byway").symlink_to(home)
+    # A link in the home whose own place is outside.
+    (home / "links").mkdir()
+    (home / "links/second").symlink_to(outside / "other-folder/skills/second")
+    shutil.copytree(export / "skills/example", home / "tree/skills/example")
+    (home / "deep/dir").mkdir(parents=True)
+    (home / "inner-link").symlink_to(home / "deep/dir")
+    texts = {
+        # Through the link and on, to a folder that is there.
+        "direct": f"{home}/way-out/nested/skills/example",
+        # Up again from where the link led: a sibling of the folder outside.
+        "escape": f"{home}/way-out/../other-folder/skills/second",
+        # The system reaches nothing. The deepest folder it does reach is outside.
+        "broken-outside": f"{home}/way-out/nested/missing/skills/second",
+        # Out through the link and back in: it ends inside the home.
+        "returns": f"{home}/way-out/nested/../../../home/tree/skills/example",
+        # Out through one link and back in through another that lies outside.
+        "by-two-links": f"{home}/way-out/../side-door/skills/example",
+        # Up by a link as by `..`: the next name is one of the folder above the home.
+        "up-by-a-link": f"{home}/to-parent/home/tree/skills/example",
+        # The system stops at a missing name. A reader goes on through the link.
+        "broken-then-out": f"{home}/tree/missing/../../way-out/nested/skills/second",
+        # Up from where the link led, written from the link's own folder.
+        "relative": "../../../way-out/../other-folder/skills/second",
+        # Nothing outside: a missing step, and a link that stays inside.
+        "broken-inside": f"{home}/tree/missing/skills/second",
+        "inside": f"{home}/inner-link/../tree/skills/second",
+        # A text that comes in by another way names only folders of the home.
+        "another-way-in": f"{tmp_path}/byway/tree/skills/example",
+        # Every name is the home's own, and the place the system finds is outside.
+        "ends-at-a-way-out": f"{home}/links/second",
+    }
+    listing = ["skills", "inventory"]
+    for label, written in texts.items():
+        folder = home / "agents" / label / "skills"
+        folder.mkdir(parents=True)
+        name = written.rstrip("/").rsplit("/", 1)[1]
+        (folder / name).symlink_to(written)
+        listing += ["--home", f"{label}={folder}"]
+    capsys.readouterr()
+
+    assert harness_cli.main(listing) == 0
+    human, err = capsys.readouterr()
+    assert harness_cli.main([*listing, "--json"]) == 0
+    out = capsys.readouterr().out
+    document = json.loads(out)
+    assert not err
+    for secret in (
+        "private-area",
+        "kept-apart",
+        "nested",
+        "other-folder",
+        "side-door",
+        "byway",
+        str(tmp_path),
+    ):
+        assert secret not in human and secret not in out, secret
+    shown = {
+        document["homes"][row["home"]]["provider"]: (
+            row["target"],
+            row["link_text"],
+            row["resolves_to"],
+        )
+        for row in document["placements"]
+        if row["kind"] != "missing"
+    }
+    hidden = "<path:redacted>"
+    assert shown == {
+        "direct": (hidden, hidden, hidden),
+        "escape": (hidden, hidden, hidden),
+        "broken-outside": (hidden, hidden, None),
+        # The place it names is one of the home's and is shown. Its text names folders outside.
+        "returns": (
+            "$HOME/tree/skills/example",
+            hidden,
+            "$HOME/tree/skills/example",
+        ),
+        "by-two-links": (hidden, hidden, "$HOME/tree/skills/example"),
+        "up-by-a-link": (hidden, hidden, "$HOME/tree/skills/example"),
+        "broken-then-out": (hidden, hidden, None),
+        "relative": (hidden, hidden, hidden),
+        "broken-inside": (
+            "$HOME/tree/missing/skills/second",
+            "$HOME/tree/missing/skills/second",
+            None,
+        ),
+        "inside": (
+            "$HOME/tree/skills/second",
+            "$HOME/inner-link/../tree/skills/second",
+            None,
+        ),
+        "another-way-in": (
+            "$HOME/tree/skills/example",
+            "$HOME/tree/skills/example",
+            "$HOME/tree/skills/example",
+        ),
+        "ends-at-a-way-out": (hidden, hidden, hidden),
+    }
+    lines = [line for line in human.splitlines() if "link elsewhere" in line]
+    assert [line.split("  -> ", 1)[1] for line in lines] == [
+        hidden,
+        hidden,
+        hidden,
+        f"$HOME/tree/skills/example  (link text: {hidden})",
+        f"{hidden} = $HOME/tree/skills/example",
+        f"{hidden} = $HOME/tree/skills/example",
+        hidden,
+        hidden,
+        "$HOME/tree/missing/skills/second",
+        "$HOME/tree/skills/second  (link text: $HOME/inner-link/../tree/skills/second)",
+        "$HOME/tree/skills/example",
+        hidden,
+    ]
+
+
+def test_a_data_folder_reached_through_a_link_still_shows_its_release_links(
+    home: Path, export: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The folder above the harness data folder is a link to another place, as on a second disk.
+
+    A text into the store passes that other place on its way. Nothing of it
+    is shown: the store's own name stands for the names up to there.
+    """
+    volume = tmp_path / "volume/share"
+    volume.mkdir(parents=True)
+    (home / ".local").mkdir()
+    (home / ".local/share").symlink_to(volume)
+    pin = seal(export)
+    install(REVISION)
+    publish = ["skills", "bundle", "--release-root", str(export), "--pin", pin]
+    assert harness_cli.main([*publish, "--revision", REVISION]) == 0
+    config = paths.resolve()
+    assert volume in config.data.resolve().parents
+    folder = home / "agents/skills"
+    folder.mkdir(parents=True)
+    for name in ("example", "second"):
+        (folder / name).symlink_to(
+            config.data / "skill-releases" / pin / "skills" / name
+        )
+    capsys.readouterr()
+
+    listing = ["skills", "inventory", "--home", f"mine={folder}"]
+    assert harness_cli.main([*listing, "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and str(tmp_path) not in out and "volume" not in out
+    placed = f"$DATA/skill-releases/{pin}/skills/"
+    assert [
+        (row["bundle"], row["target"], row["link_text"], row["resolves_to"])
+        for row in json.loads(out)["placements"]
+    ] == [
+        ("match", placed + name, placed + name, placed + name)
+        for name in ("example", "second")
+    ]
+
+
+def test_slashes_to_spare_before_a_text_do_not_hide_it(
+    home: Path, export: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The system reads any number of slashes at the start as one. So does the listing."""
+    pin = seal(export)
+    install(REVISION)
+    publish = ["skills", "bundle", "--release-root", str(export), "--pin", pin]
+    assert harness_cli.main([*publish, "--revision", REVISION]) == 0
+    shutil.copytree(export / "skills", home / "tree/skills")
+    folder = home / "agents/skills"
+    folder.mkdir(parents=True)
+    (folder / "example").symlink_to(f"///{home}/tree/skills/example")
+    (folder / "second").symlink_to(f"//{home}/tree//skills/../skills/second")
+    capsys.readouterr()
+
+    listing = ["skills", "inventory", "--home", f"mine={folder}"]
+    assert harness_cli.main([*listing, "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and str(home) not in out
+    assert [
+        (row["target"], row["link_text"], row["resolves_to"])
+        for row in json.loads(out)["placements"]
+    ] == [
+        (
+            "$HOME/tree/skills/example",
+            "$HOME/tree/skills/example",
+            "$HOME/tree/skills/example",
+        ),
+        (
+            "$HOME/tree/skills/second",
+            "$HOME/tree//skills/../skills/second",
+            "$HOME/tree/skills/second",
+        ),
+    ]

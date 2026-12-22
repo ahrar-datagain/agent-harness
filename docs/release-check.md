@@ -117,6 +117,18 @@ place the system finds. A row that does not match also shows the text exactly
 as the link holds it where that says more, and `--json` has it for every link
 as `link_text`.
 
+What is shown of a text follows how the system reads it: through each link
+on the way. A name is shown only if the system looked it up inside a folder
+the listing shows. Past a link that leads out of those folders the names are
+names of folders shown nowhere else, so that text reads `<path:redacted>`, and
+so does the place it names wherever that would show such a name. Nothing of a
+text is shown if the place the system finds is outside those folders or, where
+it finds nothing, the last folder it did find is. The place the system finds
+is still shown where it is inside one. The name of a folder the listing shows
+stands for the names that spell it, so a text that comes into the home by
+another way, or passes a linked folder above the harness data folder, is shown
+as any other.
+
 The same holds for each agent's folder, the folder of installation records
 and the harness data folder. Where each is, is worked out once, and nothing
 there is read unless the walk that follows no link reaches the folder the
