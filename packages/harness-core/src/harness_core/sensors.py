@@ -125,7 +125,7 @@ _COMMAND_MARK: Final = re.compile(
 
 
 class NamedCommand(NamedTuple):
-    """One text of a module that names a `harness` command.
+    """One text of a module that names a `harness` command, or one list of its words.
 
     `about` is the word its function carries in `# harness: commands-about <word>`, on
     the comment lines directly above it, and None where it carries no such line. `parts`
@@ -136,6 +136,30 @@ class NamedCommand(NamedTuple):
     function: str
     line: int
     parts: tuple[str | None, ...]
+
+
+def _text_parts(node: ast.expr) -> tuple[str | None, ...] | None:
+    """What a text says, or a command that is put together as a list of words.
+
+    A list begins with the word `harness`. It can get more words after this, so it ends
+    with a value that is not known here. None for anything else.
+    """
+    if isinstance(node, ast.List | ast.Tuple):
+        first = node.elts[0] if node.elts else None
+        if not isinstance(first, ast.Constant) or first.value != "harness":
+            return None
+        words: list[str | None] = ["harness"]
+        for word in node.elts[1:]:
+            if not isinstance(word, ast.Starred):
+                words.append(" ")
+            words.extend(_text_parts(word) or (None,))
+        return (*words, None)
+    if isinstance(node, ast.Constant | ast.JoinedStr):
+        return tuple(
+            str(part.value) if isinstance(part, ast.Constant) else None
+            for part in (node.values if isinstance(node, ast.JoinedStr) else [node])
+        )
+    return None
 
 
 def named_commands(
@@ -172,15 +196,12 @@ def named_commands(
                 if isinstance(node.body[0], ast.Expr):
                     skipped.add(id(node.body[0].value))
         for node in nodes:
-            if id(node) in skipped or not isinstance(
-                node, ast.JoinedStr | ast.Constant
-            ):
+            if id(node) in skipped or not isinstance(node, ast.expr):
                 continue
-            parts = tuple(
-                str(part.value) if isinstance(part, ast.Constant) else None
-                for part in (node.values if isinstance(node, ast.JoinedStr) else [node])
-            )
-            if _NAMED_COMMAND.search("{}".join(part or "" for part in parts)):
+            parts = _text_parts(node)
+            if parts is not None and _NAMED_COMMAND.search(
+                "".join(" " if part is None else part for part in parts)
+            ):
                 name = str(getattr(top, "name", ""))
                 found.append(NamedCommand(about, name, node.lineno, parts))
     return tuple(found)
