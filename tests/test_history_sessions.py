@@ -175,8 +175,10 @@ class Desk:
         with path.open("ab") as out:
             out.write(_row(row))
 
-    def run(self, **over: Any) -> history.Report:
-        return history.write(now=NOW, homes=self.homes, **over)
+    def run(self, *, check: int = 10**9, **over: Any) -> history.Report:
+        """Without the counter-proof, unless a test asks for it. A digest of the path decides whose turn it is, and the
+        path of a test's folder is another one on every machine."""
+        return history.write(now=NOW, homes=self.homes, check=check, **over)
 
     def text(self, name: str, day: str = DAY) -> str:
         """The day's file of one session, by the id in its head."""
@@ -875,6 +877,28 @@ def test_unchanged_files_are_not_opened_again(
     desk.run()
     assert opened == [f"codex:{_sid(2)}"]
     assert "Done." in desk.text(f"codex:{_sid(2)}")
+
+
+def test_the_counter_proof_reads_sessions_whose_revision_is_in_the_text(
+    desk: Desk,
+) -> None:
+    path = desk.codex(1, _item("UserMessage", "Task 1."))
+    desk.claude(2, _user("By T3.", entrypoint="t3-code"))
+    desk.typed(3, "Water the beds.")
+    desk.run()
+    report = desk.run(check=1)
+    assert (report.checked, report.wrong, report.read, report.written) == (3, [], 0, 0)
+    # A change that the revision does not tell of. Only the counter-proof can see it.
+    path.write_bytes(path.read_bytes().replace(b"Task 1.", b"Task 9."))
+    inventory = desk.root / "sources.json"
+    entries = json.loads(inventory.read_text())
+    file = next(f for f in history_sessions.files(desk.homes) if f.path == path)
+    entries[str(path)] |= history_sessions.mark(file) or {}
+    inventory.write_text(json.dumps(entries))
+    assert desk.run().read == 0 and "Task 1." in desk.text(f"codex:{_sid(1)}")
+    report = desk.run(check=1)
+    assert (report.wrong, report.read, report.ok) == ([str(path)], 0, False)
+    assert "Task 9." in desk.text(f"codex:{_sid(1)}") and desk.run(check=1).ok
 
 
 @pytest.mark.parametrize("sessions", [1, 300])
