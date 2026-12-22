@@ -276,8 +276,8 @@ def test_nothing_is_published_while_the_record_has_nowhere_to_go(
             code_of(bundle.emit, release, store, revision=REVISION, pin=pin)
             == "file_permission_denied"
         )
-        assert not os.path.lexists(store.root(pin))
-        assert not [path for path in store.releases.iterdir() if path.is_dir()]
+        # Refused before anything else is made: not even the folder for bundles.
+        assert not os.path.lexists(store.releases)
     finally:
         store.revisions.chmod(0o700)
     placed = bundle.emit(release, store, revision=REVISION, pin=pin)
@@ -340,6 +340,86 @@ def test_a_stage_copied_from_read_only_folders_is_cleared_after_a_failure(
     with pytest.raises(OSError):
         bundle.emit(release, store, revision=OTHER, pin=other)
     assert odd.is_symlink() and store.record(REVISION).is_file()
+
+
+def test_the_records_folder_is_made_sure_of_again_under_the_lock(
+    release: Path, store: bundle.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What happens to the records folder while a publish holds the lock."""
+    real = bundle.verified
+
+    def during(stage: Path, act: object) -> object:
+        def verified(root: Path, digest: str) -> object:
+            if root == stage:
+                act()  # type: ignore[operator]
+            return real(root, digest)
+
+        return verified
+
+    # Removed: it is made again, the bundle is published and its record is written.
+    pin = seal(release)
+    bundle.emit(release, store, revision=OTHER, pin=pin)
+    shutil.rmtree(store.root(pin))
+    stage = store.releases / f".{pin}.stage"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            bundle, "verified", during(stage, lambda: shutil.rmtree(store.revisions))
+        )
+        placed = bundle.emit(release, store, revision=REVISION, pin=pin)
+    assert (placed.published, placed.recorded) == (True, True)
+    assert bundle.recorded(store, REVISION) == pin
+
+    # Made unusable: the publish stops before the bundle appears, and its stage is cleared.
+    other = seal_other(release)
+    stage = store.releases / f".{other}.stage"
+
+    def spoil() -> None:
+        shutil.rmtree(store.revisions)
+        store.revisions.write_text("not a folder")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle, "verified", during(stage, spoil))
+        assert (
+            code_of(bundle.emit, release, store, revision="c" * 40, pin=other)
+            == "file_unsafe"
+        )
+    assert not os.path.lexists(store.root(other)) and not os.path.lexists(stage)
+
+
+def test_a_launcher_file_that_is_not_the_users_own_is_no_installation(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The launcher is checked like the folders above it and the record beside it."""
+    config = install(REVISION)
+    assert installation.installed(config).revision == REVISION
+    real = os.stat
+
+    def someone_elses(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        info = real(path, *args, **kwargs)  # type: ignore[arg-type]
+        if path == "harness" and kwargs.get("dir_fd") is not None:
+            return os.stat_result(
+                (
+                    info.st_mode,
+                    info.st_ino,
+                    info.st_dev,
+                    info.st_nlink,
+                    info.st_uid + 1,
+                    info.st_gid,
+                    info.st_size,
+                    int(info.st_atime),
+                    int(info.st_mtime),
+                    int(info.st_ctime),
+                )
+            )
+        return info
+
+    monkeypatch.setattr(os, "stat", someone_elses)
+    found = installation.installed(config)
+    assert (found.prefix, found.revision, found.reason) == (
+        None,
+        None,
+        "runtime_unreadable",
+    )
 
 
 def seal_other(release: Path) -> str:

@@ -58,6 +58,9 @@ def installed(config: paths.HarnessPaths) -> Installation:
                 if folder is None:
                     return Installation(None, None, "runtime_unreadable")
                 found = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
+                if found.st_uid != os.geteuid():
+                    # Someone else's file, like someone else's folder or record.
+                    return Installation(None, None, "runtime_unreadable")
                 runs = stat.S_ISREG(found.st_mode) and os.access(
                     launcher.name, os.X_OK, dir_fd=folder
                 )

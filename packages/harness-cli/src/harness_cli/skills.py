@@ -955,6 +955,7 @@ _WHY = {
     "skill_target_foreign": "no record and no bundle says what the link leads to, so it was not opened",
     "skill_tree_leftovers": "it holds more ignored leftovers than a comparison reads past",
     "skill_target_relinked": "the folder its record names is now a link, so what that leads to was not opened",
+    "skill_not_in_bundle": "the bundle it leads into does not list this skill, so it was not opened",
     "skill_manifest_missing": "the folder it leads into has a bundle's name and no manifest, so it was not opened",
     "skill_manifest_pin": "the folder it leads into has a bundle's name that its manifest does not match, so it was not opened",
     "skill_manifest_invalid": "the folder it leads into has a bundle's name and an unreadable manifest, so it was not opened",
@@ -1092,7 +1093,12 @@ def _listing(args: argparse.Namespace) -> int:
     pin = found.release_id if found.manifest is not None else None
     for line in _reference(found):
         print(line)
-    if result.records_reason:
+    if result.records_reason == "skill_locations_invalid":
+        print(
+            "The folder of installation records is a link, so no record was read. "
+            f"[{result.records_reason}]"
+        )
+    elif result.records_reason:
         print(f"The installation records could not be read. [{result.records_reason}]")
     print(
         "Entries not named: "

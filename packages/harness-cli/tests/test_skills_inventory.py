@@ -310,6 +310,25 @@ def test_the_listing_says_in_words_why_no_installed_release_was_found(
     assert (reference["state"], reference["reason"]) == ("no_release", reason)
 
 
+def test_a_linked_records_folder_is_said_in_words(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = paths.resolve()
+    elsewhere = home / "records-elsewhere"
+    elsewhere.mkdir()
+    config.state.mkdir(parents=True)
+    config.skills_dir.symlink_to(elsewhere)
+    assert harness_cli.main(["skills", "inventory"]) == 0
+    out, _ = capsys.readouterr()
+    assert (
+        "The folder of installation records is a link, so no record was read. "
+        "[skill_locations_invalid]"
+    ) in out.splitlines()
+    assert harness_cli.main(["skills", "inventory", "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["records_reason"] == "skill_locations_invalid"
+
+
 def test_inventory_against_the_installed_bundle_and_a_candidate(
     home: Path, export: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -146,6 +146,8 @@ def recorded(store: Store, revision: str) -> str | None:
 
 
 def _record(store: Store, revision: str, release_id: str) -> bool:
+    # Made again if it went since the publish: the bundle is there, so is its record.
+    files.ensure_private_dir(store.revisions)
     doc = {"schema": SCHEMA, "revision": revision, "release_id": release_id}
     data = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode()
     if files.atomic_write(store.record(revision), data, replace=False):
@@ -205,9 +207,10 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
     spec = verified(root, pin)
     if recorded(store, revision) not in (None, spec.release_id):
         raise HarnessError("skill_bundle_revision_conflict")
-    releases = files.ensure_private_dir(store.releases)
-    # The record is written last. Its folder is made sure of before anything is published.
+    # The record is written last. Its folder is made sure of first, before
+    # anything else is made, and again under the lock just before publishing.
     files.ensure_private_dir(store.revisions)
+    releases = files.ensure_private_dir(store.releases)
     final = store.root(spec.release_id)
     with files.exclusive_lock(releases / ".emit.lock", timeout_s=LOCK_WAIT_S):
         published = not os.path.lexists(final)
@@ -220,6 +223,7 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
                 (stage / "skills").mkdir(mode=0o700)
                 install.copy_tree(root / "skills", stage / "skills")
                 verified(stage, pin)
+                files.ensure_private_dir(store.revisions)
                 try:
                     swap.publish(stage, final, "copy", None)
                 except FileExistsError:

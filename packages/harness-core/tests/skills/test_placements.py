@@ -17,6 +17,7 @@ from unittest import mock
 import pytest
 
 from harness_core import files, skills
+from harness_core.errors import HarnessError
 from harness_core.skills import bundle, ownership, placements, tree
 from harness_core.skills.snapshot import Visit
 
@@ -449,6 +450,73 @@ def test_a_checkout_link_is_one_by_its_record_also_when_the_checkout_is_gone(
         )
         assert row.target == world.checkout / "skills" / name
         assert row.resolves_to is None
+
+
+def test_a_records_folder_that_is_a_link_is_not_followed_and_that_is_said(
+    world: World,
+) -> None:
+    """The writers refuse a records folder reached through a link. The listing keeps the same rule."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    elsewhere = world.base / "records-elsewhere"
+    world.state.rename(elsewhere)
+    world.state.symlink_to(elsewhere)
+    with pytest.raises(HarnessError) as refused:
+        world.from_checkout(home)
+    assert refused.value.code == "skill_locations_invalid"
+
+    for census in (True, False):
+        with mock.patch.object(files, "read_state", wraps=files.read_state) as read:
+            result = placements.inventory(
+                [home],
+                state_dir=world.state,
+                store=world.store,
+                reference=world.reference,
+                census=census,
+            )
+        assert result.records_reason == "skill_locations_invalid"
+        assert result.records_read == (0 if census else None)
+        # Not one record was read through the link, and each row says its record is unreadable.
+        assert not read.call_args_list
+        for row in result.placements:
+            assert (row.record, row.receipt) == ("invalid", None)
+            assert row.record_reason == "skill_receipt_folder_invalid"
+            assert row.kind == "other_link"
+
+
+def test_a_folder_a_bundle_does_not_list_is_not_part_of_that_bundle(
+    world: World,
+) -> None:
+    """Lying inside a verified bundle's folder is not being one of its skills."""
+    home = world.home("mine")
+    home.skills_dir.mkdir(parents=True)
+    older = world.base / "older"
+    shutil.copytree(world.root / "skills/example", older / "skills/example")
+    earlier = seal(older)
+    bundle.emit(older, world.store, revision="b" * 40, pin=earlier)
+    inside = world.store.root(earlier) / "skills"
+    for name in ("second", "extra"):
+        shutil.copytree(world.root / "skills/second", inside / name)
+        (home.skills_dir / name).symlink_to(inside / name)
+    (home.skills_dir / "example").symlink_to(inside / "example")
+
+    result, read = reads(world, home)
+    found = rows(result)
+    # What the bundle lists is a link into a release.
+    listed = found["mine", "example"]
+    assert (facts(listed), listed.release_id) == (
+        ("release_link", "match", None, "none"),
+        earlier,
+    )
+    # A name the reference ships, leading to a folder the bundle does not list.
+    assert (facts(found["mine", "second"]), found["mine", "second"].release_id) == (
+        ("other_link", "not_compared", "skill_not_in_bundle", "none"),
+        None,
+    )
+    assert not {path for path in read if inside / "second" in path.parents}
+    # A name nothing knows is counted and not named.
+    assert ("mine", "extra") not in found
+    assert (result.homes[0].placements, result.homes[0].unnamed) == (2, 1)
 
 
 def test_a_record_vouches_for_the_place_its_text_names_and_no_further(
@@ -921,8 +989,6 @@ def test_a_home_changing_under_the_listing_and_an_entry_that_cannot_be_read(
 def test_records_that_cannot_be_indexed_are_reported_not_hidden(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from harness_core.errors import HarnessError
-
     home = world.home("released")
     world.from_release(home)
 

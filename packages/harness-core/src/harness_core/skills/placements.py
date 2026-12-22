@@ -206,8 +206,9 @@ class _Survey:
         self.spec: Manifest | None = reference.manifest
         self.visits = {False: Visit(), True: Visit(checkout=True)}
         self.compared: dict[tuple[Path, str, bool], tuple[Match, str | None]] = {}
-        # Per digest: why the store's folder of that name is not that bundle, or None if it is.
-        self.bundles: dict[str, str | None] = {}
+        # Per digest: the manifest of the store's bundle of that name, or why the
+        # folder of that name is not that bundle.
+        self.bundles: dict[str, Manifest | str] = {}
         # The real place of each tree root that a recorded link's text names.
         self.roots: dict[Path, Path] = {}
         if (
@@ -216,13 +217,13 @@ class _Survey:
             and reference.root == store.root(reference.release_id)
         ):
             # The reference was verified whole before this run began.
-            self.bundles[reference.release_id] = None
+            self.bundles[reference.release_id] = reference.manifest
 
     def bundle_of(self, path: Path, name: str) -> str | None:
         """The digest a path names, if it has the form of a bundle's folder for this skill.
 
         Only the form is judged here: a digest directly under the store's root
-        and the expected name. `unverified` says whether the folder is that bundle.
+        and the expected name. `bundle` says whether the folder is that bundle.
         """
         version = path.parent.parent
         if (
@@ -234,8 +235,8 @@ class _Survey:
             return version.name
         return None
 
-    def unverified(self, release_id: str) -> str | None:
-        """Why the store's folder under this digest is not the bundle its name claims, else None.
+    def bundle(self, release_id: str) -> Manifest | str:
+        """The manifest of the store's bundle under this digest, or why the folder is not that bundle.
 
         A bundle is what its manifest says, and its manifest must hash to the
         folder's name. One small read per digest and run, through handles that
@@ -243,12 +244,23 @@ class _Survey:
         """
         if release_id not in self.bundles:
             try:
-                manifest.load(self.store.root(release_id), release_id)
+                self.bundles[release_id] = manifest.load(
+                    self.store.root(release_id), release_id
+                )
             except HarnessError as failure:
                 self.bundles[release_id] = failure.code
-            else:
-                self.bundles[release_id] = None
         return self.bundles[release_id]
+
+    def shipped_by(self, release_id: str, name: str) -> str | None:
+        """Why this skill's folder under that digest is not part of that bundle, else None.
+
+        A folder that merely lies inside a verified bundle's folder is not one
+        of its skills: the manifest has to list it.
+        """
+        found = self.bundle(release_id)
+        if isinstance(found, str):
+            return found
+        return None if name in found.skills else "skill_not_in_bundle"
 
     def previewed(self, where: Path, name: str) -> bool:
         """True for this skill's folder in the tree given as the reference with ``--release-root``."""
@@ -302,7 +314,7 @@ class _Survey:
         release_id = self.bundle_of(where, name)
         if release_id is not None:
             # A bundle that is gone is named by the link's text alone. Nothing is read.
-            issue = self.unverified(release_id) if present else None
+            issue = self.shipped_by(release_id, name) if present else None
             if issue is None:
                 return "release_link", release_id, None, where
             return "other_link", None, issue, None
@@ -327,7 +339,7 @@ class _Survey:
         where = Path(os.path.realpath(path))
         release_id = self.bundle_of(where, name)
         if release_id is not None:
-            return self.unverified(release_id) is None
+            return self.shipped_by(release_id, name) is None
         return self.previewed(where, name)
 
     def compare(
@@ -481,11 +493,20 @@ def inventory(
     work is that of the release's skills whatever else lies in a home or among
     the records. Nothing else is named or counted then.
     """
-    state = state_dir.resolve()
+    # The writers refuse a records folder that is reached through a link
+    # (`presence.check`). The listing keeps that rule: it follows no link to the
+    # records, reads none there and says so.
+    state = state_dir.absolute()
     records_reason: str | None = None
     passed: Mapping[str, Receipt] | None = None
     unread: set[str] = set()
-    if census:
+    try:
+        linked = state != state_dir.resolve()
+    except OSError, RuntimeError:
+        linked = True
+    if linked:
+        records_reason = "skill_locations_invalid"
+    elif census:
         try:
             passed = ownership.records(state, unread=unread)
         except HarnessError as failure:

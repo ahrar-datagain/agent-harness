@@ -89,7 +89,11 @@ release only if it leads into a bundle whose manifest matches the digest in the
 bundle's name. It is a link into a checkout only if an installation record for
 that placement names it, or if it leads into the tree given with
 `--release-root`. Every other link is shown as a link elsewhere with its path
-and is not opened.
+and is not opened. A record names a link by its text, so the folder that text
+names is the one compared: if it has since become a link to somewhere else,
+the row says so and nothing there is opened. An older record made with the
+`--releases-root` option is listed as a link into a checkout and compared that
+way.
 
 For a link the record reads `record matches but cannot prove it is the same
 link` (`equal_unproven` in the document). A link's record holds its text, its
