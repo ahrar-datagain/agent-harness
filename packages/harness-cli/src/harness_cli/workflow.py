@@ -31,7 +31,7 @@ from harness_core import (
     work,
     workspace_policy,
 )
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, render
 
 from . import leak as leak_cli
 from . import private_list
@@ -886,6 +886,114 @@ def run_migration(argv: Sequence[str]) -> int:
     return 0
 
 
+def _applied(report: Mapping[str, Any]) -> str:
+    """The first line of every landing that put its commit on the root checkout."""
+    return (
+        f"APPLIED, do not re-apply: commit {report['landed_sha']} is on the root"
+        f" checkout of {report['repo']}."
+    )
+
+
+def _close_after_apply(
+    config: paths.HarnessPaths,
+    ws: Path,
+    actor: radar.Actor,
+    opts: argparse.Namespace,
+    report: Mapping[str, Any],
+    ruleset: leak.Ruleset | None,
+) -> dict[str, Any]:
+    """Close the item by the commit that was just applied, or say why it is still open.
+
+    This never raises. The commit is on the root checkout, and an error that left here
+    would hide that. Whatever keeps the item open, the answer has the same three parts
+    in `not_closed`: that the commit is applied, why the item is open, and the command
+    that closes it (`next_command`) once that is settled.
+    """
+    asked = {
+        "require_proof": opts.require_proof,
+        "require_walkthrough": opts.require_walkthrough,
+        "require_evaluator": opts.require_evaluator,
+        "expected_environment": opts.expected_environment,
+        "expected_frontend_sha": opts.expected_frontend_sha,
+        "expected_backend_sha": opts.expected_backend_sha,
+        "expected_deployment_id": opts.expected_deployment_id,
+    }
+    typed = ["harness", "work", "land", opts.work_id, "--sha", report["landed_sha"]]
+    typed += ["--workspace", str(ws), "--allow-cross-thread"]
+    for name, value in asked.items():
+        if value:
+            option = "env" if name == "expected_environment" else name.replace("_", "-")
+            typed += [f"--{option}", *([value] if isinstance(value, str) else [])]
+    close = shlex.join(typed)
+
+    def still_open(code: str, why: Sequence[str], then: str) -> dict[str, Any]:
+        first, *more = why
+        return {
+            "ok": False,
+            "work_id": opts.work_id,
+            "code": code,
+            "not_closed": [
+                _applied(report),
+                f"Work {opts.work_id} is still open: {first}",
+                *more,
+                f"{then} `{close}`.",
+            ],
+            "next_command": close,
+            "reasons": [f"work_not_closed: {code}"],
+        }
+
+    if not report["ok"]:
+        return still_open(
+            "landing_not_finished",
+            [f"the landing is not finished. {report['apply_error']}"],
+            "When that is settled, close it:",
+        )
+    if report["line_source"] != "no_remote":
+        return still_open(
+            "parity_ahead",
+            ["it closes once the commit is pushed."],
+            "After the push, run",
+        )
+    try:
+        closed = work.land_work(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            landed_sha=report["landed_sha"],
+            allow_cross_thread=True,
+            ruleset=ruleset,
+            **asked,
+        )
+    except colophon_tickets.TicketCallError as exc:
+        why = _ticket_answer(exc, ruleset) or "It gave no reason."
+        return still_open(
+            exc.code,
+            [f"Colophon refused a call. {why}", *exc.hints],
+            "When that is settled, close it:",
+        )
+    except Exception as exc:
+        code = exc.code if isinstance(exc, HarnessError) else "internal_error"
+        placed = code in ("invalid_landed_sha", "ambiguous_landed_sha")
+        return still_open(
+            code,
+            [
+                work.landing_remedy(cast(HarnessError, exc))
+                if placed
+                else f"the close stopped with `{render(exc)}`."
+            ],
+            "The command that closes it by this commit:",
+        )
+    if closed["ok"]:
+        return closed
+    refused = still_open(
+        "close_refused",
+        ["the close refused it, for the reasons below."],
+        "When they are settled, close it:",
+    )
+    return {**closed, **refused, "reasons": closed["reasons"]}
+
+
 @private_list.with_report
 def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     # Support `harness land check [paths...]` as a clean alias for `harness land-check`.
@@ -1052,6 +1160,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
         cli.error("--keep and --cleanup require --apply")
     actor = radar.current_actor()
+    # Read before anything is applied: afterwards it could only fail too late.
+    ruleset = scan.ruleset(ws) if opts.apply and opts.work_id else None
     report = land.land_branch(
         config,
         ws,
@@ -1076,86 +1186,14 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         expected_deployment_id=opts.expected_deployment_id,
         range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
     )
-    if (
-        report["applied"]
-        and opts.work_id
-        and report["ok"]
-        and report["line_source"] == "no_remote"
-    ):
-        try:
-            report["work_update"] = work.land_work(
-                config,
-                ws,
-                actor,
-                work_id=opts.work_id,
-                landed_sha=report["landed_sha"],
-                allow_cross_thread=True,
-                ruleset=scan.ruleset(ws),
-                require_proof=opts.require_proof,
-                require_walkthrough=opts.require_walkthrough,
-                require_evaluator=opts.require_evaluator,
-                expected_environment=opts.expected_environment,
-                expected_frontend_sha=opts.expected_frontend_sha,
-                expected_backend_sha=opts.expected_backend_sha,
-                expected_deployment_id=opts.expected_deployment_id,
-            )
-        except HarnessError as exc:
-            if exc.code not in ("invalid_landed_sha", "ambiguous_landed_sha"):
-                raise
-            # The commit is applied and the item cannot be closed by it. That is said
-            # first, so nobody applies it again, and then what to do about the item.
-            report["work_update"] = {
-                "ok": False,
-                "work_id": opts.work_id,
-                "code": exc.code,
-                "not_closed": [
-                    f"APPLIED, do not re-apply: commit {report['landed_sha']} is on"
-                    f" the root checkout of {report['repo']}. Work {opts.work_id} was"
-                    " not closed by it.",
-                    work.landing_remedy(exc),
-                ],
-                "reasons": [f"work_not_closed: {exc.code}"],
-            }
-        report["ok"] = report["work_update"]["ok"]
-        report["reasons"].extend(report["work_update"]["reasons"])
-    elif report["applied"] and opts.work_id:
-        report["ok"] = False
-        retry = [
-            "harness",
-            "work",
-            "land",
-            opts.work_id,
-            "--sha",
-            report["landed_sha"],
-            "--workspace",
-            str(ws),
-            "--allow-cross-thread",
-        ]
-        for flag in (
-            "require_proof",
-            "require_walkthrough",
-            "require_evaluator",
-            "expected_frontend_sha",
-            "expected_backend_sha",
-            "expected_deployment_id",
-            "expected_environment",
-        ):
-            val = getattr(opts, flag)
-            if val:
-                retry.append(
-                    "--env"
-                    if flag == "expected_environment"
-                    else "--" + flag.replace("_", "-")
-                )
-                if isinstance(val, str):
-                    retry.append(val)
-        report["work_update"] = {
-            "ok": False,
-            "work_id": opts.work_id,
-            "next_command": shlex.join(retry),
-            "reasons": ["parity_ahead"],
-        }
-        report["reasons"].append("parity_ahead")
+    if report["applied"] and not opts.json:
+        # Said before anything else is tried: nothing that follows can take it back.
+        print(_applied(report), flush=True)
+    if report["applied"] and opts.work_id:
+        update = _close_after_apply(config, ws, actor, opts, report, ruleset)
+        report["work_update"] = update
+        report["ok"] = update["ok"]
+        report["reasons"].extend(update["reasons"])
     if opts.apply:
         watchdog.command_result(config, ws, actor, "land", report)
     if "source" not in report:
@@ -1170,18 +1208,13 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         print(json.dumps(report, indent=2))
     else:
         if report["applied"]:
-            for line in report.get("work_update", {}).get("not_closed", []):
+            # Its first line is `_applied`, which is on the screen already.
+            for line in report.get("work_update", {}).get("not_closed", [])[1:]:
                 print(line)
-            if opts.work_id and report.get("work_update", {}).get("next_command"):
-                print(
-                    f"APPLIED LOCALLY, do not re-apply. Work {opts.work_id} remains open"
-                )
             if report["push_command"]:
                 print(
                     f"Root ahead by {report['root_ahead']} commit(s). Lead runs {report['push_command']}"
                 )
-            if opts.work_id and report.get("work_update", {}).get("next_command"):
-                print("After push run " + str(report["work_update"]["next_command"]))
         rcpt = cast(dict[str, Any] | None, report.get("receipt"))
         rcpt_s = f", receipt={rcpt['receipt_id']}" if rcpt else ""
         print(
@@ -1260,6 +1293,17 @@ def _approver_refused(exc: HarnessError, as_json: bool) -> int:
     return 1
 
 
+def _ticket_answer(
+    exc: colophon_tickets.TicketCallError, ruleset: leak.Ruleset | None
+) -> str:
+    """Colophon's own reason for a refused call, screened with the workspace's rules. Empty when it gave none."""
+    if not exc.uncut:
+        return ""
+    if ruleset is None:
+        return colophon_tickets.WITHHELD
+    return colophon_tickets.ticket_reason(exc.uncut, ruleset)
+
+
 def _ticket_call[T](
     action: str, as_json: bool, ruleset: leak.Ruleset | None, call: Callable[[], T]
 ) -> T:
@@ -1273,13 +1317,7 @@ def _ticket_call[T](
     try:
         return call()
     except colophon_tickets.TicketCallError as exc:
-        reason = (
-            ""
-            if not exc.uncut
-            else colophon_tickets.WITHHELD
-            if ruleset is None
-            else colophon_tickets.ticket_reason(exc.uncut, ruleset)
-        )
+        reason = _ticket_answer(exc, ruleset)
         if as_json:
             print(
                 json.dumps(

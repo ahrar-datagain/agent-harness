@@ -124,10 +124,15 @@ merge the target commit shown in the refusal, resolve any conflicts,
 verify again and retry the landing. The target can then fast-forward
 if it has not moved again.
 
+A landing that put its commit on the root checkout says so in its first line,
+`APPLIED, do not re-apply`, whatever happens afterwards.
 `APPLIED_PUSH_REQUIRED` means the commits are in local HEAD. The lead reviews
-the reported push command and pushes after authorization. With `--work`,
-the command exits 3 while publication is pending. Do not apply twice. Run
-the reported work command after publication and required verification.
+the reported push command and pushes after authorization. With `--work`, an
+item that is still open is said next, with the reason and the command that
+closes it by this commit, and the command exits 3. The reason can be that the
+commit is not pushed yet, that the landing is not finished, that the close
+refused the item, or an error. With `--json` the same is in
+`work_update.not_closed`, `work_update.code` and `work_update.next_command`.
 
 `doctor --workspace . --fix` can remove unused branches and clean linked
 checkouts already contained in the cached line. Patch equivalence alone

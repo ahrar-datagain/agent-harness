@@ -18,8 +18,10 @@ import pytest
 
 import harness_cli
 from harness_core import (
+    colophon_tickets,
     consult,
     context_pack,
+    gc,
     land,
     leak,
     paths,
@@ -2933,62 +2935,161 @@ def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
     print("looks for repositories and commands run at 1 and 1,000 paths:", one)
 
 
-@pytest.mark.parametrize("as_json", [False, True])
-def test_a_landing_whose_item_cannot_be_closed_afterwards_says_first_that_the_commit_is_applied(
+# What keeps an item open after its commit was applied: the code, and why, as the person
+# reads it. Each is made to happen below, by the real thing where a test can.
+STILL_OPEN = {
+    "the commit is of two repositories": (
+        "ambiguous_landed_sha",
+        "More than one of this item's repositories has this commit (api, docs) and none"
+        " has it checked out. Check it out in the repository it landed in and run the"
+        " command again, or close the item as it lies: `harness work done {wid}`.",
+    ),
+    "the commit is of none": (
+        "invalid_landed_sha",
+        "No repository this item touches (docs) has this commit. Name a commit of one of"
+        " them, or close the item as it lies: `harness work done {wid}`.",
+    ),
+    "Colophon refuses a call": (
+        "issue_move_failed",
+        "Colophon refused a call. That status is not allowed here.",
+    ),
+    "the store is locked": (
+        "internal_error",
+        "the close stopped with `error code=internal_error class=OperationalError`.",
+    ),
+    "a rejection in the other repository": (
+        "close_refused",
+        "the close refused it, for the reasons below.",
+    ),
+    "the commit is not pushed": (
+        "parity_ahead",
+        "it closes once the commit is pushed.",
+    ),
+    "the source is not cleaned up": (
+        "landing_not_finished",
+        "the landing is not finished. Applied locally. Source cleanup incomplete."
+        " Inspect harness gc --worktrees --branches.",
+    ),
+}
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+@pytest.mark.parametrize("case", STILL_OPEN)
+def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item_open(
     cfg: paths.HarnessPaths,
     group: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    case: str,
     as_json: bool,
 ) -> None:
     here = _at_the_command_line(monkeypatch, group)
+    _second_member(group)
     line = _a_branch_to_land(group)
     wid = work.start_work(
-        cfg, group, WRITER, title="Landed", offline=True, raw_files=TARGET
+        cfg, group, WRITER, title="Landed", offline=True, raw_files=BOTH
     )["item"]["id"]
+    code, why = STILL_OPEN[case]
+    stopped = {
+        "ambiguous_landed_sha": HarnessError(
+            code, detail={"repositories": "api:docs", "work_id": wid}
+        ),
+        "invalid_landed_sha": HarnessError(
+            code, detail={"repositories": "docs", "work_id": wid}
+        ),
+        "issue_move_failed": colophon_tickets.TicketCallError(
+            code,
+            uncut="That status is not allowed here.",
+            hints=("Move it by hand first.",),
+        ),
+        # Its text can say anything, so it is on no screen.
+        "internal_error": sqlite3.OperationalError("locked by another-agents-draft"),
+    }.get(code)
+    with monkeypatch.context() as for_now:
+        if stopped is not None:
 
-    # What a landing can learn only afterwards: where the commit belongs is not clear.
-    def unclear(*_: object, **__: object) -> dict[str, Any]:
-        raise HarnessError(
-            "ambiguous_landed_sha",
-            detail={
-                "landed_sha": "f" * 40,
-                "repositories": "api:docs",
-                "work_id": wid,
-            },
-        )
+            def stop(*_: object, **__: object) -> dict[str, Any]:
+                raise stopped
 
-    monkeypatch.setattr(work, "land_work", unclear)
-    capsys.readouterr()
-    asked = ["land", "feat", "--repo", "api", "--apply", "--work", wid, *here]
-    assert harness_cli.main([*asked, *(["--json"] if as_json else [])]) == 3
-    said = capsys.readouterr()
-    # The commit is on the line. No error escaped.
+            for_now.setattr(work, "land_work", stop)
+        elif code == "close_refused":
+            _review(cfg, group, ["web/b.txt"], int(time.time()), verdict="fail")
+        elif code == "parity_ahead":
+            _git(group / "api", "remote", "add", "origin", str(group / "offline"))
+            _git(group / "api", "update-ref", "refs/remotes/origin/main", "main")
+        else:
+            clean = gc.cleanup_worktrees_and_branches
+
+            def held(*given: Any, **named: Any) -> dict[str, Any]:
+                _git(group / "api", "update-ref", "refs/heads/feat", "main~1")
+                return clean(*given, **named)
+
+            for_now.setattr(gc, "cleanup_worktrees_and_branches", held)
+        capsys.readouterr()
+        asked = ["land", "feat", "--repo", "api", "--apply", "--work", wid, *here]
+        assert harness_cli.main([*asked, *(["--json"] if as_json else [])]) == 3
+        said = capsys.readouterr()
+    # The commit is on the root checkout. No error escaped, and nobody else's text did.
     landed = _head(group)
-    assert landed != line and "Traceback" not in said.err
-    first = (
-        f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api."
-        f" Work {wid} was not closed by it."
-    )
-    remedy = (
-        "More than one of this item's repositories has this commit (api, docs) and none"
-        " has it checked out. Check it out in the repository it landed in and run the"
-        f" command again, or close the item as it lies: `harness work done {wid}`."
-    )
+    assert landed != line and "error" not in said.err
+    assert "another-agents-draft" not in said.out + said.err
+    first = f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api."
+    second = f"Work {wid} is still open: {why.format(wid=wid)}"
     if as_json:
         told = json.loads(said.out)
         assert told["ok"] is False and told["applied"] is True
-        assert told["work_update"] == {
-            "ok": False,
-            "work_id": wid,
-            "code": "ambiguous_landed_sha",
-            "not_closed": [first, remedy],
-            "reasons": ["work_not_closed: ambiguous_landed_sha"],
-        }
+        update = told["work_update"]
+        assert (update["ok"], update["code"]) == (False, code)
+        assert update["not_closed"][:2] == [first, second]
+        lines, close = update["not_closed"], update["next_command"]
+        assert set(update["reasons"]) <= set(told["reasons"]) and update["reasons"]
     else:
-        # The first line says that the commit is applied. What to do follows.
-        assert said.out.splitlines()[:2] == [first, remedy]
-        assert "  - work_not_closed: ambiguous_landed_sha" in said.out.splitlines()
+        lines = said.out.splitlines()
+        assert lines[:2] == [first, second] and lines.count(first) == 1
+        close = next(x for x in lines if "`harness work land " in x).split("`")[-2]
+    assert any(text.endswith(f"`{close}`.") for text in lines)
+    assert ("Move it by hand first." in lines) == (code == "issue_move_failed")
+    if code == "close_refused":
+        assert "evaluation_rejected: code review" in said.out
+    # Once that is settled, the command it names closes the item by this commit.
+    if code == "close_refused":
+        _review(cfg, group, ["web/b.txt"], int(time.time()) + 1)
+    typed = shlex.split(close)
+    assert typed[:5] == ["harness", "work", "land", wid, "--sha"]
+    assert harness_cli.main(typed[1:]) == 0, capsys.readouterr()
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["status"] == "landed"
+
+
+def test_a_landing_that_closes_its_item_and_one_without_an_item_say_the_same_first(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    for with_item in (True, False):
+        _a_branch_to_land(group)
+        wid = work.start_work(
+            cfg, group, WRITER, title="Landed", offline=True, raw_files=TARGET
+        )["item"]["id"]
+        named = ["--work", wid] if with_item else []
+        capsys.readouterr()
+        assert (
+            harness_cli.main(
+                ["land", "feat", "--repo", "api", "--apply", *named, *here]
+            )
+            == 0
+        )
+        said = capsys.readouterr().out.splitlines()
+        assert said[0] == (
+            f"APPLIED, do not re-apply: commit {_head(group)} is on the root checkout"
+            " of api."
+        )
+        assert said[1].startswith("land (api): APPLIED_LOCALLY")
+        assert "still open" not in str(said)
+        (group / "api/a.txt").write_text("content")
+        _git(group / "api", "commit", "-qam", "back")
 
 
 GIT_SILENT = (
