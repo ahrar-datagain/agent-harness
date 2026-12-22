@@ -645,6 +645,42 @@ def git_commit_id(repo: Path, ref: str = "HEAD") -> str | None:
     return _git_object_id(repo, ref, "commit", must_answer=True)
 
 
+def git_commit_by_id(repo: Path, typed: str) -> str | None:
+    """The one commit here whose ID is this or begins with this. No ref is looked at.
+
+    Git reads fewer than four characters as a name only, although it lists the objects
+    that begin with them. None means no such commit, or more than one. A Git that does
+    not answer raises, as for `git_commit_id`.
+    """
+    if not re.fullmatch(r"[0-9A-Fa-f]{4,64}", typed):
+        return None
+    out = ""
+    for args in (
+        ["rev-parse", f"--disambiguate={typed}"],
+        ["cat-file", "--batch-check=%(objecttype) %(objectname)"],
+    ):
+        try:
+            out = subprocess.run(
+                ["git", "-C", str(repo), *args],
+                input=out,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": repo.name, "reason": "git_did_not_answer"},
+            ) from None
+    commits = [
+        line.removeprefix("commit ")
+        for line in out.splitlines()
+        if line.startswith("commit ")
+    ]
+    return commits[0] if len(commits) == 1 else None
+
+
 def targets_hash_for(targets: Sequence[str]) -> str:
     """Deterministic target-selection digest shared by verification receipts and landing checks."""
     sorted_targets = sorted(set(targets))

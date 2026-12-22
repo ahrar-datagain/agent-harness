@@ -3612,7 +3612,20 @@ def test_a_landed_commit_is_recorded_by_its_full_id(
 
 
 @pytest.mark.parametrize(
-    "name", ["main", "HEAD", "@", "v1", "v2", "main~0", "{id}~1", "v1-1-g{id}", "{own}"]
+    "name",
+    [
+        "main",
+        "HEAD",
+        "@",
+        "v1",
+        "v2",
+        "main~0",
+        "{id}~1",
+        "v1-1-g{id}",
+        "{own}",
+        "{id:.1}",
+        "{id:.3}",
+    ],
 )
 def test_a_name_for_a_commit_is_refused_with_the_id_to_use(
     cfg: paths.HarnessPaths,
@@ -3642,6 +3655,9 @@ def test_a_name_for_a_commit_is_refused_with_the_id_to_use(
     commit = _head(group)
     # A branch called like the short ID of a commit, and on another one.
     _git(api, "branch", first[:8], commit)
+    # A branch called like the start of its own commit's ID, too short to be one.
+    if name in ("{id:.1}", "{id:.3}"):
+        _git(api, "branch", name.format(id=commit), commit)
     name = name.format(id=commit[:8], own=first[:8])
     meant = first if name in ("v1", f"{commit[:8]}~1") else commit
     wid = _by_hand(cfg, group, BOTH, int(time.time()))
@@ -3690,6 +3706,14 @@ def test_a_short_id_that_begins_more_than_one_commit_places_none(
         )
     assert unclear.value.code == "invalid_landed_sha"
     assert "exactly one commit with this ID" in unclear.value.said
+    # A branch of that name makes Git choose one of them. The ID still names both.
+    _git(api, "branch", pair[0][:4], pair[0])
+    with pytest.raises(work.LocalRefusal) as named:
+        work.land_work(
+            cfg, group, WRITER, work_id=wid, landed_sha=pair[0][:4], now=1006
+        )
+    assert named.value.code == "landed_sha_is_a_name"
+    assert f"`--sha {pair[0]}` (api)" in named.value.said
 
 
 def test_a_landed_commit_whose_tree_is_gone_is_refused_with_the_items_id(

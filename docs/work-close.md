@@ -24,9 +24,10 @@ A close judges one tree for every repository the item touches.
   every uncommitted file.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
-  judged as it lies. `--sha` takes a commit's ID, full or short, and the full one is recorded. A name
-  (a branch, a tag, `HEAD`) is refused with the ID to use: a name moves, and it can mean another
-  commit in each repository. A commit that no repository of the item has is refused, and so is one
+  judged as it lies. `--sha` takes a commit's ID, full or short (four characters or more), and the full
+  one is recorded. A name (a branch, a tag, `HEAD`) is refused with the ID to use: a name moves, and
+  it can mean another commit in each repository. A branch called like the start of an ID is a name
+  too, when it is shorter than that or when the ID alone fits more than one commit. A commit that no repository of the item has is refused, and so is one
   that several have, because nothing says in which it landed.
 - `harness land <source> --work <ID>` judges the item the way the close after it does: the commit it
   lands in that repository, and every other repository of the item as it lies. What holds the item in

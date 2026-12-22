@@ -2936,14 +2936,19 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
 
     Only a repository the item touches is asked. A name is not an ID: it moves, and it
     can mean another commit in each repository. Git reads one all the same, so what it
-    found counts only where its ID begins with what was typed. A commit that several
-    of them have is refused, because nothing says in which one it landed.
+    found counts only where the ID alone, with no name looked at, gives the same
+    commit. A commit that several of them have is refused, because nothing says in
+    which one it landed.
     """
     ref = landed_sha.strip()
     touched = receipts.touched_repos(ws, files)
     read = {member: receipts.git_commit_id(at, ref) for member, at in touched.items()}
     found = {member: commit for member, commit in read.items() if commit}
-    held = {m: commit for m, commit in found.items() if commit.startswith(ref.lower())}
+    held = {
+        member: commit
+        for member, commit in found.items()
+        if receipts.git_commit_by_id(touched[member], ref) == commit
+    }
     if len(held) == 1:
         return held
     if held:
