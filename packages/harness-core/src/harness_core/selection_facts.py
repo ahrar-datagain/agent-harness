@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from harness_core import paths, telemetry
+from harness_core import files, paths, telemetry
 
 type Fact = tuple[str, str, str, str, int, int, int | None, str | None, int]
 
@@ -21,7 +21,7 @@ def link_key(value: str) -> str:
 
 def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     with closing(
-        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+        sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=0.25)
     ) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         rows = src.execute(
@@ -58,7 +58,7 @@ def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
 def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     """Rotate through mutable assignments as well as immutable attempts."""
     with closing(
-        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+        sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=0.25)
     ) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         src.execute("BEGIN")

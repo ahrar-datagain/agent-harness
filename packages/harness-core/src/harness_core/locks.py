@@ -69,7 +69,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = f"file:{path}?mode={'rwc' if write else 'ro'}"
+    uri = files.sqlite_uri(path, write=write)
     conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:

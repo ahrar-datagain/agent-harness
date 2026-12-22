@@ -74,7 +74,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = f"file:{path}?mode={'rwc' if write else 'ro'}"
+    uri = files.sqlite_uri(path, write=write)
     conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
@@ -747,7 +747,7 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
     try:
         with (
             closing(
-                sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+                sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=1.0)
             ) as conn,
             read_budget.watch(conn),
         ):

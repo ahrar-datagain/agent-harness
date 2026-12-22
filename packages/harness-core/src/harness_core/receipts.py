@@ -317,7 +317,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = f"file:{path}?mode={'rwc' if write else 'ro'}"
+    uri = files.sqlite_uri(path, write=write)
     conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
@@ -3616,7 +3616,7 @@ def _active_protected_receipt_ids(
     if not work_db.is_file():
         return set()
     try:
-        conn = sqlite3.connect(f"file:{work_db}?mode=ro", uri=True, timeout=0.5)
+        conn = sqlite3.connect(files.sqlite_uri(work_db), uri=True, timeout=0.5)
     except sqlite3.Error as exc:
         raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
     try:

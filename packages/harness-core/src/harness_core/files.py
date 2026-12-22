@@ -43,10 +43,12 @@ __all__ = [
     "ensure_private_dir",
     "exclusive_lock",
     "lock_is_held",
+    "may_write",
     "open_dir_below",
     "open_private_append",
     "read_state",
     "shared_lock",
+    "sqlite_uri",
     "sweep_stale_temps",
     "update_state",
     "write_all",
@@ -719,6 +721,33 @@ def read_state(
         if folder is None:
             return copy.deepcopy(fallback)
         return _read_json(target.name, fallback, dir_fd=folder, shown=str(target))
+
+
+def may_write(path: Path) -> bool:
+    """Whether this session may write a file and create others beside it. The file and its folders need not exist."""
+    folder = path.parent
+    while not folder.exists():
+        folder = folder.parent
+    return os.access(folder, os.W_OK) and (
+        not path.exists() or os.access(path, os.W_OK)
+    )
+
+
+def sqlite_uri(path: Path, *, write: bool = False) -> str:
+    """How to open one of the harness's own stores.
+
+    SQLite wants to create its shared files beside a store, also for reading, once its last writer has closed it. A
+    session that may not write there can still read a store whose changes are all in the main file. Only for our own
+    stores: whoever writes one of them keeps its log beside it until everything is in the main file."""
+    if write:
+        return path.as_uri() + "?mode=rwc"
+    log = path.with_name(path.name + "-wal")
+    settled = not log.exists() or not log.stat().st_size
+    return (
+        path.as_uri()
+        + "?mode=ro"
+        + ("&immutable=1" if settled and not may_write(path) else "")
+    )
 
 
 def _state_bytes(value: JSON, target: str) -> bytes:

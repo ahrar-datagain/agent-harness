@@ -463,7 +463,7 @@ def open_db(
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = f"file:{path}?mode={'rwc' if write else 'ro'}"
+    uri = files.sqlite_uri(path, write=write)
     conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
@@ -1117,7 +1117,7 @@ def _read_team_context(
 
     with (
         closing(
-            sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+            sqlite3.connect(files.sqlite_uri(db_file), uri=True, timeout=1.0)
         ) as conn,
         read_budget.watch(conn),
     ):

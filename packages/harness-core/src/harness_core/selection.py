@@ -92,7 +92,7 @@ def _store(
         _safe(path)
         with closing(
             sqlite3.connect(
-                path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
+                path.as_uri() + "?mode=rw" if write else files.sqlite_uri(path),
                 uri=True,
                 timeout=2,
                 isolation_level=None,
