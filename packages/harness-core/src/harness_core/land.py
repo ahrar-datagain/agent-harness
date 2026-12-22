@@ -530,7 +530,7 @@ def _scan_commit_sensors(
 
 
 def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
-    snap = parity.leftovers_snapshot(config, ws)
+    snap = parity.unit_snapshot(config, ws)
     for issue in snap["issues"]:
         if issue["code"] == "parity_unsafe_checkout":
             raise parity.UnsafeCheckout(Path(issue["paths"][0]), issue["message"])

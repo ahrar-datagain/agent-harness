@@ -272,7 +272,10 @@ def cleanup_worktrees_and_branches(
 ) -> dict[str, Any]:
     """General repairs require line ancestry. Apply can also prove one exact integrated source."""
     cfg = config or paths.resolve()
-    snap = snapshot or parity.leftovers_snapshot(cfg, workspace)
+    exact = bool(only_repo and only_branch and landed_branch_oid and landed_head_oid)
+    snap = snapshot or parity.leftovers_snapshot(
+        cfg, workspace, topics="ancestry" if exact else "requested"
+    )
     report: dict[str, Any] = {
         "applied": apply,
         "stale_worktrees": [],
@@ -330,13 +333,7 @@ def cleanup_worktrees_and_branches(
         if sibling and not task:
             continue
         wt_path = task / root.name if task else only_worktree
-        landed = bool(
-            not sibling
-            and landed_head_oid
-            and landed_branch_oid
-            and only_branch
-            and target == root
-        )
+        landed = exact and target == root
         candidate_trees = [
             t
             for t in repo["worktrees"]
@@ -389,7 +386,7 @@ def cleanup_worktrees_and_branches(
         claimed = {c.checkout for c in claims}
         unsafe = (
             unknown
-            or not parity.full_inventory(snap)
+            or not parity.full_inventory(snap, require_patches=not exact)
             or bool(repo.get("unknown_claims"))
         )
         # A prunable checkout still belongs to its branch. Missing remote

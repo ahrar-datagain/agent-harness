@@ -1,5 +1,6 @@
 """Local Git readiness and landing regressions. All state belongs to pytest."""
 
+import copy
 import json
 import os
 import shlex
@@ -683,7 +684,8 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
         assert warning["next_command"] == shlex.join(
             ["harness", "radar", "--check", "--workspace", str(repo)]
         )
-        close = work_scope.close_projection(cfg, repo, {"files": ["a"]})
+        with patch.object(parity, "leftovers_snapshot", return_value=snap):
+            close = work_scope.close_projection(cfg, repo, {"files": ["a"]})
         assert close["ok"] and warning in close["warnings"]
         for name in ("alias", "topic"):
             report = gc.cleanup_worktrees_and_branches(
@@ -729,6 +731,116 @@ def test_patch_warning_does_not_hide_changed_refs(
     assert {"parity_changed_during_scan", "parity_patch_unavailable"} <= {
         i["code"] for i in result["issues"]
     }
+
+
+@pytest.mark.parametrize("supply_summary", [True, False])
+def test_exact_decisions_never_walk_patch_history(
+    cfg: paths.HarnessPaths, tmp_path: Path, supply_summary: bool
+) -> None:
+    from harness_core import work_scope
+    from harness_core.errors import HarnessError
+
+    repo = init(tmp_path / "repo")
+    topic = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    commit(topic, "new", "feature")
+    git(repo, "branch", "old", "topic")
+    old = git(repo, "rev-parse", "HEAD")
+    new = git(repo, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "advance")
+    git(repo, "update-ref", LINE, new)
+    if supply_summary:
+        _, view = radar.build_brief(cfg, repo)
+        with patch.object(parity, "leftovers_snapshot", return_value=view["leftovers"]):
+            with pytest.raises(HarnessError, match="parity_topic_evidence_required"):
+                land.fast_forward(cfg, repo)
+            with pytest.raises(HarnessError, match="parity_topic_evidence_required"):
+                land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+            with pytest.raises(HarnessError, match="parity_topic_evidence_required"):
+                work_scope.close_projection(cfg, repo, {"files": ["a"]})
+        assert git(repo, "rev-parse", "HEAD") == old and topic.exists()
+        return
+    with patch.object(
+        parity, "patch_matches", side_effect=AssertionError("unexpected patch walk")
+    ):
+        assert land.fast_forward(cfg, repo)["ok"]
+        assert git(repo, "rev-parse", "HEAD") == new
+        assert work_scope.close_projection(cfg, repo, {"files": ["a"]})["ok"]
+        report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+        assert report["ok"], report
+    assert not topic.exists() and git(repo, "branch", "--list", "old")
+
+
+def test_ancestry_preserves_retirement_facts(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import handoff
+
+    ws = tmp_path / "group"
+    task = cfg.home / ".t3/worktrees/project/t3-session"
+    task.mkdir(parents=True)
+    for name in ("api", "web"):
+        repo = init(ws / name)
+        git(repo, "worktree", "add", "-qb", "t3/topic", str(task / name))
+        commit(task / name, "feature", name)
+    api = ws / "api"
+    git(api, "branch", "integrated")
+    missing = tmp_path / "missing"
+    git(api, "worktree", "add", "-qb", "prunable", str(missing))
+    missing.rename(tmp_path / "parked")
+    commit(api, "line", "advance")
+    git(api, "cherry-pick", "t3/topic")
+    head = git(api, "rev-parse", "HEAD")
+    git(api, "update-ref", LINE, head)
+    full = parity.leftovers_snapshot(cfg, ws, now=100)
+    with patch.object(
+        parity, "patch_matches", side_effect=AssertionError("unexpected patch walk")
+    ):
+        exact = parity.leftovers_snapshot(cfg, ws, now=100, topics="ancestry")
+    assert exact["complete"] and exact["topic_comparison"] == "ancestry"
+    assert full["complete"] and full["topic_comparison"] == "requested"
+    # Normalize only the advisory labels. Compare all remaining evidence.
+    expected = copy.deepcopy(full)
+    expected["topic_comparison"] = "ancestry"
+    api_state = next(r for r in expected["repos"] if r["repo"] == "api")
+    assert any(
+        b["name"] == "integrated" and b["safe_to_remove"] for b in api_state["branches"]
+    )
+    assert any(w["merge_kind"] == "prunable" for w in api_state["worktrees"])
+    for collection in ("branches", "worktrees"):
+        picked = next(b for b in api_state[collection] if b["branch"] == "t3/topic")
+        assert picked["merge_kind"] == "advisory_patch_equivalent"
+        picked["merge_kind"] = "unmerged"
+        if collection == "worktrees":
+            picked["reason"] = "unmerged"
+    assert exact == expected
+
+    general = gc.cleanup_worktrees_and_branches(
+        ws, config=cfg, snapshot=exact, apply=True
+    )
+    assert not general["removed_worktrees"] and not general["deleted_branches"]
+    assert general["skipped_branches"] and general["skipped_worktrees"]
+    state = dict(
+        thread_id="writer",
+        unavailable=[],
+        threads=[],
+        locks=[],
+        migrations=[],
+        work=[],
+        parity=exact,
+    )
+    assert "parity_unknown" in {r["code"] for r in handoff.safe_point(state)["reasons"]}
+    for evidence in (full, exact):
+        plan = gc.cleanup_worktrees_and_branches(
+            ws,
+            config=cfg,
+            snapshot=evidence,
+            only_repo=api,
+            only_worktree=task / "api",
+            only_branch="t3/topic",
+            landed_branch_oid=git(api, "rev-parse", "t3/topic"),
+            landed_head_oid=head,
+        )
+        assert [r["repo"] for r in plan["pending_siblings"]] == ["web"]
 
 
 def test_distinct_patch_comparisons_are_batched(

@@ -12,8 +12,12 @@ branches and linked checkouts without walking topic history. Their JSON
 reports `topic_comparison="not_requested"`. An unexamined branch has
 `merge_kind="unknown"` and cannot authorize cleanup. A true `complete`
 means the requested inventory succeeded. Run `harness radar --check`
-for the full comparison (`topic_comparison="requested"`). Cleanup and
-handoff decisions require a full inventory.
+for the full comparison (`topic_comparison="requested"`). Routine
+cleanup and lead handoff require the full scan. Landing, fast-forward and
+an individual work item's close use `topic_comparison="ancestry"`. They
+check real ancestry, ownership and registrations without computing patch
+IDs. Only a pinned landing can use this level to retire its source and
+independently proven siblings. A patch match never authorizes removal.
 
 If Git cannot compare patches, the full scan reports
 `parity_patch_unavailable` with the affected names and a retry command.

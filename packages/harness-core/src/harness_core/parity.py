@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError
@@ -21,6 +21,7 @@ from harness_core.processes import finish_group
 from harness_core.skills import tree
 
 type Row = dict[str, Any]
+type TopicComparison = Literal["not_requested", "ancestry", "requested"]
 PROTECTED_BRANCHES = frozenset(
     {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
 )
@@ -514,7 +515,7 @@ def _scan(
     cutoff: int,
     now: int,
     advisory: bool,
-    compare_topics: bool,
+    comparison: TopicComparison,
 ) -> Row:
     name = repo.name
     prefix = "" if repo == ws else name + "/"
@@ -698,7 +699,7 @@ def _scan(
                     "refs/heads",
                 ).splitlines()
             }
-            if base and compare_topics
+            if base and comparison != "not_requested"
             else set()
         )
         protected = PROTECTED_BRANCHES | {branch.removeprefix("refs/heads/")}
@@ -706,12 +707,12 @@ def _scan(
             protected = protected | {line.removeprefix(REMOTE).partition("/")[2]}
         matches: set[str] = set()
         unknown: set[str] = set()
-        if base and compare_topics:
+        if base and comparison == "requested":
             topics = heads.keys() - merged - protected
             if topics:
                 try:
                     matches = patch_matches(repo, base, {heads[b] for b in topics})
-                except (HarnessError, OSError, ValueError, KeyError) as exc:
+                except (HarnessError, OSError, ValueError) as exc:
                     # An advisory comparison failure cannot erase physical evidence.
                     if isinstance(exc, UnsafeCheckout):
                         raise
@@ -732,7 +733,7 @@ def _scan(
                 return "unknown"
             if heads.get(b) in matches:
                 return "advisory_patch_equivalent"
-            return "unmerged" if base and compare_topics else "unknown"
+            return "unmerged" if base and comparison != "not_requested" else "unknown"
 
         owners = defaultdict[tuple[str, str], list[str]](list)
         live = defaultdict[str, set[str]](set)
@@ -910,11 +911,12 @@ def leftovers_snapshot(
     claims: Sequence[radar.ClaimRecord] | None = None,
     lease_minutes: int | None = None,
     advisory: bool = False,
-    compare_topics: bool = True,
+    topics: TopicComparison = "requested",
 ) -> Row:
+    if topics not in ("not_requested", "ancestry", "requested"):
+        raise HarnessError("parity_invalid_topic_comparison")
     # Hooks never walk topic history, even if a caller requests comparisons.
-    compare_topics = compare_topics and not advisory
-    comparison = "requested" if compare_topics else "not_requested"
+    comparison = "not_requested" if advisory else topics
     try:
         ws = radar.canonical_workspace(checked_workspace(workspace))
     except UnsafeCheckout as exc:
@@ -970,7 +972,7 @@ def leftovers_snapshot(
     records = claims
 
     def scan(repo: Path) -> Row:
-        return _scan(repo, ws, settings, records, cutoff, ts, advisory, compare_topics)
+        return _scan(repo, ws, settings, records, cutoff, ts, advisory, comparison)
 
     if len(repos) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
@@ -1016,16 +1018,29 @@ def leftovers_snapshot(
     }
 
 
-def full_inventory(snapshot: Row) -> bool:
-    """Only a successful full read can support cleanup or a handoff.
-
-    Older snapshots always requested comparisons unless they were advisory,
-    in which case they already report complete=False.
-    """
-    return (
-        snapshot["complete"]
-        and snapshot.get("topic_comparison", "requested") == "requested"
+def _supports_topics(snapshot: Row, *, require_patches: bool) -> bool:
+    # Legacy summaries without a level were either full or advisory.
+    level = snapshot.get("topic_comparison", "requested")
+    return not snapshot.get("compact_directories") and (
+        level == "requested" or (level == "ancestry" and not require_patches)
     )
+
+
+def full_inventory(snapshot: Row, *, require_patches: bool = True) -> bool:
+    """Check physical completeness and the decision's required topic evidence."""
+    return snapshot["complete"] and _supports_topics(
+        snapshot, require_patches=require_patches
+    )
+
+
+def unit_snapshot(
+    config: paths.HarnessPaths, workspace: Path, *, now: int | None = None
+) -> Row:
+    """Verify the level here. Callers handle physical issues for the affected members."""
+    snap = leftovers_snapshot(config, workspace, now=now, topics="ancestry")
+    if not _supports_topics(snap, require_patches=False):
+        raise HarnessError("parity_topic_evidence_required")
+    return snap
 
 
 def describe(issue: Row, *, full: bool = False) -> str:

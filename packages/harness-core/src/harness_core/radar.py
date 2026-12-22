@@ -1240,7 +1240,7 @@ def snapshot(
         claims=records,
         lease_minutes=int(cfg["lease_minutes"]),
         advisory=advisory,
-        compare_topics=compare_topics,
+        topics="requested" if compare_topics else "not_requested",
     )
     repos = [
         RepoStatus(
