@@ -16,7 +16,9 @@ from harness_core.memory import index, notes, notice, startmap, stores
 
 DAY = 86_400
 T0 = 1_700_000_000
-SET = "[memory]\nretire_after_days = 60\n"
+SET = '[memory]\nproject_readers = ["any"]\nretire_after_days = 60\n'
+KEPT = '[memory]\nproject_readers = ["claude", "shell"]\nretire_after_days = 60\n'
+SAID = f"{notice.HINT} Project notes are for Claude sessions and a person at a terminal only."
 READ_BY_CLAUDE = '[memory]\nproject_readers = ["claude"]\n'
 
 type Repo = Callable[[str], tuple[Path, Path]]
@@ -29,7 +31,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     (home / ".config").mkdir(parents=True)
     for key in list(os.environ):
         if key.startswith(
-            ("XDG_", "CODEX_", "CLAUDE", "T3CODE_", "ANTIGRAVITY_", "GIT_")
+            ("XDG_", "CODEX_", "CLAUDE", "T3CODE_", "ANTIGRAVITY_", "GIT_", "AI_AGENT")
         ):
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(home))
@@ -154,7 +156,10 @@ def test_a_session_hears_at_its_start_how_to_ask_only_where_the_table_is_set(
 
     assert at_the_start() == []
     agree(checkout, SET)
+    # Where everybody may read there is nothing to say about it.
     assert at_the_start()[1:] == [notice.HINT]
+    agree(checkout, KEPT)
+    assert at_the_start()[1:] == [SAID]
 
 
 def test_where_the_table_is_set_each_says_its_one_thing(
@@ -208,7 +213,25 @@ def test_who_does_not_get_the_notes_hears_nothing_from_them(repo: Repo) -> None:
         and str(folder) not in health.message
         and "2" not in health.message
     )
-    assert notice.hint(checkout) == f"{notice.HINT} Project notes are for claude only."
+    assert (
+        notice.hint(checkout)
+        == f"{notice.HINT} Project notes are for Claude sessions only."
+    )
+
+
+def test_gc_and_doctor_know_an_agent_that_names_no_session(
+    repo: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout, folder = repo("work/app")
+    agree(checkout, KEPT)
+    assert "1 could be retired" in swept(capsys)[1]
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert "1 could be retired" in swept(capsys)[1]  # a person at a terminal
+    monkeypatch.setenv("ANTIGRAVITY_HARNESS_PATH", "/opt/another-agent")
+    assert "otes" not in swept(capsys)[1]
+    doctor = said(checkout)["doctor"]
+    assert "no folder of project notes for this caller" in doctor
+    assert str(folder) not in doctor
 
 
 def test_a_workspace_with_a_table_and_no_notes_yet_is_in_order(repo: Repo) -> None:

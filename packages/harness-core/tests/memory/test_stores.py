@@ -105,8 +105,8 @@ def test_each_repository_of_a_container_keeps_its_own_rules_unless_the_container
         )
         return [(s.rules.project_readers, s.rules.retire_after_days) for s in found]
 
-    everyone = (policy.DEFAULT_PROJECT_READERS, 60)
-    assert rules() == [everyone, (("claude",), 30), everyone]
+    unsaid = (policy.DEFAULT_PROJECT_READERS, 60)
+    assert rules() == [unsaid, (("claude",), 30), unsaid]
     # Naming the folder is no way around its rules.
     folder = home / ".claude/projects" / stores.folder_name(backend) / "memory"
     assert rules(explicit=folder) == [(("claude",), 30)]
@@ -243,6 +243,27 @@ def test_machine_store_and_state_folders_are_under_the_harness_state(
         ({"ANTIGRAVITY_CONVERSATION_ID": "a"}, "antigravity"),
         ({"T3CODE_THREAD_ID": "t"}, "t3"),
         ({}, "shell"),
+        # Signs that name no session: whoever has one is no person at a terminal.
+        ({"CLAUDECODE": "1"}, "claude"),
+        ({"ANTIGRAVITY_HARNESS_PATH": "/opt/a"}, "antigravity"),
+        ({"AI_AGENT": "some-other-tool_1"}, "agent"),
+        # An agent that a Claude session started is not Claude.
+        ({"CLAUDE_CODE_SESSION_ID": "c", "CODEX_THREAD_ID": "t"}, "codex"),
+        (
+            {"CLAUDE_CODE_SESSION_ID": "c", "ANTIGRAVITY_HARNESS_PATH": "/opt/a"},
+            "antigravity",
+        ),
+        ({"CLAUDECODE": "1", "ANTIGRAVITY_HARNESS_PATH": "/opt/a"}, "antigravity"),
+        ({"CLAUDE_CODE_SESSION_ID": "c", "AI_AGENT": "some-other-tool_1"}, "agent"),
+        ({"CODEX_THREAD_ID": "t", "ANTIGRAVITY_HARNESS_PATH": "/opt/a"}, "agent"),
+        # The sign of a child is one of an agent, with or without a session beside it.
+        ({"CODEX_SUBAGENT_ID": "s"}, "codex"),
+        ({"CLAUDE_CODE_SESSION_ID": "c", "CODEX_SUBAGENT_ID": "s"}, "codex"),
+        ({"CLAUDE_CODE_AGENT_ID": "a"}, "claude"),
+        ({"ANTIGRAVITY_ROOT_CONVERSATION_ID": "r"}, "antigravity"),
+        ({"CLAUDE_CODE_SESSION_ID": "c", "AI_AGENT": "claude-code_2_agent"}, "claude"),
+        # Where a program keeps its files is a setting that people have too.
+        ({"CODEX_HOME": "/c", "CLAUDE_CONFIG_DIR": "/d", "T3CODE_HOME": "/t"}, "shell"),
     ],
 )
 def test_only_listed_providers_read_project_notes(

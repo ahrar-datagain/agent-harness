@@ -2,7 +2,7 @@
 
 import pytest
 
-from harness_core.actor import actor_ids, current_actor
+from harness_core.actor import AGENT_ENVIRONMENT, actor_ids, agents, current_actor
 
 
 def test_simulated_actors_share_no_runner_identity(
@@ -38,3 +38,23 @@ def test_provider_hint_only(
     )
     monkeypatch.setenv("CODEX_SESSION_ID", "native")
     assert hooks.provider_hint() == "unknown"
+
+
+def test_every_sign_of_an_agent_is_one_and_settings_are_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert agents() == agents({}) == frozenset()
+    settings = {
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "ANTIGRAVITY_HOME",
+        "T3CODE_HOME",
+        "T3CODE_ENVIRONMENT_ID",
+        "T3CODE_PROVIDER_INSTANCE_ID",
+    }
+    for key in AGENT_ENVIRONMENT:
+        assert bool(agents({key: "x"})) is (key not in settings), key
+    monkeypatch.setenv("CODEX_SUBAGENT_ID", "child")
+    assert agents() == {"codex"}
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent")
+    assert agents() == {"codex", "claude"}

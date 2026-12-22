@@ -27,6 +27,15 @@ metadata:
 """
 
 
+SIGNS = {
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "codex": "CODEX_THREAD_ID",
+    "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+    "t3": "T3CODE_THREAD_ID",
+}
+"""What each program sets for the commands it runs. A person at a terminal has none of them."""
+
+
 class World:
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.home = tmp_path / "home"
@@ -38,13 +47,19 @@ class World:
         self.patch = monkeypatch
         for key in list(os.environ):
             if key.startswith(
-                ("XDG_", "CODEX_", "CLAUDE", "T3CODE_", "ANTIGRAVITY_", "HARNESS_")
+                (
+                    "XDG_",
+                    "CODEX_",
+                    "CLAUDE",
+                    "T3CODE_",
+                    "ANTIGRAVITY_",
+                    "HARNESS_",
+                    "AI_AGENT",
+                )
             ):
                 monkeypatch.delenv(key)
         monkeypatch.setenv("HOME", str(self.home))
         monkeypatch.chdir(self.checkout)
-        # These tests hold whichever default ships: each says which default it is about.
-        self.default(policy.CLAUDE_ONLY)
         self.folder = (
             self.home
             / ".claude"
@@ -80,18 +95,19 @@ class World:
         at = 1_700_000_000 + self.ticks
         os.utime(self.folder, (at, at))
 
+    def readers(self, *names: str) -> None:
+        """Say in the project's policy who gets its notes."""
+        (self.checkout / ".harness.toml").write_text(
+            f"[memory]\nproject_readers = {json.dumps(names)}\n"
+        )
+
     def default(self, readers: tuple[str, ...]) -> None:
         self.patch.setattr(policy, "DEFAULT_PROJECT_READERS", readers)
 
     def be(self, provider: str) -> None:
-        for key in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "T3CODE_THREAD_ID"):
+        for key in SIGNS.values():
             self.patch.delenv(key, raising=False)
-        key = {
-            "claude": "CLAUDE_CODE_SESSION_ID",
-            "codex": "CODEX_THREAD_ID",
-            "t3": "T3CODE_THREAD_ID",
-        }.get(provider)
-        if key:
+        if key := SIGNS.get(provider):
             self.patch.setenv(key, "session-1")
 
 
@@ -126,7 +142,10 @@ def test_find_returns_dated_pointers_with_the_reason_and_the_cited_files(
     code, out, _ = run(capsys, "find", "--path", "src/cache.py", "--json")
     answer = json.loads(out)
     assert code == 0 and answer["provider"] == "claude"
-    assert answer["project"] == {"available": True, "readers": ["claude"]}
+    assert answer["project"] == {
+        "available": True,
+        "readers": list(policy.DEFAULT_PROJECT_READERS),
+    }
     (only,) = answer["results"]
     assert only["name"] == "build-cache" and only["why"] == ["cites src/cache.py"]
     assert only["path"] == str(world.folder / "build-cache.md")
@@ -166,14 +185,21 @@ def test_a_note_written_after_the_first_question_is_found_by_the_next(
     assert run(capsys, "find", "zeppelin")[1].startswith("No note matched.")
 
 
-@pytest.mark.parametrize("provider", ["codex", "t3", "shell"])
+@pytest.mark.parametrize("provider", ["codex", "antigravity", "t3"])
 def test_project_notes_are_not_returned_to_other_callers(
     world: World, capsys: pytest.CaptureFixture[str], provider: str
 ) -> None:
+    world.readers("claude", "shell")
     world.be(provider)
     code, out, err = run(capsys, "find", "build", "cache")
     assert code == 0 and out.startswith("No note matched.")
-    assert f"provider={provider}" in err and "memory.project_readers" in err
+    # One line: for whom they are, and what opens them, which is not for the one who asks to do.
+    (line,) = err.splitlines()
+    assert f"provider={provider}" in line
+    assert "they are for Claude sessions and a person at a terminal only" in line
+    assert "Only the owner or the lead opens them, never the agent that asks" in line
+    opened = '["any"]' if provider == "t3" else f'["claude", "shell", "{provider}"]'
+    assert line.endswith(f"[memory] and project_readers = {opened}")
     for private in ("build-cache", "release-steps", str(world.folder), "2 notes"):
         assert private not in out + err
     code, out, err = run(capsys, "find", "build", "--scope", "project")
@@ -183,7 +209,7 @@ def test_project_notes_are_not_returned_to_other_callers(
     assert answer["project"] == {
         "available": False,
         "reason": "reader_not_allowed",
-        "readers": ["claude"],
+        "readers": ["claude", "shell"],
         "stores_refused": 1,
     }
     assert answer["results"] == [] and answer["provider"] == provider
@@ -195,29 +221,96 @@ def test_project_notes_are_not_returned_to_other_callers(
     assert not (world.home / ".local/state/agent-harness/memory/stores").exists()
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex", "t3", "shell"])
-@pytest.mark.parametrize("default", [policy.CLAUDE_ONLY, policy.EVERYONE])
-def test_either_default_the_owner_may_choose_is_one_constant(
+UNSAID = {
+    "no table": {},
+    "a policy file without one": {"app": "[handoff]\nage_minutes = 90\n"},
+    "an empty table": {"app": "[memory]\n"},
+    "a table about other things": {"app": "[memory]\nretire_after_days = 30\n"},
+    "a container without one": {"": "[handoff]\nage_minutes = 90\n"},
+}
+"""Policy files by the folder they are in, none of which says who reads."""
+UNREADABLE = {
+    "an unknown name": {"app": '[memory]\nproject_readers = ["everyone"]\n'},
+    "an unknown key": {"app": '[memory]\nproject_readers = ["any"]\nreaders = 1\n'},
+    "no list": {"app": '[memory]\nproject_readers = "any"\n'},
+    "no TOML": {"app": '[memory]\nproject_readers = ["any"\n'},
+    "no table": {"app": "memory = 3\n"},
+    "in the container": {"": '[memory]\nproject_readers = ["any"]\nmap_bytes = 1\n'},
+}
+"""Policy files that cannot be read, most of which would have let everybody in."""
+
+
+def in_the_container(world: World, files: dict[str, str]) -> tuple[Path, ...]:
+    """Put policy files down, and name the places from which somebody asks: the repository and the folder around it."""
+    container = world.checkout.parent
+    (container / "shop" / ".git").mkdir(parents=True)
+    for folder, text in files.items():
+        (container / folder / ".harness.toml").write_text(text)
+    return world.checkout, container
+
+
+@pytest.mark.parametrize("provider", ["claude", "shell", "codex", "t3"])
+@pytest.mark.parametrize("default", [("any",), policy.KEEPERS], ids=["open", "closed"])
+@pytest.mark.parametrize("files", UNSAID.values(), ids=UNSAID)
+def test_where_nobody_said_who_reads_the_default_does(
     world: World,
     capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
     default: tuple[str, ...],
     provider: str,
 ) -> None:
+    """Both answers the owner may give are tested. `policy.DEFAULT_PROJECT_READERS` is the one that ships."""
     world.default(default)
+    places = in_the_container(world, files)
     world.be(provider)
-    code, out, err = run(capsys, "find", "build", "--json")
-    answer = json.loads(out)
-    reads = default == policy.EVERYONE or provider == "claude"
-    assert code == 0 and answer["project"]["available"] is reads
-    assert answer["project"]["readers"] == list(default)
-    assert [r["name"] for r in answer["results"]] == (["build-cache"] if reads else [])
-    assert bool(err) is not reads
-    # A workspace can still narrow or widen it, whatever the default is.
-    (world.checkout / ".harness.toml").write_text(
-        '[memory]\nproject_readers = ["codex"]\n'
-    )
-    answer = json.loads(run(capsys, "find", "build", "--json")[1])
-    assert answer["project"]["available"] is (provider == "codex")
+    reads = "any" in default or provider in default
+    for place in places:
+        world.patch.chdir(place)
+        code, out, err = run(capsys, "find", "build", "--json")
+        answer = json.loads(out)
+        assert code == 0 and answer["project"]["available"] is reads
+        assert [r["name"] for r in answer["results"]] == ["build-cache"] * reads
+        assert bool(err) is not reads
+        code, out, err = run(capsys, "find", "build", "--scope", "project")
+        assert code == (0 if reads else 3) and bool(out) is reads
+        # Machine-wide notes are for every caller, whatever is written there.
+        code, out, err = run(capsys, "find", "build", "--scope", "machine")
+        assert code == 0 and not err and out.startswith("No note matched.")
+    # Recording is closed with reading.
+    world.patch.chdir(world.checkout)
+    assert run(capsys, *ADD, "Keep the pool at 20")[0] == (0 if reads else 3)
+
+
+@pytest.mark.parametrize("provider", ["claude", "shell", "codex"])
+@pytest.mark.parametrize("files", UNREADABLE.values(), ids=UNREADABLE)
+def test_a_table_that_cannot_be_read_opens_nothing(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    provider: str,
+) -> None:
+    places = in_the_container(world, files)
+    world.be(provider)
+    for place in places:
+        world.patch.chdir(place)
+        for argv in (("find", "build"), ("status",), ("retire",), ("map",)):
+            code, out, err = run(capsys, *argv)
+            assert code == 1 and not out, argv
+            assert "error code=workspace_policy_" in err and "build-cache" not in err
+            assert "no project notes are read or changed while the policy file" in err
+        code, out, err = run(capsys, "find", "build", "--scope", "machine")
+        assert code == 0 and out.startswith("No note matched.")
+    code, _, _ = run(capsys, *ADD, "Keep the pool at 20")
+    assert code == 1 and not (world.folder / "pool-size.md").exists()
+
+
+def test_one_repository_with_a_bad_table_is_named(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, container = in_the_container(world, UNREADABLE["an unknown key"])
+    world.patch.chdir(container)
+    code, _, err = run(capsys, "find", "build")
+    assert code == 1 and "key=memory.readers" in err and "repository=app" in err
 
 
 def test_policy_widens_who_reads_and_a_bad_table_is_refused(
@@ -266,7 +359,7 @@ def test_status_counts_and_warns_before_a_limit_is_reached(
     assert index_file["bytes"] == 16_351 and index_file["lines"] == 51
     assert index_file["budget_bytes"] == 20_000 and index_file["warning"] is True
     assert report["machine"]["notes"] == 0
-    assert report["policy"]["project_readers"] == ["claude"]
+    assert report["policy"]["project_readers"] == list(policy.DEFAULT_PROJECT_READERS)
     code, out, _ = run(capsys, "status")
     assert "16,351 of 20,000 bytes (81%)" in out and "WARNING" in out
     assert "not opened (credential-looking names): 1" in out
@@ -301,7 +394,7 @@ def test_a_credential_line_is_never_indexed_or_printed_for_any_reader(
         f"The staging password is {plain}\n"
     )
     world.touch_folder()
-    world.default(policy.EVERYONE)
+    world.readers("any")
     world.be(provider)
     code, out, err = run(capsys, "find", "rotate", "monthly")
     assert code == 0 and not err
@@ -743,6 +836,7 @@ def test_retire_all_projects_refusals_and_usage(
     assert listed["total"] == 1 and listed["runs"][0]["moved"] == 2
     assert run(capsys, "retire", "--apply")[1].endswith("Nothing to retire.\n")
     # A caller the workspace does not let read project notes changes nothing.
+    world.readers("claude", "shell")
     world.be("codex")
     for argv in (
         ("retire",),
@@ -1209,7 +1303,7 @@ def test_in_a_container_each_repository_says_who_reads_its_notes(
     world: World, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """Whoever asks, and from wherever in the container: nobody has to stand in the repository for its rule to hold."""
-    world.default(policy.EVERYONE)
+    world.readers("any")
     other = tmp_path / "work" / "shop"
     (other / ".git").mkdir(parents=True)
     folder = world.home / ".claude/projects" / stores.folder_name(other) / "memory"
@@ -1253,6 +1347,30 @@ def test_in_a_container_each_repository_says_who_reads_its_notes(
     assert code == 0 and not err and {"shop-cache", "build-cache"} <= names
 
 
+def test_nobody_hears_that_notes_are_withheld_where_there_are_none(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The folder around the repositories, and the one beside, have no notes. The default would keep them closed."""
+    world.default(policy.KEEPERS)
+    world.readers("any")
+    _, container = in_the_container(world, {})
+    world.be("codex")
+    world.patch.chdir(container)
+    code, out, err = run(capsys, "find", "cache", "--json")
+    answer = json.loads(out)
+    assert code == 0 and not err and answer["project"]["available"] is True
+    assert "build-cache" in [r["name"] for r in answer["results"]]
+    code, out, err = run(capsys, "status")
+    assert code == 0 and not err and "project notes: returned to this caller" in out
+    assert run(capsys, "retire")[::2] == (0, "")
+    # Recording there is closed all the same, and does not end up in the repository that is open.
+    before = sorted(world.folder.iterdir())
+    for argv in ((*ADD, "Keep the pool at 20"), ("map",)):
+        code, out, err = run(capsys, *argv)
+        assert code == 3 and not out and "Nothing was read or" in err
+    assert sorted(world.folder.iterdir()) == before
+
+
 def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1275,7 +1393,7 @@ def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
 def test_other_projects_are_for_a_claude_session_or_a_person(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    world.default(policy.EVERYONE)
+    world.readers("any")
     aged(world, "migration-status", 100)
     other = world.home / ".claude" / "projects" / "-another-project" / "memory"
     other.mkdir(parents=True)

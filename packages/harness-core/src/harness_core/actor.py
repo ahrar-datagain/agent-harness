@@ -24,10 +24,18 @@ _PROFILES = {
     "antigravity": "ANTIGRAVITY_HOME",
 }
 _SCOPE = ("T3CODE_ENVIRONMENT_ID", "T3CODE_HOME", "T3CODE_PROVIDER_INSTANCE_ID")
-_CHILD = ("CLAUDE_CODE_AGENT_ID", "CLAUDE_CODE_SUBAGENT_ID", "CODEX_SUBAGENT_ID")
+_CHILD = {
+    "CLAUDE_CODE_AGENT_ID": "claude",
+    "CLAUDE_CODE_SUBAGENT_ID": "claude",
+    "CODEX_SUBAGENT_ID": "codex",
+}
+_ROOT = "ANTIGRAVITY_ROOT_CONVERSATION_ID"
+# Set by several programs for the commands they run. Claude Code's starts with its name.
+_ANY_AGENT = "AI_AGENT"
 AGENT_ENVIRONMENT = (
     "T3CODE_THREAD_ID",
-    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    _ROOT,
+    _ANY_AGENT,
     *_MARKERS,
     *_SCOPE,
     *_PROFILES.values(),
@@ -40,6 +48,24 @@ def provider_hint(env: Mapping[str, str] | None = None) -> str:
     source = os.environ if env is None else env
     active = {provider for key, (provider, _) in _MARKERS.items() if source.get(key)}
     return next(iter(active)) if len(active) == 1 else "unknown"
+
+
+def agents(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Every agent that left a sign of itself here, also one that names no session or only a child of it.
+
+    ``t3`` stands for a T3 thread whose program is not named, ``agent`` for a program this module does not know. Nothing
+    at all means a person at a terminal. Where a program keeps its files is a setting that people have too, so that is
+    no sign."""
+    source = os.environ if env is None else env
+    found = {name for key, (name, _) in _MARKERS.items() if source.get(key)}
+    found |= {name for key, name in _CHILD.items() if source.get(key)}
+    if source.get(_ROOT):
+        found.add("antigravity")
+    if named := source.get(_ANY_AGENT, ""):
+        found.add("claude" if named.startswith("claude-code") else "agent")
+    if source.get("T3CODE_THREAD_ID") and not found:
+        found.add("t3")
+    return frozenset(found)
 
 
 def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:

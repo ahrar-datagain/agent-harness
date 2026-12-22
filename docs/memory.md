@@ -63,15 +63,22 @@ repositories has one store per repository; results say which.
 
 ## Who gets what
 
-- **Project notes** go to every provider by default. A workspace can narrow that:
+- **Project notes** go to every provider by default. A workspace narrows that in its `.harness.toml`:
 
   ```toml
   [memory]
-  project_readers = ["claude"]   # or any of: claude, codex, antigravity, shell, any
+  project_readers = ["claude", "shell"]   # any of: claude, codex, antigravity, shell (a person), any
   ```
 
   A caller outside the list is told so in one line, gets nothing from the project's notes, and may not record
-  or retire them. It still gets machine-wide notes. A name no caller is ever taken for is refused.
+  or retire them. It still gets machine-wide notes. Only the owner or the lead changes the list, never the agent that
+  asks. A name no caller is ever taken for is refused.
+- **A table or a policy file that cannot be read opens nothing.** Nobody gets the project's notes until it is corrected,
+  and the error names the key. In a folder of several repositories one such file closes the notes of all of them, and
+  the error names the repository. `--scope machine` still works.
+- **A person is only who shows no sign of an agent.** The harness knows the caller by what its program sets for the
+  commands it runs. An agent that a Claude session started is not taken for Claude. A program that sets nothing at all
+  cannot be told from a person.
 - **The rule belongs to the repository, not to the question.** In a folder of several repositories the folder's own
   `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, also when somebody
   asks from the repository beside it. Readers, retirement and the start map all follow this.

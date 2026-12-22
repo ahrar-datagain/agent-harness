@@ -868,9 +868,9 @@ def run_gc(
         now=int(ts),
     )
 
-    from harness_core.memory import notice
+    from harness_core.memory import notice, stores
 
-    about_notes = notice.advice(config, ws, radar.current_actor().provider, now=ts)
+    about_notes = notice.advice(config, ws, stores.caller(), now=ts)
     inventory = snap["leftovers"]
     if apply and wt_branch_report:
         inventory = parity.leftovers_snapshot(config, ws, now=int(ts))

@@ -1,6 +1,6 @@
 """The ``[memory]`` table of a workspace's ``.harness.toml``. `validate_memory` is pure: no I/O, no heavy import."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, cast
@@ -8,16 +8,21 @@ from typing import Any, Final, cast
 from harness_core.errors import HarnessError
 
 READERS: Final = frozenset({"claude", "codex", "antigravity", "shell", "any"})
-"""Who a workspace may let read its project notes: a provider `actor.current_actor` can tell, ``shell`` (a caller with
-no agent identity at all), or ``any`` (every caller, named or not). A name no caller ever has would lock everybody out,
+"""Who a workspace may let read its project notes: a provider `stores.caller` can tell, ``shell`` (a caller with no sign
+of an agent at all), or ``any`` (every caller, named or not). A name no caller ever has would lock everybody out,
 so it is refused."""
-CLAUDE_ONLY: Final = ("claude",)
-EVERYONE: Final = ("any",)
-DEFAULT_PROJECT_READERS: Final[tuple[str, ...]] = EVERYONE
-"""Who reads project notes when a workspace says nothing: every caller (the owner's ruling of 21 Dec 2026). A
-workspace narrows it with ``project_readers``. This line is the whole default; `CLAUDE_ONLY` is the other value
-the tests cover. What protects every reader alike is elsewhere: a line shaped like a credential is never
-printed."""
+KEEPERS: Final = ("claude", "shell")
+"""A Claude session, whose program keeps the notes, and a person at a terminal. They alone get to another project's."""
+DEFAULT_PROJECT_READERS: Final[tuple[str, ...]] = ("any",)
+"""Who gets a project's notes where no table names somebody: everybody, by the owner's ruling of 21 December 2026.
+This line is the whole default. With `KEEPERS` here, a project's notes stay closed until its table opens them."""
+_WORDS: Final = {
+    "claude": "Claude sessions",
+    "codex": "Codex sessions",
+    "antigravity": "Antigravity sessions",
+    "shell": "a person at a terminal",
+    "any": "everybody",
+}
 MAP_BYTES: Final = (512, 20_000)
 
 
@@ -32,6 +37,12 @@ class MemoryPolicy:
     refresh_seconds: int = 300
     max_note_bytes: int = 4 << 20
     dir: str = ""
+
+
+def in_words(readers: Sequence[str]) -> str:
+    """Readers as a person says them: "Claude sessions and a person at a terminal"."""
+    *most, last = [_WORDS[name] for name in readers] or ["nobody"]
+    return f"{', '.join(most)} and {last}" if most else last
 
 
 def _bad(key: str, reason: str) -> HarnessError:

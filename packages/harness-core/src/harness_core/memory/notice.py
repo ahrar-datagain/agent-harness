@@ -57,7 +57,7 @@ def hint(workspace: Path) -> str:
     narrowed = {r.project_readers for r in rules if "any" not in r.project_readers}
     if not narrowed:
         return HINT
-    who = ", ".join(sorted({name for names in narrowed for name in names})) or "nobody"
+    who = policy.in_words(sorted({name for names in narrowed for name in names}))
     some = (
         "Some project notes" if len(narrowed) > 1 or len(rules) > 1 else "Project notes"
     )

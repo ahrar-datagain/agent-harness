@@ -294,10 +294,10 @@ def link_check(
 
 def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
     """The notes of this workspace, only where they are set up in its policy."""
-    from harness_core.memory import notice
+    from harness_core.memory import notice, stores
 
     try:
-        found = notice.health(config, ws, radar.current_actor().provider)
+        found = notice.health(config, ws, stores.caller())
     except HarnessError as exc:
         found = notice.Health(False, str(exc), "Correct the policy, then run doctor.")
     if found is None:

@@ -2,11 +2,11 @@
 find``, ``status``, ``add`` and ``retire``.
 
 An answer is a few pointers, never the notes themselves: where each note is, when it last changed, its type, why
-it matched and whether the files it cites are still there. Every caller gets project notes unless the workspace
-narrows it (``[memory] project_readers``); a caller outside that list is told so in one line and still gets
-machine-wide notes. For every reader alike, a line that matches a credential pattern (`notes.credential_lines`)
-is never indexed and never printed; where a description would have come from such a line, a marker naming the
-note and the line number stands in its place.
+it matched and whether the files it cites are still there. Every caller gets project notes unless
+the workspace narrows it (``[memory] project_readers``). A caller outside that list is told so in one line and still gets
+machine-wide notes. For every reader alike, a line that matches a credential pattern
+(`notes.credential_lines`) is never indexed and never printed; where a description would have come from such a line, a
+marker naming the note and the line number stands in its place.
 
 ``add`` records a note in one call and writes no index line. ``--replaces`` keeps the old note in an archive run
 and takes it out of ordinary results. A note is machine-wide only if it passes the leak scan with the private list.
@@ -52,6 +52,14 @@ WARN_SHARE: Final = 0.8
 """`status` warns when an index file or the largest note reaches this share of its limit."""
 _REFUSED: Final = (
     "memory: {what} not returned to this caller (provider={provider}; {why}). {rest}"
+)
+_TO_OPEN: Final = (
+    " Only the owner or the lead opens them, never the agent that asks, with these two lines in the project's "
+    ".harness.toml: [memory] and project_readers = {names}"
+)
+_CLOSED: Final = (
+    "memory: no project notes are read or changed while the policy file that holds for them cannot be read. "
+    "Machine-wide notes are still there with --scope machine."
 )
 _HINTS: Final = {
     "memory_note_exists": "A note with that name exists. Choose another name, or replace it with --replaces and its path.",
@@ -164,10 +172,6 @@ def _has_notes(folder: Path) -> bool:
         return False
 
 
-def _named(readers: Sequence[str]) -> str:
-    return ", ".join(readers) or "nobody"
-
-
 @dataclasses.dataclass(frozen=True)
 class Reach:
     """What this caller gets to in this workspace."""
@@ -177,30 +181,47 @@ class Reach:
     rules: policy.MemoryPolicy
     """The workspace's own rules. A store has its own (`stores.Store.rules`)."""
     provider: str
-    given: list[stores.Store]
-    refused: list[stores.Store]
+    found: list[stores.Store]
+    """In the order in which they were found. Where something is written is chosen from these, whoever asks, and only
+    then is it a question whether the caller may."""
+
+    @property
+    def given(self) -> list[stores.Store]:
+        return [s for s in self.found if stores.may_read(s, self.provider)]
+
+    @property
+    def refused(self) -> list[stores.Store]:
+        return [s for s in self.found if not stores.may_read(s, self.provider)]
+
+    @property
+    def withheld(self) -> list[stores.Store]:
+        """The refused stores worth a word. Beside notes that are given, one that has no notes yet is not."""
+        if not self.given:
+            return self.refused
+        return [store for store in self.refused if store.present]
 
     @property
     def readers(self) -> list[str]:
-        """Whom the rules of the refused stores allow, or without any those of the given ones."""
-        found = self.refused or self.given
+        """Whom the rules of the withheld stores allow, or without any those of the given ones."""
+        found = self.withheld or self.given
         return list(dict.fromkeys(r for store in found for r in stores.readers(store)))
 
     def refuse(self, rest: str) -> None:
         """Say what is not given and why. A repository of this workspace is named, another project is only counted."""
-        ours = [store for store in self.refused if not store.foreign]
-        others = len(self.refused) - len(ours)
+        said = self.withheld or self.refused
+        ours = [store for store in said if not store.foreign]
+        others = len(said) - len(ours)
         if ours:
             some = self.given or others
             names = ", ".join(s.checkout.name for s in ours if s.checkout)
             what = (
                 f"the notes of {names} are" if some and names else "project notes are"
             )
-            readers = _named(
-                list(dict.fromkeys(r for s in ours for r in stores.readers(s)))
-            )
-            why = f"the workspace policy memory.project_readers allows {readers}"
-            self._say(what, why, rest)
+            readers = list(dict.fromkeys(r for s in ours for r in stores.readers(s)))
+            named = self.provider in policy.READERS
+            opened = [*readers, self.provider] if named else ["any"]
+            why = f"they are for {policy.in_words(readers)} only"
+            self._say(what, why, rest + _TO_OPEN.format(names=json.dumps(opened)))
         if others:
             why = "its rules are not known here, so only a Claude session or a person gets to it"
             self._say(f"the notes of {others} other project(s) are", why, rest)
@@ -210,6 +231,19 @@ class Reach:
         print(said, file=sys.stderr)
 
 
+def _limits(workspace: Path) -> policy.MemoryPolicy:
+    """The workspace's table for what is only about machine-wide notes. It holds no more than limits for them, so one
+    that cannot be read does not close them."""
+    try:
+        return policy.load(workspace)
+    except HarnessError as exc:
+        print(
+            f"memory: warning {render(exc)}. Machine-wide notes keep the usual limits.",
+            file=sys.stderr,
+        )
+        return policy.MemoryPolicy()
+
+
 def _reach(
     args: argparse.Namespace, *, everywhere: bool = False, project: bool = True
 ) -> Reach:
@@ -217,18 +251,23 @@ def _reach(
     Without ``project`` none is looked for: what is only about machine-wide notes does not depend on them."""
     config = paths.resolve()
     workspace = radar.resolve_workspace(config=config)
-    rules = policy.load(workspace)
     provider = stores.caller()
     if not project:
-        return Reach(config, workspace, rules, provider, [], [])
-    found, warnings = stores.project_stores(config, workspace, rules, explicit=args.dir)
+        return Reach(config, workspace, _limits(workspace), provider, [])
+    try:
+        rules = policy.load(workspace)
+        found, warnings = stores.project_stores(
+            config, workspace, rules, explicit=args.dir
+        )
+    except HarnessError as exc:
+        if exc.code.startswith("workspace_policy"):
+            print(_CLOSED, file=sys.stderr)
+        raise
     for warning in warnings:
         print(f"memory: warning {warning}", file=sys.stderr)
     if everywhere:
         found = stores.all_project_stores(config, own=found)
-    given = [store for store in found if stores.may_read(store, provider)]
-    refused = [store for store in found if store not in given]
-    return Reach(config, workspace, rules, provider, given, refused)
+    return Reach(config, workspace, rules, provider, found)
 
 
 def _files(
@@ -453,20 +492,20 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     reach = _reach(args, project=args.scope != "machine")
     config = reach.config
     project: dict[str, Any] = {
-        "available": not reach.refused,
+        "available": not reach.withheld,
         "readers": reach.readers,
     }
-    if reach.refused:
+    if reach.withheld:
         project = {
             **project,
             "reason": "reader_not_allowed",
-            "stores_refused": len(reach.refused),
+            "stores_refused": len(reach.withheld),
         }
     targets: list[stores.Store] = []
     remarks: list[str] = []
     if args.scope != "machine":
         targets = list(reach.given)
-        if reach.refused:
+        if reach.withheld:
             nothing = args.scope == "project" and not targets
             others = "Machine-wide notes" if not targets else "The others"
             rest = "Nothing was read." if nothing else f"{others} are still searched."
@@ -698,15 +737,15 @@ def _policy_line(rules: dict[str, Any]) -> str:
 def _status(args: argparse.Namespace) -> int:
     reach = _reach(args, everywhere=args.all_projects)
     config = reach.config
-    if reach.refused and args.all_projects:
+    if reach.withheld and args.all_projects:
         reach.refuse("Nothing was read.")
         return 3
     described = [_describe(config, store) for store in reach.given]
     machine = _describe(config, stores.machine_store(config, reach.rules))
     project: dict[str, Any] = {
-        "available": not reach.refused,
+        "available": not reach.withheld,
         "readers": reach.readers,
-        "stores_refused": len(reach.refused),
+        "stores_refused": len(reach.withheld),
     }
     totals = {
         "stores": len(described),
@@ -730,13 +769,13 @@ def _status(args: argparse.Namespace) -> int:
         print(json.dumps(document, indent=1))
         return 0
     out = [f"caller: {reach.provider}"]
-    if not reach.refused:
+    if not reach.withheld:
         out[0] += "; project notes: returned to this caller"
     else:
-        names = ", ".join(s.checkout.name for s in reach.refused if s.checkout)
+        names = ", ".join(s.checkout.name for s in reach.withheld if s.checkout)
         out.append(
             f"project notes{f' of {names}' if reach.given and names else ''}: not returned to this caller "
-            f"(the workspace policy memory.project_readers allows {_named(reach.readers)})"
+            f"(they are for {policy.in_words(reach.readers)} only)"
         )
     for info in described:
         out += _store_lines(info)
@@ -808,14 +847,13 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         cli.error(_DIR_IS_A_PROJECT)
     reach = _reach(args, project=not machine or bool(args.source))
     config = reach.config
-    found = [*reach.given, *reach.refused]
     target = (
         stores.machine_store(config, reach.rules)
         if machine
-        else stores.writing_store(found, Path.cwd())
+        else stores.writing_store(reach.found, Path.cwd())
     )
     if args.source and not reach.given or target in reach.refused:
-        only = dataclasses.replace(reach, given=[], refused=[target])
+        only = dataclasses.replace(reach, found=[target])
         (reach if args.source else only).refuse(
             "Nothing was read or written. A note for every project can be recorded with --scope machine."
         )
@@ -909,11 +947,9 @@ def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         cli.error("--write and --restore undo each other: give one")
     reach = _reach(args)
     config = reach.config
-    store = stores.writing_store([*reach.given, *reach.refused], Path.cwd())
+    store = stores.writing_store(reach.found, Path.cwd())
     if store in reach.refused:
-        dataclasses.replace(reach, given=[], refused=[store]).refuse(
-            "Nothing was read or changed."
-        )
+        dataclasses.replace(reach, found=[store]).refuse("Nothing was read or changed.")
         return 3
     rules = store.rules
     path = store.real / notes.INDEX_NAME
@@ -1223,7 +1259,7 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
                 for store in own:
                     _map_again(config, store)
             return status
-        if reach.refused:
+        if reach.withheld:
             none = args.all_projects or not reach.given
             reach.refuse(
                 "Nothing was read or changed." if none else "The others are looked at."
@@ -1285,7 +1321,8 @@ def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness memory",
         description="What we know or have decided, as dated notes. Nobody keeps the list of notes by hand. For what was "
-        "said, word for word and when, use harness history find.",
+        "said, word for word and when, use harness history find. A project's policy can say who gets its notes. "
+        "Machine-wide notes are for everybody.",
     )
     sub = cli.add_subparsers(dest="action", required=True)
     find = sub.add_parser(

@@ -241,12 +241,13 @@ def test_tokens_fold_case_accents_and_separators() -> None:
 
 def test_policy_defaults_and_a_full_table() -> None:
     assert policy.validate_memory({}) == policy.MemoryPolicy()
-    # The default is one named constant, and it is one of the two answers the owner may give.
+    # Whoever says nothing gets the one default, which is one of the two answers the owner may give.
     assert policy.MemoryPolicy().project_readers == policy.DEFAULT_PROJECT_READERS
-    assert policy.DEFAULT_PROJECT_READERS in (policy.CLAUDE_ONLY, policy.EVERYONE)
+    assert policy.DEFAULT_PROJECT_READERS in (("any",), policy.KEEPERS)
     assert policy.validate_memory({"project_readers": ["any"]}).project_readers == (
-        policy.EVERYONE
+        ("any",)
     )
+    assert policy.validate_memory({"project_readers": []}).project_readers == ()
     full = policy.validate_memory(
         {
             "project_readers": ["claude", "codex", "claude"],
@@ -286,6 +287,15 @@ def test_policy_refuses_what_it_does_not_understand(key: str, value: Any) -> Non
         policy.validate_memory({key: value})
     assert caught.value.code == "workspace_policy_invalid"
     assert caught.value.detail["key"] == f"memory.{key}"
+
+
+def test_readers_are_said_in_words() -> None:
+    assert (
+        policy.in_words(policy.KEEPERS) == "Claude sessions and a person at a terminal"
+    )
+    assert policy.in_words(("codex",)) == "Codex sessions"
+    assert policy.in_words(()) == "nobody"
+    assert all(policy.in_words((name,)) for name in policy.READERS)
 
 
 def test_the_table_is_known_to_the_workspace_preflight(tmp_path: Path) -> None:

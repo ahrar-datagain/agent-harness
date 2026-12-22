@@ -6,8 +6,9 @@ main checkout's folder, and a container of repositories has one folder of its ow
 workspace can have several stores. Machine-wide notes are the harness's own, under its state directory.
 
 Each store has the rules of its own checkout (`Store.rules`), wherever it is asked for: a container's policy file rules
-all its repositories, and without one each repository's own file does. The rules of another project cannot be found
-from its notes folder, so only a Claude session, whose program keeps those folders, and a person get to them.
+all its repositories, and without one each repository's own file does. Where no table names readers,
+`policy.DEFAULT_PROJECT_READERS` does. The rules of another project cannot be found from its notes folder, so only a
+Claude session, whose program keeps those folders, and a person at a terminal get to them (`policy.KEEPERS`).
 
 The reader rule is a default, not a boundary: the caller is known only by its environment, and every agent runs
 as the same OS user, so any of them can read the files directly.
@@ -150,7 +151,12 @@ def project_stores(
     warnings: list[str] = []
     found: dict[Path, Store] = {}
     for checkout in checkouts:
-        rules = policy if checkout == canonical else policies.load(checkout)
+        try:
+            rules = policy if checkout == canonical else policies.load(checkout)
+        except HarnessError as exc:
+            # Closed until it is corrected. Which repository it is, is said.
+            where = {**exc.detail, "repository": checkout.name}
+            raise HarnessError(exc.code, detail=where) from None
         moved = _relocated(checkout, claude, config.home, warnings)
         if chosen := _expand(rules.dir, config.home):
             store = _store("project", chosen, "policy", checkout, rules)
@@ -249,16 +255,21 @@ def roots(workspace: Path) -> list[Path]:
 
 
 def caller(env: Mapping[str, str] | None = None) -> str:
-    """The provider asking, as far as its environment says: claude, codex, antigravity, t3, agent or shell."""
-    return actor.current_actor(env).provider
+    """Who asks, as far as the environment says: claude, codex, antigravity, t3, agent, or shell for a person.
 
-
-KEEPERS: Final = ("claude", "shell")
-"""Who gets to the notes of a project whose rules are not known here."""
+    A person is only who shows no sign of an agent at all. Where signs of two are there, one started the other and nobody
+    knows which of them asks: it is the one that is not Claude, and with two such ones an agent without a name."""
+    signs = actor.agents(env)
+    if not signs:
+        return "shell"
+    others = signs - {"claude"}
+    if not others:
+        return "claude"
+    return next(iter(others)) if len(others) == 1 else "agent"
 
 
 def readers(store: Store) -> tuple[str, ...]:
-    return KEEPERS if store.foreign else store.rules.project_readers
+    return policies.KEEPERS if store.foreign else store.rules.project_readers
 
 
 def may_read(store: Store, provider: str) -> bool:
