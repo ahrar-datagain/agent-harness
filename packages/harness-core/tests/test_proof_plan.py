@@ -1896,3 +1896,25 @@ def test_a_local_receipt_must_still_meet_new_requirements(
             closed["decision"]["verification_proof"]["AC-1"]["code"]
             == proof_plan.POLICY_DIRTY
         )
+
+
+def test_missing_remote_default_explains_how_to_resolve_it(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    source = repo.parent / "upstream"
+    _init(source)
+    git(source, "branch", "-M", "trunk")
+    _commit_settings(source, _REQUIRES_OTHER)
+    git(repo, "remote", "add", "origin", str(source))
+    git(repo, "-c", "remote.origin.followRemoteHEAD=never", "fetch", "-q", "origin")
+    assert not git(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", missing=True)
+    row = _run(repo)
+    message = proof_plan.recorded(row, ["service.py"])
+    assert message and message["grade"] == "surroundings"
+    remedy = "git remote set-head origin --auto"
+    assert remedy in message["message"]
+    assert remedy in proof_plan.explain(_reason(repo, row), row)
+    git(repo, *remedy.split()[1:])
+    chosen = proof_plan.approved_settings(repo, [repo])[repo]
+    assert chosen.policy and chosen.policy.mappings == {"service.py": ("other.py",)}
+    assert chosen.revision == git(source, "rev-parse", "HEAD").decode().strip()

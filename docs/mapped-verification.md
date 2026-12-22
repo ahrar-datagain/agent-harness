@@ -70,10 +70,18 @@ checkout files. The execution environment still matters.
 A linked checkout takes its live settings from the owning workspace.
 For proof, the verifier checks the first committed settings in owner order.
 A missing working file or an untracked parent file cannot hide a committed
-owner or member policy. Settings use the owner's cached landing line when
-available and its current HEAD otherwise. An explicitly configured line that
-is missing, a damaged repository or an unreadable policy cannot establish
-a match. Check the nearest Git directory in or above the settings folder.
+owner or member policy. To establish the line, verification uses the cached
+fallback (`origin/qa`, `origin/main`, then `origin/master`) or the remote's
+recorded default branch. A feature branch cannot approve its own changes by
+setting an upstream or editing the working file. Only the settings committed
+on the trusted line may redirect verification to another cached line. Local
+repositories with no remote refs use their own HEAD.
+
+If remote branches exist but Git cannot identify the line, run
+`git remote set-head origin --auto` in the owning repository and retry.
+A missing configured line, damaged repository or unreadable policy cannot
+establish a match. Check the nearest Git directory in or above the settings
+folder.
 
 The run must cover each required test for the source that selects it, using
 the required runner command. Additional tests on a branch are welcome.
@@ -105,6 +113,7 @@ there is no tested result to describe.
 
 | Code | Meaning | Grade |
 | --- | --- | --- |
+| `proof_landing_line_missing` | Record the remote default with `git remote set-head origin --auto`. | null |
 | `proof_git_unavailable` | Git could not read the proof inventory. Check Git and repository access. | null |
 | `proof_policy_dirty` | The recorded plan no longer meets the owning workspace's committed requirements. | null |
 | `proof_inputs_unbound` | The run could not establish that its inputs matched the tree. | null |

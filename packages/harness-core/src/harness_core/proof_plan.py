@@ -163,7 +163,7 @@ class ApprovedSettings:
     issue: str = ""
 
 
-def _approval_line(repo: Path) -> tuple[dict[str, str], str, str]:
+def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
     """Only a fallback or remote default can name the policy's starting point."""
     raw = parity.read(
         repo,
@@ -198,7 +198,7 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str]:
     if line:
         return refs, line, refs[line]
     if any(ref.startswith(parity.REMOTE) for ref in refs):
-        raise ValueError("no trusted landing line")
+        return None
     if not head:
         head = os.fsdecode(
             parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
@@ -213,7 +213,10 @@ def _owner_settings(root: Path) -> ApprovedSettings:
     if repo is None:
         return ApprovedSettings()
     try:
-        refs, line, revision = _approval_line(repo)
+        resolved = _approval_line(repo)
+        if resolved is None:
+            return ApprovedSettings(root, issue="no_line")
+        refs, line, revision = resolved
         path = (root / ".harness.toml").relative_to(repo).as_posix()
         # One redirect, only from the committed policy on that trusted line.
         for first in (True, False):
@@ -381,6 +384,11 @@ _UNREADABLE: Object = ("unreadable", "")
 _BATCH_FAILED: Object = ("batch_failed", "")
 LOCAL = "proof_surroundings_local"
 GIT_UNAVAILABLE = "proof_git_unavailable"
+NO_LINE = "proof_landing_line_missing"
+LINE_REMEDY = (
+    "Git has no trusted landing line for the verification settings. "
+    "In the owning repository, run `git remote set-head origin --auto` to record the remote default."
+)
 POLICY_DIRTY = "proof_policy_dirty"
 LEGACY = "proof_identity_missing"
 GIT_DETAIL = (
@@ -459,6 +467,10 @@ def explain(
         else plan.get("settings_gap")
     )
     need = f" The run lacks {gap}." if gap else ""
+    if reason == NO_LINE or (
+        reason == LOCAL and plan.get("settings_issue") == "no_line"
+    ):
+        return f"{LINE_REMEDY} {rerun}"
     if reason == LOCAL:
         settings = plan.get("settings_issue")
         if settings == "different":
@@ -1049,6 +1061,8 @@ def _check(
             choices, batches = _with_extras(member, choices, batches)
         if _plan_key(owner, targets, choices, batches) != member["plan"]:
             return CHANGED
+        if authority.issue == "no_line":
+            return NO_LINE
         if authority.issue and row["proof_plan"]["scope"] == "tree":
             return GIT_UNAVAILABLE
         gap = _requirement_gap(ws, member, files, authority, choices, batches)

@@ -6318,6 +6318,8 @@ def _proof_said(run: str, answer: str, rc: Mapping[str, Any]) -> dict[str, Any]:
 def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
     """One line for a receipt that is no proof, with what brings a new one (`_verify_again`)."""
     said = f"verification receipt {rc['receipt_id']}"
+    if answer == proof_plan.NO_LINE:
+        return f"{proof_plan.LINE_REMEDY} Run {again}."
     if answer == proof_plan.NO_TESTS:
         return f"{said} lacks executed tests. Run {again}."
     why = {
