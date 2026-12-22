@@ -4131,10 +4131,13 @@ def _follow_what_is_said_where_no_commit_can_be_placed(
 
 
 # Functions whose lines are not about closing, proving or handing in an item: the ones
-# about creating its ticket, whose tests are in `test_work_ticket_reasons.py`; and
+# about creating its ticket, whose tests are in `test_work_ticket_reasons.py` and
+# `test_work_ticket_fields.py`; and
 # lines that name a kind of command in general and no item.
 NOT_ABOUT_THE_ITEM = {
+    "_save_again",
     "_supply_hint",
+    "_ticket_exists_now",
     "_create_failure_hints",
     "start_work",
     "complete_pending_create",
