@@ -282,3 +282,59 @@ def test_partition_covers_many_ids_and_separates_browser_groups() -> None:
             )
     with pytest.raises(ValueError):
         assign(["test.py::one"] * 2, set(), [], 2)
+
+
+def test_passing_subtests_and_non_browser_skips_count_once(project: Path) -> None:
+    (project / "test_playwright_helpers.py").write_text(
+        "import pytest\n"
+        "def test_simple(subtests):\n"
+        "    for x in range(2):\n"
+        "        with subtests.test(x=x): assert x >= 0\n"
+        "def test_optional(): pytest.skip('offline')\n"
+        "def test_later(): pytest.xfail('not implemented')\n"
+    )
+    args = plan(project, "--separate-file", "test_playwright_helpers.py")
+    run(project, args, 1)
+    run(project, args, 2)
+    result = command(project, "reconcile", *args, "--reports", "reports")
+    assert "9 reported" in result and "3 skipped" in result
+
+
+def test_bad_phase_names_its_case_in_the_worker_log_only(project: Path) -> None:
+    (project / "test_batch.py").write_text(
+        "import pytest\n"
+        "def test_no_runtime(): pytest.skip('Playwright unavailable')\n"
+        "def test_nested(subtests):\n"
+        "    with subtests.test(): assert False\n"
+    )
+    args = plan(project, "--separate-file", "test_batch.py")
+    output = command(
+        project, "run-part", *args, "--part", "1", "--output", "worker.json", ok=False
+    )
+    assert (
+        "test_batch.py::test_no_runtime" in output
+        and "call:browser-unavailable" in output
+    )
+    assert "test_batch.py::test_nested" in output and "subtest:failed" in output
+    assert "test_no_runtime" not in (project / "worker.json").read_text()
+
+
+def test_a_module_skip_names_the_missing_inventory(project: Path) -> None:
+    (project / "test_lost.py").write_text(
+        "import pytest\npytest.skip('requires a missing fixture', allow_module_level=True)\n"
+    )
+    output = command(
+        project,
+        "plan",
+        "--revision",
+        REVISION,
+        "--run",
+        "1",
+        "--parts",
+        "2",
+        "--output",
+        "bad.json",
+        ok=False,
+    )
+    assert "test_lost.py" in output and "collection skipped" in output.lower()
+    assert not (project / "bad.json").exists()

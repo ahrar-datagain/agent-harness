@@ -162,6 +162,7 @@ class _Observe:
     def pytest_collectreport(self, report: Any) -> None:
         if not report.passed:
             self.errors += 1
+            print(f"Collection {report.outcome} for {report.nodeid!r}", file=sys.stderr)
 
     def pytest_collection_finish(self, session: Any) -> None:
         import pytest
@@ -220,15 +221,32 @@ class _Observe:
         self.selected = [item.nodeid for item in session.items]
 
     def pytest_runtest_logreport(self, report: Any) -> None:
+        import pytest
+
         outcome = report.outcome
-        if outcome == "skipped" and any(
-            term in str(report.longrepr).lower()
-            for term in ("playwright", "browser runtime unavailable")
-        ):
-            outcome = "browser-unavailable"
-        self.phases.setdefault(_key(report.nodeid), []).append(
-            f"{report.when}:{outcome}"
-        )
+        if outcome == "skipped":
+            # Pytest includes a source path in longrepr. Only its reason
+            # tells us whether an unavailable browser caused the skip.
+            detail = report.longrepr
+            reason = getattr(report, "wasxfail", None)
+            if reason is None:
+                if isinstance(detail, tuple) and detail:
+                    reason = cast(tuple[object, ...], detail)[-1]
+                else:
+                    reason = detail if isinstance(detail, str) else ""
+            if any(
+                term in str(reason).lower()
+                for term in ("playwright", "browser runtime unavailable")
+            ):
+                outcome = "browser-unavailable"
+        phase = report.when
+        if isinstance(report, getattr(pytest, "SubtestReport", ())):
+            # A subtest has no collected node of its own. Only the enclosing
+            # call can supply that node's successful call phase.
+            if outcome in ("passed", "skipped"):
+                return
+            phase = "subtest"
+        self.phases.setdefault(_key(report.nodeid), []).append(f"{phase}:{outcome}")
 
     def pytest_sessionfinish(self, session: Any, exitstatus: int) -> None:
         self.finished = (
@@ -307,7 +325,8 @@ def _run_part(args: argparse.Namespace, manifest: Row) -> None:
     observer = _Observe(manifest["spec"], manifest, part)
     status = _execute(observer)
     expected = manifest["parts"][part - 1]
-    counts = _counts(observer.phases, set(observer.spec["required"]))
+    required = set(observer.spec["required"])
+    counts = _counts(observer.phases, required)
     passed = (
         status == 0
         and observer.finished
@@ -318,6 +337,13 @@ def _run_part(args: argparse.Namespace, manifest: Row) -> None:
         args.output,
         {"part": part, "digest": args.digest, "ok": passed, "cases": observer.phases},
     )
+    if not passed:
+        for node in observer.selected:
+            key = _key(node)
+            phases = observer.phases.get(key, list[str]())
+            outcome = _outcome(phases)
+            if outcome == "failed" or (key in required and outcome != "passed"):
+                print(f"Rejected {node!r} with phases {phases!r}", file=sys.stderr)
     print(f"Part {part} — {len(expected)} assigned, {len(observer.phases)} reported")
     _require(passed, "Incomplete or failing part")
 
