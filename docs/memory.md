@@ -113,10 +113,10 @@ its place. `find` says how many lines of a note were left out. `status` gives th
 note that holds a token the leak rules know, and accepts the others while telling you which lines will not be
 searchable.
 
-**Known cost, counted on one working machine on 22 December 2026:** 353 of 78,146 lines in 1,623 notes are left out
-(0.45%), in 211 notes. 10 notes show the marker instead of a description. Of those lines about 90 are ordinary
-sentences of the form "the token is expired". That is deliberate: a tighter form would bring most of them back, and
-would index a password that is an ordinary word, which would then be served to every provider.
+**Known cost, counted on one working machine on 22 December 2026:** about 350 of 78,000 lines in 1,623 notes are left
+out (0.45%), in about 210 notes. About ten notes show the marker instead of a description. Of those lines about 90 are
+ordinary sentences of the form "the token is expired". That is deliberate: a tighter form would bring most of them back,
+and would index a password that is an ordinary word, which would then be served to every provider.
 
 A cache records the version of the rule it was built under and reads every note again when the rule changes.
 
