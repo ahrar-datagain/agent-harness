@@ -15,7 +15,7 @@ from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
 type Capture = pytest.CaptureFixture[str]
-NOW = datetime(2026, 12, 21, 5, 19, tzinfo=UTC)
+NOW = datetime(2026, 12, 22, 5, 19, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def window(used: float, key: str = "primary", **extra: Any) -> Row:
         "kind": "weekly",
         "usedPercent": used,
         "windowDurationMins": 10080,
-        "resetsAt": "2026-12-26T21:59:00Z",
+        "resetsAt": "2026-12-27T21:59:00Z",
         **extra,
     }
 
@@ -179,7 +179,8 @@ def test_boundaries_and_scope(
     result = run(
         capsys, "advise", "--kind", "probe", rc=1 if expected == "exhausted" else 0
     )
-    assert result["candidates"][0]["capacity"] == expected
+    assert result["candidates"][1]["selector"] == "codex/gpt-astra"
+    assert result["candidates"][1]["capacity"] == expected
     assert (result["target"] is None) == (expected == "exhausted")
     assert "modelIds" not in json.dumps(run(capsys))
 
@@ -224,7 +225,7 @@ metric="synthetic"
 score=0.5
 source_url="https://example.org/measurement"
 observed_at=2026-12-01
-review_by=2026-12-21
+review_by=2026-12-22
 """)
     provider(review_catalog, "codex", ["gpt-test-1"], [])
     args = ("advise", "--kind", "review")
@@ -581,4 +582,74 @@ def test_incomplete_coverage_still_shows_why_a_choice_was_excluded(
         "exhausted",
         "line_not_found",
         "line_not_found",
+        "line_not_found",
     ]
+
+
+def test_packaged_working_order(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    provider(review_catalog, "codex", ["gpt-1-astra"], [])
+    provider(
+        review_catalog,
+        "claudeAgent",
+        ["claude-fable-1", "claude-opus-1"],
+        [],
+    )
+    provider(review_catalog, "antigravity", ["gemini-2-neon"], [])
+    expected: dict[str, tuple[list[str], str, str]] = {
+        "writer": (
+            [
+                "codex/gpt-astra",
+                "claudeAgent/claude-fable",
+                "antigravity/gemini-neon",
+                "claudeAgent/claude-opus",
+            ],
+            "xhigh",
+            "2026-12-22",
+        ),
+        "hard_change": (
+            [
+                "claudeAgent/claude-fable",
+                "claudeAgent/claude-opus",
+                "codex/gpt-astra",
+            ],
+            "xhigh",
+            "2026-12-21",
+        ),
+        "design": (
+            ["claudeAgent/claude-fable", "claudeAgent/claude-opus"],
+            "xhigh",
+            "2026-12-21",
+        ),
+    }
+    for kind in ("review", "evaluate", "plan_challenge", "audit", "research"):
+        expected[kind] = (
+            [
+                "antigravity/gemini-neon",
+                "claudeAgent/claude-fable",
+                "codex/gpt-astra",
+            ],
+            "xhigh",
+            "2026-12-22",
+        )
+    for kind in ("docs", "probe"):
+        expected[kind] = (
+            ["antigravity/gemini-neon", "codex/gpt-astra"],
+            "high",
+            "2026-12-22",
+        )
+    assert set(expected) == set(roster_contract.KINDS)
+    for kind, (lines, effort, observed_at) in expected.items():
+        for selector in lines:
+            instance, _, line = selector.partition("/")
+            assert catalog.valid_selector(instance, line, effort)
+            assert catalog.model_line(line) == line
+        result = run(capsys, "advise", "--kind", kind)
+        pref = result["preference"]
+        assert pref["lines"] == lines
+        assert pref["effort"] == effort
+        assert pref["observed_at"] == observed_at
+        assert pref["review_by"] == "2027-01-20"
+        assert [c["selector"] for c in result["candidates"]] == lines
+        assert result["recommended"] == lines[0]
