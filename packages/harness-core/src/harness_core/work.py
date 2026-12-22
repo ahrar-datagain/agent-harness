@@ -6810,6 +6810,15 @@ def evaluate_completion_decision(
             f" deployed in {' and '.join(stages)}, and one walkthrough shows one of"
             f" them. Make each repository's part an item of its own.{close_it}"
         )
+    named = expected_environment.strip()
+    if len(stages) == 1 and named and named.lower() != stages[0].lower():
+        # Said before a landing too: its walkthrough and its close would ask the wrong one.
+        where = " and ".join(sorted(set(asked) - never))
+        reasons.append(
+            f"deployment_environment_conflict: the settings require {where} to be"
+            f" deployed in {stages[0]}, and this command names {named}. Name"
+            f" {stages[0]} (`--env {stages[0]}`) or leave the option out."
+        )
     to_show = {m: commit for m, commit in subject.commits.items() if m not in never}
     # Until a deployment can be observed on its own, a walkthrough against it is the
     # only thing that shows one.
@@ -7368,7 +7377,7 @@ def evaluate_completion_decision(
                 else "by_walkthrough_gate"
                 if eff_wt
                 else "not_asked",
-                "environment": expected_environment.strip() or " and ".join(stages),
+                "environment": " and ".join(stages) or expected_environment.strip(),
                 "matches": matches,
                 "shown": shown,
             },

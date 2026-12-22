@@ -816,6 +816,41 @@ def test_a_deployment_the_settings_require_is_proved_or_the_close_is_refused(
     assert _evaluation(judged)["id"] == walked["walkthrough_id"]
 
 
+def test_the_environment_the_settings_require_is_the_one_a_command_may_name(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _deployed_in_stage(group)
+    line = _a_branch_to_land(group)
+    _git(group / "api", "checkout", "-q", "feat")
+    wid = _open_item(cfg, group, "Other name")
+    _checked(cfg, group, wid)
+    _git(group / "api", "checkout", "-q", "main")
+
+    def types(status: int, *typed: str) -> str:
+        capsys.readouterr()
+        assert harness_cli.main([*typed, *here]) == status, capsys.readouterr()
+        return capsys.readouterr().out
+
+    conflict = (
+        "deployment_environment_conflict: the settings require api to be deployed in"
+        " stage, and this command names other. Name stage (`--env stage`) or leave the"
+        " option out."
+    )
+    asked = ("land", "feat", "--repo", "api", "--work", wid, "--apply", "--keep")
+    # Nothing is applied under the wrong name.
+    assert conflict in types(3, *asked, "--env", "other")
+    assert _head(group) == line
+    assert conflict in types(3, "work", "done", wid, "--env", "other")
+    # Under the right one, and under none, the way on names the required environment.
+    said = types(3, *asked, "--env", "Stage")
+    assert _head(group) != line and " --env stage --flow" in said
+    assert conflict.split(":")[0] not in said
+
+
 def test_every_service_of_a_repository_that_must_be_deployed_has_to_run_its_commit(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
