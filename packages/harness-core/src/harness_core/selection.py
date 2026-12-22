@@ -31,7 +31,8 @@ CREATE TABLE state(
  floor REAL NOT NULL, high INTEGER, before INTEGER NOT NULL DEFAULT 0,
  refresh INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 1,
  migration INTEGER, synced REAL, retired_at REAL NOT NULL DEFAULT 0,
- retired_key TEXT NOT NULL DEFAULT '', rows_not_accepted INTEGER NOT NULL DEFAULT 0
+ retired_key TEXT NOT NULL DEFAULT '', rows_not_accepted INTEGER NOT NULL DEFAULT 0,
+ stop_rules TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE TABLE runs(
  run_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL,
@@ -238,10 +239,11 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
         state = db.execute("SELECT * FROM state").fetchone()
         salt = state["salt"] if state else secrets.token_bytes(32)
         host = t3_runs.source_id(salt)
+        rules = t3_runs.stop_rules_version()
         if not state:
             db.execute(
-                "INSERT INTO state(id,salt,host,floor) VALUES(1,?,?,?)",
-                (salt, host, now - STOP_DAYS * DAY),
+                "INSERT INTO state(id,salt,host,floor,stop_rules) VALUES(1,?,?,?,?)",
+                (salt, host, now - STOP_DAYS * DAY, rules),
             )
             state = db.execute("SELECT * FROM state").fetchone()
         elif state["host"] != host:
@@ -250,13 +252,27 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             db.execute(
                 "ALTER TABLE state ADD COLUMN rows_not_accepted INTEGER NOT NULL DEFAULT 0"
             )
+        if "stop_rules" not in state.keys():
+            db.execute(
+                "ALTER TABLE state ADD COLUMN stop_rules TEXT NOT NULL DEFAULT ''"
+            )
+        current_rules = state["stop_rules"] if "stop_rules" in state.keys() else ""
+        pending_rules = f"pending:{rules}"
+        recheck = current_rules != rules
+        after = state["refresh"] if current_rules in (rules, pending_rules) else 0
+        recheck_branch = (
+            "\n            UNION SELECT rowid,run_id FROM runs"
+            "\n              WHERE rowid>?1 AND status='failed' AND stop_class='other'"
+            if recheck
+            else ""
+        )
         keys = db.execute(
-            """SELECT rowid,run_id FROM runs INDEXED BY pending
+            f"""SELECT rowid,run_id FROM runs INDEXED BY pending
               WHERE rowid>?1 AND (stop_class IS NULL OR completed_at IS NULL)
             UNION SELECT rowid,run_id FROM runs INDEXED BY recent
-              WHERE rowid>?1 AND completed_at>=?2
+              WHERE rowid>?1 AND completed_at>=?2{recheck_branch}
             ORDER BY 1 LIMIT ?3""",
-            (state["refresh"], now - DAY, size + 1),
+            (after, now - DAY, size + 1),
         ).fetchall()
         refresh = keys[size - 1][0] if len(keys) > size else 0
         page = t3_runs.read_page(
@@ -284,8 +300,9 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             "backfill" if state["synced"] is None or state["before"] else "sync",
         )
         pending = page.more or bool(refresh)
+        next_rules = pending_rules if recheck and refresh else rules
         db.execute(
-            """UPDATE state SET high=?,before=?,refresh=?,pending=?,migration=?,synced=?,rows_not_accepted=?""",
+            """UPDATE state SET high=?,before=?,refresh=?,pending=?,migration=?,synced=?,rows_not_accepted=?,stop_rules=?""",
             (
                 page.high,
                 page.before,
@@ -294,6 +311,7 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
                 page.migration,
                 now,
                 len(page.rejected),
+                next_rules,
             ),
         )
         facts = selection_facts.reconcile(db, size=size) if not pending else {}

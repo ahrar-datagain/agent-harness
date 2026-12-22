@@ -11,7 +11,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from harness_core.catalog import EFFORT_IDS, model_line, valid_selector
 from harness_core.errors import HarnessError
@@ -323,6 +323,21 @@ class Page(NamedTuple):
     rejected: list[tuple[str | None, str | None, int | None]]
 
 
+CONTENT_FILTER_CODES: Final[tuple[str, ...]] = (
+    "content_filter",
+    "contentFilter",
+    "content_policy_violation",
+    "cyberPolicy",
+)
+
+
+def stop_rules_version() -> str:
+    """Stable digest of failure-code rules; changing it triggers one bounded recheck."""
+    return hashlib.sha256(
+        json.dumps(sorted(set(CONTENT_FILTER_CODES))).encode()
+    ).hexdigest()[:16]
+
+
 def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
     # The predicate is part of the privacy boundary. No failure text is read.
     return dict(
@@ -331,16 +346,16 @@ def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
         SELECT r.run_id, (SELECT CASE
           WHEN json_extract(e.payload_json,'$.failure.class')='usage_limit' THEN 'rate_limit'
           WHEN json_extract(e.payload_json,'$.failure.class')='transport_error' THEN 'transport'
-          WHEN json_extract(e.payload_json,'$.failure.code') IN ('content_filter','contentFilter','content_policy_violation') THEN 'content_filter'
+          WHEN json_extract(e.payload_json,'$.failure.code') IN (SELECT value FROM json_each(?2)) THEN 'content_filter'
           ELSE 'other' END
           FROM {_ERRORS} e INDEXED BY {_FAILED}
           WHERE e.type='error' AND e.status='failed'
             AND e.thread_id=r.thread_id AND e.run_id=r.run_id
             AND e.node_id IS json_extract(r.payload_json,'$.rootNodeId')
           ORDER BY e.updated_at DESC,e.ordinal DESC,e.turn_item_id DESC LIMIT 1)
-        FROM {_RUNS} r WHERE r.run_id IN (SELECT value FROM json_each(?))
+        FROM {_RUNS} r WHERE r.run_id IN (SELECT value FROM json_each(?1))
           AND r.status='failed'""",
-            (json.dumps(ids),),
+            (json.dumps(ids), json.dumps(CONTENT_FILTER_CODES)),
         )
     )
 

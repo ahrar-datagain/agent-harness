@@ -532,3 +532,354 @@ def test_sync_discards_unsafe_models(
     assert result["rows_not_accepted"] == 2
     with closing(sqlite3.connect(selection.db_path())) as db:
         assert db.execute("SELECT run_id FROM runs").fetchall() == [("r",)]
+
+
+def test_content_filter_failure_codes(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import selection
+
+    assert {
+        "content_filter",
+        "contentFilter",
+        "content_policy_violation",
+        "cyberPolicy",
+    } <= set(t3_runs.CONTENT_FILTER_CODES)
+
+    cases: list[tuple[str, dict[str, str], str]] = [
+        (
+            "r_cyber",
+            {"class": "provider_error", "code": "cyberPolicy"},
+            "content_filter",
+        ),
+        (
+            "r_cf1",
+            {"class": "provider_error", "code": "content_filter"},
+            "content_filter",
+        ),
+        (
+            "r_cf2",
+            {"class": "provider_error", "code": "contentFilter"},
+            "content_filter",
+        ),
+        (
+            "r_cf3",
+            {"class": "provider_error", "code": "content_policy_violation"},
+            "content_filter",
+        ),
+        ("r_unknown", {"class": "provider_error", "code": "unexpectedCode"}, "other"),
+        ("r_nocode", {"class": "provider_error"}, "other"),
+        ("r_rate", {"class": "usage_limit"}, "rate_limit"),
+        ("r_net", {"class": "transport_error"}, "transport"),
+    ]
+    with closing(sqlite3.connect(ledger)) as db:
+        db.execute("DELETE FROM orchestration_v2_projection_turn_items")
+        base_payload = db.execute(
+            "SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id='r'"
+        ).fetchone()[0]
+        db.execute("DELETE FROM orchestration_v2_projection_runs")
+        for ordinal, (run_id, failure, _) in enumerate(cases, start=1):
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_runs VALUES (?,'t',?,'failed',?,?,?)",
+                (
+                    run_id,
+                    ordinal,
+                    "2026-01-01T00:00:00.000Z",
+                    "2026-01-01T00:01:00.000Z",
+                    base_payload,
+                ),
+            )
+            error_payload = {
+                "failure": {**failure, "message": "OMITTED_FAILURE_TEXT"},
+            }
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items VALUES ('t',?,NULL,'error','failed','1',1,?,?)",
+                (run_id, f"item_{ordinal}", json.dumps(error_payload)),
+            )
+        db.commit()
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
+    assert not selection.sync()["more"]
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        stored = dict(db.execute("SELECT run_id, stop_class FROM runs").fetchall())
+    assert stored == {run_id: expected for run_id, _, expected in cases}
+    assert b"OMITTED_FAILURE_TEXT" not in selection.db_path().read_bytes()
+    counts = selection.read_evidence("writer")
+    assert counts is not None
+    stats = counts["local", "actual"]
+    assert (
+        stats["runs"],
+        stats["content_filter"],
+        stats["rate_limit"],
+        stats["transport"],
+    ) == (len(cases), 4, 1, 1)
+
+
+def test_recheck_stored_other_failures_paged_missing_and_annotations(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import selection
+    from harness_core.errors import HarnessError
+
+    day = 86400
+    later_now = NOW.timestamp() + 4 * day
+    old_req = "2026-01-01T00:00:00.000Z"
+    old_done = "2026-01-01T00:01:00.000Z"
+    mid_req = "2026-01-02T00:00:00.000Z"
+    mid_done = "2026-01-02T00:01:00.000Z"
+
+    failed_specs = [
+        ("f1", "cyberPolicy"),
+        ("f2", "cyberPolicy"),
+        ("f3", "cyberPolicy"),
+        ("f4", "unknownCode"),
+        ("f5", "deletedUpstream"),
+        ("f6", "secondCode"),
+    ]
+    with closing(sqlite3.connect(ledger)) as db:
+        base_payload = db.execute(
+            "SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id='r'"
+        ).fetchone()[0]
+        db.execute("DELETE FROM orchestration_v2_projection_runs")
+        db.execute("DELETE FROM orchestration_v2_projection_turn_items")
+        for idx, (run_id, code) in enumerate(failed_specs, start=1):
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_runs VALUES (?,'t',?,'failed',?,?,?)",
+                (run_id, idx, old_req, old_done, base_payload),
+            )
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items VALUES ('t',?,NULL,'error','failed','1',1,?,?)",
+                (
+                    run_id,
+                    f"err_{idx}",
+                    json.dumps({"failure": {"class": "provider_error", "code": code}}),
+                ),
+            )
+        for idx in range(7, 11):
+            db.execute(
+                "INSERT INTO orchestration_v2_projection_runs VALUES (?,'t',?,'completed',?,?,?)",
+                (f"ok{idx}", idx, mid_req, mid_done, base_payload),
+            )
+        db.commit()
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: later_now)
+    assert not selection.sync(size=100)["more"]
+    # Record annotations on both a run that will reclassify (f1) and one that
+    # will disappear from T3 before recheck (f5).
+    selection.choice("f1", kind="review", recommended="local/chosen")
+    selection.handback("f1", clean=False, kind="review")
+    selection.outcome("f1", verdict="partial", cause="brief", rounds=1)
+    selection.handback("f5", clean=True, kind="review")
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("UPDATE runs SET verify_clean=1 WHERE run_id='f1'")
+        db.execute("UPDATE runs SET verify_clean=0 WHERE run_id='f5'")
+        db.execute("UPDATE runs SET stop_class='other' WHERE status='failed'")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(state)")}
+        if "stop_rules" in cols:
+            db.execute("ALTER TABLE state DROP COLUMN stop_rules")
+        db.commit()
+    with closing(sqlite3.connect(ledger)) as db:
+        db.execute("DELETE FROM orchestration_v2_projection_runs WHERE run_id='f5'")
+        db.commit()
+
+    # Multi-page recheck with size=2: overlap only touches ok9 and ok10, never f1..f6.
+    first = selection.sync(size=2)
+    assert first["more"] is True
+    with pytest.raises(HarnessError, match="selection_sync_pending"):
+        selection.read_evidence("review")
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        state_rules = db.execute("SELECT stop_rules FROM state").fetchone()[0]
+        assert state_rules.startswith("pending:")
+
+    total_missing = first["missing"]
+    for _ in range(10):
+        page = selection.sync(size=2)
+        total_missing += page["missing"]
+        if not page["more"]:
+            break
+    else:
+        pytest.fail("recheck did not drain")
+
+    assert total_missing >= 1
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.row_factory = sqlite3.Row
+        rows = {
+            r["run_id"]: dict(r) for r in db.execute("SELECT * FROM runs").fetchall()
+        }
+        final_rules = db.execute("SELECT stop_rules FROM state").fetchone()[0]
+    assert final_rules == t3_runs.stop_rules_version()
+    assert rows["f1"]["stop_class"] == "content_filter"
+    assert rows["f2"]["stop_class"] == "content_filter"
+    assert rows["f3"]["stop_class"] == "content_filter"
+    assert rows["f4"]["stop_class"] == "other"
+    assert rows["f5"]["stop_class"] == "other"
+    assert rows["f6"]["stop_class"] == "other"
+    # Annotations and verify_clean are untouched on both reclassified and missing rows.
+    assert (
+        rows["f1"]["kind"],
+        rows["f1"]["recommended"],
+        rows["f1"]["clean"],
+        rows["f1"]["verdict"],
+        rows["f1"]["cause"],
+        rows["f1"]["rounds"],
+        rows["f1"]["verify_clean"],
+    ) == ("review", "local/chosen", 0, "partial", "brief", 1, 1)
+    assert rows["f1"]["handback_at"] is not None
+    assert (rows["f5"]["kind"], rows["f5"]["clean"], rows["f5"]["verify_clean"]) == (
+        "review",
+        1,
+        0,
+    )
+    counts = selection.read_evidence("review")
+    assert counts is not None
+    assert counts["local", "actual"]["content_filter"] == 3
+    assert counts["local", "actual"]["runs"] == 10
+
+    # Changing the rule set mid-recheck resets the cursor so already-passed pages
+    # are checked under the newer rule set too.
+    monkeypatch.setattr(
+        t3_runs,
+        "CONTENT_FILTER_CODES",
+        (*t3_runs.CONTENT_FILTER_CODES, "secondCode"),
+    )
+    mid = selection.sync(size=2)
+    assert mid["more"] is True
+    monkeypatch.setattr(
+        t3_runs,
+        "CONTENT_FILTER_CODES",
+        (*t3_runs.CONTENT_FILTER_CODES, "unknownCode"),
+    )
+    for _ in range(10):
+        if not selection.sync(size=2)["more"]:
+            break
+    else:
+        pytest.fail("second recheck did not drain")
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        stored = dict(
+            db.execute(
+                "SELECT run_id, stop_class FROM runs WHERE run_id IN ('f4','f5','f6')"
+            ).fetchall()
+        )
+    assert stored == {"f4": "content_filter", "f5": "other", "f6": "content_filter"}
+
+
+@pytest.mark.parametrize("n", [1, 1000])
+def test_failed_sync_statement_counts(
+    ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typing import Any
+
+    from harness_core import selection
+
+    day = 86400
+    later_now = NOW.timestamp() + 4 * day
+    old_req = "2026-01-01T00:00:00.000Z"
+    old_done = "2026-01-01T00:01:00.000Z"
+    mid_req = "2026-01-02T00:00:00.000Z"
+    mid_done = "2026-01-02T00:01:00.000Z"
+
+    with closing(sqlite3.connect(ledger)) as db:
+        base_payload = db.execute(
+            "SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id='r'"
+        ).fetchone()[0]
+        db.execute("DELETE FROM orchestration_v2_projection_runs")
+        db.execute("DELETE FROM orchestration_v2_projection_turn_items")
+        db.execute(
+            """WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<?)
+            INSERT INTO orchestration_v2_projection_runs
+            SELECT 'f'||i,'t',i,'failed',?,?,? FROM s""",
+            (n, old_req, old_done, base_payload),
+        )
+        db.execute(
+            """WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<?)
+            INSERT INTO orchestration_v2_projection_turn_items
+            SELECT 't','f'||i,NULL,'error','failed','1',1,'x'||i,
+                   '{"failure":{"class":"provider_error","code":"cyberPolicy"}}' FROM s""",
+            (n,),
+        )
+        db.commit()
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: later_now)
+    connect = sqlite3.connect
+    calls: list[str] = []
+
+    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(lambda sql: calls.append(sql.split()[0]))
+        return db
+
+    # 1. Fresh store & 2. Steady store
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    calls.clear()
+    fresh_res = selection.sync(size=1001)
+    fresh_calls = len(calls)
+    assert not fresh_res["more"] and fresh_res["runs"] == n
+
+    calls.clear()
+    steady_res = selection.sync(size=1001)
+    steady_calls = len(calls)
+    assert not steady_res["more"]
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    counts = selection.read_evidence("writer")
+    assert counts is not None and counts["local", "actual"]["content_filter"] == n
+
+    # Append 1,005 newer completed runs (>24h old) so the n failed runs sit
+    # outside both the 24h recent window and the 1,001-row host overlap.
+    with closing(connect(ledger)) as db:
+        db.execute(
+            """WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<1005)
+            INSERT INTO orchestration_v2_projection_runs
+            SELECT 'ok'||i,'t',?+i,'completed',?,?,? FROM s""",
+            (n, mid_req, mid_done, base_payload),
+        )
+        db.commit()
+    while selection.sync(size=1001)["more"]:
+        pass
+
+    # 3. One-time upgrade on existing store without stop_rules column
+    with closing(connect(selection.db_path())) as db:
+        db.execute("UPDATE runs SET stop_class='other' WHERE status='failed'")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(state)")}
+        if "stop_rules" in cols:
+            db.execute("ALTER TABLE state DROP COLUMN stop_rules")
+        db.commit()
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    calls.clear()
+    upgrade_res = selection.sync(size=1001)
+    upgrade_calls = len(calls)
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    assert not upgrade_res["more"]
+    counts = selection.read_evidence("writer")
+    assert counts is not None and counts["local", "actual"]["content_filter"] == n
+
+    # 4. Later change of CONTENT_FILTER_CODES (column already exists)
+    with closing(connect(ledger)) as db:
+        db.execute(
+            """UPDATE orchestration_v2_projection_turn_items
+               SET payload_json='{"failure":{"class":"provider_error","code":"laterPolicyCode"}}'"""
+        )
+        db.commit()
+    with closing(connect(selection.db_path())) as db:
+        db.execute("UPDATE runs SET stop_class='other' WHERE status='failed'")
+        db.commit()
+    monkeypatch.setattr(
+        t3_runs,
+        "CONTENT_FILTER_CODES",
+        (*t3_runs.CONTENT_FILTER_CODES, "laterPolicyCode"),
+    )
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    calls.clear()
+    recheck_res = selection.sync(size=1001)
+    recheck_calls = len(calls)
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    assert not recheck_res["more"]
+    counts = selection.read_evidence("writer")
+    assert counts is not None and counts["local", "actual"]["content_filter"] == n
+
+    # Fresh (68), steady (57), one-time STRICT ALTER TABLE upgrade (+2 SQLite
+    # trace events: ALTER + internal quick_check -> 59), later code-set change (57).
+    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (68, 57, 59, 57)
