@@ -24,20 +24,43 @@ from harness_core.errors import HarnessError
 def classify_missing(
     ws: Path, missing: list[str], repos: list[radar.RepoStatus]
 ) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
-    """Prove deletions from the index plus HEAD, once per owning checkout."""
-    unborn = {repo.path: repo.unborn for repo in repos}
+    """One membership listing per checkout, including committed deletions."""
+    statuses = {repo.path: repo for repo in repos}
     removed: dict[Path, set[str]] = {}
     failures: list[dict[str, Any]] = []
     for repo, names in verify.group_by_repo(ws, missing, include_missing=True).items():
         tracked: set[str] = set()
-        unavailable = False
-        if repo in unborn:
-            args = [] if unborn[repo] else ["--with-tree=HEAD"]
+        message = "The path is absent from the checkout, branch base, HEAD and index."
+        fix = "Check the spelling or restore the file, then retry."
+        if repo in statuses:
+            status = statuses[repo]
+            # A staged deletion of a file first added on this branch is absent
+            # from both the index and fork. Status already compared it to HEAD.
+            prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+            tracked.update(
+                d.path.removeprefix(prefix)
+                for d in status.dirty
+                if d.code.startswith("D")
+            )
             try:
+                args: list[str] = []
+                if not status.unborn:
+                    base = parity.deletion_base(ws, repo)
+                    if base is None:
+                        message = (
+                            "The branch and its landing line do not have exactly one common ancestor. "
+                            "A committed deletion cannot be confirmed."
+                        )
+                        fix = (
+                            "Check the path and the configured landing line. For a committed "
+                            "deletion, use a branch with a single merge base."
+                        )
+                    args.append("--with-tree=" + (base or "HEAD"))
                 listing = parity.read(repo, "ls-files", "--cached", "-z", *args)
-                tracked = {os.fsdecode(p) for p in listing.split(b"\0") if p}
+                tracked.update(os.fsdecode(p) for p in listing.split(b"\0") if p)
             except HarnessError:
-                unavailable = True
+                message = "Could not confirm the deletion in Git."
+                fix = "Check repository access and retry."
         for name in names:
             if name in tracked:
                 removed.setdefault(repo, set()).add(name)
@@ -48,12 +71,8 @@ def classify_missing(
                     rule="strict.missing_target",
                     path=(repo / name).relative_to(ws).as_posix(),
                     line=1,
-                    message="Could not confirm the deletion in Git."
-                    if unavailable
-                    else "The path is missing from the checkout, HEAD and the index.",
-                    fix="Check repository access and retry."
-                    if unavailable
-                    else "Check the spelling or restore the file, then retry.",
+                    message=message,
+                    fix=fix,
                     command="",
                 )
             )

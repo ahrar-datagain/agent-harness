@@ -40,6 +40,22 @@ outside the repository are outside this check. Without Git, only the targets,
 selected tests and loader filenames are bound. Use `--no-cache` to check a
 change outside those boundaries.
 
+## Deleted paths in strict checks
+
+Strict checks accept a missing path as a deletion if the index or HEAD
+lists it, or if it existed at the branch's common ancestor with the
+landing line. A file added only to that line after the fork does not count.
+The verifier uses the same line settings as landing. Without a line,
+a linked checkout can use the main checkout's HEAD as the comparison
+point. A standalone checkout without a line uses its own HEAD and index.
+Before the first commit only the index can establish a deletion.
+
+If Git finds no common ancestor or several, the verifier still checks HEAD
+and the index. It refuses to guess which earlier tree could prove a
+committed deletion. Check the path and the configured landing line.
+A confirmed deletion still runs surviving mapped tests. If none remain,
+strict mode requires no test for that deletion.
+
 ## Quiet periods
 
 The pytest runner watches collection and test phases over a dedicated pipe.

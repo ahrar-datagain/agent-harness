@@ -290,7 +290,7 @@ def git_environment(repo: Path) -> dict[str, str]:
     return env
 
 
-def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
+def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> bytes:
     return git(
         repo,
         "--no-optional-locks",
@@ -298,6 +298,7 @@ def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
         "core.fsmonitor=false",
         *args,
         data=data,
+        missing=missing,
         env=git_environment(repo),
     )
 
@@ -494,6 +495,26 @@ def resolve_line(
         if REMOTE + name in refs:
             return REMOTE + name, "fallback"
     return None, "missing"
+
+
+def deletion_base(ws: Path, repo: Path) -> str | None:
+    """Use HEAD without a line. None means a line exists but has no unique fork."""
+    root = radar.canonical_workspace(repo)
+    refs, upstreams = ref_inventory(root)
+    checkout = worktrees(root)[0]
+    override = line_override(policy(ws), root.name)
+    line, _ = resolve_line(refs, upstreams, checkout.get("branch", ""), override)
+    target = refs.get(line or "")
+    if not target:
+        # Without a line, only a linked checkout has a separate integration HEAD.
+        if override or root == repo:
+            return "HEAD"
+        target = checkout.get("HEAD")
+    if not target:
+        return "HEAD"
+    bases = read(repo, "merge-base", "--all", "HEAD", target, missing=True)
+    candidates = [oid(os.fsdecode(value)) for value in bases.splitlines()]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def dirty_entries(

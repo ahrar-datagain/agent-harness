@@ -675,3 +675,137 @@ def test_index_only_missing_paths_are_batched_on_unborn_branch(
         assert report["ok"] and len(report["missing"]) == amount
         assert calls == [1]
         assert "deletion" in report["strict_note"].lower()
+
+
+@pytest.mark.parametrize("only", [False, True])
+def test_strict_committed_deletion_uses_the_landing_fork(
+    repo: Path, capsys: pytest.CaptureFixture[str], only: bool
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "gone.py").touch()
+    (repo / "keep.py").write_text("value = 1\n")
+    (repo / "test_keep.py").write_text("def test_keep():\n    pass\n")
+    git(repo, "add", "--", "gone.py", "keep.py", "test_keep.py", "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "switch", "-qc", "feature")
+    targets = ["gone.py"] if only else ["keep.py", "gone.py"]
+    _work_item(repo, targets)
+    git(repo, "rm", "-q", "--", "gone.py")
+    if not only:
+        (repo / "keep.py").write_text("value = 2\n")
+    git(repo, "commit", "-qm", "remove", "--", *targets)
+    # A document added only on the line after the fork is not a deletion here.
+    git(repo, "switch", "-q", "main")
+    (repo / "later.py").touch()
+    git(repo, "add", "--", "later.py")
+    git(repo, "commit", "-qm", "later")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-q", "feature")
+    assert git(repo, "status", "--porcelain") == b""
+    for entry in ("land", "submit"):
+        if entry == "land":
+            result = _invoke(
+                capsys, repo, "land-check", "--strict", *targets, expected=0
+            )
+        else:
+            result = _invoke(
+                capsys, repo, "work", "submit", "sample", "--strict", expected=0
+            )["land_check"]
+        assert result["missing"] == ["gone.py"]
+        assert result["receipt"]["run_tests"] == (not only)
+    rejected = _invoke(capsys, repo, "land-check", "--strict", "later.py", expected=3)
+    assert rejected["actionable_failures"][0]["rule"] == "strict.missing_target"
+    # This file was introduced on the topic, so only HEAD knows it after git rm.
+    (repo / "added.py").touch()
+    git(repo, "add", "--", "added.py")
+    git(repo, "commit", "-qm", "add")
+    git(repo, "rm", "-q", "--", "added.py")
+    assert _invoke(capsys, repo, "land-check", "--strict", "added.py", expected=0)["ok"]
+
+
+@pytest.mark.parametrize("history", ["criss_cross", "unrelated"])
+def test_nonunique_fork_keeps_live_deletions(
+    repo: Path, capsys: pytest.CaptureFixture[str], history: str
+) -> None:
+    git(repo, "init", "-q", "-b", "topic")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    for path in ("committed.py", "unstaged.py"):
+        (repo / path).touch()
+    git(repo, "add", "--", "committed.py", "unstaged.py", "pytest.ini")
+    git(repo, "commit", "-qm", "root")
+    parent = git(repo, "rev-parse", "HEAD").decode().strip()
+    original = git(repo, "rev-parse", "HEAD^{tree}").decode().strip()
+    git(repo, "rm", "-q", "--", "committed.py")
+    without = git(repo, "write-tree").decode().strip()
+
+    def commit(tree: str, title: str, *parents: str) -> str:
+        args = [flag for p in parents for flag in ("-p", p)]
+        return git(repo, "commit-tree", tree, *args, "-m", title).decode().strip()
+
+    if history == "criss_cross":
+        left = commit(original, "left", parent)
+        right = commit(original, "right", parent)
+        line = commit(original, "line merge", left, right)
+        topic = commit(without, "topic merge", right, left)
+    else:
+        line = commit(original, "unrelated")
+        topic = commit(without, "topic", parent)
+    git(repo, "update-ref", "refs/heads/topic", topic, parent)
+    git(repo, "update-ref", "refs/remotes/origin/main", line)
+    bases = git(repo, "merge-base", "--all", "HEAD", line, missing=True).splitlines()
+    assert len(bases) == (2 if history == "criss_cross" else 0)
+    (repo / "unstaged.py").unlink()
+    args = ["land-check", "--strict"]
+    assert _invoke(capsys, repo, *args, "unstaged.py", expected=0)["ok"]
+    for path in ("committed.py", "typo.py"):
+        refusal = _invoke(capsys, repo, *args, path, expected=3)
+        issue = refusal["actionable_failures"][0]
+        assert issue["rule"] == "strict.missing_target" and issue["path"] == path
+        assert "one common ancestor" in issue["message"]
+        assert "landing line" in issue["fix"] and "access" not in issue["fix"]
+        assert not refusal["receipt"]
+    _work_item(repo, ["committed.py"])
+    blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
+    assert (
+        "one common ancestor"
+        in blocked["land_check"]["actionable_failures"][0]["message"]
+    )
+
+
+@pytest.mark.parametrize("cause", ["invalid_oid", "read_failure"])
+def test_deletion_git_errors_have_access_advice(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    from harness_core import parity
+    from harness_core.errors import HarnessError
+    from harness_core.leak.model import LeakError
+
+    assert issubclass(LeakError, HarnessError)
+    git(repo, "init", "-q", "-b", "topic")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.org")
+    git(repo, "add", "--", "pytest.ini")
+    git(repo, "commit", "-qm", "root")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    real = parity.read
+
+    def broken(folder: Path, *args: str, **kwargs: Any) -> bytes:
+        if args[:2] == ("merge-base", "--all"):
+            if cause == "invalid_oid":
+                return b"not-an-oid\n"
+            return real(folder, "rev-parse", "--verify", "refs/heads/absent")
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", broken)
+    result = _invoke(capsys, repo, "land-check", "--strict", "missing.py", expected=3)
+    issue = result["actionable_failures"][0]
+    assert issue["path"] == "missing.py" and "access" in issue["fix"]
+    assert "one common ancestor" not in issue["message"]
