@@ -6110,21 +6110,31 @@ def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
 
 # harness: commands-about item
 def _verify_again(
-    run: str, item: Mapping[str, Any], codes: Sequence[str], classes: Mapping[str, str]
+    run: str,
+    item: Mapping[str, Any],
+    codes: Sequence[str],
+    classes: Mapping[str, str],
+    *,
+    passes: bool = False,
 ) -> str:
     """What to run so that a new run counts for these criteria of this item, as it is now.
 
     `run` is the item's `_verify_command`, and `classes` has the class of each
     criterion. `harness work verify` attaches its own run, to `test` criteria. For one
     of another class that rests on a run, and for a closed item, a second command
-    attaches it.
+    attaches it. What a closed item is worth is worked out when it is closed, so it is
+    closed once more after that. That is said where the item `passes` as it is: a close
+    that something else refuses would refuse this one too.
     """
     if not is_closed(item) and all(classes[code] == "test" for code in codes):
         return f"`{run}`"
-    return (
+    attach = (
         f"`{run}`, then `harness work prove {item['id']} --ac {','.join(codes)}"
         " --receipt <its receipt>`"
     )
+    if is_closed(item) and passes:
+        return f"{attach}, then `harness work done {item['id']}`"
+    return attach
 
 
 def _proof_answers(
@@ -7513,7 +7523,7 @@ def evaluate_completion_decision(
             " on an entry made by hand, not on machine evidence."
         )
     if left_out and ok:
-        again = _verify_again(run_after, after, list(tested), classes)
+        again = _verify_again(run_after, after, list(tested), classes, passes=True)
         missing.append(_files_not_tested(list(tested), left_out, len(files), again))
     if never_tested:
         missing.append(
@@ -7530,7 +7540,8 @@ def evaluate_completion_decision(
             " it could read was in no commit or could not be read (another file of the"
             " checkout, or the settings that choose its tests), so no run on the exact"
             " tree proves it. To have the work certified, run"
-            f" {_verify_again(run_after, after, local_runs, classes)} once that is committed or gone."
+            f" {_verify_again(run_after, after, local_runs, classes, passes=ok)}"
+            " once that is committed or gone."
         )
     if machine_verified == 0 and not (gate_wt or waived or by_hand):
         missing.append(

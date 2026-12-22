@@ -6537,7 +6537,11 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     said = me.types(0, "work", "done", wid, "--keep-resources")
     line = _one(said, "  - proof_surroundings_local:")
     assert "--ac AC-1,AC-2 --receipt" in line
+    # The last command closes it again, and what the line was about is then gone.
+    assert f", then `harness work done {wid}` once that is committed" in line
     me.follow(line, wid, **UNDER)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    assert not [line for line in said if "proof_surroundings_local" in line]
 
     # A run of the build from before runs said what they read.
     wid = me.item(ODD, criteria=TWO)
@@ -6556,8 +6560,21 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     me.follow(_one(said, "files_not_tested"), wid)
     me.types(0, "work", "verify", wid, "--no-cache", "--files=a.txt")
     said = me.types(3, "work", "done", wid, "--keep-resources")
-    me.follow(_one(said, "files_not_tested", "Nothing else keeps"), wid)
+    line = _one(said, "files_not_tested", "Nothing else keeps")
+    assert "harness work done" not in line
+    me.follow(line, wid)
     me.types(0, "work", "done", wid, "--keep-resources")
+
+    # The same said by a close that passes: a person vouches for the criterion.
+    by_a_person = {"code": "AC-1", "text": "Read by a person", "proof_class": "manual"}
+    wid = me.item(["-a.txt", "a.txt"], criteria=[by_a_person])
+    me.prove(wid, me.ran(["a.txt"]))
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    line = _one(said, "  - files_not_tested")
+    assert line.endswith(f", then `harness work done {wid}`.")
+    me.follow(line, wid)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    assert not [line for line in said if "files_not_tested" in line]
 
     # Closed whatever the decision says. What was not verified is said as plainly as in
     # a refusal, in lines for the closed item that it is when this is read.
