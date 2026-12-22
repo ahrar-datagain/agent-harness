@@ -1244,20 +1244,29 @@ def snapshot(
         advisory=advisory,
         topics="requested" if compare_topics else "not_requested",
     )
-    repos = [
-        RepoStatus(
-            name=r["repo"],
-            path=Path(r["path"]),
-            branch=r["branch"] or "HEAD",
-            dirty=tuple(
-                DirtyEntry(d["path"], r["repo"], d["code"]) for d in r["dirty"]
-            ),
-            is_worktree=checkout_label(ws) != "root",
-            upstream_ref=(r["line"] or "").removeprefix("refs/remotes/"),
-            upstream_behind=r["behind"] or 0,
+    # What is said about this checkout is read from its own files, branch and history. The
+    # inventory has every checkout of the workspace.
+    mine: list[tuple[str, dict[str, Any]]] = []
+    elsewhere: list[dict[str, Any]] = []
+    repos: list[RepoStatus] = []
+    for r in inventory["repos"]:
+        folder = parity.own_checkout(inventory, r)
+        own = [d for d in r["dirty"] if d["checkout"] == folder]
+        mine.extend((r["repo"], d) for d in own)
+        elsewhere.extend(d for d in r["dirty"] if d["checkout"] != folder)
+        if r["here"] is None:
+            continue
+        repos.append(
+            RepoStatus(
+                name=r["repo"],
+                path=Path(folder),
+                branch=r["here"]["branch"] or "HEAD",
+                dirty=tuple(DirtyEntry(d["path"], r["repo"], d["code"]) for d in own),
+                is_worktree=checkout_label(ws) != "root",
+                upstream_ref=(r["line"] or "").removeprefix("refs/remotes/"),
+                upstream_behind=r["here"]["behind"] or 0,
+            )
         )
-        for r in inventory["repos"]
-    ]
 
     owner = self_thread or ""
     own_ids = owner_ids(owner) if owner else frozenset[str]()
@@ -1291,10 +1300,7 @@ def snapshot(
     all_dirty = [d for repo in repos for d in repo.dirty]
     claimed_paths = set(by_path)
     unclaimed_dirty = [
-        DirtyEntry(d["path"], r["repo"], d["code"])
-        for r in inventory["repos"]
-        for d in r["dirty"]
-        if not d["owners"]
+        DirtyEntry(d["path"], repo, d["code"]) for repo, d in mine if not d["owners"]
     ]
     unclaimed_groups = Counter(
         "/".join(d.path.split("/")[:2]) if "/" in d.path else d.path
@@ -1394,6 +1400,11 @@ def snapshot(
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
         "unclaimed_dirty_count": len(unclaimed_dirty),
+        "other_checkouts": {
+            "count": len({d["checkout"] for d in elsewhere}),
+            "dirty": len(elsewhere),
+            "unclaimed": sum(1 for d in elsewhere if not d["owners"]),
+        },
         "unclaimed_top_areas": [
             {"area": area, "count": count}
             for area, count in unclaimed_groups.most_common(
@@ -1466,6 +1477,12 @@ def format_radar_text(data: dict[str, Any]) -> str:
         f"Claims: {data['claimed_count']} files across {active} active thread(s); "
         f"{data['unclaimed_dirty_count']} unclaimed dirty file(s)"
     )
+    others = cast(dict[str, int], data["other_checkouts"])
+    if others["dirty"]:
+        lines.append(
+            f"Other checkouts: {others['dirty']} uncommitted file(s) in"
+            f" {others['count']}, {others['unclaimed']} unclaimed"
+        )
     collisions = cast(list[dict[str, Any]], data["collisions"])
     if collisions:
         lines.append(f"COLLISIONS ({len(collisions)}):")
@@ -1575,6 +1592,8 @@ def build_brief(
     if policy_error:
         reminders.extend(_policy_warning(policy_error["message"]).splitlines())
         issues = [i for i in issues if not parity.is_config_error(i["code"])]
+    # Files left in another checkout are for whoever works there. `harness radar` has them.
+    issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
     try:
         latest = handoff.latest_packet(config, workspace)
         if latest:

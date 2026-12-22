@@ -653,8 +653,27 @@ def topic_retry(workspace: Path | str) -> str:
     return shlex.join(["harness", "radar", "--check", "--workspace", str(workspace)])
 
 
+def own_checkout(snapshot: Row, repo: Row) -> str:
+    """The folder of one repository in the checkout the snapshot was asked for.
+
+    A snapshot has the uncommitted files of every checkout, each with its `checkout`. A
+    number about this checkout counts the files of this folder and no other.
+    """
+    inner = Path(repo["path"]).relative_to(snapshot["canonical_workspace"])
+    return str(Path(snapshot["workspace"]) / inner)
+
+
+def about_here(snapshot: Row, issue: Row) -> bool:
+    """Whether an issue is about this checkout or about the whole workspace, and not about another checkout."""
+    folder = issue.get("checkout")
+    return folder is None or folder in {
+        own_checkout(snapshot, repo) for repo in snapshot["repos"]
+    }
+
+
 def _scan(
     repo: Path,
+    here: Path,
     ws: Path,
     settings: Row,
     claims: Sequence[radar.ClaimRecord],
@@ -680,6 +699,8 @@ def _scan(
         "age_incomplete": False,
         "local_branches_absent_remote": None,
         "remote_freshness": "unverified",
+        # The caller's own checkout of it. None where the caller's folder has none.
+        "here": {"branch": None, "behind": None},
         "dirty": [],
         "branches": [],
         "worktrees": [],
@@ -693,6 +714,7 @@ def _scan(
         *,
         message: str = "",
         count: int | None = None,
+        checkout: Path | None = None,
     ) -> None:
         result["issues"].append(
             {
@@ -703,6 +725,7 @@ def _scan(
                 "next_command": command,
                 "count": len(items) if count is None else count,
                 "message": message,
+                **({"checkout": str(checkout)} if checkout is not None else {}),
             }
         )
 
@@ -904,7 +927,16 @@ def _scan(
                     live[c.checkout].add(c.thread_id)
         occupied: dict[str, Row] = {}
         ages: list[int] = []
-        unowned: list[str] = []
+        # What the caller's folder has checked out, which is the root's only in the root.
+        own = next((t for t in trees if Path(t["worktree"]) == here), None)
+        result["here"] = own and {
+            "branch": own.get("branch", "").removeprefix("refs/heads/") or None,
+            "behind": result["behind"]
+            if own is root or not base or not own.get("HEAD", "").strip("0")
+            else int(
+                read(repo, "rev-list", "--count", own["HEAD"] + ".." + base, "--")
+            ),
+        }
         for idx, t in enumerate(trees):
             path = Path(t["worktree"])
             b = t.get("branch", "").removeprefix("refs/heads/")
@@ -924,9 +956,13 @@ def _scan(
                     )
                     missing = True
             checkout = str(path if not prefix else path.parent)
-            if idx and advisory:
+            # A hook looks at one checkout, the one it runs in.
+            if advisory and path != here:
                 continue
             entries = dirty_entries(path, directories=advisory) if not missing else []
+            unowned: list[str] = []
+            lying: list[int] = []
+            unknown_age = False
             for rel, code in entries:
                 key = checkout, prefix + rel
                 claimed = owners.get(key, [])
@@ -938,10 +974,10 @@ def _scan(
                     except FileNotFoundError, NotADirectoryError:
                         age = None
                     if age is not None and age >= 0:
-                        ages.append(age)
+                        lying.append(age)
                     else:
                         age = None
-                        result["age_incomplete"] = True
+                        unknown_age = True
                 result["dirty"].append(
                     {
                         "path": key[1],
@@ -952,7 +988,34 @@ def _scan(
                         "age_s": age,
                     }
                 )
-            if not idx:
+            if unowned:
+                oldest = str(max(lying)) + "s" if lying else "unknown"
+                if unknown_age:
+                    oldest += " (partial)"
+                previous = next(
+                    (
+                        d["last_owner"]
+                        for d in result["dirty"]
+                        if d["checkout"] == str(path)
+                        and not d["owners"]
+                        and d["last_owner"]
+                    ),
+                    "unknown",
+                )
+                # Each checkout is an issue of its own: the command shows the files only there.
+                issue(
+                    "unowned_dirty",
+                    shlex.join(
+                        ["git", "-C", str(path)]
+                        + ["status", "--short", "--untracked-files=all"]
+                    ),
+                    unowned,
+                    message=f"Oldest mtime age {oldest}, last claim {previous}. Review with checkout-audit.",
+                    checkout=path,
+                )
+            ages.extend(lying)
+            result["age_incomplete"] |= unknown_age
+            if not idx or advisory:
                 continue
             holders = sorted(live.get(checkout, set()))
             mk = "prunable" if missing else kind(b)
@@ -985,24 +1048,6 @@ def _scan(
             if b:
                 occupied[b] = wt
         result["oldest_unowned_age_s"] = max(ages, default=None)
-        if unowned:
-            oldest = str(max(ages)) + "s" if ages else "unknown"
-            if result["age_incomplete"]:
-                oldest += " (partial)"
-            previous = next(
-                (
-                    d["last_owner"]
-                    for d in result["dirty"]
-                    if not d["owners"] and d["last_owner"]
-                ),
-                "unknown",
-            )
-            issue(
-                "unowned_dirty",
-                status,
-                unowned,
-                message=f"Oldest mtime age {oldest}, last claim {previous}. Review with checkout-audit.",
-            )
         if advisory:
             return result
         for b, tip in heads.items():
@@ -1080,7 +1125,8 @@ def leftovers_snapshot(
     # Hooks never walk topic history, even if a caller requests comparisons.
     comparison = "not_requested" if advisory else topics
     try:
-        ws = radar.canonical_workspace(checked_workspace(workspace))
+        asked = checked_workspace(workspace)
+        ws = radar.canonical_workspace(asked)
     except UnsafeCheckout as exc:
         return {
             "workspace": str(workspace),
@@ -1134,8 +1180,9 @@ def leftovers_snapshot(
     records = claims
 
     def scan(repo: Path) -> Row:
+        here = asked / repo.relative_to(ws)
         return _scan(
-            repo, ws, settings, records, cutoff, ts, advisory, comparison, unit
+            repo, here, ws, settings, records, cutoff, ts, advisory, comparison, unit
         )
 
     if len(repos) > 1:

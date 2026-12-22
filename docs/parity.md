@@ -22,6 +22,15 @@ independently proven siblings. A patch match never authorizes removal.
 For a held, cherry-picked topic the `leftover` display flag can differ
 between the ancestry and full scans. It affects display lists only.
 
+A number about a checkout counts that checkout. The branch, the uncommitted
+files and the commits behind that `harness brief`, `harness radar` and
+`harness gc` name are those of the checkout the command runs in, also at
+session start. A task folder that holds some of a workspace's repositories
+is told about those. `harness radar` counts the files of the other checkouts
+in one line, `Other checkouts`. `parity_unowned_dirty` is one finding for
+each checkout, with a command that shows the files there. The workspace is
+ready only when no checkout has any.
+
 Each unit scan records the refs and checkout paths it rechecked in the
 repository’s `ref_scope`. Unrelated branch activity can continue while a
 unit lands. A change to the selected line, root, source or a participating

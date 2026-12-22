@@ -483,6 +483,183 @@ def test_directory_sampling_and_hook_cost(
         )
 
 
+def _linked(tmp_path: Path, nested: bool) -> tuple[Path, Path, str]:
+    """A workspace, a linked checkout of it on `topic`, and how its files are prefixed."""
+    if not nested:
+        root = init(tmp_path / "repo")
+        git(root, "worktree", "add", "-qb", "topic", str(tmp_path / "area"))
+        return root, tmp_path / "area", ""
+    root = tmp_path / "box"
+    for name in ("api", "web"):
+        git(
+            init(root / name),
+            *("worktree", "add", "-qb", "topic", str(tmp_path / "area" / name)),
+        )
+    return root, tmp_path / "area", "api/"
+
+
+def _leave(folder: Path, count: int) -> None:
+    for n in range(count):
+        (folder / f"new{n}").write_text("left")
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["repository", "folder"])
+@pytest.mark.parametrize(
+    "root_files, area_files", [(0, 25), (30, 0), (30, 25)], ids=str
+)
+@pytest.mark.parametrize("asked_in", ["root", "area"])
+def test_a_number_about_a_checkout_counts_that_checkout(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    nested: bool,
+    root_files: int,
+    area_files: int,
+    asked_in: str,
+) -> None:
+    root, area, prefix = _linked(tmp_path, nested)
+    _leave(root / prefix, root_files)
+    _leave(area / prefix, area_files)
+    peer = radar.Actor("peer", "claude", True)
+    if area_files:
+        # One of the files in the area is claimed there. The root's twin of it is not.
+        radar.claim_paths(cfg, area, peer, [prefix + "new0"])
+    here, branch, mine, other = (
+        (root, "main", root_files, area_files)
+        if asked_in == "root"
+        else (area, "topic", area_files, root_files)
+    )
+    free = mine - (asked_in == "area" and area_files > 0)
+    name = "api" if nested else "repo"
+    tag = " [wt]" if asked_in == "area" else ""
+    chip = f"{name}@{branch}{tag} ({mine} dirty"
+
+    # At session start, by hand, and as data.
+    for advisory in (True, False):
+        text, data = radar.build_brief(
+            cfg, here, advisory=advisory, shm_root=tmp_path / "none"
+        )
+        assert chip in text.splitlines()[0], text
+        assert (f"Shared checkout has {free} unclaimed" in text) == (
+            asked_in == "root" and free >= 20
+        )
+        assert (f"{name} unowned_dirty={free}" in text) == (free > 0)
+        assert text.count("unowned_dirty") == (free > 0)
+        assert (data["dirty_total"], data["unclaimed_dirty_count"]) == (mine, free)
+        assert data["repos"][0]["dirty_count"] == mine
+    shown = radar.format_radar_text(data)
+    assert f"; {free} unclaimed dirty file(s)" in shown and chip in shown
+    # What lies elsewhere has a line of its own, and only there.
+    unclaimed = other - (asked_in == "root" and area_files > 0)
+    line = f"Other checkouts: {other} uncommitted file(s) in 1, {unclaimed} unclaimed"
+    assert (line in shown) == (other > 0) and "Other checkouts" not in text
+
+    # A cleanup that has nothing to clean here is not failed by files elsewhere.
+    report = gc.run_gc(cfg, here)
+    assert report["unclaimed_dirty_count"] == free and report["ok"] == (free < 20)
+    # The whole workspace is still not ready, and each command shows what it is about.
+    issues = {
+        i["checkout"]: i
+        for i in report["leftovers"]["issues"]
+        if i["code"] == "parity_unowned_dirty"
+    }
+    folders = {str(root / name) if nested else str(root): root_files}
+    folders[str(area / name) if nested else str(area)] = max(area_files - 1, 0)
+    assert {at: i["count"] for at, i in issues.items()} == {
+        at: count for at, count in folders.items() if count
+    }
+    for issue in issues.values():
+        listed = subprocess.run(
+            shlex.split(issue["next_command"]),
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=True,
+        ).stdout.splitlines()
+        assert {prefix + row[3:] for row in listed} >= set(issue["paths"])
+    assert not report["leftovers"]["ready"]
+    capsys.readouterr()
+
+
+def test_a_linked_checkout_is_told_how_far_its_own_branch_is_behind(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root, area, _ = _linked(tmp_path, False)
+    # The line moves on by two commits, and only the root takes them.
+    for value in ("second", "third"):
+        commit(root, "a", value)
+    git(root, "update-ref", LINE, "HEAD")
+
+    def headline(where: Path) -> str:
+        text, _ = radar.build_brief(
+            cfg, where, advisory=True, shm_root=tmp_path / "none"
+        )
+        return text.splitlines()[0]
+
+    assert "repo@main (0 dirty)" in headline(root)
+    assert "repo@topic [wt] (0 dirty, behind origin/main by 2)" in headline(area)
+    git(area, "checkout", "-q", "--detach")
+    assert "repo@HEAD [wt] (0 dirty, behind origin/main by 2)" in headline(area)
+
+
+def test_a_folder_that_holds_a_part_of_the_workspace_speaks_of_that_part(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root, area, _ = _linked(tmp_path, True)
+    git(root / "web", "worktree", "remove", str(area / "web"))
+    _leave(root / "web", 3)
+    text, data = radar.build_brief(cfg, area, shm_root=tmp_path / "none")
+    assert "api@topic [wt] (0 dirty)." in text.splitlines()[0]
+    assert "web@" not in text and data["dirty_total"] == 0
+    assert data["other_checkouts"] == {"count": 1, "dirty": 3, "unclaimed": 3}
+
+
+def test_migration_heads_are_warned_of_where_they_were_touched(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = init(tmp_path / "repo")
+    versions = Path("alembic/versions")
+    (root / versions).mkdir(parents=True)
+    for name, down in (("a1", None), ("b1", "a1"), ("b2", "a1")):
+        commit(
+            root,
+            f"{versions}/{name}.py",
+            f"revision = {name!r}\ndown_revision = {down!r}",
+        )
+    area = tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    (area / versions / "b1.py").write_text(
+        "revision = 'b1'\ndown_revision = 'a1'\n# edited\n"
+    )
+
+    def warned(where: Path) -> bool:
+        found = radar.snapshot(cfg, where, include_scratch=False)
+        return bool(found["alembic_warnings"])
+
+    assert warned(area) and not warned(root)
+
+
+def test_the_counts_ask_git_the_same_however_many_files_lie_there(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root, area, _ = _linked(tmp_path, False)
+    calls: dict[tuple[str, bool], set[int]] = {}
+    for count in (1, 1000):
+        for folder in (root, area):
+            _leave(folder, count)
+        for where in (root, area):
+            for advisory in (True, False):
+                with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+                    radar.snapshot(cfg, where, advisory=advisory, include_scratch=False)
+                calls.setdefault((where.name, advisory), set()).add(started.call_count)
+    print("Git calls by checkout and session start, at 1 and at 1,000 files:", calls)
+    assert all(len(seen) == 1 for seen in calls.values()), calls
+    # From a linked checkout: one more, for how far its branch is behind.
+    for advisory in (True, False):
+        (at_root,), (in_area,) = calls["repo", advisory], calls["area", advisory]
+        assert in_area - at_root <= 1
+
+
 def add_topics(repo: Path, start: str, first: int, end: int) -> None:
     stamp = int(git(repo, "log", "-1", "--format=%ct", start)) + 1
     records = "".join(
