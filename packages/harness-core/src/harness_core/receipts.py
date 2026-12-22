@@ -5521,8 +5521,6 @@ def deployment_matches(
     *,
     frontend_repo: str = "",
     backend_repo: str = "",
-    expected_frontend_sha: str = "",
-    expected_backend_sha: str = "",
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Bind each affected repository to an actual observation on this one manifest."""
     matches: dict[str, dict[str, Any]] = {}
@@ -5535,7 +5533,6 @@ def deployment_matches(
         role: str(record.get(f"deployed_{role}_sha") or "").strip().lower()
         for role in ("frontend", "backend")
     }
-    explicit = {"frontend": expected_frontend_sha, "backend": expected_backend_sha}
     roles = {"frontend": frontend_repo, "backend": backend_repo}
     if not any(roles.values()):
         revisions = {v for v in observed.values() if v}
@@ -5573,17 +5570,7 @@ def deployment_matches(
                 errors.append(
                     f"deployment_revision_missing: no observed {role} revision for {repo}. For a separate API, list its trusted origin in [ui].allowed_origins."
                 )
-            elif (
-                len(obs) > len(commit)
-                or not sha_matches(obs, commit)
-                or (
-                    explicit[role]
-                    and (
-                        len(explicit[role].strip()) > len(commit)
-                        or not sha_matches(explicit[role], commit)
-                    )
-                )
-            ):
+            elif len(obs) > len(commit) or not sha_matches(obs, commit):
                 errors.append(
                     f"deployment_revision_mismatch: deployed {role} revision mismatch for {repo} against landed commit {commit}."
                 )
@@ -5768,18 +5755,14 @@ def lookup_fresh_walkthrough_receipt(
     # The address refuses only where these commits must be shown deployed. A revision or
     # a deployment ID the caller names is compared, below, with what was recorded.
     if expected_repo_commits is not None:
-        reasons.extend(_deployment_base_reasons(policy_base_url, rec["base_url"]))
-        matches, errors = deployment_matches(
+        _, lacking = deployment_shown(
             rec,
             expected_repo_commits,
+            policy_base_url=policy_base_url,
             frontend_repo=frontend_repo,
             backend_repo=backend_repo,
-            expected_frontend_sha=expected_frontend_sha,
-            expected_backend_sha=expected_backend_sha,
         )
-        reasons.extend(errors)
-        rec = rec.copy()
-        rec["deployment_matches"] = matches
+        reasons.extend(lacking)
     if expected_frontend_sha and not sha_matches(
         rec["deployed_frontend_sha"], expected_frontend_sha
     ):

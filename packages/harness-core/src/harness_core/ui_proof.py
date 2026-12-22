@@ -4966,8 +4966,8 @@ def evaluate_walkthrough_gate(
     contract_gen: int | None = None,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
+    require_deployed: bool = False,
     tree_commits: Mapping[str, str] | None = None,
-    expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -4977,12 +4977,11 @@ def evaluate_walkthrough_gate(
 ) -> dict[str, Any]:
     """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`.
 
-    A required walkthrough and a required deployment are two requirements. Only a
-    caller binds a deployment, with `expected_repo_commits`: the walkthrough is then
-    refused unless it shows those commits running. `tree_commits` is the commit that
-    names the tree, by repository. It binds nothing. Where the gate accepts a
-    walkthrough and no deployment is bound, `deployment` in the answer says as a fact
-    whether that walkthrough shows those commits running (`receipts.deployment_shown`).
+    A required walkthrough and a required deployment are two requirements.
+    `tree_commits` is the commit that names the tree, by repository. Only under
+    `require_deployed` is a walkthrough refused that does not show those commits
+    running. Where the gate accepts one, `deployment` in the answer says as a fact
+    whether it shows them (`receipts.deployment_shown`).
 
     `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree.
     """
@@ -5051,7 +5050,7 @@ def evaluate_walkthrough_gate(
         tree_sha=tree_sha,
         work_id=work_id,
         contract_gen=contract_gen,
-        expected_repo_commits=expected_repo_commits,
+        expected_repo_commits=(tree_commits or {}) if require_deployed else None,
         policy_base_url=policy.base_url,
         frontend_repo=policy.frontend_repo,
         backend_repo=policy.backend_repo,
@@ -5070,7 +5069,7 @@ def evaluate_walkthrough_gate(
         reasons = [f"Earlier {sticky_rej.reason()}", *reasons]
     blocking = (eff_req and valid is None) or explicitly_rejected
     deployment: dict[str, Any] = {}
-    if valid is not None and expected_repo_commits is None and tree_commits is not None:
+    if valid is not None and tree_commits is not None:
         shown, lacking = receipts.deployment_shown(
             valid,
             tree_commits,

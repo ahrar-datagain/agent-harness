@@ -1463,13 +1463,11 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
         )
         assert blocked_dep["ok"] is False
 
-        # A caller must bind the deployment to the actual landed commit.
         done_res = work.evaluate_completion_decision(
             cfg,
             ws,
             writer,
             work_id=wid,
-            expected_repo_commits={wt_rec["repo"]: state.revision},
             require_proof=True,
             require_walkthrough=True,
             require_evaluator=True,
@@ -5085,29 +5083,32 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
         deployed_frontend_sha=parent,
     )
 
-    def decide(**kwargs: Any) -> dict[str, Any]:
+    def decide(commit: str = "", **kwargs: Any) -> dict[str, Any]:
+        """The decision, where this commit must be shown deployed."""
+        named = {fp.repo: commit} if commit else {}
         return work.evaluate_completion_decision(
             cfg,
             ws,
             actor,
             work_id=wid,
-            subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
+            subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees, named),
             require_walkthrough=True,
+            require_deployed=bool(commit),
             **kwargs,
         )
 
     assert not decide(expected_frontend_sha=landed)["ok"]
     assert not decide()["certified_eligible"]
-    assert not decide(expected_repo_commits={fp.repo: landed})["ok"]
-    assert decide(expected_repo_commits={fp.repo: parent})["ok"]
+    assert not decide(landed)["ok"]
+    assert decide(parent)["ok"]
     policy = ws / ".harness.toml"
     policy.write_text('[ui]\nbase_url = "https://APP.example.test:443/store/"\n')
-    assert decide(expected_repo_commits={fp.repo: parent})["ok"]
+    assert decide(parent)["ok"]
     policy.write_text('[ui]\nbase_url = "https://app.example.test/other"\n')
-    mismatch = decide(expected_repo_commits={fp.repo: parent})
+    mismatch = decide(parent)
     assert not mismatch["ok"] and "deployment_base_mismatch" in mismatch["reasons"][0]
     policy.write_text("[ui]\n")
-    missing = decide(expected_repo_commits={fp.repo: parent})
+    missing = decide(parent)
     assert not missing["ok"] and "[ui].base_url" in missing["reasons"][0]
 
     # Legacy captures can have an empty recorded base, even with an observed revision.
@@ -5125,7 +5126,7 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
         ok=True,
         deployed_frontend_sha=parent,
     )
-    empty = decide(expected_repo_commits={fp.repo: parent})
+    empty = decide(parent)
     assert not empty["ok"] and "deployment_base_mismatch" in empty["reasons"][0]
 
 
@@ -5152,9 +5153,6 @@ def test_deployment_mapping_prefixes_and_missing_roles() -> None:
             {**observed, "deployed_backend_sha": bad}, expected, **roles
         )[1]
     assert receipts.deployment_matches(observed, {"web": "a" * 7}, **roles)[1]
-    assert receipts.deployment_matches(
-        observed, expected, expected_frontend_sha="aaaaaaab", **roles
-    )[1]
     assert not receipts.sha_matches("abc", "abc")
     assert not receipts.sha_matches("not-hex", "not-hex")
     assert receipts.sha_matches("a" * 7, "a" * 40)

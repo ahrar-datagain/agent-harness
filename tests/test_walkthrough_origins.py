@@ -244,7 +244,13 @@ def test_override_cannot_certify_a_policy_deployment(
         tmp_path,
         actor,
         work_id=wid,
-        expected_repo_commits={receipt["repo"]: APP_SHA},
+        subject=work.CloseSubject(
+            receipt["repo"],
+            receipt["tree_sha"],
+            {receipt["repo"]: receipt["tree_sha"]},
+            {receipt["repo"]: APP_SHA},
+        ),
+        require_deployed=True,
         require_proof=True,
     )
     assert not decision["ok"] and decision["satisfied_count"] == 0, decision

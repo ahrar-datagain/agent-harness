@@ -38,10 +38,11 @@ commit.
 
 A required walkthrough and a required deployment are two requirements. A close that requires a
 walkthrough (`--require-walkthrough`, or `[ui] require_walkthrough` or `require_evaluator` in the
-settings) is never refused for a reason of deployment. It is refused for one only where the caller
-binds a deployment itself. A revision or a deployment ID the caller names (`--expected-frontend-sha`,
-`--expected-backend-sha`, `--expected-deployment-id`) is compared with what the walkthrough recorded,
-and only a difference refuses: at which address it was recorded decides only the state, as below.
+settings) is never refused for a reason of deployment. A revision or a deployment ID the caller names
+(`--expected-frontend-sha`, `--expected-backend-sha`, `--expected-deployment-id`) is compared with
+what the walkthrough recorded, and only a difference refuses: at which address it was recorded
+decides only the state, as below. Which commit has to be running is never the caller's to say: it is
+the one that names the tree being closed.
 
 What the walkthrough shows of the deployment decides what the close is worth. A close that rests on
 a walkthrough is `CERTIFIED` only where that walkthrough shows the commit of every repository
@@ -54,7 +55,7 @@ certified a workspace needs four things:
 | `[ui].base_url` set to the application's address, and the walkthrough captured there | `deployment_base_missing`, `deployment_base_mismatch` |
 | each service mapped to its repository: `[ui].frontend_repo`, `[ui].backend_repo` | `deployment_repo_mapping_required` |
 | the walkthrough run against a deployment of the commit being closed, one that reports the revision it runs | `deployment_revision_missing`, `deployment_revision_mismatch` |
-| a commit that names the tree: nothing uncommitted in the repository, and a walkthrough recorded for the files of one repository | `<repository> has uncommitted changes`, `deployment_commit_missing` |
+| a commit that names the tree: nothing uncommitted in the repository, and a walkthrough recorded for the files of one repository | `<repository> has uncommitted changes`, `<repository> has no commit`, `deployment_commit_missing` |
 
 A walkthrough recorded for the files of two repositories carries their joined name, and no commit is
 named that way: the close is `VERIFIED`. For an item whose files lie in two, record it for the files

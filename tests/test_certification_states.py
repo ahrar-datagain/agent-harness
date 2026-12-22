@@ -705,9 +705,7 @@ def test_a_required_walkthrough_is_the_only_evaluation_and_needs_its_evaluators_
     # A covering code review is on the tree. With a walkthrough required it plays no part.
     _review(cfg, group, TARGET, 1005)
     assert _state(_decide(cfg, group, wid, 1006)) == "certified"
-    landed: dict[str, Any] = dict(
-        require_walkthrough=True, expected_repo_commits={"api": commit}
-    )
+    landed: dict[str, Any] = dict(require_walkthrough=True)
     none = _decide(cfg, group, wid, 1007, **landed)
     assert not none["ok"] and _state(none) == "unverified"
     assert _evaluation(none) == {"kind": "", "id": "", "identity_source": "none"}
@@ -769,41 +767,31 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
     bare = _decide(cfg, group, wid, 1007, require_deployed=True)
     assert not bare["ok"] and _state(bare) == "unverified"
     assert bare["reasons"][0] == unproven
-    # Saying the commit by hand changes nothing: it is the one the close read.
-    landed: dict[str, Any] = dict(
-        require_deployed=True, expected_repo_commits={"api": commit}
-    )
-    absent = _decide(cfg, group, wid, 1008, **landed)
-    assert not absent["ok"] and absent["reasons"] == bare["reasons"]
-    assert absent["certification"]["basis"]["deployment"]["required"] == "by_caller"
-    # A commit named for a repository the close does not judge is refused by name.
-    stray = _decide(
-        cfg,
-        group,
-        wid,
-        1008,
-        require_deployed=True,
-        expected_repo_commits={"api": commit, "web": commit},
-    )
-    assert stray["reasons"][0] == (
-        "deployment_commit_unrelated: a commit is named for web, and this close does"
-        " not judge that repository (api)."
-    )
+    assert bare["certification"]["basis"]["deployment"]["required"] == "by_caller"
     # A walkthrough of another commit's deployment is a mismatch, said as one.
     other = _walked(cfg, group, wid, "f" * 40, 1010)
-    wrong = _decide(cfg, group, wid, 1011, **landed)
+    wrong = _decide(cfg, group, wid, 1011, require_deployed=True)
     assert not wrong["ok"] and unproven not in wrong["reasons"]
     assert [r for r in wrong["reasons"] if r.startswith("deployment_revision_mismatch")]
     assert other["walkthrough_id"]
-    # A walkthrough of this commit's deployment proves it. The code review evaluates.
+    # A walkthrough of this commit's deployment proves it. The code review saw the code
+    # and not what is deployed: only the evaluation of that walkthrough certifies.
     walked = _walked(cfg, group, wid, commit, 1015)
-    proved = _decide(cfg, group, wid, 1016, **landed)
+    proved = _decide(cfg, group, wid, 1016, require_deployed=True)
     assert proved["ok"], proved["reasons"]
-    assert _state(proved) == "certified"
-    deployment = proved["certification"]["basis"]["deployment"]
+    assert _state(proved) == "verified"
+    assert _why(proved) == [
+        f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no independent"
+        " evaluator's pass. Ask for its evaluation: `harness consult --mode evaluate"
+        f" --work-id {wid} --walkthrough-receipt {walked['walkthrough_id']}`."
+    ]
+    _evaluated(cfg, group, walked, 1017)
+    judged = _decide(cfg, group, wid, 1018, require_deployed=True)
+    assert _state(judged) == "certified", _why(judged)
+    deployment = judged["certification"]["basis"]["deployment"]
     assert deployment["required"] == "by_caller"
     assert deployment["matches"]["frontend"]["landed_commit"] == commit
-    assert _evaluation(proved)["kind"] == "review" and walked["walkthrough_id"]
+    assert _evaluation(judged)["id"] == walked["walkthrough_id"]
 
 
 def test_the_environment_is_a_known_name_and_one_value(
@@ -2293,7 +2281,7 @@ def test_a_stored_owner_that_is_only_blank_space_is_no_owner_to_keep(
 def test_an_item_walked_and_passed_on_the_installed_build_still_closes(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
-    wid, commit, walked = _walked_item(cfg, group, 1000)
+    wid, _, walked = _walked_item(cfg, group, 1000)
     _evaluated(cfg, group, walked, 1002)
     # On the build that made it the item closes certified.
     assert (
@@ -2304,7 +2292,6 @@ def test_an_item_walked_and_passed_on_the_installed_build_still_closes(
                 wid,
                 1003,
                 require_walkthrough=True,
-                expected_repo_commits={"api": commit},
             )
         )
         == "certified"
@@ -2330,9 +2317,7 @@ def test_an_old_items_way_to_certified_is_a_new_walkthrough_and_its_evaluation(
     wid, commit, old = _walked_item(cfg, group, 1000)
     _evaluated(cfg, group, old, 1002)
     _as_the_installed_build_left_it(cfg, group)
-    required: dict[str, Any] = dict(
-        require_evaluator=True, expected_repo_commits={"api": commit}
-    )
+    required: dict[str, Any] = dict(require_evaluator=True)
     # With the evaluator required the old pass is refused, and the line names the way:
     # once for the criterion that rests on the walkthrough and once for the gate.
     refused = _decide(cfg, group, wid, 1010, **required)
@@ -2446,16 +2431,18 @@ def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_w
     assert _state(passed) == "verified"
     assert _why(passed)[-1] == (
         "deployment_not_shown: api has uncommitted changes, so no commit names the tree"
-        " being closed. Commit them, and run the walkthrough against a deployment of"
-        " that commit."
+        " being closed. Commit the item's own files, run the walkthrough against a"
+        " deployment of that commit, and close by it: `harness work land"
+        f" {wid} --sha <commit>`."
     )
     # Where the caller requires a deployment, the same checkout is refused.
     refused = _decide(cfg, group, wid, 1005, require_deployed=True)
     assert not refused["ok"]
     assert refused["reasons"][0] == (
         "deployment_commit_missing: api has uncommitted changes, so no commit names the"
-        " tree being closed and no deployment can be shown to run it. Commit them, then"
-        f" close with `harness work land {wid} --sha <commit>`."
+        " tree being closed. Commit the item's own files, run the walkthrough against a"
+        " deployment of that commit, and close by it: `harness work land"
+        f" {wid} --sha <commit>`."
     )
     assert not [r for r in refused["reasons"] if "supply" in r]
     # The printed way out, run as printed: commit, walk that commit's deployment, close.
@@ -2575,19 +2562,8 @@ def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_caller_requi
     named = {"api": deployed if commit == "HEAD" else commit}
     tree = receipts.git_tree_sha_for_commit(group / "api")
     judged = _landed(group, named["api"])
-    # The caller requires a deployment: the commit that names the tree binds it exactly
-    # as one bound by hand. The same reasons, the same record of what was matched.
+    # The caller requires a deployment: it is one of the commit that names the tree.
     by_tree = _decide(cfg, group, wid, 1005, subject=judged, require_deployed=True)
-    by_hand = _decide(
-        cfg,
-        group,
-        wid,
-        1005,
-        expected_repo_commits=named,
-        require_deployed=True,
-        subject=judged,
-    )
-    assert json.dumps(by_tree, sort_keys=True) == json.dumps(by_hand, sort_keys=True)
     assert by_tree["ok"] == (commit == "HEAD"), by_tree["reasons"]
     assert bool(by_tree["deployment_matches"]) == (commit == "HEAD")
     # The caller requires a walkthrough and no deployment: the same commit refuses
@@ -2598,8 +2574,8 @@ def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_caller_requi
     assert bool([r for r in _why(walked) if r.startswith("deployment_not_shown")]) == (
         commit != "HEAD"
     )
-    # The gate a landing asks: bound by hand it refuses a walkthrough of another
-    # commit's deployment. Told the tree's commit it refuses nothing and says the fact.
+    # The gate a landing asks: where a deployment is required it refuses a walkthrough
+    # of another commit's. Elsewhere it refuses nothing and says the fact.
     gate: dict[str, Any] = dict(
         repo_key="api", tree_sha=tree or "", work_id=wid, require_walkthrough=True
     )
@@ -2607,39 +2583,12 @@ def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_caller_requi
         cfg, group, tree_commits=named, now=1005, **gate
     )
     bound = ui_proof.evaluate_walkthrough_gate(
-        cfg, group, expected_repo_commits=named, now=1005, **gate
+        cfg, group, tree_commits=named, require_deployed=True, now=1005, **gate
     )
     assert told["ok"] and not told["reasons"]
     assert bound["ok"] == (commit == "HEAD")
     assert bool(told["deployment"]["not_shown"]) == (commit != "HEAD")
     assert bool(told["deployment"]["matches"]) == (commit == "HEAD")
-
-
-def test_a_commit_bound_by_hand_stands_whole_beside_what_the_trees_commits_say(
-    cfg: paths.HarnessPaths, group: Path
-) -> None:
-    _second_member(group)
-    wid = _by_hand(cfg, group, BOTH, 1000)
-    commits = {"api": _head(group), "web": _head(group, "web")}
-    assert work.close_subject(group, BOTH).commits == commits
-    # The caller binds one of the two repositories by hand. The other's commit is known
-    # from its tree and is not put in for it: what a binding leaves out, nobody named.
-    refused = _decide(
-        cfg,
-        group,
-        wid,
-        1005,
-        require_deployed=True,
-        expected_repo_commits={"api": commits["api"]},
-    )
-    assert refused["reasons"][0] == (
-        "deployment_commit_missing: no commit was named for web, so no deployment can"
-        " be shown to run the tree being closed. Close by commit: `harness work land"
-        f" {wid} --sha <commit>`."
-    )
-    # Without a binding by hand both commits come from the trees and none is missing.
-    read = _decide(cfg, group, wid, 1005, require_deployed=True)
-    assert not [r for r in read["reasons"] if "deployment_commit_missing" in r]
 
 
 def test_a_rejection_that_stands_gains_no_deployment_line_where_none_is_required(
@@ -2659,9 +2608,14 @@ def test_a_rejection_that_stands_gains_no_deployment_line_where_none_is_required
     assert not plain["ok"] and not plain["required"]
     assert told == plain
     assert not [r for r in told["reasons"] if "deployment_" in r], told["reasons"]
-    # Bound by hand, the same rejection comes with the deployment's mismatch.
+    # Where one is required, the same rejection comes with the deployment's mismatch.
     bound = ui_proof.evaluate_walkthrough_gate(
-        cfg, group, expected_repo_commits={"api": _head(group)}, now=1010, **gate
+        cfg,
+        group,
+        tree_commits={"api": _head(group)},
+        require_deployed=True,
+        now=1010,
+        **gate,
     )
     assert [r for r in bound["reasons"] if "deployment_" in r]
 
@@ -2741,9 +2695,9 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
     assert not [r for r in walk_only["reasons"] if "deployment_" in r]
     refused = _decide(cfg, plain, wid, 1005, require_deployed=True)
     assert refused["reasons"][0] == (
-        "deployment_commit_missing: plain is not a git repository, so no commit names"
-        " the tree being closed and no deployment can be shown to run it. To close the"
-        f" item as it is: `harness work done {wid} --unverified-close --reason ...`."
+        "deployment_commit_missing: plain has no commit, because it is no git repository"
+        " or an empty one. Only a commit can be shown deployed. To close the item as it"
+        f" is: `harness work done {wid} --unverified-close --reason ...`."
     )
     # The printed way out, run as printed.
     told = ["work", "done", wid, "--unverified-close", "--reason", "nothing deployed"]
@@ -4961,15 +4915,9 @@ def _follow_what_is_said_about_a_verdict(me: _Person) -> None:
 def _follow_what_is_said_about_a_commit(me: _Person) -> None:
     """In the container: which commit names the tree being closed, and which repository it is of."""
     now = int(time.time())
-    wid = _by_hand(me.cfg, me.ws, TARGET, now)
     commit = _head(me.ws)
-    # A deployment bound by hand that leaves the item's repository out.
-    bound: dict[str, Any] = {"require_deployed": True, "expected_repo_commits": {}}
-    refused = _decide(me.cfg, me.ws, wid, now, **bound)
-    line = _one(refused["reasons"], "no commit was named for api")
-    me.follow(line, wid, commit=commit)
     # Uncommitted changes in the item's repository.
-    wid = _by_hand(me.cfg, me.ws, TARGET, now + 1)
+    wid = _by_hand(me.cfg, me.ws, TARGET, now)
     (me.ws / "api/a.txt").write_text("not committed")
     refused = _decide(me.cfg, me.ws, wid, now, require_deployed=True)
     line = _one(refused["reasons"], "api has uncommitted changes")
@@ -5109,7 +5057,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     me = _Person(cfg, plain, monkeypatch, capsys, followed)
     wid = _by_hand(cfg, plain, ["a.txt"], int(time.time()))
     refused = _decide(cfg, plain, wid, int(time.time()), require_deployed=True)
-    me.follow(_one(refused["reasons"], "is not a git repository"), wid)
+    me.follow(_one(refused["reasons"], "plain has no commit"), wid)
     # A line that names a command and that nobody followed here is not known to work.
     unread = [
         at
@@ -5272,7 +5220,10 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
         )
         trees = {member: f"tree of {member}" for member in commits}
         said = work.deployment_not_shown(
-            lacking, record["repo"], work.CloseSubject("all", "t", trees, commits)
+            lacking,
+            record["repo"],
+            work.CloseSubject("all", "t", trees, commits),
+            "DEMO-1",
         )
         assert all(line.startswith("deployment_not_shown: ") for line in said)
         return [line.removeprefix("deployment_not_shown: ") for line in said]
@@ -5301,14 +5252,16 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     ]
     # A repository no commit names, and a folder that is no repository at all.
     part = work.CloseSubject("api,web", "t", {"api": "t1", "web": "t2"}, {"api": api})
-    assert work.deployment_not_shown([], "api", part) == [
+    assert work.deployment_not_shown([], "api", part, "DEMO-1") == [
         "deployment_not_shown: web has uncommitted changes, so no commit names the tree"
-        " being closed. Commit them, and run the walkthrough against a deployment of"
-        " that commit.",
+        " being closed. Commit the item's own files, run the walkthrough against a"
+        " deployment of that commit, and close by it: `harness work land DEMO-1 --sha"
+        " <commit>`.",
     ]
-    assert work.deployment_not_shown([], "", work.CloseSubject("plain", "t")) == [
-        "deployment_not_shown: plain is not a git repository, so no commit names its"
-        " tree. Only a repository's commit can be shown deployed.",
+    bare = work.CloseSubject("plain", "t")
+    assert work.deployment_not_shown([], "", bare, "DEMO-1") == [
+        "deployment_not_shown: plain has no commit, because it is no git repository or"
+        " an empty one. Only a commit can be shown deployed.",
     ]
 
 
