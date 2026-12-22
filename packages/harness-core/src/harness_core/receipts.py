@@ -1185,7 +1185,14 @@ def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
         plan = None
     if not isinstance(plan, dict):
         plan = {"reason": "invalid"}
-    return {"proof_plan": plan}
+    return {"proof_plan": _stored_plan(cast(dict[str, Any], plan))}
+
+
+def _stored_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """Only live diagnostics may name unrelated files. Also hide pre-upgrade samples."""
+    if plan.get("scope") in ("local", "moved", "unknown") and "reason" not in plan:
+        return plan | {"paths": [".harness.toml"] if plan.get("settings_issue") else []}
+    return plan
 
 
 def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
@@ -1262,7 +1269,7 @@ def save_receipt(
             if ok and not run_tests
             else {"version": 1, "reason": "unknown"}
         )
-    plan_json = json.dumps(proof_plan, separators=(",", ":"))
+    plan_json = json.dumps(_stored_plan(proof_plan), separators=(",", ":"))
 
     step_rows = [
         (

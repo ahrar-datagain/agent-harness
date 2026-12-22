@@ -382,12 +382,46 @@ def test_local_sample_is_bounded_and_stays_out_of_usage(repo: Path) -> None:
 
     for number in range(7):
         (repo / f"outside-{number}").touch()
-    row = _run(repo)
+    cfg = paths.resolve()
+    result = verify.verify_changed(
+        cfg, repo, radar.current_actor(), ["service.py"], whole_tree=True
+    )
+    row = result["receipt"]
     plan = row["proof_plan"]
     assert plan["scope"] == "local" and plan["path_count"] == 7
     assert _reason(repo, row) == "proof_surroundings_local"
-    assert plan["paths"] == ["outside-0", "outside-1", "outside-2"]
-    assert "outside-3" not in str(plan)
+    sample = ["outside-0", "outside-1", "outside-2"]
+    assert result["verification_proof"]["paths"] == sample
+    assert "and 4 more" in result["verification_proof"]["message"]
+    assert "outside-" not in json.dumps(row)
+    with receipts.open_db(cfg, repo, write=True) as db:
+        raw = db.execute(
+            "SELECT proof_plan_json FROM receipts WHERE receipt_id = ?",
+            (row["receipt_id"],),
+        ).fetchone()[0]
+        assert "outside-" not in raw
+        # A previous build kept those names. Reading the row must leave it untouched.
+        legacy = json.dumps(plan | {"paths": sample})
+        db.execute(
+            "UPDATE receipts SET proof_plan_json = ? WHERE receipt_id = ?",
+            (legacy, row["receipt_id"]),
+        )
+    hit = verify.verify_changed(
+        cfg, repo, radar.current_actor(), ["service.py"], whole_tree=True
+    )
+    assert hit["cached"] and hit["receipt_id"] == row["receipt_id"]
+    assert hit["verification_proof"]["paths"] == []
+    assert hit["verification_proof"]["path_count"] == 7
+    assert "outside-" not in json.dumps(hit)
+    with receipts.open_db(cfg, repo) as db:
+        assert db is not None
+        assert (
+            db.execute(
+                "SELECT proof_plan_json FROM receipts WHERE receipt_id = ?",
+                (row["receipt_id"],),
+            ).fetchone()[0]
+            == legacy
+        )
     with telemetry.open_db(paths.resolve()) as db:
         assert db is not None
         assert (
@@ -440,7 +474,7 @@ def test_outward_projections_omit_local_samples(
     row = verify.verify_changed(cfg, repo, actor, ["service.py"], use_cache=False)[
         "receipt"
     ]
-    assert row["proof_plan"]["paths"] == [name]
+    assert name not in json.dumps(row)
     assert _reason(repo, row) == "proof_surroundings_local"
     submitted = work.submit_work(cfg, repo, actor, work_id=item["id"])
     assert submitted["ok"] and submitted["queued_sync"]
@@ -527,7 +561,8 @@ def test_opaque_unrelated_state_keeps_bound_proof_with_warning(repo: Path) -> No
     row = _run(repo)
     assert _reason(repo, row) == "proof_surroundings_local"
     assert row["proof_plan"]["scope"] == "unknown"
-    assert "nested" in str(row["proof_plan"]["paths"])
+    assert "nested" not in str(row["proof_plan"]["paths"])
+    assert row["proof_plan"]["path_count"] > 0
 
 
 def test_loader_changed_by_test_is_unbound_even_after_restore(repo: Path) -> None:
@@ -797,8 +832,8 @@ def test_proof_description_distinguishes_samples_from_all_paths(repo: Path) -> N
         (repo / f"private-{number}").touch()
     row = _run(repo)
     description = proof_plan.describe(_reason(repo, row), row)
-    assert description["path_count"] == 7 and len(description["paths"]) == 3
-    assert "and 4 more" in description["message"] and "private-3" not in str(
+    assert description["path_count"] == 7 and description["paths"] == []
+    assert "7 other paths" in description["message"] and "private-" not in str(
         description
     )
     failed = proof_plan.describe("failed_later", row)

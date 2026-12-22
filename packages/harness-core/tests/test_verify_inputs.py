@@ -340,7 +340,8 @@ def test_output_paths_are_local_and_bounded(repo: Path) -> None:
     assert str(repo) not in note
     proof = result["receipt"]["proof_plan"]
     assert proof["scope"] == "moved" and proof["path_count"] == 7
-    assert proof["paths"] == ["result-0", "result-1", "result-2"]
+    assert proof["paths"] == []
+    assert result["verification_proof"]["paths"] == ["result-0", "result-1", "result-2"]
     assert "result-0" not in str(result["receipt"]["steps"])
     assert verify.proof_refusals(repo, [(result["receipt"], True)]) == {
         (result["receipt_id"], True): "proof_surroundings_local"

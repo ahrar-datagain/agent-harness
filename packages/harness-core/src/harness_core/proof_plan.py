@@ -326,7 +326,7 @@ def explain(
     plan = _plan(row)
     paths, count = _paths(reason, row, targets)
     names = ", ".join(repr(p) for p in paths)
-    if count > len(paths):
+    if paths and count > len(paths):
         names += f" and {count - len(paths)} more"
     detail = str(plan.get("detail", "")) if "reason" in plan else ""
     rerun = f"In the source checkout, run {command}" if targets else f"Run {command}"
@@ -364,7 +364,13 @@ def explain(
         return (
             "The tests ran with uncommitted files or incomplete information about them. "
             "There is no run on the exact tree in this proof."
-            + (f" Affected paths include {names}." if names else "")
+            + (
+                f" Affected paths include {names}."
+                if names
+                else f" The run recorded {count} other path{'s' if count != 1 else ''}."
+                if count
+                else ""
+            )
         )
     if reason == LEGACY:
         return (

@@ -626,19 +626,8 @@ def verify_changed(
             return {"ok": False, "steps": step_dicts, "receipt_id": None}
     for write in pending:
         write()
-    saved_receipt = receipts.save_receipt(
-        config,
-        ws,
-        actor,
-        fingerprint=fingerprint,
-        targets=targets,
-        sensor_findings=finding_dicts,
-        steps=step_dicts,
-        ok=all_ok,
-        duration_ms=duration_ms,
-        run_tests=(run_tests and tests_executed),
-        unselected_importers=gaps["count"],
-        proof_plan=proof_plan.record(
+    live_plan = (
+        proof_plan.record(
             ws,
             fingerprint,
             subjects,
@@ -652,7 +641,21 @@ def verify_changed(
             check_deletions=bool(strict_check and strict_check.deleted),
         )
         if tests_executed
-        else None,
+        else None
+    )
+    saved_receipt = receipts.save_receipt(
+        config,
+        ws,
+        actor,
+        fingerprint=fingerprint,
+        targets=targets,
+        sensor_findings=finding_dicts,
+        steps=step_dicts,
+        ok=all_ok,
+        duration_ms=duration_ms,
+        run_tests=(run_tests and tests_executed),
+        unselected_importers=gaps["count"],
+        proof_plan=live_plan,
     )
     actionable = receipts.format_actionable_failures(
         sensor_findings=finding_dicts,
@@ -687,7 +690,7 @@ def verify_changed(
                     f" Changed paths ({len(changed_inputs)}): {sample}"
                 )
     elif reuse_error == verify_inputs.UNREADABLE:
-        detail = saved_receipt["proof_plan"]
+        detail = live_plan or saved_receipt["proof_plan"]
         for step in step_dicts:
             if step.get("reuse_error"):
                 step["reuse_error"] += " " + detail.get("detail", "input unavailable")
@@ -709,6 +712,8 @@ def verify_changed(
         "receipt_id": saved_receipt["receipt_id"],
         "tree_sha": fingerprint.tree_sha,
         "receipt": saved_receipt,
-        "verification_proof": proof_plan.recorded(saved_receipt, targets),
+        "verification_proof": proof_plan.recorded(
+            saved_receipt | {"proof_plan": live_plan}, targets
+        ),
         "duration_ms": duration_ms,
     }

@@ -5426,11 +5426,11 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         f" `harness work prove {wid} --ac AC-1 --receipt <its receipt>` once that is"
         " committed or gone."
     )
-    # Which files those were is said where the person reads it, and nowhere else.
+    # A later close has the original count, even after the files are gone.
     said = decided["verification_proof"]["AC-1"]
     assert said["code"] == "proof_surroundings_local"
-    assert said["paths"] == ["api/note.txt"] and said["path_count"] == 1
-    assert "note.txt" in said["message"]
+    assert said["paths"] == [] and said["path_count"] == 1
+    assert "note.txt" not in said["message"] and "1 other path" in said["message"]
     assert "note.txt" not in json.dumps([decided["reasons"], decided["certification"]])
     _review(cfg, group, TARGET, int(time.time()))
     again = _decide(cfg, group, wid, int(time.time()))
@@ -5680,12 +5680,7 @@ def test_a_run_that_cannot_be_attached_says_why_and_what_to_do(
         f"work done ({wid}): OK [VERIFIED, not certified: proof_surroundings_local]"
         in out
     )
-    # What was around the run is said on the person's own screen.
-    assert (
-        "    AC-1: The tests ran with uncommitted files or incomplete information about"
-        " them. There is no run on the exact tree in this proof. Affected paths include"
-        " 'api/note.txt'."
-    ) in out
+    assert "1 other path" in out and "note.txt" not in out
 
 
 def test_what_a_closed_item_is_told_to_run_for_new_proof_works_on_it(
@@ -6038,8 +6033,7 @@ def test_what_a_run_recorded_around_it_is_said_on_the_screen_and_in_no_record(
 ) -> None:
     here = _at_the_command_line(monkeypatch, group)
     wid = _open_item(cfg, group, "Replayed")
-    # The run is made while somebody else's file lies there. Then the file goes and
-    # the run is attached: from here on the name comes from the run's stored row.
+    # Once the file goes, even the person closing the item should see only a count.
     left = group / "api/left-by-someone.txt"
     left.write_text("somebody else's\n")
     assert harness_cli.main(["work", "verify", wid, "--no-cache", *here]) == 1
@@ -6057,16 +6051,11 @@ def test_what_a_run_recorded_around_it_is_said_on_the_screen_and_in_no_record(
     closed = json.loads(capsys.readouterr().out)
     shown = closed["decision"]["verification_proof"]["AC-1"]
     assert shown["code"] == "proof_surroundings_local"
-    assert shown["paths"] == ["api/left-by-someone.txt"]
+    assert shown["paths"] == [] and shown["path_count"] == 1
+    assert "left-by-someone" not in json.dumps(closed)
     for packed in _packed(capsys, wid, here):
         assert "left-by-someone" not in packed
-    # Of everything kept, one value holds the name: the run's own row, where the run
-    # recorded a sample of what lay around it. That is finding P3-04 of the review,
-    # another unit's, and it is not fixed. When it is, this turns red: the set below
-    # is then empty, and this test says so instead.
-    held = _held(group.parent, group, "left-by-someone")
-    assert {where.split(":")[1] for where in held} == {"receipts.proof_plan_json"}
-    assert len(held) == 1, held
+    assert _held(group.parent, group, "left-by-someone") == set()
 
 
 def test_a_hand_off_is_not_withheld_for_a_file_the_item_never_touched(

@@ -52,7 +52,11 @@ binds the root `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock`.
 The `verification_proof` object in `harness verify --json` and landing
 JSON gives the `code`, `paths`, `path_count`, `message` and `grade`.
 For a sample, `paths` contains up to three names and `path_count` gives
-the total. If Git cannot hash a batch, the sample identifies inputs to
+the total. Only the command that runs the tests shows a sample of unrelated
+files. The receipt keeps their count. A cache hit or later close omits their
+names, including names saved by earlier versions. Those older names remain
+in the underlying local store until the receipt expires and is pruned.
+If Git cannot hash a batch, the sample identifies inputs to
 that batch. The failing file may be outside the sample.
 
 A tested result with an empty code and grade `exact_tree` means the
