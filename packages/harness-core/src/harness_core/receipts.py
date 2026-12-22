@@ -1400,8 +1400,11 @@ def receipt_refusal(
         return "no_executed_tests" if require_tests else ""
     if not receipt_has_executed_tests(rec):
         return "no_executed_tests"
-    from harness_core import verify, verify_plan
+    from harness_core import proof_plan, verify, verify_plan
 
+    plan: dict[str, Any] = rec.get("proof_plan") or {}
+    if plan.get("scope") == "unbound":
+        return proof_plan.UNBOUND
     if tree_only and not verify_plan.tree_bound(rec):
         return "test_plan_changed"
     matches = (
@@ -1411,12 +1414,9 @@ def receipt_refusal(
     )
     if not matches:
         return "test_plan_changed"
-    plan: dict[str, Any] = rec.get("proof_plan") or {}
     if plan.get("members"):
         # A file outside the run may lower the grade, but must never
         # disable the check against the currently required tests.
-        from harness_core import proof_plan
-
         answer = verify.proof_refusals(workspace, [(rec, True)])[
             rec["receipt_id"], True
         ]

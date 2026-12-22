@@ -728,7 +728,7 @@ def test_git_normalized_inputs_still_detect_real_edits(
     assert changed["proof_plan"]["paths"] == [name]
 
 
-def test_verify_explains_unbound_on_new_run_and_cache_hit(
+def test_verify_explains_unbound_and_never_reuses_it(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import harness_cli
@@ -736,10 +736,10 @@ def test_verify_explains_unbound_on_new_run_and_cache_hit(
     test = repo / "test_service.py"
     test.write_text("# uncommitted\n" + test.read_text())
     args = ["verify", "--workspace", str(repo), "service.py"]
-    for cached in (False, True):
+    for _ in range(2):
         assert harness_cli.main(args) == 0
         output = capsys.readouterr().out
-        assert ("[receipt cached]" in output) == cached
+        assert "[receipt cached]" not in output
         assert "cannot prove" in output and "test_service.py" in output
         assert "commit or revert" in output.lower()
     assert harness_cli.main([*args, "--json"]) == 0
@@ -2004,3 +2004,37 @@ def test_first_policy_on_a_branch_cannot_exclude_a_test(
     else:
         assert note["grade"] == "exact_tree"
         assert _reason(repo, row) == ""
+
+
+@pytest.mark.parametrize("old_pass", [False, True])
+def test_uncommitted_test_cannot_hide_a_required_test(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, old_pass: bool
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    if old_pass:
+        _approved_root(repo, settings="[verify]\n")
+        source = repo.parent / "task"
+        _linked_checkout(repo, source)
+    else:
+        _narrowed_branch(repo, "pushed")
+        source = repo
+    test = source / "test_service.py"
+    test.write_text("# local edit\n" + test.read_text())
+    files = ["service.py"]
+    if old_pass:
+        first = verify.verify_changed(cfg, source, actor, files)
+        assert first["ok"] and first["receipt"]["proof_plan"]["scope"] == "unbound"
+        _commit_settings(repo, _REQUIRES_OTHER)
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (repo / ".harness.toml").write_text("[verify]\n")
+        fresh = verify.verify_changed(cfg, source, actor, files)
+        assert not fresh["cached"] and fresh["receipt_id"] != first["receipt_id"]
+    wid = work.start_work(
+        cfg, source, actor, title="Submit", raw_files=files, offline=True
+    )["item"]["id"]
+    submitted = work.submit_work(
+        cfg, source, actor, work_id=wid, strict=True, publish_comment=False
+    )
+    assert not submitted["ok"] and not submitted["comment_posted"]
+    assert "other.py" in str(submitted["land_check"]["actionable_failures"])

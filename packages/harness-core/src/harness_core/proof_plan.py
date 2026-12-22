@@ -548,7 +548,7 @@ def explain(
                     + rerun
                 )
             return (
-                f"The run could not match {names} to the tree. "
+                f"The run could not match {names} to the tree.{need} "
                 f"Check that they are readable regular files and commit or revert changes. {rerun}"
             )
         return f"{detail or 'The proof identity is missing or incomplete.'} Check {names}. {rerun}"
@@ -815,6 +815,8 @@ def record(
             "version": 1,
             "scope": "unbound",
             "reason": "mismatch",
+            "settings_issue": settings,
+            "settings_gap": gap,
             "batch_failed": batch_failed,
             **_sample(unbound),
         }
