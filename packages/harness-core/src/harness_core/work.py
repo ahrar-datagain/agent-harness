@@ -5613,7 +5613,7 @@ def record_proof_attempt(
             # Proof is attached to the checkout as it lies: its commit and every
             # uncommitted file. That comparison is the only one made with the checkout.
             if subject.other_tree(rc):
-                line, shown = _other_tree(_Checkout(ws), again, rc, pre_item, True)
+                line, shown = _other_tree(_Checkout(ws), again, rc, pre_item, None)
                 raise LocalRefusal(
                     "proof_binding_mismatch",
                     _unattached(again, line, shown, rc, pre_item, codes),
@@ -6071,6 +6071,7 @@ class _Checkout:
         self._ws = ws
         self._trees: dict[tuple[str, ...], str] = {}
         self._others: dict[tuple[str, ...], list[str]] = {}
+        self._members: dict[tuple[str, ...], dict[str, Path]] = {}
 
     def tree(self, targets: Sequence[str]) -> str:
         """The tree a run of these paths would be for now."""
@@ -6081,19 +6082,23 @@ class _Checkout:
             ).tree_sha
         return self._trees[key]
 
-    def others(self, members: Sequence[str], targets: Sequence[str]) -> list[str]:
-        """Every uncommitted path of these repositories that is no path of a run of these targets."""
-        key = (",".join(members), *targets)
+    def members(self, targets: Sequence[str]) -> dict[str, Path]:
+        """The repositories a run of these targets is about."""
+        key = tuple(targets)
+        if key not in self._members:
+            self._members[key] = receipts.touched_repos(self._ws, targets)
+        return self._members[key]
+
+    def others(self, targets: Sequence[str]) -> list[str]:
+        """Every uncommitted path of the run's repositories that is no path of a run of these targets."""
+        key = tuple(targets)
         if key not in self._others:
             # A path of the run is one of its targets or lies under a folder among them.
             own = {target.rstrip("/") for target in targets}
-            repos = receipts.touched_repos(self._ws, targets)
             found: list[str] = []
-            for member in members:
-                repo = repos.get(member)
-                names = receipts.uncommitted_paths(repo) if repo is not None else None
-                prefix = "" if repo is None or repo == self._ws else f"{member}/"
-                for name in names or []:
+            for member, repo in self.members(targets).items():
+                prefix = "" if repo == self._ws else f"{member}/"
+                for name in receipts.uncommitted_paths(repo) or []:
                     parts = f"{prefix}{name}".split("/")
                     if own.isdisjoint(
                         "/".join(parts[:depth]) for depth in range(1, len(parts) + 1)
@@ -6109,12 +6114,12 @@ def _other_tree(
     again: str,
     rc: Mapping[str, Any],
     item: Mapping[str, Any],
-    as_it_lies: bool,
+    as_it_lies: Collection[str] | None,
 ) -> tuple[str, dict[str, Any]]:
     """A passing receipt that is for another tree than the one judged: the line, and what to show beside it.
 
-    Where the checkout itself is judged, the usual cause is somebody else's
-    uncommitted file. The line then says how many there are and what to do; their
+    Where the checkout itself is judged, for the repositories in `as_it_lies` or, where
+    that is None, for all of them, the usual cause is somebody else's uncommitted file. The line then says how many there are and what to do; their
     names go only into what is shown locally.
     """
     said = f"verification receipt {rc['receipt_id']}"
@@ -6129,8 +6134,11 @@ def _other_tree(
     targets = cast(list[str], rc.get("targets") or [])
     # Only a run whose own paths are as they were can have been stopped by others'.
     others: list[str] = []
-    if as_it_lies and checkout.tree(targets) == str(rc["tree_sha"]):
-        others = checkout.others(str(rc["repo"]).split(","), targets)
+    lies = as_it_lies is None or not checkout.members(targets).keys().isdisjoint(
+        as_it_lies
+    )
+    if lies and checkout.tree(targets) == str(rc["tree_sha"]):
+        others = checkout.others(targets)
     if others:
         count = len(others)
         shown.update(
@@ -7175,7 +7183,7 @@ def evaluate_completion_decision(
                     again,
                     rc,
                     left,
-                    not as_it_lies.isdisjoint(str(rc["repo"]).split(",")),
+                    as_it_lies,
                 )
             elif proof_unreadable:
                 err_r = (

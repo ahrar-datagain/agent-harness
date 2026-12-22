@@ -1151,6 +1151,24 @@ def test_what_an_older_build_stored_means_what_it_meant(
     assert _held(cfg, root, alone, 1042) == ([], whole)
 
 
+def test_a_repository_with_a_comma_in_its_name_is_one_repository(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "we,b")
+    files = [API, "we,b/main.py"]
+    wid = _on_files(cfg, root, files, 1000)
+    # One review was given both, and passes both. It is no pass in parts.
+    rejected = _reviewed(cfg, root, files, "changes_requested", 1001)
+    assert _held(cfg, root, wid, 1002) == ([rejected], "")
+    together = _reviewed(cfg, root, files, "pass", 1003)
+    assert _held(cfg, root, wid, 1004) == ([], together)
+    # What is said of the first alone is answered by a pass of it alone.
+    one = _reviewed(cfg, root, [API], "changes_requested", 1005)
+    assert _held(cfg, root, wid, 1006)[0] == [one]
+    _reviewed(cfg, root, [API], "pass", 1007)
+    assert _held(cfg, root, wid, 1008)[0] == []
+
+
 def _remove_old(cfg: paths.HarnessPaths, root: Path, now: int) -> tuple[list[str], int]:
     """What is left once the rows past their days are removed: the reviews, and their rows by repository."""
     with receipts.open_db(cfg, root, write=True) as db:

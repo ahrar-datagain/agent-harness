@@ -4780,12 +4780,14 @@ def tree_verdicts(
     if not pairs:
         return {}
     # Each tree with the trees one pass has to hold for it: itself alone, or, for the
-    # name of all the repositories together, every one of them.
-    alone = [pair for pair in pairs if "," not in pair[0]]
+    # name of all the repositories together, every one of them. That name is the one the
+    # others make together. A comma in it says nothing: a repository can have one.
+    whole = max(pairs, key=lambda pair: len(pair[0]))
+    alone = [pair for pair in pairs if pair != whole]
+    if len(alone) < 2 or tree_subject(dict(alone)) != whole:
+        alone = pairs
     asked = [
-        (repo, tree, alone)
-        if len(alone) > 1 and tree_subject(dict(alone)) == (repo, tree)
-        else (repo, tree, [(repo, tree)])
+        (repo, tree, [(repo, tree)] if (repo, tree) in alone else alone)
         for repo, tree in pairs
     ]
     named = {f for own in (files or {}).values() for f in own}
