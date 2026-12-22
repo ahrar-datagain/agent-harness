@@ -16,6 +16,7 @@ from harness_core import (
     context_pack,
     evals_api,
     land,
+    leak,
     locks,
     parity,
     paths,
@@ -1247,14 +1248,26 @@ def _approver_refused(exc: HarnessError, as_json: bool) -> int:
     return 1
 
 
-def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
+def _ticket_call[T](
+    action: str, as_json: bool, ruleset: leak.Ruleset | None, call: Callable[[], T]
+) -> T:
     """Run a work action; when Colophon refuses a call in it, print Colophon's reason before the error leaves.
 
+    The reason is screened here with the workspace's rules, all of the answer and before its cut: the call
+    that failed may have held no rules. ``ruleset`` has no default, so every use says what it holds. An
+    action that loaded none gets the reason withheld; it is never shown under weaker rules.
     The error still propagates, so the value-free line on stderr and the exit status stay as they were.
     """
     try:
         return call()
     except colophon_tickets.TicketCallError as exc:
+        reason = (
+            ""
+            if not exc.uncut
+            else colophon_tickets.WITHHELD
+            if ruleset is None
+            else colophon_tickets.ticket_reason(exc.uncut, ruleset)
+        )
         if as_json:
             print(
                 json.dumps(
@@ -1262,7 +1275,7 @@ def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
                         "ok": False,
                         "action": action,
                         "code": exc.code,
-                        "reason": exc.reason,
+                        "reason": reason,
                         "hints": list(exc.hints),
                     },
                     indent=2,
@@ -1270,7 +1283,7 @@ def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
             )
         else:
             print(f"work {action}: FAILED ({exc.code})")
-            print(f"  reason: {exc.reason or '(Colophon gave none)'}")
+            print(f"  reason: {reason or '(Colophon gave none)'}")
             for hint in exc.hints:
                 print(f"    {hint}")
         raise
@@ -1893,6 +1906,7 @@ def _run_work(
         res = _ticket_call(
             action,
             as_json,
+            ruleset,
             lambda: work.complete_pending_create(
                 config,
                 ws,
@@ -1932,6 +1946,7 @@ def _run_work(
         res = _ticket_call(
             action,
             as_json,
+            ruleset,
             lambda: work.start_work(
                 config,
                 ws,
@@ -2309,6 +2324,7 @@ def _run_work(
         res = _ticket_call(
             action,
             as_json,
+            ruleset,
             lambda: work.submit_work(
                 config,
                 ws,
@@ -2396,7 +2412,9 @@ def _run_work(
         }
         if action == "land":
             kwargs["landed_sha"] = opts.landed_sha
-        res = _ticket_call(action, as_json, lambda: fn(config, ws, actor, **kwargs))
+        res = _ticket_call(
+            action, as_json, ruleset, lambda: fn(config, ws, actor, **kwargs)
+        )
         watchdog.command_result(config, ws, actor, "work " + action, res)
         if as_json:
             print(json.dumps(res, indent=2))

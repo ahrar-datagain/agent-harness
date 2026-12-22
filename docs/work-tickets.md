@@ -98,7 +98,19 @@ create.
 ## When Colophon refuses a call
 
 Every refused ticket call shows Colophon's own sentence, as `reason`: one line, at most 500 characters,
-without control characters. It passes the leak screen first; a match withholds the text and names the rule.
+without control characters. It passes the leak screen first, with this workspace's rules, and all of it is
+read before it is cut: a name the workspace protects withholds the whole answer, wherever in the answer it
+stands and even where the cut would have left it out. A withheld answer is one sentence, next to the code
+of the call:
+
+```
+(withheld: this workspace's leak rules do not allow Colophon's answer to be shown here, or could not check it. To read it, run the same colophon command yourself.)
+```
+
+The same sentence stands where the rules could not be read (`harness doctor` on a workspace whose rules are
+broken still runs, and shows no answer) and where a command holds no rules for the workspace. The code
+names the call: `colophon_issue_view_failed` is `colophon issue view KEY`, `colophon_project_list_failed`
+is `colophon project list`.
 
 - `harness work sync`: each `errors` line has a matching entry in `error_details` (`scope`, `op`, `code`,
   `reason`, `hints`). In text the reason and each hint follow the `!` line.

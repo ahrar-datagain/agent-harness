@@ -652,7 +652,10 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             projs = colophon_tickets.list_projects()
         except colophon_tickets.TicketCallError as exc:
             projs = []
-            list_refused = exc.reason or exc.code
+            # The doctor is given no rules. The answer is shown only after the rules every command loads
+            # for this workspace have read all of it; the code always stands beside it.
+            said = colophon_tickets.workspace_reason(exc, ws, config)
+            list_refused = f"{exc.code}: {said}" if said else exc.code
         pkey, psrc = colophon_tickets.discover_project(ws, projects=projs)
         if pkey:
             checks.append(

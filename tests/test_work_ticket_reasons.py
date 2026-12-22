@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import stat
 import subprocess
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import onboarding, workflow
 from harness_core import colophon_tickets, leak, paths, radar, work
 
 REFUSAL = "a Widget needs severity, parent"
@@ -574,3 +576,319 @@ def test_submit_prints_the_reason_for_a_refused_comment(
         "hints": [],
     }
     assert captured.err.strip() == "error code=colophon_comment_failed"
+
+
+# ---- A refused answer is read whole by the workspace's rules before a command shows any of it -------
+
+DENIED = "Zephyrine"
+WHERE_THE_NAME_STANDS = {
+    "inside_what_is_kept": f"not visible for {DENIED}",
+    # It begins before the bound and ends after it: a cut made first would leave its first letters.
+    "across_the_cut": "x" * (colophon_tickets.REASON_MAX_CHARS - 8) + " " + DENIED,
+    # A cut made first would drop it, and the rules would never read it.
+    "after_the_cut": "x" * (colophon_tickets.REASON_MAX_CHARS + 50) + " " + DENIED,
+}
+
+
+def _deny_on_this_machine(cfg: paths.HarnessPaths) -> None:
+    """The list of private names every command loads for a workspace on this machine."""
+    cfg.leak_denylist.parent.mkdir(parents=True, exist_ok=True)
+    cfg.leak_denylist.write_text(DENIED + "\n", encoding="utf-8")
+
+
+def _workspace_rules(tmp_path: Path) -> leak.Ruleset:
+    names = tmp_path / "private-names.txt"
+    names.write_text(DENIED + "\n", encoding="utf-8")
+    return leak.Ruleset.local(leak.Denylist.load(names))
+
+
+def _doctor_says(cfg: paths.HarnessPaths, ws: Path) -> str:
+    (check,) = [
+        check
+        for check in onboarding.workspace_checks(ws, cfg)
+        if check.code == "workspace.colophon"
+    ]
+    return check.message
+
+
+@pytest.mark.parametrize("where", WHERE_THE_NAME_STANDS)
+@pytest.mark.parametrize("as_json", [False, True])
+def test_binding_a_ticket_that_cannot_be_read_shows_no_name_the_workspace_protects(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    where: str,
+    as_json: bool,
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _deny_on_this_machine(cfg)
+    work_id = _pending(cfg, ws, actor, "Bind me")
+    _set(state_file, refuse={"issue view": WHERE_THE_NAME_STANDS[where]})
+    capsys.readouterr()
+    argv = ["work", "--workspace", str(ws), "start", "--work", work_id]
+    assert harness_cli.main([*argv, "--ticket", "DEMO-9", *(["--json"] * as_json)]) == 1
+    captured = capsys.readouterr()
+    assert DENIED[:5] not in captured.out + captured.err
+    # The person is told the code and what to do, never the code alone.
+    assert captured.err.strip() == "error code=colophon_issue_view_failed"
+    if as_json:
+        assert json.loads(captured.out) == {
+            "ok": False,
+            "action": "start",
+            "code": "colophon_issue_view_failed",
+            "reason": colophon_tickets.WITHHELD,
+            "hints": [],
+        }
+    else:
+        assert captured.out == (
+            "work start: FAILED (colophon_issue_view_failed)\n"
+            f"  reason: {colophon_tickets.WITHHELD}\n"
+        )
+
+
+def test_binding_a_ticket_that_cannot_be_read_still_says_why_when_no_name_is_in_it(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _deny_on_this_machine(cfg)
+    work_id = _pending(cfg, ws, actor, "Bind me")
+    long_answer = "y" * (colophon_tickets.REASON_MAX_CHARS + 300)
+    argv = ["work", "--workspace", str(ws), "start", "--work", work_id]
+    for answer, shown in (
+        ("viewing is closed", "viewing is closed"),
+        (long_answer, "y" * (colophon_tickets.REASON_MAX_CHARS - 1) + "…"),
+    ):
+        _set(state_file, refuse={"issue view": answer})
+        capsys.readouterr()
+        assert harness_cli.main([*argv, "--ticket", "DEMO-9"]) == 1
+        assert capsys.readouterr().out == (
+            f"work start: FAILED (colophon_issue_view_failed)\n  reason: {shown}\n"
+        )
+
+
+# What a board answers when a create lacks something its issue type requires. It holds no name a workspace
+# protects: it is the sentence a person has to read to go on, and the reason the answer is shown at all.
+A_BOARD_REFUSAL = "a Bug needs assignee"
+
+
+def test_a_create_the_board_refuses_for_a_missing_field_says_which(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    # The workspace protects a name and the answer does not hold it. Its rules read all of the answer and
+    # withhold none of it: in words, under --json, and again when a later sync sends the create.
+    _deny_on_this_machine(cfg)
+    _set(state_file, refuse={"issue create": A_BOARD_REFUSAL})
+    argv = ["work", "--workspace", str(ws), "--project", "DEMO", "start"]
+    assert harness_cli.main([*argv, "Needs an assignee"]) == 1
+    captured = capsys.readouterr()
+    assert (
+        "  ! Colophon refused the create (colophon_create_failed)\n"
+        f"    reason: {A_BOARD_REFUSAL}\n"
+    ) in captured.out
+    assert "    assignee: --assignee me|<email> (default: " in captured.out
+    assert "(withheld" not in captured.out
+    assert captured.err.strip() == "error code=colophon_create_failed"
+
+    assert harness_cli.main([*argv, "Needs one too", "--json"]) == 1
+    failure = json.loads(capsys.readouterr().out)["create_failure"]
+    assert (failure["code"], failure["reason"]) == (
+        "colophon_create_failed",
+        A_BOARD_REFUSAL,
+    )
+    assert [hint for hint in failure["hints"] if hint.startswith("assignee: ")]
+
+    assert harness_cli.main(["work", "--workspace", str(ws), "sync", "--json"]) == 3
+    details = json.loads(capsys.readouterr().out)["error_details"]
+    assert [(d["code"], d["reason"]) for d in details] == [
+        ("colophon_create_failed", A_BOARD_REFUSAL)
+    ] * 2
+
+
+@pytest.mark.parametrize("where", WHERE_THE_NAME_STANDS)
+def test_the_doctor_shows_no_name_the_workspace_protects(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path], where: str
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    # The doctor is given no rules, so it has to read the ones this machine keeps for every workspace.
+    _deny_on_this_machine(cfg)
+    _set(state_file, refuse={"project list": WHERE_THE_NAME_STANDS[where]})
+    said = _doctor_says(cfg, ws)
+    assert DENIED[:5] not in said
+    assert said == (
+        "Colophon signed in, but its project list could not be read "
+        f"(colophon_project_list_failed: {colophon_tickets.WITHHELD})."
+    )
+
+
+def test_the_doctor_still_says_why_a_project_list_was_refused_when_no_name_is_in_it(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    _deny_on_this_machine(cfg)
+    _set(state_file, refuse={"project list": "projects are closed"})
+    assert _doctor_says(cfg, ws) == (
+        "Colophon signed in, but its project list could not be read "
+        "(colophon_project_list_failed: projects are closed)."
+    )
+
+
+def test_the_doctor_runs_and_shows_no_answer_when_the_workspace_rules_cannot_be_read(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    # A list that is there and cannot be used.
+    cfg.leak_denylist.parent.mkdir(parents=True, exist_ok=True)
+    cfg.leak_denylist.write_bytes(b"\xff\xfe not text \x00")
+    _set(state_file, refuse={"project list": "projects are closed"})
+    said = _doctor_says(cfg, ws)
+    assert "projects are closed" not in said
+    assert said == (
+        "Colophon signed in, but its project list could not be read "
+        f"(colophon_project_list_failed: {colophon_tickets.WITHHELD})."
+    )
+
+
+@pytest.mark.parametrize("where", ["across_the_cut", "after_the_cut"])
+def test_a_first_cut_cannot_hide_the_end_of_a_name_from_the_workspace_rules(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+    tmp_path: Path,
+    where: str,
+) -> None:
+    cfg, ws, actor, fake_bin, state_file = env
+    rules = _workspace_rules(tmp_path)
+    answer = WHERE_THE_NAME_STANDS[where]
+    # A read holds no workspace rules. Its answer reaches the function that holds them before the cut, so
+    # a protected name is seen whole wherever it stands, and none of the answer is shown.
+    _set(state_file, refuse={"project list": answer, "issue view": answer})
+    status = work.status_work(cfg, ws, actor, ruleset=rules)
+    (warned,) = status["ticket_warnings"]
+    assert (warned["code"], warned["reason"]) == (
+        "colophon_project_list_failed",
+        colophon_tickets.WITHHELD,
+    )
+    assert DENIED[:5] not in json.dumps(status)
+    bound = work.start_work(
+        cfg,
+        ws,
+        actor,
+        ticket_key="DEMO-41",
+        ruleset=rules,
+        colophon_bin=str(fake_bin),
+    )
+    (warned,) = bound["ticket_warnings"]
+    assert (warned["code"], warned["reason"]) == (
+        "colophon_issue_view_failed",
+        colophon_tickets.WITHHELD,
+    )
+    assert DENIED[:5] not in json.dumps(bound)
+
+
+def test_a_handler_that_shows_a_refused_reads_reason_itself_sees_no_more_than_before(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+) -> None:
+    _cfg, _ws, _actor, fake_bin, state_file = env
+    binary = str(fake_bin)
+    reads = {
+        "project list": lambda: colophon_tickets.list_projects(binary=binary),
+        "issue list": lambda: colophon_tickets.list_issues("DEMO", binary=binary),
+        "issue view": lambda: colophon_tickets.view_issue("DEMO-1", binary=binary),
+    }
+    after_the_cut = WHERE_THE_NAME_STANDS["after_the_cut"]
+    for name, read in reads.items():
+        # The built-in rules do not know this workspace's names. `reason` is what such a handler shows:
+        # the first 499 characters and the mark of a cut, as before the error carried anything else.
+        _set(state_file, refuse={name: after_the_cut})
+        with pytest.raises(colophon_tickets.TicketCallError) as caught:
+            read()
+        assert caught.value.reason == (
+            "x" * (colophon_tickets.REASON_MAX_CHARS - 1) + "…"
+        )
+        # The rest travels in a field of its own, for the places that hold the workspace's rules.
+        assert caught.value.uncut == after_the_cut
+        assert colophon_tickets.ticket_reason(caught.value.uncut) == caught.value.reason
+
+
+def test_only_the_places_that_hold_the_workspace_rules_read_the_answer_before_its_cut() -> (
+    None
+):
+    readers: set[tuple[str, str]] = set()
+    for file in sorted(
+        Path(__file__).resolve().parents[1].glob("packages/*/src/**/*.py")
+    ):
+        for outer in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(outer, ast.FunctionDef) and any(
+                isinstance(node, ast.Attribute) and node.attr == "uncut"
+                for node in ast.walk(outer)
+            ):
+                readers.add((file.name, outer.name))
+    assert readers == {
+        ("colophon_tickets.py", "__init__"),  # where the error keeps it
+        ("colophon_tickets.py", "workspace_reason"),
+        ("work.py", "_ticket_failure"),
+        ("workflow.py", "_ticket_call"),
+    }
+
+
+def test_a_command_that_holds_no_rules_shows_no_answer(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def refused() -> None:
+        raise colophon_tickets.TicketCallError(
+            "colophon_issue_view_failed", "viewing is closed"
+        )
+
+    def gave_none() -> None:
+        raise colophon_tickets.TicketCallError("colophon_issue_view_failed")
+
+    show = workflow._ticket_call  # pyright: ignore[reportPrivateUsage]
+    for as_json in (False, True):
+        with pytest.raises(colophon_tickets.TicketCallError):
+            show("start", as_json, None, refused)
+        out = capsys.readouterr().out
+        assert "viewing is closed" not in out
+        assert "colophon_issue_view_failed" in out
+        assert (json.loads(out)["reason"] if as_json else out).count(
+            colophon_tickets.WITHHELD
+        ) == 1
+    # With the rules it is shown; and an answer that was empty was not withheld.
+    with pytest.raises(colophon_tickets.TicketCallError):
+        show("start", False, _workspace_rules(tmp_path), refused)
+    assert "  reason: viewing is closed\n" in capsys.readouterr().out
+    with pytest.raises(colophon_tickets.TicketCallError):
+        show("start", False, None, gave_none)
+    assert "  reason: (Colophon gave none)\n" in capsys.readouterr().out
+
+
+def test_a_withheld_answer_is_one_sentence_that_says_what_to_do(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    said = colophon_tickets.WITHHELD
+    assert said.startswith("(withheld: ") and "\n" not in said
+    assert "run the same colophon command yourself" in said
+    # Whatever the cause: a built-in rule, a name of the workspace's, a screen that could not run.
+    assert colophon_tickets.ticket_reason(f"summary holds {FAKE_SECRET}") == said
+    rules = _workspace_rules(tmp_path)
+    assert colophon_tickets.ticket_reason(f"closed for {DENIED}", rules) == said
+    # Screened a second time by a place that holds other rules, it is still that sentence.
+    assert colophon_tickets.ticket_reason(said, rules) == said
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("rules unreadable")
+
+    monkeypatch.setattr(leak, "scan_text", broken)
+    assert colophon_tickets.ticket_reason(REFUSAL, rules) == said
+
+
+def test_the_sign_in_line_keeps_the_withheld_sentence_whole(
+    env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
+) -> None:
+    _cfg, _ws, _actor, fake_bin, state_file = env
+    # The line is bounded at 140 characters, which is shorter than the sentence. The bound is for
+    # Colophon's words: a sentence cut before it says what to do would tell the person nothing.
+    _set(state_file, signed_out=f"token {FAKE_SECRET} is not valid")
+    reason = colophon_tickets.whoami(binary=str(fake_bin)).reason
+    assert reason == colophon_tickets.WITHHELD and len(reason) > 140
+    _set(state_file, signed_out="z" * 400)
+    assert colophon_tickets.whoami(binary=str(fake_bin)).reason == "z" * 140

@@ -22,6 +22,7 @@ from typing import Any, Final, cast
 
 from harness_core import fs, installation, leak, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
+from harness_core.leak.review import WorkspaceScan
 
 ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
 PROJECT_KEY_RE: Final = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")
@@ -57,6 +58,12 @@ _ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
 _NEEDS_RE: Final = re.compile(r"^(?:issues\[\d+\]\.)?an? .{1,120}? needs (.{1,400})$")
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
+# What stands in place of an answer that is not shown: one sentence wherever that happens, whatever the
+# cause, and it says what to do. The code of the call is printed beside it and names the command.
+WITHHELD: Final = (
+    "(withheld: this workspace's leak rules do not allow Colophon's answer to be shown here, or could "
+    "not check it. To read it, run the same colophon command yourself.)"
+)
 _ANSI_RE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -66,15 +73,35 @@ class TicketCallError(HarnessError):
     ``reason`` is Colophon's own answer after `ticket_reason` cleaned it. It stays out of ``detail``, where
     the value-free renderer redacts free text, so a command prints it on purpose and nothing prints it by accident.
     ``hints`` are the commands that supply what was refused, when they are known.
+
+    ``uncut`` is the same answer before it was bounded. A call that holds no workspace rules has screened
+    it with the built-in rules only, so nothing shows it as it is. A place that holds the workspace's rules
+    passes it to `ticket_reason` with them, which reads all of it and then bounds it. Everything else reads
+    ``reason``, which is never longer than it was before this field existed.
     """
 
     reason: str = ""
     hints: tuple[str, ...] = ()
+    uncut: str = ""
 
-    def __init__(self, code: str, reason: str = "", hints: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        code: str,
+        reason: str = "",
+        hints: Sequence[str] = (),
+        *,
+        uncut: str = "",
+    ) -> None:
         super().__init__(code)
         self.reason = reason
         self.hints = tuple(hints)
+        self.uncut = uncut or reason
+
+
+def _bounded(cleaned: str) -> str:
+    if len(cleaned) > REASON_MAX_CHARS:
+        return cleaned[: REASON_MAX_CHARS - 1].rstrip() + "…"
+    return cleaned
 
 
 def ticket_reason(
@@ -85,7 +112,13 @@ def ticket_reason(
     The answer can echo ticket text, so it passes the same screen as outbound text before anything shows or
     keeps it. The screen reads more than the part that is kept, so a cut cannot print half of a secret.
     ``hide`` names values that were sent and must not be shown even when the answer repeats them.
+    A withheld answer is `WITHHELD`, the one sentence that says what to do instead.
     """
+    return _bounded(_screened(text, ruleset, hide))
+
+
+def _screened(text: str, ruleset: leak.Ruleset | None, hide: Sequence[str]) -> str:
+    """`ticket_reason` before its cut: the answer cleaned and screened, as long as the screen read it."""
     for value in hide:
         if value:
             text = re.sub(re.escape(value), "(not shown)", text, flags=re.IGNORECASE)
@@ -99,13 +132,26 @@ def ticket_reason(
         rs = leak.Ruleset.local() if ruleset is None else ruleset
         hits = leak.scan_text(rs, cleaned, path="ticket_reason").hits
     except HarnessError, OSError:
-        return "(withheld: the leak screen could not check Colophon's answer)"
-    if hits:
-        rules = ", ".join(sorted({h.pattern_id for h in hits})[:5])
-        return f"(withheld: Colophon's answer matched leak rule {rules})"
-    if len(cleaned) > REASON_MAX_CHARS:
-        return cleaned[: REASON_MAX_CHARS - 1].rstrip() + "…"
-    return cleaned
+        return WITHHELD
+    return WITHHELD if hits else cleaned
+
+
+def workspace_reason(
+    exc: TicketCallError, workspace: Path, config: paths.HarnessPaths | None = None
+) -> str:
+    """The reason of a refused call, for a place that is given no rules (the doctor).
+
+    It loads the rules every command loads for the workspace and screens the whole answer with them. When
+    they cannot be read the answer is withheld: such a place reports on a workspace that may be broken, and
+    must neither stop nor show text that was not screened.
+    """
+    if not exc.uncut:
+        return ""
+    try:
+        rules = WorkspaceScan(config).ruleset(workspace)
+    except HarnessError, OSError:
+        return WITHHELD
+    return ticket_reason(exc.uncut, rules)
 
 
 def _refused(
@@ -115,11 +161,12 @@ def _refused(
     *,
     hide: Sequence[str] = (),
 ) -> TicketCallError:
-    """The refusal as an error. Without a ruleset the built-in rules screen the reason; a caller that holds the
-    workspace's rules screens it again with them before showing it (`ticket_reason` is safe to repeat)."""
-    return TicketCallError(
-        code, ticket_reason(proc.stderr or proc.stdout, ruleset, hide=hide)
-    )
+    """The refusal as an error. Without a ruleset the built-in rules screen the answer. The error then
+    carries it twice: bounded, as ``reason``, and as long as the screen read it, as ``uncut``, for the caller
+    that holds the workspace's rules to screen whole before it shows any of it (`ticket_reason` is safe to
+    repeat)."""
+    whole = _screened(proc.stderr or proc.stdout, ruleset, hide)
+    return TicketCallError(code, _bounded(whole), uncut=whole)
 
 
 def _printable(text: str) -> bool:
@@ -616,12 +663,15 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
         )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip().splitlines()
+        said = ticket_reason(err[0]) if err else ""
         return ColophonStatus(
             available=True,
             authenticated=False,
             tickets_enabled=False,
             binary=exe,
-            reason=(ticket_reason(err[0])[:140] if err else "") or "not signed in",
+            # The bound is for Colophon's words. The sentence that stands for a withheld answer is ours
+            # and says what to do, so it stays whole.
+            reason=(said if said == WITHHELD else said[:140]) or "not signed in",
         )
     try:
         raw = json.loads(proc.stdout)

@@ -758,10 +758,11 @@ def _ticket_failure(
 ) -> dict[str, str]:
     """A failed ticket call as data: what was called, the code, and Colophon's own reason when it gave one.
 
-    The reason is screened again here with the workspace's rules, which a read does not have when it fails.
+    The reason is screened again here with the workspace's rules, which a read does not have when it fails:
+    all of the answer, before its cut, so a name the cut would break in two is seen whole.
     """
     reason = (
-        colophon_tickets.ticket_reason(exc.reason, ruleset)
+        colophon_tickets.ticket_reason(exc.uncut, ruleset)
         if isinstance(exc, colophon_tickets.TicketCallError)
         else ""
     )
