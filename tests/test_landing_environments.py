@@ -402,10 +402,11 @@ def test_a_linked_checkout_is_asked_for_what_its_root_is(tmp_path: Path) -> None
     git(root, "worktree", "add", "-q", "-b", "topic", str(linked))
     for checkout in (root, linked):
         asked = ui_proof.deployments_asked(checkout, {"web"}, purpose="land")
-        assert asked == {"web": "stage"}
+        assert asked.environments == {"web": "stage"}
     # The line is the one a landing uses, and not the branch that is checked out here.
     (root / ".harness.toml").write_text(
         '[parity]\nline="origin/next"\n[land.environments.stage]\n'
         'base_url="https://web.example.org"\nrequire_deployed_on=["origin/main"]'
     )
-    assert ui_proof.deployments_asked(linked, {"web"}, purpose="land") == {}
+    asked = ui_proof.deployments_asked(linked, {"web"}, purpose="land")
+    assert asked == ({}, {}, {})

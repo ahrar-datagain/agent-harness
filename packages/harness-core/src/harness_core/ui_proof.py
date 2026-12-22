@@ -33,7 +33,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Final, NoReturn, cast
+from typing import Any, Final, NamedTuple, NoReturn, cast
 from urllib.parse import urljoin, urlparse
 
 from harness_core import (
@@ -541,37 +541,60 @@ def deployment_environment(
     return ""
 
 
-def deployments_asked(
-    workspace: Path, members: Collection[str], *, purpose: workspace_policy.Purpose
-) -> dict[str, str]:
-    """What the settings say about deploying each of these repositories, by its key.
+class DeploymentsAsked(NamedTuple):
+    """What the settings say about deploying some repositories, each by its key.
 
-    The environment that the line it lands on has to be deployed in, or "" where they
-    say it is never deployed (`repos.<name> = []`). One they say nothing about is not in
-    the answer. The line is the one a landing uses, whatever is checked out. Without
-    such settings nothing is looked for.
+    `environments` has the environment that the line a repository lands on has to be
+    deployed in, or "" where they say it is never deployed (`repos.<name> = []`). One
+    they say nothing about is not there. `lines` has the line of each repository that
+    has to be deployed. `unplaced` has, for one whose line cannot be told, the lines
+    the settings name for it: nothing says that it lands on none of them.
+    """
+
+    environments: dict[str, str]
+    lines: dict[str, str]
+    unplaced: dict[str, list[str]]
+
+
+def deployments_asked(
+    workspace: Path,
+    members: Collection[str],
+    *,
+    purpose: workspace_policy.Purpose,
+    landed_on: Mapping[str, str] | None = None,
+) -> DeploymentsAsked:
+    """What the settings say about deploying each of these repositories.
+
+    The line is the one a landing uses, which can depend on what the root checkout has
+    checked out. `landed_on` names the line a repository was landed on, and is what
+    counts for that one from then on. Without such settings nothing is looked for.
     """
     ws = workspace.resolve()
     profiles = workspace_policy.landing_profiles(ws, purpose=purpose).values()
+    asked = DeploymentsAsked({}, {}, {})
     if not any(profile.required or profile.repos for profile in profiles):
-        return {}
-    asked: dict[str, str] = {}
+        return asked
     for repo in radar.discover_repos(ws):
         key = receipts.canonical_repo_key(repo, ws)
         if key not in members:
             continue
         # The settings name a repository by the folder of its root checkout.
         root = radar.canonical_workspace(repo)
-        refs, upstreams = parity.ref_inventory(root)
-        checked_out = parity.worktrees(root)[0].get("branch", "")
-        override = parity.line_override(parity.policy(ws), root.name)
-        line, _ = parity.resolve_line(refs, upstreams, checked_out, override)
-        found = deployment_environment(ws, root.name, line or "", purpose=purpose)
-        never = any(p.repos.get(root.name) == () for p in profiles) and not any(
-            p.lines(root.name) for p in profiles
-        )
-        if found or never:
-            asked[key] = found
+        named = sorted({line for p in profiles for line in p.lines(root.name)})
+        if not named:
+            if any(p.repos.get(root.name) == () for p in profiles):
+                asked.environments[key] = ""
+            continue
+        line: str | None = (landed_on or {}).get(key)
+        if line is None:
+            refs, upstreams = parity.ref_inventory(root)
+            checked_out = parity.worktrees(root)[0].get("branch", "")
+            override = parity.line_override(parity.policy(ws), root.name)
+            line, _ = parity.resolve_line(refs, upstreams, checked_out, override)
+        if line is None:
+            asked.unplaced[key] = named
+        elif found := deployment_environment(ws, root.name, line, purpose=purpose):
+            asked.environments[key], asked.lines[key] = found, line
     return asked
 
 

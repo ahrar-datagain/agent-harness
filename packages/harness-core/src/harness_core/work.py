@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS work_items(
   repo TEXT NOT NULL DEFAULT '',
   files_json TEXT NOT NULL DEFAULT '[]',
   scope_json TEXT NOT NULL DEFAULT '{}',
+  landed_on_json TEXT NOT NULL DEFAULT '{}',
   last_receipt_id TEXT NOT NULL DEFAULT '',
   last_tree_sha TEXT NOT NULL DEFAULT '',
   last_review_ref TEXT NOT NULL DEFAULT '',
@@ -431,6 +432,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             if "scope_json" not in cols:
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN scope_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "landed_on_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN landed_on_json TEXT NOT NULL DEFAULT '{}'"
                 )
             if "version" not in cols:
                 conn.execute(
@@ -716,6 +721,10 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "files": [str(f) for f in _load_list(row["files_json"])],
         "scope": work_scope.decode(str(row["scope_json"]))
         if "scope_json" in keys
+        else {},
+        # The line each repository was landed on while the item waited to be deployed.
+        "landed_on": json.loads(row["landed_on_json"])
+        if "landed_on_json" in keys
         else {},
         "last_receipt_id": str(row["last_receipt_id"]),
         "last_tree_sha": str(row["last_tree_sha"]),
@@ -3201,7 +3210,9 @@ def submit_work(
     subject = close_subject(ws, all_scope_paths, only_here=True)
     absent = receipts.repositories_not_here(ws, all_scope_paths)
     pending = deployment_pending(
-        ui_proof.deployments_asked(ws, subject.trees, purpose="inspect")
+        ui_proof.deployments_asked(
+            ws, subject.trees, purpose="inspect", landed_on=item["landed_on"]
+        ).environments
     )
     # A tree that could not be read refuses every hand-in, with a contract or without.
     if (
@@ -3447,11 +3458,26 @@ def await_deployment(
     """Keep on an open item that its commit is applied and that it waits to be shown deployed.
 
     `awaiting_deployment` is an open status: everything that lists open items lists it,
-    in an older build too, which knows the closed ones by name.
+    in an older build too, which knows the closed ones by name. The line the commit was
+    landed on is kept with it: what the root has checked out later does not say that.
     """
+    from harness_core import ui_proof
+
     actor = _identified(actor)
+    ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
-    with open_db(config, workspace.resolve(), write=True) as conn:
+    with open_db(config, ws, write=False) as conn:
+        if conn is None:
+            raise HarnessError("work_item_not_found")
+        item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
+    touched = receipts.touched_repos(ws, item["files"])
+    lines = ui_proof.deployments_asked(ws, touched, purpose="inspect").lines
+    landed_on = item["landed_on"] | {
+        member: line
+        for member, line in lines.items()
+        if receipts.git_commit_by_id(touched[member], landed_sha)
+    }
+    with open_db(config, ws, write=True) as conn:
         assert conn is not None
         item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
         # An item is named by its ID here, so a closed one is found too, and somebody can
@@ -3460,8 +3486,8 @@ def await_deployment(
         _record_other_thread(conn, item["id"], actor, "land", True, ts)
         conn.execute(
             "UPDATE work_items SET status='awaiting_deployment', certified=0,"
-            " version=version+1, updated_at=? WHERE id=?",
-            (ts, item["id"]),
+            " landed_on_json=?, version=version+1, updated_at=? WHERE id=?",
+            (json.dumps(landed_on, sort_keys=True), ts, item["id"]),
         )
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)"
@@ -6754,7 +6780,18 @@ def evaluate_completion_decision(
     )
     # What the settings ask is read strictly where the item closes: a reader is warned.
     purpose = "land" if closing else "inspect"
-    asked = ui_proof.deployments_asked(ws, subject.trees, purpose=purpose)
+    told = ui_proof.deployments_asked(
+        ws, subject.trees, purpose=purpose, landed_on=item["landed_on"]
+    )
+    asked = told.environments
+    if handing_in is None:
+        reasons.extend(
+            f"deployment_line_unknown: the settings require {' or '.join(lines)} to be"
+            f" deployed, and nothing says whether {member} lands there: its root"
+            " checkout is on no branch that follows a line. Name its line in the"
+            f" settings, under `[parity.repos]`, or check its branch out.{close_it}"
+            for member, lines in told.unplaced.items()
+        )
     never = {member for member, stage in asked.items() if not stage}
     stages = sorted({stage for stage in asked.values() if stage})
     pending = deployment_pending(asked) if before_deployment else ""

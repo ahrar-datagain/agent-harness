@@ -76,6 +76,11 @@ repository closes once a walkthrough shows the commit being closed running in th
 the environment's own `base_url`. That holds for an item that changes only a document, and for one
 that has not landed yet.
 
+Which line a repository lands on can depend on the branch its root checkout is on. A landing therefore
+keeps the line it used with the item, and the close asks about that one, whatever the root has checked
+out later. Where no line can be told, because the root is on no branch that follows one, the close is
+refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
+
 | Step | What happens |
 | --- | --- |
 | `harness work submit`, `harness land <source> --work <ID> --apply` | Nothing is refused for it: both come before a deployment. Each says what the item still waits for (`deployment_pending`). The landing applies its commit and leaves the item open, as `awaiting_deployment` |

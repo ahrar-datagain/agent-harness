@@ -816,6 +816,91 @@ def test_a_deployment_the_settings_require_is_proved_or_the_close_is_refused(
     assert _evaluation(judged)["id"] == walked["walkthrough_id"]
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "",
+        f'[ui]\nbase_url = "{APP}"\n',
+        f'[land.environments.stage]\nbase_url = "{APP}"\n',
+        f'[land.environments.stage]\nbase_url = "{APP}"\n'
+        '[land.environments.stage.repos]\nweb = ["origin/main"]\n',
+    ],
+    ids=["nothing", "an address", "an environment", "lines of another repository"],
+)
+def test_a_repository_no_line_is_named_for_is_asked_nothing_whatever_is_checked_out(
+    cfg: paths.HarnessPaths, group: Path, settings: str
+) -> None:
+    _second_member(group)
+    _git(group / "web", "update-ref", "refs/remotes/origin/main", "HEAD")
+    _settings(group, settings)
+    # No remote, no branch that follows a line, and then no branch at all.
+    for at in (1000, 1001):
+        wid = work.start_work(
+            cfg, group, WRITER, title="Plain", offline=True, raw_files=TARGET, now=at
+        )["item"]["id"]
+        closed = work.done_work(cfg, group, WRITER, work_id=wid, now=at)
+        assert closed["ok"], closed["reasons"]
+        assert "deployment" not in json.dumps(
+            closed["decision"]["certification"]["reasons"]
+        )
+        _git(group / "api", "checkout", "-q", "--detach")
+
+
+def test_a_landed_item_is_held_to_the_line_it_went_to_whatever_the_root_checks_out(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    api, stage = group / "api", "refs/remotes/origin/stage"
+    # The line is known from the branch that is checked out, and from nothing else.
+    _git(api, "remote", "add", "origin", str(group.parent / "no-such-remote"))
+    _git(api, "update-ref", stage, "HEAD")
+    _git(api, "branch", "-q", "--set-upstream-to=origin/stage", "main")
+    asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+    asks += 'require_deployed_on = ["origin/stage"]\n'
+    _settings(group, asks)
+    _a_branch_to_land(group)
+    _git(api, "checkout", "-q", "feat")
+    wid = _open_item(cfg, group, "Landed on stage")
+    _checked(cfg, group, wid)
+    _git(api, "checkout", "-q", "main")
+
+    def types(status: int, *typed: str) -> str:
+        capsys.readouterr()
+        assert harness_cli.main([*typed, *here]) == status, capsys.readouterr()
+        return capsys.readouterr().out
+
+    types(3, "land", "feat", "--repo", "api", "--work", wid, "--apply", "--keep")
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["status"] == "awaiting_deployment"
+    assert item["landed_on"] == {"api": stage}
+    # It is pushed, and then the root is on the same commit and on no branch.
+    _git(api, "update-ref", stage, "main")
+    _git(api, "checkout", "-q", "--detach")
+    close = ("work", "land", wid, "--sha", _head(group))
+    assert "  - deployment_unproven: api:" in types(3, *close)
+    # For an item that has not landed nothing says where it goes. That is no exemption.
+    other = work.start_work(
+        cfg, group, WRITER, title="Elsewhere", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    said = types(3, "work", "done", other)
+    assert (
+        "  - deployment_line_unknown: the settings require origin/stage to be deployed,"
+        " and nothing says whether api lands there: its root checkout is on no branch"
+        " that follows a line. Name its line in the settings, under `[parity.repos]`,"
+        " or check its branch out."
+    ) in said
+    # Handed in it is all the same: a hand-in comes before that.
+    types(0, "work", "submit", other, "--no-comment")
+    _settings(group, asks + '[parity.repos]\napi = "origin/stage"\n')
+    assert "  - deployment_unproven: api:" in types(3, "work", "done", other)
+    # Settings that require nothing any more hold nobody to what was kept.
+    _settings(group)
+    types(0, *close)
+
+
 def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     cfg: paths.HarnessPaths,
     group: Path,
@@ -2459,7 +2544,10 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
                 "work_events_lifecycle",
                 "work_unattributed",
             ),
-            {"work_events": ("producers_recorded",), "work_items": ("scope_json",)},
+            {
+                "work_events": ("producers_recorded",),
+                "work_items": ("scope_json", "landed_on_json"),
+            },
             ("work_producers",),
         ),
     )
