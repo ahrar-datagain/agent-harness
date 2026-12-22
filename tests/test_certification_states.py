@@ -859,7 +859,8 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     landed = _head(group)
     walk = shlex.join(["harness", "ui", "walkthrough", "--work", wid, *here])
     close = shlex.join(
-        ["harness", "work", "land", wid, "--sha", landed, *here, "--allow-cross-thread"]
+        ["harness", "work", "land", wid, "--sha", landed, "--repo", "api", *here]
+        + ["--allow-cross-thread"]
     )
     assert landed != line and said[:4] == [
         f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api.",
@@ -3562,6 +3563,50 @@ def test_a_rejection_of_the_re_chained_result_refuses_before_the_root_moves(
     assert _head(group) == line
 
 
+def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    _second_member(group)
+    _a_branch_to_land(group)
+    api, web = group / "api", group / "web"
+    _git(api, "remote", "add", "origin", str(group / "offline"))
+    _git(api, "update-ref", "refs/remotes/origin/main", "main")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH
+    )["item"]["id"]
+    capsys.readouterr()
+    typed = ["land", "feat", "--repo", "api", "--apply", "--work", wid, *here, "--json"]
+    assert harness_cli.main(typed) == 3
+    close = json.loads(capsys.readouterr().out)["work_update"]["next_command"]
+    landed = _head(group)
+    # It is pushed, and the other repository has fetched the same commit.
+    _git(api, "update-ref", "refs/remotes/origin/main", "main")
+    _git(web, "fetch", "-q", str(api), "main")
+    words = shlex.split(close)[1:]
+    at = words.index("--repo")
+    assert words[at : at + 2] == ["--repo", "api"]
+
+    def refused(*changed: str) -> str:
+        assert harness_cli.main([*words[:at], *changed, *words[at + 2 :]]) == 1
+        return capsys.readouterr().out
+
+    # Without the name nothing is picked, and each way on is a command it takes.
+    assert "Name it: `--repo api` or `--repo web`." in refused()
+    unknown = refused("--repo", "docs")
+    assert "This folder has no repository docs. It has api, web." in unknown
+    # A repository named does not make a branch's name an ID.
+    words[words.index("--sha") + 1] = "main"
+    assert f"`--sha {landed}` (api)" in refused("--repo", "api")
+    # The command as it was printed.
+    assert harness_cli.main(shlex.split(close)[1:]) == 0, capsys.readouterr()
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert (item["status"], item["landed_sha"]) == ("landed", landed)
+
+
 def test_a_landing_finds_the_walkthrough_of_an_item_in_two_repositories(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -3971,8 +4016,8 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     assert "error code=ambiguous_landed_sha" in said.err
     unclear_said = (
         "More than one of this item's repositories has this commit (api, docs), and"
-        " nothing says in which one it landed. The item can also be closed as it lies: `harness"
-        f" work done {pair}`."
+        " nothing says in which one it landed. Name it: `--repo api` or `--repo docs`."
+        f" The item can also be closed as it lies: `harness work done {pair}`."
     )
     assert said.out.strip() == unclear_said
     # Asked for as data, everything the command prints for a reader of it is one object.

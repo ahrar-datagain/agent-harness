@@ -28,7 +28,8 @@ A close judges one tree for every repository the item touches.
   one is recorded. A name (a branch, a tag, `HEAD`) is refused with the ID to use: a name moves, and
   it can mean another commit in each repository. A branch called like the start of an ID is a name
   too, when it is shorter than that or when the ID alone fits more than one commit. A commit that no repository of the item has is refused, and so is one
-  that several have, because nothing says in which it landed.
+  that several have, because nothing says in which it landed. `--repo <name>` names it, and the command
+  that a landing prints for the close always does.
 - `harness land <source> --work <ID>` judges the item the way the close after it does: the commit it
   lands in that repository, and every other repository of the item as it lies. What holds the item in
   another repository therefore stops the landing before anything is applied, in the dry run too, and

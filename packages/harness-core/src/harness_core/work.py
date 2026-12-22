@@ -2861,12 +2861,16 @@ class CloseSubject(NamedTuple):
 
 
 def close_subject(
-    workspace: Path, files: Sequence[str], landed: Mapping[str, str] | str = ""
+    workspace: Path,
+    files: Sequence[str],
+    landed: Mapping[str, str] | str = "",
+    *,
+    repo: str = "",
 ) -> CloseSubject:
     """The subject of a close of an item with these files.
 
     `landed` names a commit for some of the item's repositories, or is one commit whose
-    repository is looked for among them. Each repository with one is judged by that
+    repository is looked for among them, or in `repo` alone. Each repository with one is judged by that
     commit's tree, and nothing is read from its checkout. Every other repository the
     item touches is judged as it lies there (HEAD and every uncommitted file), the way
     `receipts.workspace_live_repo_trees` reads it.
@@ -2874,7 +2878,7 @@ def close_subject(
     ws = workspace.resolve()
     try:
         if isinstance(landed, str):
-            landed = _landed_members(ws, files, landed) if landed.strip() else {}
+            landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
         return _read_subject(ws, files, landed)
     except HarnessError as exc:
         if exc.code != "live_tree_resolution_failed":
@@ -2931,10 +2935,12 @@ def _no_such_commit(ref: str, repositories: Iterable[str]) -> LocalRefusal:
     )
 
 
-def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str, str]:
+def _landed_members(
+    ws: Path, files: Sequence[str], landed_sha: str, repo: str = ""
+) -> dict[str, str]:
     """The one repository of the item that has the commit with this ID, and its full ID.
 
-    Only a repository the item touches is asked. A name is not an ID: it moves, and it
+    Only a repository the item touches is asked, or `repo` alone where one is named. A name is not an ID: it moves, and it
     can mean another commit in each repository. Git reads one all the same, so what it
     found counts only where the ID alone, with no name looked at, gives the same
     commit. A commit that several of them have is refused, because nothing says in
@@ -2942,6 +2948,19 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
     """
     ref = landed_sha.strip()
     touched = receipts.touched_repos(ws, files)
+    if repo:
+        # Whether the item has a file there is judged with the item, in one place for
+        # a landing and for its close (`landing_repository_unrelated`).
+        members = {
+            receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)
+        }
+        if repo not in members:
+            raise LocalRefusal(
+                "unknown_landed_member",
+                f"This folder has no repository {repo}. It has {', '.join(sorted(members))}.",
+                detail={"repository": repo},
+            )
+        touched = {repo: members[repo]}
     read = {member: receipts.git_commit_id(at, ref) for member, at in touched.items()}
     found = {member: commit for member, commit in read.items() if commit}
     held = {
@@ -2955,7 +2974,8 @@ def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str
         raise LocalRefusal(
             "ambiguous_landed_sha",
             f"More than one of this item's repositories has this commit"
-            f" ({', '.join(sorted(held))}), and nothing says in which one it landed.",
+            f" ({', '.join(sorted(held))}), and nothing says in which one it landed."
+            f" Name it: {' or '.join(f'`--repo {m}`' for m in sorted(held))}.",
             detail={"landed_sha": ref},
         )
     if not found:
@@ -3395,7 +3415,8 @@ def land_work(
         subject = close_subject(
             ws,
             cast(list[str], item.get("files") or []),
-            {landed_repo: landed_sha} if landed_repo else landed_sha,
+            landed_sha,
+            repo=landed_repo,
         )
     except LocalRefusal as exc:
         raise LocalRefusal(
