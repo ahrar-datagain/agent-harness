@@ -212,3 +212,42 @@ def test_task_policy_link_is_not_a_shadow(
     assert (
         "workspace_policy_shadowed file=task/.harness.toml" in capsys.readouterr().err
     )
+
+
+def test_doctor_explains_only_a_plain_containers_own_test_policy(group: Path) -> None:
+    from harness_cli import onboarding
+    from harness_core import paths
+
+    def notices(folder: Path):
+        return [
+            c
+            for c in onboarding.workspace_checks(folder, paths.resolve())
+            if c.code == "workspace.unversioned_test_settings"
+        ]
+
+    child = group / "api"
+    with (
+        patch.object(
+            colophon_tickets,
+            "whoami",
+            return_value=colophon_tickets.ColophonStatus(False, False, False),
+        ),
+        patch.object(
+            ui_proof,
+            "probe_browser_runtime",
+            return_value={"ready": False, "reason": "offline"},
+        ),
+    ):
+        assert not notices(group)
+        (group / ".harness.toml").write_text(
+            '[verify.mappings]\n"api/a.py" = ["api/test.py"]\n'
+        )
+        for folder in (group, child):
+            (item,) = notices(folder)
+            assert item.state == "ok" and item.note
+            assert (
+                "group/.harness.toml" in item.message and "no history" in item.message
+            )
+        (group / ".harness.toml").unlink()
+        (child / ".harness.toml").write_text("[verify]\n")
+        assert not notices(group) and not notices(child)

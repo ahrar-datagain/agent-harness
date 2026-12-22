@@ -71,8 +71,11 @@ A linked checkout takes its live settings from the owning workspace.
 For proof, the verifier checks the first committed settings in owner order.
 Deleting a working file cannot hide a committed owner policy. In a plain
 container with its own settings outside Git, the container's policy overrides
-the member's file for both execution and proof. To establish the line, verification uses the cached
-fallback (`origin/qa`, `origin/main`, then `origin/master`) or the remote's
+the member's file for both execution and proof. Changes there have no
+history or approval from a landing line, so keep the settings in a repository
+or accept that limitation.
+
+To establish the line, verification uses the cached fallback (`origin/qa`, `origin/main`, then `origin/master`) or the remote's
 recorded default branch. A feature branch cannot approve its own changes by
 setting an upstream or editing the working file. Only the settings committed
 on the trusted line may redirect verification to another cached line. Local

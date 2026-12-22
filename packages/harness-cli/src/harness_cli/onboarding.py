@@ -27,6 +27,7 @@ from harness_core import (
     gc,
     parity,
     paths,
+    proof_plan,
     radar,
     read_budget,
     selection,
@@ -647,6 +648,33 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 True,
             )
         )
+
+    policy_file = workspace_policy.location(ws).path
+    if (
+        policy_file
+        and (
+            child_repos
+            or (has_root_git and policy_file.parent != radar.canonical_workspace(ws))
+        )
+        and workspace_policy.table_as_written(ws, "verify") is not None
+    ):
+        source = proof_plan.approved_settings(ws, [ws])[ws]
+        if (
+            source.owner == policy_file.parent
+            and not source.revision
+            and not source.issue
+        ):
+            checks.append(
+                Check(
+                    "workspace",
+                    "workspace.unversioned_test_settings",
+                    "ok",
+                    f"The test settings in {policy_file.parent.name + '/' + policy_file.name!r} are outside Git. "
+                    "Changes have no history and no approval from a landing line. "
+                    "Keep the settings in a repository or accept that limitation.",
+                    note=True,
+                )
+            )
 
     # 1. Nested .git trap
     if has_root_git and child_repos:
