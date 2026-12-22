@@ -311,7 +311,7 @@ def test_the_disk_is_asked_after_the_run(
 ) -> None:
     """The run says it wrote everything. The proof is what the disk says, not its word."""
     desk.say("in January", at="2026-01-05T10:00:00.000Z")
-    real = history_store.atomic_write
+    real = partial(files.atomic_write, durable=False)
 
     def loses_one(path: Path, data: bytes, **over: Any) -> bool:
         return path.name == "sources.json" or real(path, data, **over)
@@ -453,6 +453,7 @@ def test_the_lead_is_told_once_and_again_after_a_day(desk: Desk) -> None:
         "No run was started since 11 Mar 00:30",
         "27 hours",
         "delete old threads and sessions on their own",
+        "What they delete before the next whole run is lost.",
         "harness history write",
     ):
         assert part in only

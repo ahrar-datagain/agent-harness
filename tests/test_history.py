@@ -429,6 +429,17 @@ def test_an_answer_that_is_also_a_message_is_written_once(host: Host) -> None:
     assert host.listed("t1")["left_out"] == {"same as a message": 1}
 
 
+@pytest.mark.parametrize("message", ["", "Which colour?\nBlue", "Which colour?"])
+def test_a_message_without_the_answer_does_not_stand_for_it(
+    host: Host, message: str
+) -> None:
+    host.thread("t1")
+    host.ask("t1", "q1", questions=[QUESTION], answers={"0": "Gold"})
+    host.say("t1", message, id="async-answer:q1")
+    host.run()
+    assert "Which colour?\nGold" in host.files()[history.OWNER_FILE]
+
+
 def test_an_answer_in_a_subagent_thread_says_what_is_not_known(host: Host) -> None:
     host.thread("t1", parent="t0")
     host.ask("t1", "q1", questions=[QUESTION], answers={"0": "Gold"})
@@ -961,6 +972,24 @@ def test_nothing_is_written_while_a_read_is_open(
 # --- secrets -------------------------------------------------------------------------------------------------------
 
 _WORD = "K7tulip4Rq2x"
+
+
+def test_a_secret_is_replaced_in_every_field(host: Host) -> None:
+    named = f"api_key={_WORD}"
+    host.sql("UPDATE projection_projects SET title=?", f"Shed {named}")
+    host.thread("t1", f"Title {named}")
+    host.say("t1", f"Owner {named}")
+    host.say("t1", f"Agent {named}", role="assistant")
+    host.item("t1", "file_change", fileName=f"beds/{named}/south.txt")
+    host.ask("t1", "q1", questions=[QUESTION], answers={"0": named})
+    host.ask("t1", "a1", "command", prompt=f"dig {named}", decision="accept")
+    host.run()
+    text = host.only()
+    for part in ("Shed ", "Title ", "Owner ", "Agent ", "beds/", "dig ", "colour?\n"):
+        assert part + "[" in text or part + "api_key=[" in text, part
+    for path in host.root.rglob("*"):
+        assert _WORD.lower() not in path.name.lower()
+        assert path.is_dir() or _WORD not in path.read_text()
 
 
 def test_a_secret_reaches_neither_file_nor_name(host: Host) -> None:
