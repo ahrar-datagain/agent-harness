@@ -816,6 +816,29 @@ def test_a_deployment_the_settings_require_is_proved_or_the_close_is_refused(
     assert _evaluation(judged)["id"] == walked["walkthrough_id"]
 
 
+def test_every_service_of_a_repository_that_must_be_deployed_has_to_run_its_commit(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    both = '[ui]\nfrontend_repo = "api"\nbackend_repo = "api"\n'
+    _deployed_in_stage(group, more=both)
+    commit = _head(group)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Two services", offline=True, raw_files=TARGET, now=1
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    # One service runs the commit. What the other one runs is part of the answer.
+    for at, backend, code in (
+        (1001, "f" * 40, "deployment_revision_mismatch: deployed backend revision"),
+        (1002, commit[:12], "deployment_revision_short: the deployed backend of api"),
+        (1003, "", "deployment_revision_missing: no observed backend revision for api"),
+        (1004, commit, ""),
+    ):
+        _attached(cfg, group, wid, commit, at, deployed_backend_sha=backend)
+        decided = _decide(cfg, group, wid, at)
+        assert decided["ok"] == (not code), decided["reasons"]
+        assert code in " ".join(decided["reasons"])
+        shown = decided["certification"]["basis"]["deployment"]["shown"]
+        assert shown == (not code)
 @pytest.mark.parametrize(
     "settings",
     [

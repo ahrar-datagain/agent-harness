@@ -5855,11 +5855,13 @@ def deployment_matches(
     frontend_repo: str = "",
     backend_repo: str = "",
     addresses: str = "[ui]",
+    only: Collection[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Bind each affected repository to an actual observation on this one manifest.
 
     Only the full ID of the commit shows it: a shortened one can begin another commit's.
     `addresses` is the table of the settings that gives the application's addresses.
+    `only` asks about these repositories: what is missing for another one is not said.
     """
     matches: dict[str, dict[str, Any]] = {}
     if not expected_repo_commits or record["repo"] not in expected_repo_commits:
@@ -5888,6 +5890,8 @@ def deployment_matches(
         roles = {role: record["repo"] for role, value in observed.items() if value}
     errors: list[str] = []
     for repo, commit in expected_repo_commits.items():
+        if only is not None and repo not in only:
+            continue
         if not repo.strip() or not re.fullmatch(
             r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", commit
         ):
@@ -5950,6 +5954,7 @@ def deployment_shown(
     frontend_repo: str = "",
     backend_repo: str = "",
     addresses: str = "[ui]",
+    only: Collection[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Whether this walkthrough shows these commits running at the workspace's application address.
 
@@ -5962,6 +5967,7 @@ def deployment_shown(
         frontend_repo=frontend_repo,
         backend_repo=backend_repo,
         addresses=addresses,
+        only=only,
     )
     reasons = [
         *_deployment_base_reasons(policy_base_url, record.get("base_url"), addresses),
@@ -6109,18 +6115,18 @@ def lookup_fresh_walkthrough_receipt(
     # The address refuses only where a deployment must be shown. A revision or a
     # deployment ID the caller names is compared, below, with what was recorded.
     if require_deployed:
-        matches, lacking = deployment_shown(
+        _, lacking = deployment_shown(
             rec,
             tree_commits or {},
             policy_base_url=policy_base_url,
             frontend_repo=frontend_repo,
             backend_repo=backend_repo,
             addresses=addresses,
+            only=require_deployed,
         )
-        seen = {match["repo"] for match in matches.values()}
-        elsewhere = any(line.startswith("deployment_base_") for line in lacking)
-        if elsewhere or not seen.issuperset(require_deployed):
-            reasons.extend(lacking)
+        # Every service the settings map to one of them has to run its commit. One that
+        # does says nothing about another.
+        reasons.extend(lacking)
     if expected_frontend_sha and not sha_matches(
         rec["deployed_frontend_sha"], expected_frontend_sha
     ):
