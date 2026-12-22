@@ -431,7 +431,7 @@ def kept(dest: Destination, record: Receipt) -> Literal["staged", "displaced", "
     return "displaced" if held == plan.old else "none"
 
 
-def give_up(dest: Destination, record: Receipt) -> None:
+def give_up(dest: Destination, record: Receipt) -> Path | None:
     """End a transaction that had begun to discard what it displaced, after something else took its place.
 
     What is in the place now stays. A displaced folder stays as the backup it is.
@@ -439,9 +439,11 @@ def give_up(dest: Destination, record: Receipt) -> None:
     plan = record.pending
     if plan is None or plan.quarantine is None or plan.aborting:
         raise HarnessError("skill_pending_conflict")
+    backup = None
     if kept(dest, record) == "displaced":
-        _retain(dest, record, plan, _work(dest, plan) / plan.stage)
+        backup = _retain(dest, record, plan, _work(dest, plan) / plan.stage)
     dest.save(None)
+    return backup
 
 
 def _held(dest: Destination, plan: Pending) -> Identity | None:

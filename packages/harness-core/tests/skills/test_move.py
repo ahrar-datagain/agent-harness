@@ -42,6 +42,7 @@ def run(
     write: bool = True,
     reference: bundle.Reference | None = None,
     accept_links: bool = True,
+    take: bool = False,
 ) -> move.Outcome:
     return move.run(
         homes,
@@ -52,6 +53,7 @@ def run(
         direction=direction,
         names=names,
         accept_links=accept_links,
+        take=take,
         write=write,
     )
 
@@ -516,8 +518,14 @@ def test_a_home_on_another_volume_is_moved_through_a_folder_beside_it(
 
 def test_only_what_a_receipt_proves_is_moved(world: World) -> None:
     home, bare = world.home("linked"), world.home("bare")
-    shutil.copytree(world.checkout / "skills/example", world.checkout / "skills/third")
+    for name in ("third", "fourth"):
+        shutil.copytree(
+            world.checkout / "skills/example", world.checkout / "skills" / name
+        )
     world.from_checkout(home)
+    # Replaced as well, and no option could give its place to a release without it.
+    (home.skills_dir / "fourth").unlink()
+    (home.skills_dir / "fourth").symlink_to(world.base / "nowhere")
     # A recorded link that something replaced, and a link nothing ever recorded.
     # (A new link to the same target can get the same inode and is then the same link.)
     (home.skills_dir / "second").unlink()
@@ -532,6 +540,7 @@ def test_only_what_a_receipt_proves_is_moved(world: World) -> None:
         (s.home, *row) for s, row in zip(result.steps, done(result), strict=True)
     ] == [
         (0, "example", "none", "moved", None),
+        (0, "fourth", "none", "refused", "skill_not_shipped"),
         (0, "second", "none", "refused", "skill_move_unproven"),
         # In the checkout and recorded, but the installed release does not ship it.
         (0, "third", "none", "refused", "skill_not_shipped"),
@@ -901,6 +910,182 @@ def test_a_recorded_copy_that_was_replaced_is_given_up_and_left(world: World) ->
         ("example", "conflict", "given_up", None)
     ]
     assert shape(home.skills_dir) == theirs and new.read({}) is None
+
+
+# --- what no receipt names, given to the release by a person ------------------------------------------------------
+
+
+@needs_copy
+@pytest.mark.parametrize("same", [True, False])
+def test_a_folder_in_a_link_home_is_taken_kept_whole_and_can_come_back(
+    world: World, same: bool
+) -> None:
+    home = world.home("linked")
+    world.from_checkout(home)
+    placed, only = home.skills_dir / "example", {"example"}
+    old, new = pair(world, home, "example")
+    placed.unlink()
+    old.forget()
+    shutil.copytree(world.root / "skills/example", placed)
+    if not same:
+        (placed / "references/note.md").write_text("edited and copied in by hand\n")
+        (placed / "mine.md").write_text("a note of my own\n")
+        (placed / "SKILL.md").unlink()
+    before = shape(home.skills_dir, old.private)
+    original = placed.lstat().st_ino
+
+    # Nothing but the person's word does it, and that word is given for this one skill.
+    assert done(run(world, home, names=only)) == [
+        ("example", "none", "refused", "skill_move_unproven")
+    ]
+    with watched() as attempts:
+        planned = run(world, home, names=only, take=True, write=False)
+    assert attempts == [] and done(planned) == [("example", "none", "would_move", None)]
+    found = planned.steps[0].found
+    assert found is not None and (found.kind, found.same) == ("folder", same)
+    if not same:
+        assert found.changed == ("references/note.md",)
+        assert found.extra == ("mine.md",) and found.missing == ("SKILL.md",)
+    assert shape(home.skills_dir, old.private) == before
+
+    taken = run(world, home, names=only, take=True)
+    assert done(taken) == [("example", "none", "moved", None)]
+    assert taken.steps[0].found == found
+    # The kind this agent needs: a link, whatever stood there.
+    assert os.readlink(placed) == str(world.root / "skills/example")
+    assert stands(world, home, "example")[0] == "open"
+    back = run(world, home, direction="undo", names=only)
+    assert done(back) == [("example", "open", "undone", None)]
+    assert shape(home.skills_dir, old.private) == before
+
+    run(world, home, names=only, take=True)
+    closed = run(world, home, direction="close", names=only)
+    assert done(closed) == [("example", "open", "closed", None)]
+    # The folder is not deleted, and the run says where it is.
+    backup = closed.steps[0].backup
+    assert backup is not None and backup.lstat().st_ino == original
+    assert parked(new) == [backup]
+
+
+@needs_copy
+def test_a_folder_that_holds_the_releases_files_is_taken_without_an_exchange(
+    world: World,
+) -> None:
+    home = world.home("copies", "copy")
+    copies_from_checkout(world, home)
+    folder, only = home.skills_dir / "example", {"example"}
+    old, new = pair(world, home, "example")
+    # Copied in by hand again: the same files, another folder than the receipt's.
+    shutil.copytree(folder, world.base / "again")
+    folder.rename(world.base / "aside")
+    (world.base / "again").rename(folder)
+    assert stands(world, home, "example")[1] == "identity_changed"
+    before = shape(home.skills_dir)
+
+    planned = run(world, home, names=only, take=True, write=False)
+    assert done(planned) == [("example", "none", "would_adopt", None)]
+    taken = run(world, home, names=only, take=True)
+    assert done(taken) == [("example", "none", "adopted", None)]
+    assert shape(home.skills_dir) == before
+    # It is settled at once: the receipt of the folder that is gone went with it.
+    assert old.read({}) is None and new.read({}) is not None
+    assert stands(world, home, "example") == ("none", "none", "current")
+    assert run(world, home, direction="undo", names=only).steps == ()
+
+
+def test_a_link_that_leads_somewhere_unknown_is_taken_without_being_opened(
+    world: World,
+) -> None:
+    home = world.home("linked")
+    home.skills_dir.mkdir(parents=True)
+    private = world.base / "private"
+    private.mkdir()
+    (private / "SKILL.md").write_text("nobody asked to read this\n")
+    link, only = home.skills_dir / "example", {"example"}
+    link.symlink_to(private)
+    before = shape(home.skills_dir, private)
+    opened: list[str] = []
+    real = os.open
+
+    def watching(path: Any, *args: Any, **kwargs: Any) -> int:
+        opened.append(str(path))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "open", watching)
+        planned = run(world, home, names=only, take=True, write=False)
+        assert "private" not in opened
+        taken = run(world, home, names=only, take=True)
+    found = planned.steps[0].found
+    assert found is not None and (found.kind, found.leads, found.reason) == (
+        "link",
+        None,
+        "skill_target_foreign",
+    )
+    assert done(taken) == [("example", "none", "moved", None)]
+    assert done(run(world, home, direction="undo", names=only))[0][2] == "undone"
+    assert shape(home.skills_dir, private) == before
+
+
+def test_a_take_is_for_one_named_skill_in_one_home_and_never_implied(
+    world: World,
+) -> None:
+    first, second = world.home("first"), world.home("second")
+    for home in (first, second):
+        home.skills_dir.mkdir(parents=True)
+        for name in ("example", "second"):
+            (home.skills_dir / name).symlink_to(world.checkout / "skills" / name)
+    before = shape(world.base)
+    for homes, names, direction in (
+        ((first, second), {"example"}, "move"),
+        ((first,), None, "move"),
+        ((first,), {"example", "second"}, "move"),
+        ((first,), {"example"}, "undo"),
+        ((first,), {"example"}, "close"),
+    ):
+        with pytest.raises(HarnessError, match="skill_take_unchosen"):
+            run(
+                world,
+                *homes,
+                names=names,
+                direction=cast(move.Direction, direction),
+                take=True,
+            )
+    assert shape(world.base) == before
+    # The word for links is no word for what no receipt names.
+    assert {step.reason for step in run(world, first, accept_links=True).steps} == {
+        "skill_move_unproven"
+    }
+    run(world, first, names={"example"}, take=True)
+    assert [row.move for row in listed(world, first, second).placements] == [
+        "open",
+        "none",
+        "none",
+        "none",
+    ]
+
+
+def test_what_could_not_be_kept_is_not_taken(world: World) -> None:
+    home = world.home("linked")
+    home.skills_dir.mkdir(parents=True)
+    (home.skills_dir / "example").write_text("a file under a skill's name\n")
+    before = shape(home.skills_dir)
+    for write in (False, True):
+        result = run(world, home, names={"example"}, take=True, write=write)
+        assert done(result) == [("example", "none", "refused", "skill_take_type")]
+    assert shape(home.skills_dir) == before
+
+
+@needs_copy
+def test_a_huge_folder_is_named_as_such_and_not_read_whole(world: World) -> None:
+    home = world.home("linked")
+    folder = home.skills_dir / "example"
+    folder.mkdir(parents=True)
+    for number in range(move.EXTRA_NAMED + 50):
+        (folder / f"{number:04d}.md").write_text("mine\n")
+    planned = run(world, home, names={"example"}, take=True, write=False)
+    found = planned.steps[0].found
+    assert found is not None and found.reason == "skill_tree_entries" and not found.same
 
 
 def next_release(world: World, tmp_path: Path) -> bundle.Reference:

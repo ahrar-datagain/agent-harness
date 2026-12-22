@@ -18,13 +18,14 @@ import pytest
 
 import harness_cli
 from harness_cli import skills as authoring
-from harness_core import files, skills
+from harness_core import files, paths, skills
 from harness_core.skills import install as placing
 from harness_core.skills import move, ownership
 
 from . import test_release_placements as shared
 from .test_onboarding import agent
 from .test_release_placements import (
+    CLAUDE,
     CLOSE,
     GO_ON,
     MOVE,
@@ -404,7 +405,7 @@ def test_a_move_is_undone_or_closed_also_when_the_installed_release_has_no_bundl
     assert receipts(folder, "second")[0].read({}) is None
 
 
-def test_what_no_record_proves_is_left_with_the_step_to_take_by_hand(
+def test_what_no_record_names_is_left_with_the_command_that_settles_it(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -418,8 +419,12 @@ def test_what_no_record_proves_is_left_with_the_step_to_take_by_hand(
     receipts(folder, "second")[0].forget()
     (folder / "second").mkdir()
     (folder / "second/SKILL.md").write_text("my own\n")
+    (folder / "second/notes.md").write_text("more of my own\n")
     before = surface(folder / "second")
+    take = f"{MOVE} --take {CLAUDE} --skill second"
+    settles = f"See what it is with {take} --dry-run. To give its place to the release, run {take}."
 
+    # The option for links does not reach it, and neither does a repair.
     code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
     assert code == 3
     assert (
@@ -427,18 +432,61 @@ def test_what_no_record_proves_is_left_with_the_step_to_take_by_hand(
     )
     assert (
         "Claude Code / second  left as it is. No installation record proves it is the harness's own. "
-        "If it is yours to replace, move it out of the agent's skills folder and run "
-        "harness doctor --fix. [skill_move_unproven]"
+        f"{settles} [skill_move_unproven]"
     ) in out
-    assert surface(folder / "second") == before
     assert run(capsys, "skills", "move", "--all", "--close")[0] == 0
+    for writer in WRITERS:
+        assert run(capsys, *writer)[0] == 3
+    left = row(doctor(capsys)[1], "Claude Code / second")
+    assert (left["state"], left["next"]) == ("you", settles)
+    assert surface(folder / "second") == before
 
-    # The step by hand, then the ordinary repair.
-    (folder / "second").rename(home / "second-kept")
-    run(capsys, "doctor", "--fix")
+    # Pasted as it stands: first the look, then the word.
+    argv = [os.path.expandvars(word) for word in shlex.split(take)[1:]]
+    code, out, _ = run(capsys, *argv, "--dry-run")
+    assert code == 0 and surface(folder / "second") == before
+    assert (
+        "claude-code / second  would move to the installed release. A folder stands there. "
+        "Against the installed release: other text in SKILL.md; only there: notes.md. "
+        "It is kept whole, also after the move is closed."
+    ) in out
+    code, out, _ = run(capsys, *argv)
+    assert code == 0 and "Not closed yet. A folder stood there. Against" in out
     assert os.readlink(folder / "second") == str(store_root(pin) / "skills/second")
-    assert (home / "second-kept/SKILL.md").read_text() == "my own\n"
+    code, out, _ = run(capsys, "skills", "move", "--all", "--undo")
+    assert code == 0 and surface(folder / "second") == before
+
+    assert run(capsys, *argv)[0] == 0
+    code, out, _ = run(capsys, "skills", "move", "--all", "--close")
+    (kept,) = re.findall(r"The folder it had replaced is kept in (\S+)\.\n", out)
+    place = Path(kept.replace("$STATE", str(paths.resolve().state)))
+    assert (place / "notes.md").read_text() == "more of my own\n"
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--all"],
+        ["--all", "--skill", "second"],
+        ["--home", "a=/one"],
+        ["--home", "a=/one", "--home", "b=/two", "--skill", "second"],
+        ["--home", "a=/one", "--skill", "example", "--skill", "second"],
+        ["--dry-run"],
+    ],
+)
+def test_a_take_without_one_folder_and_one_skill_is_refused(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    before = surface(home)
+    code, out, err = run(capsys, "skills", "move", "--take", *flags)
+    assert (code, out) == (3, "") and "[skill_take_unchosen]" in err
+    # Together with the way back or its end it says two things at once.
+    for other in ("--undo", "--close"):
+        assert run(capsys, "skills", "move", "--take", other, *flags)[0] == 2
+    assert surface(home) == before
 
 
 def test_links_wait_for_the_word_that_they_are_the_harness_own(
@@ -504,11 +552,14 @@ def test_the_command_a_line_gives_can_be_pasted_as_it_is(
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
-def test_a_folder_the_shell_could_misread_is_left_for_the_reader(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_folder_the_shell_could_misread_or_a_private_word_is_left_for_the_reader(
+    home: Path,
 ) -> None:
-    def told(folder: Path) -> str:
-        return authoring._ways(skills.Home("Claude Code", folder))["close"]  # pyright: ignore[reportPrivateUsage]
+    def screened(text: str) -> str:
+        return text.replace("somebody", "<redacted>")
+
+    def told(folder: Path, provider: str = "Claude Code") -> str:
+        return authoring._ways(skills.Home(provider, folder), screened)["close"]  # pyright: ignore[reportPrivateUsage]
 
     assert told(home / ".claude/skills") == CLOSE
     assert told(home / "with space/skills") == CLOSE.replace(".claude", "with space")
@@ -519,6 +570,9 @@ def test_a_folder_the_shell_could_misread_is_left_for_the_reader(
         Path("/elsewhere/skills"),
     ):
         assert told(folder) == f"{MOVE} --close --home PROVIDER=DIR"
+    # A word that is shown nowhere else is not shown in the command either.
+    assert told(home / "somebody/skills").endswith("--home PROVIDER=DIR")
+    assert told(home / ".claude/skills", "somebody").endswith("--home PROVIDER=DIR")
 
 
 def test_an_agents_folder_that_cannot_be_read_is_not_a_folder_with_nothing_in_it(

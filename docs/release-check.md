@@ -169,15 +169,15 @@ one without where the launcher leads elsewhere.
 | --- | --- | --- |
 | `[ok] … comes from the installed release.` | A link into the bundle, or a copy with the bundle's exact files. | Nothing. |
 | `[fix] … is missing.` or `… is in need of repair.` | Nothing is placed, a link leads to an earlier or absent bundle, or a copy changed. | `harness doctor --fix` |
-| `[you] … left as it is. It links into a checkout, so saved edits there reach agents at once.` | The placement was made from a checkout before the release was installed. | `harness skills move --home PROVIDER=DIR` |
-| `[you] … It links into a checkout that is gone, so agents cannot load it.` | The same, and the checkout or the skill no longer exists. | `harness skills move --home PROVIDER=DIR` |
+| `[you] … left as it is. It links into a checkout, so saved edits there reach agents at once.` | The placement was made from a checkout before the release was installed. | `harness skills move --accept-links --home PROVIDER=DIR` |
+| `[you] … It links into a checkout that is gone, so agents cannot load it.` | The same, and the checkout or the skill no longer exists. | `harness skills move --accept-links --home PROVIDER=DIR` |
 | `[you] … It is a copy made from a checkout` that matches or differs from the installed release. | A copy placed from a checkout. | `harness skills move --home PROVIDER=DIR` |
 | `[you] N skill placements are in a move that is not closed, the oldest since …` | The row above the placements it counts. The time is that of the oldest placement's release record. | Close or undo them, as the rows below say. |
 | `[you] … moved to the installed release and not closed yet.` | The placement comes from the release and what it replaced is still kept. | `harness skills move --close --home PROVIDER=DIR`, or the same with `--undo` to go back. |
 | `[you] … Its move to the installed release stopped before the exchange.` | A move was interrupted before it changed the placement. | `harness skills move --home PROVIDER=DIR` goes on, the same with `--undo` goes back. |
 | `[you] … Closing its move stopped half-way.` or `… Taking its move back stopped half-way.` | The last part of a close or an undo was interrupted. | Run the same command again. |
 | `[you] … Another placement in this agent's folder is in a move that is not closed.` | Nothing else writes to an agent's folder while a move there is not closed. | Close or undo that move first. |
-| `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | If it is yours to replace, move it out of the agent's skills folder and run `harness doctor --fix`. |
+| `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | The row gives the command: `harness skills move --take --home PROVIDER=DIR --skill NAME`, first with `--dry-run`. |
 | `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | Nothing removes it yet. `harness skills inventory` shows where it leads. |
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
 
@@ -257,15 +257,17 @@ replaced folder as a backup beside the record and removes the placement's
 checkout record. Both need `--home` or `--all` like the move, and take
 `--skill`. All three can be run again after any interruption: each continues
 from where the placement stands. A placement that something else replaced after
-its close had begun is given up by the same `--close`: what is there stays. A close uses the bundle its record names even
-after a newer release was installed, and both work when the installed release
-has no usable bundle.
+its close had begun is given up by the same `--close`: what is there stays. A
+close uses the bundle its record names even after a newer release was
+installed, and both work when the installed release has no usable bundle.
 
 The move leaves these as they are, prints a line for each and exits 3.
 
 | Line | What it is | What to do |
 | --- | --- | --- |
-| `No installation record proves it is the harness's own.` (`skill_move_unproven`) | A folder or link under a skill's name that the harness did not place, or that changed since. | If it is yours to replace, move it out of the agent's skills folder and run `harness doctor --fix`. That places the release's skill. |
+| `No installation record proves it is the harness's own.` (`skill_move_unproven`) | A folder or link under a skill's name that the harness did not place, or that was replaced since. | Look and decide with `--take`, as below. The line gives the command. |
+| `What stands there is neither a folder nor a link.` (`skill_take_type`) | A file under a skill's name. No agent can load it. | Move it out of the agent's skills folder and run `harness doctor --fix`. |
+| `It belongs to another user.` (`skill_take_owner`) | A folder or link of neither yours nor root's. | The same, by its owner. |
 | `It equals its record, but a link's record cannot prove it is the same link.` (`skill_move_link`) | A link into a checkout, as the harness made it, or an equal one made since. | Run the move with `--accept-links`. |
 | `An installation from the release was interrupted here.` (`skill_pending`) | Nothing of a checkout is left to move. | `harness doctor --fix` finishes it. |
 | `Cannot read the installation record` and the file's path | Whose the placement is, or where its move stands, cannot be told. | Delete the named file and run `harness doctor`. It names the next step. |
@@ -274,6 +276,32 @@ The move leaves these as they are, prints a line for each and exits 3.
 | `Something else took its place during its move.` (`skill_move_conflict`) | The placement was replaced or deleted by hand while its move was not closed. | `harness skills move --undo --home PROVIDER=DIR`. If the place is empty, what the move displaced returns to it. If nothing had been displaced yet, the move is given up and what is there stays. |
 | `Something else stands where the link or folder belongs that its move still keeps.` (`skill_move_blocked`) | The same undo, where returning the kept object would replace somebody's own. | Move what stands there out of the agent's skills folder and run the undo again. |
 | `Its move is closed or being closed, so there is no way back.` (`skill_move_closed`) | An undo was asked for after the close began. | `harness skills move --close --home PROVIDER=DIR` finishes it. |
+
+### Give the place of something nobody recorded to the release
+
+Agents and people copy an edited skill into an agent's folder by hand. No
+record names such a folder or link, so the move leaves it. `--take` is the word
+of a person that the release may have its place. Look first:
+
+```sh
+harness skills move --take --home "claude=$HOME/.claude/skills" --skill centaur --dry-run
+harness skills move --take --home "claude=$HOME/.claude/skills" --skill centaur
+```
+
+Both print what stands there: a folder or a link and where that leads, which
+files hold other text, which are only there and which only the release has. A
+link that leads somewhere the listing does not know is not opened, and the line
+says so.
+
+It is the same single exchange as any move, so an agent finds the skill at
+every moment. Do not move the old one aside by hand: the skill would be missing
+until something is placed. What stood there is kept whole, `--undo` puts it
+back, and `--close` leaves a folder as a backup and prints where. The new
+placement has the kind the agent needs. A folder that already holds exactly the
+release's files is only recorded.
+
+`--take` needs one `--home` and one `--skill` (`skill_take_unchosen`).
+`--accept-links` never takes, and neither does `harness doctor --fix`.
 
 An agent's folder that cannot be read has a line of its own, and so has a
 folder given with `--home` that is not there. A folder of installation records

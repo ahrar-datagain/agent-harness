@@ -70,7 +70,11 @@ class Links:
         self.retired = []
         if self.found is not None and self.store is not None:
             report = authoring.release_homes(
-                self.found, self.store, self.homes, repair=repair
+                self.found,
+                self.store,
+                self.homes,
+                repair=repair,
+                display=self.scanner.display,
             )
             names, rows, notes = report.names, report.rows, report.notes
             self.open = report.open

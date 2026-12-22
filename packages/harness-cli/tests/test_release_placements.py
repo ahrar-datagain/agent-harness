@@ -811,7 +811,9 @@ def test_checking_a_managed_machine_opens_nothing_for_writing_and_starts_no_proc
         store = bundle.Store.of(config)
         found = bundle.installed(config, store)
         listed = discover(config.home)
-        report = authoring.release_homes(found, store, listed, repair=False)
+        report = authoring.release_homes(
+            found, store, listed, repair=False, display=str
+        )
     assert attempts == []
     assert surface(tmp_path) == before
     # Every kind of row was in the read: missing, in order, and a checkout's.
@@ -879,7 +881,9 @@ def test_checking_a_managed_machine_lists_each_folder_once_at_one_skill_and_at_a
         patch.setattr(os, "listdir", listdir)
         patch.setattr(os, "scandir", scandir)
         with watched(home) as attempts:
-            report = authoring.release_homes(found, store, listed_homes, repair=False)
+            report = authoring.release_homes(
+                found, store, listed_homes, repair=False, display=str
+            )
 
     assert attempts == []
     assert Counter((row.home, row.state) for row in report.rows) == {

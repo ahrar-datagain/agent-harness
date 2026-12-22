@@ -356,11 +356,22 @@ _MOVING: dict[str, tuple[str, str]] = {
         "Take the move back with {undo}.",
     ),
 }
+# The step that settles a placement no record names: look first, then decide.
+_TAKE = "See what it is with {take} --dry-run. To give its place to the release, run {take}."
+_ASIDE = "Move it out of the agent's skills folder and run harness doctor --fix."
 # Why the move leaves a placement as it is.
 _UNMOVED: dict[str, tuple[str, str]] = {
     "skill_move_unproven": (
         "left as it is. No installation record proves it is the harness's own.",
-        "If it is yours to replace, move it out of the agent's skills folder and run harness doctor --fix.",
+        _TAKE,
+    ),
+    "skill_take_type": (
+        "left as it is. What stands there is neither a folder nor a link.",
+        _ASIDE,
+    ),
+    "skill_take_owner": (
+        "left as it is. It belongs to another user.",
+        _ASIDE,
     ),
     "skill_move_link": (
         "left as it is. It equals its record, but a link's record cannot prove it is the same link.",
@@ -395,12 +406,14 @@ _UNMOVED: dict[str, tuple[str, str]] = {
 _MOVED = {
     "moved": "moved to the installed release. Not closed yet.",
     "recorded": "recorded as coming from the installed release: its files already match. Not closed yet.",
+    "adopted": "recorded as coming from the installed release. The folder is the one that was there, so nothing has to come back.",
     "undone": "put back as it was.",
     "given_up": "its move is given up. What stands there now stays as it is. Run harness doctor for the next step.",
     "closed": "closed. Its way back has ended.",
     "none": "already moved.",
     "would_move": "would move to the installed release.",
     "would_record": "would be recorded as coming from the installed release: its files already match. The folder is not touched.",
+    "would_adopt": "would be recorded as coming from the installed release. The folder is not touched, so nothing has to come back.",
     "would_undo": "would be put back as it was.",
     "would_give_up": "its move would be given up. What stands there now would stay as it is.",
     "would_close": "would be closed. Its way back would end.",
@@ -475,7 +488,7 @@ class Parser(argparse.ArgumentParser):
         if self.prog == "harness skills move":
             self.exit(
                 2,
-                "Use harness skills move [--undo | --close] [--home PROVIDER=DIR | --all] [--skill NAME] "
+                "Use harness skills move [--take | --undo | --close] [--home PROVIDER=DIR | --all] [--skill NAME] "
                 "[--accept-links] [--dry-run] [--json]. A run that writes needs --home or --all, never both. [skill_usage]\n",
             )
         if self.prog == "harness skills new":
@@ -590,6 +603,12 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         help="also move links that equal their record. No record can prove a link is the very one the harness made",
     )
     way = mover.add_mutually_exclusive_group()
+    way.add_argument(
+        "--take",
+        action="store_true",
+        help="give the place of something no record names to the release. Needs one --home and one --skill. "
+        "What stands there is named and kept",
+    )
     way.add_argument(
         "--undo",
         action="store_true",
@@ -982,24 +1001,32 @@ class ReleaseRows:
     open: tuple[int, float | None] = (0, None)
 
 
-def _ways(home: skills.Home) -> dict[str, str]:
-    """The forms of the move for one agent's folder, ready to type.
+def _ways(
+    home: skills.Home, display: Callable[[str], str], skill: str = "NAME"
+) -> dict[str, str]:
+    """The forms of the move for one agent's folder, ready to type, and for one skill in it.
 
     The folder is shown from ``$HOME``, in double quotes, so a shell reads it.
-    One that is elsewhere, or holds a sign a shell would read as its own, is
-    left for the reader to fill in.
+    One that is elsewhere, holds a sign a shell would read as its own or a
+    word ``display`` does not show is left for the reader to fill in.
     """
-    shown = relativise(home.skills_dir, paths.resolve().roots())
     name = re.sub(r"[^a-z0-9._-]+", "-", home.provider.lower()).strip("-._")
-    inner = shown.removeprefix("$HOME/")
+    folder = home.skills_dir.absolute()
+    top = paths.resolve().home
+    # Letter for letter: a path shown the usual way has its odd signs encoded.
+    inner = str(folder.relative_to(top)) if folder.is_relative_to(top) else ""
     where = (
-        f'--home "{name}={shown}"'
-        if name and inner != shown and not re.search(r"[\"$`\\!\x00-\x1f]", inner)
+        f'--home "{name}=$HOME/{inner}"'
+        if name
+        and inner
+        and not re.search(r"[\"$`\\!\x00-\x1f]", inner)
+        and (display(name), display(inner)) == (name, inner)
         else "--home PROVIDER=DIR"
     )
     return {
         "move": f"{MOVE} --accept-links {where}",
         "copy": f"{MOVE} {where}",
+        "take": f"{MOVE} --take {where} --skill {skill if display(skill) == skill else 'NAME'}",
         "undo": f"{MOVE} --undo {where}",
         "close": f"{MOVE} --close {where}",
     }
@@ -1111,7 +1138,7 @@ def _left_alone(row: placements.Placement, ways: Mapping[str, str]) -> Refusal |
         )
     return Refusal(
         f"left as it is. {_unproven(row)}",
-        "If it is yours to replace, move it out of the agent's skills folder and run harness doctor --fix.",
+        (_ASIDE if row.kind == "other" else _TAKE).format(**ways),
         "skill_unproven",
     )
 
@@ -1140,6 +1167,7 @@ def release_homes(
     homes: Sequence[skills.Home],
     *,
     repair: bool,
+    display: Callable[[str], str],
 ) -> ReleaseRows:
     """Check or repair homes against the installed release's bundle.
 
@@ -1157,7 +1185,7 @@ def release_homes(
     """
     records = paths.resolve().skill_release_records_dir
     with move.lock(records) if repair else nullcontext():
-        return _release_rows(found, store, homes, records, repair)
+        return _release_rows(found, store, homes, records, repair, display)
 
 
 def _release_rows(
@@ -1166,6 +1194,7 @@ def _release_rows(
     homes: Sequence[skills.Home],
     records: Path,
     repair: bool,
+    display: Callable[[str], str],
 ) -> ReleaseRows:
     spec, root, pin = found.manifest, found.root, found.release_id
     if spec is None or root is None or pin is None:
@@ -1187,7 +1216,7 @@ def _release_rows(
     retired: list[tuple[int, str]] = []
     earlier: dict[int, set[str]] = {}
     gone: dict[int, set[str]] = {}
-    ways = [_ways(home) for home in homes]
+    ways = [_ways(home, display) for home in homes]
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
@@ -1201,7 +1230,7 @@ def _release_rows(
                 earlier.setdefault(row.home, set()).add(held.release_id)
             elif row.kind == "missing":
                 gone.setdefault(row.home, set()).add(held.release_id)
-        note = _left_alone(row, ways[row.home])
+        note = _left_alone(row, _ways(homes[row.home], display, row.skill))
         if note is not None:
             notes[row.home, position[row.skill]] = note
     # Counted over every listed placement, a skill the release dropped included.
@@ -1297,7 +1326,9 @@ def _install_release(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
         )
         return 0
-    report = release_homes(found, store, homes, repair=not args.dry_run)
+    report = release_homes(
+        found, store, homes, repair=not args.dry_run, display=scanner.display
+    )
     blocked = False
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
@@ -1985,9 +2016,24 @@ def _move(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 3
+    if args.take and not (
+        args.home
+        and len(args.home) == 1
+        and args.skill
+        and len(set(args.skill)) == 1
+        and direction == "move"
+    ):
+        # Nobody gives up what stands in several places with one word.
+        print(
+            "Taking what no record names needs one --home PROVIDER=DIR and one --skill NAME. "
+            "Nothing was changed. [skill_take_unchosen]",
+            file=sys.stderr,
+        )
+        return 3
     try:
-        # Without --home: every discovered folder, for --all and for a preview.
-        homes = args.home or discover(config.home)
+        # Without --home: every discovered folder, for --all and for a preview. A
+        # folder named by hand gets the kind its agent needs.
+        homes = chosen(args.home, config.home)
     except InvalidAgentHome as exc:
         print(exc.hint, file=sys.stderr)
         return 1
@@ -2026,6 +2072,7 @@ def _move(args: argparse.Namespace) -> int:
             direction=direction,
             names=set(args.skill) if args.skill else None,
             accept_links=args.accept_links,
+            take=args.take,
             write=not args.dry_run,
         )
     except HarnessError as failure:
@@ -2036,6 +2083,7 @@ def _move(args: argparse.Namespace) -> int:
         return 1
     count, oldest = outcome.after.open_moves
     labels = [scanner.display(home.provider) for home in homes]
+    shown = _Shown(config.roots(), scanner.display)
     # An agent that has no skills folder yet has nothing to move. A folder named by hand that is not there is a mistake.
     unread = [
         (home, reason)
@@ -2052,6 +2100,10 @@ def _move(args: argparse.Namespace) -> int:
                     **step.to_dict(),
                     "provider": labels[step.home],
                     "skill": scanner.display(step.skill),
+                    "found": step.found.to_dict(shown.path, scanner.display)
+                    if step.found
+                    else None,
+                    "backup": shown.path(step.backup) if step.backup else None,
                 }
                 for step in outcome.steps
             ],
@@ -2075,7 +2127,17 @@ def _move(args: argparse.Namespace) -> int:
         for step in outcome.steps:
             print(
                 f"{labels[step.home]} / {scanner.display(step.skill)}  "
-                + _step_words(step, direction, _ways(homes[step.home]))
+                + _step_words(
+                    step,
+                    direction,
+                    _ways(homes[step.home], scanner.display, step.skill),
+                )
+                + (f" {_found_words(step, step.found, shown)}" if step.found else "")
+                + (
+                    f" The folder it had replaced is kept in {shown.path(step.backup)}."
+                    if step.backup
+                    else ""
+                )
             )
         if not outcome.steps and not unread:
             print(_NOTHING[direction])
@@ -2084,7 +2146,7 @@ def _move(args: argparse.Namespace) -> int:
         elif count:
             print(open_words(count, oldest) + ".")
             if len(homes) == 1:
-                ways = _ways(homes[0])
+                ways = _ways(homes[0], scanner.display)
                 print(
                     f"Look at the agent, then close with {ways['close']} or go back with {ways['undo']}."
                 )
@@ -2114,9 +2176,44 @@ def _step_words(
         )
         return f"{what} {fix} [{code}]"
     words = _MOVED[step.action]
+    if step.found is not None:
+        return words
     if direction == "move" and step.action in ("moved", "would_move"):
         words += " " + _reading(step)
     return words
+
+
+def _found_words(step: move.Step, found: move.Found, shown: _Shown) -> str:
+    """What stands where a person gives the place to the release, or stood there, file by file."""
+
+    def named(files: Sequence[str]) -> str:
+        first = ", ".join(shown.display(name) for name in files[:10])
+        return first + (f" and {len(files) - 10} more" if len(files) > 10 else "")
+
+    gone = step.action == "moved"
+    what = f"A {found.kind} {'stood' if gone else 'stands'} there"
+    if found.leads is not None:
+        what += f" that {'led' if gone else 'leads'} to {shown.path(found.leads)}"
+    kept = (
+        " It is kept whole, also after the move is closed."
+        if found.kind == "folder" and step.action in ("moved", "would_move")
+        else ""
+    )
+    if found.reason is not None:
+        why = _WHY.get(found.reason, "see the inventory")
+        return f"{what}. Its files could not be told one by one: {why} [{found.reason}].{kept}"
+    if found.same:
+        return f"{what}. It {'held' if gone else 'holds'} exactly the installed release's files.{kept}"
+    parts = [
+        f"{words} {named(files)}"
+        for words, files in (
+            ("other text in", found.changed),
+            ("only there:", found.extra),
+            ("only in the release:", found.missing),
+        )
+        if files
+    ]
+    return f"{what}. Against the installed release: {'; '.join(parts)}.{kept}"
 
 
 def _reading(step: move.Step) -> str:

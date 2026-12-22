@@ -277,7 +277,31 @@ checkout into an agent's skills folder, and `--release-root` is refused
 (`skill_release_only`). Your skill reaches those agents with the release
 that ships it.
 
-To try it before then, install into a scratch home. A home without an
+Do not copy an edited skill into an agent's folder by hand. No record names
+such a copy, so no later release replaces it, and every session on the machine
+reads it at once.
+
+To try an edited skill in Claude Code before then, with your own sign-in, link
+it into a throwaway project folder and start Claude Code there with the
+project's settings only:
+
+```sh
+trial="$(mktemp -d)"
+mkdir -p "$trial/.claude/skills"
+ln -s "$PWD/skills/release-notes" "$trial/.claude/skills/release-notes"
+cd "$trial" && claude --setting-sources project
+```
+
+Only that session reads your copy, and saved edits reach it at once. Without
+`--setting-sources project` the installed skill of the same name wins. With it
+the session also runs without your own settings, hooks and other skills.
+Delete the folder when you finish.
+
+Codex reads skills from `.agents/skills` in the folder it is started in, and
+shows both when two have the same name. That way has not been tried here, and
+none is known for Antigravity.
+
+To try the whole set, install into a scratch home. A home without an
 installed release links from the checkout exactly as described above.
 
 ```sh

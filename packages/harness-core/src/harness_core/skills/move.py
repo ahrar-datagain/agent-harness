@@ -15,6 +15,11 @@ A placement keeps its kind: a link stays a link and a copy stays a copy,
 whatever kind the listed home asks for. The move changes where it comes from and
 nothing else.
 
+What no receipt names is somebody's own, and a person decides about it: with
+``take``, for one named skill in one named home. It is the same single exchange,
+with the same way back. What stood there is kept whole, and the placement gets
+the kind its agent needs.
+
 Where things are and where links lead is read from the listing alone
 (`placements.inventory`): the move acts in the folders the listing proved, and
 what a run did is what the listing after it shows.
@@ -38,6 +43,8 @@ from .report import Home
 from .snapshot import Visit
 
 LOCK = "move.lock"
+# Files beside the release's own that are named one by one for a folder somebody wants to give up.
+EXTRA_NAMED = 200
 # How long a run waits for another move or repair before it gives up, having changed nothing.
 LOCK_WAIT_S = 5.0
 
@@ -45,6 +52,8 @@ type Direction = Literal["move", "undo", "close"]
 type Action = Literal[
     "moved",
     "recorded",
+    # Taken without an exchange: a folder nobody recorded that already holds the release's files.
+    "adopted",
     "undone",
     # A move whose placement was replaced: its record and what it held in private go, what is there stays.
     "given_up",
@@ -54,10 +63,43 @@ type Action = Literal[
     "failed",
     "would_move",
     "would_record",
+    "would_adopt",
     "would_undo",
     "would_give_up",
     "would_close",
 ]
+
+
+@dataclass(frozen=True)
+class Found:
+    """What stands where a person wants the release's skill, so that nobody replaces it unseen."""
+
+    kind: Literal["link", "folder"]
+    # Where a link leads, as the listing proved it. None where it was not opened.
+    leads: Path | None = None
+    # Its files against the release's: other text, only there, only in the release.
+    changed: tuple[str, ...] = ()
+    extra: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    # Why its files could not be told one by one, or None.
+    reason: str | None = None
+
+    @property
+    def same(self) -> bool:
+        return self.reason is None and not (self.changed or self.extra or self.missing)
+
+    def to_dict(
+        self, show: Callable[[Path], str], label: Callable[[str], str]
+    ) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "leads": show(self.leads) if self.leads else None,
+            "same": self.same,
+            "changed": [label(name) for name in self.changed],
+            "extra": [label(name) for name in self.extra],
+            "missing": [label(name) for name in self.missing],
+            "reason": self.reason,
+        }
 
 
 @dataclass(frozen=True)
@@ -75,6 +117,10 @@ class Step:
     match_reason: str | None = None
     # True where ``reason`` is about the receipt of the checkout placement.
     of_checkout: bool = False
+    # What stood there, for a placement somebody asked to take.
+    found: Found | None = None
+    # Where a close keeps the folder that the move had replaced.
+    backup: Path | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -136,6 +182,8 @@ class _Facts:
     # A stopped move belongs to the release installed now.
     current: bool
     out: Out | None
+    # Why what stands there could not be kept for a way back, so nobody can take it here.
+    odd: str | None
 
     @classmethod
     def of(
@@ -154,6 +202,13 @@ class _Facts:
             standing(new, None, obj),
             new is not None and new.release_id == pin,
             _way_out(dest, obj is not None, new) if now == "conflict" else None,
+            None
+            if obj is None
+            else "skill_take_type"
+            if obj.mode not in ("link", "copy")
+            else "skill_take_owner"
+            if obj.owner_uid not in (0, os.geteuid())
+            else None,
         )
 
     @classmethod
@@ -167,6 +222,7 @@ class _Facts:
             row.release_record,
             new is not None and new.release_id == pin,
             _way_out(dest, present, new) if row.move == "conflict" else None,
+            "skill_take_type" if row.kind == "other" else None,
         )
 
 
@@ -182,7 +238,7 @@ def _way_out(dest: Destination, present: bool, new: Receipt | None) -> Out:
 
 
 def _decide(
-    direction: Direction, facts: _Facts, *, accept_links: bool
+    direction: Direction, facts: _Facts, *, accept_links: bool, take: bool
 ) -> tuple[bool, str | None] | None:
     """Whether to act on a placement, or why not. None: it is no business of this run."""
     now = facts.now
@@ -202,9 +258,11 @@ def _decide(
             return False, "skill_pending"
         if facts.record == "current":
             return True, None
-        if facts.record == "equal_unproven":
+        if facts.record == "equal_unproven" and not take:
             return (True, None) if accept_links else (False, "skill_move_link")
-        return False, "skill_move_unproven"
+        if facts.odd is not None:
+            return False, facts.odd
+        return (True, None) if take else (False, "skill_move_unproven")
     if now == "none":
         return None
     if direction == "undo":
@@ -229,6 +287,7 @@ class _Run:
         reference: bundle.Reference,
         clock: Clock,
         accept_links: bool,
+        take: str | None,
     ) -> None:
         self.state = state
         self.records = records
@@ -236,6 +295,8 @@ class _Run:
         self.reference = reference
         self.clock = clock
         self.accept_links = accept_links
+        # The kind a taken placement gets: the one its agent needs. None where nothing is taken.
+        self.take = take
         self.pin = reference.release_id if reference.manifest else None
         self.discovery = set(folders)
         self.visit = Visit(clock=clock)
@@ -310,21 +371,144 @@ class _Run:
             old, new = old_dest.read({}), new_dest.read({})
             obj = identify(path)
             facts = _Facts.of(new_dest, obj, old, new, self.pin)
-            decision = _decide(direction, facts, accept_links=self.accept_links)
+            decision = _decide(
+                direction,
+                facts,
+                accept_links=self.accept_links,
+                take=self.take is not None,
+            )
             if decision is None:
                 return None
             go, reason = decision
             if not go:
                 return _step(row, "refused" if reason else "none", reason, facts.now)
+            if direction == "move" and self.taken(facts):
+                found = self.about(row, folder, obj)
+                action = self.accept(old_dest, new_dest, obj, old, name)
+                return replace(_step(row, action, None, facts.now), found=found)
             if direction == "move":
                 return _step(
                     row, self.forward(new_dest, obj, new, name), None, facts.now
                 )
+            backup = None
             if direction == "undo":
                 self.backward(new_dest, new, facts)
             else:
-                self.finish(old_dest, new_dest, obj, old, new, name)
-            return _step(row, _ends(direction, facts), None, facts.now)
+                backup = self.finish(old_dest, new_dest, obj, old, new, name)
+            step = _step(row, _ends(direction, facts), None, facts.now)
+            return replace(step, backup=backup)
+
+    def taken(self, facts: _Facts) -> bool:
+        """True where a person's word stands in for a receipt."""
+        return (
+            self.take is not None and facts.now == "none" and facts.record not in EQUAL
+        )
+
+    def about(self, row: Placement, folder: Path, obj: Identity | None) -> Found:
+        """What stands there, file by file against the release. Reads only.
+
+        A link is followed no further than the listing proved it. ``obj`` is the
+        object under the locks, and the folder read has to be it.
+        """
+        kind: Literal["link", "folder"] = "folder" if row.text is None else "link"
+        base = folder / row.skill
+        if row.text is not None:
+            if row.resolves_to is None or row.match not in ("match", "differs"):
+                return Found(kind, reason=row.reason or "skill_target_foreign")
+            base = row.resolves_to
+        leads = base if kind == "link" else None
+        assert self.reference.manifest is not None
+        rows = {
+            entry.path: entry for entry in self.reference.manifest.skills[row.skill]
+        }
+        limit = tree.allowance(rows) + EXTRA_NAMED
+        changed: list[str] = []
+        try:
+            with tree.directory(base, owned=True) as at:
+                info = os.fstat(at)
+                if (
+                    kind == "folder"
+                    and obj is not None
+                    and (info.st_dev, info.st_ino) != (obj.dev, obj.ino)
+                ):
+                    raise HarnessError("skill_identity_changed")
+                there = tree.inventory(base, limit=limit, at=at)
+                for path, entry in rows.items():
+                    seen = there.get(path)
+                    if seen is not None and (
+                        seen.st_size != entry.bytes
+                        or tree.read(Path(path), seen, digest=True, at=at).hex()
+                        != entry.sha256
+                    ):
+                        changed.append(path)
+        except HarnessError as failure:
+            if failure.code == "skill_identity_changed":
+                raise
+            return Found(kind, leads, reason=failure.code)
+        except OSError:
+            return Found(kind, leads, reason="skill_tree_unreadable")
+        return Found(
+            kind,
+            leads,
+            tuple(changed),
+            tuple(path for path in there if path not in rows),
+            tuple(path for path in rows if path not in there),
+        )
+
+    def accept(
+        self,
+        old_dest: Destination,
+        dest: Destination,
+        obj: Identity | None,
+        old: Receipt | None,
+        name: str,
+    ) -> Action:
+        """Give the place of an object no receipt names to the release, and keep that object whole."""
+        spec = self.reference.manifest
+        if spec is None or obj is None or self.take is None:
+            raise HarnessError("skill_source_invalid")
+        if name not in spec.skills:
+            raise HarnessError("skill_not_shipped")
+        pin = spec.release_id
+        verify = self.still(pin)
+        if (
+            obj.mode == self.take == "copy"
+            and obj.copy_id is not None
+            and self.holds(dest.path, obj, pin, spec.skills[name])
+        ):
+            # Nothing is exchanged, so nothing has to come back: the folder is
+            # the one that was there. A receipt of something gone goes with it.
+            verify()
+            dest.save(Receipt(dest.key, name, obj, pin, 1, None))
+            if old is not None:
+                old_dest.forget()
+            return "adopted"
+        self.exchange(dest, obj, None, self.take, name, verify)
+        return "moved"
+
+    def exchange(
+        self,
+        dest: Destination,
+        obj: Identity,
+        prepared: Receipt | None,
+        mode: str,
+        name: str,
+        verify: Callable[[], None],
+    ) -> None:
+        """The one exchange, and nothing after it: what it displaced stays parked."""
+        spec = self.reference.manifest
+        assert spec is not None
+        install.install(
+            self.placed(dest, mode, spec.release_id, name),
+            obj,
+            prepared,
+            spec,
+            self.visit,
+            self.clock,
+            verify,
+            self.discovery,
+            settle=False,
+        )
 
     def holds(
         self, path: Path, obj: Identity, pin: str, rows: tuple[manifest.Entry, ...]
@@ -370,17 +554,7 @@ class _Run:
             return "recorded"
         # The kind the placement has, or the kind its prepared receipt already names.
         mode = prepared.identity.mode if prepared is not None else obj.mode
-        install.install(
-            self.placed(dest, mode, pin, name),
-            obj,
-            prepared,
-            spec,
-            self.visit,
-            self.clock,
-            verify,
-            self.discovery,
-            settle=False,
-        )
+        self.exchange(dest, obj, prepared, mode, name, verify)
         return "moved"
 
     def backward(self, dest: Destination, new: Receipt | None, facts: _Facts) -> None:
@@ -403,16 +577,18 @@ class _Run:
         old: Receipt | None,
         new: Receipt | None,
         name: str,
-    ) -> None:
+    ) -> Path | None:
+        """End a move for good. Returns where the folder it replaced is kept, if it replaced one."""
         if new is None:
             raise HarnessError("skill_pending_conflict")
+        backup = None
         if new.pending is not None and obj != new.identity:
             # Its place was taken after the close had begun. What is there stays.
-            install.give_up(dest, new)
+            backup = install.give_up(dest, new)
         elif new.pending is not None:
             # By the bundle the receipt names, which a newer release leaves on disk.
             spec = self.spec(new.release_id)
-            install.install(
+            backup = install.install(
                 self.placed(dest, new.identity.mode, new.release_id, name),
                 obj,
                 new,
@@ -425,6 +601,7 @@ class _Run:
         if old is not None:
             # The way back ends here. The folder, its lock and any backup stay.
             old_dest.forget()
+        return backup
 
 
 def _ends(direction: Direction, facts: _Facts) -> Action:
@@ -465,6 +642,9 @@ def _code(failure: OSError | HarnessError) -> str:
 
 def _shows(step: Step, row: Placement | None, pin: str | None) -> bool:
     """True if the listing after a run shows what the step says it did."""
+    if step.action in ("none", "refused", "failed"):
+        # It says for itself what it left undone.
+        return True
     if row is None:
         return False
     if step.action == "given_up":
@@ -475,6 +655,8 @@ def _shows(step: Step, row: Placement | None, pin: str | None) -> bool:
     if step.action in ("moved", "recorded"):
         named = row.release_receipt.release_id if row.release_receipt else None
         return row.move == "open" and row.match == "match" and named == pin
+    if step.action == "adopted":
+        return row.release_record in EQUAL and row.match == "match"
     if step.action == "closed":
         return row.move == "none" and row.release_record in EQUAL
     if step.action == "undone":
@@ -492,6 +674,7 @@ def run(
     direction: Direction,
     names: Collection[str] | None = None,
     accept_links: bool = False,
+    take: bool = False,
     write: bool = True,
     clock: Clock = SYSTEM,
 ) -> Outcome:
@@ -500,7 +683,13 @@ def run(
     Each placement is one transaction under its own locks, so a run that stops
     anywhere leaves every placement in a state the next run continues from.
     Without ``write`` nothing is locked, created or changed.
+
+    ``take`` is for one named skill in one home, and for nothing wider.
     """
+    if take and (
+        direction != "move" or len(homes) != 1 or names is None or len(names) != 1
+    ):
+        raise HarnessError("skill_take_unchosen")
     state, records = state_dir.absolute(), release_state_dir.absolute()
     if direction == "move" and reference.manifest is None:
         raise HarnessError(reference.reason or "skill_source_invalid")
@@ -543,8 +732,16 @@ def run(
             if view.folder is None
         )
         work = _Run(
-            folders.values(), state, records, store, reference, clock, accept_links
+            folders.values(),
+            state,
+            records,
+            store,
+            reference,
+            clock,
+            accept_links,
+            homes[0].mode if take else None,
         )
+        shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
         for row in seen.placements:
             if names is not None and row.skill not in names:
                 continue
@@ -568,14 +765,28 @@ def run(
             except (OSError, HarnessError) as failure:
                 steps.append(_step(row, "failed", _code(failure)))
                 continue
-            decision = _decide(direction, facts, accept_links=accept_links)
+            decision = _decide(direction, facts, accept_links=accept_links, take=take)
             if decision is None:
                 continue
             go, reason = decision
-            if not go:
-                steps.append(_step(row, "refused" if reason else "none", reason))
-            elif direction == "move" and row.match == "not_shipped":
+            if (
+                direction == "move"
+                and (go or facts.now == "none")
+                and row.skill not in shipped
+            ):
+                # Said before anything about its record: no option could move it.
                 steps.append(_step(row, "refused", "skill_not_shipped"))
+            elif not go:
+                steps.append(_step(row, "refused" if reason else "none", reason))
+            elif not write and direction == "move" and work.taken(facts):
+                found = work.about(row, folders[row.home], None)
+                stays = found.kind == "folder" and found.same and work.take == "copy"
+                steps.append(
+                    replace(
+                        _step(row, "would_adopt" if stays else "would_move"),
+                        found=found,
+                    )
+                )
             elif not write:
                 same = row.text is None and row.match == "match"
                 would: Action = (
@@ -591,7 +802,15 @@ def run(
                     step = _step(row, "failed", _code(failure))
                 if step is not None:
                     steps.append(step)
-        done = ("moved", "recorded", "undone", "given_up", "closed", "failed")
+        done = (
+            "moved",
+            "recorded",
+            "adopted",
+            "undone",
+            "given_up",
+            "closed",
+            "failed",
+        )
         if any(step.action in done for step in steps):
             after = listed()
             shown = {(row.home, row.skill): row for row in after.placements}
