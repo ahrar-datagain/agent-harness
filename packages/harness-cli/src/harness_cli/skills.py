@@ -997,6 +997,32 @@ def _recorded(row: placements.Placement, pin: str | None) -> str:
     return words
 
 
+# Why no installed release could be named, one sentence for each reason the
+# installed-release check gives, saying what to look at.
+_NO_RELEASE = {
+    "runtime_unreadable": (
+        "There is no launcher ~/.local/bin/harness, or the runtime it leads to could not be read."
+    ),
+    "unmanaged_launcher": (
+        "The launcher ~/.local/bin/harness does not lead into the harness runtime. "
+        "That is so on a machine that runs the harness from a checkout."
+    ),
+    "installed_revision_unavailable": (
+        "The runtime's release.json names no revision. "
+        "Look at release.json in the runtime folder the launcher leads to."
+    ),
+    "runtime_linked": (
+        "The launcher names the harness runtime, but something on the way there is a link. "
+        "Look at the runtime folder in the harness data folder: "
+        "below the data folder no folder or file may be a link."
+    ),
+    "launcher_not_executable": (
+        "The launcher leads to bin/harness in the harness runtime, but that is not a file you can run. "
+        "Look at its type and mode."
+    ),
+}
+
+
 def _reference(found: bundle.Reference) -> list[str]:
     revision = (found.revision or "")[:12]
     digest = (found.release_id or "")[:12]
@@ -1011,7 +1037,12 @@ def _reference(found: bundle.Reference) -> list[str]:
             f"Compared with {what} (skills digest {digest}, {count} skill{'s' if count != 1 else ''})."
         ]
     if found.state == "no_release":
-        first = f"No installed release was found, so there is nothing to compare with. [{found.reason}]"
+        why = _NO_RELEASE.get(found.reason or "", "")
+        first = (
+            "No installed release was found, so there is nothing to compare with. "
+            + (f"{why} " if why else "")
+            + f"[{found.reason}]"
+        )
     elif found.state == "no_bundle":
         first = f"The installed release {revision} carries no skill bundle, so there is nothing to compare with."
     else:

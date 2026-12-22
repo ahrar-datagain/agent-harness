@@ -202,7 +202,9 @@ def test_inventory_before_any_bundle_exists(
     out, err = capsys.readouterr()
     lines = out.splitlines()
     assert lines[0] == (
-        "No installed release was found, so there is nothing to compare with. [runtime_unreadable]"
+        "No installed release was found, so there is nothing to compare with. "
+        "There is no launcher ~/.local/bin/harness, or the runtime it leads to could not be read. "
+        "[runtime_unreadable]"
     )
     assert lines[1].startswith("Names known only from a release cannot be listed yet.")
     assert lines[2] == "Entries not named: Claude Code 0, Codex 0, Antigravity 0."
@@ -244,6 +246,68 @@ def test_inventory_before_any_bundle_exists(
         ("Codex", "absent", 0),
         ("Antigravity", "absent", 0),
     ]
+
+
+@pytest.mark.parametrize(
+    ("case", "reason", "words"),
+    [
+        (
+            "from_a_checkout",
+            "unmanaged_launcher",
+            "The launcher ~/.local/bin/harness does not lead into the harness runtime. "
+            "That is so on a machine that runs the harness from a checkout.",
+        ),
+        (
+            "no_revision",
+            "installed_revision_unavailable",
+            "The runtime's release.json names no revision. "
+            "Look at release.json in the runtime folder the launcher leads to.",
+        ),
+        (
+            "linked",
+            "runtime_linked",
+            "The launcher names the harness runtime, but something on the way there is a link. "
+            "Look at the runtime folder in the harness data folder: "
+            "below the data folder no folder or file may be a link.",
+        ),
+        (
+            "cannot_run",
+            "launcher_not_executable",
+            "The launcher leads to bin/harness in the harness runtime, but that is not a file you can run. "
+            "Look at its type and mode.",
+        ),
+    ],
+)
+def test_the_listing_says_in_words_why_no_installed_release_was_found(
+    home: Path, capsys: pytest.CaptureFixture[str], case: str, reason: str, words: str
+) -> None:
+    """A reason is never only a code in brackets: each says what to look at."""
+    install(REVISION)
+    config = paths.resolve()
+    prefix = config.data / "runtime" / ("1" * 40)
+    launcher = config.home / ".local/bin/harness"
+    if case == "from_a_checkout":
+        elsewhere = home / "checkout/.venv/bin/harness"
+        elsewhere.parent.mkdir(parents=True)
+        elsewhere.touch(mode=0o700)
+        launcher.unlink()
+        launcher.symlink_to(elsewhere)
+    elif case == "no_revision":
+        files.atomic_write(prefix / "release.json", b"{}")
+    elif case == "linked":
+        (prefix / "bin").rename(config.data / "kept")
+        (prefix / "bin").symlink_to(config.data / "kept")
+    else:
+        (prefix / "bin/harness").chmod(0o600)
+    assert harness_cli.main(["skills", "inventory"]) == 0
+    out, err = capsys.readouterr()
+    assert not err
+    assert out.splitlines()[0] == (
+        f"No installed release was found, so there is nothing to compare with. {words} [{reason}]"
+    )
+    assert harness_cli.main(["skills", "inventory", "--json"]) == 0
+    reference = json.loads(capsys.readouterr().out)["reference"]
+    assert (reference["state"], reference["reason"]) == ("no_release", reason)
 
 
 def test_inventory_against_the_installed_bundle_and_a_candidate(
