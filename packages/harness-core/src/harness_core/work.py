@@ -6256,8 +6256,10 @@ def evaluate_completion_decision(
         # A landing judges the one repository its commit is in. A commit of a repository
         # the item does not touch cannot close it, and that is said before anything is
         # applied: afterwards the commit is on the line and the item still is not closed.
-        own_files = cast(list[str], item.get("files") or [])
-        lies_in = receipts.touched_repos(ws, own_files) if own_files else {}
+        # Where one of the item's paths cannot be placed, nothing is known and nothing said.
+        lies_in = receipts.repos_of_every_path(
+            ws, cast(list[str], item.get("files") or [])
+        )
         if lies_in and eff_repo not in lies_in:
             reasons.append(
                 f"landing_repository_unrelated: this item's files lie in"

@@ -2433,6 +2433,81 @@ def test_a_landing_is_refused_before_it_applies_where_its_commit_cannot_close_th
         assert not [r for r in asked["reasons"] if "landing_repository" in r]
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        ["old_api/a.txt", "web/b.txt"],
+        ["a.txt", "web/b.txt"],
+        ["api/later", "web/b.txt"],
+        [".", "web/b.txt"],
+    ],
+    ids=["a renamed repository", "a bare path", "an empty folder", "the whole folder"],
+)
+def test_a_landing_is_not_refused_where_a_path_of_the_item_cannot_be_placed(
+    cfg: paths.HarnessPaths, group: Path, stored: list[str]
+) -> None:
+    _second_member(group)
+    _a_branch_to_land(group)
+    (group / "api/later").mkdir()
+    wid = work.start_work(cfg, group, WRITER, title="Older", offline=True)["item"]["id"]
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET files_json = ? WHERE id = ?",
+            (json.dumps(stored), wid),
+        )
+    # One path lies in the other repository. Where the first one lies is not known, or
+    # it is the one being landed: nothing says that this commit cannot close the item.
+    asked = land.land_branch(
+        cfg, group, WRITER, "feat", into_ref="main", repo_rel="api", work_id=wid
+    )
+    assert not [r for r in asked["reasons"] if "landing_repository" in r]
+    assert asked["verdict"] == "READY", asked["reasons"]
+
+
+def test_where_an_items_paths_lie_is_looked_up_once_however_many_there_are(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _second_member(group)
+    tree = receipts.git_tree_sha_for_commit(group / "api")
+    assert tree
+    find: Any = radar.discover_repos
+    run: Any = subprocess.run
+
+    def looks(files: list[str]) -> tuple[int, int]:
+        wid = work.start_work(
+            cfg, group, WRITER, title=f"Of {len(files)}", offline=True, raw_files=files
+        )["item"]["id"]
+        found: list[int] = []
+        ran: list[int] = []
+
+        def counted_find(*given: Any, **named: Any) -> Any:
+            found.append(1)
+            return find(*given, **named)
+
+        def counted_run(*given: Any, **named: Any) -> Any:
+            ran.append(1)
+            return run(*given, **named)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(radar, "discover_repos", counted_find)
+            patch.setattr(subprocess, "run", counted_run)
+            refused = _decide(
+                cfg,
+                group,
+                wid,
+                int(time.time()),
+                expected_repo="api",
+                expected_tree_sha=tree,
+            )
+        assert "landing_repository_unrelated" in refused["reasons"][0]
+        return len(found), len(ran)
+
+    one = looks(["web/b.txt"])
+    many = looks([f"web/new-{n}.txt" for n in range(1000)])
+    assert many == one
+    print("looks for repositories and commands run at 1 and 1,000 paths:", one)
+
+
 @pytest.mark.parametrize("as_json", [False, True])
 def test_a_landing_whose_item_cannot_be_closed_afterwards_says_first_that_the_commit_is_applied(
     cfg: paths.HarnessPaths,

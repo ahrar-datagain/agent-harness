@@ -841,6 +841,30 @@ def touched_repos(workspace: Path, raw_paths: Sequence[str] = ()) -> dict[str, P
     return {canonical_repo_key(repo, ws): repo for repo in _touched(ws, raw_paths)}
 
 
+def repos_of_every_path(
+    workspace: Path, raw_paths: Sequence[str]
+) -> dict[str, Path] | None:
+    """The repository each of these paths lies in, by key, or None where that is not known of every one.
+
+    `touched_repos` leaves out a path no repository was found for, such as one of a
+    repository renamed since. A caller that concludes something from where the paths do
+    not lie asks here. A folder that holds a repository lies in no single one. It looks
+    for the repositories once, reads no file and asks Git nothing.
+    """
+    ws = workspace.resolve()
+    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
+    owners: set[Path] = set()
+    for raw in raw_paths:
+        full = (ws / raw).resolve(strict=False)
+        owner = next((repo for repo in repos if full.is_relative_to(repo)), None)
+        if owner is None or any(
+            repo != owner and repo.is_relative_to(full) for repo in repos
+        ):
+            return None
+        owners.add(owner)
+    return {canonical_repo_key(repo, ws): repo for repo in owners}
+
+
 def workspace_live_repo_trees(
     workspace: Path,
     raw_paths: Sequence[str] = (),
