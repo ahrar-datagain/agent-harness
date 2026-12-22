@@ -885,9 +885,10 @@ def test_failed_sync_statement_counts(
     assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (68, 57, 59, 57)
 
 
-def test_ready_requires_current_stop_rules(
-    ledger: Path, monkeypatch: pytest.MonkeyPatch
+def test_stop_rules_gate_applies_only_to_read_evidence(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    import harness_cli
     from harness_core import selection
     from harness_core.errors import HarnessError
 
@@ -899,31 +900,26 @@ def test_ready_requires_current_stop_rules(
     with pytest.raises(HarnessError, match="selection_missing"):
         selection.handback("t", clean=True, kind="writer")
 
-    # Populate a store, then strip stop_rules to simulate the pre-a1c4faf schema.
+    # Populate a store, then strip stop_rules to simulate the pre-a1c4faf schema
+    # with pending=0. Only read_evidence (which shows stop counts) refuses.
     assert not selection.sync()["more"]
     with closing(sqlite3.connect(selection.db_path())) as db:
         db.execute("ALTER TABLE state DROP COLUMN stop_rules")
         db.commit()
 
-    for call in (
-        lambda: selection.read_evidence("writer"),
-        lambda: selection.report(),
-        lambda: selection.choice("t", kind="writer", recommended="local/chosen"),
-        lambda: selection.handback("t", clean=True, kind="writer"),
-        lambda: selection.outcome("t", verdict="helpful", cause="model"),
-        lambda: selection.read_unit_runs({"t"}, set()),
-    ):
-        with pytest.raises(HarnessError, match="selection_sync_pending"):
-            call()
+    with pytest.raises(HarnessError, match="selection_sync_pending"):
+        selection.read_evidence("writer")
+    assert selection.report()["source"] == "ok"
+    assert selection.choice("t", kind="writer", recommended="local/chosen") == "r"
+    assert selection.handback("t", clean=True, kind="writer") == "r"
+    assert selection.outcome("t", verdict="helpful", cause="model") == "r"
+    assert selection.read_unit_runs({"t"}, set())[3] == []
 
-    # After sync, stop_rules matches and every caller succeeds.
+    # After sync, stop_rules matches and read_evidence succeeds.
     assert not selection.sync()["more"]
     assert selection.read_evidence("writer") is not None
-    assert selection.report()["source"] == "ok"
-    assert selection.handback("t", clean=True, kind="writer") == "r"
 
-    # A stale or pending:<rules> marker with pending=0 (e.g. code-set change or
-    # older build clearing pending) also refuses until synced.
+    # A pending:<rules> marker with pending=0 still refuses read_evidence only.
     with closing(sqlite3.connect(selection.db_path())) as db:
         db.execute(
             "UPDATE state SET pending=0, stop_rules=?",
@@ -932,5 +928,38 @@ def test_ready_requires_current_stop_rules(
         db.commit()
     with pytest.raises(HarnessError, match="selection_sync_pending"):
         selection.read_evidence("writer")
+    assert selection.report()["source"] == "ok"
     assert not selection.sync()["more"]
     assert selection.read_evidence("writer") is not None
+
+    # A truly pending refresh (pending=1) still refuses report/handback with the sync hint.
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("UPDATE state SET pending=1")
+        db.commit()
+    assert harness_cli.main(["roster", "report"]) == 1
+    out = capsys.readouterr().out
+    assert "selection_sync_pending" in out and "Run harness roster sync." in out
+    assert (
+        harness_cli.main(
+            ["roster", "handback", "r", "--clean", "yes", "--kind", "writer"]
+        )
+        == 1
+    )
+    out = capsys.readouterr().out
+    assert "selection_sync_pending" in out and "Run harness roster sync." in out
+
+    # Replaced T3 store on an un-rechecked store: sync fails, report and stored
+    # handback still work, and read_evidence still refuses.
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("UPDATE state SET pending=0")
+        db.execute("ALTER TABLE state DROP COLUMN stop_rules")
+        db.commit()
+    replacement = ledger.with_name("statev2.new")
+    replacement.write_bytes(ledger.read_bytes())
+    replacement.replace(ledger)
+    with pytest.raises(HarnessError, match="t3_run_source_changed"):
+        selection.sync()
+    assert selection.report()["source"] == "ok"
+    assert selection.handback("r", clean=False, kind="writer") == "r"
+    with pytest.raises(HarnessError, match="selection_sync_pending"):
+        selection.read_evidence("writer")

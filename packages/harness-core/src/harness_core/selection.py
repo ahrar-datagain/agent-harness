@@ -338,12 +338,7 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
 
 def _ready(db: sqlite3.Connection) -> sqlite3.Row:
     state = db.execute("SELECT * FROM state").fetchone()
-    if (
-        state is None
-        or state["pending"]
-        or "stop_rules" not in state.keys()
-        or state["stop_rules"] != t3_runs.stop_rules_version()
-    ):
+    if state is None or state["pending"]:
         raise HarnessError("selection_sync_pending")
     return state
 
@@ -357,7 +352,12 @@ def read_evidence(
     end = now.timestamp() if now else now_seconds()
     try:
         with _store() as db:
-            _ready(db)
+            state = _ready(db)
+            if (
+                "stop_rules" not in state.keys()
+                or state["stop_rules"] != t3_runs.stop_rules_version()
+            ):
+                raise HarnessError("selection_sync_pending")
             result: dict[tuple[str, str], dict[str, int]] = {}
             rows = db.execute(
                 f"""WITH samples AS (

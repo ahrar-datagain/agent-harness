@@ -788,7 +788,7 @@ def test_advise_prints_synced_cyber_policy_stops_and_waits_for_recheck(
     assert "content_filter 3/5" in done_text
 
 
-def test_unrechecked_store_refuses_advise_report_and_handback_until_synced(
+def test_unrechecked_store_refuses_advise_while_report_and_handback_work(
     review_catalog: Path,
     local: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -872,7 +872,7 @@ def test_unrechecked_store_refuses_advise_report_and_handback_until_synced(
             db.execute("ALTER TABLE state DROP COLUMN stop_rules")
         db.commit()
 
-    # Before sync: advise must not print content_filter 0/5; report & handback refuse.
+    # Before sync: advise refuses to show stop counts; handback and report work.
     before_advise = run(capsys, "advise", "--kind", "review")
     assert before_advise["local_evidence"] == "not available"
     assert any(
@@ -889,30 +889,25 @@ def test_unrechecked_store_refuses_advise_report_and_handback_until_synced(
         and "content_filter" not in advise_before_text
     )
 
-    assert harness_cli.main(["roster", "report"]) == 1
-    report_before_text = capsys.readouterr().out
-    assert (
-        "selection_sync_pending" in report_before_text
-        and "Run harness roster sync." in report_before_text
-    )
-
     assert (
         harness_cli.main(
             ["roster", "handback", "t", "--clean", "yes", "--kind", "review"]
         )
-        == 1
+        == 0
     )
-    handback_before_text = capsys.readouterr().out
+    assert "Recorded for run ok5" in capsys.readouterr().out
+
+    assert harness_cli.main(["roster", "report"]) == 0
+    report_before_text = capsys.readouterr().out
     assert (
-        "selection_sync_pending" in handback_before_text
-        and "Run harness roster sync." in handback_before_text
+        "codex/gpt-astra" in report_before_text
+        and "first clean 1/1" in report_before_text
     )
 
-    # Run the printed command through the real CLI.
+    # Run the printed command through the real CLI: advise now prints content_filter 3/5.
     assert harness_cli.main(["roster", "sync"]) == 0
     capsys.readouterr()
 
-    # After sync: advise prints content_filter 3/5; handback and report succeed.
     after_advise = run(capsys, "advise", "--kind", "review")
     assert after_advise["local_evidence"] == "available"
     codex = next(
@@ -926,17 +921,37 @@ def test_unrechecked_store_refuses_advise_report_and_handback_until_synced(
         assert harness_cli.main(["roster", "advise", "--kind", "review"]) == 0
     assert "content_filter 3/5" in capsys.readouterr().out
 
+    # Replace the T3 store (new inode) on an un-rechecked store: sync fails,
+    # report and stored-run handback still work, and advise still shows no count.
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("ALTER TABLE state DROP COLUMN stop_rules")
+        db.commit()
+    replacement = host.with_name("statev2.new")
+    replacement.write_bytes(host.read_bytes())
+    replacement.replace(host)
+
+    assert harness_cli.main(["roster", "sync"]) == 1
+    assert "t3_run_source_changed" in capsys.readouterr().out
+
     assert (
         harness_cli.main(
-            ["roster", "handback", "t", "--clean", "yes", "--kind", "review"]
+            ["roster", "handback", "ok4", "--clean", "no", "--kind", "review"]
         )
         == 0
     )
-    assert "Recorded for run ok5" in capsys.readouterr().out
+    assert "Recorded for run ok4" in capsys.readouterr().out
 
     assert harness_cli.main(["roster", "report"]) == 0
-    report_after_text = capsys.readouterr().out
+    report_replaced_text = capsys.readouterr().out
     assert (
-        "codex/gpt-astra" in report_after_text
-        and "first clean 1/1" in report_after_text
+        "codex/gpt-astra" in report_replaced_text
+        and "first clean 1/2" in report_replaced_text
     )
+
+    replaced_advise = run(capsys, "advise", "--kind", "review")
+    assert replaced_advise["local_evidence"] == "not available"
+    assert all(c["local_evidence"] is None for c in replaced_advise["candidates"])
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=NOW)):
+        assert harness_cli.main(["roster", "advise", "--kind", "review"]) == 0
+    replaced_text = capsys.readouterr().out
+    assert "sync pending" in replaced_text and "content_filter" not in replaced_text

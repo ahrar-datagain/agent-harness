@@ -8,7 +8,8 @@ When the harness adds a known stop code, `sync` also rechecks stored failed
 runs marked `other` in bounded pages until drained. If an older build runs
 `sync` on the same store after a newer build finishes, running `harness roster
 sync` again with the newer build repairs what the older build put back to
-`other`.
+`other` among the newest 1,000 runs and completions from the last 24 hours.
+Older runs stay `other` until the set of stop codes changes again.
 If the host database is replaced, use a separate harness state directory.
 There is no background job. Advice reads only committed evidence.
 
