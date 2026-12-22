@@ -331,12 +331,20 @@ def test_output_paths_are_local_and_bounded(repo: Path) -> None:
         "    for number in range(7):\n"
         "        Path(f'result-{number}').touch()\n"
     )
+    # Keep the emitting test itself on the tree. Only its outputs move.
+    git(repo, "commit", "-qm", "emitter", "--", test.name)
     result = _verify(repo)
     assert result["ok"] and not result["cached"]
     note = result["steps"][-1]["reuse_error"]
     assert "7" in note and "result-0" in note and "result-6" not in note
     assert str(repo) not in note
-    assert "result-0" not in str(result["receipt"])
+    proof = result["receipt"]["proof_plan"]
+    assert proof["scope"] == "moved" and proof["path_count"] == 7
+    assert proof["paths"] == ["result-0", "result-1", "result-2"]
+    assert "result-0" not in str(result["receipt"]["steps"])
+    assert verify.proof_refusals(repo, [(result["receipt"], True)]) == {
+        (result["receipt_id"], True): "proof_surroundings_local"
+    }
     from harness_core import telemetry
 
     with telemetry.open_db(paths.resolve(), write=False) as db:
@@ -359,7 +367,8 @@ def test_linked_parent_preserves_local_cache(repo: Path) -> None:
     assert again["cached"] and again["receipt_id"] == first["receipt_id"]
 
 
-def test_branch_proof_names_the_dirty_landing_checkout(repo: Path) -> None:
+@pytest.mark.parametrize("staged", [False, True])
+def test_branch_proof_ignores_later_landing_edits(repo: Path, staged: bool) -> None:
     from harness_core import land
 
     git(repo, "switch", "-qc", "source")
@@ -382,13 +391,21 @@ def test_branch_proof_names_the_dirty_landing_checkout(repo: Path) -> None:
     assert preview()["receipt"]["receipt_id"] == source["receipt_id"]
     doc = repo / "note.md"
     doc.write_text("outside selection\n")
+    if staged:
+        git(repo, "add", "--", doc.name)
+    assert _branch(repo, source["receipt"]) is None
+    ready = preview()
+    assert (
+        ready["verdict"] == "READY"
+        and ready["receipt"]["receipt_id"] == source["receipt_id"]
+    )
+    assert ready["receipt"]["portable_proof"] and not ready["receipt"]["cached"]
+    assert not git(repo, "status", "--porcelain").strip().endswith(b"service.py")
+    with receipts.open_db(paths.resolve(), repo, write=True) as db:
+        db.execute("UPDATE receipts SET created_at=created_at-7200")
     blocked = preview()
     assert blocked["verdict"] == "BLOCKED" and not blocked["receipt"]
-    reason = " ".join(blocked["reasons"])
-    assert "landing checkout" in reason and str(repo) in reason
-    assert "again on the source checkout" not in reason
-    doc.write_text("before\n")
-    assert preview()["receipt"]["receipt_id"] == source["receipt_id"]
+    assert "source checkout" in " ".join(blocked["reasons"])
 
 
 def test_plain_and_git_steps_get_their_own_input_notes(repo: Path) -> None:

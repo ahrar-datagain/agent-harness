@@ -1068,17 +1068,20 @@ def land_branch(
                 targets_hash=expected_targets_hash,
                 require_tests=True,
             )
+            if cached_receipt is None:
+                cached_receipt = receipts.source_proof(
+                    config,
+                    ws,
+                    repo=repo_key,
+                    tree_sha=source_tree_sha,
+                    targets_hash=expected_targets_hash,
+                )
         if cached_receipt is None:
-            remedy = (
-                f"The landing checkout {str(repo)!r} has uncommitted changes. "
-                "Review those changes and retry from a clean landing checkout."
-                if _root_dirty(state)
-                else "Run verification again on the source checkout without changes outside those paths."
-            )
             missing_tests_error = (
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
                 f"with executed tests covering {len(changed_files)} changed file(s) for "
-                f"{source_label} ({source_sha[:12]}). {remedy}"
+                f"{source_label} ({source_sha[:12]}). Verify these paths in the source checkout "
+                "with harness verify --no-cache, then retry."
             )
 
     if work_id.strip() and cached_receipt:
@@ -1092,6 +1095,10 @@ def land_branch(
     )
     consult_target, advice = consult.reviewer_suggestion(ws, actor, prefixed_changed)
     warnings: list[str] = [advice] if advice else []
+    if cached_receipt and cached_receipt.get("local_surroundings"):
+        warnings.append(
+            "The source tests ran with uncommitted files or incomplete information about them."
+        )
     for env, profile in workspace_policy.landing_profiles(ws).items():
         if profile.repos.get(repo_key) == ():
             warnings.append(
@@ -1479,7 +1486,11 @@ def land_branch(
             "sensors": len(sensor_findings),
             "receipt_hit": bool(
                 (verify_report and verify_report.get("cached"))
-                or (verify_report is None and cached_receipt is not None)
+                or (
+                    verify_report is None
+                    and cached_receipt is not None
+                    and not cached_receipt.get("portable_proof")
+                )
             ),
         },
     )
@@ -1518,8 +1529,11 @@ def land_branch(
                 "run_tests": cached_receipt["run_tests"],
                 "verified_at": cached_receipt["created_at"],
                 "cached": bool(
-                    verify_report.get("cached", True) if verify_report else True
+                    verify_report.get("cached")
+                    if verify_report
+                    else not cached_receipt.get("portable_proof")
                 ),
+                "portable_proof": bool(cached_receipt.get("portable_proof")),
             }
             if cached_receipt is not None
             else None

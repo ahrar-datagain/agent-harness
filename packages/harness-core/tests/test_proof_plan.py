@@ -1,0 +1,546 @@
+"""Portable proof checks use the recorded Git tree and the effective policy."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_core import paths, radar, receipts, verify, verify_policy, work
+from harness_core.leak.repository import git
+
+
+def _init(root: Path) -> None:
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "Fixture")
+    git(root, "config", "user.email", "test@example.org")
+    (root / ".git/info/exclude").write_text(".venv\n")
+    (root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (root / "pytest.ini").touch()
+    (root / "service.py").write_text("value = 1\n")
+    (root / "test_service.py").write_text(
+        "import service\n\n\ndef test_contract():\n    assert service.value == 1\n"
+    )
+    (root / "other.py").write_text("def test_other():\n    pass\n")
+    git(root, "add", "--", "service.py", "test_service.py", "pytest.ini", "other.py")
+    git(root, "commit", "-qm", "base")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    folder = tmp_path / "repo"
+    _init(folder)
+    return folder
+
+
+def _run(ws: Path, *targets: str) -> dict[str, Any]:
+    result = verify.verify_changed(
+        paths.resolve(),
+        ws,
+        radar.current_actor(),
+        targets or ["service.py"],
+        use_cache=False,
+        retry_flaky=False,
+        whole_tree=True,
+    )
+    assert result["ok"] and result["receipt"]["run_tests"], result["steps"]
+    return result["receipt"]
+
+
+def _reason(ws: Path, row: dict[str, Any], need: bool = True) -> str:
+    return verify.proof_refusals(ws, [(row, need)])[(row["receipt_id"], need)]
+
+
+def test_precommit_proof_survives_relocation_and_later_edits(repo: Path) -> None:
+    source = repo / "service.py"
+    source.write_text("value = 1  # change\n")
+    row = _run(repo)
+    git(repo, "commit", "-qm", "verified", "--", source.name)
+    assert git(repo, "rev-parse", "HEAD^{tree}").decode().strip() == row["tree_sha"]
+    assert _reason(repo, row) == ""
+    other = repo.parent / "moved" / repo.name
+    other.parent.mkdir()
+    repo.rename(other)
+    (other / ".venv").unlink()
+    assert not verify.matches_receipt(other, row)
+    assert _reason(other, row) == ""
+    (other / "test_service.py").write_text("raise AssertionError\n")
+    (other / "pytest.ini").unlink()
+    git(other, "commit", "-qm", "later", "--", "test_service.py", "pytest.ini")
+    assert _reason(other, row) == ""
+    assert str(repo) not in json.dumps(row["proof_plan"])
+    assert "test_plan_changed" != _reason(other, dict(row, tree_sha="0" * 40))
+    assert _reason(other, dict(row, tree_sha="0" * 40)) == "proof_inputs_unbound"
+
+
+def test_relevant_policy_and_command_only(repo: Path) -> None:
+    row = _run(repo)
+    policy = repo / ".harness.toml"
+    policy.write_text('[verify.mappings]\n"elsewhere.py" = ["other.py"]\n')
+    assert _reason(repo, row) == ""
+    policy.write_text('[verify.mappings]\n"service.py" = ["other.py"]\n')
+    assert _reason(repo, row) == "test_plan_changed"
+    policy.write_text(
+        '[verify.commands."."]\npytest = [".venv/bin/python", "-m", "pytest", "-x"]\n'
+    )
+    assert _reason(repo, row) == "test_plan_changed"
+
+
+@pytest.mark.parametrize("filename", ["test_service.py", "conftest.py", "pytest.ini"])
+def test_unlisted_input_cannot_be_restored_into_proof(
+    repo: Path, filename: str
+) -> None:
+    path = repo / filename
+    original = path.read_bytes() if path.exists() else None
+    path.write_text("# changed during verification\n" + (original or b"").decode())
+    row = _run(repo)
+    if original is not None:
+        path.write_bytes(original)
+    else:
+        path.unlink()
+    assert git(repo, "status", "--porcelain") == b""
+    assert row["tree_sha"] == git(repo, "rev-parse", "HEAD^{tree}").decode().strip()
+    assert _reason(repo, row) == "proof_inputs_unbound"
+    assert row["proof_plan"]["reason"] == "mismatch"
+    assert row["proof_plan"]["paths"] == [filename]
+
+
+def test_uncertain_or_incomplete_evidence_never_upgrades(repo: Path) -> None:
+    row = _run(repo)
+    assert _reason(repo, row) == ""
+    invalid: list[dict[str, Any] | None] = [
+        None,
+        {},
+        {"version": 1, "members": []},
+        {"version": 999},
+    ]
+    for plan in invalid:
+        assert _reason(repo, dict(row, proof_plan=plan)) == "proof_inputs_unbound"
+    assert (
+        _reason(repo, dict(row, proof_legacy=True, proof_plan=None))
+        == "proof_inputs_unbound"
+    )
+    row["steps"][-1]["execution"]["attempts"][-1]["complete"] = False
+    assert _reason(repo, row) == "no_executed_tests"
+
+
+def test_member_vector_and_node_loader(repo: Path) -> None:
+    web = repo.parent / "web"
+    _init(web)
+    (web / "package.json").write_text('{"scripts":{"test":"node --test"}}')
+    (web / "widget.mjs").write_text("export const value = 2;")
+    (web / "widget.test.mjs").write_text(
+        'import test from "node:test"; import {strictEqual} from "node:assert";'
+        'import {value} from "./widget.mjs"; test("value",()=>strictEqual(value,2));'
+    )
+    git(web, "add", "--", "widget.mjs", "widget.test.mjs", "package.json")
+    git(web, "commit", "-qm", "web")
+    ws = repo.parent
+    row = _run(ws, "repo/service.py", "web/widget.mjs")
+    assert _reason(ws, row) == ""
+    (web / "package.json").unlink()
+    assert _reason(ws, row) == ""
+    (ws / ".harness.toml").write_text(
+        '[verify.commands.web]\nnode = ["node", "--test", "--test-concurrency=1"]\n'
+    )
+    assert _reason(ws, row) == "test_plan_changed"
+    (ws / ".harness.toml").unlink()
+    web.rename(ws / "different")
+    assert _reason(ws, row) == "proof_inputs_unbound"
+
+
+def test_object_reads_batched_for_distinct_proofs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tests = [f"test_batch_{i}.py" for i in range(1000)]
+    for name in tests:
+        os.link(repo / "test_service.py", repo / name)
+    git(repo, "add", "--", *tests)
+    git(repo, "commit", "-qm", "tests")
+    one = _run(repo, tests[0])
+    many = _run(repo, *tests)
+    start = subprocess.Popen
+    commands: list[str] = []
+    reads: list[int] = []
+    load = verify_policy.load
+
+    def track(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        commands.append("cat-file" if "cat-file" in cmd else "other")
+        return start(cmd, *args, **kwargs)
+
+    def settings(ws: Path):
+        reads.append(1)
+        return load(ws)
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("the matcher must not query SQLite")
+
+    monkeypatch.setattr(verify_policy, "load", settings)
+    monkeypatch.setattr(subprocess, "Popen", track)
+    monkeypatch.setattr(sqlite3, "connect", forbidden)
+    for count, record in ((1, one), (1, many), (1000, one)):
+        commands.clear()
+        reads.clear()
+        asks = [(dict(record, receipt_id=f"sample-{n}"), True) for n in range(count)]
+        results = verify.proof_refusals(repo, asks)
+        assert len(results) == count and set(results.values()) == {""}
+        assert reads == [1] and commands == ["cat-file"]
+        print("proof batch", count, len(record["targets"]), commands)
+
+
+def _direct(repo: Path) -> dict[str, Any]:
+    return receipts.save_receipt(
+        paths.resolve(),
+        repo,
+        radar.current_actor(),
+        fingerprint=receipts.compute_tree_fingerprint(repo, ["service.py"]),
+        targets=["service.py"],
+        ok=True,
+        run_tests=True,
+        duration_ms=1,
+        sensor_findings=[],
+        steps=[{"name": "pytest-mapped", "ok": True}],
+    )
+
+
+def test_new_writes_are_never_legacy(repo: Path) -> None:
+    row = _direct(repo)
+    assert row["proof_plan"]["reason"] == "unknown"
+    assert not row["proof_legacy"]
+    assert _reason(repo, row) == "proof_inputs_unbound"
+    row = _run(repo)
+    cfg = paths.resolve()
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET proof_plan_json=NULL WHERE receipt_id=?",
+            (row["receipt_id"],),
+        )
+    changed = receipts.get_receipt(cfg, repo, row["receipt_id"])
+    assert changed and not changed["proof_legacy"]
+    assert _reason(repo, changed) == "proof_inputs_unbound"
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute("UPDATE receipts SET proof_plan_json='not-json'")
+    changed = receipts.get_receipt(cfg, repo, row["receipt_id"])
+    assert changed and _reason(repo, changed) == "proof_inputs_unbound"
+
+
+def test_pin_is_atomic_with_older_client_open(repo: Path) -> None:
+    cfg = paths.resolve()
+    rid = _direct(repo)["receipt_id"]
+    # Recreate an older schema with a passing pre-plan step.
+    db = sqlite3.connect(receipts.db_path(cfg, repo), isolation_level=None)
+
+    def columns() -> list[str]:
+        return [r[1] for r in db.execute("PRAGMA table_info(receipts)")]
+
+    try:
+        if "proof_plan_json" in columns():
+            db.execute("ALTER TABLE receipts DROP COLUMN proof_plan_json")
+        initial = receipts.get_receipt(cfg, repo, rid)
+        assert initial and initial["proof_legacy"]
+        assert _reason(repo, initial) == "proof_identity_missing"
+        assert "proof_plan_json" not in columns()
+        # Terminate the upgrading process between the schema change and the pin.
+        program = """
+import os,sqlite3,sys
+from pathlib import Path
+from harness_core import paths, receipts
+connect=sqlite3.connect
+def trace(statement):
+    if 'UPDATE receipts SET proof_plan_json' in statement:
+        os._exit(73)
+def observed(*args, **kwargs):
+    db=connect(*args, **kwargs)
+    db.set_trace_callback(trace)
+    return db
+sqlite3.connect=observed
+with receipts.open_db(paths.resolve(),Path(sys.argv[1]),write=True):
+    pass
+"""
+        child = subprocess.run(
+            [sys.executable, "-IB", "-c", program, str(repo)],
+            capture_output=True,
+            timeout=30,
+        )
+        assert child.returncode == 73, child.stderr
+        assert "proof_plan_json" not in columns()
+        with receipts.open_db(cfg, repo, write=True):
+            pass
+        assert "proof_plan_json" in columns()
+        pinned = receipts.get_receipt(cfg, repo, rid)
+        assert pinned and pinned["proof_legacy"] and pinned["proof_plan"] is None
+        assert _reason(repo, pinned) == "proof_identity_missing"
+        db.execute("DELETE FROM receipts")
+        db.execute(
+            """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,
+            policy_hash,run_tests,ok,steps_json,created_at)
+            VALUES('old-client','repo','t','x','f','p',1,1,?,1)""",
+            (json.dumps([{"name": "pytest-mapped", "ok": True}]),),
+        )
+        later = receipts.get_receipt(cfg, repo, "old-client")
+        assert later and not later["proof_legacy"]
+        assert _reason(repo, later) == "proof_legacy_after_upgrade"
+        db.execute(
+            "UPDATE receipts SET proof_plan_json=json_object('legacy_receipt',?)",
+            (rid,),
+        )
+        forged = receipts.get_receipt(cfg, repo, "old-client")
+        assert forged and _reason(repo, forged) == "proof_inputs_unbound"
+    finally:
+        db.close()
+
+
+def test_legacy_predicate_requires_both_the_pin_and_historical_shape(
+    repo: Path,
+) -> None:
+    step: dict[str, Any] = dict(
+        name="pytest-mapped",
+        repo="api",
+        ok=True,
+        duration_ms=5,
+        command=["/example/.venv/bin/pytest", "-q", "test_a.py"],
+    )
+    row = dict(
+        receipt_id="old",
+        ok=True,
+        run_tests=True,
+        steps=[step],
+        proof_legacy=True,
+        proof_plan=None,
+    )
+    assert _reason(repo, row) == "proof_identity_missing"
+    assert _reason(repo, row, False) == "proof_identity_missing"
+    assert _reason(repo, dict(row, steps=[])) == "no_executed_tests"
+    assert _reason(repo, dict(row, run_tests=False)) == "no_executed_tests"
+    assert _reason(repo, dict(row, proof_legacy=False)) == "proof_legacy_after_upgrade"
+    markers: list[dict[str, Any]] = [
+        {"plan_hash": "mapped-v2:tree:abc"},
+        {"execution": {}},
+        {"input_note": "plain"},
+        {"reuse_error": "moved"},
+    ]
+    for marker in markers:
+        assert _reason(repo, dict(row, steps=[step | marker])) == "proof_inputs_unbound"
+
+
+def test_local_sample_is_bounded_and_stays_out_of_usage(repo: Path) -> None:
+    from harness_core import telemetry
+
+    for number in range(7):
+        (repo / f"outside-{number}").touch()
+    row = _run(repo)
+    plan = row["proof_plan"]
+    assert plan["scope"] == "local" and plan["path_count"] == 7
+    assert _reason(repo, row) == "proof_surroundings_local"
+    assert plan["paths"] == ["outside-0", "outside-1", "outside-2"]
+    assert "outside-3" not in str(plan)
+    with telemetry.open_db(paths.resolve()) as db:
+        assert db is not None
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM events WHERE meta LIKE '%outside-0%'"
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_isolation_is_a_portable_requirement(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class Private(verify_policy.VerifyPolicy):
+        isolate_tests: bool = True
+
+    row = _run(repo)
+    current = verify_policy.load(repo)
+    private = Private(current.test_idle_seconds, current.mappings, current.commands)
+
+    def policy(_: Path) -> verify_policy.VerifyPolicy:
+        return private
+
+    monkeypatch.setattr(verify_policy, "load", policy)
+    assert _reason(repo, row) == "test_plan_changed"
+
+
+def test_missing_tree_never_borrows_a_live_selection(repo: Path) -> None:
+    row = _run(repo)
+    absent = "d" * 40
+    row["proof_plan"]["members"][0]["tree"] = absent
+    assert _reason(repo, dict(row, tree_sha=absent)) == "proof_inputs_unbound"
+
+
+def test_outward_projections_omit_local_samples(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import handoff, telemetry, watchdog
+
+    cfg = paths.resolve()
+    actor = radar.current_actor()
+    item = work.start_work(
+        cfg, repo, actor, title="Scope", raw_files=["service.py"], offline=True
+    )["item"]
+    name = "private-local-sentinel.md"
+    (repo / name).write_text("extra\n")
+    row = verify.verify_changed(cfg, repo, actor, ["service.py"], use_cache=False)[
+        "receipt"
+    ]
+    assert row["proof_plan"]["paths"] == [name]
+    assert _reason(repo, row) == "proof_surroundings_local"
+    submitted = work.submit_work(cfg, repo, actor, work_id=item["id"])
+    assert submitted["ok"] and submitted["queued_sync"]
+    with work.open_db(cfg, repo) as db:
+        assert db is not None
+        payload = db.execute(
+            "SELECT pending_sync_json FROM work_items WHERE id=?", (item["id"],)
+        ).fetchone()[0]
+        assert row["receipt_id"] in payload and name not in payload
+        comment = next(
+            op["body"] for op in json.loads(payload) if op["op"] == "comment"
+        )
+        assert row["receipt_id"] in comment and name not in comment
+    # Keep the proof in the local database, but remove the file itself so a
+    # live inventory cannot independently supply its name to the packet.
+    (repo / name).unlink()
+    state = handoff.collect_state(cfg, repo, actor, full=True)
+    state["draft"] = True
+    packet = handoff.render(state, handoff.safe_point(state), None)
+    assert row["receipt_id"] in packet and name not in packet
+    watchdog.command_result(cfg, repo, actor, "verify", {"ok": True, "receipt": row})
+    output = capsys.readouterr()
+    assert name not in output.out + output.err
+    with telemetry.open_db(cfg) as db:
+        assert db is not None
+        events = db.execute("SELECT meta,path FROM events").fetchall()
+        assert events and name not in str([tuple(e) for e in events])
+
+
+def test_landing_surroundings_and_later_failure(repo: Path) -> None:
+    from harness_core import land
+
+    git(repo, "switch", "-qc", "feature")
+    (repo / "service.py").write_text("value = 1  # edit\n")
+    git(repo, "commit", "-qm", "source", "--", "service.py")
+    (repo / "local.md").touch()
+    row = _run(repo)
+    git(repo, "switch", "-q", "main")
+
+    def preview():
+        return land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            "feature",
+            into_ref="main",
+            run_tests=True,
+        )
+
+    ready = preview()
+    assert (
+        ready["verdict"] == "READY"
+        and ready["receipt"]["receipt_id"] == row["receipt_id"]
+    )
+    assert "uncommitted" in str(ready["warnings"])
+    with receipts.open_db(paths.resolve(), repo, write=True) as db:
+        db.execute(
+            """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,run_tests,ok,created_at)
+        SELECT 'later',repo,tree_sha,targets_hash,files_digest,'other-policy',0,0,created_at-50 FROM receipts WHERE receipt_id=?""",
+            (row["receipt_id"],),
+        )
+    assert preview()["verdict"] == "BLOCKED"
+    git(repo, "switch", "-q", "feature")
+    (repo / "service.py").write_text("value = 1  # newer\n")
+    git(repo, "commit", "-qm", "another change", "--", "service.py")
+    git(repo, "switch", "-q", "main")
+    assert preview()["verdict"] == "BLOCKED"
+
+
+def test_opaque_unrelated_state_keeps_bound_proof_with_warning(repo: Path) -> None:
+    nested = repo / "nested"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    (nested / "README.md").touch()
+    row = _run(repo)
+    assert _reason(repo, row) == "proof_surroundings_local"
+    assert row["proof_plan"]["scope"] == "unknown"
+    assert "nested" in str(row["proof_plan"]["paths"])
+
+
+def test_loader_changed_by_test_is_unbound_even_after_restore(repo: Path) -> None:
+    test = repo / "test_service.py"
+    test.write_text(
+        "from pathlib import Path\n\n\n"
+        "def test_loader():\n"
+        "    Path('conftest.py').write_text('# created\\n')\n"
+    )
+    git(repo, "commit", "-qm", "loader", "--", test.name)
+    row = _run(repo)
+    (repo / "conftest.py").unlink()
+    assert _reason(repo, row) == "proof_inputs_unbound"
+    assert "conftest.py" in row["proof_plan"]["paths"]
+
+
+def test_deletion_is_bound_without_asking_a_removed_source_for_tests(
+    repo: Path,
+) -> None:
+    git(repo, "rm", "-q", "--", "other.py")
+    row = _run(repo, "service.py", "other.py")
+    git(repo, "commit", "-qm", "remove file")
+    assert _reason(repo, row) == ""
+
+
+def test_later_changes_do_not_rejudge_the_writers_checkout(repo: Path) -> None:
+    row = _run(repo)
+    (repo / "note.md").write_text("different writer")
+    for staged in (False, True):
+        if staged:
+            git(repo, "add", "--", "note.md")
+        assert not verify.matches_receipt(repo, row)
+        assert _reason(repo, row) == ""
+
+
+def test_source_proof_seeks_latest_attempt_without_sorting(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = paths.resolve()
+    row = _run(repo)
+    traced: list[str] = []
+    connect = sqlite3.connect
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(traced.append)
+        return db
+
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,
+                       policy_hash,run_tests,ok,created_at)
+                       SELECT 'history-'||value,repo,tree_sha,targets_hash,files_digest,
+                              'other',0,1,1 FROM receipts,json_each(?)
+                       WHERE receipt_id=?""",
+            (json.dumps(list(range(1000))), row["receipt_id"]),
+        )
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", trace)
+        hit = receipts.source_proof(
+            cfg,
+            repo,
+            repo=row["repo"],
+            tree_sha=row["tree_sha"],
+            targets_hash=row["targets_hash"],
+        )
+    assert hit and hit["receipt_id"] == row["receipt_id"]
+    sql = next(q for q in traced if "SELECT * FROM receipts" in q)
+    with receipts.open_db(cfg, repo) as db:
+        assert db is not None
+        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert not any("TEMP B-TREE" in x for x in plan), plan

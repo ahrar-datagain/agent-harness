@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -36,14 +36,16 @@ if TYPE_CHECKING:
     from harness_core.strict_verification import StrictCheck
 
 
-def group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list[str]]:
+def group_by_repo(
+    workspace: Path, rel_paths: Sequence[str], *, include_missing: bool = False
+) -> dict[Path, list[str]]:
     """Map workspace-relative paths to their owning git repo and repo-relative path."""
     ws = workspace.resolve()
     repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
     grouped: dict[Path, list[str]] = {}
     for rel in sorted(set(rel_paths)):
         full = ws / rel
-        if not full.exists():
+        if not include_missing and not full.exists():
             continue
         owner = ws
         for repo in repos:
@@ -97,37 +99,23 @@ def is_test_file(path: Path) -> bool:
     )
 
 
-def discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[str]:
-    """Find directly matching test files for changed Python modules without scanning the whole repo."""
-    tests: list[str] = []
-    seen: set[str] = set()
-    for rel in py_files:
-        p = Path(rel)
-        if is_test_file(p):
-            if rel not in seen:
-                seen.add(rel)
-                tests.append(rel)
-            continue
-        stem = p.stem
-        if stem == "__init__":
-            continue
-        # Search nearby package tests/ or repo tests/ for test_<stem>.py.
-        candidates = [
-            repo / "tests" / f"test_{stem}.py",
-            p.parent / f"test_{stem}.py",
+def test_candidates(source: str) -> list[str]:
+    """Every explicit or adjacent name considered on disk and in a Git tree."""
+    path = Path(source)
+    if is_test_file(path):
+        return [source]
+    if path.suffix in JS_SUFFIXES:
+        return [
+            path.with_suffix(f".{kind}{path.suffix}").as_posix()
+            for kind in ("test", "spec")
         ]
-        # Monorepo package layout: packages/<pkg>/src/<mod>/foo.py -> packages/<pkg>/tests/test_foo.py
-        parts = p.parts
-        if len(parts) >= 3 and parts[0] == "packages":
-            candidates.append(repo / parts[0] / parts[1] / "tests" / f"test_{stem}.py")
-        for cand in candidates:
-            full = cand if cand.is_absolute() else (repo / cand)
-            if full.is_file():
-                rel_t = full.relative_to(repo).as_posix()
-                if rel_t not in seen:
-                    seen.add(rel_t)
-                    tests.append(rel_t)
-    return tests
+    if path.suffix != ".py" or path.stem == "__init__":
+        return []
+    name = f"test_{path.stem}.py"
+    choices = [f"tests/{name}", (path.parent / name).as_posix()]
+    if len(path.parts) >= 3 and path.parts[0] == "packages":
+        choices.append(f"packages/{path.parts[1]}/tests/{name}")
+    return list(dict.fromkeys(choices))
 
 
 @dataclass(frozen=True)
@@ -144,24 +132,23 @@ def select_tests(
     policy: verify_policy.VerifyPolicy,
     *,
     by_source: dict[str, set[str]] | None = None,
+    inventory: Container[str] | None = None,
 ) -> Selection:
     """Merge explicit, adjacent and policy-declared tests in the owning checkout."""
     prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
     selected: set[str] = set()
     untested: list[str] = []
     for source in sources:
-        name = Path(source)
-        tests: list[str] = []
-        if name.suffix == ".py":
-            tests = discover_mapped_python_tests(repo, [source])
-        elif name.suffix in JS_SUFFIXES:
-            if is_test_file(name):
-                tests.append(source)
-            else:
-                for kind in ("test", "spec"):
-                    candidate = name.with_suffix(f".{kind}{name.suffix}")
-                    if (repo / candidate).is_file():
-                        tests.append(candidate.as_posix())
+        tests = [
+            candidate
+            for candidate in test_candidates(source)
+            if candidate == source
+            or (
+                candidate in inventory
+                if inventory is not None
+                else (repo / candidate).is_file()
+            )
+        ]
         for test in policy.mappings.get(prefix + source, ()):
             if not test.startswith(prefix):
                 raise HarnessError(
@@ -176,11 +163,13 @@ def select_tests(
         selected.update(tests)
     for test in selected:
         path = repo / test
-        if (
-            not path.is_file()
-            or path.resolve() != path
-            or not path.is_relative_to(repo)
-        ):
+        if inventory is not None:
+            valid = test in inventory
+        else:
+            valid = (
+                path.is_file() and path.resolve() == path and path.is_relative_to(repo)
+            )
+        if not valid:
             raise HarnessError(
                 "workspace_policy_invalid",
                 detail={"key": "verify.mappings", "reason": "invalid_target"},
@@ -283,6 +272,15 @@ def matches_receipt(ws: Path, rec: dict[str, Any]) -> bool:
     return verify_plan.matches(
         rec["steps"], [plan for batch in plans.values() for plan in batch]
     )
+
+
+def proof_refusals(
+    ws: Path, asks: Sequence[tuple[dict[str, Any], bool]]
+) -> dict[tuple[str, bool], str]:
+    """Validate a batch against its recorded trees and today's effective settings."""
+    from harness_core import proof_plan
+
+    return proof_plan.refusals(ws, asks)
 
 
 def compare_paths(
@@ -427,6 +425,11 @@ def verify_changed(
                 "duration_ms": duration_ms,
             }
 
+    from harness_core import proof_plan
+
+    subjects = group_by_repo(ws, targets, include_missing=True) if expected else {}
+    before = proof_plan.observe(subjects, plans, fingerprint, ws) if expected else {}
+    final = plans
     # 1. Architectural AST sensors (<100ms, always runs first).
     findings = (
         [f.to_dict() for f in sensors.scan_paths(ws, targets)]
@@ -622,6 +625,20 @@ def verify_changed(
         duration_ms=duration_ms,
         run_tests=(run_tests and tests_executed),
         unselected_importers=gaps["count"],
+        proof_plan=proof_plan.record(
+            ws,
+            fingerprint,
+            subjects,
+            plans,
+            policy,
+            before,
+            proof_plan.observe(subjects, plans, fingerprint, ws),
+            changed_inputs,
+            reuse_error,
+            final,
+        )
+        if tests_executed
+        else None,
     )
     actionable = receipts.format_actionable_failures(
         sensor_findings=finding_dicts,
@@ -655,6 +672,13 @@ def verify_changed(
                 step["reuse_error"] += (
                     f" Changed paths ({len(changed_inputs)}): {sample}"
                 )
+    elif reuse_error == verify_inputs.UNREADABLE:
+        detail = saved_receipt["proof_plan"]
+        for step in step_dicts:
+            if step.get("reuse_error"):
+                step["reuse_error"] += " " + detail.get("detail", "input unavailable")
+                if detail.get("paths"):
+                    step["reuse_error"] += " " + repr(detail["paths"])
     return {
         "ok": all_ok,
         "status": status,

@@ -84,6 +84,8 @@ CREATE INDEX IF NOT EXISTS receipts_lookup
   ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, ok, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_latest_attempt
   ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS receipts_source_attempt
+  ON receipts(repo, tree_sha, targets_hash) WHERE ok=0 OR run_tests=1;
 CREATE INDEX IF NOT EXISTS receipts_by_thread
   ON receipts(thread_id, ok, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_by_time
@@ -321,6 +323,13 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             if "unselected_importers" not in verification_cols:
                 conn.execute(
                     "ALTER TABLE receipts ADD COLUMN unselected_importers INTEGER"
+                )
+            if "proof_plan_json" not in verification_cols:
+                # Pin just the existing IDs under the same BEGIN IMMEDIATE as
+                # the ALTER. Later inserts can reuse rowids after pruning.
+                conn.execute("ALTER TABLE receipts ADD COLUMN proof_plan_json TEXT")
+                conn.execute(
+                    "UPDATE receipts SET proof_plan_json=json_object('legacy_receipt', receipt_id)"
                 )
             for table, columns in (
                 ("receipts", verification_cols),
@@ -706,6 +715,15 @@ def _expand_target_paths(
     return sorted(expanded)
 
 
+def tree_subject(repo_trees: dict[str, str]) -> tuple[str, str]:
+    """Canonical identity of a nonempty member vector."""
+    if len(repo_trees) == 1:
+        return next(iter(repo_trees.items()))
+    return ",".join(sorted(repo_trees)), _sha256_bytes(
+        json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
+    )[:40]
+
+
 def compute_tree_fingerprint(
     workspace: Path,
     targets: Sequence[str],
@@ -739,13 +757,8 @@ def compute_tree_fingerprint(
             tsha = _sha256_bytes(f"{label}:{fdigest}".encode())[:40]
         repo_trees[label] = tsha
 
-    if len(repo_trees) == 1:
-        repo_key, tree_sha = next(iter(repo_trees.items()))
-    elif repo_trees:
-        repo_key = ",".join(sorted(repo_trees))
-        tree_sha = _sha256_bytes(
-            json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
-        )[:40]
+    if repo_trees:
+        repo_key, tree_sha = tree_subject(repo_trees)
     else:
         repo_key = canonical_repo_key(ws, ws)
         tree_sha = _sha256_bytes(f"empty:{repo_key}".encode())[:40]
@@ -815,15 +828,8 @@ def workspace_live_repo_trees(
                 )
         if tsha:
             repo_trees[label] = tsha
-    if len(repo_trees) == 1:
-        r_key, t_sha = next(iter(repo_trees.items()))
-        return r_key, t_sha, repo_trees
     if repo_trees:
-        r_key = ",".join(sorted(repo_trees))
-        t_sha = _sha256_bytes(
-            json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
-        )[:40]
-        return r_key, t_sha, repo_trees
+        return (*tree_subject(repo_trees), repo_trees)
     r_key = canonical_repo_key(ws, ws)
     return r_key, _sha256_bytes(f"empty:{r_key}".encode())[:40], {}
 
@@ -864,6 +870,23 @@ def _source_fields(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _proof_fields(row: sqlite3.Row) -> dict[str, Any]:
+    if "proof_plan_json" not in row.keys():
+        return {"proof_plan": None, "proof_legacy": True}
+    raw = row["proof_plan_json"]
+    if raw is None:
+        return {"proof_plan": None, "proof_legacy": False}
+    try:
+        plan = json.loads(raw)
+    except ValueError, RecursionError:
+        plan = None
+    if plan == {"legacy_receipt": row["receipt_id"]}:
+        return {"proof_plan": None, "proof_legacy": True}
+    if not isinstance(plan, dict):
+        plan = {"reason": "invalid"}
+    return {"proof_plan": plan, "proof_legacy": False}
+
+
 def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
     def _loads_list(raw: object) -> list[Any]:
         try:
@@ -886,6 +909,7 @@ def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
 
     return {
         **_source_fields(row),
+        **_proof_fields(row),
         "receipt_id": str(row["receipt_id"]),
         "repo": str(row["repo"]),
         "tree_sha": str(row["tree_sha"]),
@@ -921,6 +945,7 @@ def save_receipt(
     duration_ms: float,
     run_tests: bool = True,
     unselected_importers: int | None = None,
+    proof_plan: dict[str, Any] | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
     """Persist a verification attempt and step history in one SQLite transaction."""
@@ -930,6 +955,12 @@ def save_receipt(
     targets_json = json.dumps(list(targets), separators=(",", ":"))
     sensors_json = json.dumps(list(sensor_findings), separators=(",", ":"))
     steps_json = json.dumps(list(steps), separators=(",", ":"))
+    plan_json = json.dumps(
+        proof_plan
+        if proof_plan and proof_plan.get("version") == 1
+        else {"version": 1, "reason": "unknown"},
+        separators=(",", ":"),
+    )
 
     step_rows = [
         (
@@ -955,8 +986,8 @@ def save_receipt(
                 """INSERT INTO receipts(author_model, author_ids_json,
                      receipt_id, repo, tree_sha, targets_hash, files_digest, policy_hash,
                      run_tests, ok, targets_json, sensor_findings_json, steps_json,
-                     duration_ms, thread_id, provider, created_at, unselected_importers
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     duration_ms, thread_id, provider, created_at, unselected_importers, proof_plan_json
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     model,
                     author_ids,
@@ -976,6 +1007,7 @@ def save_receipt(
                     actor.provider,
                     ts,
                     unselected_importers,
+                    plan_json,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -1055,7 +1087,7 @@ def receipt_refusal(
         return "no_executed_tests"
     from harness_core import verify, verify_plan
 
-    if tree_only and not verify_plan.tree_bound(rec["steps"]):
+    if tree_only and not verify_plan.tree_bound(rec):
         return "test_plan_changed"
     if expected is not None:
         return (
@@ -1165,6 +1197,47 @@ def lookup_latest_receipt_by_tree(
         workspace, rec, require_tests=require_tests, tree_only=True
     )
     return None if refused else rec
+
+
+def source_proof(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+    targets_hash: str,
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Evidence for a branch, never permission to cache a run in this checkout."""
+    from harness_core import proof_plan, verify
+
+    with open_db(config, workspace) as conn:
+        if conn is None:
+            return None
+        # A later failure under any policy supersedes a passing attempt.
+        row = conn.execute(
+            """SELECT * FROM receipts
+               WHERE repo=? AND tree_sha=? AND targets_hash=?
+                 AND (ok=0 OR run_tests=1)
+               ORDER BY rowid DESC LIMIT 1""",
+            (repo, tree_sha, targets_hash),
+        ).fetchone()
+        if row is None or not row["ok"]:
+            return None
+        record = _row_to_receipt(row)
+    ts = int(time.time()) if now is None else now
+    if not 0 <= ts - record["created_at"] <= DEFAULT_RECEIPT_MAX_AGE_S:
+        return None
+    reason = verify.proof_refusals(workspace, [(record, True)])[
+        (record["receipt_id"], True)
+    ]
+    if reason not in ("", proof_plan.LOCAL):
+        return None
+    return {
+        **record,
+        "portable_proof": True,
+        "local_surroundings": reason == proof_plan.LOCAL,
+    }
 
 
 def get_receipts(

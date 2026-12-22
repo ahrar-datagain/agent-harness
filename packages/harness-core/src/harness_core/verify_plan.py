@@ -15,6 +15,7 @@ from harness_core.verify_policy import VerifyPolicy
 
 PYTEST = "pytest-mapped"
 NODE = "node-test"
+PRIVATE_HOME_PROTOCOL = "private-home-v1"
 _PY_MANIFESTS = (
     "pytest.ini",
     ".pytest.ini",
@@ -52,9 +53,30 @@ def _node_declared(repo: Path) -> bool:
     return doc.get("scripts", {}).get("test") == "node --test"
 
 
-def _command(repo: Path, owner: str, step: str, policy: VerifyPolicy) -> list[str]:
+def _declared(owner: str, step: str, policy: VerifyPolicy) -> tuple[str, ...] | None:
     runner = "pytest" if step == PYTEST else "node"
-    declared = policy.commands.get(owner, {}).get(runner)
+    return policy.commands.get(owner, {}).get(runner)
+
+
+def portable_runner(owner: str, step: str, policy: VerifyPolicy) -> str:
+    """Portable requirement, independent of executable lookup and machine identity."""
+    declared = _declared(owner, step, policy)
+    # The isolation stack extends VerifyPolicy. Older policies use the ordinary runner.
+    isolated = getattr(policy, "isolate_tests", False)
+    protocol = PRIVATE_HOME_PROTOCOL if isolated else None
+    spec = (
+        step,
+        "execution-v1",
+        isolated,
+        protocol,
+        declared,
+        policy.test_idle_seconds,
+    )
+    return hashlib.sha256(json.dumps(spec, separators=(",", ":")).encode()).hexdigest()
+
+
+def _command(repo: Path, owner: str, step: str, policy: VerifyPolicy) -> list[str]:
+    declared = _declared(owner, step, policy)
     if declared:
         exe, *args = declared
         if exe != "node":
@@ -88,6 +110,7 @@ class Plan:
     inputs: verify_inputs.Snapshot = field(
         default=verify_inputs.Snapshot("", "unknown"), compare=False
     )
+    declaration: str = ""
 
     @property
     def signature(self) -> str:
@@ -109,9 +132,7 @@ class Plan:
         return run(self.repo, self.label, self.command, self.tests, self.idle)
 
 
-def snapshot(
-    repo: Path, targets: list[str], python: list[str], node: list[str]
-) -> verify_inputs.Snapshot:
+def loader_names(python: list[str], node: list[str]) -> set[str]:
     loaders: set[str] = set()
     for batch, configs in (
         (python, (*_PY_MANIFESTS, "conftest.py")),
@@ -119,7 +140,13 @@ def snapshot(
     ):
         for directory in {d for test in batch for d in Path(test).parents}:
             loaders.update((directory / name).as_posix() for name in configs)
-    return verify_inputs.capture(repo, targets, loaders)
+    return loaders
+
+
+def snapshot(
+    repo: Path, targets: list[str], python: list[str], node: list[str]
+) -> verify_inputs.Snapshot:
+    return verify_inputs.capture(repo, targets, loader_names(python, node))
 
 
 def resolve(
@@ -180,16 +207,14 @@ def resolve(
         signature,
         policy.test_idle_seconds,
         inputs=inputs,
+        declaration=portable_runner(owner, step, policy),
     )
 
 
-def tree_bound(steps: list[dict[str, Any]]) -> bool:
+def tree_bound(row: dict[str, Any]) -> bool:
     """Local-only tests cannot stand in for an execution on the committed tree."""
-    return all(
-        str(step.get("plan_hash", "")).startswith(f"{verify_inputs.DOMAIN}:tree:")
-        for step in steps
-        if step.get("name") in (NODE, PYTEST)
-    )
+    plan: dict[str, Any] = row.get("proof_plan") or {}
+    return plan.get("scope") == "tree" and "reason" not in plan
 
 
 def matches(steps: list[dict[str, Any]], plans: list[Plan]) -> bool:
