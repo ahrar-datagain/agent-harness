@@ -44,8 +44,7 @@ check it against the current code and rules before relying on it.
 
 Exit status: 0 done; 1 refused or failed, with one value-free line (`error code=...`) and one sentence saying
 what to do; 2 a usage error; 3 the caller may not read this workspace's project notes; 75 another process is reading
-the notes for the first time, so ask again in a few seconds. `retire --undo` exits 1
-when it had to leave anything as it was.
+notes at this moment, so ask again in a few seconds. `retire --undo` exits 1 when it had to leave anything as it was.
 
 ## Where things are
 
@@ -223,13 +222,12 @@ print what they always printed.
 
 ## What it costs
 
-Measured with the real module on synthetic notes, on a machine under heavy load (load average 20 to 37), so
+Measured with the real module on synthetic notes, on a machine under heavy load (load average 20 to 40), so
 read them as upper bounds.
 
 | Notes in one store | 1 | 1,000 | 100,000 |
 |---|---:|---:|---:|
-| First build of the cache | 0.2 s | 0.6 s | 388 s |
-| Cache size | 0.1 MB | 1.7 MB | 159 MB |
+| First build of the cache | 0.1 s | 3.7 s | minutes |
 | A question on an unchanged folder: the check | 0.03 ms | 0.05 ms | 0.06 ms |
 | ... a rare word | 0.3 ms | 0.4 ms | 0.5 ms |
 | ... a common word | | | 5.5 ms |
@@ -238,21 +236,25 @@ read them as upper bounds.
 | Planning a retirement | 0.3 ms | 26 ms | 2.1 s |
 
 The whole `harness memory find` command, including starting Python, is about 0.3 to 0.7 s.
-The first three rows were measured before the credential rule last grew; it adds one pass over each line to
-a build, and nothing to a question.
+
+A first build reads every line under the credential rule, so it grows with the lines. The 1,000 notes above have 50
+lines each and make a cache of 7 MB. On one working machine the 1,623 notes in 19 folders took 5.8 s together, and
+the slowest folder 2.8 s.
 
 - An unchanged folder costs one `stat` per directory and no file read: Claude's tools save by rename, which
   changes the folder's time. A program that appends to a note in place is noticed after `refresh_seconds`
   (default 300), with `--fresh`, or when that note is about to be returned.
-- Statements never grow with the number of notes, only with the number of changed notes (one batch per 400).
-  Planning a retirement is two statements at any size.
+- Statements never grow with the number of notes, only with the number of changed notes (one batch per 400). A
+  `find` is 8 statements at 1 and at 1,000 notes, and 9 when it also answers from a replaced index. The files it opens
+  are the same number too. Planning a retirement is two statements at any size.
+- `gc`, `retire`, `map` and `add` look at the size and time of every note once. `brief` and a handoff read only the
+  policy, and `doctor` lists the folder.
 - A word found in more than one note in eight is left out of the match and reported, because ranking has to
   visit every note that holds it.
 - A retirement or its undo is one rename per note (about 1 ms each: 10,000 notes moved in 6 s and put back in
   10 s) and one sync of the record per store.
 - The first limit to be reached is the first build of a very large store: it is one transaction, so a store of
-  100,000 notes takes minutes before its first answer. Nothing measured is close to that: the 28 stores on
-  the machine these numbers come from hold 1,583 notes between them.
+  100,000 notes takes minutes before its first answer. Nothing measured is close to that.
 - `--archived` keeps one cache per store over the archive folder. Its check is one `stat` per run folder, so
   it grows with the number of runs (every replacement is a run): negligible at thousands, worth compacting
   runs if a machine ever reaches hundreds of thousands.
@@ -264,7 +266,8 @@ a build, and nothing to a question.
 - No Claude folder for the project: `find` and `status` say so and create nothing.
 - Another process is reading the notes for the first time: `find` waits up to five seconds, then gives what it has from
   other stores, says that the answer is not complete and exits with 75. Later readings are answered from the last
-  finished one. `map` and `retire` act on all notes, so they always wait for the newest reading or exit with 75.
+  finished one. `map` and `retire` act on all notes, so they always wait for the newest reading or exit with 75. A
+  `retire` over several folders does the others, tells what it did and names the one it did not look at.
 - A damaged cache is rebuilt from the notes, and the command says it did. A cache from a newer build is left
   alone and refused, never overwritten.
 - The harness missing altogether: nothing in a note or in `MEMORY.md` depends on it. A generated map says how
