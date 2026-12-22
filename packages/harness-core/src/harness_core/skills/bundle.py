@@ -8,13 +8,11 @@ prefix can be restored from a backup while placements still point here.
 
 import json
 import os
-import shutil
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 
-from harness_core import files, installation, paths
+from harness_core import files, fs, installation, paths
 from harness_core.errors import HarnessError
 
 from . import install, manifest, presence, swap, tree
@@ -186,28 +184,16 @@ def _record(store: Store, revision: str, release_id: str) -> bool:
     return False
 
 
-def _open_up(folder: Path) -> None:
-    """Let the owner remove what a folder holds. Follows no link."""
-    os.chmod(folder, 0o700)
-    with os.scandir(folder) as entries:
-        inner = [
-            Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)
-        ]
-    for child in inner:
-        _open_up(child)
-
-
-def _clear(stage: Path) -> None:
-    """Remove a stage this process owns under the emit lock. Refuses anything but a folder.
-
-    A stage keeps the folder modes of its source, and a release tree may be
-    read-only. Its folders are opened to their owner first, so that a failed
-    publish never leaves a stage that the next one cannot clear.
-    """
-    if os.path.lexists(stage):
-        if stat.S_ISDIR(stage.lstat().st_mode):
-            _open_up(stage)
-        shutil.rmtree(stage)
+def _clear(
+    parent: fs.SafeDir, name: str, expected: os.stat_result | None = None
+) -> None:
+    """Under the emit lock, clear an abandoned stage or our own failed copy."""
+    if expected is None:
+        try:
+            expected = os.stat(name, dir_fd=parent.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+    parent.remove_tree(name, expected, stage=True)
 
 
 def _existing(final: Path, pin: str) -> Manifest:
@@ -245,21 +231,24 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
         if published:
             # A name no version can have. Under the lock, an old one is a dead writer's.
             stage = releases / f".{spec.release_id}.stage"
-            _clear(stage)
-            try:
-                stage.mkdir(mode=0o700)
-                (stage / "skills").mkdir(mode=0o700)
-                install.copy_tree(root / "skills", stage / "skills")
-                verified(stage, pin)
-                files.ensure_private_dir(store.revisions)
+            with tree.directory(releases) as fd:
+                parent = fs.SafeDir(releases, fd)
+                _clear(parent, stage.name)
+                os.mkdir(stage.name, mode=0o700, dir_fd=fd)
+                created = os.stat(stage.name, dir_fd=fd, follow_symlinks=False)
                 try:
-                    swap.publish(stage, final, "copy", None)
-                except FileExistsError:
-                    # Something outside this lock took the name. Keep it, report it.
-                    raise HarnessError("skill_bundle_conflict") from None
-            except BaseException:
-                _clear(stage)
-                raise
+                    (stage / "skills").mkdir(mode=0o700)
+                    install.copy_tree(root / "skills", stage / "skills")
+                    verified(stage, pin)
+                    files.ensure_private_dir(store.revisions)
+                    try:
+                        swap.publish(stage, final, "copy", None)
+                    except FileExistsError:
+                        # Something outside this lock took the name. Keep it, report it.
+                        raise HarnessError("skill_bundle_conflict") from None
+                except BaseException:
+                    _clear(parent, stage.name, created)
+                    raise
         _existing(final, pin)
         new_record = _record(store, revision, spec.release_id)
     return Emitted(

@@ -277,14 +277,27 @@ def test_bad_temp_permissions_are_rejected_after_cleanup(
     assert not list(tmp_path.glob("example-*"))
 
 
-def test_removal_never_deletes_a_folder_that_took_the_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stage", [False, True])
+def test_removal_never_deletes_a_folder_that_took_the_name(
+    tmp_path: Path, stage: bool
+) -> None:
     """Swap the folder before each file system call in turn, so no gap between a check and its use is missed."""
     import os
     from itertools import count
 
     from harness_core import fs
 
-    calls = ("open", "stat", "lstat", "scandir", "unlink", "rmdir")
+    calls = (
+        "open",
+        "stat",
+        "lstat",
+        "scandir",
+        "listdir",
+        "fstat",
+        "fchmod",
+        "unlink",
+        "rmdir",
+    )
     refused = 0
     for turn in count(1):
         case = tmp_path / str(turn)
@@ -296,6 +309,9 @@ def test_removal_never_deletes_a_folder_that_took_the_name(tmp_path: Path) -> No
         (stranger / "deep").mkdir(parents=True)
         for file in ("one", "deep/two"):
             (stranger / file).write_text("theirs")
+        if stage:
+            (ours / "deep").chmod(0o500)
+            stranger.chmod(0o500)
         seen: list[str] = []
 
         def swapping(name: str, original: Any) -> Any:
@@ -315,10 +331,19 @@ def test_removal_never_deletes_a_folder_that_took_the_name(tmp_path: Path) -> No
                 for name in calls:
                     patched.setattr(os, name, swapping(name, getattr(os, name)))
                 try:
-                    area.remove_tree("run", expected)
+                    if stage:
+                        area.remove_tree("run", expected, stage=True)
+                    else:
+                        area.remove_tree("run", expected)
                     removed = True
                 except HarnessError, OSError:
                     removed = False
+        if (aside / "deep").is_dir():
+            (aside / "deep").chmod(0o700)
+        if stage:
+            untouched = stranger if stranger.exists() else ours
+            assert untouched.stat().st_mode & 0o777 == 0o500
+            untouched.chmod(0o700)
         if len(seen) < turn:
             # The removal ended before the swap, so every call has had its turn.
             assert removed and not ours.exists() and stranger.exists()
@@ -329,3 +354,289 @@ def test_removal_never_deletes_a_folder_that_took_the_name(tmp_path: Path) -> No
         assert (ours / "deep/two").read_text() == "theirs"
         refused += 1
     assert refused > 8
+
+
+def _task_member(tmp_path: Path) -> tuple[Path, Path, Path]:
+    config = paths.resolve()
+    ws = tmp_path / "workspace"
+    repo = ws / "member"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "test@example.org")
+    git(repo, "config", "user.name", "Writer")
+    git(repo, "commit", "--allow-empty", "-qm", "root")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    project = paths.t3_home(home=config.home) / "worktrees/project"
+    task = project / "t3-unit"
+    task.mkdir(parents=True)
+    linked = task / repo.name
+    git(repo, "worktree", "add", "-qb", "feature", str(linked))
+    return ws, task, linked
+
+
+@pytest.mark.parametrize("changed", ["task", "project", "mirror", "new"])
+def test_task_identity_predates_git_removal(tmp_path: Path, changed: str) -> None:
+    from harness_core import gc, parity
+
+    config = paths.resolve()
+    ws, task, linked = _task_member(tmp_path)
+    project = task.parent
+    mirror = task / "mirror"
+    mirror.symlink_to(tmp_path / "original")
+    read = parity.read
+
+    def replace(root: Path, *args: str, **kwargs: Any) -> bytes:
+        result = read(root, *args, **kwargs)
+        if args[:2] == ("worktree", "remove"):
+            if changed in ("task", "project"):
+                directory = task if changed == "task" else project
+                directory.rename(directory.with_name("parked"))
+                task.mkdir(parents=True)
+            elif changed == "mirror":
+                mirror.rename(tmp_path / "old")
+            else:
+                (task / "later").symlink_to(tmp_path / "new")
+                return result
+            mirror.symlink_to(tmp_path / "new")
+        return result
+
+    with patch.object(parity, "read", replace):
+        report = gc.cleanup_worktrees_and_branches(ws, config=config, apply=True)
+    assert not linked.exists() and report["removed_worktrees"]
+    assert mirror.is_symlink() and str(task) in report["skipped_folders"]
+    if changed == "new":
+        assert (task / "later").is_symlink()
+
+
+def test_task_mirror_cleanup_uses_one_inventory_per_member(tmp_path: Path) -> None:
+    import sqlite3
+    import subprocess
+
+    from harness_core import gc
+
+    config = paths.resolve()
+    connect = sqlite3.connect
+    counts: list[tuple[int, int]] = []
+    for n in (1, 1000):
+        ws, task, linked = _task_member(tmp_path / str(n))
+        kept = tmp_path / "destination"
+        kept.write_text("owner")
+        for i in range(n):
+            (task / f"mirror-{i}").symlink_to(kept)
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with (
+            patch.object(sqlite3, "connect", trace),
+            patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs,
+        ):
+            report = gc.cleanup_worktrees_and_branches(ws, config=config, apply=True)
+        counts.append((runs.call_count, len(statements)))
+        assert not linked.exists() and not task.exists() and kept.read_text() == "owner"
+        assert (
+            report["removed_folders"] == [str(task)] and not report["skipped_folders"]
+        )
+    print("Git and SQL at 1 and 1000 task mirrors", counts)
+    assert counts[0] == counts[1]
+
+
+def test_empty_directory_remove_race_keeps_new_entry(tmp_path: Path) -> None:
+    import os
+
+    from harness_core import fs
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    original = stage.stat()
+    rmdir = os.rmdir
+
+    def add_first(name: str, *, dir_fd: int) -> None:
+        (stage / "arrived").write_text("new")
+        rmdir(name, dir_fd=dir_fd)
+
+    with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+        with patch.object(os, "rmdir", add_first), pytest.raises(OSError):
+            area.remove_tree("stage", original)
+        assert (stage / "arrived").read_text() == "new"
+        area.remove_tree("stage", original)
+        assert not stage.exists()
+
+
+def test_only_private_stage_changes_directory_modes(tmp_path: Path) -> None:
+    import os
+
+    from harness_core import fs
+
+    stage = tmp_path / "stage"
+    inner = stage / "deep"
+    inner.mkdir(parents=True)
+    (inner / "item").write_text("staged")
+    external = tmp_path / "outside"
+    external.mkdir()
+    (external / "keep").write_text("original")
+    (inner / "other").symlink_to(external)
+    (inner / "up").symlink_to("..")
+    os.mkfifo(inner / "pipe")
+    inner.chmod(0o555)
+    stage.chmod(0o500)
+    try:
+        with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+            expected = stage.stat()
+            if os.geteuid():
+                with (
+                    patch.object(
+                        os, "fchmod", side_effect=AssertionError("mode changed")
+                    ),
+                    pytest.raises(PermissionError),
+                ):
+                    area.remove_tree("stage", expected)
+            area.remove_tree("stage", expected, stage=True)
+            area.remove_tree("stage", expected, stage=True)
+        assert not stage.exists() and (external / "keep").read_text() == "original"
+    finally:
+        for folder in (stage, inner):
+            if folder.exists():
+                folder.chmod(0o700)
+
+
+@pytest.mark.skipif(
+    not Path("/proc/self/fd").is_dir(), reason="descriptor inventory unavailable"
+)
+def test_stage_denies_unreadable_directory_and_leaves_no_open_handles(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from harness_core import fs
+
+    if os.geteuid() == 0:
+        pytest.skip("Root can open a folder without read permission")
+    child = tmp_path / "stage" / "locked"
+    child.mkdir(parents=True)
+    (child / "keep").write_text("protected")
+    target = child.parent.stat()
+    child.chmod(0)
+    try:
+        with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+            before = set(os.listdir("/proc/self/fd"))
+            with pytest.raises(PermissionError) as error:
+                area.remove_tree("stage", target, stage=True)
+            assert error.value.filename == "locked"
+            assert before == set(os.listdir("/proc/self/fd"))
+    finally:
+        child.chmod(0o700)
+    assert (child / "keep").read_text() == "protected"
+
+
+def test_stage_walk_only_visits_selected_subtree(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    from harness_core import fs
+
+    counts: list[tuple[int, int, int]] = []
+    with fs.SafeDir.open(tmp_path, root=tmp_path) as area:
+        for size in (1, 1000):
+            for i in range(size):
+                (tmp_path / f"unrelated-{i}").touch()
+            stage = tmp_path / "staged"
+            (stage / "child").mkdir(parents=True)
+            (stage / "child/one").write_text("owned")
+            expected = stage.stat()
+            (stage / "child").chmod(0o500)
+            with (
+                patch.object(os, "open", wraps=os.open) as opened,
+                patch.object(os, "listdir", wraps=os.listdir) as listed,
+                patch.object(os, "fchmod", wraps=os.fchmod) as changed,
+                patch.object(
+                    subprocess, "Popen", side_effect=AssertionError("unexpected child")
+                ),
+            ):
+                area.remove_tree("staged", expected, stage=True)
+            counts.append((opened.call_count, listed.call_count, changed.call_count))
+            assert not stage.exists() and (tmp_path / f"unrelated-{size - 1}").exists()
+    assert counts == [(2, 2, 1), (2, 2, 1)]
+
+
+@pytest.mark.parametrize("operation", ["sweep", "area", "plan", "state", "skill"])
+def test_search_only_ancestor(tmp_path: Path, operation: str) -> None:
+    import os
+    import sys
+
+    from harness_core import files, fs
+    from harness_core.skills import tree
+
+    if sys.platform != "linux" or os.geteuid() == 0:
+        pytest.skip("requires Linux search-only directories as an unprivileged user")
+    parent = tmp_path.resolve() / "search"
+    leaf = parent / "private"
+    leaf.mkdir(parents=True, mode=0o700)
+    target = leaf / "item"
+    target.write_text("kept")
+    parent.chmod(0o111)
+    try:
+        # Same effective access as someone else's searchable 0711 home.
+        with pytest.raises(PermissionError):
+            os.listdir(parent)
+        assert target.read_text() == "kept"
+        if operation == "sweep":
+            assert files.sweep_stale_temps(leaf) == 0
+        elif operation == "area":
+            with fs.temporary_area("scratch-", parent=leaf) as area:
+                assert area.path.is_dir()
+        elif operation == "plan":
+            assert fs.plan_removal(target, root=leaf) is not None
+        elif operation == "state":
+            with files.open_dir_below(leaf, base=parent) as fd:
+                assert fd is not None and os.listdir(fd) == ["item"]
+        else:
+            with tree.directory(leaf, owned=True) as fd:
+                assert os.listdir(fd) == ["item"]
+        assert list(leaf.iterdir()) == [target]
+    finally:
+        parent.chmod(0o700)
+
+
+def test_atomic_write_reports_a_linked_parent(tmp_path: Path) -> None:
+    from harness_core import files
+
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    with pytest.raises(HarnessError) as failure:
+        files.atomic_write(alias / "file", b"never written")
+    assert (
+        failure.value.code == "file_unsafe"
+        and failure.value.detail["reason"] == "symlink"
+    )
+    assert not list(real.iterdir())
+
+
+def test_atomic_write_preserves_other_parent_errors(tmp_path: Path) -> None:
+    import os
+
+    from harness_core import files
+
+    parent = tmp_path / "parent"
+    with pytest.raises(HarnessError) as missing:
+        files.atomic_write(parent / "item", b"never written")
+    assert missing.value.code == "file_not_found"
+    parent.touch()
+    with pytest.raises(HarnessError) as ordinary:
+        files.atomic_write(parent / "item", b"never written")
+    assert ordinary.value.code == "file_io_error"
+    assert ordinary.value.detail["errno"] == "ENOTDIR"
+    if os.geteuid():
+        folder = tmp_path / "locked"
+        folder.mkdir(mode=0o111)
+        try:
+            with pytest.raises(HarnessError) as denied:
+                files.atomic_write(folder / "item", b"never written")
+            assert denied.value.code == "file_permission_denied"
+        finally:
+            folder.chmod(0o700)

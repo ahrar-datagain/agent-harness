@@ -73,6 +73,11 @@ effort = "xhigh"
   "tests/test_handoff_intervals.py", "tests/test_harness_v33.py",
   "packages/harness-core/tests/test_unmapped.py",
 ]
+"packages/harness-core/src/harness_core/_directories.py" = [
+  "packages/harness-core/tests/skills/test_tree_below.py", "packages/harness-core/tests/test_files.py",
+  "packages/harness-core/tests/skills/test_bundle.py", "packages/harness-core/tests/skills/test_placements.py",
+  "tests/test_owned_cleanup.py", "tests/test_ticket_program_guard.py",
+]
 "packages/harness-core/src/harness_core/fs.py" = [
   "tests/test_owned_cleanup.py", "tests/test_gc_scope.py",
 ]

@@ -342,6 +342,60 @@ def test_a_stage_copied_from_read_only_folders_is_cleared_after_a_failure(
     assert odd.is_symlink() and store.record(REVISION).is_file()
 
 
+def test_stage_cleanup_after_rename_and_failed_parent_sync(
+    release: Path, store: bundle.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = seal(release)
+    stage = store.releases / f".{pin}.stage"
+    published = store.root(pin)
+    source = release / "skills/example"
+    source.chmod(0o555)
+    sync = os.fsync
+
+    def fail_after_rename(fd: int) -> None:
+        if published.exists() and not stage.exists():
+            assert os.path.samestat(store.releases.stat(), os.fstat(fd))
+            raise OSError("parent sync failed")
+        sync(fd)
+
+    try:
+        with monkeypatch.context() as change:
+            change.setattr(os, "fsync", fail_after_rename)
+            with pytest.raises(OSError, match="parent sync failed"):
+                bundle.emit(release, store, revision=REVISION, pin=pin)
+        assert not os.path.lexists(stage)
+        assert stat.S_IMODE((published / "skills/example").stat().st_mode) == 0o555
+        assert (published / "skills/example/SKILL.md").read_bytes() == (
+            source / "SKILL.md"
+        ).read_bytes()
+        assert bundle.recorded(store, REVISION) is None
+        retry = bundle.emit(release, store, revision=REVISION, pin=pin)
+        assert (retry.published, retry.recorded) == (False, True)
+    finally:
+        source.chmod(0o700)
+        if (published / "skills/example").exists():
+            (published / "skills/example").chmod(0o700)
+
+
+def test_stage_recreated_before_failure_is_not_cleared(
+    release: Path, store: bundle.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = seal(release)
+    stage = store.releases / f".{pin}.stage"
+
+    def substitute(path: Path, *_: object) -> None:
+        path.rename(path.with_name("previous"))
+        path.mkdir()
+        (path / "keep").write_text("other")
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(swap, "publish", substitute)
+    with pytest.raises(HarnessError) as caught:
+        bundle.emit(release, store, revision=REVISION, pin=pin)
+    assert caught.value.code == "file_identity_changed"
+    assert (stage / "keep").read_text() == "other"
+
+
 def test_the_records_folder_is_made_sure_of_again_under_the_lock(
     release: Path, store: bundle.Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -384,6 +438,26 @@ def test_the_records_folder_is_made_sure_of_again_under_the_lock(
             == "file_unsafe"
         )
     assert not os.path.lexists(store.root(other)) and not os.path.lexists(stage)
+
+
+@pytest.mark.parametrize("record", ["corrupt", "unreadable", "link"])
+def test_a_bad_release_record_keeps_the_installation_unreadable(
+    release: Path, record: str
+) -> None:
+    config = install(REVISION)
+    found = installation.installed(config)
+    assert found.prefix is not None and found.revision == REVISION
+    path = found.prefix / "release.json"
+    if record == "corrupt":
+        path.write_text("{")
+    elif record == "link":
+        path.rename(path.with_suffix(".saved"))
+        path.symlink_to(path.with_suffix(".saved"))
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("Root can read a mode-zero file")
+        path.chmod(0)
+    assert installation.installed(config) == (None, None, "runtime_unreadable")
 
 
 def test_a_launcher_file_that_is_not_the_users_own_is_no_installation(

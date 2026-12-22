@@ -3,15 +3,16 @@
 import errno
 import hashlib
 import os
+import sys
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from harness_core import files
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, os_error
 from harness_core.skills import tree
 from harness_core.skills.manifest import Entry
 from harness_core.skills.snapshot import Visit
@@ -256,8 +257,10 @@ def _as_directory(path: Path, *, owned: bool = False) -> tuple[str, object]:
             return "opened", identity(os.fstat(leaf))
     except tree.Refused as refusal:
         failure = refusal.plain()
-        code = failure.code if isinstance(failure, HarnessError) else None
-        return type(failure).__name__, code
+        if isinstance(failure, HarnessError):
+            return type(failure).__name__, failure.code
+        assert isinstance(failure, OSError)
+        return type(failure).__name__, failure.filename
     finally:
         os.close(root)
 
@@ -269,7 +272,7 @@ def _directory(path: Path, *, owned: bool = False) -> tuple[str, object]:
     except HarnessError as failure:
         return type(failure).__name__, failure.code
     except OSError as failure:
-        return type(failure).__name__, None
+        return type(failure).__name__, failure.filename
 
 
 def _as_open_dir_below(path: Path, base: Path) -> tuple[str, object]:
@@ -279,6 +282,8 @@ def _as_open_dir_below(path: Path, base: Path) -> tuple[str, object]:
     except FileNotFoundError:
         return "none", None
     try:
+        if os.fstat(anchor).st_uid != os.geteuid():
+            return "file_unsafe", "owner"
         with tree.steps(
             anchor, path.relative_to(base).parts, owner="user", missing="none"
         ) as leaf:
@@ -286,6 +291,8 @@ def _as_open_dir_below(path: Path, base: Path) -> tuple[str, object]:
                 return "none", None
             return "opened", identity(os.fstat(leaf))
     except tree.Refused as refusal:
+        if refusal.why == "error" and refusal.error:
+            return os_error("state", refusal.error).code, refusal.name
         reason = {"link": "symlink", "not_folder": "not_dir", "owner": "owner"}
         return "file_unsafe", reason.get(refusal.why, refusal.why)
     finally:
@@ -299,18 +306,24 @@ def _open_dir_below(path: Path, base: Path) -> tuple[str, object]:
                 return "none", None
             return "opened", identity(os.fstat(leaf))
     except HarnessError as failure:
-        assert failure.detail is not None
+        if failure.code.startswith("state_"):
+            return failure.code, Path(failure.raw_paths[0]).name
         return failure.code, failure.detail["reason"]
 
 
 def test_both_existing_walks_can_be_written_with_it(
     nest: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Neither is moved onto it here. This only shows that each could be, state by state."""
+    """Compare both public wrappers with their policies applied to the borrowed walk."""
     (nest / "a/link").symlink_to(nest / "a/b")
     (nest / "a/file").write_text("x")
+    (nest / "a/dangling").symlink_to(nest / "absent")
+    os.mkfifo(nest / "a/pipe")
     paths = [
+        nest,
         nest / "a/b/c",
+        nest / "a/dangling/c",
+        nest / "a/pipe/c",
         nest / "a/link/c",
         nest / "a/link",
         nest / "a/file/c",
@@ -323,13 +336,213 @@ def test_both_existing_walks_can_be_written_with_it(
         assert _as_open_dir_below(path, nest) == _open_dir_below(path, nest)
     assert _as_directory(nest / "a/../a/b") == _directory(nest / "a/../a/b")
     assert _directory(nest / "a/../a/b") == ("HarnessError", "skill_tree_path")
+    path = nest / "a/b/c"
     with monkeypatch.context() as patch:
         _owned_by(patch, nest / "a/b", os.geteuid() + 4242)
-        path = nest / "a/b/c"
         assert _as_directory(path, owned=True) == _directory(path, owned=True)
         assert _directory(path, owned=True) == ("HarnessError", "skill_tree_owner")
         assert _as_open_dir_below(path, nest) == _open_dir_below(path, nest)
         assert _open_dir_below(path, nest) == ("file_unsafe", "owner")
+
+    with monkeypatch.context() as patch:
+        _owned_by(patch, nest, 0)
+        assert _as_directory(path, owned=True) == _directory(path, owned=True)
+        assert _as_open_dir_below(path, nest) == _open_dir_below(path, nest)
+        if os.geteuid():
+            assert _open_dir_below(path, nest) == ("file_unsafe", "owner")
+    alias = nest / "alias"
+    alias.symlink_to(nest / "a")
+    # Above the private boundary the system follows aliases. The root walk rejects them.
+    base = alias / "b"
+    assert (
+        _as_open_dir_below(base / "c", base)
+        == _open_dir_below(base / "c", base)
+        == ("opened", identity((nest / "a/b/c").stat()))
+    )
+    assert _as_directory(base) == _directory(base) == ("NotADirectoryError", "alias")
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() == 0, reason="Linux search permission"
+)
+@pytest.mark.parametrize("mode", [0o000, 0o111])
+def test_search_permission_and_the_failing_component(nest: Path, mode: int) -> None:
+    parent = nest / "a/b"
+    leaf = parent / "c"
+    opened = ("opened", identity(leaf.stat()))
+    parent.chmod(mode)
+    try:
+        for path in (parent, leaf):
+            readable = mode != 0 and path == leaf
+            assert (
+                _as_directory(path)
+                == _directory(path)
+                == (opened if readable else ("PermissionError", "b"))
+            )
+            assert (
+                _as_open_dir_below(path, nest)
+                == _open_dir_below(path, nest)
+                == (opened if readable else ("state_permission_denied", "b"))
+            )
+        assert _open_dir_below(parent, parent) == ("state_permission_denied", "b")
+        assert _open_dir_below(leaf, parent) == (
+            opened if mode else ("state_permission_denied", "b")
+        )
+    finally:
+        parent.chmod(0o700)
+
+
+@pytest.mark.parametrize("where", ["base", "path", "read"])
+def test_a_parent_step_cannot_be_cancelled_before_the_walk(
+    nest: Path, where: str
+) -> None:
+    indirect = nest / "a/.."
+    with nothing_left_open():
+        with pytest.raises(HarnessError) as failure:
+            if where == "read":
+                files.read_state(indirect / "absent", base=nest)
+            else:
+                with files.open_dir_below(
+                    indirect if where == "path" else nest,
+                    base=indirect if where == "base" else nest,
+                ):
+                    raise AssertionError("opened")
+        assert failure.value.code == "file_path_invalid"
+
+
+@pytest.mark.parametrize("name", ["a", "b", "c"])
+def test_a_link_substituted_at_open_is_refused(
+    nest: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    leaf = nest / "a/b/c"
+    target = next(item for item in (leaf, *leaf.parents) if item.name == name)
+    real = os.open
+
+    def replace_before_open(component: Any, *args: Any, **kwargs: Any) -> int:
+        if component == name:
+            saved = target.with_name("before")
+            target.rename(saved)
+            target.symlink_to(saved)
+        return real(component, *args, **kwargs)
+
+    with monkeypatch.context() as patch, nothing_left_open():
+        patch.setattr(os, "open", replace_before_open)
+        with pytest.raises(HarnessError) as failure:
+            with files.open_dir_below(leaf, base=nest):
+                raise AssertionError("followed the new link")
+        assert failure.value.code == "file_unsafe"
+        assert failure.value.detail == {"reason": "symlink"}
+        assert failure.value.raw_paths == (str(target),)
+
+
+def test_system_errors_still_name_the_failing_component(
+    nest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.open
+
+    def open_(name: Any, *args: Any, **kwargs: Any) -> int:
+        if name == "b":
+            raise OSError(errno.EIO, "read failed", name)
+        return real(name, *args, **kwargs)
+
+    path = nest / "a/b/c"
+    with monkeypatch.context() as patch, nothing_left_open():
+        patch.setattr(os, "open", open_)
+        assert _as_directory(path) == _directory(path) == ("OSError", "b")
+        assert (
+            _as_open_dir_below(path, nest)
+            == _open_dir_below(path, nest)
+            == ("state_io_error", "b")
+        )
+
+
+def test_repeated_names_report_the_exact_failed_step(nest: Path) -> None:
+    (nest / "a/a").symlink_to(nest / "a/b")
+    with pytest.raises(HarnessError) as failure:
+        with files.open_dir_below(nest / "a/a/c", base=nest):
+            raise AssertionError("opened")
+    assert failure.value.raw_paths == (str(nest / "a/a"),)
+    assert failure.value.detail == {"reason": "symlink"}
+
+
+def test_only_the_terminal_stays_open_during_a_visit(nest: Path) -> None:
+    leaf = nest / "a/b/c"
+    for walk in (
+        tree.directory(leaf),
+        files.open_dir_below(leaf, base=nest),
+        files.open_dir_below(nest, base=nest),
+    ):
+        with nothing_left_open():
+            before = len(os.listdir("/proc/self/fd"))
+            with walk as fd:
+                assert fd is not None
+                assert len(os.listdir("/proc/self/fd")) == before + 1
+
+
+def test_the_lender_can_reuse_its_number_during_a_visit(nest: Path) -> None:
+    with nothing_left_open(), ExitStack() as kept:
+        with held(nest) as root:
+            leaf = kept.enter_context(tree.below(root, ["a", "b", "c"], owned=True))
+        with held(nest / "a") as replacement:
+            assert replacement == root
+            assert os.listdir(leaf) == ["note.md"]
+            kept.close()
+            assert closed(leaf) and not closed(replacement)
+
+
+def test_the_wrappers_do_not_translate_a_callers_refusal(nest: Path) -> None:
+    for walk in (tree.directory(nest), files.open_dir_below(nest, base=nest)):
+        sent = tree.Refused("body", "owner")
+        with nothing_left_open():
+            with pytest.raises(tree.Refused) as failure, walk:
+                raise sent
+            assert failure.value is sent
+
+
+@pytest.mark.parametrize("depth", [1, 6])
+@pytest.mark.parametrize("siblings", [1, 1000])
+def test_walk_cost_depends_only_on_depth(
+    nest: Path, monkeypatch: pytest.MonkeyPatch, depth: int, siblings: int
+) -> None:
+    # Six folders to the deepest tracked asset in this repository.
+    names = [f"level{i}" for i in range(depth)]
+    leaf = nest.joinpath(*names)
+    leaf.mkdir(parents=True)
+    link = leaf.with_name("link")
+    link.symlink_to(leaf)
+    for i in range(siblings):
+        (nest / f"aside{i}").touch()
+    opened: list[str] = []
+    looked: list[str] = []
+    real_open, real_stat = os.open, os.stat
+
+    def open_(path: Any, flags: int, **kwargs: Any) -> int:
+        assert flags & os.O_NOFOLLOW and flags & os.O_DIRECTORY
+        opened.append(str(path))
+        return real_open(path, flags, **kwargs)
+
+    def stat_(path: Any, **kwargs: Any) -> os.stat_result:
+        assert kwargs["follow_symlinks"] is False
+        looked.append(str(path))
+        return real_stat(path, **kwargs)
+
+    with held(nest) as root, monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_)
+        patch.setattr(os, "stat", stat_)
+        with tree.below(root, names, owned=True) as fd:
+            assert os.listdir(fd) == []
+        assert opened == names
+        opened.clear()
+        with tree.directory(leaf, owned=True):
+            pass
+        assert opened == list(leaf.parts)
+        opened.clear()
+        with files.open_dir_below(leaf, base=nest):
+            pass
+        assert opened == [str(nest), *names] and not looked
+        opened.clear()
+        assert _open_dir_below(link, nest) == ("file_unsafe", "symlink")
+        assert opened == [str(nest), *names[:-1], "link"] and looked == ["link"]
 
 
 def _entries(folder: Path) -> tuple[Entry, ...]:

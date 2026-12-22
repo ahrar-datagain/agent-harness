@@ -249,11 +249,17 @@ def _remove_registered(root: Path, path: Path, *, missing: bool) -> None:
         parity.read(root, "worktree", "remove", "--", str(path))
 
 
-def _remove_task_folder(folder: Path, *, root: Path) -> bool:
+def _remove_task_folder(
+    folder: Path, *, root: Path, expected: fs.LinkFolder | None = None
+) -> bool:
     """Only unlink symlinks in a verified task container. Never recurse."""
     # The registered T3 worktrees root contains a project and a task.
-    with fs.SafeDir.open(folder.parent, root=root) as parent:
-        return parent.remove_link_folder(folder.name)
+    with fs.SafeDir.open(
+        folder.parent, root=root, expected=expected.parent if expected else None
+    ) as parent:
+        return parent.remove_link_folder(
+            folder.name, expected or parent.link_folder(folder.name)
+        )
 
 
 def cleanup_worktrees_and_branches(
@@ -299,7 +305,7 @@ def cleanup_worktrees_and_branches(
         "skipped_folders": [],
         "pending_siblings": [],
     }
-    folders: dict[Path, Path] = {}
+    folders: dict[Path, tuple[Path, fs.LinkFolder]] = {}
     report["issues"] = [
         i
         for i in snap["issues"]
@@ -485,16 +491,36 @@ def cleanup_worktrees_and_branches(
                                     {**wt, "skip_reason": "unverified_registration"}
                                 )
                                 continue
-                        _remove_registered(root, path, missing=missing)
-                        report["removed_worktrees"].append(
-                            {**wt, "removed_ignored_dirs": contents[0]}
-                        )
+                        # Git can remove several members from one task. Do not
+                        # discover its identity or its mirrors after that change.
+                        task_plan = None
                         if (
                             root != ws
                             and path.name == root.name
                             and (boundary := parity.task_folder(path.parent, cfg))
+                            and not missing
                         ):
-                            folders[path.parent] = boundary
+                            task_plan = folders.get(path.parent)
+                            with fs.SafeDir.open(
+                                path.parent.parent,
+                                root=boundary,
+                                expected=task_plan[1].parent if task_plan else None,
+                            ) as project:
+                                if task_plan is None:
+                                    task_plan = (
+                                        boundary,
+                                        project.link_folder(path.parent.name),
+                                    )
+                                else:
+                                    project.check_folder(
+                                        path.parent.name, task_plan[1].directory
+                                    )
+                        _remove_registered(root, path, missing=missing)
+                        report["removed_worktrees"].append(
+                            {**wt, "removed_ignored_dirs": contents[0]}
+                        )
+                        if task_plan:
+                            folders[path.parent] = task_plan
                 except parity.UnsafeCheckout as exc:
                     report["issues"].append(exc.issue())
                     reason = exc.reason
@@ -561,9 +587,9 @@ def cleanup_worktrees_and_branches(
                 report["deleted_branches"].extend(deletions)
     if task and report["pending_siblings"]:
         folders.pop(task, None)
-    for folder, boundary in folders.items():
+    for folder, (boundary, expected_folder) in folders.items():
         try:
-            if _remove_task_folder(folder, root=boundary):
+            if _remove_task_folder(folder, root=boundary, expected=expected_folder):
                 report["removed_folders"].append(str(folder))
             else:
                 report["skipped_folders"].append(str(folder))

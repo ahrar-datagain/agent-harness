@@ -177,6 +177,18 @@ The name must start with the literal `scratch_prefix` printed by
 `harness gc --json`, which includes the canonical workspace ID. Size or
 age alone never authorizes deletion. Review other names separately.
 
+The shared directory walk used by cleanup, private state and skills checks
+opens each name without following links. Linux needs search permission on
+ancestors and read permission on the final folder. On macOS, search-only
+access has not been verified. The walk still requires readable ancestors
+there and reports an error if it cannot open one.
+
+Task cleanup records the project, task folder and mirror links before Git
+removes a member. It leaves a replacement folder or a new mirror for review.
+Git still takes a worktree path, so a concurrent rename after the last
+identity check can race the removal. The same timing limit applies to a
+final unlink or directory removal. Review retained paths with `checkout-audit`.
+
 ## Open units in a workspace
 
 Run `harness radar units [--workspace DIR] [--json]` for a read-only view of

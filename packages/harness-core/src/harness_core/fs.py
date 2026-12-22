@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import errno
 import os
-import shutil
 import stat
 import tempfile
 from collections.abc import Generator
@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness_core import _directories
 from harness_core.errors import HarnessError
 
 
@@ -23,6 +24,15 @@ def _name(name: str) -> str:
     if name in ("", ".", "..") or "/" in name or "\x00" in name:
         raise HarnessError("file_path_invalid")
     return name
+
+
+@dataclass(frozen=True)
+class LinkFolder:
+    """The project, task directory and existing mirrors before Git removes a member."""
+
+    parent: os.stat_result
+    directory: os.stat_result
+    mirrors: dict[str, os.stat_result]
 
 
 @dataclass(frozen=True)
@@ -40,8 +50,6 @@ class SafeDir:
         expected: os.stat_result | None = None,
     ) -> Generator[SafeDir]:
         """Resolve only a registered boundary, then open descendants without following links."""
-        from harness_core.skills import tree
-
         try:
             boundary = root.resolve(strict=True)
             absolute = path.absolute()
@@ -49,7 +57,7 @@ class SafeDir:
             # is resolved, including a link that leads back into the same tree.
             prefix = boundary if absolute.is_relative_to(boundary) else root.absolute()
             physical = boundary / absolute.relative_to(prefix)
-            with tree.directory(physical) as fd:
+            with _directories.directory(physical) as fd:
                 if expected is not None:
                     _check(os.path.samestat(expected, os.fstat(fd)), path)
                 yield cls(physical, fd)
@@ -74,25 +82,44 @@ class SafeDir:
         _check(kind and info.st_uid == os.geteuid(), self.path / name)
         return info
 
-    def remove_link_folder(self, name: str) -> bool:
-        """Remove only the inspected directory and its original mirror links."""
-        from harness_core.skills import tree
-
+    def link_folder(self, name: str) -> LinkFolder:
+        """Capture links separately from the worktree folders that Git manages."""
         expected = self.info(name, directory=True)
         if expected is None:
-            return False
-        fd = os.open(_name(name), tree.DIR, dir_fd=self.fd)
+            raise HarnessError("file_identity_changed", paths=[self.path / name])
+        fd = os.open(_name(name), _directories.DIR, dir_fd=self.fd)
+        try:
+            _check(os.path.samestat(expected, os.fstat(fd)), self.path / name)
+            mirrors = {
+                child: info
+                for child, info in _directories.children(fd)
+                if stat.S_ISLNK(info.st_mode)
+            }
+            self.check_folder(name, expected)
+            return LinkFolder(os.fstat(self.fd), expected, mirrors)
+        finally:
+            os.close(fd)
+
+    def remove_link_folder(self, name: str, expected: LinkFolder) -> bool:
+        """Retain a new task, a replaced mirror or anything added during cleanup."""
+        _check(os.path.samestat(expected.parent, os.fstat(self.fd)), self.path)
+        self.check_folder(name, expected.directory)
+        fd = os.open(_name(name), _directories.DIR, dir_fd=self.fd)
         try:
             path = self.path / name
-            _check(os.path.samestat(expected, os.fstat(fd)), path)
-            mirrors = dict(tree.children(fd, checkout=False))
-            if any(not stat.S_ISLNK(item.st_mode) for item in mirrors.values()):
+            _check(os.path.samestat(expected.directory, os.fstat(fd)), path)
+            current = dict(_directories.children(fd))
+            if current.keys() != expected.mirrors.keys() or any(
+                not stat.S_ISLNK(info.st_mode)
+                or _directories.key(info) != _directories.key(expected.mirrors[child])
+                for child, info in current.items()
+            ):
                 return False
             folder = SafeDir(path, fd)
-            for child, original in mirrors.items():
-                self.check_folder(name, expected)
+            for child, original in expected.mirrors.items():
+                self.check_folder(name, expected.directory)
                 folder.remove_link(child, original)
-            self.remove_empty(name, expected)
+            self.remove_empty(name, expected.directory)
             return True
         finally:
             os.close(fd)
@@ -108,29 +135,74 @@ class SafeDir:
         self.check_folder(name, expected)
         os.rmdir(_name(name), dir_fd=self.fd)
 
-    def remove_tree(self, name: str, expected: os.stat_result) -> None:
-        """Empty the folder through its own handle. Its name goes last, and only while it is still that folder's.
+    def remove_tree(
+        self, name: str, expected: os.stat_result, *, stage: bool = False
+    ) -> None:
+        """Empty only the named folder through its own handle, then check its name again.
 
-        A folder that takes the name at any moment keeps its contents. Only an empty one could
-        go with the name, because no call removes a directory by its handle.
+        Only the holder of a private stage lock may request owner writes. A
+        completed publish can leave the old name absent after a failed sync.
+        Never change modes through a handle retained from before publication.
         """
-        from harness_core.skills import tree
+        _name(name)
+        if stage:
+            try:
+                found = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if not stat.S_ISDIR(found.st_mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, "stage is not a directory", name
+                )
+        # Keep one handle per level. A deeply nested scratch directory must
+        # not hit Python's recursion limit or fall back to a path-based walk.
+        stack: list[
+            tuple[SafeDir, os.stat_result, Generator[tuple[str, os.stat_result]]]
+        ] = []
 
-        _check(shutil.rmtree.avoids_symlink_attacks, self.path / name)
-        self.check_folder(name, expected)
-        fd = os.open(_name(name), tree.DIR, dir_fd=self.fd)
+        def descend(parent: SafeDir, child: str, original: os.stat_result) -> None:
+            parent.check_folder(child, original)
+            path = parent.path / child
+            fd = os.open(child, _directories.DIR, dir_fd=parent.fd)
+            try:
+                info = os.fstat(fd)
+                _check(
+                    os.path.samestat(original, info)
+                    and info.st_dev == expected.st_dev
+                    and info.st_uid == os.geteuid(),
+                    path,
+                )
+                if stage and info.st_mode & 0o700 != 0o700:
+                    parent.check_folder(child, original)
+                    os.fchmod(fd, stat.S_IMODE(info.st_mode) | 0o700)
+                stack.append((SafeDir(path, fd), original, _directories.children(fd)))
+            except BaseException:
+                os.close(fd)
+                raise
+
         try:
-            _check(os.path.samestat(expected, os.fstat(fd)), self.path / name)
-            with os.scandir(fd) as entries:
-                children = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
-            for child, folder in children:
-                if folder:
-                    shutil.rmtree(child, dir_fd=fd)
+            descend(self, name, expected)
+            while stack:
+                folder, original, entries = stack[-1]
+                parent = stack[-2][0] if len(stack) > 1 else self
+                entry = next(entries, None)
+                if entry is None:
+                    parent.remove_empty(folder.path.name, original)
+                    stack.pop()
+                    os.close(folder.fd)
+                    continue
+                parent.check_folder(folder.path.name, original)
+                child, observed = entry
+                if stat.S_ISDIR(observed.st_mode):
+                    descend(folder, child, observed)
                 else:
-                    os.unlink(child, dir_fd=fd)
+                    # Remove a link or other non-directory entry itself. Never open its target.
+                    current = os.stat(child, dir_fd=folder.fd, follow_symlinks=False)
+                    _check(os.path.samestat(observed, current), folder.path / child)
+                    os.unlink(child, dir_fd=folder.fd)
         finally:
-            os.close(fd)
-        self.remove_empty(name, expected)
+            while stack:
+                os.close(stack.pop()[0].fd)
 
     def remove_file(
         self, name: str, expected: os.stat_result, *, published: str | None = None
@@ -180,7 +252,6 @@ class SafeDir:
     def overwrite(self, name: str, expected: os.stat_result, data: bytes) -> None:
         """Open without truncation. Verify identity before changing even one byte."""
         from harness_core import files
-        from harness_core.skills import tree
 
         fd = os.open(
             _name(name), os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd
@@ -191,7 +262,7 @@ class SafeDir:
                 stat.S_ISREG(info.st_mode)
                 and info.st_nlink == 1
                 and info.st_uid == os.geteuid()
-                and tree.key(info) == tree.key(expected),
+                and _directories.key(info) == _directories.key(expected),
                 self.path / name,
             )
             files.write_all(fd, data)
@@ -249,14 +320,13 @@ class FileRemoval:
     file: os.stat_result
 
     def apply(self) -> None:
-        from harness_core.skills import tree
-
         with SafeDir.open(
             self.path.parent, root=self.root, expected=self.parent
         ) as area:
             current = area.info(self.path.name)
             _check(
-                current is not None and tree.key(current) == tree.key(self.file),
+                current is not None
+                and _directories.key(current) == _directories.key(self.file),
                 self.path,
             )
             area.remove_file(self.path.name, self.file)

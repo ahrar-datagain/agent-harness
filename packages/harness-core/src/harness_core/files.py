@@ -31,7 +31,7 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Final
 
-from harness_core import fs
+from harness_core import _directories, fs
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError, os_error
 
@@ -270,9 +270,13 @@ def atomic_write(
         _temp_name if _temp_name is not None else f".{name}.{secrets.token_hex(8)}.tmp"
     )
     try:
-        dfd = os.open(parent, os.O_RDONLY | _DIRECTORY | _CLOEXEC | _NOFOLLOW)
-    except OSError as exc:
-        raise os_error("file", exc, paths=[parent]) from None
+        dfd = _directories.open_folder(parent, fd=None, owner="any", search=False)
+    except _directories.Refused as refusal:
+        if refusal.why == "link":
+            raise _unsafe(parent, "symlink") from None
+        if refusal.error is None:
+            raise HarnessError("file_path_invalid", paths=[parent]) from None
+        raise os_error("file", refusal.error, paths=[parent]) from None
     fd = -1
     created = True
     folder = fs.SafeDir(Path(parent), dfd)
@@ -340,11 +344,10 @@ def sweep_stale_temps(
     changed at least ``min_age_s`` ago. A live write takes milliseconds, so an hour old is never a live one."""
     cutoff = clock.now_ns() / 1_000_000_000 - min_age_s
     removed = 0
-    from harness_core.skills import tree
 
     folder = Path(directory)
     try:
-        with tree.directory(folder) as fd:
+        with _directories.directory(folder) as fd:
             area = fs.SafeDir(folder, fd)
             for name in os.listdir(fd):
                 if not _TEMP_RE.fullmatch(name):
@@ -610,33 +613,11 @@ def lock_is_held(lock_path: str | os.PathLike[str]) -> bool:
     return False
 
 
-def _step_dir(name: str, shown: str, dir_fd: int | None) -> int | None:
-    """Open one directory of ours without following a link. None if it is not there."""
-    try:
-        fd = os.open(
-            name,
-            os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC | _NONBLOCK,
-            dir_fd=dir_fd,
-        )
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            try:
-                found = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-            except OSError:
-                raise _unsafe(shown, "not_dir") from None
-            raise _unsafe(
-                shown, "symlink" if stat.S_ISLNK(found.st_mode) else "not_dir"
-            ) from None
-        raise os_error("state", exc, paths=[shown]) from None
-    try:
-        if os.fstat(fd).st_uid != os.geteuid():
-            raise _unsafe(shown, "owner")
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
+def _state_path(path: str | os.PathLike[str]) -> Path:
+    absolute = Path(path).absolute()
+    if ".." in absolute.parts or "\0" in str(absolute):
+        raise HarnessError("file_path_invalid", paths=[path])
+    return absolute
 
 
 @contextlib.contextmanager
@@ -649,27 +630,27 @@ def open_dir_below(
     must be a directory and belong to this user, otherwise ``file_unsafe`` says which of the three
     (``symlink``, ``not_dir``, ``owner``). A link is refused, never followed. Yields ``None`` if ``base`` or a
     directory below it is not there. Creates nothing and changes no mode."""
-    target = os.path.normpath(os.path.abspath(path))
-    top = os.path.normpath(os.path.abspath(base))
-    if target != top and not target.startswith(top.rstrip(os.sep) + os.sep):
+    target = _state_path(path)
+    top = _state_path(base)
+    if not target.is_relative_to(top):
         raise HarnessError(
             "file_path_invalid", paths=[target], detail={"reason": "outside_base"}
         )
-    names = [] if target == top else os.path.relpath(target, top).split(os.sep)
-    fd = _step_dir(top, top, None)
-    try:
-        current = top
-        for name in names:
-            if fd is None:
-                break
-            current = os.path.join(current, name)
-            child = _step_dir(name, current, fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        if fd is not None:
-            os.close(fd)
+    names = target.relative_to(top).parts
+    with contextlib.ExitStack() as stack:
+        try:
+            leaf = _directories.open_path(
+                stack, names, base=top, owner="user", missing="none"
+            )
+        except _directories.Refused as refusal:
+            shown = top.joinpath(*names[: refusal.depth])
+            if refusal.why == "error" and refusal.error is not None:
+                raise os_error("state", refusal.error, paths=[shown]) from None
+            if refusal.why == "name":
+                raise HarnessError("file_path_invalid", paths=[shown]) from None
+            reasons = {"link": "symlink", "not_folder": "not_dir", "owner": "owner"}
+            raise _unsafe(shown, reasons[refusal.why]) from None
+        yield leaf
 
 
 def _read_json(
@@ -730,16 +711,14 @@ def read_state(
 
     Without ``base`` only the file's own name is protected from being a symlink. With ``base`` the file is
     reached through `open_dir_below`, so nothing from ``base`` down is a link or someone else's."""
-    target = os.path.abspath(path)
     fallback: JSON = {} if default is None else default
     if base is None:
-        return _read_json(target, fallback)
-    with open_dir_below(os.path.dirname(target), base=base) as folder:
+        return _read_json(os.path.abspath(path), fallback)
+    target = _state_path(path)
+    with open_dir_below(target.parent, base=base) as folder:
         if folder is None:
             return copy.deepcopy(fallback)
-        return _read_json(
-            os.path.basename(target), fallback, dir_fd=folder, shown=target
-        )
+        return _read_json(target.name, fallback, dir_fd=folder, shown=str(target))
 
 
 def _state_bytes(value: JSON, target: str) -> bytes:

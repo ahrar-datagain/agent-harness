@@ -1134,6 +1134,35 @@ def test_without_a_reference_every_row_says_so_and_records_supply_the_names(
     )
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() == 0, reason="Linux search permission"
+)
+def test_a_searchable_ancestor_still_has_to_be_owned(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = world.home("plain")
+    home.skills_dir.mkdir(parents=True)
+    shutil.copytree(world.root / "skills/example", home.skills_dir / "example")
+    parent = home.skills_dir.parent
+    expected = parent.stat()
+    real = os.fstat
+
+    def foreign(fd: int) -> os.stat_result:
+        info = real(fd)
+        if os.path.samestat(info, expected):
+            return os.stat_result((*info[:4], os.geteuid() + 1, *info[5:]))
+        return info
+
+    parent.chmod(0o111)
+    try:
+        assert rows(world.list(home))["plain", "example"].match == "match"
+        monkeypatch.setattr(os, "fstat", foreign)
+        row = rows(world.list(home))["plain", "example"]
+        assert (row.match, row.reason) == ("not_compared", "skill_tree_owner")
+    finally:
+        parent.chmod(0o700)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="Root reads any folder.")
 def test_a_home_that_cannot_be_read_is_reported_and_the_rest_are_listed(
     world: World,

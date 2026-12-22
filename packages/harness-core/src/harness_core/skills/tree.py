@@ -1,153 +1,28 @@
 """Shared file walk for release generation, validation and installed skill comparisons."""
 
-import errno
 import hashlib
 import os
 import stat
 import unicodedata
-from collections.abc import Generator, Iterable, Sequence
-from contextlib import contextmanager
+from collections.abc import Generator, Iterable
 from pathlib import Path
-from typing import Literal
 
+from harness_core import _directories
+from harness_core._directories import DIR as DIR
+from harness_core._directories import Owner as Owner
+from harness_core._directories import Refused as Refused
+from harness_core._directories import Why as Why
+from harness_core._directories import below as below
+from harness_core._directories import directory as directory
+from harness_core._directories import key as key
+from harness_core._directories import steps as steps
 from harness_core.errors import HarnessError
 
-DIR = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
 # The ignored leftovers a bounded walk accepts in one skill's tree before it
 # stops: a cache folder, an editor's swap file, a finder file per folder.
 # Measured on 22 Dec in this repository's working copy: none in any skill, and
 # the largest skill holds 23 entries in all.
 LEFTOVERS = 64
-
-
-@contextmanager
-def directory(path: Path, *, owned: bool = False) -> Generator[int]:
-    """Open each component relative to the preceding handle. Never follow a parent link."""
-    fd = os.open("/", DIR)
-    try:
-        for component in path.absolute().parts[1:]:
-            if component == "..":
-                raise HarnessError("skill_tree_path")
-            child = os.open(component, DIR, dir_fd=fd)
-            os.close(fd)
-            fd = child
-            if owned and os.fstat(fd).st_uid not in (0, os.geteuid()):
-                raise HarnessError("skill_tree_owner")
-        yield fd
-    finally:
-        os.close(fd)
-
-
-type Owner = Literal["any", "user", "user_or_root"]
-type Why = Literal["name", "missing", "link", "not_folder", "owner", "error"]
-
-
-class Refused(Exception):
-    """A name the walk down did not open: which one and why, as plain facts.
-
-    The caller puts a refusal into its own words. ``why`` is ``name`` for a
-    step that is not one plain name, ``missing``, ``link``, ``not_folder`` for
-    anything else that is no folder, ``owner``, or ``error`` for any other
-    failure of the system. ``error`` is the system's own error where there
-    was one.
-    """
-
-    def __init__(self, name: str, why: Why, error: OSError | None = None) -> None:
-        super().__init__(name, why)
-        self.name = name
-        self.why: Why = why
-        self.error = error
-
-    def plain(self) -> BaseException:
-        """The same refusal in the words `directory` uses for it."""
-        if self.error is not None:
-            return self.error
-        return HarnessError(
-            "skill_tree_owner" if self.why == "owner" else "skill_tree_path"
-        )
-
-
-def _step(fd: int, name: str, owner: Owner) -> int:
-    if name in ("", ".", "..") or "/" in name or "\0" in name:
-        raise Refused(name, "name")
-    try:
-        child = os.open(name, DIR, dir_fd=fd)
-    except FileNotFoundError as error:
-        raise Refused(name, "missing", error) from None
-    except OSError as error:
-        if error.errno not in (errno.ELOOP, errno.ENOTDIR):
-            raise Refused(name, "error", error) from None
-        # One look, and only after the open failed: a link, or something else
-        # that is no folder. The systems differ in which error a link gives.
-        try:
-            found = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        except OSError:
-            raise Refused(name, "not_folder", error) from None
-        why: Why = "link" if stat.S_ISLNK(found.st_mode) else "not_folder"
-        raise Refused(name, why, error) from None
-    if owner != "any":
-        try:
-            uid = os.fstat(child).st_uid
-        except BaseException:
-            os.close(child)
-            raise
-        if uid != os.geteuid() and (owner == "user" or uid != 0):
-            os.close(child)
-            raise Refused(name, "owner")
-    return child
-
-
-@contextmanager
-def steps(
-    fd: int,
-    names: Sequence[str],
-    *,
-    owner: Owner,
-    missing: Literal["raise", "none"],
-) -> Generator[int | None]:
-    """The one walk down: from an open folder, each name opened below the one before.
-
-    ``fd`` is lent and never closed here. Every name is opened for reading, as
-    a folder, without following a link, and held to the owner rule given. The
-    folder reached is yielded and closed afterwards; with no names that is the
-    lent folder itself. A name that is not opened raises `Refused`, except
-    that a missing one yields None where the caller asks for that.
-    """
-    current = fd
-    try:
-        for name in names:
-            try:
-                child = _step(current, name, owner)
-            except Refused as refusal:
-                if refusal.why != "missing" or missing == "raise":
-                    raise
-                yield None
-                return
-            if current != fd:
-                os.close(current)
-            current = child
-        yield current
-    finally:
-        if current != fd:
-            os.close(current)
-
-
-@contextmanager
-def below(fd: int, names: Sequence[str], *, owned: bool = False) -> Generator[int]:
-    """Open the folder reached from an open folder by these names, following no link.
-
-    The start is whatever the caller has already made sure of, so nothing is
-    looked up from the root again. ``owned`` holds every name to the rule
-    `directory` uses: the user's or root's. Raises `Refused`.
-    """
-    rule: Owner = "user_or_root" if owned else "any"
-    with steps(fd, names, owner=rule, missing="raise") as leaf:
-        assert leaf is not None
-        yield leaf
-
-
-def key(info: os.stat_result) -> tuple[int, ...]:
-    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino
 
 
 def valid_path(rel: str) -> bool:
@@ -201,9 +76,7 @@ def children(
     follows what the caller expects and never what happens to lie in a folder.
     """
     if not lazy:
-        # A complete listing first: a caller may remove entries while it iterates.
-        for name in os.listdir(fd):
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        for name, info in _directories.children(fd):
             if not checkout or not leftover(name, info.st_mode):
                 yield name, info
         return
