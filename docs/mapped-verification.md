@@ -75,19 +75,20 @@ available and its current HEAD otherwise. An explicitly configured line that
 is missing, a damaged repository or an unreadable policy cannot establish
 a match. Check the nearest Git directory in or above the settings folder.
 
-Where Git has no version of the settings file, the file as it stands
-is the policy. Changes to an ignored file or a file outside Git have
-no Git history. These settings alone do not lower the grade. An
-untracked settings file follows the ordinary untracked-file rule in
-the checkout running the tests.
+The run must cover each required test for the source that selects it, using
+the required runner command. Additional tests on a branch are welcome.
+Settings for unrelated sources leave that comparison unchanged. If a
+requirement is missing, a fresh local check can still pass with a warning.
+A strict hand-in or landing that requires proof cannot rely on that check.
+Run with the committed settings or commit the intended settings change.
 
-The receipt's versioned digest identifies the workspace settings the
-verifier loaded. It cannot tell you which mappings applied to the
-selected paths. Comments, key order and the idle timeout do not change
-the digest. A changed plan points to an uncommitted settings change
-only when today's settings differ from both the recorded settings and
-the owner's committed settings. For a fresh result after correcting
-the settings, run `harness verify --no-cache` on the same paths.
+Where Git holds no version, compare the effective mapping for each subject
+and the member's commands with what the run recorded. A real change means
+that the earlier run cannot count. Comments, key order, repeated test names
+and unrelated sections do not change this comparison. Rows predating the
+path-specific digest need a matching workspace settings digest or a fresh
+run. A change that was already present when work began and stays in place
+through verification and close cannot be detected this way.
 
 The grade from `proof_plan.recorded` describes the original run. Reading
 it does not recheck the proof or look for a later failure. In particular,
@@ -98,7 +99,7 @@ there is no tested result to describe.
 | Code | Meaning | Grade |
 | --- | --- | --- |
 | `proof_git_unavailable` | Git could not read the proof inventory. Check Git and repository access. | null |
-| `proof_policy_dirty` | The required plan changed and the loaded settings differ from both the recorded and committed settings. | null |
+| `proof_policy_dirty` | The recorded plan no longer meets the owning workspace's committed requirements. | null |
 | `proof_inputs_unbound` | The run could not establish that its inputs matched the tree. | null |
 | `proof_surroundings_local` | Inputs matched, but other files or settings differed or their state was uncertain. | `surroundings` |
 | `proof_identity_missing` | A historical tested run predates portable identities. | `legacy` |

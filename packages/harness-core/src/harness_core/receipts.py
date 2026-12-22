@@ -1404,11 +1404,17 @@ def receipt_refusal(
 
     if tree_only and not verify_plan.tree_bound(rec):
         return "test_plan_changed"
-    if expected is not None:
-        return (
-            "" if verify_plan.matches(rec["steps"], expected) else "test_plan_changed"
-        )
-    return "" if verify.matches_receipt(workspace, rec) else "test_plan_changed"
+    matches = (
+        verify_plan.matches(rec["steps"], expected)
+        if expected is not None
+        else verify.matches_receipt(workspace, rec)
+    )
+    if not matches:
+        return "test_plan_changed"
+    if verify_plan.tree_bound(rec):
+        # A newly committed requirement can invalidate an unchanged live plan.
+        return verify.proof_refusals(workspace, [(rec, True)])[rec["receipt_id"], True]
+    return ""
 
 
 def lookup_fresh_receipt(

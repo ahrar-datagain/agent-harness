@@ -140,8 +140,26 @@ def for_workspace(policy: VerifyPolicy, workspace: Path, owner: Path) -> VerifyP
     from harness_core import radar
 
     local = radar.canonical_workspace(workspace)
-    if local == owner or not local.is_relative_to(owner):
+    if local == owner:
         return policy
+    if owner.is_relative_to(local):
+        # A committed member policy can be authoritative for paths submitted
+        # from a plain container that has no committed settings of its own.
+        member = owner.relative_to(local).as_posix()
+        return replace(
+            policy,
+            mappings={
+                f"{member}/{k}": tuple(f"{member}/{p}" for p in v)
+                for k, v in policy.mappings.items()
+            },
+            commands={
+                member if k == "." else f"{member}/{k}": v
+                for k, v in policy.commands.items()
+            },
+            original=policy,
+        )
+    if not local.is_relative_to(owner):
+        raise _invalid("mappings", "different_repository")
     prefix = local.relative_to(owner).as_posix() + "/"
     mappings: dict[str, tuple[str, ...]] = {}
     for key, tests in policy.mappings.items():

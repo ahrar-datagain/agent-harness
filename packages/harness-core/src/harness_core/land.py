@@ -1837,6 +1837,16 @@ def land_branch(
     if cached_receipt and not verification_proof:
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
+    if (
+        require_proof
+        and cached_receipt
+        and proof_plan.settings_unproved(cached_receipt)
+    ):
+        missing_tests_error = (
+            verification_proof.get("message")
+            or "Verification settings do not establish proof."
+        )
+
     if work_id.strip() and cached_receipt:
         work.note_evidence_producer(config, ws, work_id.strip(), cached_receipt)
     review_policy = consult.load_policy(ws)

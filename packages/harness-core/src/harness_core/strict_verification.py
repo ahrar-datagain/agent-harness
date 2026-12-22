@@ -10,6 +10,7 @@ from typing import Any, cast
 from harness_core import (
     parity,
     paths,
+    proof_plan,
     radar,
     receipts,
     unmapped,
@@ -264,6 +265,8 @@ class StrictCheck:
         self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
     ) -> bool:
         """Return False on an unusable cached step so the caller can refresh once."""
+        if self.submit and proof_plan.settings_unproved(receipt):
+            return False
         valid = receipts.receipt_has_executed_tests(receipt)
         steps = [
             s

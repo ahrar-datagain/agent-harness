@@ -219,16 +219,6 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
     return result
 
 
-def settings_issue(ws: Path, loaded: str, repos: Sequence[Path] | None = None) -> str:
-    """Compare what selected the tests, even if the working file has changed since."""
-    for choice in approved_settings(ws, repos if repos is not None else [ws]).values():
-        if choice.issue:
-            return choice.issue
-        if choice.policy and loaded != _settings_digest(choice.policy):
-            return "different"
-    return ""
-
-
 def _names(python: list[str], node: list[str]) -> set[str]:
     names = verify_plan.loader_names(python, node)
     if python:
@@ -359,6 +349,10 @@ def _plan(row: Row) -> Row:
     return cast(Row, raw) if isinstance(raw, dict) else {}
 
 
+def settings_unproved(row: Row) -> bool:
+    return bool(_plan(row).get("settings_issue"))
+
+
 def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str], int]:
     if reason == POLICY_DIRTY:
         return [".harness.toml"], 1
@@ -376,6 +370,17 @@ def _paths(reason: str, receipt: Row, targets: Sequence[str]) -> tuple[list[str]
                 return names, len(names)
     names = list(targets or receipt.get("targets") or ())
     return names, len(names)
+
+
+class _PolicyDifference(str):
+    """Keep local advice beside a stable refusal code without changing a receipt."""
+
+    gap: str
+
+    def __new__(cls, gap: str) -> _PolicyDifference:
+        reason = super().__new__(cls, POLICY_DIRTY)
+        reason.gap = gap
+        return reason
 
 
 def explain(
@@ -402,13 +407,19 @@ def explain(
         else:
             rerun += " -- " + shlex.join(targets)
     rerun += "."
+    gap = (
+        reason.gap
+        if isinstance(reason, _PolicyDifference)
+        else plan.get("settings_gap")
+    )
+    need = f" The run lacks {gap}." if gap else ""
     if reason == LOCAL:
         settings = plan.get("settings_issue")
         if settings == "different":
             return (
                 "The verification settings used for this run differed from the owning workspace's "
-                f"committed .harness.toml when the run finished. Affected paths include {names}. "
-                f"Commit or revert any remaining settings changes there. {rerun}"
+                f"committed .harness.toml when the run finished.{need} "
+                f"Commit or revert the settings change, then run with the committed settings. {rerun}"
             )
         if settings == "modified":
             return (
@@ -446,8 +457,8 @@ def explain(
         return f"{detail or GIT_DETAIL} Affected paths include {names}. {rerun}"
     if reason == POLICY_DIRTY:
         return (
-            "The required plan and verification settings changed. "
-            f"Commit or revert the edit to .harness.toml in the owning workspace. {rerun}"
+            f"The required plan and verification settings differ.{need} "
+            f"Commit or revert the edit to .harness.toml in the owning workspace, then run with the committed settings. {rerun}"
         )
     if reason == UNBOUND:
         if plan.get("scope") == "plain":
@@ -468,8 +479,10 @@ def explain(
         failed = row.get("failed_later") or row.get("receipt_id")
         return f"The newest check of one of these files failed on this tree ({failed}). Fix the failure. {rerun}"
     if reason == CHANGED:
+        if gap:
+            return f"The verification settings differ.{need} Run with the committed settings or commit the intended settings. {rerun}"
         return (
-            f"The required tests or runner changed for {names}. "
+            f"The verification settings, required tests or runner changed for {names}. "
             f"Check the mappings and command in the owning workspace's .harness.toml. {rerun}"
         )
     if reason == "proof_stale":
@@ -547,6 +560,70 @@ def observe(
     return observations
 
 
+def _effective_digest(
+    policy: verify_policy.VerifyPolicy, owner: str, targets: list[str]
+) -> str:
+    """Compare only declarations for this member and these paths."""
+    prefix = "" if owner == "." else owner + "/"
+    mapping = {
+        source: sorted(set(policy.mappings.get(prefix + source, ())))
+        for source in targets
+    }
+    return _digest([mapping, policy.commands.get(owner, {})])
+
+
+def _requirement_gap(
+    ws: Path,
+    member: Row,
+    files: dict[str, Object],
+    approved: ApprovedSettings,
+    choices: dict[str, set[str]],
+    batches: list[Batch],
+) -> str:
+    """Extra checks are welcome. Each required file must cover its own source."""
+    policy = approved.policy
+    if not policy:
+        return ""
+    owner = member["owner"]
+    deleted = set(member["targets"]) - files.keys()
+    targets = [
+        name
+        for name in member["targets"]
+        if member.get("check_deletions") or name not in deleted
+    ]
+    required: dict[str, set[str]] = {}
+    prefix = "" if owner == "." else owner + "/"
+    for source in targets:
+        for path in policy.mappings.get(prefix + source, ()):
+            if source not in deleted and path.removeprefix(prefix) not in files:
+                return f"required test {path!r}"
+    try:
+        selected = verify.select_tests(
+            ws,
+            ws / owner,
+            targets,
+            policy,
+            by_source=required,
+            inventory=files.keys(),
+            deleted=deleted,
+        )
+    except HarnessError as exc:
+        if exc.code != "workspace_policy_invalid":
+            raise
+        return "a valid same-repository test mapping"
+    for source, tests in required.items():
+        missing = tests - choices.get(source, set())
+        if missing:
+            return f"required test {min(missing)!r} for {source!r}"
+    actual = {kind: declaration for kind, _, declaration in batches}
+    for kind, tests in zip(_RUNNERS, (selected.python, selected.node), strict=True):
+        if tests and actual.get(kind) != verify_plan.portable_runner(
+            owner, kind, policy
+        ):
+            return f"the required {kind} command for {owner!r}"
+    return ""
+
+
 def _sample(paths: set[str]) -> Row:
     return {"path_count": len(paths), "paths": sorted(paths)[:3]}
 
@@ -572,6 +649,8 @@ def record(
     scope = "tree"
     detail = ""
     members: list[Row] = []
+    approvals = approved_settings(ws, list(grouped))
+    settings = gap = ""
     for repo, targets in sorted(grouped.items()):
         batch = plans.get(repo, [])
         owner = repo.relative_to(ws).as_posix()
@@ -606,8 +685,25 @@ def record(
             deleted=deleted,
         )
         batches = [(p.name, p.tests, p.declaration) for p in batch]
+        member: Row = dict(
+            repo=key,
+            owner=owner,
+            tree=tree,
+            targets=targets,
+            check_deletions=check_deletions,
+            plan=_plan_key(owner, selected_targets, choices, batches),
+            inputs=sorted(files),
+            content=_digest(files),
+            settings=_effective_digest(policy, owner, targets),
+        )
+        # Keep the association needed to prove that a branch ran additional
+        # tests for these sources. The plan key binds both lists.
+        member["selected"] = {name: sorted(tests) for name, tests in choices.items()}
+        member["runners"] = {kind: declaration for kind, _, declaration in batches}
+        approval = approvals[repo]
+        needed = _candidates(member, approval.policy) if approval.policy else set(files)
         try:
-            objects = _inventory(repo, {tree: set(files)})[tree]
+            objects = _inventory(repo, {tree: needed})[tree]
         except HarnessError, KeyError, ValueError:
             return {
                 "version": 1,
@@ -625,18 +721,10 @@ def record(
                 or observed != objects.get(path)
             ):
                 unbound.add((Path(owner) / path).as_posix())
-        members.append(
-            dict(
-                repo=key,
-                owner=owner,
-                tree=tree,
-                targets=targets,
-                check_deletions=check_deletions,
-                plan=_plan_key(owner, selected_targets, choices, batches),
-                inputs=sorted(files),
-                content=_digest(files),
-            )
-        )
+        members.append(member)
+        if not settings:
+            gap = _requirement_gap(ws, member, objects, approval, choices, batches)
+            settings = approval.issue or ("different" if gap else "")
     if unbound:
         return {
             "version": 1,
@@ -646,7 +734,6 @@ def record(
             **_sample(unbound),
         }
     digest = _settings_digest(policy)
-    settings = settings_issue(ws, digest, list(grouped))
     if settings:
         outside.add(".harness.toml")
     if detail:
@@ -673,6 +760,7 @@ def record(
         "scope": scope,
         "settings_digest": digest,
         "settings_issue": settings,
+        "settings_gap": gap,
         "members": members,
         "detail": detail,
         "surroundings": _digest(
@@ -834,12 +922,44 @@ def _inventory(
     return result
 
 
+def _with_extras(
+    member: Row,
+    choices: dict[str, set[str]],
+    batches: list[Batch],
+) -> tuple[dict[str, set[str]], list[Batch]]:
+    """Replay the recorded assignment only if it includes every live obligation."""
+    stored: dict[str, list[str]] = member.get("selected", {})
+    runners: dict[str, str] = member.get("runners", {})
+    if (
+        stored.keys() != choices.keys()
+        or any(not needed.issubset(stored[name]) for name, needed in choices.items())
+        or any(runners.get(kind) != declaration for kind, _, declaration in batches)
+    ):
+        return choices, batches
+    owner = member["owner"]
+    prefix = "" if owner == "." else owner + "/"
+    names = sorted(
+        {test.removeprefix(prefix) for group in stored.values() for test in group}
+    )
+    actual: list[Batch] = []
+    for kind in _RUNNERS:
+        tests = [
+            name
+            for name in names
+            if name.endswith(".py") == (kind == verify_plan.PYTEST)
+        ]
+        if tests:
+            actual.append((kind, tests, runners[kind]))
+    return {name: set(tests) for name, tests in stored.items()}, actual
+
+
 def _check(
     ws: Path,
     row: Row,
     members: list[Row],
     inventory: dict[tuple[str, str], dict[str, Object]],
     policy: verify_policy.VerifyPolicy,
+    approved: dict[Path, ApprovedSettings],
 ) -> str:
     expected: list[Batch] = []
     for member in members:
@@ -875,9 +995,34 @@ def _check(
             )
             if tests
         ]
+        authority = approved[ws / owner]
+        if (
+            authority.policy
+            and _plan_key(owner, targets, choices, batches) != member["plan"]
+        ):
+            choices, batches = _with_extras(member, choices, batches)
         if _plan_key(owner, targets, choices, batches) != member["plan"]:
             return CHANGED
-        names = _names(selected.python, selected.node)
+        if authority.issue and row["proof_plan"]["scope"] == "tree":
+            return GIT_UNAVAILABLE
+        gap = _requirement_gap(ws, member, files, authority, choices, batches)
+        if gap and row["proof_plan"].get("settings_gap") != gap:
+            return _PolicyDifference(gap)
+        if authority.policy is None and not authority.issue:
+            # Older receipts predate path-scoped digests. Accept an unchanged
+            # canonical digest but do not infer equality from a missing one.
+            if "settings" in member:
+                if member["settings"] != _effective_digest(
+                    policy, owner, member["targets"]
+                ):
+                    return CHANGED
+            elif row["proof_plan"].get("settings_digest") != _settings_digest(policy):
+                return CHANGED
+        selected_by_kind = {kind: tests for kind, tests, _ in batches}
+        names = _names(
+            selected_by_kind.get(verify_plan.PYTEST, []),
+            selected_by_kind.get(verify_plan.NODE, []),
+        )
         if not names.union(member["targets"]).issubset(member["inputs"]):
             return UNBOUND
         if _digest({p: files.get(p) for p in member["inputs"]}) != member["content"]:
@@ -931,12 +1076,18 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
     if not pending:
         return results
     policy = verify_policy.load(ws)
+    approved = approved_settings(
+        ws,
+        sorted({roots[m["owner"]] for _, members in pending.values() for m in members}),
+    )
     requests: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for _, members in pending.values():
         for member in members:
-            requests[member["owner"]][member["tree"]].update(
-                _candidates(member, policy)
-            )
+            want = requests[member["owner"]][member["tree"]]
+            want.update(_candidates(member, policy))
+            committed = approved[roots[member["owner"]]].policy
+            if committed:
+                want.update(_candidates(member, committed))
     inventory: dict[tuple[str, str], dict[str, Object]] = {}
     unavailable: set[str] = set()
     for owner, trees in requests.items():
@@ -954,7 +1105,7 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
             results[key] = GIT_UNAVAILABLE
             continue
         try:
-            results[key] = _check(ws, row, members, inventory, policy)
+            results[key] = _check(ws, row, members, inventory, policy, approved)
         except KeyError, ValueError, TypeError, IndexError, AttributeError:
             results[key] = UNBOUND
     if CHANGED in results.values():
@@ -969,6 +1120,12 @@ def refusals(ws: Path, asks: Sequence[tuple[Row, bool]]) -> dict[Key, str]:
             and OID.fullmatch(previous.removeprefix(_SETTINGS_VERSION))
             and previous != current
         ]
-        if changed and settings_issue(ws, current) == "different":
-            results.update(dict.fromkeys(changed, POLICY_DIRTY))
+        different = {
+            repo
+            for repo, choice in approved.items()
+            if choice.policy and _settings_digest(choice.policy) != current
+        }
+        for key in changed:
+            if any(roots[m["owner"]] in different for m in pending[key][1]):
+                results[key] = POLICY_DIRTY
     return results

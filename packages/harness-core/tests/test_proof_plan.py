@@ -169,7 +169,16 @@ def test_object_reads_batched_for_distinct_proofs(
     load = verify_policy.load
 
     def track(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
-        commands.append("cat-file" if "cat-file" in cmd else "other")
+        commands.append(
+            next(
+                (
+                    arg
+                    for arg in cmd
+                    if arg in {"for-each-ref", "symbolic-ref", "rev-parse", "cat-file"}
+                ),
+                "other",
+            )
+        )
         return start(cmd, *args, **kwargs)
 
     def settings(ws: Path):
@@ -188,7 +197,15 @@ def test_object_reads_batched_for_distinct_proofs(
         asks = [(dict(record, receipt_id=f"sample-{n}"), True) for n in range(count)]
         results = verify.proof_refusals(repo, asks)
         assert len(results) == count and set(results.values()) == {""}
-        assert reads == [1] and commands == ["cat-file"]
+        # One owner and one object store at all three sizes. The first
+        # cat-file checks settings, the second is the batched tree inventory.
+        assert reads == [1] and commands == [
+            "for-each-ref",
+            "symbolic-ref",
+            "rev-parse",
+            "cat-file",
+            "cat-file",
+        ]
         print("proof batch", count, len(record["targets"]), commands)
 
 
@@ -661,7 +678,8 @@ def test_unsupported_object_mode_names_the_required_git(
 
     monkeypatch.setattr(parity, "read", unsupported)
     row = _run(repo)
-    assert attempted == [1]
+    # Both the policy batch and the test inventory need object modes.
+    assert attempted == [1, 1]
     assert _reason(repo, row) == "proof_git_unavailable"
     assert _reason(repo, valid) == "proof_git_unavailable"
     detail = row["proof_plan"]["detail"]
@@ -1025,11 +1043,11 @@ def test_settings_diagnosis_is_per_receipt(
             for n in range(count)
         }
         assert calls == [
-            "cat-file",
             "for-each-ref",
             "symbolic-ref",
             "rev-parse",
             "settings",
+            "cat-file",
         ]
 
 
@@ -1372,8 +1390,8 @@ def test_unavailable_settings_batch_is_unknown(
 def test_unavailable_committed_blob_is_not_an_absent_setting(repo: Path) -> None:
     from harness_core import proof_plan
 
-    digest = _run(repo)["proof_plan"]["settings_digest"]
-    assert proof_plan.settings_issue(repo, digest) == ""
+    initial = proof_plan.approved_settings(repo, [repo])[repo]
+    assert initial.policy is None and not initial.issue
     missing = b"1" * len(git(repo, "rev-parse", "HEAD").strip())
     tree = git(
         repo,
@@ -1385,7 +1403,7 @@ def test_unavailable_committed_blob_is_not_an_absent_setting(repo: Path) -> None
         repo, "commit-tree", tree.decode().strip(), "-p", "HEAD", "-m", "incomplete"
     )
     git(repo, "update-ref", "refs/heads/main", commit.decode().strip())
-    assert proof_plan.settings_issue(repo, digest) == "unknown"
+    assert proof_plan.approved_settings(repo, [repo])[repo].issue == "unknown"
 
 
 def test_a_receipt_of_all_a_source_changed_counts_after_a_part_of_it_landed(
@@ -1491,3 +1509,104 @@ def test_invalid_git_ancestor_names_the_folder_to_check(
         {"proof_plan": {"settings_issue": found.issue, "paths": [".harness.toml"]}},
     )
     assert ".git" in note and "settings folder" in note
+
+
+def test_new_line_requirement_invalidates_a_warm_hit(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    path = _commit_settings(repo, "[verify]\n")
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    row = _run(task)
+    _commit_settings(repo, '[verify.mappings]\n"service.py"=["other.py"]\n')
+    path.write_text("[verify]\n")
+    assert _reason(task, row) == proof_plan.POLICY_DIRTY
+    assert (
+        receipts.receipt_refusal(task, row, require_tests=True)
+        == proof_plan.POLICY_DIRTY
+    )
+    replay = verify.verify_changed(
+        paths.resolve(), task, radar.current_actor(), ["service.py"], whole_tree=True
+    )
+    assert replay["ok"] and not replay["cached"]
+    assert replay["verification_proof"]["grade"] == "surroundings"
+    assert "other.py" in replay["verification_proof"]["message"]
+
+
+@pytest.mark.parametrize("change", ["add", "drop", "runner", "unrelated"])
+def test_branch_may_add_checks_but_not_omit_the_lines_tests(
+    repo: Path, change: str
+) -> None:
+    from harness_core import land, proof_plan
+
+    required = '[verify.mappings]\n"service.py"=["other.py"]\n'
+    path = _commit_settings(
+        repo, required if change in ("drop", "runner") else "[verify]\n"
+    )
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-qc", "feature")
+    path.write_text(
+        {
+            "add": required,
+            "drop": "[verify]\n",
+            "runner": required
+            + '[verify.commands."."]\npytest=[".venv/bin/python", "-m", "pytest", "-q"]\n',
+            "unrelated": '[verify.mappings]\n"elsewhere.py"=["other.py"]\n',
+        }[change]
+    )
+    (repo / "service.py").write_text("value = 1  # branch\n")
+    git(repo, "commit", "-qm", "branch policy", "--", path.name, "service.py")
+    row = _run(repo, "service.py", path.name)
+    if change in ("add", "unrelated"):
+        assert row["proof_plan"]["scope"] == "tree"
+        assert _reason(repo, row) == ""
+        git(repo, "switch", "-q", "main")
+        assert _reason(repo, row) == ""
+        preview = land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            "feature",
+            into_ref="main",
+            run_tests=True,
+        )
+        assert preview["verdict"] == "READY", preview["reasons"]
+        assert preview["receipt"]["receipt_id"] == row["receipt_id"]
+    else:
+        assert row["proof_plan"]["scope"] == "local"
+        note = proof_plan.recorded(row, ["service.py"])
+        assert (
+            note and ("other.py" if change == "drop" else "pytest") in note["message"]
+        )
+        assert "committed settings" in note["message"]
+        git(repo, "switch", "-q", "main")
+        assert _reason(repo, row) == "test_plan_changed"
+        preview = land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            "feature",
+            into_ref="main",
+            run_tests=True,
+        )
+        assert preview["verdict"] == "BLOCKED" and not preview["applied"]
+
+
+def test_unversioned_digest_rejects_a_real_change_but_ignores_spelling(
+    repo: Path,
+) -> None:
+    settings = repo / ".harness.toml"
+    with (repo / ".git/info/exclude").open("a") as out:
+        out.write(".harness.toml\n")
+    settings.write_text(
+        '[verify.mappings]\n"service.py"=["other.py","test_service.py"]\n'
+    )
+    row = _run(repo)
+    settings.write_text(
+        '# different spelling\n[parity]\ndisplay_limit=9\n[verify.mappings]\n"service.py"=["test_service.py","other.py"]\n'
+    )
+    assert _reason(repo, row) == ""
+    # The adjacent test would be selected anyway. A plan-only check misses
+    # the policy change because the resulting set of executed files is equal.
+    settings.write_text('[verify.mappings]\n"service.py"=["other.py"]\n')
+    assert _reason(repo, row) == "test_plan_changed"

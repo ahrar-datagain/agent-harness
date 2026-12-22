@@ -624,8 +624,6 @@ def verify_changed(
         # A failed run must supersede an earlier pass, even when submit refuses.
         if strict_check.submit and all_ok and not strict_check.satisfied:
             return {"ok": False, "steps": step_dicts, "receipt_id": None}
-    for write in pending:
-        write()
     live_plan = (
         proof_plan.record(
             ws,
@@ -643,6 +641,34 @@ def verify_changed(
         if tests_executed
         else None
     )
+    if (
+        strict_check
+        and strict_check.submit
+        and all_ok
+        and live_plan
+        and live_plan.get("settings_issue")
+    ):
+        strict_check.satisfied = False
+        strict_check.note = ""
+        strict_check.failures.append(
+            dict(
+                category="verify",
+                rule=proof_plan.POLICY_DIRTY,
+                path=".harness.toml",
+                line=1,
+                message=proof_plan.explain(
+                    proof_plan.LOCAL,
+                    {"proof_plan": live_plan},
+                    targets=targets,
+                    command="harness verify --no-cache",
+                ),
+                fix="Use the committed settings or commit the new settings before submitting.",
+                command="",
+            )
+        )
+        return {"ok": False, "steps": step_dicts, "receipt_id": None}
+    for write in pending:
+        write()
     saved_receipt = receipts.save_receipt(
         config,
         ws,

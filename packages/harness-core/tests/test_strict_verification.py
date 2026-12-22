@@ -1418,3 +1418,38 @@ def test_separate_git_dir_shallow_lookup_is_batched(
         )
         assert calls.count("log") == 1
         assert calls.count("rev-parse") == int(count > 0)
+
+
+def test_strict_submit_refuses_a_local_pass_missing_a_line_requirement(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "service.py").touch()
+    (repo / "test_service.py").write_text("def test_local():\n    pass\n")
+    (repo / "extra.py").write_text("def test_required():\n    assert False\n")
+    policy = repo / ".harness.toml"
+    policy.write_text('[verify.mappings]\n"service.py"=["extra.py"]\n')
+    git(
+        repo,
+        "add",
+        "--",
+        "service.py",
+        "test_service.py",
+        "extra.py",
+        "pytest.ini",
+        policy.name,
+    )
+    git(repo, "commit", "-qm", "require both tests")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-qc", "feature")
+    policy.write_text("[verify]\n")
+    git(repo, "commit", "-qm", "less coverage", "--", policy.name)
+    local = _invoke(capsys, repo, "verify", "service.py", expected=0)
+    assert local["verification_proof"]["grade"] == "surroundings"
+    _work_item(repo, ["service.py"])
+    blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
+    assert not blocked["comment_posted"]
+    assert "extra.py" in str(blocked["land_check"]["actionable_failures"])
