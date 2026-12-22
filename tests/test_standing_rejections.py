@@ -22,6 +22,7 @@ SIBLING = radar.Actor("sibling", "codex", True)
 MODEL = "claude-test-1"
 GPT = "gpt-test-1"
 KINDS = ["evaluate", "visual", "review"]
+DAY = 86_400
 
 
 @pytest.fixture
@@ -1095,6 +1096,53 @@ def test_what_an_older_build_stored_means_what_it_meant(
     with receipts.open_db(cfg, root, write=True) as db:
         db.execute("DELETE FROM review_receipts WHERE review_id=?", (again,))
     assert _held(cfg, root, alone, 1042) == ([], whole)
+
+
+def _remove_old(cfg: paths.HarnessPaths, root: Path, now: int) -> tuple[list[str], int]:
+    """What is left once the rows past their days are removed: the reviews, and their rows by repository."""
+    with receipts.open_db(cfg, root, write=True) as db:
+        receipts._prune_conn(db, now=now)  # pyright: ignore[reportPrivateUsage]
+        left = db.execute("SELECT review_id FROM review_receipts ORDER BY rowid")
+        rows = db.execute("SELECT COUNT(*) FROM review_trees").fetchone()[0]
+        return [r["review_id"] for r in left], rows
+
+
+@pytest.mark.parametrize("pass_of", ["this build", "an older build"])
+def test_a_rejection_is_not_removed_before_the_pass_it_followed(
+    cfg: paths.HarnessPaths, tmp_path: Path, pass_of: str
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    wid = _on_files(cfg, root, [API], 40 * DAY)
+    passed = _reviewed(cfg, root, [API], "pass", 40 * DAY)
+    if pass_of == "an older build":
+        with receipts.open_db(cfg, root, write=True) as db:
+            db.execute("UPDATE review_receipts SET by_repository=0")
+            db.execute("DELETE FROM review_trees")
+    # The clock steps back two days, and then the same tree is rejected.
+    rejected = _reviewed(cfg, root, [API], "changes_requested", 38 * DAY)
+    assert _held(cfg, root, wid, 40 * DAY) == ([rejected], "")
+    # By its own time the rejection is past its thirty days first. The pass is not.
+    assert _remove_old(cfg, root, 69 * DAY)[0] == [passed, rejected]
+    assert _held(cfg, root, wid, 40 * DAY) == ([rejected], "")
+    # Once the pass is past them too, both go, and nothing by repository stays behind.
+    assert _remove_old(cfg, root, 71 * DAY) == ([], 0)
+
+
+def test_reviews_go_after_their_days_and_take_their_repositories_along(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api", "web")
+    _on_files(cfg, root, [API, WEB], 1)
+    first, second, third = (
+        _reviewed(cfg, root, [API, WEB], "pass", day * DAY) for day in (1, 2, 3)
+    )
+    assert _remove_old(cfg, root, 31 * DAY) == ([first, second, third], 6)
+    # On the thirtieth day a row is still there.
+    assert _remove_old(cfg, root, 32 * DAY) == ([second, third], 4)
+    # An older build removes its own table's row and leaves the ones by repository.
+    with receipts.open_db(cfg, root, write=True) as db:
+        db.execute("DELETE FROM review_receipts WHERE review_id=?", (second,))
+    assert _remove_old(cfg, root, 32 * DAY) == ([third], 2)
 
 
 def test_a_landing_finds_the_review_that_also_held_another_repository(

@@ -320,6 +320,39 @@ def test_within_one_second_the_run_recorded_later_is_the_later_one(
     assert _counts(_decide(cfg, group, wid))
 
 
+@pytest.mark.parametrize("limit", ["days", "number"])
+def test_a_failed_run_is_not_removed_before_the_pass_it_cancels(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    day = 86_400
+    passed = _run(cfg, group)
+    failed = _run(cfg, group, ok=False)
+    recorded = passed["created_at"]
+
+    def left(now: int) -> list[str]:
+        with receipts.open_db(cfg, group, write=True) as db:
+            receipts._prune_conn(db, now=now)  # pyright: ignore[reportPrivateUsage]
+            rows = db.execute("SELECT receipt_id FROM receipts ORDER BY rowid")
+            return [r["receipt_id"] for r in rows]
+
+    # The clock had stepped back two days before the failure was recorded.
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET created_at=? WHERE receipt_id=?",
+            (recorded - 2 * day, failed["receipt_id"]),
+        )
+    if limit == "number":
+        # One too many: the one recorded first goes, whatever time the other carries.
+        monkeypatch.setattr(receipts, "MAX_RECEIPTS", 1)
+        assert left(recorded) == [failed["receipt_id"]]
+        return
+    # By its own time the failure is past its thirty days first. The pass is not.
+    assert left(recorded + 29 * day) == [passed["receipt_id"], failed["receipt_id"]]
+    seen = receipts.get_receipts(cfg, group, [passed["receipt_id"]])
+    assert seen[passed["receipt_id"]]["failed_later"] == failed["receipt_id"]
+    assert left(recorded + 31 * day) == []
+
+
 def test_a_receipt_that_would_not_count_is_refused_when_it_is_attached(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:

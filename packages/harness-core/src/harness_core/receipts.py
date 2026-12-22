@@ -145,8 +145,6 @@ CREATE INDEX IF NOT EXISTS review_trees_verdicts
   ON review_trees(repo, tree_sha, verdict, cross_provider, seq);
 CREATE INDEX IF NOT EXISTS review_trees_newest
   ON review_trees(repo, tree_sha, seq);
-CREATE INDEX IF NOT EXISTS review_trees_time
-  ON review_trees(created_at);
 
 CREATE TABLE IF NOT EXISTS visual_receipts(
   visual_id TEXT PRIMARY KEY,
@@ -930,17 +928,36 @@ def workspace_live_repo_trees(
     return r_key, _sha256_bytes(f"empty:{r_key}".encode())[:40], {}
 
 
+# Everything recorded before the first row that still has days left, or everything.
+_PAST_ITS_DAYS: Final = """DELETE FROM {0} WHERE rowid < COALESCE(
+  (SELECT rowid FROM {0} WHERE created_at >= ? ORDER BY rowid LIMIT 1),
+  9223372036854775807)"""
+
+
 def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
+    """Remove the runs and reviews that are past their days, oldest recorded first.
+
+    A run and a review are judged in the order they were recorded, so they go in that
+    order too: none goes while one recorded before it stays. After the clock has stepped
+    back, a failure or a rejection carries an earlier time than the pass before it.
+    Removed by its time it would go first, and that pass would count again. A row whose
+    time does not fit its place is therefore kept longer, never less long.
+    """
     cutoff = now - RETENTION_DAYS * 86_400
-    conn.execute("DELETE FROM receipts WHERE created_at < ?", (cutoff,))
+    conn.execute(_PAST_ITS_DAYS.format("receipts"), (cutoff,))
+    conn.execute(_PAST_ITS_DAYS.format("review_receipts"), (cutoff,))
+    # A review's repositories go with it, and so do those of a review that an older
+    # build removed.
+    conn.execute(
+        """DELETE FROM review_trees WHERE NOT EXISTS (
+             SELECT 1 FROM review_receipts r WHERE r.review_id=review_trees.review_id)"""
+    )
     conn.execute("DELETE FROM step_history WHERE created_at < ?", (cutoff,))
-    conn.execute("DELETE FROM review_receipts WHERE created_at < ?", (cutoff,))
-    conn.execute("DELETE FROM review_trees WHERE created_at < ?", (cutoff,))
     r_cnt = int(conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0])
     if r_cnt > MAX_RECEIPTS:
         conn.execute(
-            "DELETE FROM receipts WHERE receipt_id IN "
-            "(SELECT receipt_id FROM receipts ORDER BY created_at ASC LIMIT ?)",
+            "DELETE FROM receipts WHERE rowid IN "
+            "(SELECT rowid FROM receipts ORDER BY rowid LIMIT ?)",
             (r_cnt - MAX_RECEIPTS,),
         )
     s_cnt = int(conn.execute("SELECT COUNT(*) FROM step_history").fetchone()[0])
