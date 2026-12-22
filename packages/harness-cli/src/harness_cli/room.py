@@ -34,6 +34,7 @@ _SAID = {
     "out_of_memory": "ended: it needed more memory than --memory allows",
     "lost": "lost: it may have run in part, and there is no result",
     "not_started": "not started",
+    "incomplete": "incomplete: not every test has exactly one result, so this proves nothing",
 }
 _EXIT = {
     "no_room": 75,
@@ -42,6 +43,7 @@ _EXIT = {
     "out_of_memory": 137,
     "lost": 70,
     "not_started": 70,
+    "incomplete": 70,
 }
 REFUSED = 70
 

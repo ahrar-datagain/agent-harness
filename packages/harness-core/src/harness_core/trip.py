@@ -18,13 +18,13 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import content, fs, paths
+from harness_core import content, fs, paths, results
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 from harness_core.room import Room
@@ -76,6 +76,7 @@ class Arrival:
     outcome: Outcome
     changed: tuple[tuple[str, str], ...] = ()
     removed: bool = False
+    tests: Mapping[str, Any] | None = None
 
 
 class Gone(Exception):
@@ -170,10 +171,15 @@ def travel(
     limit: float,
     wait: float,
     label: str = "",
+    tests: bool = False,
+    expected: Collection[str] | None = None,
     cancelled: threading.Event,
     tell: Callable[[str], None] = lambda _reason: None,
 ) -> Arrival:
-    """Run a command there on exactly this content. What it prints comes out here, all of it on standard output."""
+    """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
+
+    With `tests` the command is a pytest run, and it is believed only if every test found has exactly one result.
+    """
     job = {
         "argv": list(argv),
         "tree": tree,
@@ -182,6 +188,7 @@ def travel(
         "limit": limit,
         "wait": wait,
         "label": label,
+        "tests": tests,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
@@ -220,7 +227,10 @@ def travel(
         if outcome.outcome == "cancelled" and not cancelled.is_set():
             # It no longer heard us, though we still heard it.
             outcome = Outcome("lost", reason="connection_one_way")
-        return Arrival(outcome, changed, removed)
+        seen = results.judge(answer["tests"], expected) if tests else None
+        if seen and seen["wrong"] and outcome.outcome == "finished":
+            outcome = replace(outcome, outcome="incomplete", reason="tests")
+        return Arrival(outcome, changed, removed, seen)
     except Gone as gone:
         if cancelled.is_set():
             return Arrival(Outcome("cancelled"))
@@ -286,9 +296,9 @@ def _work(
 
 
 def _answer(
-    outcome: Outcome, changed: Sequence[tuple[str, str]] = ()
+    outcome: Outcome, changed: Sequence[tuple[str, str]] = (), tests: str = ""
 ) -> dict[str, Any]:
-    return {"outcome": outcome.to_dict(), "changed": changed}
+    return {"outcome": outcome.to_dict(), "changed": changed, "tests": tests}
 
 
 def _run(
@@ -343,6 +353,14 @@ def _run(
         if ready.exit_code != 0:
             why = "failed" if ready.outcome == "finished" else ready.outcome
             return _answer(Outcome("not_started", reason=f"environment_{why}"))
+    seen = own / "results"
+    if job["tests"]:
+        env |= {
+            "HARNESS_RESULTS": str(seen),
+            "PYTEST_ADDOPTS": "-p harness_results",
+            "PYTHONPATH": str(Path(__file__).parent / "_verify_plugins"),
+        }
     line.send(b"s", b"ready")
     done = place(job["argv"], Size(*job["size"]), job["limit"])
-    return _answer(done, content.differences(source, want))
+    text = seen.read_text() if seen.exists() else ""
+    return _answer(done, content.differences(source, want), text)

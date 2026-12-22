@@ -38,6 +38,7 @@ type Ending = Literal[
     "out_of_memory",
     "lost",
     "not_started",
+    "incomplete",
 ]
 
 GIB: Final = 1 << 30

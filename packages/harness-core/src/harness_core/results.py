@@ -1,0 +1,48 @@
+"""Whether a test run can be believed: every test that was found has exactly one result."""
+
+import hashlib
+import json
+from collections import Counter
+from collections.abc import Collection
+from typing import Any
+
+ENDS = ("passed", "skipped", "failed")
+
+
+def judge(text: str, expected: Collection[str] | None = None) -> dict[str, Any]:
+    """Read what `harness_results` wrote. Whatever is in `wrong` means that the run proves nothing.
+
+    `expected` are the names the caller knows of. Then a collection that finds fewer or others is noticed too.
+    """
+    rows: list[list[str]] = []
+    for line in text.splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            break  # It was ended in the middle of a line.
+    found = {name for said, name in rows if said == "found"}
+    ends = Counter(name for said, name in rows if said in ENDS)
+    wrong = [("not collected", name) for said, name in rows if said == "not collected"]
+    wrong += [("no result", name) for name in found - ends.keys()]
+    wrong += [("more than one result", name) for name, n in ends.items() if n > 1]
+    wrong += [("result of an unknown test", name) for name in ends.keys() - found]
+    if expected is not None:
+        wrong += [("expected and not found", n) for n in set(expected) - found]
+        wrong += [("found and not expected", n) for n in found - set(expected)]
+    if not found:
+        wrong.append(("no test found", ""))
+    if ["over", ""] not in rows:
+        wrong.append(("broke off", ""))
+    results = sorted(row for row in rows if row[0] in ENDS)
+    return {
+        "tests": len(found),
+        **{end: sum(row[0] == end for row in results) for end in ENDS},
+        "names": _digest(sorted(found)),
+        "results": _digest(results),
+        "not_passed": [name for end, name in results if end == "failed"],
+        "wrong": sorted(wrong),
+    }
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()

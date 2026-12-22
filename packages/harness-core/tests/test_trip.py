@@ -345,6 +345,26 @@ def test_a_command_that_changes_the_content_is_reported(world: World) -> None:
     assert done.changed == (("differs", "file"), ("only in the folder", "new"))
 
 
+def test_a_test_run_is_believed_only_when_it_is_complete(world: World) -> None:
+    suite = "import os\ndef test_1(): pass\ndef test_2():\n    if os.path.exists('break'): os._exit(0)\n"
+    (world.repo / "test_a.py").write_text(suite)
+    world.commit()
+    pytest_run = f"{sys.executable} -m pytest -q -p no:cacheprovider"
+    names = ["test_a.py::test_1", "test_a.py::test_2"]
+    done = world.go(pytest_run, tests=True, expected=names)
+    assert done.tests is not None and done.outcome.outcome == "finished"
+    assert (done.tests["passed"], done.tests["wrong"], done.changed) == (2, [], ())
+    done = world.go(pytest_run, tests=True, expected=[*names, "test_a.py::test_3"])
+    assert done.tests is not None and done.outcome.outcome == "incomplete"
+    assert done.tests["wrong"] == [("expected and not found", "test_a.py::test_3")]
+    (world.repo / "break").touch()
+    world.commit()
+    done = world.go(pytest_run, tests=True)
+    assert (done.outcome.outcome, done.outcome.exit_code) == ("incomplete", 0)
+    # A command that is no pytest run at all proves nothing either.
+    assert world.go("exit 0", tests=True).outcome.outcome == "incomplete"
+
+
 def test_a_refusal_there_is_told_here(world: World) -> None:
     done = world.go("exit 0", size=Size(99, GIB, 0))
     assert (done.outcome.outcome, done.outcome.reason) == (
