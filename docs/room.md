@@ -25,7 +25,8 @@ one it refuses with `room_no_manager` and starts nothing.
 | `--label TEXT` | none | Shown by `harness machines`. Every user of the machine can read it, so keep private names out. |
 | `--report FILE` | none | A new file for the outcome as JSON. An empty one means that the caller itself was ended. |
 
-The command gets your folder, environment and file mode mask, and no input.
+The command gets your folder, environment, file mode mask and the processors you
+are kept to, for example by `taskset`. It gets no input.
 Its output goes where yours goes. A command that calls `harness run` again
 keeps the room it has, under its own time limit.
 

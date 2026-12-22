@@ -268,7 +268,9 @@ class Room:
         self.limits = ceiling(config)
         self.runs = self.folder / "runs"
         only_on = self.limits.only_on
-        self.services: Services = services or UserServices(self.folder, only_on)
+        self.services: Services = services or UserServices(
+            self.folder, cpu_ids(only_on)
+        )
         self.read = read or partial(read_machine, only_on=only_on)
 
     # --- the gate -------------------------------------------------------------------------------------------------

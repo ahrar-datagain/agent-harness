@@ -19,6 +19,8 @@ from harness_core.errors import HarnessError
 from harness_core.run_service import GIB, Outcome, Run, Size, UserServices
 
 ONE = Size(1, GIB // 4, 0)
+# What a test starts past our own code stays where the test is kept, too.
+KEPT = f"--property=CPUAffinity={','.join(map(str, sorted(os.sched_getaffinity(0))))}"
 
 
 def _manager() -> bool:
@@ -237,7 +239,14 @@ def test_a_service_that_is_over_counts_while_a_process_of_it_lives(
         {"v": 1, "cores": 1, "memory": 1, "disk": 0, "for": "check", "label": ""}
     )
     subprocess.run(
-        ["systemd-run", "--user", "--quiet", f"--unit={unit}", f"--description={note}"]
+        [
+            "systemd-run",
+            KEPT,
+            "--user",
+            "--quiet",
+            f"--unit={unit}",
+            f"--description={note}",
+        ]
         + ["--property=KillMode=process", "sh", "-c", "sleep 4 & sleep .2"],
         check=True,
     )
@@ -327,13 +336,44 @@ def test_the_limits_hold(world: World) -> None:
 def test_a_run_and_its_children_stay_on_their_processors(world: World) -> None:
     core, out = max(os.sched_getaffinity(0)), world.folder / "where"
     show = f"import os;open({str(out)!r},'a').write(str(os.sched_getaffinity(0)))"
-    world.services = UserServices(world.folder, str(core))
+    world.services = UserServices(world.folder, frozenset({core}))
     script = (
         "import subprocess,sys\n"
         f"for alone in (False, True): subprocess.run([sys.executable,'-c',{show!r}],start_new_session=alone)"
     )
     assert world.run([sys.executable, "-c", script]).exit_code == 0
     assert out.read_text() == f"{{{core}}}" * 2
+
+
+@real
+def test_a_run_stays_where_its_caller_is_kept(world: World) -> None:
+    """From its first moment on. As far as the setting of the machine allows, and by that where the two exclude each other."""
+    allowed, out = os.sched_getaffinity(0), world.folder / "where"
+    if len(allowed) < 3:
+        pytest.skip("this needs three processors")
+    one, two, three = sorted(allowed)[:3]
+    show = (
+        f"import os;open({str(out)!r},'a').write(str(sorted(os.sched_getaffinity(0))))"
+    )
+    said: list[str] = []
+
+    def manager(started: run_service.Started, _stop: threading.Event) -> None:
+        # What the manager was told, so nothing of the run can begin anywhere else.
+        said.append(
+            world.services._call("show", "--property=CPUAffinity", started.unit)
+        )  # pyright: ignore[reportPrivateUsage]
+
+    try:
+        for kept, setting in (({one, two}, ()), ({one, two}, (two, three)), ({one}, (three,))):  # fmt: skip
+            world.services = UserServices(world.folder, frozenset(setting))
+            os.sched_setaffinity(0, kept)
+            command = [sys.executable, "-c", f"{show};import time;time.sleep(.5)"]
+            assert world.run(command, during=manager).exit_code == 0
+    finally:
+        os.sched_setaffinity(0, allowed)
+    assert out.read_text() == f"[{one}, {two}][{two}][{three}]"
+    names = [f"{one}-{two}" if two == one + 1 else f"{one} {two}", str(two), str(three)]
+    assert said == [f"CPUAffinity={name}\n" for name in names]
 
 
 @real
@@ -354,7 +394,7 @@ def test_a_run_gives_way_to_other_work_of_this_user(world: World) -> None:
         wait_for(up.exists)
         before = used(started.unit)
         done = subprocess.run(
-            ["systemd-run", "--user", "--quiet", "--pipe", "--wait", "--collect"]
+            ["systemd-run", KEPT, "--user", "--quiet", "--pipe", "--wait", "--collect"]
             + [sys.executable, "-I", "-c", other],
             capture_output=True,
             text=True,

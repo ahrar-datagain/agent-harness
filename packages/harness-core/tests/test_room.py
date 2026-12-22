@@ -178,7 +178,7 @@ def test_runs_can_be_kept_on_some_processors(config: paths.HarnessPaths) -> None
     settings(config, SETTINGS + 'only_on_cpus = "0,1-3"\n')
     place = room.Room(config)
     assert isinstance(place.services, UserServices)
-    assert place.services.only_on == "0,1-3"
+    assert place.services.only_on == {0, 1, 2, 3}
     assert place.read(place.folder, []).cpus == 4
     stat = "cpu 0 0 0 70 7 0\ncpu0 0 0 0 10 1 0\ncpu1 0 0 0 20 2 0\ncpu10 0 0 0 40 4 0\nintr 5\n"
     assert room.idle_ticks(stat, frozenset()) == 77
