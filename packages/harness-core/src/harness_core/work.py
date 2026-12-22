@@ -2635,6 +2635,7 @@ def verify_work(
         use_cache=use_cache,
     )
     auto_proof_attempts: list[dict[str, Any]] = []
+    not_tested = ""
     if item is not None and rep.get("receipt_id"):
         verified = work_scope.normalized(ws, rep.get("targets") or target_paths)
         binding = work_scope.bind(ws, verified)
@@ -2708,6 +2709,17 @@ def verify_work(
                             now=ts,
                         )
                         auto_proof_attempts.append(att)
+                        if rep["ok"] and rcpt_obj is not None:
+                            # The item's tests rest on this run now. Said here, and not
+                            # first at the close.
+                            whole = cast(list[str], json.loads(files))
+                            lies_in = receipts.files_by_repository(ws, whole)
+                            left_out, _ = _not_tested(ws, whole, lies_in, [rcpt_obj])
+                            again = f"`{_verify_command(ws, {**item, 'files': whole})}`"
+                            if left_out:
+                                not_tested = _files_not_tested(
+                                    test_codes, left_out, len(whole), again
+                                )
                 except LocalRefusal as exc:
                     # The run passed and its receipt is written. Say why it is not
                     # attached, in the words the attach found.
@@ -2734,6 +2746,7 @@ def verify_work(
         "colophon_key": item["colophon_key"] if item else "",
         "verify": rep,
         "auto_proof_attempts": auto_proof_attempts,
+        "not_tested": not_tested,
     }
 
 
@@ -5696,6 +5709,39 @@ def _proof_answers(
     }
 
 
+def _not_tested(
+    ws: Path,
+    files: Sequence[str],
+    lies_in: Mapping[str, Sequence[str]],
+    runs: Iterable[Mapping[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """The item's files that none of these runs was given, and those no run is proof of.
+
+    A run is proof of the single files it was given. One that was given a folder runs no
+    test for what lies in it, and no tree has a file that lies in no repository. Those
+    two stay without proof whatever ran. `lies_in` is `receipts.files_by_repository` of
+    these files.
+    """
+    given = {path for rc in runs for path in cast(list[str], rc["targets"])}
+    placed = {file for member, own in lies_in.items() if member for file in own}
+    never = {f for f in files if f not in placed or (ws / f).is_dir()}
+    return sorted(set(files) - given - never), sorted(never)
+
+
+def _files_not_tested(
+    codes: Sequence[str], left_out: Sequence[str], count: int, again: str
+) -> str:
+    """One line for the files of an item that no run it rests on was given."""
+    return (
+        f"files_not_tested: {_some(codes)}"
+        f" rest{'s' if len(codes) == 1 else ''} on a passing run, and no such run was"
+        f" given {_some(left_out)} ({len(left_out)} of this item's {count} files), so"
+        " nothing shows that"
+        f" {'it is' if len(left_out) == 1 else 'they are'} tested. Run all of the item's"
+        f" files once: {again}."
+    )
+
+
 def _proof_said(run: str, answer: str, rc: Mapping[str, Any]) -> dict[str, Any]:
     """The matcher's own description of one receipt, for the person at the command line.
 
@@ -6584,6 +6630,7 @@ def evaluate_completion_decision(
     classes = {str(c["code"]): str(c["proof_class"]) for c in req_criteria}
     local_runs: list[str] = []
     legacy_runs: list[str] = []
+    tested: dict[str, dict[str, Any]] = {}
     # A repository judged as it lies has no commit that names its tree.
     as_it_lies = set(subject.trees or {subject.repo}) - set(subject.commits)
     walkthroughs = receipts.get_capture_snapshots(
@@ -6849,6 +6896,7 @@ def evaluate_completion_decision(
                 by_hand.append(code)
             else:
                 machine_verified += 1
+                tested[code] = rc
                 if answer == proof_plan.LOCAL:
                     local_runs.append(code)
                 elif answer == proof_plan.LEGACY:
@@ -6942,6 +6990,21 @@ def evaluate_completion_decision(
 
     held = _held_by(verdicts.values(), files, left)
     reasons.extend(f"evaluation_rejected: {said}{close_it}" for said, _ in held)
+    # The runs together have to have been given every file of the item. Where one of its
+    # criteria is waived, the close says so already and a refusal would undo the waiver.
+    # An entry a person vouches for is no claim that the item is tested.
+    left_out, never_tested = (
+        _not_tested(ws, files, lies_in, tested.values()) if tested else ([], [])
+    )
+    if (
+        left_out
+        and not waivers_used
+        and any(classes[code] in ("test", "api_calc") for code in tested)
+    ):
+        again = _verify_again(run_left, left, list(tested), classes)
+        line = _files_not_tested(list(tested), left_out, len(files), again)
+        only = "" if reasons or pending else " Nothing else keeps the item open."
+        reasons.append(f"{line}{only}")
     ok = len(reasons) == 0
 
     # Certification has three parts. Each is worked out here, each time it is stated.
@@ -6959,6 +7022,17 @@ def evaluate_completion_decision(
         missing.append(
             f"proof_by_hand: {_some(by_hand)} rest{'s' if len(by_hand) == 1 else ''}"
             " on an entry made by hand, not on machine evidence."
+        )
+    if left_out and ok:
+        again = _verify_again(run_after, after, list(tested), classes)
+        missing.append(_files_not_tested(list(tested), left_out, len(files), again))
+    if never_tested:
+        missing.append(
+            f"proof_not_by_file: a run is proof of single files, and"
+            f" {_some(never_tested)} {'is' if len(never_tested) == 1 else 'are'} no file"
+            " in a repository, so nothing shows that everything there was tested. The"
+            " item closes as verified. To have the work certified, start a fresh item"
+            " that names its files one by one."
         )
     if local_runs:
         missing.append(
@@ -7090,6 +7164,7 @@ def evaluate_completion_decision(
         "waivers_not_counted": waivers_not_counted,
         "evaluator_receipt": evaluator_receipt,
         "deployment_matches": matches,
+        "files_not_tested": left_out,
         "verification_proof": {
             code: said if isinstance(said, dict) else _proof_said(run_after, *said)
             for code, said in receipt_said.items()

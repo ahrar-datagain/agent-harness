@@ -111,6 +111,17 @@ the time of the close is not compared with what lay there during the run.
 
 "Later" is the order in which the store recorded the runs, never the clock.
 
+**The runs of an item cover its files together.** The runs that its `test` and `api_calc` criteria
+rest on have to have been given every file of the item between them. A close is refused while one is
+left out (`files_not_tested`). The line names the files, the command that runs them all, and says
+whether anything else keeps the item open. `harness work verify <ID> --files <some of them>` says the
+same at once. It is one more line and no refusal where a criterion is waived, or where the runs prove
+`manual` criteria only: then the close says already that a person vouched for a part of it.
+
+A run is proof of single files in a repository. For an item that names a folder, or a file in no
+repository, nothing shows that everything there was tested, so it is verified at most
+(`proof_not_by_file`).
+
 Which tree a receipt has to be for depends on the command, as above. `harness work verify`,
 `harness work prove --receipt` and `harness work done` attach and judge proof against the checkout
 as it lies, so somebody else's uncommitted file in the same repository stops them: the line says

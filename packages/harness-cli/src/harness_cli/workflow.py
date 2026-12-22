@@ -2336,6 +2336,8 @@ def _run_work(
             )
             for fw in cast(list[str], v.get("flaky_warnings", [])):
                 print(f"  [FLAKY] {fw}")
+            if res["not_tested"]:
+                print(f"  {res['not_tested']}")
         return 0 if res["ok"] else 3
 
     if action == "spec":

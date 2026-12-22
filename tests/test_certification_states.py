@@ -170,9 +170,11 @@ def _proved(
         now=now,
     )
     # A real run of the mapped test, as `harness verify` makes it: the proof matcher
-    # reads what the run recorded about the tree and the tests it read.
+    # reads what the run recorded about the tree and the tests it read. It is given
+    # every file of the item, and no folder: a run is proof of single files.
+    given = sorted({*TARGET, *(name for name in named if not (group / name).is_dir())})
     ran = verify.verify_changed(
-        cfg, group, owner, TARGET, use_cache=False, retry_flaky=False
+        cfg, group, owner, given, use_cache=False, retry_flaky=False
     )["receipt"]
     assert ran["ok"] and ran["run_tests"], ran["steps"]
     work.record_proof_attempt(
@@ -261,13 +263,6 @@ def _decide(
     return work.evaluate_completion_decision(
         cfg, group, actor, work_id=wid, now=now, **flags
     )
-
-
-def _asked_for_one(
-    cfg: paths.HarnessPaths, group: Path, wid: str, now: int
-) -> dict[str, Any]:
-    """The decision as a landing asks it: the first repository, at its commit's tree."""
-    return _decide(cfg, group, wid, now, subject=_landed(group))
 
 
 def _landed(group: Path, commit: str = "") -> work.CloseSubject:
@@ -1405,15 +1400,10 @@ def test_a_review_of_one_repository_does_not_certify_an_item_in_two(
     live = _decide(cfg, group, wid, 1006)
     assert live["ok"] and _state(live) == "verified"
     assert _why(live) == [_no_evaluation(wid, "api/a.txt web/b.txt")]
-    # and when a landing asks about the one repository its commit is in, the review
-    # is found and does not cover the other repository's file.
-    asked = _asked_for_one(cfg, group, wid, 1007)
+    # and so it is when a landing asks with the one repository's commit.
+    asked = _decide(cfg, group, wid, 1007, landed={"api": _head(group)})
     assert asked["ok"] and _state(asked) == "verified"
-    assert _why(asked) == [
-        f"evaluation_does_not_cover: code review {one['review_id']} passed this tree,"
-        " but the paths it was given do not include every file of this item."
-        + _ask(wid, "api/a.txt web/b.txt")
-    ]
+    assert _why(asked) == _why(live)
 
 
 def test_a_review_of_both_repositories_certifies_an_item_in_two(
@@ -1445,9 +1435,9 @@ def test_one_repositorys_review_cannot_be_recorded_as_covering_two(
     assert refused.value.code == "review_targets_mismatch"
     # So a landing that names the first repository's commit finds nothing that
     # evaluates the item, and closes it verified.
-    asked = _asked_for_one(cfg, group, wid, 1006)
+    head = _head(group)
+    asked = _decide(cfg, group, wid, 1006, landed={"api": head})
     assert _state(asked) == "verified" and _evaluation(asked)["id"] == ""
-    head = _git(group / "api", "rev-parse", "HEAD")
     landed = work.land_work(
         cfg,
         group,
@@ -2082,7 +2072,10 @@ def test_what_the_router_says_of_a_pass_is_what_the_close_makes_of_it(
         assert not closed["certified"] and not (other and landed(other))
         assert landed(at)
         return
-    assert closed["certified"] == said["can_count"], closed["decision"]
+    # The router speaks of the pass. An item that names a folder has it counted and is
+    # verified all the same, because no run is proof of a folder.
+    counted = bool(_evaluation(closed["decision"])["id"])
+    assert (counted if files == ["api"] else closed["certified"]) == said["can_count"]
     if code == "other_files_in_several_repositories":
         # One commit leaves the other repository as it lies. With one of them clean the
         # same pass counts, as the line says.
@@ -4285,6 +4278,231 @@ def _checked(
     return done["verify"]["receipt"]
 
 
+PAIR = ["api/a", "api/a.txt"]
+
+
+def _item_of(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    files: list[str],
+    criteria: list[dict[str, Any]] | None = None,
+) -> str:
+    """An open item with these files and one `test` criterion, unless others are given."""
+    asked = criteria or TESTED
+    title = f"Of {files} by {[c['proof_class'] for c in asked]}"
+    wid = work.start_work(
+        cfg, group, WRITER, title=title, offline=True, raw_files=files
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=asked)
+    return wid
+
+
+def _rests_on_a_run_of(
+    cfg: paths.HarnessPaths, group: Path, wid: str, code: str, given: list[str]
+) -> dict[str, Any]:
+    """A real run of these files, attached to one criterion of the item."""
+    ran = verify.verify_changed(
+        cfg, group, WRITER, given, use_cache=False, retry_flaky=False
+    )["receipt"]
+    assert ran["ok"] and ran["run_tests"], ran["steps"]
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=[code],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+    )
+    return ran
+
+
+def _left_out(
+    wid: str, files: str, of: int, codes: str = "AC-1", again: str = ""
+) -> str:
+    one = "," not in files
+    return (
+        f"files_not_tested: {codes} rest{'' if ',' in codes else 's'} on a passing run,"
+        f" and no such run was given {files} ({files.count(',') + 1} of this item's"
+        f" {of} files), so nothing shows that {'it is' if one else 'they are'} tested."
+        " Run all of the item's files once:"
+        f" {again or f'`harness work verify {wid} --no-cache`'}."
+    )
+
+
+def test_an_item_closes_once_its_runs_were_given_every_file_of_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    wid = _item_of(cfg, group, PAIR)
+    _review(cfg, group, PAIR, int(time.time()))
+    # One of its two files is tested. The run says at once what the close will say.
+    narrow = ["work", "verify", wid, "--files", "api/a.txt", "--no-cache"]
+    assert harness_cli.main([*narrow, *here]) == 0
+    line = _left_out(wid, "api/a", 2)
+    assert f"  {line}\n" in capsys.readouterr().out
+    refused = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert not refused["ok"] and refused["status"] == "in_progress"
+    # The line is complete: the file, the command, and that this is all.
+    assert refused["reasons"] == [f"{line} Nothing else keeps the item open."]
+    assert refused["decision"]["files_not_tested"] == ["api/a"]
+    assert refused["decision"]["satisfied_count"] == 1
+    # The command it names, run as printed, is all it takes.
+    printed = refused["reasons"][0].split("`")[1].split()
+    assert printed[0] == "harness" and harness_cli.main([*printed[1:], *here]) == 0
+    assert "files_not_tested" not in capsys.readouterr().out
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, release_resources=False)
+    assert closed["ok"] and _state(closed["decision"]) == "certified"
+    assert closed["decision"]["files_not_tested"] == []
+
+
+def test_the_runs_of_an_item_cover_its_files_together(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    each = [
+        {"code": code, "text": "Checks pass", "proof_class": "test"}
+        for code in ("AC-1", "AC-2")
+    ]
+    # Two files of one repository, and one file in each of two.
+    for files in (PAIR, ["api/a.txt", "api/common.py"]):
+        wid = _item_of(cfg, group, files, each)
+        _rests_on_a_run_of(cfg, group, wid, "AC-1", ["api/a.txt"])
+        open_one = _decide(cfg, group, wid, int(time.time()))
+        # With a criterion still open the line does not say that it is alone.
+        assert open_one["reasons"] == [
+            "AC-2 (test): no proof recorded for contract v1.",
+            _left_out(wid, next(f for f in files if f != "api/a.txt"), 2),
+        ]
+        # A run of more than the item is a run of the item.
+        _rests_on_a_run_of(cfg, group, wid, "AC-2", [*PAIR, "api/common.py"])
+        assert _decide(cfg, group, wid, int(time.time()))["ok"]
+        # Both runs were given one file, and the same one.
+        _rests_on_a_run_of(cfg, group, wid, "AC-2", ["api/a.txt"])
+        assert _decide(cfg, group, wid, int(time.time()))["reasons"] == [
+            _left_out(wid, next(f for f in files if f != "api/a.txt"), 2, "AC-1, AC-2")
+            + " Nothing else keeps the item open."
+        ]
+
+
+def test_a_run_over_both_repositories_is_what_an_item_in_two_needs(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _item_of(cfg, group, BOTH)
+    _rests_on_a_run_of(cfg, group, wid, "AC-1", TARGET)
+    line = _left_out(wid, "web/b.txt", 2) + " Nothing else keeps the item open."
+    assert _decide(cfg, group, wid, int(time.time()))["reasons"] == [line]
+    # A landing of the one repository is told so before anything is applied.
+    asked = _decide(cfg, group, wid, int(time.time()), landed={"api": _head(group)})
+    assert asked["reasons"] == [line]
+    assert _checked(cfg, group, wid)["targets"] == BOTH
+    assert _decide(cfg, group, wid, int(time.time()))["ok"]
+
+
+def test_a_waiver_or_a_persons_word_is_not_undone_by_a_file_without_a_run(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    waived = _item_of(
+        cfg,
+        group,
+        PAIR,
+        [*TESTED, {"code": "AC-2", "text": "Load holds", "proof_class": "test"}],
+    )
+    _rests_on_a_run_of(cfg, group, waived, "AC-1", ["api/a.txt"])
+    work.grant_waiver(
+        cfg, group, LEAD, work_id=waived, criterion_code="AC-2", reason="No test rig"
+    )
+    vouched = _item_of(
+        cfg,
+        group,
+        PAIR,
+        [{"code": "AC-1", "text": "Read by a person", "proof_class": "manual"}],
+    )
+    _rests_on_a_run_of(cfg, group, vouched, "AC-1", ["api/a.txt"])
+    _review(cfg, group, PAIR, int(time.time()))
+    lines = {
+        waived: [
+            "proof_waived: AC-2 is waived, not proved.",
+            _left_out(waived, "api/a", 2),
+        ],
+        # A run under a criterion of another class is attached by a second command.
+        vouched: [
+            _left_out(
+                vouched,
+                "api/a",
+                2,
+                again=f"`harness work verify {vouched} --no-cache`, then `harness work"
+                f" prove {vouched} --ac AC-1 --receipt <its receipt>`",
+            )
+        ],
+    }
+    for wid, said in lines.items():
+        decided = _decide(cfg, group, wid, int(time.time()))
+        assert decided["ok"] and _state(decided) == "verified"
+        assert _why(decided) == said
+
+
+def test_what_no_run_is_proof_of_leaves_the_item_verified(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    (group / "api/notes").mkdir()
+    (group / "api/notes/one.txt").write_text("one\n")
+    (group / "notes.md").write_text("beside the repositories\n")
+    _git(group / "api", "add", "--", "notes/one.txt")
+    _git(group / "api", "commit", "-qm", "notes")
+
+    def said(names: str) -> str:
+        return (
+            f"proof_not_by_file: a run is proof of single files, and {names} no file in"
+            " a repository, so nothing shows that everything there was tested. The item"
+            " closes as verified. To have the work certified, start a fresh item that"
+            " names its files one by one."
+        )
+
+    # A folder. A run that was given it is no proof, so the item rests on one without it.
+    folder = _item_of(cfg, group, ["api/a.txt", "api/notes"])
+    with pytest.raises(HarnessError) as unusable:
+        work.verify_work(cfg, group, WRITER, work_id=folder, use_cache=False)
+    assert unusable.value.detail["cause"] == "verification_receipt_invalid"
+    _rests_on_a_run_of(cfg, group, folder, "AC-1", ["api/a.txt"])
+    _review(cfg, group, ["api/a.txt", "api/notes"], int(time.time()))
+    decided = _decide(cfg, group, folder, int(time.time()))
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [said("api/notes is")]
+    # Its files named one by one are files like any other.
+    _checked(cfg, group, folder, ["api/notes/one.txt", "api/a.txt"])
+    assert _why(_decide(cfg, group, folder, int(time.time()))) == [said("api/notes is")]
+    _checked(cfg, group, folder, ["api/a.txt"])
+    assert _decide(cfg, group, folder, int(time.time()))["files_not_tested"] == [
+        "api/notes/one.txt"
+    ]
+    # An item of today cannot be given a file outside every repository. An older one has it.
+    beside = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, beside)
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET files_json=? WHERE id=?",
+            (json.dumps([*TARGET, "notes.md"]), beside),
+        )
+    decided = _decide(cfg, group, beside, int(time.time()))
+    assert decided["ok"] and said("notes.md is") in _why(decided)
+
+
+def test_a_deleted_file_is_covered_by_the_run_that_was_given_it(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _item_of(cfg, group, PAIR)
+    (group / "api/a").unlink()
+    ran = _checked(cfg, group, wid)
+    assert ran["targets"] == PAIR
+    assert _decide(cfg, group, wid, int(time.time()))["ok"]
+
+
 def _others_note(group: Path) -> Path:
     """A file of another agent in the same checkout: untracked, and no path of the item."""
     note = group / "api/note.txt"
@@ -5994,10 +6212,22 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     ]
 
 
+def _a_thousand_files(group: Path) -> list[str]:
+    """Committed files that no test is mapped to, so one run can be given them all."""
+    source = group / "api/src"
+    source.mkdir()
+    for n in range(1000):
+        (source / f"m{n:04}.txt").write_text(f"{n}\n")
+    _git(group / "api", "add", "src")
+    _git(group / "api", "commit", "-qm", "many")
+    return sorted(f"api/src/{path.name}" for path in source.iterdir())
+
+
 def test_whether_a_deployment_is_shown_is_asked_once_however_much_the_item_holds(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    files = _a_thousand_files(group)
     wid = _proved(cfg, group, 1000)
     _evaluated(cfg, group, _walked(cfg, group, wid, _head(group), 1010), 1011)
     connect = sqlite3.connect
@@ -6028,15 +6258,11 @@ def test_whether_a_deployment_is_shown_is_asked_once_however_much_the_item_holds
 
     one = measure()
     assert _state(one[0]) == "certified" and one[2] == 1
-    # A thousand files on the item, a thousand more parties to it, and a thousand
-    # later runs of its check in the store.
-    files = sorted(f"api/src/m{n:04}.py" for n in range(1000))
+    # A thousand files on the item and on the run that proves it, a thousand more
+    # parties to it, and a thousand later runs of its check in the store.
+    ran = _checked(cfg, group, wid, [*TARGET, *files])
     numbers = json.dumps(list(range(1, 1001)))
     with work.open_db(cfg, group, write=True) as db:
-        db.execute(
-            "UPDATE work_items SET files_json = ? WHERE id = ?",
-            (json.dumps([*TARGET, *files]), wid),
-        )
         db.execute(
             """INSERT INTO work_producers(work_id, thread_id, provider, model, role)
                SELECT ?, 'helper-' || value, 'codex', 'gpt-test-1', 'helper'
@@ -6049,8 +6275,8 @@ def test_whether_a_deployment_is_shown_is_asked_once_however_much_the_item_holds
                  policy_hash,run_tests,ok,targets_json,steps_json,created_at)
                SELECT 'later-'||n.value,repo,tree_sha,targets_hash,files_digest,
                  policy_hash,0,1,targets_json,'[]',created_at+n.value
-               FROM receipts, json_each(?) n WHERE run_tests=1""",
-            (numbers,),
+               FROM receipts, json_each(?) n WHERE receipt_id=?""",
+            (numbers, ran["receipt_id"]),
         )
     # The item's tree is read from the working copy: keep that part as it was.
     live = receipts.workspace_live_repo_trees(group, TARGET)
@@ -6073,6 +6299,7 @@ def test_whether_a_deployment_is_shown_is_asked_once_however_much_the_item_holds
 def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    files = _a_thousand_files(group)
     wid = _proved(cfg, group, 1000)
     first = _review(cfg, group, TARGET, 1005)
     connect = sqlite3.connect
@@ -6094,14 +6321,10 @@ def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_ar
 
     one = measure()
     assert _state(one[0]) == "certified"
-    # A thousand files on the item, a thousand paths on the review that covers them,
-    # and a thousand later passes on the tree that cover none of them.
-    files = sorted(f"api/src/m{n:04}.py" for n in range(1000))
-    with work.open_db(cfg, group, write=True) as db:
-        db.execute(
-            "UPDATE work_items SET files_json = ? WHERE id = ?",
-            (json.dumps([*TARGET, *files]), wid),
-        )
+    # A thousand files on the item and on the run that proves it, a thousand paths on
+    # the review that covers them, and a thousand later passes on the tree that cover
+    # none of them.
+    _checked(cfg, group, wid, [*TARGET, *files])
     with receipts.open_db(cfg, group, write=True) as db:
         db.execute(
             "UPDATE review_receipts SET targets_json = ? WHERE review_id = ?",
