@@ -228,11 +228,20 @@ def test_two_fires_and_stale_assignment(
 def test_single_intent_auto_route_and_lead_pressure(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from unittest.mock import patch
+
     h = host
-    for _ in range(2):
-        notification = str(h.hook("UserPromptSubmit", prompt="a private question"))
-        assert "team split" in notification and "already own" in notification
-        assert "a private question" not in notification
+    with patch.object(threads, "busy", wraps=threads.busy) as workload:
+        for _ in range(2):
+            notification = str(h.hook("UserPromptSubmit", prompt="a private question"))
+            assert "team split" in notification and "already own" not in notification
+            assert "a private question" not in notification
+        workload.assert_not_called()
+    with h.store.open() as db:
+        assert db.execute(
+            "SELECT hinted=updated FROM sessions CROSS JOIN project WHERE actor=?",
+            (LEAD,),
+        ).fetchone()[0]
     assert intake.route(h.store, LEAD, {"intent": "question"})["unchanged"]
     assert not h.calls
     with pytest.raises(HarnessError, match="team_split_first"):

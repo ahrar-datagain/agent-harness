@@ -146,7 +146,7 @@ def test_notice_stop_preserves_selection_and_unread_events(enrolled: Store) -> N
     )
 
 
-@pytest.mark.parametrize("stage", ["busy", "format_delta", "assignments"])
+@pytest.mark.parametrize("stage", ["format_delta", "assignments"])
 @pytest.mark.parametrize("kind", ["SessionStart", "UserPromptSubmit"])
 def test_late_notice_stop_cannot_bind_or_acknowledge(
     enrolled: Store, stage: str, kind: str
@@ -159,14 +159,6 @@ def test_late_notice_stop_cannot_bind_or_acknowledge(
     engine.refresh(s, LEAD, "only")
     with s.open(write=True) as db:
         db.execute("UPDATE project SET host_project='project'")
-        if stage == "busy":
-            # Force live pass validation. A bare existence probe can finish
-            # inside a single unsampled interval at the end of the notice.
-            db.execute(
-                """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
-                SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks""",
-                (actor_for_thread("reviewer"),),
-            )
         instance = db.execute("SELECT instance FROM project").fetchone()[0]
         before = tuple(
             db.execute("SELECT * FROM sessions WHERE actor=?", (LEAD,)).fetchone()
@@ -178,7 +170,7 @@ def test_late_notice_stop_cannot_bind_or_acknowledge(
         "instance": instance,
     }
     payload: Doc = {"hook_event_name": kind, "cwd": str(s.root)}
-    module = {"busy": threads, "format_delta": updates, "assignments": attention}[stage]
+    module = {"format_delta": updates, "assignments": attention}[stage]
     original = getattr(module, stage)
 
     def near_limit(v: View, *args: object, **kw: object) -> object:
@@ -195,9 +187,6 @@ def test_late_notice_stop_cannot_bind_or_acknowledge(
     probe.assert_called_once()
     assert "not computed" in str(response) and "team split" in str(response)
     assert "harness radar config --session-step-budget" in str(response)
-    if stage == "busy":
-        assert "private objective" in str(response)
-        assert "already own" not in str(response)
     with s.open() as db:
         assert before == tuple(
             db.execute("SELECT * FROM sessions WHERE actor=?", (LEAD,)).fetchone()

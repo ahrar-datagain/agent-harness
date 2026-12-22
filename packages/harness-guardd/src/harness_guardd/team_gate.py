@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     import sqlite3
 
     from harness_core import paths
-    from harness_core.coordination.view import View
 
 FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
@@ -609,7 +608,7 @@ def _notice(
         )
         need_write = show or cursor != position or need_route
         if not need_write:
-            return _with_workload(v, route)
+            return route
         if changed:
             greeting.append(f"Current snapshot at position {position}.")
             delta = updates.format_delta(v, who, cursor, position)
@@ -732,10 +731,6 @@ def _notice(
                     "The full brief exceeds the inline budget. Read harness team brief before acting."
                 )
         now_clock = v.effective_now
-        if route:
-            route_index = greeting.index(route)
-            route = _with_workload(v, route)
-            greeting[route_index] = route
 
     def advance() -> None:
         with s.open(write=True) as db:
@@ -753,16 +748,6 @@ def _notice(
     if not show:
         return route
     return " ".join(greeting)
-
-
-def _with_workload(v: View, route: str) -> str:
-    # Validate the lead's live passes last. Losing the workload hint must
-    # leave the routing instructions and assignment guidance intact.
-    from harness_core.coordination import threads
-
-    if route and threads.busy(v):
-        return "You already own active work. " + route
-    return route
 
 
 def before(
