@@ -3186,28 +3186,173 @@ def test_a_description_for_a_pending_create_passes_the_leak_screen(env: Env) -> 
     assert _item(cfg, ws, work_id) == before
 
 
-def test_a_start_whose_saved_create_was_sent_meanwhile_does_not_drop_what_it_was_given(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg, ws, actor, _fake_bin, state_file = env
-    work_id = _waits(cfg, ws, actor, project_key="OTHER")
+ANOTHER_THREAD = radar.Actor("another-thread", "codex", True)
+
+
+def _the_ticket_is_made_meanwhile(
+    env: Env, monkeypatch: pytest.MonkeyPatch, *, taken_over: bool
+) -> str:
+    """A waiting item whose create a sync sends between the next start's read of it and that start's write.
+
+    With ``taken_over`` another thread also starts it from its new ticket in that moment.
+    """
+    cfg, ws, actor, _fake_bin, _state_file = env
+    work_id = _waits(cfg, ws, actor, None, project_key="OTHER")
     real_whoami = colophon_tickets.whoami
 
-    def a_sync_runs_first(
+    def others_run_first(
         *, binary: str | None = None
     ) -> colophon_tickets.ColophonStatus:
-        # Between the start's read of the saved item and its own write.
         monkeypatch.setattr(colophon_tickets, "whoami", real_whoami)
-        work.sync_work(cfg, ws, actor, refresh_remote=False, now=1100)
+        work.sync_work(cfg, ws, actor, refresh_remote=False)
+        if taken_over:
+            work.start_work(cfg, ws, ANOTHER_THREAD, ticket_key="OTHER-1")
         return real_whoami(binary=binary)
 
-    monkeypatch.setattr(colophon_tickets, "whoami", a_sync_runs_first)
-    with pytest.raises(HarnessError) as caught:
-        work.start_work(cfg, ws, actor, title="Later", description="Too late", now=1101)
-    assert caught.value.code == "work_no_pending_create"
-    # The ticket the sync made stands, and the refused start changed nothing on the item.
+    monkeypatch.setattr(colophon_tickets, "whoami", others_run_first)
+    return work_id
+
+
+def _all_of(env: Env, work_id: str) -> tuple[Any, ...]:
+    """The item, its history and its parties: what a start that writes nothing leaves as it is."""
+    cfg, ws, _actor, _fake_bin, _state_file = env
+    with work.open_db(cfg, ws, write=False) as conn:
+        assert conn is not None
+        history = conn.execute(
+            "SELECT kind, summary, meta_json, created_at FROM work_events WHERE work_id=? ORDER BY id",
+            (work_id,),
+        ).fetchall()
+        parties = conn.execute(
+            "SELECT * FROM work_producers WHERE work_id=? ORDER BY thread_id, role",
+            (work_id,),
+        ).fetchall()
+    return (
+        _item(cfg, ws, work_id),
+        [tuple(row) for row in history],
+        [tuple(row) for row in parties],
+    )
+
+
+@pytest.mark.parametrize("taken_over", [False, True], ids=["still_mine", "taken_over"])
+@pytest.mark.parametrize(
+    "given",
+    [("--description", "Too late"), ("--labels", "web"), ("--files", "later.py")],
+    ids=["description", "labels", "files"],
+)
+def test_a_start_whose_saved_create_was_sent_meanwhile_does_not_drop_what_it_was_given(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    given: tuple[str, str],
+    taken_over: bool,
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    work_id = _the_ticket_is_made_meanwhile(env, monkeypatch, taken_over=taken_over)
+    left: list[tuple[Any, ...]] = []
+    seen = colophon_tickets.whoami
+
+    def and_look(*, binary: str | None = None) -> colophon_tickets.ColophonStatus:
+        status = seen(binary=binary)
+        left.append(_all_of(env, work_id))
+        return status
+
+    monkeypatch.setattr(colophon_tickets, "whoami", and_look)
+    argv = ["work", "--workspace", str(ws), "start", "Later", *given]
+    assert harness_cli.main(argv) == 1
+    printed = capsys.readouterr()
+    # Refused by name, with the ticket the work goes on from, and nothing else is said.
+    assert "error code=work_no_pending_create" in printed.err
+    assert f"work_id={work_id}" in printed.err and "ticket=OTHER-1" in printed.err
+    assert "waiting for its ticket" not in printed.out + printed.err
+    # The sync's ticket stands, and the start wrote nothing: not on the item, and no claim on the file.
     assert _made(state_file) == ["OTHER-1"]
-    assert _item(cfg, ws, work_id)["updated_at"] == 1100
+    assert _all_of(env, work_id) == left[0]
+    assert radar.active_claims(cfg, ws)[0] == []
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["words", "json"])
+@pytest.mark.parametrize("taken_over", [False, True], ids=["still_mine", "taken_over"])
+def test_a_start_that_gives_nothing_to_a_create_sent_meanwhile_changes_nothing_and_names_the_ticket(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    taken_over: bool,
+    as_json: bool,
+) -> None:
+    _cfg, ws, _actor, _fake_bin, state_file = env
+    work_id = _the_ticket_is_made_meanwhile(env, monkeypatch, taken_over=taken_over)
+    left: list[tuple[Any, ...]] = []
+    seen = colophon_tickets.whoami
+
+    def and_look(*, binary: str | None = None) -> colophon_tickets.ColophonStatus:
+        status = seen(binary=binary)
+        left.append(_all_of(env, work_id))
+        return status
+
+    monkeypatch.setattr(colophon_tickets, "whoami", and_look)
+    argv = ["work", "--workspace", str(ws), "start", "Later"]
+    status = harness_cli.main([*argv, *(["--json"] * as_json)])
+    printed = capsys.readouterr()
+    assert _all_of(env, work_id) == left[0]
+    owner = "another-thread" if taken_over else "thread-fields-1"
+    assert left[0][0]["thread_id"] == owner
+    assert _made(state_file) == ["OTHER-1"]
+
+    # Nothing was given, so nothing is lost: plain words with the ticket. A thread that no longer has the
+    # item is told so, and does not end as if it could go on.
+    words = (
+        f"This work was already started as {work_id}, and its ticket exists now: OTHER-1. "
+        "This start changed nothing."
+    )
+    if taken_over:
+        words += (
+            " Another thread has taken the item over. To take it back: "
+            "harness work start --ticket OTHER-1"
+        )
+    assert status == (1 if taken_over else 0)
+    assert printed.err.strip() == (
+        "error code=work_item_taken_over" if taken_over else ""
+    )
+    if as_json:
+        told = json.loads(printed.out)
+        assert told["ok"] is not taken_over
+        assert told["not_started"] == {
+            "reason": "taken_over" if taken_over else "ticket_exists",
+            "ticket": "OTHER-1",
+        }
+        assert told["warning"] == words and told["item"]["thread_id"] == owner
+    else:
+        assert printed.out == f"work start ({work_id}): {words}\n"
+
+
+@pytest.mark.parametrize("offline", [False, True], ids=["online", "offline"])
+@pytest.mark.parametrize("saved", [False, True], ids=["fresh", "repeated"])
+def test_a_named_project_that_is_no_key_is_refused_before_anything_is_read_or_stored(
+    env: Env, saved: bool, offline: bool
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    work_id = _waits(cfg, ws, actor) if saved else ""
+    before = _all_of(env, work_id) if saved else None
+    for bad in ("not a key", "My App", "O", "OTHER-1", "A" * 17):
+        with pytest.raises(HarnessError) as caught:
+            work.start_work(
+                cfg, ws, actor, title="Later", project_key=bad, offline=offline
+            )
+        assert caught.value.code == "invalid_project_key"
+    assert _state(state_file)["calls"] == []
+    if saved:
+        assert _all_of(env, work_id) == before
+        # Nothing is stamped on the item, so the right project can still be given.
+        work.start_work(cfg, ws, actor, title="Later", project_key="OTHER", now=1100)
+        assert _item(cfg, ws, work_id)["project_key"] == "OTHER"
+    else:
+        assert not work.db_path(cfg, ws).exists()
+
+
+def test_a_named_project_is_read_as_a_person_types_it(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    work.start_work(cfg, ws, actor, title="Small letters", project_key=" other ")
+    assert _made(state_file) == ["OTHER-1"]
 
 
 def test_every_flag_a_hint_names_is_one_the_named_command_takes(

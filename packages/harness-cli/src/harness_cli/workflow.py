@@ -2002,6 +2002,16 @@ def _run_work(
                 ruleset=ruleset,
             ),
         )
+        if res.get("not_started"):
+            # Nothing was written, so this does not say that work was started.
+            if as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"work start ({res['item']['id']}): {res['warning']}")
+            if res["ok"]:
+                return 0
+            print("error code=work_item_taken_over", file=sys.stderr)
+            return 1
         failure = cast(dict[str, Any] | None, res.get("create_failure"))
         if as_json:
             print(json.dumps(res, indent=2))

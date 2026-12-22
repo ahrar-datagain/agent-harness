@@ -169,10 +169,17 @@ ends with `work_item_has_project` and changes nothing. With `--ticket` the ticke
 
 Running `harness work start "<the same title>"` again does the same thing: it finds the saved item, sends
 nothing, adds what was given (flags, a description, a project for an item that has none) to the pending
-create, and says so. If a sync sent that create in the meantime, a start that gives something ends with
-`work_no_pending_create` and saves nothing, instead of dropping it. The caller is recognised under every ID it is
-known by (a host thread and its native session are one caller), so starting again under the other ID still
-finds the item. For separate work, start it under a different title.
+create, and says so. The caller is recognised under every ID it is known by (a host thread and its native
+session are one caller), so starting again under the other ID still finds the item. For separate work, start it
+under a different title.
+
+A repeated start writes only while the create still waits. If the ticket was made in the meantime, a start that
+gives something, files included, ends with `work_no_pending_create` and the ticket's key, and saves nothing. One
+that gives nothing changes nothing, names the ticket and exits 0. If another thread has taken the item over by
+then, it says so with the command that takes it back, and exits 1. Under `--json` both carry `not_started`.
+
+A project named for a start without `--ticket` has to be a project key: a letter, then letters and digits, in
+either case. Anything else ends with `invalid_project_key` before anything is read, stored or sent.
 
 The completion command acts for the item's owner. Anyone else, such as a lead completing a writer's item,
 adds `--allow-cross-thread`; the item's event records who did it. When `harness work sync` is run by someone

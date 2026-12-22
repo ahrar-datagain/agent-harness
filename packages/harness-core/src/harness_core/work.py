@@ -543,6 +543,18 @@ def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
         return {}
 
 
+def _named_project(given: str) -> str:
+    """A project a person named, as a key; empty when none was. One that cannot be a key is refused.
+
+    Checked before anything is read or stored: a create for such a project is refused by Colophon, and an
+    item that carries it could not be given the right one afterwards.
+    """
+    key = given.strip().upper()
+    if key and not colophon_tickets.PROJECT_KEY_RE.fullmatch(key):
+        raise HarnessError("invalid_project_key", detail={"project": given})
+    return key
+
+
 def configure(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -571,9 +583,7 @@ def configure(
     changing_defaults = create_defaults is not None or clear_create_defaults
     clean = ""
     if project_key is not None:
-        clean = project_key.strip().upper()
-        if clean and not colophon_tickets.PROJECT_KEY_RE.fullmatch(clean):
-            raise HarnessError("invalid_project_key", detail={"project": project_key})
+        clean = _named_project(project_key)
     if create_defaults is not None:
         _screen_create_fields(create_defaults, ruleset)
     pairs: list[tuple[str, str]] = []
@@ -1675,6 +1685,48 @@ def producer_history(
         return _item_parties(conn, wid)
 
 
+def _ticket_exists_now(
+    row: sqlite3.Row,
+    ticket: str,
+    *,
+    owned: bool,
+    project_source: str,
+    connected: bool,
+) -> dict[str, Any]:
+    """What a repeated start returns when it was given nothing and its item got its ticket a moment ago.
+
+    Nothing was written, so nothing says that work was started. An item that another thread has taken over
+    is not this caller's to go on with: the result is not ``ok`` and names the command that takes it back.
+    """
+    item = _row_to_item(row)
+    said = (
+        f"This work was already started as {item['id']}, and its ticket exists now: {ticket}. "
+        "This start changed nothing."
+    )
+    if not owned:
+        said += (
+            " Another thread has taken the item over. To take it back: "
+            f"harness work start --ticket {ticket}"
+        )
+    return {
+        "ok": owned,
+        "item": item,
+        "project_key": item["project_key"],
+        "project_source": project_source,
+        "colophon_connected": connected,
+        "warning": said,
+        "resumed": True,
+        "not_started": {
+            "reason": "ticket_exists" if owned else "taken_over",
+            "ticket": ticket,
+        },
+        "field_check": {"state": "not_needed"},
+        "create_failure": None,
+        "ticket_warnings": [],
+        "radar_collisions": [],
+    }
+
+
 def start_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1700,6 +1752,10 @@ def start_work(
 
     Once a create has been sent the work item is saved whatever the answer, because only the item's own
     idempotency key makes a retry safe. Before that (a bad flag, a leak, a missing required field) nothing is saved.
+
+    A start that finds its saved item writes only while that item's create still waits. When the ticket was
+    made since, a start that was given something is refused (`work_no_pending_create`), and one that was given
+    nothing changes nothing and says so in ``not_started``.
     """
     actor = _identified(actor)
     ws = workspace.resolve()
@@ -1708,6 +1764,8 @@ def start_work(
     clean_title = " ".join(title.split()).strip()
     if not clean_ticket and not clean_title:
         raise HarnessError("work_title_or_ticket_required")
+    # With a ticket the ticket decides the project, as in `complete_pending_create`.
+    named_project = "" if clean_ticket else _named_project(project_key)
 
     norm_files = work_scope.normalized(ws, raw_files)
     binding = work_scope.bind(ws, norm_files)
@@ -1768,6 +1826,9 @@ def start_work(
     resumed_fields: colophon_tickets.CreateFields | None = None
     resumed_description = ""
     resumed_project = ""
+    # Whether any of that changes the create, and whether this start was given anything at all (files too).
+    changes_create = False
+    gives_something = False
 
     if clean_ticket:
         if not resolved_proj and "-" in clean_ticket:
@@ -1859,15 +1920,17 @@ def start_work(
                 resumed_fields = explicit
             resumed_description = description if description.strip() else ""
             # Only a project that was named. One found for the folder is found again when the create is sent.
-            resumed_project = _given_project(saved_item, project_key.strip().upper())
+            resumed_project = _given_project(saved_item, named_project)
+            changes_create = bool(
+                resumed_fields is not None or resumed_description or resumed_project
+            )
+            gives_something = changes_create or bool(norm_files)
             warning = (
                 f"This work was already started as {local_id} and is waiting for its ticket; no second "
                 "work item was made. "
                 + (
                     "Its pending create now carries what was given here. "
-                    if resumed_fields is not None
-                    or resumed_description
-                    or resumed_project
+                    if changes_create
                     else ""
                 )
                 + f"Next: `harness work sync`. To add fields: harness work start --work {local_id} <flags>. "
@@ -1994,16 +2057,41 @@ def start_work(
     model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
+        existing = conn.execute(
+            "SELECT * FROM work_items WHERE id = ? OR (colophon_key != '' AND colophon_key = ?) LIMIT 1",
+            (work_id, colophon_key),
+        ).fetchone()
+        live_pending: list[dict[str, Any]] = []
+        queued: dict[str, Any] | None = None
+        if saved_item is not None and existing is not None:
+            live_pending = _stored_ops(existing)
+            queued = next((q for q in live_pending if q.get("op") in _CREATE_OPS), None)
+            if queued is None:
+                # Its create went out since this start read it. Nothing below may run: it would write over
+                # an item that has a ticket by now and may be another thread's.
+                ticket = str(existing["colophon_key"])
+                if gives_something or not ticket:
+                    # What was given has nowhere to go. It is refused, not dropped.
+                    raise HarnessError(
+                        "work_no_pending_create",
+                        detail={
+                            "work_id": work_id,
+                            **({"ticket": ticket} if ticket else {}),
+                        },
+                    )
+                return _ticket_exists_now(
+                    existing,
+                    ticket,
+                    owned=_caller_owns(conn, work_id, actor),
+                    project_source=proj_source,
+                    connected=online,
+                )
         if item_col_ws:
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('colophon_workspace_id', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=CASE WHEN meta.value='' THEN excluded.value ELSE meta.value END",
                 (item_col_ws,),
             )
-        existing = conn.execute(
-            "SELECT * FROM work_items WHERE id = ? OR (colophon_key != '' AND colophon_key = ?) LIMIT 1",
-            (work_id, colophon_key),
-        ).fetchone()
         if existing is not None:
             work_id = str(existing["id"])
             existing_ws = (
@@ -2078,17 +2166,7 @@ def start_work(
             if taken_over:
                 # After the owner is replaced, so every owner row there is by now is seen, whoever wrote it.
                 _move_ownership(conn, work_id, actor, ts)
-            if resumed_fields is not None or resumed_description or resumed_project:
-                live_pending = _stored_ops(existing)
-                queued = next(
-                    (q for q in live_pending if q.get("op") in _CREATE_OPS), None
-                )
-                if queued is None:
-                    # Its create went out since this start read it. What was given here has nowhere to go,
-                    # so the start is refused and saves nothing; it is not dropped.
-                    raise HarnessError(
-                        "work_no_pending_create", detail={"work_id": work_id}
-                    )
+            if queued is not None and changes_create:
                 # Read again: another command can have given the item a project since.
                 resumed_project = _given_project(existing, resumed_project)
                 _change_stored_create(
@@ -2259,9 +2337,7 @@ def complete_pending_create(
     new_description = description if description.strip() else ""
     changes = explicit != colophon_tickets.CreateFields() or bool(new_description)
     clean_ticket = ticket_key.strip().upper()
-    named_project = "" if clean_ticket else project_key.strip().upper()
-    if named_project and not colophon_tickets.PROJECT_KEY_RE.fullmatch(named_project):
-        raise HarnessError("invalid_project_key", detail={"project": project_key})
+    named_project = "" if clean_ticket else _named_project(project_key)
     if clean_ticket and not colophon_tickets.ISSUE_KEY_RE.fullmatch(clean_ticket):
         raise HarnessError(
             "work_ticket_invalid", detail={"reason": "expected_issue_key"}
