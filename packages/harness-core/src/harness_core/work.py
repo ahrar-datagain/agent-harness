@@ -4519,18 +4519,31 @@ def item_hands(
 
 
 def item_producers(
-    config: paths.HarnessPaths, workspace: Path, work_id: str
+    config: paths.HarnessPaths,
+    workspace: Path,
+    work_id: str,
+    *,
+    capture: Mapping[str, Any] | None = None,
 ) -> receipts.EvaluationProducers | None:
-    """Who produced the item, as the one object a verdict is judged against. None when there is no such item."""
+    """Who produced the item, as the one object a verdict is judged against. None when there is no such item.
+
+    The item is named by its ID or its ticket. With `capture` its author counts too.
+    """
+    wid = work_id.strip()
+    if not wid:
+        return None
     with open_db(config, workspace.resolve()) as conn:
         if conn is None:
             return None
         conn.execute("BEGIN")
-        wid = work_id.strip()
-        if not conn.execute("SELECT 1 FROM work_items WHERE id=?", (wid,)).fetchone():
+        found = conn.execute(
+            "SELECT id FROM work_items WHERE id=? OR colophon_key=? LIMIT 1",
+            (wid, wid.upper()),
+        ).fetchone()
+        if found is None:
             return None
-        parties = _item_parties(conn, wid)
-    return receipts.item_producers(parties)
+        parties = _item_parties(conn, str(found["id"]))
+    return receipts.item_producers(parties, capture=capture)
 
 
 def _approver_conflict(

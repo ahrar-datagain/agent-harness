@@ -2523,9 +2523,14 @@ def evaluate_visual_gate(
     ref: str = "",
     require_visual: bool = False,
     require_review: bool = False,
+    work_id: str = "",
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Evaluate UI route impact & Tree-SHA visual proof compliance for `land` / `land-check`."""
+    """Evaluate UI route impact & Tree-SHA visual proof compliance for `land` / `land-check`.
+
+    With `work_id` the screenshots are used for that item: a verdict of one of its
+    producers, or of their model family, neither counts nor clears a rejection.
+    """
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     eff_require_review = bool(require_review or policy.require_visual_review)
@@ -2547,21 +2552,24 @@ def evaluate_visual_gate(
     )
     # A recorded `fail` visual review verdict ALWAYS blocks (and stands across re-captures on
     # the exact same `(repo, tree_sha)` until a newer independent pass clears it)!
-    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
-        config, ws, latest_any
+    from harness_core import work
+
+    makers = work.item_producers(config, ws, work_id, capture=latest_any)
+    verdicts = receipts.tree_verdicts(
+        config,
+        ws,
+        {repo_key: tree_sha},
+        producers=work.item_producers(config, ws, work_id),
     )
-    sticky_rej = (
-        receipts.standing_rejection(
-            config,
-            ws,
-            kind="visual",
-            repo=repo_key,
-            tree_sha=tree_sha,
-            capture=latest_any,
-            holds=latest_has_auth_pass,
-        )
-        if tree_sha
-        else None
+    sticky_rej = receipts.standing_rejection(
+        config,
+        ws,
+        kind="visual",
+        repo=repo_key,
+        tree_sha=tree_sha,
+        capture=latest_any,
+        holds=receipts.is_authenticated_capture_pass(config, ws, latest_any, makers),
+        _verdicts=verdicts,
     )
     explicitly_rejected = bool(
         (latest_any is not None and latest_any.get("review_verdict") == "fail")
@@ -2614,6 +2622,8 @@ def evaluate_visual_gate(
             require_review=eff_require_review,
             require_cross_provider=eff_require_review,
             now=now,
+            _producers=makers,
+            _verdicts=verdicts,
         )
     elif default_routes:
         reasons = ["Could not resolve git tree SHA to match a visual proof receipt."]
@@ -2632,6 +2642,8 @@ def evaluate_visual_gate(
                 require_review=eff_require_review,
                 require_cross_provider=eff_require_review,
                 now=now,
+                _producers=makers,
+                _verdicts=verdicts,
             )
             if valid_receipt is None:
                 reasons = [

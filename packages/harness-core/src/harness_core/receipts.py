@@ -2111,7 +2111,7 @@ def _capture_note(capture: Mapping[str, Any]) -> _Note:
         "capture",
         str(capture["author_thread"]),
         str(capture["author_provider"]),
-        str(shown or capture["author_model"]),
+        str(shown or capture["author_model"] or ""),
         int(capture.get("created_at") or 0) if shown is None else 0,
     )
 
@@ -2665,8 +2665,13 @@ def latest_review_receipt(
     *,
     repo: str,
     tree_sha: str,
+    producers: EvaluationProducers | None = None,
 ) -> dict[str, Any] | None:
-    """The most recent review of this tree, given alone or with other repositories."""
+    """The most recent review of this tree, given alone or with other repositories.
+
+    `producers` are those of the item the tree is landed for: a review by one of them, or
+    by their model family, is then no independent one.
+    """
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return None
@@ -2696,7 +2701,9 @@ def latest_review_receipt(
             except sqlite3.Error:
                 assignment = None
             issued = dict(assignment) if assignment else None
-            problem = _assignment_problem(issued, {key: row[key] for key in keys}, None)
+            problem = _assignment_problem(
+                issued, {key: row[key] for key in keys}, producers
+            )
             if (
                 issued
                 and not problem
@@ -2744,6 +2751,8 @@ def review_standing_note(review: Mapping[str, Any]) -> str:
     problem = str(review.get("independence_problem") or "")
     if problem == LEGACY_VERDICT:
         why = "was recorded before independence checks"
+    elif problem in ("self_review_rejected", "lineage_unknown"):
+        why = f"cannot be shown to be independent of this work ({problem})"
     elif problem:
         why = f"no longer matches its assignment ({problem})"
     elif same_host(review["reviewer_provider"], review["author_provider"]):
@@ -4226,8 +4235,13 @@ def is_authenticated_capture_pass(
     config: paths.HarnessPaths,
     workspace: Path,
     rec: Mapping[str, Any] | None,
+    producers: EvaluationProducers | None = None,
 ) -> bool:
-    """Return True iff `rec` carries an authenticated independent passing review dispatch."""
+    """Return True iff `rec` carries an authenticated independent passing review dispatch.
+
+    A walkthrough names its item, so its producers are read here. Screenshots name none:
+    `producers` are those of the item they are used for, if they are used for one.
+    """
     if rec is None or str(rec.get("review_verdict", "")).strip().lower() != "pass":
         return False
     disp_id = str(rec.get("dispatch_id", "")).strip()
@@ -4237,7 +4251,7 @@ def is_authenticated_capture_pass(
         producers = (
             evaluation_producers(config, workspace, rec)
             if "walkthrough_id" in rec
-            else None
+            else producers
         )
         return _review_matches_capture(
             rec, get_review_dispatch(config, workspace, disp_id), producers

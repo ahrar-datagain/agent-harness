@@ -2995,6 +2995,43 @@ def test_a_landing_by_branch_that_requires_a_walkthrough_names_the_branchs_commi
     assert result["verdict"] != "BLOCKED", result["reasons"]
 
 
+def test_a_landing_for_an_item_shows_a_review_by_its_own_producers_for_what_it_is(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    _git(api, "checkout", "-q", "-b", "feat")
+    (api / "a.txt").write_text("feature")
+    _git(api, "commit", "-qam", "feature")
+    wid = _proved(cfg, group, int(time.time()), ticket="DEMO-1")
+    # Another thread of the owner's model family passes the branch's tree.
+    passed = _sibling_review(cfg, group, TARGET, int(time.time()))
+    _git(api, "checkout", "-q", "main")
+
+    def shown(work_id: str) -> tuple[bool, list[str]]:
+        result = land.land_branch(
+            cfg,
+            group,
+            WRITER,
+            "feat",
+            into_ref="main",
+            repo_rel="api",
+            work_id=work_id,
+        )
+        seen = result["review_receipt"]
+        assert seen["review_id"] == passed["review_id"]
+        about = [w for w in result["warnings"] if passed["review_id"] in w]
+        return seen["cross_provider"], about
+
+    # Landed for nobody's item it is an independent review of the code.
+    assert shown("") == (True, [])
+    said = (
+        f"Review {passed['review_id']} cannot be shown to be independent of this work"
+        " (self_review_rejected): request a new review via `harness consult`."
+    )
+    for named in (wid, "DEMO-1"):
+        assert shown(named) == (False, [said])
+
+
 @pytest.mark.parametrize("commit", ["HEAD", "f" * 40])
 def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_settings_require(
     cfg: paths.HarnessPaths, group: Path, commit: str

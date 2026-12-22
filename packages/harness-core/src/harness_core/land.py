@@ -1748,15 +1748,24 @@ def land_branch(
     verification_proof: dict[str, Any] = {}
     missing_tests_error = ""
     source_tree_sha = receipts.git_tree_sha_for_commit(repo, source_sha)
+    producers = work.item_producers(config, ws, work_id)
     if source_tree_sha:
         review_receipt = receipts.latest_review_receipt(
-            config, ws, repo=repo_key, tree_sha=source_tree_sha
+            config,
+            ws,
+            repo=repo_key,
+            tree_sha=source_tree_sha,
+            producers=producers,
         )
     if source_wt is not None and changed_files and parity.safe_checkout(source_wt):
         fp = receipts.compute_tree_fingerprint(source_wt, changed_files)
         if review_receipt is None:
             review_receipt = receipts.latest_review_receipt(
-                config, source_wt, repo=fp.repo, tree_sha=fp.tree_sha
+                config,
+                source_wt,
+                repo=fp.repo,
+                tree_sha=fp.tree_sha,
+                producers=producers,
             )
         if run_tests:
             verify_report = verify.verify_changed(
@@ -1907,6 +1916,7 @@ def land_branch(
             ref=source_sha,
             require_visual=require_visual,
             require_review=require_visual_review,
+            work_id=work_id,
         )
         warnings.extend(cast(list[str], visual_gate.get("warnings", [])))
 

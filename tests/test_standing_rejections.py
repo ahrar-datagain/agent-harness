@@ -491,6 +491,62 @@ def test_a_pass_by_the_owners_own_model_family_clears_nothing_for_its_item(
     assert kind == "review" or standing(mine) is None
 
 
+def test_screenshots_used_for_an_item_are_not_passed_by_its_own_producers(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The visual check of a landing, asked for an item by its ID or its ticket."""
+    fp = _live(ws, ["app.py"])
+    for owner, ticket in ((SIBLING, "DEMO-1"), (LEAD, "DEMO-2")):
+        work.start_work(
+            cfg,
+            ws,
+            owner,
+            title=ticket,
+            ticket_key=ticket,
+            offline=True,
+            raw_files=["app.py"],
+            now=1000,
+        )
+
+    def one_screen(*_given: Any, **_named: Any) -> dict[str, Any]:
+        """The change is on one screen, so a required review is one of that."""
+        return {
+            "affected_routes": [],
+            "default_capture_routes": ["/"],
+            "dynamic_routes": [],
+            "default_view_traps": [],
+            "ui_files_changed": ["app.py"],
+        }
+
+    monkeypatch.setattr(ui_proof, "analyze_ui_impact", one_screen)
+
+    def refusals(work_id: str, now: int) -> str:
+        gate = ui_proof.evaluate_visual_gate(
+            cfg,
+            ws,
+            repo_key=fp.repo,
+            tree_sha=fp.tree_sha,
+            changed_files=["app.py"],
+            require_review=True,
+            work_id=work_id,
+            now=now,
+        )
+        return " ".join(gate["reasons"])
+
+    rejected = _judge(cfg, ws, "visual", fp, "fail", 1010)
+    # The sibling passes a newer picture of the same tree, which the lead made.
+    _sibling_pass(cfg, ws, "visual", fp, 1020)
+    # For its own item, and for one of its model family, that is no independent pass.
+    own = refusals("DEMO-1", 1021)
+    assert rejected["visual_id"] in own and "lacks a matching independent review" in own
+    # For nobody's item it is one.
+    said = refusals("", 1021)
+    assert rejected["visual_id"] not in said and "independent review" not in said
+    # Where its reviewer has no part in the item the pass counts.
+    said = refusals("DEMO-2", 1021)
+    assert rejected["visual_id"] not in said and "independent review" not in said
+
+
 def test_a_blocked_item_can_still_be_closed_as_unverified(
     cfg: paths.HarnessPaths, ws: Path
 ) -> None:
