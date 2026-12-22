@@ -653,6 +653,18 @@ def test_brief_keeps_an_unborn_comparison_unknown(
         assert "behind unknown" in radar.format_radar_text(data)
 
 
+def test_brief_omits_drift_without_a_remote(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = init(tmp_path / "repo")
+    git(root, "remote", "remove", "origin")
+    text, data = radar.build_brief(cfg, root, shm_root=tmp_path / "none")
+    assert data["repos"][0]["upstream_ref"] == ""
+    assert data["repos"][0]["upstream_behind"] is None
+    assert "repo@main (0 dirty)" in text.splitlines()[0]
+    assert "behind unknown" not in radar.format_radar_text(data)
+
+
 def test_a_folder_that_holds_a_part_of_the_workspace_speaks_of_that_part(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

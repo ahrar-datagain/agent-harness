@@ -1509,10 +1509,11 @@ def _format_repo_chip(r: dict[str, Any]) -> str:
     wt = " [wt]" if r.get("is_worktree") else ""
     behind = r.get("upstream_behind")
     up_ref = str(r.get("upstream_ref") or "")
-    if behind is None:
+    drift = ""
+    if up_ref and behind is None:
         drift = ", behind unknown"
-    else:
-        drift = f", behind {up_ref} by {behind}" if behind > 0 and up_ref else ""
+    elif up_ref and behind:
+        drift = f", behind {up_ref} by {behind}"
     return f"{r['name']}@{r['branch']}{wt} ({r['dirty_count']} dirty{drift})"
 
 

@@ -26,9 +26,10 @@ A number about a checkout counts that checkout. The branch, the uncommitted
 files and the commits behind that `harness brief`, `harness radar` and
 `harness gc` name are those of the checkout the command runs in, also at
 session start. The workspace summary labels the root's counts separately,
-for example `api root behind=1`. Without a commit or a cached line to
-compare, the checkout shows `behind unknown` and JSON reports
-`upstream_behind: null`. A measured zero stays zero in JSON.
+for example `api root behind=1`. If a line is named but the checkout
+cannot be compared with it, the brief says `behind unknown`. With no
+line, the brief omits that phrase. JSON reports `upstream_behind: null`
+in both cases. A measured zero stays zero in JSON.
 A task folder that holds some of a workspace's repositories
 is told about those. `harness radar` counts the files of the other checkouts
 in one line, `Other checkouts`. `parity_unowned_dirty` is one finding for
