@@ -19,9 +19,9 @@ import pytest
 
 import harness_cli
 from harness_cli import skills as authoring
-from harness_core import files, paths, skills
+from harness_core import files, skills
 from harness_core.skills import install as placing
-from harness_core.skills import move, ownership
+from harness_core.skills import move, ownership, swap
 
 from . import test_release_placements as shared
 from .test_onboarding import agent
@@ -459,8 +459,8 @@ def test_what_no_record_names_is_left_with_the_command_that_settles_it(
 
     assert run(capsys, *argv)[0] == 0
     code, out, _ = run(capsys, "skills", "move", "--all", "--close")
-    (kept,) = re.findall(r"The folder it had replaced is kept in (\S+)\.\n", out)
-    place = Path(kept.replace("$STATE", str(paths.resolve().state)))
+    (kept,) = re.findall(r"The folder that stood there is kept in (\S+)\.\n", out)
+    place = Path(kept).expanduser()
     assert (place / "notes.md").read_text() == "more of my own\n"
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
@@ -868,7 +868,14 @@ def test_while_a_move_runs_reads_return_and_writers_give_up_having_written_nothi
     sys.platform != "linux", reason="Needs a copy home as well as a link home."
 )
 @pytest.mark.parametrize(
-    "stop", ["before_exchange", "open", "closed_but_for_the_record"]
+    "stop",
+    [
+        "before_exchange",
+        "open",
+        "going_back",
+        "back_but_for_the_record",
+        "closed_but_for_the_record",
+    ],
 )
 def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
     home: Path,
@@ -897,6 +904,17 @@ def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
     else:
         # Open: links exchanged, the copy that matched recorded in both folders.
         assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
+    if stop in ("going_back", "back_but_for_the_record"):
+        real = swap.exchange_back
+
+        def back(stage: Path, dest: Path) -> None:
+            if stop == "back_but_for_the_record":
+                real(stage, dest)
+            raise OSError(5, "stopped")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(swap, "exchange_back", back)
+            assert run(capsys, "skills", "move", "--all", "--undo")[0] == 1
     if stop == "closed_but_for_the_record":
         with monkeypatch.context() as patch:
             patch.setattr(ownership.Destination, "forget", stopped)

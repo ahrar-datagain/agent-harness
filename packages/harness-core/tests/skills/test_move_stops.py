@@ -174,6 +174,24 @@ ENDS: dict[move.Direction, tuple[str, str]] = {
 }
 
 
+@contextmanager
+def readers(link: Path) -> Generator[Callable[[], None]]:
+    """Somebody opens the folder that stands there each time this is called. At the end none of them is empty."""
+    folders: list[int] = []
+    try:
+
+        def enter() -> None:
+            if link.is_dir() and not link.is_symlink():
+                folders.append(os.open(link, os.O_RDONLY | os.O_DIRECTORY))
+
+        yield enter
+        for folder in folders:
+            assert {"SKILL.md", "references"} <= set(os.listdir(folder))
+    finally:
+        for folder in folders:
+            os.close(folder)
+
+
 def sweep(
     trial: Trial,
     monkeypatch: pytest.MonkeyPatch,
@@ -190,19 +208,22 @@ def sweep(
         started = trial.phase()
         unreached = False
         calls = Calls(at, how)
-        with watching(monkeypatch, calls):
-            try:
-                trial.go(direction)
-            except Died:
-                assert how == "dies"
-            except HarnessError, OSError:
-                # The command says in one line that no placement was reached. Then that is so.
-                assert how == "fails"
-                unreached = True
-        assert calls.seen[at[0]] >= at[1], at
-        assert trial.whole(), at
-        assert not unreached or trial.phase() == started, at
-        ended = trial.go(then)
+        with readers(link) as enter:
+            enter()
+            with watching(monkeypatch, calls):
+                try:
+                    trial.go(direction)
+                except Died:
+                    assert how == "dies"
+                except HarnessError, OSError:
+                    # The command says in one line that no placement was reached. Then that is so.
+                    assert how == "fails"
+                    unreached = True
+            assert calls.seen[at[0]] >= at[1], at
+            assert trial.whole(), at
+            assert not unreached or trial.phase() == started, at
+            enter()
+            ended = trial.go(then)
         assert ended.ok, (at, ended.steps)
         phase, text = ENDS[then]
         assert trial.phase() == phase, at

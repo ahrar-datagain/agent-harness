@@ -260,14 +260,33 @@ harness skills move --close --home "claude=$HOME/.claude/skills"
 
 `--undo` exchanges the kept link or folder back. The object that returns is the
 one that was there, so the placement is exactly what it was. It needs no
-checkout to do so. `--close` ends the way back. It drops a kept link, keeps a
-replaced folder as a backup beside the record and removes the placement's
-checkout record. Both need `--home` or `--all` like the move, and take
-`--skill`. All three can be run again after any interruption: each continues
-from where the placement stands. A placement that something else replaced after
-its close had begun is given up by the same `--close`: what is there stays. A
-close uses the bundle its record names even after a newer release was
-installed, and both work when the installed release has no usable bundle.
+checkout to do so. `--close` ends the way back. It drops a kept link, leaves a
+replaced folder where it is kept and removes the placement's checkout record.
+Both need `--home` or `--all` like the move, and take `--skill`. All three can
+be run again after any interruption: each continues from where the placement
+stands. A placement that something else replaced after its close had begun is
+given up by the same `--close`: what is there stays. Both work when the
+installed release has no usable bundle.
+
+A close asks nothing about the files in the folder. If somebody wrote in it
+while the move was open, the line says which files differ from the installed
+release, and the next `harness doctor --fix` replaces that folder and keeps it.
+
+### Folders that are kept
+
+A folder that stood in an agent's skills folder is never deleted, not by a move
+or an undo, and not by a repair. An agent or an editor can have it open or
+write in it up to the last moment. It is moved whole and stays the same folder,
+so whoever has it open goes on in it. The line of the command that moved it
+says where: `The folder that stood there is kept in …`. `doctor --fix --json`
+has that sentence in `changes`, and `skills move --json` has the place as
+`backup`.
+
+The place is `backups` beside the placement's record in the harness state
+folder. If the agent's skills folder is on another volume than the state
+folder, it is a folder named `.harness-…` beside that skills folder. The
+harness refuses if an agent would read skills there (`skill_stage_exposed`).
+Nothing removes a kept folder. Delete it yourself when you no longer need it.
 
 The move leaves these as they are, prints a line for each and exits 3.
 
@@ -304,7 +323,8 @@ says so.
 It is the same single exchange as any move, so an agent finds the skill at
 every moment. Do not move the old one aside by hand: the skill would be missing
 until something is placed. What stood there is kept whole, `--undo` puts it
-back, and `--close` leaves a folder as a backup and prints where. The new
+back, and `--close` leaves a folder [where it is kept](#folders-that-are-kept)
+and prints where. The new
 placement has the kind the agent needs. A folder that already holds exactly the
 release's files is only recorded.
 
@@ -336,7 +356,7 @@ cannot tell and nothing differs. For a changed skill, a running session keeps
 what it has already read and gets the new text for any file it opens
 afterwards. A new session reads only the new text. A copy is replaced only when
 its files differ from the new bundle, in one exchange of folders, and the
-replaced folder is kept beside its record. An unchanged copy is left in place.
+replaced folder is [kept](#folders-that-are-kept). An unchanged copy is left in place.
 
 Each placement follows by its own record, whatever release the records beside
 it name. A folder can hold placements of several earlier releases: after a

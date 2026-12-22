@@ -24,8 +24,17 @@ def release_pin(root: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-@pytest.mark.parametrize("mode", ["link", pytest.param("copy", marks=needs_copy)])
-@pytest.mark.parametrize("phase", ["abort", "resume", "rollback", "published"])
+@pytest.mark.parametrize(
+    ("phase", "mode"),
+    [
+        *((phase, "link") for phase in ("abort", "resume", "rollback", "published")),
+        # A folder that stood in the home is never cleaned up. One that did not can be.
+        *(
+            pytest.param(phase, "copy", marks=needs_copy)
+            for phase in ("abort", "resume")
+        ),
+    ],
+)
 def test_late_stage_replacement(
     release: Path,
     tmp_path: Path,
@@ -42,12 +51,6 @@ def test_late_stage_replacement(
     shutil.copytree(release, current)
     (current / "skills/example/references/note.md").write_text("New")
     pin = release_pin(current)
-    cross = phase == "published" and mode == "copy"
-
-    def separate(_: ownership.Destination) -> bool:
-        return cross
-
-    monkeypatch.setattr(install, "cross_volume", separate)
     save = ownership.Destination.save
     aborting = published = False
     checks = 0

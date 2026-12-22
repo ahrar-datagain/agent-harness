@@ -156,6 +156,7 @@ effort = "xhigh"
   "packages/harness-core/tests/skills/test_bundle.py",
   "packages/harness-core/tests/skills/test_move.py", "packages/harness-core/tests/skills/test_move_stops.py",
   "packages/harness-core/tests/skills/test_followed_releases.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-core/src/harness_core/skills/ownership.py" = [
   "packages/harness-core/tests/skills/test_presence.py", "packages/harness-core/tests/skills/test_stage_cleanup.py",
@@ -167,6 +168,7 @@ effort = "xhigh"
   "packages/harness-core/tests/checks/test_intake_matrix.py",
   "packages/harness-core/tests/skills/test_move.py", "packages/harness-core/tests/skills/test_followed_releases.py",
   "packages/harness-cli/tests/test_release_placements.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-core/src/harness_core/skills/snapshot.py" = [
   "packages/harness-core/tests/skills/test_snapshot.py", "packages/harness-core/tests/skills/test_presence.py",
@@ -192,21 +194,25 @@ effort = "xhigh"
   "packages/harness-core/tests/skills/test_move.py", "packages/harness-core/tests/skills/test_move_stops.py",
   "packages/harness-cli/tests/test_skills_move.py",
   "packages/harness-cli/tests/test_release_placements.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-cli/src/harness_cli/skills.py" = [
   "packages/harness-cli/tests/test_skills_cli.py", "packages/harness-cli/tests/test_skills_inventory.py",
   "packages/harness-cli/tests/test_skill_authoring.py", "packages/harness-cli/tests/test_onboarding.py",
   "packages/harness-cli/tests/test_release_placements.py",
   "packages/harness-cli/tests/test_skills_move.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-cli/src/harness_cli/onboarding.py" = [
   "packages/harness-cli/tests/test_onboarding.py", "packages/harness-cli/tests/test_release_placements.py",
   "packages/harness-cli/tests/test_runtime_hooks.py", "tests/test_harness_v3.py",
   "packages/harness-cli/tests/test_skills_move.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-cli/src/harness_cli/discovery.py" = [
   "packages/harness-cli/tests/test_onboarding.py", "packages/harness-cli/tests/test_skills_inventory.py",
   "packages/harness-cli/tests/test_skill_authoring.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-cli/src/harness_cli/release_check.py" = [
   "packages/harness-cli/tests/test_release_check.py",

@@ -33,7 +33,8 @@ class Change(NamedTuple):
     before: Status
     final: Status
     action: str = "none"
-    backup: Path | None = None
+    # Every folder that was taken out of the place and is kept.
+    backups: tuple[Path, ...] = ()
 
 
 def _locations(
@@ -215,22 +216,23 @@ def _checkout_link(
     return Change(before, Status("ok"), action)
 
 
-def _ended(dest: Destination, record: Receipt, old: Identity | None) -> Receipt | None:
-    """End an interrupted placement by what is there. Returns the record that is left.
+def _ended(dest: Destination, record: Receipt, old: Identity | None) -> Path | None:
+    """End an interrupted placement by what is there. Returns where a folder it moved is kept.
 
     Before its exchange it is taken back, and after it, it is finished. Where
     something else took the place since, or nothing is there, it is given up:
-    what is there stays, and no record of this placement says otherwise.
+    what is there stays, and no record of this placement says otherwise. One
+    that was on its way back goes back.
     """
     plan = record.pending
     if plan is not None and not plan.aborting:
-        if old == record.identity:
-            install.finish(dest, record)
-            return replace(record, pending=None)
-        if plan.quarantine is not None or install.kept(dest, record) == "displaced":
-            install.give_up(dest, record)
-            return None
-    return install.abort(dest, record)
+        if old == record.identity and plan.phase != "returning":
+            return install.finish(dest, record)
+        if old not in (record.identity, plan.old) and (
+            plan.quarantine is not None or install.kept(dest, record) == "displaced"
+        ):
+            return install.give_up(dest, record)
+    return install.revert(dest, record)
 
 
 def _process(
@@ -247,6 +249,7 @@ def _process(
     checkout: bool,
 ) -> Change:
     before = Status("unverifiable")
+    backups: list[Path] = []
     try:
         writable = repair and not any(issues.values())
         if writable:
@@ -306,6 +309,7 @@ def _process(
                     or record.release_id == spec.release_id
                     and (
                         record.pending.aborting
+                        or record.pending.phase == "returning"
                         or old not in (record.identity, record.pending.old)
                         or (
                             old != record.identity
@@ -322,7 +326,9 @@ def _process(
                 # The previous process stopped, and its placement cannot go on
                 # as it was begun: for another release, taken back half-way, or
                 # with something else or edited files in its place.
-                record = _ended(dest, record, old)
+                ended = _ended(dest, record, old)
+                backups += [ended] if ended else []
+                record = dest.read({})
                 old = identify(dest.path)
             pending = record is not None and record.pending is not None
             before = _classify(dest, old, record, spec, issue, visit)
@@ -343,7 +349,7 @@ def _process(
                     )
                 return Change(before, before)
             if not pending and before.state == "foreign":
-                return Change(before, before)
+                return Change(before, before, backups=tuple(backups))
             if (
                 record
                 and record.release_id != spec.release_id
@@ -371,11 +377,12 @@ def _process(
                             generation=record.generation + 1,
                         )
                     )
-                return Change(before, before)
+                return Change(before, before, backups=tuple(backups))
             verify_source()
             backup = install.install(
                 dest, old, record, spec, visit, clock, verify_source, discovery
             )
+            backups += [backup] if backup else []
             if record and record.pending and _needs_copy(dest, record.identity):
                 # The prior process already published its link. Finish its
                 # exchange checks before converting that exact link under this lock.
@@ -397,11 +404,13 @@ def _process(
                 if backup
                 else "restored"
             )
-            return Change(before, Status("ok"), action, backup)
+            return Change(before, Status("ok"), action, tuple(backups))
     except (OSError, HarnessError) as failure:
         code = failure.code if isinstance(failure, HarnessError) else "skill_io_error"
         state: State = "foreign" if code == "skill_path_occupied" else "unverifiable"
-        return Change(before, Status(state, code), "failed")
+        if isinstance(failure, install.PutBack) and failure.kept is not None:
+            backups.append(failure.kept)
+        return Change(before, Status(state, code), "failed", tuple(backups))
 
 
 def _observations(
@@ -439,6 +448,7 @@ def check(
     snapshot: Snapshot | None = None,
     repair: bool = False,
     checkout: bool = False,
+    agents: Collection[Path] = (),
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
@@ -448,7 +458,9 @@ def check(
     placement that was interrupted for one of them is ended first.
     ``previous_pin`` names one such release and ends nothing.
 
-    Homes are actual discovery directories. Discovery inputs belong to this
+    Homes are actual discovery directories. ``agents`` names the others: every
+    folder an agent reads skills from, whether this run looks there or not.
+    Nothing is staged or kept in one of them. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
     """
@@ -488,9 +500,9 @@ def check(
             )
     rows: list[Row] = []
     changes: dict[Path, Change] = {}
-    discovery = set(modes)
+    discovery = {*modes, *agents}
     retired: dict[Path, set[str]] = (
-        retired_links(state, root, discovery, spec.skills) if checkout else {}
+        retired_links(state, root, set(modes), spec.skills) if checkout else {}
     )
     names = (
         *spec.skills,
@@ -545,7 +557,7 @@ def check(
                     change.action,
                     change.final.reason,
                     observations,
-                    change.backup,
+                    change.backups,
                     dest.key
                     if change.final.reason
                     in ("skill_receipt_invalid", "skill_receipt_folder_invalid")

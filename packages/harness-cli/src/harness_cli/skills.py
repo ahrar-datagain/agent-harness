@@ -943,6 +943,7 @@ def check_homes(
     name_index = {name: idx for idx, name in enumerate(names)}
     merged_rows: list[skills.Row] = []
     issue: str | None = None
+    agents = agent_folders(paths.resolve().home)
 
     if link_pairs:
         report = skills.check(
@@ -952,6 +953,7 @@ def check_homes(
             state_dir=state_dir,
             repair=repair,
             checkout=True,
+            agents=agents,
         )
         issue = issue or report.issue
         report_names = report.skill_names or tuple(release.skills)
@@ -975,6 +977,7 @@ def check_homes(
             state_dir=state_dir,
             repair=repair,
             checkout=False,
+            agents=agents,
         )
         issue = issue or report.issue
         report_names = report.skill_names or tuple(release.skills)
@@ -985,6 +988,46 @@ def check_homes(
 
     merged_rows.sort(key=lambda row: (row.home, row.skill))
     return issue, tuple(names), merged_rows
+
+
+def kept_place(path: Path, display: Callable[[str], str]) -> str:
+    """Where a folder is that was taken out of its place, so that its owner finds it.
+
+    Beside its record it is shown as a person types it. On the agent's own
+    volume it lies beside the agent's skills folder, and that can be outside
+    every folder a path is shown from.
+    """
+    config = paths.resolve()
+    if path.is_relative_to(config.state):
+        records, key, *rest = path.relative_to(config.state).parts
+        return "/".join([_record_folder(records, key), *rest])
+    shown = _Shown(config.roots(), display)
+    place = shown.path(path)
+    if place != shown.hidden:
+        return place
+    return f"{display('/'.join(path.parts[-2:]))} beside the agent's skills folder"
+
+
+def kept_words(backups: Sequence[Path], display: Callable[[str], str]) -> str:
+    """The one sentence about folders that were taken out of a place. Nothing removes them."""
+    if not backups:
+        return ""
+    places = " and in ".join(kept_place(path, display) for path in backups)
+    return f" The folder that stood there is kept in {places}."
+
+
+def _with_kept(words: str, row: skills.Row, display: Callable[[str], str]) -> str:
+    kept = kept_words(row.backups, display)
+    return words + ("." if kept and not words.endswith((".", "]")) else "") + kept
+
+
+def agent_folders(home: Path) -> set[Path]:
+    """Every folder an agent reads skills from, set up or not. Nothing that is kept may lie in one."""
+    try:
+        found = skill_homes(locations(home), absent=True)
+        return {item.skills_dir.resolve() for item in found}
+    except InvalidAgentHome, OSError:
+        return set()
 
 
 @dataclass(frozen=True)
@@ -1211,6 +1254,12 @@ def _unsettled(
         )
     if row.action != "failed" or code == "skill_pending":
         return None
+    if code == "skill_stage_exposed":
+        return Refusal(
+            "left alone. What it replaces would be kept beside this folder, and an agent reads skills there.",
+            "Put this agent's skills folder outside that agent's one and run harness doctor --fix.",
+            code,
+        )
     if code in ("skill_io_error", "skill_stage_unavailable"):
         return Refusal(
             "left alone. The system refused a step here.",
@@ -1321,6 +1370,7 @@ def _release_rows(
     for index in range(len(homes)):
         groups.setdefault(index not in stopped and repair, []).append(index)
     merged: list[skills.Row] = []
+    agents = agent_folders(config.home)
     for write, members in groups.items():
         report = skills.check(
             root,
@@ -1329,6 +1379,7 @@ def _release_rows(
             earlier=earlier - {pin},
             state_dir=records,
             repair=write,
+            agents=agents,
         )
         if report.issue:
             # Verified a moment ago and no longer what the digest names.
@@ -1418,7 +1469,7 @@ def _install_release(
             release=True,
         )
         blocked |= needs_user
-        print(f"{label} / {name}  {words}")
+        print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
     for home, name in report.retired:
         blocked = True
         print(
@@ -1467,7 +1518,7 @@ def _install(
         name = scanner.display(names[row.skill])
         words, needs_user = row_words(row, dry=dry, note=None)
         blocked |= needs_user
-        print(f"{label} / {name}  {words}")
+        print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
     print(
         "Use git pull to update existing skills. Run uv run harness skills install again for new skills."
     )
@@ -2158,6 +2209,7 @@ def _move(args: argparse.Namespace) -> int:
             accept_links=args.accept_links,
             take=args.take,
             write=not args.dry_run,
+            agents=agent_folders(config.home),
         )
     except HarnessError as failure:
         print(message(validation.Problem("", failure.code)), file=sys.stderr)
@@ -2187,7 +2239,9 @@ def _move(args: argparse.Namespace) -> int:
                     "found": step.found.to_dict(shown.path, scanner.display)
                     if step.found
                     else None,
-                    "backup": shown.path(step.backup) if step.backup else None,
+                    "backup": kept_place(step.backup, scanner.display)
+                    if step.backup
+                    else None,
                 }
                 for step in outcome.steps
             ],
@@ -2217,11 +2271,7 @@ def _move(args: argparse.Namespace) -> int:
                     _ways(homes[step.home], scanner.display, step.skill),
                 )
                 + (f" {_found_words(step, step.found, shown)}" if step.found else "")
-                + (
-                    f" The folder it had replaced is kept in {shown.path(step.backup)}."
-                    if step.backup
-                    else ""
-                )
+                + kept_words([step.backup] if step.backup else [], scanner.display)
             )
         if not outcome.steps and not unread:
             print(_NOTHING[direction])
@@ -2274,6 +2324,8 @@ def _found_words(step: move.Step, found: move.Found, shown: _Shown) -> str:
         first = ", ".join(shown.display(name) for name in files[:10])
         return first + (f" and {len(files) - 10} more" if len(files) > 10 else "")
 
+    if step.action in ("closed", "would_close"):
+        return _left_words(step, found, named)
     gone = step.action == "moved"
     what = f"A {found.kind} {'stood' if gone else 'stands'} there"
     if found.leads is not None:
@@ -2288,6 +2340,10 @@ def _found_words(step: move.Step, found: move.Found, shown: _Shown) -> str:
         return f"{what}. Its files could not be told one by one: {why} [{found.reason}].{kept}"
     if found.same:
         return f"{what}. It {'held' if gone else 'holds'} exactly the installed release's files.{kept}"
+    return f"{what}. {_against(found, named)}{kept}"
+
+
+def _against(found: move.Found, named: Callable[[Sequence[str]], str]) -> str:
     parts = [
         f"{words} {named(files)}"
         for words, files in (
@@ -2297,7 +2353,22 @@ def _found_words(step: move.Step, found: move.Found, shown: _Shown) -> str:
         )
         if files
     ]
-    return f"{what}. Against the installed release: {'; '.join(parts)}.{kept}"
+    return f"Against the installed release: {'; '.join(parts)}."
+
+
+def _left_words(
+    step: move.Step, found: move.Found, named: Callable[[Sequence[str]], str]
+) -> str:
+    """What a close leaves in its place where that is not the installed release's text any more."""
+    if found.reason is not None:
+        why = _WHY.get(found.reason, "see the inventory")
+        what = f"Its files could not be told one by one: {why} [{found.reason}]."
+    else:
+        what = _against(found, named)
+    return (
+        f"{what} The folder {'stays' if step.action == 'closed' else 'would stay'} as it is. "
+        "The next harness doctor --fix puts the installed release's files there, keeps this folder and says where."
+    )
 
 
 def _reading(step: move.Step) -> str:
@@ -2339,15 +2410,20 @@ def run(argv: Sequence[str]) -> int:
             state_dir=args.state_dir
             or bundle.records_dir(paths.resolve(), args.release_root),
             repair=args.action == "repair" or args.repair,
+            agents=agent_folders(paths.resolve().home),
         )
+        kept = [[kept_place(at, str) for at in row.backups] for row in report.rows]
         if args.json:
-            print(json.dumps(report.to_dict(), sort_keys=True))
+            document = report.to_dict()
+            document["backups"] = kept
+            print(json.dumps(document, sort_keys=True))
         else:
             if report.issue:
                 print(f"error code={report.issue}", file=sys.stderr)
-            for row in report.rows:
+            for row, places in zip(report.rows, kept, strict=True):
                 print(
                     f"home={row.home} skill={row.skill} before={row.before} before_reason={row.before_reason} state={row.state} action={row.action} reason={row.reason}"
+                    + "".join(f" kept={place}" for place in places)
                 )
                 if row.reason == "skill_darwin_copy_unsupported":
                     print(

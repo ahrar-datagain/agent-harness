@@ -171,6 +171,8 @@ class Pending:
     previous_identity: Identity | None = None
     aborting: bool = False
     quarantine: str | None = None
+    # "creating", "retiring": a checkout link before it has its place and after it left it.
+    # "returning": a folder stood in the place and is on its way out of it. It is kept.
     phase: str = ""
 
     def document(self) -> dict[str, files.JSON]:
@@ -266,7 +268,7 @@ def _parse(value: object) -> Receipt:
             if quarantine is not None:
                 quarantine = safe_name(quarantine, what="quarantine")
             phase = op.get("phase", "")
-            if phase not in ("", "creating", "retiring"):
+            if phase not in ("", "creating", "retiring", "returning"):
                 raise ValueError
             pending = Pending(
                 _identity(op["old"]) if op["old"] else None,
@@ -290,7 +292,14 @@ def _parse(value: object) -> Receipt:
         if (
             type(record.checkout) is not bool
             or (record.checkout and record.identity.mode != "link")
-            or (pending and pending.phase and not record.checkout)
+            or (
+                pending
+                and (
+                    pending.old is None or record.identity.mode != "copy"
+                    if pending.phase == "returning"
+                    else pending.phase and not record.checkout
+                )
+            )
             or type(record.generation) is not int
             or record.generation < 1
             or not DIGEST.fullmatch(record.destination_key)

@@ -1212,6 +1212,7 @@ def onboard(
     try:
         release = links.found is not None
         for path, label, row, note in links.rows(repair=True):
+            kept = authoring.kept_words(row.backups, links.scanner.display)
             if row.action == "failed":
                 failures[path] = link_check(
                     label,
@@ -1225,7 +1226,12 @@ def onboard(
                 )
             elif row.action not in ("none", "kept") and row.state == "ok":
                 action = authoring.link_action(row.action)
-                changes.append(f"{label}  {action}." if action else f"Linked {label}.")
+                changes.append(
+                    (f"{label}  {action}." if action else f"Linked {label}.") + kept
+                )
+                kept = ""
+            if kept:
+                changes.append(f"{label} {kept}")
     except (OSError, HarnessError) as failure:
         busy = isinstance(failure, HarnessError) and failure.code == "state_lock_busy"
         result = inspect(checkout_path=checkout_path)

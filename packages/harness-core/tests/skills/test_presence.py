@@ -160,9 +160,10 @@ def test_copy_repair_and_backup(
     )
     row = fixed.rows[0]
     assert fixed.ok and row.before == "drifted" and row.state == "ok"
-    assert row.backup and row.backup.is_relative_to(state)
-    assert row.backup.stat().st_ino == old and ":" not in row.backup.name
-    assert row.backup.name.startswith("19700101T000000.000Z-")
+    (backup,) = row.backups
+    assert backup.is_relative_to(state)
+    assert backup.stat().st_ino == old and ":" not in backup.name
+    assert backup.name.startswith("19700101T000000.000Z-")
     assert (
         ref.read_bytes() == (release / "skills/example/references/note.md").read_bytes()
     )
@@ -396,8 +397,7 @@ def test_repeated_backup_name_never_overwrites(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     entry = home.skills_dir / "example/SKILL.md"
     entry.write_text("first")
-    saved = skills.repair(release, [home], state_dir=state, pin=pin).rows[0].backup
-    assert saved
+    (saved,) = skills.repair(release, [home], state_dir=state, pin=pin).rows[0].backups
     entry.write_text("second")
     result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert not result.ok
@@ -620,6 +620,7 @@ def test_separate_backup_volume_branch(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     entry = home.skills_dir / "example/SKILL.md"
     entry.write_text("before")
+    folder = entry.parent.stat().st_ino
 
     def separate(*_: object) -> bool:
         return True
@@ -635,12 +636,12 @@ def test_separate_backup_volume_branch(
 
     monkeypatch.setattr(install, "publish", change)
     report = skills.repair(release, [home], state_dir=state, pin=pin)
-    assert report.ok != concurrent
-    assert next(state.rglob("SKILL.md")).read_text() == "before"
+    # The folder itself is kept, so a late save is in it. No copy of it can be behind.
+    (kept,) = report.rows[0].backups
+    assert report.ok and kept.stat().st_ino == folder
+    assert (kept / "SKILL.md").read_text() == ("after" if concurrent else "before")
     assert entry.read_bytes() == (release / "skills/example/SKILL.md").read_bytes()
-    if concurrent:
-        assert report.rows[0].reason == "skill_backup_conflict"
-        assert any(p.read_text() == "after" for p in tmp_path.rglob("SKILL.md"))
+    assert not list(state.rglob("SKILL.md"))
 
 
 @needs_copy
@@ -984,7 +985,10 @@ def test_foreign_replacement_during_exchange(
         skills.check(release, [home], state_dir=state, pin=pin).rows[0].state
         == "missing"
     )
-    assert not list(state.rglob("SKILL.md"))
+    # The harness's own folder stood there for that moment, so it is kept and named.
+    assert [path.parent for path in state.rglob("SKILL.md")] == list(
+        result.rows[0].backups
+    )
     monkeypatch.setattr(install, "publish", swap.publish)
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     assert (dest / "SKILL.md").read_bytes() == (

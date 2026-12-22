@@ -118,7 +118,7 @@ def phase(
               or one object is named by both receipts (a copy that already
               matched the release)
     closing   the parked object is being discarded
-    undoing   the way back was taken and the staged object is being discarded
+    undoing   the way back was taken, and what the move had placed is still parked
     conflict  the home shows neither object
     leftover  closed, with the checkout receipt still to be removed
     """
@@ -138,7 +138,7 @@ def phase(
     if obj == new.identity:
         return "open" if plan.quarantine is None else "closing"
     if obj == plan.old and plan.quarantine is None:
-        return "stopped"
+        return "undoing" if plan.phase == "returning" else "stopped"
     return "conflict"
 
 

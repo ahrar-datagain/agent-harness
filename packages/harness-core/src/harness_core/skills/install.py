@@ -23,13 +23,18 @@ def _sync(path: Path) -> None:
         os.fsync(fd)
 
 
-def copy_tree(
-    source: Path,
-    destination: Path,
-    *,
-    preserve_links: bool = False,
-    writable: bool = False,
-) -> None:
+class PutBack(HarnessError):
+    """An exchange met something else than was planned, so that was put back.
+
+    ``kept`` is where the folder is that had stood in the place for that moment.
+    """
+
+    def __init__(self, kept: Path | None) -> None:
+        super().__init__("skill_path_occupied")
+        self.kept = kept
+
+
+def copy_tree(source: Path, destination: Path, *, writable: bool = False) -> None:
     """Populate an exclusively created root. Only the owner may retire the root.
 
     ``writable`` keeps every folder open to its owner, whatever the source's
@@ -40,11 +45,9 @@ def copy_tree(
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
             target.mkdir(mode=0o700)
-            copy_tree(path, target, preserve_links=preserve_links, writable=writable)
+            copy_tree(path, target, writable=writable)
         elif stat.S_ISREG(info.st_mode):
             files.atomic_write(target, tree.read(path, info), mode=info.st_mode & 0o777)
-        elif preserve_links and stat.S_ISLNK(info.st_mode):
-            target.symlink_to(os.readlink(path))
         else:
             raise HarnessError("skill_tree_type")
     with tree.directory(destination) as fd:
@@ -52,23 +55,6 @@ def copy_tree(
         os.fchmod(fd, kept | files.DIR_MODE if writable else kept)
         os.fsync(fd)
     _sync(destination.parent)
-
-
-def _same_backup(left: Path, right: Path) -> bool:
-    """Compare modes, all names, link text and file contents without following links."""
-    a, b = left.lstat(), right.lstat()
-    if a.st_mode != b.st_mode:
-        return False
-    if stat.S_ISDIR(a.st_mode):
-        names = set(os.listdir(left))
-        return names == set(os.listdir(right)) and all(
-            _same_backup(left / n, right / n) for n in names
-        )
-    if stat.S_ISLNK(a.st_mode):
-        return os.readlink(left) == os.readlink(right)
-    return stat.S_ISREG(a.st_mode) and tree.read(left, a, digest=True) == tree.read(
-        right, b, digest=True
-    )
 
 
 def cross_volume(dest: Destination) -> bool:
@@ -108,7 +94,7 @@ def _workspace(dest: Destination, pending: Pending, discovery: set[Path]) -> Pat
             work.is_relative_to(folder) or folder.is_relative_to(work)
             for folder in discovery
         ):
-            raise HarnessError("skill_stage_unavailable")
+            raise HarnessError("skill_stage_exposed")
         if work.parent.stat().st_dev != dest.path.parent.stat().st_dev:
             raise HarnessError("skill_stage_unavailable")
         work.mkdir(mode=0o700, exist_ok=True)
@@ -131,8 +117,9 @@ def _prepare(
     dest.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tree.directory(dest.path.parent):
         pass
-    backup = old is not None and old.mode == "copy"
-    name = clock.filename_stamp(clock=timer) if backup else secrets.token_hex(16)
+    # A folder may have to be kept later, under this very name.
+    folders = dest.mode == "copy" or (old is not None and old.mode == "copy")
+    name = clock.filename_stamp(clock=timer) if folders else secrets.token_hex(16)
     generation = 1 if previous is None else previous.generation + 1
     pending = Pending(
         old,
@@ -142,7 +129,7 @@ def _prepare(
         previous.identity if previous and previous.identity != old else None,
     )
     work = _workspace(dest, pending, discovery)
-    if backup or dest.mode == "copy":
+    if folders:
         proven = ownership.stable_identity(work)
         if proven is None:
             raise HarnessError(ownership.identity_unavailable())
@@ -173,12 +160,6 @@ def _prepare(
             )
         )
     try:
-        if backup and pending.cross:
-            target = files.ensure_private_dir(dest.private / "backups") / name
-            target.mkdir(mode=0o700)
-            copy_tree(dest.path, target, preserve_links=True)
-            if not _same_backup(dest.path, target):
-                raise HarnessError("skill_backup_conflict")
         if dest.mode == "link":
             stage.symlink_to(dest.source)
         else:
@@ -225,14 +206,12 @@ def _verify(
 
 
 def _discard(
-    dest: Destination,
-    record: Receipt,
-    plan: Pending,
-    expected: Identity,
-    *,
-    backup: Path | None = None,
+    dest: Destination, record: Receipt, plan: Pending, expected: Identity
 ) -> None:
-    """Capture exclusively before cleanup. Never delete using the shared stage name."""
+    """Capture exclusively before cleanup. Never delete using the shared stage name.
+
+    Only for a link, and for a folder that was never in an agent's folder.
+    """
     work = _work(dest, plan)
     stage = work / plan.stage
     root = _quarantine(dest, plan, record.identity.mode)
@@ -263,9 +242,6 @@ def _discard(
             elif captured != expected:
                 swap.move_at(dst, name, src, stage.name)
                 raise HarnessError("skill_identity_changed")
-            elif backup is not None and not _same_backup(held, backup):
-                swap.move_at(dst, name, src, stage.name)
-                raise HarnessError("skill_backup_conflict")
             else:
                 info = os.stat(name, dir_fd=dst, follow_symlinks=False)
                 if (info.st_dev, info.st_ino) != (captured.dev, captured.ino):
@@ -284,25 +260,54 @@ def _discard(
             raise HarnessError("skill_stage_occupied")
 
 
-def _retain(
-    dest: Destination, record: Receipt, pending: Pending, stage: Path
-) -> Path | None:
-    """On a separate volume the old tree must still equal the durable backup."""
-    old = pending.old
-    if old and old.mode == "copy":
-        backup = dest.private / "backups" / pending.stage
-        if not pending.cross:
-            if identify(stage) != old:
-                raise HarnessError("skill_backup_conflict")
-        elif not backup.is_dir():
-            raise HarnessError("skill_backup_conflict")
-        else:
-            _discard(dest, record, pending, old, backup=backup)
-        return backup
-    if old is not None:
-        _discard(dest, record, pending, old)
-    elif identify(stage) is not None:
+def _parked(dest: Destination, plan: Pending) -> Path:
+    """Where the object is that a transaction holds in private, or would be."""
+    work = _work(dest, plan)
+    stage = work / plan.stage
+    if plan.quarantine:
+        root = (work if plan.cross else dest.private) / "quarantine"
+        if identify(root / plan.quarantine) is not None:
+            if identify(stage) is not None:
+                raise HarnessError("skill_stage_occupied")
+            return root / plan.quarantine
+    return stage
+
+
+def _keep(dest: Destination, plan: Pending) -> Path | None:
+    """Where the parked folder is kept from now on, whole. None where nothing is parked.
+
+    A folder that ever stood in an agent's folder is never deleted: somebody
+    may have written in it, or have it open. It stays on its own volume, so it
+    stays the very same folder.
+    """
+    parked = _parked(dest, plan)
+    backups = dest.private / "backups"
+    if identify(parked) is None:
+        # A run can have stopped between the rename below and its record.
+        kept = backups / plan.stage
+        return kept if not plan.cross and identify(kept) is not None else None
+    if plan.cross or parked.parent == backups:
+        return parked
+    files.ensure_private_dir(backups)
+    _sync(dest.private)
+    with (
+        tree.directory(parked.parent, owned=True) as src,
+        tree.directory(backups, owned=True) as dst,
+    ):
+        swap.move_at(src, parked.name, dst, plan.stage)
+    return backups / plan.stage
+
+
+def _retain(dest: Destination, record: Receipt, plan: Pending) -> Path | None:
+    """What an exchange displaced: a folder is kept, a link is only its text and goes."""
+    held = _held(dest, plan)
+    if held is None:
+        return None
+    if held != plan.old:
         raise HarnessError("skill_identity_changed")
+    if held.mode == "copy":
+        return _keep(dest, plan)
+    _discard(dest, record, plan, held)
     return None
 
 
@@ -327,6 +332,7 @@ def abort(dest: Destination, record: Receipt) -> Receipt | None:
     plan = record.pending
     if (
         plan is None
+        or plan.phase == "returning"
         or identify(dest.path) == record.identity
         or (plan.quarantine is not None and not plan.aborting)
     ):
@@ -347,26 +353,19 @@ def _own_displaced(
     """
     if plan.old is None or plan.quarantine is not None:
         return
-    displaced = identify(stage)
-    if displaced is not None and displaced != plan.old:
-        if identify(dest.path) != record.identity:
-            raise HarnessError("skill_identity_changed")
-        swap.exchange_back(stage, dest.path)
-        if identify(dest.path) != displaced or identify(stage) != record.identity:
-            raise HarnessError("skill_identity_changed")
-        abort(dest, record)
-        raise HarnessError("skill_path_occupied")
+    if identify(stage) not in (None, plan.old):
+        raise PutBack(revert(dest, record))
 
 
 def _commit(
     dest: Destination, record: Receipt, plan: Pending, stage: Path
 ) -> Path | None:
-    """The ending of every transaction: what it displaced goes or becomes the backup, then the record is settled."""
-    backup = _retain(dest, record, plan, stage)
+    """The ending of every transaction: what it displaced goes or is kept, then the record is settled."""
+    kept = _retain(dest, record, plan)
     _sync(stage.parent)
     _sync(dest.path.parent)
     dest.save(replace(record, pending=None))
-    return backup
+    return kept
 
 
 def finish(dest: Destination, record: Receipt) -> Path | None:
@@ -429,74 +428,89 @@ def install(
     return _commit(dest, record, plan, stage) if settle else None
 
 
-def revert(dest: Destination, record: Receipt) -> None:
-    """Put back the object an exchange displaced, while it is still parked.
+def revert(dest: Destination, record: Receipt) -> Path | None:
+    """Take a transaction back from wherever it stopped. Returns where a folder it had placed is kept.
 
-    The same exchange in the other direction, then the ordinary abort of the
-    staged object. Nothing is made again: the object that returns is the one
-    that was there, so a receipt that named it names it again. Where the place
-    is empty the object goes back alone, and never over anything.
+    After the exchange it is the same exchange in the other direction. Nothing
+    is made again: the object that returns is the one that was there, so a
+    receipt that named it names it again. Where the place is empty the object
+    goes back alone, and never over anything.
+
+    What was prepared and never stood in the place is deleted. A folder that
+    did is kept, and the record says so before it leaves the place: afterwards
+    the two could not be told apart.
     """
     plan = record.pending
-    if plan is None or plan.old is None or plan.aborting or plan.quarantine is not None:
+    if plan is None or (plan.quarantine is not None and not plan.aborting):
         raise HarnessError("skill_pending_conflict")
     stage = _work(dest, plan) / plan.stage
-    occupant = identify(dest.path)
-    if identify(stage) != plan.old or occupant not in (record.identity, None):
-        raise HarnessError("skill_identity_changed")
-    if occupant is None:
-        try:
-            publish(stage, dest.path, plan.old.mode, None)
-        except FileExistsError:
-            raise HarnessError("skill_path_occupied") from None
-        returned = identify(dest.path) == plan.old
-    else:
-        swap.exchange_back(stage, dest.path)
-        returned = (
-            identify(dest.path) == plan.old and identify(stage) == record.identity
-        )
-    if not returned:
-        raise HarnessError("skill_identity_changed")
-    abort(dest, record)
+    occupant, held = identify(dest.path), identify(stage)
+    displaced = held if _displaced(record, plan, held) else None
+    if not plan.aborting and (displaced or occupant == record.identity):
+        if displaced is None or occupant not in (record.identity, None):
+            raise HarnessError("skill_identity_changed")
+        if record.identity.mode == "copy" and plan.phase != "returning":
+            plan = replace(plan, phase="returning")
+            record = replace(record, pending=plan)
+            dest.save(record)
+        if occupant is None:
+            try:
+                publish(stage, dest.path, displaced.mode, None)
+            except FileExistsError:
+                raise HarnessError("skill_path_occupied") from None
+        else:
+            swap.exchange_back(stage, dest.path)
+        if identify(dest.path) != displaced or identify(stage) != occupant:
+            raise HarnessError("skill_identity_changed")
+    if plan.phase != "returning":
+        abort(dest, record)
+        return None
+    kept = _keep(dest, plan)
+    dest.save(_prior(record, plan))
+    return kept
 
 
 def kept(dest: Destination, record: Receipt) -> Literal["staged", "displaced", "none"]:
-    """What an unfinished transaction holds in private: the object it prepared, the one it displaced, or neither."""
+    """What an unfinished transaction holds in private: the object it prepared, what it displaced, or neither."""
     plan = record.pending
     held = _held(dest, plan) if plan is not None else None
     if plan is None or held is None:
         return "none"
     if held == record.identity:
         return "staged"
-    return "displaced" if held == plan.old else "none"
+    return "displaced" if _displaced(record, plan, held) else "none"
+
+
+def _displaced(record: Receipt, plan: Pending, held: Identity | None) -> bool:
+    """True for what an exchange took out of the place, the planned object or another one it met there.
+
+    A transaction that found the place empty displaces nothing. What lies in
+    its private folder then never stood in the agent's, and is not touched.
+    """
+    return plan.old is not None and held is not None and held != record.identity
 
 
 def give_up(dest: Destination, record: Receipt) -> Path | None:
     """End a transaction whose exchange was made, after something else took its place.
 
-    What is in the place now stays. A displaced folder stays as the backup it is.
+    What is in the place now stays. A displaced folder is kept, and so is
+    anything else that the exchange met there.
     """
     plan = record.pending
     if plan is None or plan.aborting or identify(dest.path) == record.identity:
         raise HarnessError("skill_pending_conflict")
     backup = None
-    if kept(dest, record) == "displaced":
-        backup = _retain(dest, record, plan, _work(dest, plan) / plan.stage)
+    held = _held(dest, plan)
+    if held is not None and held == plan.old:
+        backup = _retain(dest, record, plan)
+    elif _displaced(record, plan, held):
+        backup = _keep(dest, plan)
     dest.save(None)
     return backup
 
 
 def _held(dest: Destination, plan: Pending) -> Identity | None:
-    work = _work(dest, plan)
-    stage = identify(work / plan.stage)
-    if plan.quarantine:
-        root = (work if plan.cross else dest.private) / "quarantine"
-        held = identify(root / plan.quarantine)
-        if held is not None:
-            if stage is not None:
-                raise HarnessError("skill_stage_occupied")
-            return held
-    return stage
+    return identify(_parked(dest, plan))
 
 
 def settle_link(
@@ -554,7 +568,7 @@ def settle_link(
             raise HarnessError("skill_path_occupied")
         committed = replace(record, pending=None)
         if write:
-            _retain(dest, record, plan, _work(dest, plan) / plan.stage)
+            _retain(dest, record, plan)
             if old is not None:
                 _sync(dest.path.parent)
             dest.save(committed)

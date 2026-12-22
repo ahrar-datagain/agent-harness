@@ -449,16 +449,21 @@ def test_a_copy_that_differs_is_exchanged_and_the_original_folder_comes_back_who
     assert (stage / "kept-by-the-user.md").read_text() == "a note of my own\n"
     assert stands(world, home, "example") == ("open", "identity_changed", "pending")
 
+    placed = folder.lstat().st_ino
     back = run(world, home, direction="undo", names={"example"})
     assert done(back) == [("example", "open", "undone", None)]
     assert shape(home.skills_dir, old.private) == before
-    assert new.read({}) is None and parked(new) == []
+    # What stood there in between is kept too: somebody may have written in it.
+    (between,) = parked(new)
+    assert new.read({}) is None and back.steps[0].backup == between
+    assert between.parent.name == "backups" and between.lstat().st_ino == placed
 
     run(world, home, names={"example"})
     closed = run(world, home, direction="close", names={"example"})
     assert done(closed) == [("example", "open", "closed", None)]
     # A replaced folder is never deleted: closing keeps it as the backup.
-    (backup,) = parked(new)
+    (backup,) = [path for path in parked(new) if path != between]
+    assert closed.steps[0].backup == backup
     assert backup.parent.name == "backups" and backup.lstat().st_ino == original
     assert (backup / "references/note.md").read_text() == edited
     assert stands(world, home, "example") == ("none", "none", "current")
@@ -494,10 +499,16 @@ def test_a_home_on_another_volume_is_moved_through_a_folder_beside_it(
     assert (beside / held.pending.stage).lstat().st_ino == original
     assert stands(world, home, "example") == ("open", "identity_changed", "pending")
 
+    moved = placed.lstat().st_ino
     back = run(world, home, direction="undo", names=only)
     assert done(back) == [("example", "open", "undone", None)]
     assert shape(home.skills_dir, old.private) == before
-    assert new.read({}) is None and not list(beside.glob("*/*"))
+    assert new.read({}) is None
+    # A link holds only its text and goes. A folder stays beside the skills folder.
+    left = [path for path in beside.iterdir() if path.name != "quarantine"]
+    assert [path.lstat().st_ino for path in left] == ([moved] if kind == "copy" else [])
+    assert back.steps[0].backup == (left[0] if left else None)
+    assert not list(beside.glob("quarantine/*"))
 
     assert done(run(world, home, names=only)) == [("example", "none", "moved", None)]
     closed = run(world, home, direction="close", names=only)
@@ -505,13 +516,12 @@ def test_a_home_on_another_volume_is_moved_through_a_folder_beside_it(
     settled = "current" if kind == "copy" else "equal_unproven"
     assert stands(world, home, "example") == ("none", "none", settled)
     if kind == "copy":
-        # A folder is never deleted without a copy of it in the records. Each move
-        # made one before its exchange, and no step removes a backup.
-        notes = sorted(
-            path.read_text()
-            for path in (new.private / "backups").glob("*/references/note.md")
-        )
-        assert notes == [edited, edited]
+        # The very folder that was there, on its own volume, and no second copy of it.
+        kept = closed.steps[0].backup
+        assert kept is not None and kept.parent == beside
+        assert kept.lstat().st_ino == original
+        assert (kept / "references/note.md").read_text() == edited
+        assert not (new.private / "backups").exists()
     else:
         assert os.readlink(placed) == str(world.root / "skills/example")
 
