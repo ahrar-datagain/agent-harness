@@ -6643,6 +6643,39 @@ def _follow_what_is_said_about_a_run_under_other_criteria(me: _Person) -> None:
     me.types(0, *done)
 
 
+def _follow_what_is_said_of_a_change_while_a_close_is_judged(me: _Person) -> None:
+    """Another command attaches a run between the decision and the closing write."""
+    for command, options in (
+        ("done", []),
+        ("land", ["--sha", _git(me.ws, "rev-parse", "HEAD")]),
+    ):
+        wid = me.item(["a.txt"])
+        run = me.ran(["a.txt"])
+        me.prove(wid, run)
+        judge = work.evaluate_completion_decision
+
+        def then_it_changes(
+            *given: Any, wid: str = wid, run: str = run, **named: Any
+        ) -> dict[str, Any]:
+            found = judge(*given, **named)
+            me.prove(wid, run)
+            return found
+
+        with me.patch.context() as meanwhile:
+            meanwhile.setattr(work, "evaluate_completion_decision", then_it_changes)
+            typed = ["work", command, wid, *options, "--keep-resources"]
+            line = _one(me.types(1, *typed), "Another command changed")
+        item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+        assert not work.is_closed(item)
+        # The line says to give the options again that the command had.
+        assert line.endswith(
+            f"`harness work {command} {wid}`, with the options it had."
+        )
+        me.follow(line.replace(f"{wid}`", shlex.join([wid, *options]) + "`"), wid)
+        item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+        assert work.is_closed(item)
+
+
 def _follow_what_is_said_about_an_item_without_files(me: _Person) -> None:
     run = me.ran(["a.txt"])
     # Open: a new run is given the files, and they are recorded.
@@ -6910,6 +6943,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     me = _Person(cfg, alone, monkeypatch, capsys, followed)
     _follow_what_is_said_about_a_run(me)
     _follow_what_is_said_about_a_run_under_other_criteria(me)
+    _follow_what_is_said_of_a_change_while_a_close_is_judged(me)
     _follow_what_is_said_about_an_item_without_files(me)
     _follow_what_is_said_about_the_contract(me)
     me = _Person(cfg, group, monkeypatch, capsys, followed)
