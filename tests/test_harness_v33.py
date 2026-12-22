@@ -748,8 +748,7 @@ def test_versioned_acceptance_contract_anti_weakening_waivers_and_invalidation(
         ws,
         writer,
         work_id=wid,
-        expected_repo=fp.repo,
-        expected_tree_sha=fp.tree_sha,
+        subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
         require_proof=True,
         now=2020,
     )
@@ -765,8 +764,7 @@ def test_versioned_acceptance_contract_anti_weakening_waivers_and_invalidation(
         ws,
         writer,
         work_id=wid,
-        expected_repo=fp.repo,
-        expected_tree_sha=fp.tree_sha,
+        subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
         require_proof=True,
         now=2200,
     )
@@ -779,8 +777,7 @@ def test_versioned_acceptance_contract_anti_weakening_waivers_and_invalidation(
         ws,
         writer,
         work_id=wid,
-        expected_repo=fp.repo,
-        expected_tree_sha=fp.tree_sha,
+        subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
         require_proof=True,
         now=2030,
     )
@@ -2257,8 +2254,7 @@ def test_claude_fable_r1_security_and_gate_regressions(
         ws,
         writer,
         work_id=wid1,
-        expected_repo=fp.repo,
-        expected_tree_sha=fp.tree_sha,
+        subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
         require_proof=True,
         now=8013,
     )
@@ -3726,15 +3722,13 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
         ]
         is False
     )
-    # P3-1: evaluate_completion_decision(expected_repo=repo, expected_tree_sha="") STILL resolves live tree and blocks!
+    # P3-1: a caller that names no subject has the live tree judged, and that blocks!
     assert (
         work.evaluate_completion_decision(
             cfg,
             ws,
             writer,
             work_id=wid_dir,
-            expected_repo=fp_dir.repo,
-            expected_tree_sha="",
             require_proof=True,
             now=9125,
         )["ok"]
@@ -5097,8 +5091,7 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
             ws,
             actor,
             work_id=wid,
-            expected_tree_sha=fp.tree_sha,
-            expected_repo=fp.repo,
+            subject=work.CloseSubject(fp.repo, fp.tree_sha, fp.repo_trees),
             require_walkthrough=True,
             **kwargs,
         )

@@ -796,7 +796,7 @@ def compute_tree_fingerprint(
 ) -> TreeFingerprint:
     """Compute the deterministic git-tree + files-digest + policy fingerprint for target paths."""
     ws = workspace.resolve()
-    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
+    repos = _by_depth(radar.discover_repos(ws))
     sorted_targets = _expand_target_paths(ws, targets, repos)
     targets_hash = targets_hash_for(sorted_targets)
     fdigest = _files_digest(ws, sorted_targets)
@@ -805,14 +805,7 @@ def compute_tree_fingerprint(
     grouped: dict[Path, list[str]] = {}
     for rel in sorted_targets:
         full = (ws / rel).resolve(strict=False)
-        owner = ws
-        for repo in repos:
-            try:
-                full.relative_to(repo)
-                owner = repo
-                break
-            except ValueError:
-                continue
+        owner = _owner(full, repos) or ws
         grouped.setdefault(owner, []).append(full.relative_to(owner).as_posix())
 
     repo_trees: dict[str, str] = {}
@@ -839,41 +832,25 @@ def compute_tree_fingerprint(
     )
 
 
-def _by_owner(
-    ws: Path, raw_paths: Sequence[str], repos: Collection[Path]
-) -> dict[Path | None, set[str]]:
-    """The files these paths name, by the repository each lies in. Those in none are under None."""
-    repos_by_depth = sorted(repos, key=lambda p: len(p.parts), reverse=True)
-    expanded = _expand_target_paths(ws, raw_paths, repos_by_depth)
-    grouped: dict[Path | None, set[str]] = {}
-    for rel in expanded:
-        full = (ws / rel).resolve(strict=False)
-        owner: Path | None = None
-        for repo in repos_by_depth:
-            try:
-                full.relative_to(repo)
-                owner = repo
-                break
-            except ValueError:
-                continue
-        within = rel if owner is None else full.relative_to(owner).as_posix()
-        grouped.setdefault(owner, set()).add(within)
-    return grouped
+def _owner(full: Path, repos_by_depth: Sequence[Path]) -> Path | None:
+    """The repository this path lies in: the deepest one above it."""
+    return next((repo for repo in repos_by_depth if full.is_relative_to(repo)), None)
+
+
+def _by_depth(repos: Iterable[Path]) -> list[Path]:
+    return sorted(repos, key=lambda p: len(p.parts), reverse=True)
 
 
 def _touched(ws: Path, raw_paths: Sequence[str]) -> dict[Path, set[str]]:
     """Each repository these paths lie in, with its own paths. Every repository, with none, when they lie in none."""
-    repos = radar.discover_repos(ws)
-    owned = _by_owner(ws, raw_paths, repos)
-    return {repo: own for repo, own in owned.items() if repo is not None} or {
-        repo: set() for repo in repos
-    }
-
-
-def names_a_file_outside(workspace: Path, raw_paths: Sequence[str]) -> bool:
-    """Whether one of the files these paths name lies in no repository, so that no tree holds it."""
-    ws = workspace.resolve()
-    return None in _by_owner(ws, raw_paths, radar.discover_repos(ws))
+    repos = _by_depth(radar.discover_repos(ws))
+    grouped: dict[Path, set[str]] = {}
+    for rel in _expand_target_paths(ws, raw_paths, repos):
+        full = (ws / rel).resolve(strict=False)
+        owner = _owner(full, repos)
+        if owner is not None:
+            grouped.setdefault(owner, set()).add(full.relative_to(owner).as_posix())
+    return grouped or {repo: set() for repo in repos}
 
 
 def touched_repos(workspace: Path, raw_paths: Sequence[str] = ()) -> dict[str, Path]:
@@ -882,30 +859,28 @@ def touched_repos(workspace: Path, raw_paths: Sequence[str] = ()) -> dict[str, P
     return {canonical_repo_key(repo, ws): repo for repo in _touched(ws, raw_paths)}
 
 
-def repos_of_every_path(
-    workspace: Path, raw_paths: Sequence[str]
-) -> dict[str, Path] | None:
-    """The repositories these paths lie in, by key, or None where that is not known of every one.
+def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
+    """These files by the key of the repository each lies in, as they were given.
 
-    `touched_repos` leaves out a path no repository was found for, such as one of a
-    repository renamed since. A caller that concludes something from where the paths do
-    not lie asks here. A folder that holds a repository lies in no single one. A path
-    with a link in it lies both where its name says and where the link leads, since a
-    commit can replace the link. It looks for the repositories once, reads no file and
-    asks Git nothing.
+    A file in no repository is under "", and so is a folder that holds a repository:
+    no single tree has it. A path with a link in it lies both where its name says and
+    where the link leads, since a commit can replace the link. It looks for the
+    repositories once, reads no file and asks Git nothing.
     """
     ws = workspace.resolve()
-    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
-    owners: set[Path] = set()
-    named = [Path(os.path.normpath(ws / raw)) for raw in raw_paths]
-    for full in (*named, *(path.resolve(strict=False) for path in named)):
-        owner = next((repo for repo in repos if full.is_relative_to(repo)), None)
-        if owner is None or any(
-            repo != owner and repo.is_relative_to(full) for repo in repos
-        ):
-            return None
-        owners.add(owner)
-    return {canonical_repo_key(repo, ws): repo for repo in owners}
+    repos = _by_depth(radar.discover_repos(ws))
+    keys = {repo: canonical_repo_key(repo, ws) for repo in repos}
+    found: dict[str, list[str]] = {}
+    for file in files:
+        named = Path(os.path.normpath(ws / file))
+        lies_in: set[str] = set()
+        for full in (named, named.resolve(strict=False)):
+            owner = _owner(full, repos)
+            holds = any(r != owner and r.is_relative_to(full) for r in repos)
+            lies_in.add("" if owner is None or holds else keys[owner])
+        for key in lies_in:
+            found.setdefault(key, []).append(file)
+    return found
 
 
 def workspace_live_repo_trees(
@@ -4217,28 +4192,8 @@ def covers_files(
     return covered
 
 
-def _files_by_repository(
-    files: Sequence[str], members: Collection[str]
-) -> dict[str, list[str]]:
-    """The files that lie in each of these repositories, where there is more than one.
-
-    A repository is named by its folder in the workspace, so a file lies in the one with
-    the longest name above it. The files of a single repository are not looked at.
-    """
-    if len(members) < 2:
-        return {}
-    found: dict[str, list[str]] = {member: [] for member in members}
-    for file in files:
-        parts = file.split("/")
-        above = ("/".join(parts[:n]) for n in range(len(parts), 0, -1))
-        owner = next((name for name in above if name in found), None)
-        if owner is not None:
-            found[owner].append(file)
-    return found
-
-
 def _covering(
-    files: Sequence[str],
+    files: Mapping[str, Sequence[str]],
     members: Collection[str],
     unreadable: dict[str, tuple[int, str]],
 ) -> Callable[[int, str, str, str | None], int]:
@@ -4250,9 +4205,11 @@ def _covering(
     Stored paths that are not a list of text cover nothing. The newest such review of
     each repository is left in `unreadable`, by its row and ID, for the caller to name.
     """
-    by_member = _files_by_repository(files, members)
-    covered = {name: covers_files(own) for name, own in by_member.items()}
-    every = covers_files(files)
+    covered = {
+        member: covers_files(files.get(member, ()))
+        for member in (members if len(members) > 1 else ())
+    }
+    every = covers_files([file for own in files.values() for file in own])
 
     def covers(row: int, review_id: str, repo: str, targets_json: str | None) -> int:
         if targets_json is None or not files:
@@ -4418,7 +4375,7 @@ def tree_verdicts(
     repo_trees: Mapping[str, str],
     *,
     producers: EvaluationProducers | None = None,
-    files: Sequence[str] | None = None,
+    files: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[tuple[str, str], TreeVerdict]:
     """By kind and repository: the newest rejection on each tree, and whether it stands.
 
@@ -4434,7 +4391,7 @@ def tree_verdicts(
     every verdict says so in `no_judge`. Without `producers` no item is being decided
     and every assigned pass counts.
 
-    `files` are the files of the item being decided, relative to the workspace. A code
+    `files` are the files of the item being decided (`files_by_repository`). A code
     review is a pass of them only when the paths it was given cover every one of them.
     Only such a pass evaluates the item, and only such a pass clears a rejection for it:
     in each repository, one that covers the item's files there. An item that names no
@@ -4459,7 +4416,7 @@ def tree_verdicts(
         else (repo, tree, [(repo, tree)])
         for repo, tree in pairs
     ]
-    named = sorted({f for f in files or () if f})
+    named = {f for own in (files or {}).values() for f in own}
     unreadable: dict[str, tuple[int, str]] = {}
     with open_db(config, workspace) as conn:
         if conn is None:
@@ -4488,11 +4445,7 @@ def tree_verdicts(
             conn.create_function(
                 _COVERS,
                 4,
-                _covering(
-                    named,
-                    {repo for repo, _ in alone},
-                    unreadable,
-                ),
+                _covering(files or {}, {repo for repo, _ in alone}, unreadable),
             )
             if producers is not None:
                 conn.create_function(_JUDGES, 4, _judging(producers))
@@ -4530,7 +4483,7 @@ def tree_verdicts(
 
     # Which of the files a rejected review was given. Its paths and theirs are compared
     # both ways: a path can be a folder above a file, and a file a folder above a path.
-    any_of = covers_files(named, every=False)
+    any_of = covers_files(tuple(named), every=False)
 
     def given(r: sqlite3.Row) -> tuple[tuple[str, ...], bool]:
         try:

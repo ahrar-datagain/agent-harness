@@ -247,8 +247,7 @@ def test_completion_batches_distinct_references(
                 ws,
                 actor,
                 work_id=wid,
-                expected_repo="repo",
-                expected_tree_sha="tree",
+                subject=work.CloseSubject("repo", "tree"),
                 now=101,
             )
         assert result["ok"] and result["satisfied_count"] == n

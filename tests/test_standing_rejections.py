@@ -1000,6 +1000,29 @@ def test_a_file_in_no_repository_leaves_the_item_without_an_evaluation(
     )
 
 
+def test_a_repository_that_holds_another_has_its_own_files_reviewed(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = _container(tmp_path, "api")
+    (root / "main.py").write_text("1\n")
+    (root / ".gitignore").write_text("/api/\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "main.py", ".gitignore")
+    _git(root, "commit", "-q", "-m", "base")
+    # The folder's own repository goes by the folder's name, which no path begins with.
+    placed = receipts.files_by_repository(root, ["main.py", API])
+    assert placed == {root.name: ["main.py"], "api": [API]}
+    wid = _on_files(cfg, root, ["main.py", API], 1000)
+    rejected = _reviewed(cfg, root, ["main.py"], "changes_requested", 1010)
+    _reviewed(cfg, root, [API], "pass", 1020)
+    assert _held(cfg, root, wid, 1021) == ([rejected], "")
+    # A pass of the item's file there clears it, and one of all its files evaluates it.
+    _reviewed(cfg, root, ["main.py"], "pass", 1030)
+    assert _held(cfg, root, wid, 1031) == ([], "")
+    whole = _reviewed(cfg, root, ["main.py", API], "pass", 1040)
+    assert _held(cfg, root, wid, 1041) == ([], whole)
+
+
 def test_two_reviews_of_the_parts_clear_an_item_and_do_not_evaluate_it(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:
@@ -1281,11 +1304,12 @@ def test_reviews_of_several_repositories_cost_the_same_however_many_there_are(
     root = _container(tmp_path, "api", "web")
     fp = receipts.compute_tree_fingerprint(root, [API, WEB])
     judged = {fp.repo: fp.tree_sha, **fp.repo_trees}
+    lies_in = receipts.files_by_repository(root, [API, WEB])
     rejected = _reviewed(cfg, root, [API, WEB], "changes_requested", 1010)
     passed = _reviewed(cfg, root, [API, WEB], "pass", 1020)
 
     def read() -> dict[tuple[str, str], receipts.TreeVerdict]:
-        return receipts.tree_verdicts(cfg, root, judged, files=[API, WEB])
+        return receipts.tree_verdicts(cfg, root, judged, files=lies_in)
 
     def answer(seen: dict[tuple[str, str], receipts.TreeVerdict]) -> None:
         for repo in judged:

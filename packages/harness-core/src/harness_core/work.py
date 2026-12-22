@@ -22,7 +22,7 @@ import shlex
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -70,39 +70,6 @@ def _is_allowed_proof_class_transition(old_cls: str, new_cls: str) -> bool:
         or old_cls == "manual"
         or (old_cls == "visual" and new_cls == "walkthrough")
     )
-
-
-def _receipt_matches_scope(
-    rec_repo: str,
-    rec_tree: str,
-    *,
-    expected_repo: str,
-    expected_tree_sha: str,
-    allowed_repo_trees: Mapping[str, str] | None = None,
-) -> tuple[bool, str]:
-    """Verify `(rec_repo, rec_tree)` matches the candidate repo & tree scope."""
-    r_repo = rec_repo.strip()
-    r_tree = rec_tree.strip()
-    exp_r = expected_repo.strip()
-    exp_t = expected_tree_sha.strip()
-    if allowed_repo_trees:
-        if r_repo in allowed_repo_trees and allowed_repo_trees[r_repo] == r_tree:
-            return (True, "")
-    if exp_r and exp_t:
-        if r_repo == exp_r and r_tree == exp_t:
-            return (True, "")
-        return (
-            False,
-            f"receipt scope ({r_repo}@{r_tree[:12]}) != expected candidate ({exp_r}@{exp_t[:12]}).",
-        )
-    if exp_r and r_repo != exp_r:
-        return (False, f"receipt repo {r_repo!r} != expected {exp_r!r}.")
-    if exp_t and r_tree != exp_t:
-        return (
-            False,
-            f"receipt tree {r_tree[:12]} != expected {exp_t[:12]}.",
-        )
-    return (True, "")
 
 
 def _route_matches_spec(expected_route: str, actual_route: str) -> bool:
@@ -2825,7 +2792,7 @@ def _format_receipt_comment(
     return "\n".join(lines)
 
 
-def tree_unread(error: HarnessError) -> str:
+def _tree_unread(error: HarnessError) -> str:
     """The line for a tree or a commit that could not be read. Nothing is decided on a guess."""
     if error.detail.get("reason") == "git_did_not_answer":
         named = str(error.detail.get("repo") or "")
@@ -2845,31 +2812,63 @@ class CloseSubject(NamedTuple):
     `trees` has each repository's tree. `commits` has the commit that names that tree,
     where one does: the commit a landing names, or the commit checked out where nothing
     is uncommitted. A repository with uncommitted changes has a tree and no commit.
-    `repo` and `tree_sha` name the whole (`receipts.tree_subject`).
+    `repo` and `tree_sha` name the whole (`receipts.tree_subject`). `landed` are the
+    repositories a landing named a commit for. Where Git did not answer there is nothing
+    to judge, and `unread` is the line that says so.
     """
 
-    repo: str
-    tree_sha: str
-    trees: dict[str, str]
-    commits: dict[str, str]
+    repo: str = ""
+    tree_sha: str = ""
+    trees: Mapping[str, str] = {}
+    commits: Mapping[str, str] = {}
+    landed: Collection[str] = ()
+    unread: str = ""
+
+    @property
+    def judged(self) -> dict[str, str]:
+        """Every tree evidence for this close can be about: of the whole, and of each repository."""
+        return {self.repo: self.tree_sha, **self.trees}
+
+    def other_tree(self, record: Mapping[str, Any]) -> str:
+        """Why this evidence is not about the trees being closed. Empty where it is."""
+        repo, tree = str(record["repo"]).strip(), str(record["tree_sha"]).strip()
+        if self.judged.get(repo) == tree:
+            return ""
+        return (
+            f"receipt scope ({repo}@{tree[:12]}) != expected candidate"
+            f" ({self.repo}@{self.tree_sha[:12]})."
+        )
 
 
 def close_subject(
-    workspace: Path, files: Sequence[str], landed: Mapping[str, str] | None = None
+    workspace: Path, files: Sequence[str], landed: Mapping[str, str] | str = ""
 ) -> CloseSubject:
     """The subject of a close of an item with these files.
 
-    `landed` names a commit for some of the item's repositories. Each of those is judged
-    by that commit's tree, and nothing is read from its checkout. Every other repository
-    the item touches is judged as it lies there (HEAD and every uncommitted file), the
-    way `receipts.workspace_live_repo_trees` reads it. With nothing named this is that
-    read, and the commits it finds.
+    `landed` names a commit for some of the item's repositories, or is one commit whose
+    repository is looked for among them. Each repository with one is judged by that
+    commit's tree, and nothing is read from its checkout. Every other repository the
+    item touches is judged as it lies there (HEAD and every uncommitted file), the way
+    `receipts.workspace_live_repo_trees` reads it.
     """
     ws = workspace.resolve()
+    try:
+        if isinstance(landed, str):
+            landed = _landed_members(ws, files, landed) if landed.strip() else {}
+        return _read_subject(ws, files, landed)
+    except HarnessError as exc:
+        if exc.code != "live_tree_resolution_failed":
+            raise
+        return CloseSubject(unread=_tree_unread(exc))
+
+
+def _read_subject(
+    ws: Path, files: Sequence[str], landed: Mapping[str, str]
+) -> CloseSubject:
     repos = {receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)}
     trees: dict[str, str] = {}
     commits: dict[str, str] = {}
-    for member, ref in (landed or {}).items():
+    for member, ref in landed.items():
         repo = repos.get(member)
         if repo is None:
             raise HarnessError("unknown_landed_member", detail={"repository": member})
@@ -2895,10 +2894,10 @@ def close_subject(
             repos[member], head, must_answer=True
         ):
             commits[member] = head
-    if not trees:
-        return CloseSubject(whole, whole_tree, live, commits)
-    trees.update(live)
-    return CloseSubject(*receipts.tree_subject(trees), trees, commits)
+    if trees:
+        trees.update(live)
+        whole, whole_tree = receipts.tree_subject(trees)
+    return CloseSubject(whole, whole_tree, trees or live, commits, tuple(landed))
 
 
 def _landed_members(ws: Path, files: Sequence[str], landed_sha: str) -> dict[str, str]:
@@ -3050,52 +3049,28 @@ def submit_work(
     submitted = work_scope.normalized(ws, target_paths)
     binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
-    cand_repo = ""
-    cand_tree = ""
-    live_repo_trees: dict[str, str] | None = None
-    live_commits: dict[str, str] | None = None
-    live_tree_err = ""
-    try:
-        cand_repo, cand_tree, live_repo_trees, live_commits = close_subject(
-            ws, all_scope_paths
-        )
-    except HarnessError as exc:
-        if exc.code == "live_tree_resolution_failed":
-            live_tree_err = tree_unread(exc)
-        else:
-            raise
+    subject = close_subject(ws, all_scope_paths)
     # A tree that could not be read refuses every hand-in, with a contract or without.
     if (
-        live_tree_err
+        subject.unread
         or strict
         or require_proof
         or require_walkthrough
         or require_evaluator
         or int(item.get("active_contract_gen", 0)) > 0
     ):
-        decision: dict[str, Any]
-        if live_tree_err:
-            decision = _undecided(
-                str(item["id"]),
-                int(item.get("active_contract_gen", 0)),
-                [live_tree_err],
-            )
-        else:
-            decision = evaluate_completion_decision(
-                config,
-                ws,
-                actor,
-                work_id=str(item["id"]),
-                expected_repo=cand_repo,
-                expected_tree_sha=cand_tree,
-                allowed_repo_trees=live_repo_trees,
-                tree_commits=live_commits,
-                require_proof=require_proof,
-                require_walkthrough=require_walkthrough,
-                require_evaluator=require_evaluator,
-                allow_cross_thread=allow_cross_thread,
-                now=ts,
-            )
+        decision = evaluate_completion_decision(
+            config,
+            ws,
+            actor,
+            work_id=str(item["id"]),
+            subject=subject,
+            require_proof=require_proof,
+            require_walkthrough=require_walkthrough,
+            require_evaluator=require_evaluator,
+            allow_cross_thread=allow_cross_thread,
+            now=ts,
+        )
         if not decision["ok"]:
             return {
                 "ok": False,
@@ -3114,12 +3089,12 @@ def submit_work(
         if vis_gate is not None
         else None
     )
-    if vis_rcpt is None and cand_tree:
-        vis_rcpt = receipts.latest_visual_receipt(config, ws, tree_sha=cand_tree)
+    if vis_rcpt is None:
+        vis_rcpt = receipts.latest_visual_receipt(config, ws, tree_sha=subject.tree_sha)
     wt_rcpt = receipts.latest_walkthrough_receipt(
         config,
         ws,
-        tree_sha=cand_tree,
+        tree_sha=subject.tree_sha,
         work_id=str(item["id"]),
         contract_gen=int(item["active_contract_gen"]),
     )
@@ -3348,60 +3323,41 @@ def land_work(
     # The close is about every repository the item touches: the commit `--sha` names
     # (an unresolvable one is refused loudly) where it names one, and each other
     # repository as it lies there.
-    item_files = cast(list[str], item.get("files") or [])
-    landed: dict[str, str] = {}
-    subject: CloseSubject | None = None
-    live_tree_err = ""
     try:
-        if landed_sha.strip():
-            landed = _landed_members(ws, item_files, landed_sha)
-        subject = close_subject(ws, item_files, landed)
+        subject = close_subject(
+            ws, cast(list[str], item.get("files") or []), landed_sha
+        )
     except HarnessError as exc:
-        if exc.code == "live_tree_resolution_failed":
-            live_tree_err = tree_unread(exc)
-        else:
-            # What is said about it names a command for this item (`landing_remedy`).
-            raise HarnessError(
-                exc.code, detail={**exc.detail, "work_id": str(item["id"])}
-            ) from exc
+        # What is said about it names a command for this item (`landing_remedy`).
+        raise HarnessError(
+            exc.code, detail={**exc.detail, "work_id": str(item["id"])}
+        ) from exc
     # What the comment and the release below name: the one landed repository, else the whole.
-    landed_tree_sha = ""
-    landed_repo_key = ""
-    if subject is not None:
-        landed_repo_key, landed_tree_sha = subject.repo, subject.tree_sha
-        if len(landed) == 1:
-            landed_repo_key = next(iter(landed))
-            landed_tree_sha = subject.trees[landed_repo_key]
+    landed_repo_key = (
+        next(iter(subject.landed)) if len(subject.landed) == 1 else subject.repo
+    )
+    landed_tree_sha = subject.judged[landed_repo_key]
 
     # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
-    decision: dict[str, Any]
-    if subject is None:
-        decision = _undecided(
-            str(item["id"]), int(item.get("active_contract_gen", 0)), [live_tree_err]
-        )
-    else:
-        decision = evaluate_completion_decision(
-            config,
-            ws,
-            actor,
-            work_id=str(item["id"]),
-            expected_tree_sha=subject.tree_sha,
-            expected_repo=subject.repo,
-            allowed_repo_trees=subject.trees,
-            tree_commits=subject.commits,
-            expected_environment=expected_environment,
-            expected_frontend_sha=expected_frontend_sha,
-            expected_backend_sha=expected_backend_sha,
-            expected_deployment_id=expected_deployment_id,
-            require_proof=require_proof,
-            require_walkthrough=require_walkthrough,
-            require_evaluator=require_evaluator,
-            closing=True,
-            unverified_close=unverified_close,
-            on_screen=on_screen,
-            allow_cross_thread=allow_cross_thread,
-            now=ts,
-        )
+    decision = evaluate_completion_decision(
+        config,
+        ws,
+        actor,
+        work_id=str(item["id"]),
+        subject=subject,
+        expected_environment=expected_environment,
+        expected_frontend_sha=expected_frontend_sha,
+        expected_backend_sha=expected_backend_sha,
+        expected_deployment_id=expected_deployment_id,
+        require_proof=require_proof,
+        require_walkthrough=require_walkthrough,
+        require_evaluator=require_evaluator,
+        closing=True,
+        unverified_close=unverified_close,
+        on_screen=on_screen,
+        allow_cross_thread=allow_cross_thread,
+        now=ts,
+    )
     if not decision["ok"]:
         if not unverified_close:
             telemetry.record(
@@ -3577,17 +3533,11 @@ def land_work(
         queued_sync = True
 
     owner_thread = str(item.get("thread_id") or "").strip()
-    release_repos: list[str]
-    if landed:
-        release_repos = sorted(landed)
-    elif subject is not None and subject.trees:
-        release_repos = sorted(subject.trees)
-    elif landed_repo_key:
-        release_repos = [landed_repo_key]
-    elif str(item.get("repo") or "").strip():
-        release_repos = [str(item["repo"]).strip()]
-    else:
-        release_repos = []
+    release_repos = sorted(
+        subject.landed
+        or subject.trees
+        or {subject.repo or str(item.get("repo") or "").strip()} - {""}
+    )
     released = (
         _release_thread_resources(
             config,
@@ -5060,8 +5010,10 @@ def record_proof_attempt(
         if pclass in ("test", "api_calc"):
             requires_executed_tests = True
 
-    live_repo, live_tree, live_repo_trees = receipts.workspace_live_repo_trees(
-        ws, cast(list[str], pre_item.get("files") or [])
+    subject = CloseSubject(
+        *receipts.workspace_live_repo_trees(
+            ws, cast(list[str], pre_item.get("files") or [])
+        )
     )
 
     eff_cand_sha = ""
@@ -5127,14 +5079,7 @@ def record_proof_attempt(
                 detail={"field": "deployment_id", "receipt": wt["deployment_id"]},
             )
         if ok:
-            scope_ok, scope_err = _receipt_matches_scope(
-                str(wt["repo"]),
-                str(wt["tree_sha"]),
-                expected_repo=live_repo,
-                expected_tree_sha=live_tree,
-                allowed_repo_trees=live_repo_trees,
-            )
-            if not scope_ok:
+            if scope_err := subject.other_tree(wt):
                 raise HarnessError(
                     "proof_binding_mismatch",
                     detail={"walkthrough_id": clean_ref, "reason": scope_err},
@@ -5221,14 +5166,7 @@ def record_proof_attempt(
                 },
             )
         if ok:
-            scope_ok, scope_err = _receipt_matches_scope(
-                str(vis["repo"]),
-                str(vis["tree_sha"]),
-                expected_repo=live_repo,
-                expected_tree_sha=live_tree,
-                allowed_repo_trees=live_repo_trees,
-            )
-            if not scope_ok:
+            if scope_err := subject.other_tree(vis):
                 raise HarnessError(
                     "proof_binding_mismatch",
                     detail={"visual_id": clean_ref, "reason": scope_err},
@@ -5287,13 +5225,7 @@ def record_proof_attempt(
             again = _verify_again(run, pre_item, codes, classes)
             # Proof is attached to the checkout as it lies: its commit and every
             # uncommitted file. That comparison is the only one made with the checkout.
-            if not _receipt_matches_scope(
-                str(rc["repo"]),
-                str(rc["tree_sha"]),
-                expected_repo=live_repo,
-                expected_tree_sha=live_tree,
-                allowed_repo_trees=live_repo_trees,
-            )[0]:
+            if subject.other_tree(rc):
                 line, shown = _other_tree(_Checkout(ws), again, rc, pre_item, True)
                 raise LocalRefusal(
                     "proof_binding_mismatch",
@@ -6205,7 +6137,7 @@ def _held_by(
 
 # harness: commands-about item
 def _no_commit(
-    member: str, unnamed: bool, repo_trees: Mapping[str, str] | None, work_id: str
+    member: str, unnamed: bool, repo_trees: Mapping[str, str], work_id: str
 ) -> str:
     """Why no commit names the tree of this repository, and what to do about it."""
     if unnamed:
@@ -6214,7 +6146,7 @@ def _no_commit(
             " deployment can be shown to run the tree being closed. Close by commit:"
             f" `harness work land {work_id} --sha <commit>`."
         )
-    if repo_trees is not None and member not in repo_trees:
+    if member not in repo_trees:
         return (
             f"deployment_commit_missing: {member} is not a git repository, so no commit"
             " names the tree being closed and no deployment can be shown to run it."
@@ -6244,28 +6176,19 @@ _TO_SHOW_IT: Final = {
 
 # harness: commands-about item
 def deployment_not_shown(
-    lacking: Sequence[str],
-    walked_repo: str,
-    affected: set[str],
-    named: Mapping[str, str] | None,
-    repo_trees: Mapping[str, str] | None,
-    work_id: str,
+    lacking: Sequence[str], walked_repo: str, subject: CloseSubject
 ) -> list[str]:
     """What a close that rests on a walkthrough lacks for certification, where that walkthrough does not show what is deployed.
 
     One line for each reason the deployment check gives and for each repository no
-    commit names, each ending with what a person does about it. `named` is None where
-    the caller named trees and no commits. Nothing here refuses: a deployment is
-    refused on only where a caller requires or binds one.
+    commit names, each ending with what a person does about it. Nothing here refuses:
+    a deployment is refused on only where a caller requires or binds one.
     """
-    unnamed = sorted(affected - set(named or {}))
+    unnamed = sorted(set(subject.trees or {subject.repo}) - set(subject.commits))
     lines = [
-        f"no commit was named for {member}. Close by commit: `harness work land"
-        f" {work_id} --sha <commit>`."
-        if named is None
-        else f"{member} is not a git repository, so no commit names its tree. Only a"
+        f"{member} is not a git repository, so no commit names its tree. Only a"
         " repository's commit can be shown deployed."
-        if repo_trees is not None and member not in repo_trees
+        if member not in subject.trees
         else f"{member} has uncommitted changes, so no commit names the tree being"
         " closed. Commit them, and run the walkthrough against a deployment of that"
         " commit."
@@ -6293,10 +6216,7 @@ def evaluate_completion_decision(
     actor: radar.Actor,
     *,
     work_id: str = "",
-    expected_repo: str = "",
-    expected_tree_sha: str = "",
-    allowed_repo_trees: Mapping[str, str] | None = None,
-    tree_commits: Mapping[str, str] | None = None,
+    subject: CloseSubject | None = None,
     expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
@@ -6327,16 +6247,14 @@ def evaluate_completion_decision(
     deployment by its profile; `expected_environment` is the same value under its
     older name.
 
-    The trees judged are the caller's (`close_subject`), or the item's as it lies in
-    the checkout when the caller names none. `tree_commits` is the commit that names
-    each of those trees, where one does. A required walkthrough and a required
-    deployment are two requirements: a close is refused for a deployment only under
-    `require_deployed`, where `tree_commits` is the commit that must be running for
-    every repository judged, or under `expected_repo_commits`, a caller binding the
-    deployment by hand, which replaces `tree_commits` whole. Everywhere else
-    `tree_commits` refuses nothing: where the close rests on a walkthrough, whether
-    that walkthrough shows those commits running decides only whether the close is
-    certified or verified (`deployment_not_shown`).
+    `subject` is what the close is about (`close_subject`): the caller's, or the item
+    as it lies in the checkout when the caller names none. A required walkthrough and a
+    required deployment are two requirements: a close is refused for a deployment only
+    under `require_deployed`, where the commit that names each tree judged must be
+    running, or under `expected_repo_commits`, a caller binding the deployment by hand,
+    which replaces those commits whole. Everywhere else they refuse nothing: where the
+    close rests on a walkthrough, whether that walkthrough shows them running decides
+    only whether the close is certified or verified (`deployment_not_shown`).
 
     Every command a line names is one the item takes when the person reads it.
     `closing` says that the caller closes the item when this decision passes, and
@@ -6416,67 +6334,35 @@ def evaluate_completion_decision(
     waivers_used: list[dict[str, Any]] = []
     satisfied = 0
 
-    eff_repo = expected_repo.strip()
-    eff_tree = expected_tree_sha.strip()
-    eff_repo_trees: Mapping[str, str] | None = allowed_repo_trees
-    if eff_tree and eff_repo and allowed_repo_trees is None:
-        # A landing judges the one repository its commit is in. A commit of a repository
-        # the item does not touch cannot close it, and that is said before anything is
-        # applied: afterwards the commit is on the line and the item still is not closed.
-        # Where one of the item's paths cannot be placed, nothing is known and nothing said.
-        lies_in = receipts.repos_of_every_path(
-            ws, cast(list[str], item.get("files") or [])
+    files = cast(list[str], item.get("files") or [])
+    if subject is None:
+        subject = close_subject(ws, files)
+    if subject.unread:
+        return _undecided(wid, gen, [subject.unread], len(req_criteria))
+    lies_in = receipts.files_by_repository(ws, files)
+    # A commit of a repository the item does not touch cannot close it, and a landing is
+    # told so before anything is applied: afterwards the commit is on the line and the
+    # item still is not closed. Where one path cannot be placed, nothing is said.
+    if lies_in and "" not in lies_in:
+        reasons.extend(
+            f"landing_repository_unrelated: this item's files lie in"
+            f" {', '.join(sorted(lies_in))}, and the commit being judged is of"
+            f" {member}, so it cannot close the item. Land it without `--work"
+            f" {wid}`, or record the files it changes on the item first: `harness"
+            f" work verify {wid} --files <paths>`."
+            for member in sorted(set(subject.landed) - set(lies_in))
         )
-        if lies_in and eff_repo not in lies_in:
-            reasons.append(
-                f"landing_repository_unrelated: this item's files lie in"
-                f" {', '.join(sorted(lies_in))}, and the commit being judged is of"
-                f" {eff_repo}, so it cannot close the item. Land it without `--work"
-                f" {wid}`, or record the files it changes on the item first: `harness"
-                f" work verify {wid} --files <paths>`."
-            )
-    if not eff_tree:
-        try:
-            live_r, live_t, live_rt, live_commits = close_subject(
-                ws, cast(list[str], item.get("files") or [])
-            )
-        except HarnessError as exc:
-            if exc.code == "live_tree_resolution_failed":
-                return _undecided(
-                    wid,
-                    gen,
-                    [tree_unread(exc)],
-                    len(req_criteria),
-                )
-            raise
-        if eff_repo:
-            if eff_repo in live_rt:
-                eff_tree = live_rt[eff_repo]
-                eff_repo_trees = {eff_repo: eff_tree}
-            else:
-                eff_tree = live_t if live_r == eff_repo else ""
-                eff_repo_trees = {eff_repo: eff_tree} if eff_tree else {}
-                if not eff_tree:
-                    reasons.append(
-                        f"Could not resolve live candidate git tree SHA for expected repo {eff_repo!r}."
-                    )
-        else:
-            eff_repo, eff_tree, eff_repo_trees = live_r, live_t, live_rt
-        if tree_commits is None:
-            tree_commits = live_commits
 
     commits = expected_repo_commits
-    affected = set(eff_repo_trees or {eff_repo: eff_tree})
-    # The commit that names each tree judged, where one does.
-    named = {m: c for m, c in (tree_commits or {}).items() if m in affected}
+    affected = set(subject.trees or {subject.repo})
     if gate_wt and (commits is not None or require_deployed):
         # A deployment has to be shown: of one commit for every repository judged.
         # A binding by hand stands whole: what it leaves out, nobody named.
-        unnamed = commits is not None or tree_commits is None
+        unnamed = commits is not None
         if commits is None:
-            commits = named
+            commits = subject.commits
         reasons.extend(
-            _no_commit(member, unnamed, eff_repo_trees, wid)
+            _no_commit(member, unnamed, subject.trees, wid)
             for member in sorted(affected - set(commits))
         )
         reasons.extend(
@@ -6542,11 +6428,7 @@ def evaluate_completion_decision(
     local_runs: list[str] = []
     legacy_runs: list[str] = []
     # A repository judged as it lies has no commit that names its tree.
-    as_it_lies = (
-        set(eff_repo_trees or {eff_repo: eff_tree}) - set(tree_commits)
-        if tree_commits is not None
-        else set[str]()
-    )
+    as_it_lies = affected - set(subject.commits)
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
@@ -6562,10 +6444,9 @@ def evaluate_completion_decision(
     producers = receipts.item_producers(parties, runs)
     # A rejection is evidence about a tree: read for every affected repository and
     # every kind of verdict, whatever this item's criteria or flags.
-    judged = {eff_repo: eff_tree, **(eff_repo_trees or {})}
-    files = cast(list[str], item.get("files") or [])
+    judged = subject.judged
     verdicts = receipts.tree_verdicts(
-        config, ws, judged, producers=producers, files=files
+        config, ws, judged, producers=producers, files=lies_in
     )
 
     for c in req_criteria:
@@ -6633,14 +6514,7 @@ def evaluate_completion_decision(
                         errs.append(
                             f"Walkthrough {ev_ref} belongs to contract v{wt.get('contract_gen', 0)} (expected v{gen})."
                         )
-                    sc_ok, sc_err = _receipt_matches_scope(
-                        str(wt["repo"]),
-                        str(wt["tree_sha"]),
-                        expected_repo=eff_repo,
-                        expected_tree_sha=eff_tree,
-                        allowed_repo_trees=eff_repo_trees,
-                    )
-                    if not sc_ok:
+                    if sc_err := subject.other_tree(wt):
                         errs.append(f"Walkthrough {ev_ref}: {sc_err}")
                     if not errs:
                         fresh_wt, fresh_reasons = (
@@ -6710,14 +6584,7 @@ def evaluate_completion_decision(
                     )
                 else:
                     errs_v: list[str] = []
-                    sc_ok, sc_err = _receipt_matches_scope(
-                        str(vis["repo"]),
-                        str(vis["tree_sha"]),
-                        expected_repo=eff_repo,
-                        expected_tree_sha=eff_tree,
-                        allowed_repo_trees=eff_repo_trees,
-                    )
-                    if not sc_ok:
+                    if sc_err := subject.other_tree(vis):
                         errs_v.append(f"Visual receipt {ev_ref}: {sc_err}")
                     # A visual capture carries no item, so the item that uses it
                     # supplies its producers: none of them may be the reviewer.
@@ -6790,13 +6657,7 @@ def evaluate_completion_decision(
             err_r, answer = "", ""
             if rc is None or not rc["ok"]:
                 err_r = f"verification receipt {ev_ref} missing or failed."
-            elif not _receipt_matches_scope(
-                str(rc["repo"]),
-                str(rc["tree_sha"]),
-                expected_repo=eff_repo,
-                expected_tree_sha=eff_tree,
-                allowed_repo_trees=eff_repo_trees,
-            )[0]:
+            elif subject.other_tree(rc):
                 err_r, receipt_said[code] = _other_tree(
                     checkout,
                     again,
@@ -6835,10 +6696,7 @@ def evaluate_completion_decision(
                     legacy_runs.append(code)
         else:
             cand_s = str(att["candidate_sha"]).strip()
-            valid_trees: set[str] = {eff_tree} if eff_tree else set()
-            if eff_repo_trees:
-                valid_trees.update(eff_repo_trees.values())
-            if valid_trees and cand_s not in valid_trees:
+            if cand_s not in judged.values():
                 unresolved.append(
                     {
                         "code": code,
@@ -6847,7 +6705,7 @@ def evaluate_completion_decision(
                     }
                 )
                 reasons.append(
-                    f"{code}: manual proof candidate_sha ({cand_s[:12] or 'none'}) does not match target tree {eff_tree[:12]}."
+                    f"{code}: manual proof candidate_sha ({cand_s[:12] or 'none'}) does not match target tree {subject.tree_sha[:12]}."
                 )
                 continue
             by_hand.append(code)
@@ -6874,28 +6732,23 @@ def evaluate_completion_decision(
     walked: dict[str, Any] | None = None
     wt_gate: dict[str, Any] = {}
     if gate_wt or eff_eval:
-        gate_repo, gate_tree = eff_repo, eff_tree
+        gate_repo = subject.repo
         # A combined workspace tree has no capture of its own. Pin the gate to
         # the walkthrough's real member tree and check every service on its manifest.
-        if eff_repo_trees and eff_repo not in eff_repo_trees:
+        if len(subject.trees) > 1:
             current = receipts.latest_walkthrough_receipt(
                 config, ws, work_id=wid, contract_gen=gen
             )
-            if current and current["repo"] in eff_repo_trees:
-                gate_repo = current["repo"]
-                gate_tree = eff_repo_trees[gate_repo]
-        gate = (
-            gate_repo or str(item.get("repo", "")),
-            gate_tree or str(item.get("last_tree_sha", "")),
-        )
+            if current and current["repo"] in subject.trees:
+                gate_repo = str(current["repo"])
         wt_gate = ui_proof.evaluate_walkthrough_gate(
             config,
             ws,
-            repo_key=gate[0],
+            repo_key=gate_repo,
             expected_repo_commits=commits,
             # Bound by nobody, the commits are still a fact about what is deployed.
-            tree_commits=named if commits is None else None,
-            tree_sha=gate[1],
+            tree_commits=subject.commits if commits is None else None,
+            tree_sha=judged[gate_repo],
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
             require_walkthrough=gate_wt,
@@ -6905,15 +6758,14 @@ def evaluate_completion_decision(
             expected_backend_sha=expected_backend_sha,
             expected_deployment_id=expected_deployment_id,
             now=ts,
-            # The gate reads for itself only a tree this decision did not ask about.
-            _verdicts=verdicts if judged.get(gate[0]) == gate[1] else None,
+            _verdicts=verdicts,
         )
         evaluator_receipt = cast(
             dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
         )
         if require_deployed and evaluator_receipt is None:
             where = f" on {expected_environment}" if expected_environment else ""
-            repos = ", ".join(sorted(eff_repo_trees or {eff_repo: eff_tree}))
+            repos = ", ".join(sorted(affected))
             reasons.append(
                 f"deployment_unproven: {repos}: a deployment is"
                 f" required{where} and no walkthrough of this item shows"
@@ -6980,14 +6832,8 @@ def evaluate_completion_decision(
         )
     # An evaluator's pass of the item's own walkthrough, or, where no walkthrough is
     # asked for, an independent code review that was given the item's files.
-    review = None if eff_wt or eff_eval else verdicts.get(("review", eff_repo))
-    if review is not None and review.tree_sha != eff_tree:
-        review = None
-    outside = (
-        review is not None
-        and bool(review.evaluated_id)
-        and receipts.names_a_file_outside(ws, files)
-    )
+    review = None if eff_wt or eff_eval else verdicts.get(("review", subject.repo))
+    outside = review is not None and bool(review.evaluated_id) and "" in lies_in
     evaluation = {"kind": "", "id": "", "identity_source": "none"}
     if walked is not None and walked.get("evaluation_counts"):
         evaluation = {
@@ -7020,7 +6866,7 @@ def evaluate_completion_decision(
     elif outside:
         missing.append(f"evaluation_does_not_cover: {FILE_IN_NO_REPOSITORY}")
     else:
-        members = [m for m in judged if m != eff_repo]
+        members = [m for m in judged if m != subject.repo]
         parts = [verdicts.get(("review", member)) for member in members]
         whole = bool(parts) and all(v is not None and v.evaluated_id for v in parts)
         missing.append(
@@ -7040,10 +6886,7 @@ def evaluate_completion_decision(
             deployment_not_shown(
                 cast(list[str], fact.get("not_shown") or []),
                 str(walked["repo"]),
-                affected,
-                None if tree_commits is None else named,
-                eff_repo_trees,
-                wid,
+                subject,
             )
         )
     certification = _certification(
@@ -7067,7 +6910,7 @@ def evaluate_completion_decision(
                 "environment": expected_environment.strip(),
                 "matches": matches,
             },
-            "trees": {repo: tree for repo, tree in judged.items() if repo and tree},
+            "trees": judged,
         },
     )
     decision = {

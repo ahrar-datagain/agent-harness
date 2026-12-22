@@ -1044,13 +1044,10 @@ def _judged_apart(
     there. A command is named only where it leads to a pass that counts.
     """
     work_id, files = str(item["id"]), cast(list[str], item["files"])
-    try:
-        asked = work.close_subject(workspace, files)
-    except HarnessError as exc:
-        if exc.code != "live_tree_resolution_failed":
-            raise
-        return "tree_unread", work.tree_unread(exc)
-    if not asked.trees or receipts.names_a_file_outside(workspace, files):
+    asked = work.close_subject(workspace, files)
+    if asked.unread:
+        return "tree_unread", asked.unread
+    if not asked.trees or "" in receipts.files_by_repository(workspace, files):
         return "item_file_in_no_repository", work.FILE_IN_NO_REPOSITORY
     apart = sorted(r for r, tree in asked.trees.items() if given.get(r) != tree)
     if not apart:

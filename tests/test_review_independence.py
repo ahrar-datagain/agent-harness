@@ -1717,8 +1717,7 @@ def test_a_role_added_later_is_refused_as_approver_and_its_pass_clears_nothing(
             tmp_path,
             lead,
             work_id=wid,
-            expected_repo=FP.repo,
-            expected_tree_sha=FP.tree_sha,
+            subject=work.CloseSubject(FP.repo, FP.tree_sha),
         )
         return [r for r in decided["reasons"] if r.startswith("evaluation_rejected:")]
 
@@ -1748,8 +1747,7 @@ def _decided(
         ws,
         actor,
         work_id=wid,
-        expected_repo=FP.repo,
-        expected_tree_sha=FP.tree_sha,
+        subject=work.CloseSubject(FP.repo, FP.tree_sha),
         allow_cross_thread=True,
     )
 
