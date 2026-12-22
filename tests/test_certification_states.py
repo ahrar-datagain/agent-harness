@@ -817,6 +817,58 @@ def test_a_deployment_the_settings_require_is_proved_or_the_close_is_refused(
     assert _evaluation(judged)["id"] == walked["walkthrough_id"]
 
 
+@pytest.mark.parametrize(
+    ("files", "typed", "recorded"),
+    [
+        (["api/a.txt"], {}, "api"),
+        (["web/b.txt"], {}, "web"),
+        (["api/a.txt", "web/b.txt"], {}, "web"),
+        (["api/a.txt", "web/b.txt"], {"raw_paths": ["api/a.txt"]}, "api"),
+        (["api/a.txt", "web/b.txt"], {"repo_filter": "api"}, "api"),
+        ([], {}, "web"),
+    ],
+    ids=["api", "web", "both", "a path", "a repository", "no files"],
+)
+def test_a_walkthrough_of_an_item_is_recorded_for_a_repository_of_that_item(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: list[str],
+    typed: dict[str, Any],
+    recorded: str,
+) -> None:
+    """The printed command names the item and no repository. Only `web` has a frontend.
+
+    The browser stops: the attempt is recorded before it starts, for the tree it is of.
+    """
+    _second_member(group)
+    (group / "web/package.json").write_text("{}\n")
+    _git(group / "web", "add", "--", "package.json")
+    _git(group / "web", "commit", "-qm", "a frontend")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Walked", offline=True, raw_files=files
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED)
+
+    def ready(*_given: Any, **_named: Any) -> dict[str, Any]:
+        found = dict.fromkeys(("playwright_module", "chrome_executable", "node"), "")
+        return {**found, "ready": True}
+
+    def stops(*_given: Any) -> tuple[int, str, str]:
+        raise subprocess.TimeoutExpired("browser", 1)
+
+    monkeypatch.setattr(ui_proof, "probe_browser_runtime", ready)
+    monkeypatch.setattr(ui_proof, "_run_capture", stops)
+    with pytest.raises(HarnessError):
+        ui_proof.capture_walkthrough_proof(
+            cfg, group, WRITER, base_url=APP, routes_list=["/"], work_id=wid, **typed
+        )
+    walked = receipts.latest_walkthrough_receipt(cfg, group, work_id=wid)
+    assert walked and walked["repo"] == recorded
+    # That is a tree the close judges.
+    assert work.close_subject(group, files, {}).other_tree(walked) == ""
+
+
 def test_a_walkthrough_is_judged_by_the_address_it_was_captured_at(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:

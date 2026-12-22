@@ -2018,14 +2018,18 @@ def _route_to_slug(route: str, index: int = 0) -> str:
 
 
 def _resolve_repo_for_capture(
-    workspace: Path, repo_filter: str = "", files: Sequence[str] = ()
+    workspace: Path,
+    repo_filter: str = "",
+    files: Sequence[str] = (),
+    *,
+    among: Collection[str] = (),
 ) -> tuple[Path, str]:
     """The repository a capture is recorded for, and its key.
 
     It is the one that is named, or else the one the screens among `files` lie in: a
     gate looks only at captures of the repository it judges. Screens in several are
     refused, since a capture is recorded for one. Where no file says it, it is the first
-    repository with a frontend.
+    repository with a frontend, of those in `among` where any are given.
     """
     ws = workspace.resolve()
     screens = [f for f in files if f.endswith(_UI_EXTENSIONS) or (ws / f).is_dir()]
@@ -2048,6 +2052,8 @@ def _resolve_repo_for_capture(
             if repo_filter in (r.name, rel, canon):
                 return r, canon
         raise HarnessError("repo_not_found", detail={"repo": repo_filter})
+    if among:
+        repos = [r for r in repos if receipts.canonical_repo_key(r, ws) in among]
     # Prefer a frontend repo (has package.json or app/ pages) when multi-repo
     for r in repos:
         if (r / "package.json").is_file() or (
@@ -4800,7 +4806,13 @@ def capture_walkthrough_proof(
         }
     )
 
-    target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter=repo_filter)
+    # The close of an item looks only at walkthroughs of the repositories it touches.
+    about = list(raw_paths)
+    if contract_spec_for_wt and not about:
+        about = cast(list[str], contract_spec_for_wt["item"]["files"])
+    target_repo, repo_key = _resolve_repo_for_capture(
+        ws, repo_filter, among=receipts.files_by_repository(ws, about).keys() - {""}
+    )
     fp_targets = list(raw_paths)
     if not fp_targets:
         _, _, live_trees = receipts.workspace_live_repo_trees(target_repo)
