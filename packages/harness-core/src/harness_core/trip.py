@@ -1,0 +1,348 @@
+"""One run on another machine: one connection, a proof of what ran there, and nothing left behind.
+
+Both ends of this conversation are in this file. The caller sends its own harness first, then the job and the
+content, so the other machine needs only Python. Messages have a kind, a length and a body. Both ends give a sign
+of life every few seconds. Whoever hears nothing for too long, or finds the line closed, takes the other for gone:
+the run ends with the connection, and the answer is `lost`.
+"""
+
+import fcntl
+import io
+import json
+import os
+import re
+import select
+import shlex
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from harness_core import content, fs, paths
+from harness_core.errors import HarnessError
+from harness_core.processes import finish_group
+from harness_core.room import Room
+from harness_core.run_service import GIB, Outcome, Size, clear
+
+BEAT_S: Final = 5.0
+SILENCE_S: Final = 30.0
+_LARGEST: Final = 1 << 26
+_FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
+
+# All that is said through a shell there. Everything a caller typed goes through the line, as data. The new folder
+# is locked before the parent is let go, so nobody who clears up there can take it for a forgotten one.
+_START: Final = """
+import fcntl,io,os,sys,tarfile,tempfile
+def take(n):
+    b=b''
+    while len(b)<n: b+=os.read(0,n-len(b)) or sys.exit(1)
+    return b
+code=take(int.from_bytes(take(5)[1:]))
+top=os.path.expanduser(sys.argv[1]); os.makedirs(top,0o700,exist_ok=True)
+up=os.open(top,os.O_RDONLY); fcntl.flock(up,fcntl.LOCK_SH)
+own=tempfile.mkdtemp(prefix='trip-',dir=top)
+hold=os.open(own,os.O_RDONLY); fcntl.flock(hold,fcntl.LOCK_EX); os.close(up)
+tarfile.open(fileobj=io.BytesIO(code)).extractall(own+'/code',filter='data')
+sys.path.insert(0,own+'/code')
+from harness_core import trip
+sys.exit(trip.serve(own,hold))
+"""
+
+
+@dataclass(frozen=True)
+class Machine:
+    """`reach` is what stands before a command to run it there, such as ssh and its options."""
+
+    reach: tuple[str, ...]
+    python: str
+    uv: str
+    folder: str
+
+    def argv(self) -> list[str]:
+        there = [self.python, "-I", "-c", _START, self.folder]
+        return [*self.reach, "exec " + shlex.join(there)]
+
+
+@dataclass(frozen=True)
+class Arrival:
+    """`changed` is what was not as in the commit, before the run if it never started, otherwise after it."""
+
+    outcome: Outcome
+    changed: tuple[tuple[str, str], ...] = ()
+    removed: bool = False
+
+
+class Gone(Exception):
+    """The other end is no longer there. The text says how that was noticed."""
+
+
+class Line:
+    def __init__(self, source: int, sink: int, stop: threading.Event) -> None:
+        self.source, self.sink, self.stop = source, sink, stop
+        self.silence = SILENCE_S
+        self.lock, self.over = threading.Lock(), threading.Event()
+        self.thread = threading.Thread(target=self._live, daemon=True)
+        self.thread.start()
+
+    def _live(self) -> None:
+        """Give signs of life. When the caller wants to stop, close our side: the other end then ends the run."""
+        last = time.monotonic()
+        while not self.over.wait(0.2):
+            if self.stop.is_set():
+                break
+            if time.monotonic() - last >= min(BEAT_S, self.silence / 4):
+                last = time.monotonic()
+                with suppress(Gone):
+                    self.send(b".")
+        with self.lock:
+            os.close(self.sink)
+            self.sink = -1
+
+    def send(self, kind: bytes, body: bytes = b"") -> None:
+        """In pieces that never block, so an end that has stalled is noticed."""
+        rest = memoryview(kind + len(body).to_bytes(4) + body)
+        with self.lock:
+            while rest:
+                if self.sink < 0:
+                    raise Gone("closed")
+                if not select.select([], [self.sink], [], self.silence)[1]:
+                    raise Gone("silent")
+                try:
+                    rest = rest[os.write(self.sink, rest[: select.PIPE_BUF]) :]
+                except OSError:
+                    raise Gone("closed") from None
+
+    def _take(self, size: int) -> bytes:
+        data = bytearray()
+        while len(data) < size:
+            if not select.select([self.source], [], [], self.silence)[0]:
+                raise Gone("silent")
+            block = os.read(self.source, min(size - len(data), 1 << 16))
+            if not block:
+                raise Gone("closed")
+            data += block
+        return bytes(data)
+
+    def receive(self) -> tuple[bytes, bytes]:
+        """The next message that is more than a sign of life. Half a message is none."""
+        while True:
+            head = self._take(5)
+            if (size := int.from_bytes(head[1:])) > _LARGEST:
+                raise Gone("not_understood")
+            body = self._take(size)
+            if head[:1] != b".":
+                return head[:1], body
+
+    def close(self) -> None:
+        self.over.set()
+        self.thread.join()
+
+
+# --- here -----------------------------------------------------------------------------------------------------------
+
+
+def _code() -> bytes:
+    """This harness itself. The gate there is never taken from the commit under test."""
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz", compresslevel=1) as tar:
+        tar.add(
+            Path(__file__).parent,
+            "harness_core",
+            filter=lambda item: None if "__pycache__" in item.name else item,
+        )
+    return packed.getvalue()
+
+
+def travel(
+    machine: Machine,
+    repo: Path,
+    tree: str,
+    argv: Sequence[str],
+    *,
+    size: Size,
+    purpose: str,
+    limit: float,
+    wait: float,
+    label: str = "",
+    cancelled: threading.Event,
+    tell: Callable[[str], None] = lambda _reason: None,
+) -> Arrival:
+    """Run a command there on exactly this content. What it prints comes out here, all of it on standard output."""
+    job = {
+        "argv": list(argv),
+        "tree": tree,
+        "size": [size.cores, size.memory, size.disk],
+        "purpose": purpose,
+        "limit": limit,
+        "wait": wait,
+        "label": label,
+        "uv": machine.uv,
+        "silence": SILENCE_S,
+    }
+    code = _code()
+    process = subprocess.Popen(
+        machine.argv(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=1,
+        start_new_session=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    line = Line(process.stdout.fileno(), os.dup(process.stdin.fileno()), cancelled)
+    process.stdin.close()
+    may_have_run = False
+    try:
+        line.send(b"h", code)
+        line.send(b"j", json.dumps(job).encode())
+        with content.pack(repo, tree) as sender:
+            assert sender.stdout is not None
+            while block := sender.stdout.read(1 << 16):
+                line.send(b"c", block)
+        line.send(b"c")
+        while (message := line.receive())[0] != b"r":
+            said = message[1].decode()
+            may_have_run |= said == "ready"
+            tell(said)
+        answer = json.loads(message[1])
+        removed = False
+        with suppress(Gone):
+            line.send(b"k")
+        with suppress(Gone):
+            removed = line.receive()[0] == b"d"
+        changed = tuple((side, name) for side, name in answer["changed"])
+        outcome = Outcome(**answer["outcome"])
+        if outcome.outcome == "cancelled" and not cancelled.is_set():
+            # It no longer heard us, though we still heard it.
+            outcome = Outcome("lost", reason="connection_one_way")
+        return Arrival(outcome, changed, removed)
+    except Gone as gone:
+        if cancelled.is_set():
+            return Arrival(Outcome("cancelled"))
+        ending = "lost" if may_have_run else "not_started"
+        return Arrival(Outcome(ending, reason=f"connection_{gone}"))
+    finally:
+        line.close()
+        finish_group(process)
+        process.stdout.close()
+
+
+# --- there ----------------------------------------------------------------------------------------------------------
+
+
+def serve(folder: str, hold: int) -> int:
+    """The other end. Whatever happens, its folder is gone before it says so."""
+    sink = os.dup(1)
+    os.dup2(2, 1)  # What commands print is no message.
+    own, stop, kept = Path(folder), threading.Event(), threading.Event()
+    line = Line(0, sink, threading.Event())
+    with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        fcntl.flock(area.fd, fcntl.LOCK_EX)
+        clear(area, _FOLDER, ())
+        fcntl.flock(area.fd, fcntl.LOCK_UN)
+        try:
+            line.send(b"r", json.dumps(_work(line, own, stop, kept)).encode())
+            while not (stop.is_set() or kept.wait(0.2)):
+                pass
+        except Gone:
+            pass
+        finally:
+            # What cannot be removed is left for the next trip, and not reported as removed.
+            with suppress(Gone, HarnessError, OSError):
+                area.remove_tree(own.name, os.fstat(hold))
+                line.send(b"d")
+    line.close()
+    return 0
+
+
+def _work(
+    line: Line, own: Path, stop: threading.Event, kept: threading.Event
+) -> dict[str, Any]:
+    job = json.loads(line.receive()[1])
+    line.silence = job["silence"]
+    with (own / "pack").open("xb") as stream:
+        while block := line.receive()[1]:
+            stream.write(block)
+
+    def watch() -> None:
+        """From here on the caller says only that it has the result. Its silence ends the run."""
+        try:
+            line.receive()
+            kept.set()
+        except Gone:
+            stop.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        return _run(line, own, job, stop)
+    except (HarnessError, OSError) as error:
+        reason = error.code if isinstance(error, HarnessError) else type(error).__name__
+        return _answer(Outcome("not_started", reason=reason))
+
+
+def _answer(
+    outcome: Outcome, changed: Sequence[tuple[str, str]] = ()
+) -> dict[str, Any]:
+    return {"outcome": outcome.to_dict(), "changed": changed}
+
+
+def _run(
+    line: Line, own: Path, job: Mapping[str, Any], stop: threading.Event
+) -> dict[str, Any]:
+    source = own / "src"
+    with (own / "pack").open("rb") as stream:
+        content.unpack(stream, source, job["tree"])
+    (own / "pack").unlink()
+    want = content.listing(source, job["tree"])
+    if wrong := content.differences(source, want):
+        return _answer(Outcome("not_started", reason="content_differs"), wrong)
+
+    uv = Path.home() / Path(job["uv"]).expanduser()
+    env = {
+        "PATH": f"{uv.parent}:/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": str(own / "home"),
+        "TMPDIR": str(own / "t"),
+        "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+        "UV_CACHE_DIR": str(own.parent / "packages"),
+        "UV_PROJECT_ENVIRONMENT": str(own / "env"),
+        "UV_PYTHON": sys.executable,
+        "UV_PYTHON_DOWNLOADS": "never",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HARNESS_COLOPHON_BIN": "/nonexistent",
+    }
+    for name in ("home", "t"):
+        (own / name).mkdir(mode=0o700)
+    room = Room(paths.resolve())
+
+    def place(argv: list[str], size: Size, limit: float) -> Outcome:
+        return room.run(
+            argv,
+            size=size,
+            purpose=job["purpose"],
+            limit=limit,
+            wait=job["wait"],
+            label=job["label"],
+            cwd=source,
+            env=env,
+            cancelled=stop,
+            tell=lambda reason: line.send(b"s", reason.encode()),
+        )
+
+    if (source / "uv.lock").exists():
+        ready = place(
+            [str(uv), "sync", "--locked", "--quiet"], Size(1, 2 * GIB, GIB), 600
+        )
+        if ready.outcome in ("no_room", "cancelled"):
+            return _answer(ready)
+        if ready.exit_code != 0:
+            why = "failed" if ready.outcome == "finished" else ready.outcome
+            return _answer(Outcome("not_started", reason=f"environment_{why}"))
+    line.send(b"s", b"ready")
+    done = place(job["argv"], Size(*job["size"]), job["limit"])
+    return _answer(done, content.differences(source, want))

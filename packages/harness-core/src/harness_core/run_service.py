@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
@@ -434,17 +434,21 @@ def sweep(services: Services, folder: Path, runs: Sequence[Run]) -> None:
             if run.state == "failed" and not run.alive and unheld(folder / run.name)
         ]
     )
-    alive = {run.name for run in runs if run.alive}
     with fs.SafeDir.open(folder, root=folder) as area:
-        for name in os.listdir(area.fd):
-            if not _NAME.fullmatch(name) or name in alive:
-                continue
-            try:
-                info = area.info(name, directory=True)
-                if info is not None and unheld(area.path / name):
-                    area.remove_tree(name, info)
-            except HarnessError, OSError:
-                continue  # `harness machines` lists it.
+        clear(area, _NAME, {run.name for run in runs if run.alive})
+
+
+def clear(area: fs.SafeDir, names: re.Pattern[str], alive: Collection[str]) -> None:
+    """Remove the folders of these names that nobody holds."""
+    for name in os.listdir(area.fd):
+        if not names.fullmatch(name) or name in alive:
+            continue
+        try:
+            info = area.info(name, directory=True)
+            if info is not None and unheld(area.path / name):
+                area.remove_tree(name, info)
+        except HarnessError, OSError:
+            continue  # `harness machines` lists it.
 
 
 def _outcome(
