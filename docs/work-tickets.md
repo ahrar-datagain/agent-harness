@@ -156,6 +156,43 @@ an older harness build that records nothing, so its own age is used. Adding a fi
 assignee or labels to a plain create that is still pending does not start those days again: the create
 keeps its key and its own age. Only `--new-ticket` does, because it gives the create a new key.
 
+## Whose work item it is
+
+A command that names a work item acts for the item's owner. The owner is known under every ID recorded for
+it: a host thread and its native session are one owner, whichever of the two the command runs under.
+
+Anyone else adds `--allow-cross-thread`, on purpose. Without it the command ends with
+`work_item_thread_mismatch` and prints the command to run, with its action and the work item and nothing
+else that was typed:
+
+```
+This work item belongs to another thread. To act on it on purpose, run the same command with --allow-cross-thread.
+  harness work spec DEMO-41 --allow-cross-thread
+  Keep the other options of the command you ran.
+```
+
+The option is taken by `work start --work`, `work verify`, `work submit`, `work spec`, `work prove`,
+`work land` and `work done`. When a caller who is not an owner changes an item under it, the item's history
+gets one `cross_thread` event with the command and the caller's ID. An owner who passes the option leaves
+no such event. A waiver is another party's by design and is checked by its own rules.
+
+- **A command typed at a plain terminal** has an ID of its own, `shell:` and the number of its process, so
+  a person's next command is another caller. At a terminal, name the work item and add the option.
+- **A caller with no thread ID** is nobody's owner and is refused on an item that has one. Only code that
+  builds a caller by hand has none.
+- **A work item with no stored owner** is open to any caller.
+
+### A closed work item
+
+`harness work submit` and `harness work verify WORK_ID` are for open work. On a closed item they end with
+`work_item_closed` before anything runs or is sent, for every caller. To work on it again, reopen it:
+`harness work start --ticket KEY`.
+
+The pending create of a closed item is still its owner's: `harness work start --work` asks for the owner or
+the option there too. The commands that close an item, change its contract or record proof for it
+(`work land`, `work done`, `work spec`, `work prove`) accept another thread on a closed item without the
+option, as earlier builds do.
+
 ## Two builds side by side
 
 A pending create with no type-specific values is written exactly as older builds write it, and any build

@@ -1192,7 +1192,19 @@ def _resolve_active_item(
     work_id: str = "",
     *,
     allow_cross_thread: bool = False,
+    closed_items_too: bool = False,
 ) -> dict[str, Any]:
+    """The work item a command acts on, and the one place that says whether this caller may.
+
+    A named item with an owner is for its owner, or for a caller who passes the override. An owner is
+    known under every ID recorded for it, not only the stored thread. A caller with no thread ID is
+    nobody's owner.
+
+    One state is kept as the installed build has it: a closed item is open to another thread. The command
+    that completes a pending create asks for the owner there too (`closed_items_too`); the commands that
+    close an item, change its contract or record proof for it do not yet, because that is the road from
+    landed to done and its callers have no way to pass ownership on.
+    """
     if work_id.strip():
         key = work_id.strip()
         row = conn.execute(
@@ -1201,11 +1213,16 @@ def _resolve_active_item(
         ).fetchone()
         if row is not None and not allow_cross_thread:
             owner_thread = str(row["thread_id"]).strip()
-            if (
-                owner_thread
-                and actor.thread_id
-                and not radar.owns_thread(actor, owner_thread)
-                and str(row["status"]) not in _TERMINAL_STATUSES
+            open_to_all = (
+                not closed_items_too and str(row["status"]) in _TERMINAL_STATUSES
+            )
+            if owner_thread and (
+                not actor.thread_id.strip()
+                or not (
+                    open_to_all
+                    or radar.owns_thread(actor, owner_thread)
+                    or _caller_owns(conn, str(row["id"]), actor)
+                )
             ):
                 raise HarnessError(
                     "work_item_thread_mismatch",
@@ -1228,6 +1245,42 @@ def _resolve_active_item(
             },
         )
     return _row_to_item(row)
+
+
+def _record_override(
+    conn: sqlite3.Connection,
+    work_id: str,
+    actor: radar.Actor,
+    command: str,
+    passed: bool,
+    ts: int,
+) -> None:
+    """Leave a record on the item when a command changed it under the override: which command, and who.
+
+    Called in the command's own write. Only a caller who is not one of the item's owners used the
+    override; an owner who passes the option, as a lead's tooling always does, leaves no record. One read
+    to decide and one row, and only when the option was passed.
+    """
+    if not passed or _caller_owns(conn, work_id, actor):
+        return
+    conn.execute(
+        "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, 'cross_thread', ?, ?, ?)",
+        (
+            work_id,
+            f"{command} under the cross-thread override",
+            json.dumps({"command": command, "by": actor.thread_id}),
+            ts,
+        ),
+    )
+
+
+def _refuse_closed(item: Mapping[str, Any]) -> None:
+    """A hand-in and a verification are for open work: at a closed item they end before anything runs."""
+    if str(item["status"]) in _TERMINAL_STATUSES:
+        raise HarnessError(
+            "work_item_closed",
+            detail={"work_id": str(item["id"]), "status": str(item["status"])},
+        )
 
 
 def _match_transition(
@@ -1922,6 +1975,7 @@ def complete_pending_create(
             clean_id,
             allow_cross_thread=allow_cross_thread
             or _caller_owns(ro_conn, clean_id, actor),
+            closed_items_too=True,
         )
         saved_col_ws = _read_meta(ro_conn).get("colophon_workspace_id", "")
     clean_id = str(found["id"])
@@ -1951,7 +2005,11 @@ def complete_pending_create(
         assert conn is not None
         owned = _caller_owns(conn, clean_id, actor)
         item = _resolve_active_item(
-            conn, actor, clean_id, allow_cross_thread=allow_cross_thread or owned
+            conn,
+            actor,
+            clean_id,
+            allow_cross_thread=allow_cross_thread or owned,
+            closed_items_too=True,
         )
         if item["colophon_key"]:
             raise HarnessError("work_item_has_ticket")
@@ -2009,6 +2067,7 @@ def complete_pending_create(
                 (_ops_json(pending), ts, clean_id),
             )
             action = "new_key" if new_ticket else "updated"
+        _record_override(conn, clean_id, actor, "start --work", allow_cross_thread, ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
             (
@@ -2172,6 +2231,7 @@ def verify_work(
     run_tests: bool = True,
     fix_format: bool = False,
     use_cache: bool = True,
+    allow_cross_thread: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
     """Run Tree-SHA verified checks and attach the verification receipt to the active work item."""
@@ -2181,11 +2241,15 @@ def verify_work(
     with open_db(config, ws, write=False) as conn:
         if conn is not None:
             try:
-                item = _resolve_active_item(conn, actor, work_id)
+                item = _resolve_active_item(
+                    conn, actor, work_id, allow_cross_thread=allow_cross_thread
+                )
             except HarnessError:
                 if work_id.strip():
                     raise
                 item = None
+    if item is not None:
+        _refuse_closed(item)
 
     target_paths: list[str] = list(raw_paths)
     if not target_paths and item is not None:
@@ -2218,6 +2282,7 @@ def verify_work(
                 ),
             )
             _note_producer(conn, item["id"], "verifier", source=rep.get("receipt"))
+            _record_override(conn, item["id"], actor, "verify", allow_cross_thread, ts)
             conn.execute(
                 "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
                 (
@@ -2264,6 +2329,7 @@ def verify_work(
                             candidate_sha=str(rep.get("tree_sha") or ""),
                             ok=bool(rep["ok"]),
                             note="auto-attached by harness work verify",
+                            allow_cross_thread=allow_cross_thread,
                             now=ts,
                         )
                         auto_proof_attempts.append(att)
@@ -2369,6 +2435,7 @@ def submit_work(
         item = _resolve_active_item(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
+    _refuse_closed(item)
 
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
     # Reject author-supplied review flags loudly instead of silently ignoring or self-certifying!
@@ -2582,6 +2649,7 @@ def submit_work(
         _note_producer(
             conn, item["id"], "submitter", actor=actor, model=model, seen_at=ts
         )
+        _record_override(conn, item["id"], actor, "submit", allow_cross_thread, ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -2988,6 +3056,14 @@ def land_work(
                 ts,
                 item["id"],
             ),
+        )
+        _record_override(
+            conn,
+            item["id"],
+            actor,
+            "done" if target_status == "done" else "land",
+            allow_cross_thread,
+            ts,
         )
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
@@ -4194,6 +4270,7 @@ def define_contract(
             (next_gen, ts, wid),
         )
         _note_producer(conn, wid, "contract", actor=actor, model=model, seen_at=ts)
+        _record_override(conn, wid, actor, "spec", allow_cross_thread, ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -4664,6 +4741,7 @@ def record_proof_attempt(
             )
         # Attaching evidence is taking part, whoever made the evidence.
         _note_producer(conn, wid, "prover", actor=actor, model=model, seen_at=ts)
+        _record_override(conn, wid, actor, "prove", allow_cross_thread, ts)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )

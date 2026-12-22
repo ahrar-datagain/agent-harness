@@ -43,7 +43,7 @@ options = { thought_level = "xhigh" }
 ]
 "packages/harness-core/src/harness_core/work.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_work_ticket_reasons.py",
-  "tests/test_work_ticket_fields.py",
+  "tests/test_work_ticket_fields.py", "tests/test_work_item_owners.py",
 ]
 "packages/harness-core/src/harness_core/colophon_tickets.py" = [
   "tests/test_work_ticket_reasons.py", "tests/test_work_ticket_fields.py",
@@ -69,6 +69,7 @@ options = { thought_level = "xhigh" }
 ]
 "packages/harness-cli/src/harness_cli/workflow.py" = [
   "tests/test_landing_environments.py", "tests/test_harness_v3.py", "tests/test_harness_v33.py",
+  "tests/test_work_item_owners.py",
 ]
 "packages/harness-core/src/harness_core/context_pack.py" = [
   "tests/test_handoff_intervals.py", "tests/test_harness_v33.py",

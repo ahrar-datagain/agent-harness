@@ -8,7 +8,7 @@ import shlex
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import (
     colophon_tickets,
@@ -1270,8 +1270,66 @@ def _print_ticket_warnings(res: dict[str, Any]) -> None:
         )
 
 
+# The work actions that act on a named item and take `--allow-cross-thread`.
+_OVERRIDE_ACTIONS: Final = (
+    "start",
+    "verify",
+    "submit",
+    "spec",
+    "prove",
+    "waive",
+    "land",
+    "done",
+)
+
+
+def _override_command(argv: Sequence[str], work_id: str) -> str:
+    """The command that repeats a refused work action under the override: its action and its item only.
+
+    Nothing else that was typed is repeated. A command line can hold a person's address or private text,
+    and a refusal is not the place to show it again.
+    """
+    action = next((arg for arg in argv if arg in _OVERRIDE_ACTIONS), "")
+    if not action or not work_id:
+        return ""
+    named = f"--work {work_id}" if action == "start" else work_id
+    return f"harness work {action} {named} --allow-cross-thread"
+
+
 @private_list.with_report
 def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
+    """`harness work`. A refusal because the item is another thread's says how to go on, for every action."""
+    try:
+        return _run_work(scan, argv)
+    except HarnessError as exc:
+        if exc.code != "work_item_thread_mismatch":
+            raise
+        command = _override_command(argv, str(exc.detail.get("work_id", "")))
+        hint = (
+            "This work item belongs to another thread. To act on it on purpose, "
+            "run the same command with --allow-cross-thread."
+        )
+        if "--json" in argv:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "code": exc.code,
+                        "hint": hint,
+                        "command": command,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(hint)
+            if command:
+                print(f"  {command}")
+                print("  Keep the other options of the command you ran.")
+        raise
+
+
+def _run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace", dest="sub_workspace", type=Path, default=None
@@ -1365,6 +1423,11 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     ver_p.add_argument("--no-tests", action="store_true")
     ver_p.add_argument("--no-cache", action="store_true")
     ver_p.add_argument("--fix", action="store_true")
+    ver_p.add_argument(
+        "--allow-cross-thread",
+        action="store_true",
+        help="Verify a named work item that another thread owns, on purpose.",
+    )
 
     subm_p = sub.add_parser(
         "submit",
@@ -1749,15 +1812,25 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 "This work item belongs to another thread. To change it on purpose, "
                 "run the same command with --allow-cross-thread."
             )
+            command = _override_command(["start"], str(exc.detail.get("work_id", "")))
             if as_json:
                 print(
                     json.dumps(
-                        {"ok": False, "action": action, "code": exc.code, "hint": hint},
+                        {
+                            "ok": False,
+                            "action": action,
+                            "code": exc.code,
+                            "hint": hint,
+                            "command": command,
+                        },
                         indent=2,
                     )
                 )
             else:
                 print(f"{exc}. {hint}")
+                if command:
+                    print(f"  {command}")
+                    print("  Keep the other options of the command you ran.")
             return 1
         if as_json:
             print(json.dumps(res, indent=2))
@@ -1840,6 +1913,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             run_tests=not opts.no_tests,
             fix_format=opts.fix,
             use_cache=not opts.no_cache,
+            allow_cross_thread=opts.allow_cross_thread,
         )
         watchdog.command_result(config, ws, actor, "work " + action, res)
         if as_json:
