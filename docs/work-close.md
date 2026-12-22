@@ -41,6 +41,11 @@ lies and where it leads, for the close and for the paths a review was given.
   item, and the one that shows what the item still needs. A landing without `--work` never looks at an
   item. To land an item one repository at a time, give `--work` to the last landing only.
 
+**A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
+as one of the item's parties. A pass that was not given an added file clears nothing for it. An item
+without a contract is handed in without that decision, unless a flag asks for it: a rejection that
+stands is then named at the close, which always decides.
+
 The commit that names each of those trees is the landed commit, or the commit checked out in a
 repository with nothing uncommitted. A repository with uncommitted changes has a tree and no
 commit.

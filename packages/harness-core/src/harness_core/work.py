@@ -3222,6 +3222,7 @@ def submit_work(
             require_walkthrough=require_walkthrough,
             require_evaluator=require_evaluator,
             before_deployment=True,
+            handing_in=all_scope_paths,
             allow_cross_thread=allow_cross_thread,
             now=ts,
         )
@@ -4612,7 +4613,9 @@ def approver_remedy(error: HarnessError) -> str:
     ).strip()
 
 
-def _item_parties(conn: sqlite3.Connection, wid: str) -> list[sqlite3.Row]:
+def _item_parties(
+    conn: sqlite3.Connection, wid: str, submitter: radar.Actor | None = None
+) -> list[sqlite3.Row]:
     """Everyone with a hand in the item: each ID recorded for it, its role, and what it saved about itself.
 
     A party is every ID recorded for it on this item. Where producers were recorded
@@ -4620,8 +4623,24 @@ def _item_parties(conn: sqlite3.Connection, wid: str) -> list[sqlite3.Row]:
     count too, with the host the owner's row names and no model: for an item from
     before producer rows that is all that can be known. One read, inside the caller's
     transaction, however many IDs there are. A row can come back twice (a thread that
-    wrote two contracts): every reader takes the rows as a set.
+    wrote two contracts): every reader takes the rows as a set. `submitter` is who is
+    handing the item in now, and is recorded for it once that is taken.
     """
+    joins = (
+        " UNION ALL SELECT value, 'submitter', ?2, ?3, ?4, '[]' FROM json_each(?5)"
+        if submitter is not None
+        else ""
+    )
+    named = (
+        (
+            submitter.provider,
+            _author_model(),
+            submitter.thread_id,
+            json.dumps(sorted(radar.actor_ids(submitter))),
+        )
+        if submitter is not None
+        else ()
+    )
     columns = {
         str(r["name"]) for r in conn.execute("PRAGMA table_info(work_producers)")
     }
@@ -4643,8 +4662,8 @@ def _item_parties(conn: sqlite3.Connection, wid: str) -> list[sqlite3.Row]:
                    '' AS model, '' AS actor_thread, '[]' AS seen_json
               FROM work_contracts WHERE work_id=?1
             UNION ALL SELECT w.thread_id, 'owner', w.provider, '', '', '[]'
-              FROM work_items w WHERE w.id=?1{recorded}""",
-        (wid,),
+              FROM work_items w WHERE w.id=?1{recorded}{joins}""",
+        (wid, *named),
     ).fetchall()
 
 
@@ -6586,6 +6605,7 @@ def evaluate_completion_decision(
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
     before_deployment: bool = False,
+    handing_in: Sequence[str] | None = None,
     closing: bool = False,
     unverified_close: bool = False,
     on_screen: bool = False,
@@ -6627,7 +6647,8 @@ def evaluate_completion_decision(
     an item that is closed by then name the commands a closed item takes.
 
     `item_version` is the version of the item that was judged, for a caller that writes
-    on the strength of it.
+    on the strength of it. `handing_in` are the files the item will have once `actor`
+    has handed it in: it is judged with those, and with `actor` as one of its parties.
     `on_screen` says that the caller prints the decision to the person who ran the
     command and puts it nowhere else. Only then does the decision carry the members
     named in `FOR_THE_SCREEN`. For every other caller they are there and empty.
@@ -6665,6 +6686,8 @@ def evaluate_completion_decision(
         item = _resolve_active_item(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
+        if handing_in is not None:
+            item["files"] = list(handing_in)
         wid = str(item["id"])
         gen = int(item.get("active_contract_gen", 0))
         criteria_rows: list[Any] = (
@@ -6687,7 +6710,7 @@ def evaluate_completion_decision(
             if gen > 0
             else {}
         )
-        parties = _item_parties(conn, wid)
+        parties = _item_parties(conn, wid, actor if handing_in is not None else None)
         latest_attempts, active_waivers, waivers_aside = _current_proof(
             conn, wid, gen, ts, _hands(parties)
         )

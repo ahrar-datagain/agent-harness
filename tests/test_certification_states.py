@@ -4329,6 +4329,47 @@ def test_a_hand_in_judges_what_its_folder_has_and_says_what_is_left_for_the_clos
     )
 
 
+@pytest.mark.parametrize("what", ["a file more", "the reviewer's own hand-in"])
+def test_a_hand_in_is_judged_as_the_item_it_will_leave(
+    cfg: paths.HarnessPaths, group: Path, what: str
+) -> None:
+    now = int(time.time())
+    wid = _by_hand(cfg, group, TARGET, now)
+    _review(cfg, group, TARGET, now + 1, verdict="fail")
+    _review(cfg, group, TARGET, now + 2)
+    assert _decide(cfg, group, wid, now + 3)["ok"]
+    # The pass was given one file, by somebody who had no hand in the item.
+    more = [*TARGET, "api/a"] if what == "a file more" else TARGET
+    who = WRITER if what == "a file more" else EVALUATOR
+    radar.release_paths(cfg, group, WRITER.thread_id, None)
+
+    def hand_in(at: int) -> dict[str, Any]:
+        return work.submit_work(
+            cfg,
+            group,
+            who,
+            work_id=wid,
+            raw_paths=more,
+            allow_cross_thread=who is EVALUATOR,
+            now=at,
+        )
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    before = item()
+    refused = hand_in(now + 4)
+    assert not refused["ok"]
+    assert "evaluation_rejected" in refused["decision"]["reasons"][0]
+    assert item() == before
+    # A pass that covers what is handed in, by a third party, is what it takes.
+    judge = radar.Actor("another-evaluator", "claude", True)
+    _review(cfg, group, more, now + 5, reviewer=judge)
+    if who is WRITER:
+        assert hand_in(now + 6)["ok"] and item()["files"] == sorted(more)
+        assert _decide(cfg, group, wid, now + 7)["ok"]
+
+
 def test_a_link_is_judged_where_it_lies_and_where_it_leads(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
