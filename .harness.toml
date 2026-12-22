@@ -245,7 +245,10 @@ effort = "xhigh"
 ]
 
 # Shared and nested tests without an adjacent source name.
-".harness.toml" = ["packages/harness-core/tests/test_verify_policy.py"]
+".harness.toml" = [
+  "packages/harness-core/tests/memory/test_mappings.py",
+  "packages/harness-core/tests/test_verify_policy.py",
+]
 ".github/workflows/ci.yml" = ["tests/test_ci_workflow.py"]
 "benchmarks/coding.py" = ["tests/test_role_benchmark.py"]
 "benchmarks/roles.py" = ["tests/test_role_benchmark.py"]
@@ -338,6 +341,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/checks/watch.py" = ["packages/harness-core/tests/checks/test_watch.py"]
 "packages/harness-core/src/harness_core/coordination/board.py" = ["packages/harness-core/tests/test_open_review.py"]
 "packages/harness-core/src/harness_core/coordination/continuity.py" = ["packages/harness-cli/tests/test_continuity_and_conflict.py"]
+"packages/harness-core/src/harness_core/coordination/delivery.py" = ["packages/harness-core/tests/test_notice_priority.py"]
 "packages/harness-core/src/harness_core/coordination/engine.py" = [
   "packages/harness-cli/tests/test_project_threads.py",
   "packages/harness-core/tests/test_team_pins.py",
@@ -346,6 +350,7 @@ effort = "xhigh"
   "packages/harness-core/tests/test_coordination.py",
   "packages/harness-core/tests/test_team_pins.py",
 ]
+"packages/harness-core/src/harness_core/coordination/updates.py" = ["packages/harness-core/tests/test_notice_priority.py"]
 "packages/harness-core/src/harness_core/coordination/view.py" = [
   "packages/harness-core/tests/test_coordination_cost.py",
   "packages/harness-core/tests/test_coordination_traversal.py",
