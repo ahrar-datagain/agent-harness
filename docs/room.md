@@ -129,6 +129,11 @@ if every test found has exactly one result and the command left the content as i
 was. Otherwise the outcome is `incomplete`. `--report` has the counts, the names
 that did not pass, and a digest of all names and results.
 
+A run spread over several processes by `pytest-xdist` always ends as
+`incomplete`: its main process sees the results, but not which tests were found.
+Add `-n 0` at the end of the command, which also undoes an `-n` in the project's
+settings. For more speed, start several runs, each with its own test files.
+
 **When the connection drops, the run ends.** Its answer is `lost`, or
 `not_started` if the command cannot have run yet. `lost` is neither passed nor
 failed: ask again. Nothing is repeated on its own. `harness machines` shows how
