@@ -14,22 +14,19 @@ high_risk_paths = [
 ]
 
 [[review.allowed_models]]
-provider = "claude"
 providerInstanceId = "claudeAgent"
-model = "claude-fable-5-2"
-options = { effort = "xhigh" }
+line = "claude-opus"
+effort = "xhigh"
 
 [[review.allowed_models]]
-provider = "codex"
 providerInstanceId = "codex"
-model = "gpt-6.3-astra"
-options = { reasoningEffort = "xhigh" }
+line = "gpt-astra"
+effort = "xhigh"
 
 [[review.allowed_models]]
-provider = "antigravity"
 providerInstanceId = "antigravity"
-model = "gemini-4-neon"
-options = { thought_level = "xhigh" }
+line = "gemini-neon"
+effort = "xhigh"
 
 [verify.mappings]
 "packages/harness-core/src/harness_core/land.py" = [
