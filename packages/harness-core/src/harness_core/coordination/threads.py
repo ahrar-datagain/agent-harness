@@ -83,6 +83,7 @@ def busy(v: View) -> bool:
 
 
 def guidance(v: View) -> str:
+    """Routing advice is independent of the optional lead workload check."""
     pending = v.db.execute("""SELECT 1 FROM effects INDEXED BY effect_state
         WHERE state='pending' AND kind='launch' LIMIT 1""").fetchone()
     return (
@@ -91,7 +92,6 @@ def guidance(v: View) -> str:
             if pending
             else ""
         )
-        + ("You already own active work. " if busy(v) else "")
         + "Answer questions directly. Continue or correct the affected task. For distinct authorized outcomes, "
         "check harness team roster, reuse active owners or plan linked tasks with disjoint claims. "
         "Run harness team split and its native T3 call in this turn. Verify joins. "

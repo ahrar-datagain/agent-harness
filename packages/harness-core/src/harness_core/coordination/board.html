@@ -650,7 +650,7 @@
       if (!getComputedStyle(document.documentElement).getPropertyValue("--foreground"))
         document.documentElement.classList.add("standalone");
       const $ = (id) => document.getElementById(id);
-      const { state: p, steps } = JSON.parse($("payload").textContent);
+      const { state: p, steps, closed } = JSON.parse($("payload").textContent);
       const tasks = p.tasks,
         byId = new Map(tasks.map((t) => [t.id, t])),
         downstream = new Map(),
@@ -668,7 +668,7 @@
       const workload = new Map(),
         waits = new Map(tasks.map((t) => [t.id, new Set(t.waiting)]));
       for (const t of tasks)
-        if (t.owner && !["cancelled", "scheduled", "verified"].includes(t.status))
+        if (t.owner && !closed.includes(t.status))
           group(workload, t.owner, t);
       const words = (x) => x.replaceAll("_", " "),
         who = (x, label) =>
@@ -829,7 +829,7 @@
         return t.waiting.length > 4 ? t.waiting.length + " prerequisites" : t.waiting.join(", ");
       }
       function phase(t) {
-        if (["verified", "cancelled"].includes(t.status)) return "Closed";
+        if (closed.includes(t.status)) return "Closed";
         if (
           t.overdue ||
           t.no_recent_evidence ||

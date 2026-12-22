@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from importlib.resources import files
 
+from . import focus
 from .store import Doc, canonical
 
 STEPS = {
@@ -65,7 +66,7 @@ def text(state: Doc) -> str:
 
 def html(state: Doc) -> str:
     data = (
-        canonical({"state": state, "steps": STEPS})
+        canonical({"state": state, "steps": STEPS, "closed": focus.CLOSED})
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")

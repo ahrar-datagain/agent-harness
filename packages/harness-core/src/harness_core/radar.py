@@ -40,9 +40,19 @@ DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
 DEFAULT_SCRATCH_CACHE_SECONDS: Final = 600
-SESSION_DEFERRED: Final = (
-    "Session summary not computed within the read budget. "
-    "Run harness brief for the full count or harness team catch-up for your assignments."
+_BUDGET_SETTING: Final = "Adjust with harness radar config --session-step-budget N."
+TEAM_DEFERRED: Final = (
+    "Team board: open count not computed within the read budget. "
+    "Run harness brief for the full count or harness team catch-up for your assignments. "
+    + _BUDGET_SETTING
+)
+TASKS_DEFERRED: Final = (
+    "Tasks: open count not computed within the read budget. Run harness task list. "
+    + _BUDGET_SETTING
+)
+NOTICE_DEFERRED: Final = (
+    "Some team updates were not computed within the read budget. "
+    "Run harness team catch-up for your assignments. " + _BUDGET_SETTING
 )
 _MAX_SCRATCH_ENTRIES: Final = 2000
 _MAX_WHISPER_BYTES: Final = 512 * 1024
@@ -1102,7 +1112,7 @@ def _read_team_context(
     except FileNotFoundError:
         return None
     from harness_core.coordination import focus
-    from harness_core.coordination.store import Store
+    from harness_core.coordination.store import Store, check_layout
     from harness_core.coordination.view import View
 
     with (
@@ -1115,6 +1125,7 @@ def _read_team_context(
         conn.execute("BEGIN")
         if conn.execute("SELECT 1 FROM project WHERE singleton=1").fetchone() is None:
             return None
+        check_layout(conn)
         # A workspace aggregate, without assuming the session has a team role.
         view = View(Store(config, canonical_workspace(workspace)), conn, "")
         proj = view.meta
@@ -1150,29 +1161,40 @@ def session_limit(config: paths.HarnessPaths, workspace: Path) -> int:
 
 
 def _task_summaries(
-    config: paths.HarnessPaths, workspace: Path
-) -> tuple[dict[str, Any] | None, str | None, dict[str, Any] | None]:
+    config: paths.HarnessPaths, workspace: Path, limit: int | None
+) -> dict[str, Any]:
+    """Keep independent readers and their warnings when one exceeds its allowance."""
     from harness_core import tasks
 
-    error = None
+    data: dict[str, Any] = {"team": None, "tasks": None}
     try:
-        team = _read_team_context(config, workspace)
+        with read_budget.scope(limit) if limit is not None else nullcontext():
+            data["team"] = _read_team_context(config, workspace)
     except read_budget.Deferred:
-        raise
+        data["team_deferred"] = True
     except Exception:
         # Never pass ledger contents or exception text to hooks.
-        team = None
-        error = "open_count_unavailable"
-    return team, error, tasks.read_summary(config, workspace)
+        data["team_error"] = "open_count_unavailable"
+    try:
+        with read_budget.scope(limit) if limit is not None else nullcontext():
+            data["tasks"] = tasks.read_summary(config, workspace)
+    except read_budget.Deferred:
+        data["tasks_deferred"] = True
+    return data
 
 
-def measure_session(config: paths.HarnessPaths, workspace: Path) -> read_budget.Budget:
-    """Re-run only the metered reads on request, without storing a sample."""
-    with read_budget.scope(session_limit(config, workspace), counting=True) as meter:
-        _, error, _ = _task_summaries(config, workspace)
-        if error:
-            raise HarnessError(error)
-    return meter
+def measure_session(
+    config: paths.HarnessPaths, workspace: Path
+) -> tuple[read_budget.Budget, read_budget.Budget]:
+    """Re-run each independently metered reader without storing a sample."""
+    from harness_core import tasks
+
+    limit = session_limit(config, workspace)
+    with read_budget.scope(limit, counting=True) as team:
+        _read_team_context(config, workspace)
+    with read_budget.scope(limit, counting=True) as legacy:
+        tasks.read_summary(config, workspace)
+    return team, legacy
 
 
 def _all_repo_statuses(
@@ -1398,8 +1420,9 @@ def snapshot(
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
 
-    with read_budget.scope(cfg["session_step_budget"]) if advisory else nullcontext():
-        team, team_error, task_summary = _task_summaries(config, ws)
+    summaries = _task_summaries(
+        config, ws, cfg["session_step_budget"] if advisory else None
+    )
     work_summary = work_mod.read_summary(config, ws)
     contract_pointer = work_mod.read_recovery_pointer(
         config, ws, thread_id=self_thread or ""
@@ -1474,9 +1497,7 @@ def snapshot(
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
             for w in scratch
         ],
-        "team": team,
-        **({"team_error": team_error} if team_error else {}),
-        "tasks": task_summary,
+        **summaries,
         "work": work_summary,
         "contract_pointer": contract_pointer,
         "stuck_threads": stuck_threads,
@@ -1611,20 +1632,17 @@ def build_brief(
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Produce a compact (<10 lines) situational brief for session start or handoff."""
-    try:
-        data = snapshot(
-            config,
-            workspace,
-            self_thread=self_thread,
-            include_scratch=True,
-            compare_topics=False,
-            use_scratch_cache=use_scratch_cache,
-            advisory=advisory,
-            shm_root=shm_root,
-            now=now,
-        )
-    except read_budget.Deferred:
-        return SESSION_DEFERRED, {"team": None, "tasks": None}
+    data = snapshot(
+        config,
+        workspace,
+        self_thread=self_thread,
+        include_scratch=True,
+        compare_topics=False,
+        use_scratch_cache=use_scratch_cache,
+        advisory=advisory,
+        shm_root=shm_root,
+        now=now,
+    )
     peers = [t for t in cast(list[dict[str, Any]], data["threads"]) if not t["is_self"]]
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
@@ -1647,6 +1665,10 @@ def build_brief(
     reminders: list[str] = []
     if data.get("team_error"):
         reminders.append("Team board open count unavailable.")
+    if data.get("team_deferred"):
+        reminders.append(TEAM_DEFERRED)
+    if data.get("tasks_deferred"):
+        reminders.append(TASKS_DEFERRED)
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:
@@ -1774,7 +1796,8 @@ def build_brief(
             else ""
         )
         lines.append(
-            f"Tasks: {task_summary['in_progress']} in_progress, {task_summary['ready']} ready{nxt}."
+            f"Tasks: {task_summary['open']} open, {task_summary['ready']} ready{nxt}, "
+            f"{task_summary['in_progress']} in progress."
         )
     if contract_pointer:
         lines.append(
@@ -2699,8 +2722,6 @@ def context(
                 use_scratch_cache=True,
                 advisory=True,
             )
-            if brief_text == SESSION_DEFERRED:
-                return brief_text
             return "\n".join(
                 filter(None, (f"Warning: {warning}" if warning else "", brief_text))
             )

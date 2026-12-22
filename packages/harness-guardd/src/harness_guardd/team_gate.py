@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from harness_core import inbox, read_budget
-from harness_core.coordination import store
+from harness_core.coordination import focus, store
 from harness_core.coordination.store import Doc, Store, digest, require, session
 from harness_core.errors import HarnessError
 
@@ -23,6 +23,7 @@ from . import team_tools
 
 if TYPE_CHECKING:
     from harness_core import paths
+    from harness_core.coordination.view import View
 
 FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
@@ -221,13 +222,13 @@ def _auto_claim(
         # Recheck under writer lock in case another session claimed a path concurrently.
         # Auto-claimed paths expire after AUTO_CLAIM_LEASE_SECONDS of inactivity; explicit claims stay durable.
         for row in db.execute(
-            """SELECT r.name, t.id, t.owner, l.label, rt.thread
+            f"""SELECT r.name, t.id, t.owner, l.label, rt.thread
             FROM resources r
             JOIN tasks t ON t.id = r.task
             LEFT JOIN released rel ON rel.task = t.id
             LEFT JOIN labels l ON l.actor = t.owner
             LEFT JOIN routes rt ON rt.actor = t.owner
-            WHERE t.cancelled = 0 AND t.settled = 0 AND rel.task IS NULL
+            WHERE {focus.may_be_open("t")} AND rel.task IS NULL
               AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
               AND (t.owner IS NULL OR t.owner != ?)""",
             (ts, AUTO_CLAIM_LEASE_SECONDS, who),
@@ -357,13 +358,13 @@ def conflict_check(
                         raise HarnessError("team_" + row["status"])
         # Check actual resource/path conflicts against ALL other active non-expired tasks.
         other_claims = db.execute(
-            """SELECT r.name, t.id, t.owner, l.label, rt.thread
+            f"""SELECT r.name, t.id, t.owner, l.label, rt.thread
             FROM resources r
             JOIN tasks t ON t.id = r.task
             LEFT JOIN released rel ON rel.task = t.id
             LEFT JOIN labels l ON l.actor = t.owner
             LEFT JOIN routes rt ON rt.actor = t.owner
-            WHERE t.cancelled = 0 AND t.settled = 0 AND rel.task IS NULL
+            WHERE {focus.may_be_open("t")} AND rel.task IS NULL
               AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
               AND (t.owner IS NULL OR t.owner != ?)""",
             (ts, AUTO_CLAIM_LEASE_SECONDS, who),
@@ -387,16 +388,16 @@ def conflict_check(
         # when another active participant holds claims in the checkout.
         if child and not relpaths and not external_publish and other_claims:
             has_own_task = db.execute(
-                "SELECT 1 FROM tasks WHERE owner=? AND cancelled=0 AND settled=0 LIMIT 1",
+                f"SELECT 1 FROM tasks t WHERE t.owner=? AND {focus.may_be_open('t')} LIMIT 1",
                 (who,),
             ).fetchone()
             if not has_own_task:
                 raise HarnessError("team_not_assigned")
         if relpaths and not child:
             owned_rows = db.execute(
-                """SELECT r.name, t.id, t.auto_claimed FROM resources r JOIN tasks t ON t.id=r.task
+                f"""SELECT r.name, t.id, t.auto_claimed FROM resources r JOIN tasks t ON t.id=r.task
                 LEFT JOIN released rel ON rel.task=t.id
-                WHERE t.owner=? AND t.cancelled=0 AND t.settled=0 AND rel.task IS NULL
+                WHERE t.owner=? AND {focus.may_be_open("t")} AND rel.task IS NULL
                   AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)""",
                 (who, ts, AUTO_CLAIM_LEASE_SECONDS),
             ).fetchall()
@@ -446,12 +447,17 @@ def _notice_batch(
         apply()
 
 
+class _NoticeDeferred(read_budget.Deferred):
+    """Only complete, authorized sections survive a stopped notice read."""
+
+
 def _notice(
     s: Store,
     who: str,
     event: str,
     *,
     pending: list[Callable[[], None]],
+    greeting: list[str],
     summary: bool = False,
     instance: str,
     guard: bool,
@@ -480,11 +486,7 @@ def _notice(
                 if threads.enabled(v):
                     return MISSING + " " + DIRECT
             return MISSING if event == "SessionStart" else ""
-        task = v.current()
-        row = v.one(task) if task else None
-        if guard:
-            pending.append(lambda: _remember(s, who, row))
-        greeting = [f"Harness lead generation {v.meta['generation']}."]
+        greeting.append(f"Harness lead generation {v.meta['generation']}.")
         route = ""
         if v.lead and guard and not v.frozen and new_turn:
             from harness_core.coordination import threads
@@ -532,6 +534,10 @@ def _notice(
             greeting.append(
                 "System clock moved backward relative to project history; monotonic timestamps preserved without halting work."
             )
+        task = v.current()
+        row = v.one(task) if task else None
+        if guard:
+            pending.append(lambda: _remember(s, who, row))
         if row:
             greeting.append(f"Selected {task} v{row['version']} · {row['status']}.")
             if row["overdue"]:
@@ -611,7 +617,7 @@ def _notice(
         )
         need_write = show or cursor != position or need_route
         if not need_write:
-            return route
+            return _with_workload(v, route)
         if changed:
             greeting.append(f"Current snapshot at position {position}.")
             delta = updates.format_delta(v, who, cursor, position)
@@ -734,6 +740,10 @@ def _notice(
                     "The full brief exceeds the inline budget. Read harness team brief before acting."
                 )
         now_clock = v.effective_now
+        if route:
+            route_index = greeting.index(route)
+            route = _with_workload(v, route)
+            greeting[route_index] = route
 
     def advance() -> None:
         with s.open(write=True) as db:
@@ -751,6 +761,16 @@ def _notice(
     if not show:
         return route
     return " ".join(greeting)
+
+
+def _with_workload(v: View, route: str) -> str:
+    # Validate the lead's live passes last. Losing the workload hint must
+    # leave the routing instructions and assignment guidance intact.
+    from harness_core.coordination import threads
+
+    if route and threads.busy(v):
+        return "You already own active work. " + route
+    return route
 
 
 def before(
@@ -869,6 +889,7 @@ def handle(
             ).fetchone():
                 return {}
     if kind != "PreToolUse":
+        greeting: list[str] = []
         try:
             with (
                 _notice_batch(s.config, [s.root])
@@ -880,6 +901,7 @@ def handle(
                     who,
                     kind,
                     pending=batch,
+                    greeting=greeting,
                     summary=policy["context"] == "summary",
                     instance=policy["instance"],
                     guard=mode in ("guard", "conflict"),
@@ -887,11 +909,11 @@ def handle(
                     or (kind == "PreInvocation" and event.get("invocationNum") == 0),
                 )
         except read_budget.Deferred:
-            if pending is not None:
-                raise
             from harness_core import radar
 
-            message = radar.SESSION_DEFERRED
+            message = " ".join([*greeting, radar.NOTICE_DEFERRED])
+            if pending is not None:
+                raise _NoticeDeferred(message) from None
         return inbox.context(kind, acp, message)
     try:
         if team_tools.launch(name):
@@ -934,8 +956,8 @@ def handle(
                     if updates.peer(v, target) or (
                         mode == "conflict"
                         and db.execute(
-                            """SELECT 1 FROM tasks WHERE (owner=:target OR reviewer=:target)
-                            AND cancelled=0 AND settled=0
+                            f"""SELECT 1 FROM tasks t WHERE (owner=:target OR reviewer=:target)
+                            AND {focus.may_be_open("t")}
                             AND NOT EXISTS(SELECT 1 FROM retired WHERE actor=:target)
                             UNION ALL SELECT 1 WHERE :target=:lead""",
                             {"target": target, "lead": v.meta["lead"]},
@@ -1008,6 +1030,7 @@ def _dispatch_main(provider: str, kind: str) -> None:
     matched_guard = False
     matched_conflict = False
     data: Doc = {}
+    contexts: list[str] = []
     try:
         from harness_core import files, paths
 
@@ -1083,7 +1106,6 @@ def _dispatch_main(provider: str, kind: str) -> None:
                     return
             print("{}")
             return
-        contexts: list[str] = []
         with _notice_batch(conf, (root for root, _ in matched)) as pending:
             for root, policy in matched:
                 res = handle(
@@ -1101,10 +1123,9 @@ def _dispatch_main(provider: str, kind: str) -> None:
                     if msg:
                         contexts.append(msg)
         inbox.emit("team", data, inbox.context(kind, acp, "\n".join(contexts)))
-    except read_budget.Deferred:
-        from harness_core import radar
-
-        inbox.emit("team", data, inbox.context(kind, acp, radar.SESSION_DEFERRED))
+    except _NoticeDeferred as exc:
+        contexts.append(str(exc))
+        inbox.emit("team", data, inbox.context(kind, acp, "\n".join(contexts)))
     except Exception as exc:
         # Never deny unrelated workspaces or notify-mode policies.
         # In conflict mode, fail open with a stderr diagnostic instead of bricking edits.

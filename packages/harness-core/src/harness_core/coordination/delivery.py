@@ -180,7 +180,8 @@ def _ready(
         v = View(store, db, who, operator=operator)
         v.allowed()
         require(v.meta["delivery"] and v.meta["host_project"], "delivery_disabled")
-        pos = prepare_outbox(v, limit)
+        reopened: dict[str, tuple[int, str]] = {}
+        pos = prepare_outbox(v, limit, reopened=reopened)
         backoff_clause = (
             "AND (b.status='ready' OR b.next_retry_at<=?)" if respect_backoff else ""
         )
@@ -210,7 +211,12 @@ def _ready(
                 [(e["actor"], e["announced"], e["upto"]) for e in items],
             )
         for entry in items:
-            entry["text"] = deltas.get(entry["actor"]) or NOTICE
+            actor = entry["actor"]
+            entry["text"] = deltas.get(actor) or NOTICE
+            entry["cut"] = rv.meta["updated"]
+            if actor in reopened and entry["cut"] == v.meta["updated"]:
+                version, task = reopened[actor]
+                entry["text"] += f" Recheck {task} v{version}."
     return host_project, items, pos
 
 
@@ -218,7 +224,7 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc],
     """Reserve one page after the preflight. A new revocation wins the race."""
     with store.open(write=True) as db:
         state = db.execute(
-            "SELECT delivery,host_project,last_clock FROM project"
+            "SELECT delivery,host_project,last_clock,updated FROM project"
         ).fetchone()
         if not state["delivery"] or state["host_project"] != project:
             return [], 0
@@ -249,6 +255,11 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc],
         )
         saved = {r["actor"]: r["status"] for r in rows}
         active = [r for r in entries if saved.get(r["actor"]) == "uncertain"]
+        # A recipient may still be a member through a different assignment
+        # after inspection. Never forward text rendered for their old role.
+        for entry in active:
+            if entry["cut"] != state["updated"]:
+                entry["text"] = NOTICE
         return active, len(saved) - len(active)
 
 

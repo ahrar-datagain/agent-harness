@@ -45,7 +45,8 @@ def automatic(store: Store) -> tuple[str, dict[str, Any]]:
 
 def deferred(text: str, data: dict[str, Any]) -> None:
     assert "team_error" not in data and "unavailable" not in text
-    assert "not computed" in text and len(text.splitlines()) == 1
+    assert "Team board: open count not computed" in text
+    assert "harness radar config --session-step-budget" in text
     assert "harness brief" in text and "harness team catch-up" in text
     assert " open," not in text and "stale" not in text
     assert data["team"] is None or data["team"]["open_tasks"] is None
@@ -277,7 +278,7 @@ def test_team_read_budget_ends_before_connections_return(tmp_path: Path) -> None
         assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
 
 
-def test_one_budget_includes_legacy_and_discards_the_earlier_team_answer(
+def test_legacy_budget_preserves_the_earlier_team_answer(
     tmp_path: Path,
 ) -> None:
     store, _ = graph(tmp_path, 1, "chain")
@@ -287,10 +288,14 @@ def test_one_budget_includes_legacy_and_discards_the_earlier_team_answer(
                     VALUES('only',?,1,1)""",
             ("x" * 4096,),
         )
-    measured = radar.measure_session(store.config, store.root)
+    team, measured = radar.measure_session(store.config, store.root)
+    assert team.used < measured.used
     assert measured.fetched_bytes > 4096
     radar.configure(store.config, store.root, session_step_budget=measured.used - 1)
-    deferred(*automatic(store))
+    text, data = automatic(store)
+    assert "(0 open," in text and data["team"]["open_tasks"] == 0
+    assert data["tasks"] is None and "Tasks: open count not computed" in text
+    assert "harness radar config --session-step-budget" in text
     radar.configure(store.config, store.root, session_step_budget=measured.used)
     text, data = automatic(store)
     assert "(0 open," in text and data["tasks"]["ready"] == 1

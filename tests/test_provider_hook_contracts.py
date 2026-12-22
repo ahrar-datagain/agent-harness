@@ -378,7 +378,9 @@ def test_damaged_team_hooks_keep_edits_advisory(
         assert "permissionDecision" not in out
         if damage == "budget" and event == "SessionStart":
             context = out["additionalContext"]
-            assert len(context.splitlines()) == 1 and "not computed" in context
+            assert "Team board: open count not computed" in context
+            assert "Active peer threads" in context
+            assert "harness radar config --session-step-budget" in context
             assert "harness brief" in context and "harness team catch-up" in context
             assert "unavailable" not in context and " open," not in context
         elif event == "SessionStart":
@@ -405,7 +407,7 @@ def test_damaged_team_hooks_keep_edits_advisory(
         notice = json.loads(result.stdout)["hookSpecificOutput"]
         assert "permissionDecision" not in notice
         if damage == "budget":
-            assert notice["additionalContext"] == radar.SESSION_DEFERRED
+            assert radar.NOTICE_DEFERRED in notice["additionalContext"]
             continue
         assert (
             notice["additionalContext"]

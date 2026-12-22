@@ -147,8 +147,9 @@ def test_notice_stop_preserves_selection_and_unread_events(enrolled: Store) -> N
 
 
 @pytest.mark.parametrize("stage", ["busy", "format_delta", "assignments"])
+@pytest.mark.parametrize("kind", ["SessionStart", "UserPromptSubmit"])
 def test_late_notice_stop_cannot_bind_or_acknowledge(
-    enrolled: Store, stage: str
+    enrolled: Store, stage: str, kind: str
 ) -> None:
     from harness_core import read_budget
     from harness_core.coordination import attention, threads
@@ -158,6 +159,14 @@ def test_late_notice_stop_cannot_bind_or_acknowledge(
     engine.refresh(s, LEAD, "only")
     with s.open(write=True) as db:
         db.execute("UPDATE project SET host_project='project'")
+        if stage == "busy":
+            # Force live pass validation. A bare existence probe can finish
+            # inside a single unsampled interval at the end of the notice.
+            db.execute(
+                """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+                SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks""",
+                (actor_for_thread("reviewer"),),
+            )
         instance = db.execute("SELECT instance FROM project").fetchone()[0]
         before = tuple(
             db.execute("SELECT * FROM sessions WHERE actor=?", (LEAD,)).fetchone()
@@ -168,7 +177,7 @@ def test_late_notice_stop_cannot_bind_or_acknowledge(
         "context": "summary",
         "instance": instance,
     }
-    payload: Doc = {"hook_event_name": "SessionStart", "cwd": str(s.root)}
+    payload: Doc = {"hook_event_name": kind, "cwd": str(s.root)}
     module = {"busy": threads, "format_delta": updates, "assignments": attention}[stage]
     original = getattr(module, stage)
 
@@ -182,9 +191,13 @@ def test_late_notice_stop_cannot_bind_or_acknowledge(
         patch.object(threads, "enabled", return_value=True),
         patch.object(module, stage, side_effect=near_limit) as probe,
     ):
-        response = team_gate.handle(s, payload, policy, "claude", "SessionStart")
+        response = team_gate.handle(s, payload, policy, "claude", kind)
     probe.assert_called_once()
-    assert "not computed" in str(response) and "private objective" not in str(response)
+    assert "not computed" in str(response) and "team split" in str(response)
+    assert "harness radar config --session-step-budget" in str(response)
+    if stage == "busy":
+        assert "private objective" in str(response)
+        assert "already own" not in str(response)
     with s.open() as db:
         assert before == tuple(
             db.execute("SELECT * FROM sessions WHERE actor=?", (LEAD,)).fetchone()
@@ -201,7 +214,9 @@ def test_doctor_warns_at_eighty_percent_and_distinguishes_unavailable(
     from harness_core import read_budget
 
     meter = read_budget.Budget(1000, counting=True, steps=700, fetched_bytes=99)
-    with patch.object(radar, "measure_session", return_value=meter):
+    with patch.object(
+        radar, "measure_session", return_value=(read_budget.Budget(1000), meter)
+    ):
         assert (
             onboarding.session_budget_check(enrolled.root, enrolled.config).state
             == "ok"
@@ -278,12 +293,13 @@ def test_overlapping_policies_share_one_allowance_and_never_partially_advance(
             ).fetchone()
         )
     radar.configure(inner.config, inner.root, session_step_budget=10)
-    assert run() == radar.SESSION_DEFERRED
+    assert run() == radar.NOTICE_DEFERRED
     assert meters[0].limit == 10
     radar.configure(inner.config, inner.root, session_step_budget=1_200_000)
     meters.clear()
     stop_in_second = True
-    assert run() == radar.SESSION_DEFERRED
+    partial = run()
+    assert "private objective" in partial and radar.NOTICE_DEFERRED in partial
     assert len(meters) == 2
     with outer.open() as db:
         assert (

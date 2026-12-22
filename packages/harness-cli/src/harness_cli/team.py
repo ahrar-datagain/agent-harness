@@ -80,7 +80,7 @@ HELP = {
 }
 SUGGESTIONS = {
     "graph_cycle": "Prerequisites form a cycle. Ask the lead to check the affected tasks.",
-    "graph_missing": "A prerequisite is missing. Ask the lead to check the affected tasks.",
+    "graph_missing": "A prerequisite or task event is missing. Ask the lead to check the affected tasks.",
     "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
     "not_assigned": "Use team refresh to find your roles. In your own user-started T3 thread, use team take to claim separate work. Never ask the user to relay a task ID.",
     "claim_conflict": "An active task holds a requested resource. Coordinate the overlap with its owner before editing. Unrelated work can continue.",

@@ -376,7 +376,7 @@ def test_task_graph_lifecycle_cycles_brief_stats_and_batched_import(
     brief_text, _ = radar.build_brief(
         cfg, ws, self_thread="worker-a", quiet_if_clean=True
     )
-    assert "Tasks: 0 in_progress, 1 ready (next: t1 [P1]" in brief_text
+    assert "Tasks: 2 open, 1 ready (next: t1 [P1]" in brief_text
 
     # 3. Cannot claim blocked t2; claiming t1 succeeds and claims src/math_util.py in Radar!
     with pytest.raises(HarnessError) as exc_blk:

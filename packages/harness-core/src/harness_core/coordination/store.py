@@ -527,6 +527,14 @@ def _secure(db: sqlite3.Connection, *, enable_wal: bool = False) -> None:
     db.execute("PRAGMA synchronous=NORMAL")
 
 
+def check_layout(db: sqlite3.Connection, *, write: bool = False) -> int:
+    """The preview layout needs a writer upgrade before any read."""
+    version = int(db.execute("PRAGMA user_version").fetchone()[0])
+    require(version in (1, 2, 3, 4, SCHEMA), "state")
+    require(version != 3 or write, "upgrade")
+    return version
+
+
 class Store:
     def __init__(
         self,
@@ -566,10 +574,9 @@ class Store:
             row = db.execute(
                 "SELECT root,instance FROM project WHERE singleton=1"
             ).fetchone()
-            version = db.execute("PRAGMA user_version").fetchone()[0]
+            version = check_layout(db, write=write)
             require(
-                version in (1, 2, 3, 4, SCHEMA)
-                and row
+                row
                 and row["root"] == identity(self.root)
                 and row["instance"] == inbox.read_source(folder / "created").decode(),
                 "state",
@@ -579,7 +586,6 @@ class Store:
             elif version == 2 and write:
                 _upgrade_v3(db)
             elif version == 3:
-                require(write, "upgrade")
                 _upgrade_v4(db, preview=True)
             elif version == 4 and write:
                 _upgrade_v5(db)

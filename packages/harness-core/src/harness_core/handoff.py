@@ -268,8 +268,8 @@ def _tasks(cfg: paths.HarnessPaths, ws: Path) -> list[Row]:
         return [
             dict(row)
             for row in db.execute(
-                """SELECT 'task:'||id AS id, owner_thread AS thread_id,status,title
-               FROM tasks WHERE status IN ('open','in_progress','blocked') ORDER BY id"""
+                f"""SELECT 'task:'||id AS id, owner_thread AS thread_id,status,title
+               FROM ({tasks.open_tasks("id, owner_thread, status, title")}) ORDER BY id"""
             )
         ]
 

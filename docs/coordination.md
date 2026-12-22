@@ -452,6 +452,45 @@ includes the time zone, unresolved work and delivery gaps. An open task
 and an inbox acknowledgement describe different actions. Local hooks
 can restore a current brief even when direct T3 delivery is off.
 
+The board counts a task as open until it is cancelled or its independent
+verification is current. A scheduled review, a hold and a self-report
+still count. A change to a watched input reopens its consumers, including
+those that depend on it through another task. The stored completion mark
+can stay set while a retired input edition makes the task active again.
+The brief, handoff, assignments and deadlines use that same result.
+Claims and delivery consider work that may be open, including retired
+editions, and still check the current role. Access to history alone does
+not qualify someone for a notice.
+
+Automatic summaries have a per-workspace setting, `session_step_budget`.
+The default allowance is 1,200,000 units. Each sampled SQLite step and
+each fetched byte costs one unit. The team count and the separate
+`harness task` summary each get the configured allowance. The optional
+team hook shares one allowance across its matching policies, using the
+smallest applicable setting. At the limit, look for “Team board: open
+count not computed” or the corresponding task or notice message. Other
+workspace warnings remain visible. A stopped notice leaves the inbox
+and hint position alone. Use `harness brief` for the full count or
+`harness team catch-up` for your work. Explicit reads use no such limit.
+
+Use `harness doctor --workspace PATH` to measure current summary costs.
+It warns at 80%. To change the allowance for that workspace, run
+`harness radar config --workspace PATH --session-step-budget N` with a
+positive integer. More distinct decision records can cost much more than
+the same number of tasks sharing one decision. A larger allowance can
+make session starts slower.
+
+“Team board open count unavailable” means a read failed, for example
+because the ledger layout is unsupported. Do not treat it as zero.
+`team_graph_cycle` means prerequisites form a cycle. `team_graph_missing`
+means an input task or required task event is missing. Have the lead
+inspect the affected graph. Only readers with access to the full board
+receive the task identifiers in these errors.
+
+For the separate `harness task` list, every status except `done` counts
+as open. Ready work is the subset awaiting a start with all dependencies
+done. A blocked or in-progress task counts as open without being ready.
+
 For a separate export, redirect `harness team board --html`
 to a new private file outside any repository with a restrictive umask.
 For a human at the terminal, `harness team --operator board --html`
@@ -612,6 +651,10 @@ requested. Do not edit trust records by hand.
   drain fresh changes. For `pending`, reconcile the retained receipts.
   Never busy-loop an unavailable recipient. A committed task update keeps its own success
   receipt even if the notification fails. Check delivery separately.
+  The relay also checks for current invalidations missed at an earlier
+  position, without rewinding the event cursor. During an update an
+  older process can delete an in-flight receipt, so the same task and
+  version may appear twice as a reminder to catch up.
 
 Provider sessions may cache registrations. A successful local mode change
 or removal records the previous pin, so the matching old command can

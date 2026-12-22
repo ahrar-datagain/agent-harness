@@ -145,9 +145,23 @@ def review(db: sqlite3.Connection, name: str, seq: int) -> None:
         )
 
 
+CLOSED = ("verified", "cancelled")
+
+
 def is_open(row: Doc) -> bool:
     """Final board decision, after current evidence, prerequisites and holds."""
-    return row["status"] not in ("verified", "cancelled")
+    return row["status"] not in CLOSED
+
+
+def may_be_open(alias: str) -> str:
+    """Keyed form of active() for claims and notification membership.
+
+    The task's current role is authoritative. A live pin still requires a
+    separate evidence check for the exact board status.
+    """
+    return f"""{alias}.cancelled=0 AND ({alias}.settled=0 OR EXISTS(
+        SELECT 1 FROM watched w CROSS JOIN editions e ON e.epoch=w.epoch
+        WHERE w.task={alias}.id AND e.retired IS NOT NULL))"""
 
 
 def active(

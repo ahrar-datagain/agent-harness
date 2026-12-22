@@ -273,6 +273,17 @@ def get_task(
         return _row_to_dict(row, _load_deps_map(conn))
 
 
+def open_tasks(columns: str) -> str:
+    """All non-done words, including future states. Seek both sides of the
+    done range so a status aggregate need not walk completed history.
+    Columns are fixed projections supplied only by the readers below.
+    """
+    return (
+        f"SELECT {columns} FROM tasks WHERE status < 'done' UNION ALL "
+        f"SELECT {columns} FROM tasks WHERE status > 'done'"
+    )
+
+
 def list_tasks(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -299,7 +310,7 @@ def list_tasks(
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM tasks WHERE status != 'done' "
+                f"SELECT * FROM ({open_tasks('*')}) "
                 "ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 ELSE 2 END, "
                 "priority ASC, created_at ASC"
             ).fetchall()
@@ -749,16 +760,18 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
 
 
 def _summary(conn: sqlite3.Connection) -> dict[str, Any] | None:
-    # SessionStart shows open and in-progress work only. Seek both keys
-    # in tasks_status_prio without grouping every finished task.
     automatic = read_budget.current() is not None
-    where = "WHERE status IN ('open','in_progress')" if automatic else ""
-    counts = {
-        str(r["status"]): int(r["n"])
-        for r in conn.execute(
-            f"SELECT status, COUNT(*) AS n FROM tasks {where} GROUP BY status"
-        )
-    }
+    done = (
+        ""
+        if automatic
+        else ", (SELECT count(*) FROM tasks WHERE status='done') AS done"
+    )
+    counts = conn.execute(
+        f"SELECT count(*) AS total, count(*) FILTER(WHERE status='in_progress') AS ongoing "
+        f"{done} FROM ({open_tasks('status')})"
+    ).fetchone()
+    if not counts["total"]:
+        return None
     next_rows = conn.execute(
         """SELECT t.id, t.title, t.priority FROM tasks t
                WHERE t.status = 'open'
@@ -780,15 +793,11 @@ def _summary(conn: sqlite3.Connection) -> dict[str, Any] | None:
                  )"""
     ).fetchone()
     ready_count = int(ready_count_row[0]) if ready_count_row else 0
-    in_progress = counts.get("in_progress", 0)
-    open_total = counts.get("open", 0)
-    if in_progress == 0 and open_total == 0:
-        return None
     return {
-        "in_progress": in_progress,
-        "open": open_total,
+        "in_progress": counts["ongoing"],
+        "open": counts["total"],
         "ready": ready_count,
-        **({} if automatic else {"done": counts.get("done", 0)}),
+        **({} if automatic else {"done": counts["done"]}),
         "next_ready": [
             {
                 "id": str(r["id"]),

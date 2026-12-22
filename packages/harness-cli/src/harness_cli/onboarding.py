@@ -28,6 +28,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    read_budget,
     selection,
     skills,
     t3_runs,
@@ -564,8 +565,10 @@ def ui_policy_check(workspace: Path) -> Check:
 def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
     code = "workspace.session_budget"
     try:
-        meter = radar.measure_session(config, parity.checked_workspace(workspace))
-    except OSError, sqlite3.Error, HarnessError:
+        team, legacy = radar.measure_session(
+            config, parity.checked_workspace(workspace)
+        )
+    except OSError, sqlite3.Error, HarnessError, ValueError, KeyError:
         return Check(
             "workspace",
             code,
@@ -574,13 +577,19 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
             "Run harness brief to check this workspace.",
             note=True,
         )
-    warning = meter.used * 5 >= meter.limit * 4
+    warning = max(team.used, legacy.used) * 5 >= team.limit * 4
+
+    def usage(meter: read_budget.Budget) -> str:
+        return (
+            f"{meter.steps} sampled SQLite steps and "
+            f"{meter.fetched_bytes} fetched bytes ({meter.used / meter.limit:.2%} of {meter.limit})"
+        )
+
     return Check(
         "workspace",
         code,
         "you" if warning else "ok",
-        f"Automatic task summary uses {meter.steps} sampled SQLite steps and "
-        f"{meter.fetched_bytes} fetched bytes ({meter.used / meter.limit:.2%} of {meter.limit}).",
+        f"Team board uses {usage(team)}. Task list uses {usage(legacy)}.",
         "Review the workload and harness radar config --session-step-budget."
         if warning
         else "",
