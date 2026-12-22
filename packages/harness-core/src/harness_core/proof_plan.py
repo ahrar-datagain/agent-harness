@@ -134,6 +134,8 @@ def record(
     movement: set[str],
     reuse_error: str,
     final: dict[Path, list[verify_plan.Plan]],
+    *,
+    check_deletions: bool,
 ) -> Row:
     """Keep local diagnostics separate from the inputs compared at close."""
     outside: set[str] = set()
@@ -149,7 +151,10 @@ def record(
         if tree is None or any(p.inputs.scope == "plain" for p in batch):
             return {"version": 1, "scope": "plain", "reason": "plain"}
         files = before[repo]
-        selected_targets = [name for name in targets if files[name] is not None]
+        deleted = {name for name in targets if files[name] is None}
+        selected_targets = [
+            name for name in targets if check_deletions or name not in deleted
+        ]
         if batch:
             start, end = batch[0].inputs, final[repo][0].inputs
             outside.update(
@@ -169,6 +174,7 @@ def record(
             policy,
             by_source=choices,
             inventory={name for p in batch for name in p.tests},
+            deleted=deleted,
         )
         batches = [(p.name, p.tests, p.declaration) for p in batch]
         try:
@@ -193,6 +199,7 @@ def record(
                 owner=owner,
                 tree=tree,
                 targets=targets,
+                check_deletions=check_deletions,
                 plan=_plan_key(owner, selected_targets, choices, batches),
                 inputs=sorted(files),
                 content=_digest(files),
@@ -392,7 +399,12 @@ def _check(
         files = inventory[owner, tree]
         # A deletion is an observed absence in the tree. It remains in the
         # input digest, but must not be reintroduced into test selection.
-        targets = [name for name in member["targets"] if name in files]
+        deleted = set(member["targets"]) - files.keys()
+        targets = [
+            name
+            for name in member["targets"]
+            if member.get("check_deletions") or name not in deleted
+        ]
         choices: dict[str, set[str]] = {}
         try:
             selected = verify.select_tests(
@@ -402,6 +414,7 @@ def _check(
                 policy,
                 by_source=choices,
                 inventory=files.keys(),
+                deleted=deleted,
             )
         except HarnessError as exc:
             if exc.code == "workspace_policy_invalid":

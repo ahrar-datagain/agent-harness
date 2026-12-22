@@ -133,21 +133,21 @@ def select_tests(
     *,
     by_source: dict[str, set[str]] | None = None,
     inventory: Container[str] | None = None,
+    deleted: Container[str] = (),
 ) -> Selection:
     """Merge explicit, adjacent and policy-declared tests in the owning checkout."""
     prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
     selected: set[str] = set()
     untested: list[str] = []
+
+    def present(path: str) -> bool:
+        return path in inventory if inventory is not None else (repo / path).is_file()
+
     for source in sources:
         tests = [
             candidate
             for candidate in test_candidates(source)
-            if candidate == source
-            or (
-                candidate in inventory
-                if inventory is not None
-                else (repo / candidate).is_file()
-            )
+            if (candidate == source and source not in deleted) or present(candidate)
         ]
         for test in policy.mappings.get(prefix + source, ()):
             if not test.startswith(prefix):
@@ -155,7 +155,9 @@ def select_tests(
                     "workspace_policy_invalid",
                     detail={"key": "verify.mappings", "reason": "different_repository"},
                 )
-            tests.append(test.removeprefix(prefix))
+            local = test.removeprefix(prefix)
+            if source not in deleted or present(local):
+                tests.append(local)
         if not tests:
             untested.append(prefix + source)
         if by_source is not None:
@@ -243,11 +245,19 @@ def plan_tests(
     policy: verify_policy.VerifyPolicy,
     *,
     by_source: dict[str, set[str]] | None = None,
+    deleted: dict[Path, set[str]] | None = None,
 ) -> tuple[dict[Path, list[verify_plan.Plan]], list[str]]:
-    selections = {
-        repo: select_tests(ws, repo, files, policy, by_source=by_source)
-        for repo, files in grouped.items()
-    }
+    selections: dict[Path, Selection] = {}
+    for repo, files in grouped.items():
+        removed = (deleted or {}).get(repo, set())
+        selections[repo] = select_tests(
+            ws,
+            repo,
+            [*files, *sorted(removed)],
+            policy,
+            by_source=by_source,
+            deleted=removed,
+        )
     plans: dict[Path, list[verify_plan.Plan]] = {}
     for repo, sel in sorted(selections.items()):
         if not sel.python and not sel.node:
@@ -548,7 +558,9 @@ def verify_changed(
     reuse_error = ""
     changed_inputs: set[str] = set()
     if expected and all(s.ok for s in steps):
-        final, _ = plan_tests(ws, grouped, policy)
+        final, _ = plan_tests(
+            ws, grouped, policy, deleted=strict_check.deleted if strict_check else None
+        )
         current = [plan for batch in final.values() for plan in batch]
         if current != expected:
             steps.append(
@@ -636,6 +648,7 @@ def verify_changed(
             changed_inputs,
             reuse_error,
             final,
+            check_deletions=bool(strict_check and strict_check.deleted),
         )
         if tests_executed
         else None,

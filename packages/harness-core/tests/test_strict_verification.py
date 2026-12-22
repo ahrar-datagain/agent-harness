@@ -183,6 +183,8 @@ def test_selected_but_unobserved(
         (repo / "pytest.ini").write_text("[pytest]\naddopts = -k missing_case\n")
     selected = ["service.py", "test_service.py"]
     result = _invoke(capsys, repo, "land-check", "--strict", *selected, expected=3)
+    assert "harness verify --no-tests" in result["steps"][-1]["output"]
+    assert "strict" in result["steps"][-1]["output"]
     assert result["steps"][-1]["status"] == "unverified"
     failures = [
         r for r in result["actionable_failures"] if r["rule"].startswith("strict.")
@@ -571,3 +573,105 @@ def test_removed_target_needs_no_mapping(
         (src / "test_new.py").unlink()
         blocked = _invoke(capsys, repo, "land-check", "--strict", *selected, expected=3)
         assert [f["path"] for f in blocked["actionable_failures"]] == ["src/new.py"]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_strict_rejects_unknown_missing_targets_without_a_receipt(
+    repo: Path, capsys: pytest.CaptureFixture[str], mixed: bool
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "keep.py").write_text("value = 1\n")
+    (repo / "test_keep.py").write_text("def test_keep():\n    pass\n")
+    targets = ["keep.py"] if mixed else []
+    targets.append("kep.py")
+    report = _invoke(capsys, repo, "land-check", "--strict", *targets, expected=3)
+    assert not report["ok"] and not report["receipt"]
+    assert [(r["rule"], r["path"]) for r in report["actionable_failures"]] == [
+        ("strict.missing_target", "kep.py")
+    ]
+    assert "mapping" not in report["actionable_failures"][0]["fix"]
+    _work_item(repo, targets)
+    before = _state()
+    submitted = _invoke(
+        capsys, repo, "work", "submit", "sample", "--strict", expected=3
+    )
+    assert not submitted["comment_posted"] and _state() == before
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_deletion_runs_surviving_mapped_test(
+    repo: Path, capsys: pytest.CaptureFixture[str], explicit: bool
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "sample@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "helper.py").write_text("value = 1\n")
+    (repo / "tests").mkdir()
+    test = "tests/test_contract.py" if explicit else "tests/test_helper.py"
+    if explicit:
+        (repo / ".harness.toml").write_text(
+            '[verify.mappings]\n"helper.py" = ["tests/test_contract.py"]\n'
+        )
+        git(repo, "add", "--", ".harness.toml")
+    (repo / test).write_text(
+        "import helper\n\n\ndef test_contract():\n    assert helper.value == 1\n"
+    )
+    git(repo, "add", "--", "helper.py", test, "pytest.ini")
+    git(repo, "commit", "-qm", "fixture")
+    git(repo, "rm", "-q", "--", "helper.py")
+    result = _invoke(capsys, repo, "land-check", "--strict", "helper.py", expected=3)
+    assert result["steps"][-1]["status"] == "failed"
+    assert "ModuleNotFoundError" in result["steps"][-1]["output"]
+    assert not any(f["rule"] == "strict.no_test" for f in result["actionable_failures"])
+    (repo / test).write_text("def test_contract():\n    pass\n")
+    git(repo, "commit", "-qm", "retire import", "--", test)
+    verified = _invoke(capsys, repo, "land-check", "--strict", "helper.py", expected=0)
+    assert verified["receipt"]["run_tests"]
+    row = receipts.get_receipt(paths.resolve(), repo, verified["receipt"]["receipt_id"])
+    assert (
+        row
+        and verify.proof_refusals(repo, [(row, True)])[(row["receipt_id"], True)] == ""
+    )
+    (repo / test).unlink()
+    result = _invoke(
+        capsys, repo, "land-check", "--strict", "helper.py", test, expected=0
+    )
+    assert not result["receipt"]["run_tests"]
+    assert "deletion" in result["strict_note"].lower()
+
+
+def test_index_only_missing_paths_are_batched_on_unborn_branch(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    git(repo, "init", "-q", "-b", "main")
+    names = [f"source-{n}.py" for n in range(1000)]
+    for name in names:
+        (repo / name).touch()
+    git(repo, "add", "--", *names)
+    for name in names:
+        (repo / name).unlink()
+    start = subprocess.Popen
+    calls: list[int] = []
+
+    def count(args: list[str], *a: Any, **kw: Any) -> subprocess.Popen[Any]:
+        if "ls-files" in args:
+            calls.append(1)
+        return start(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", count)
+    for amount in (1, 1000):
+        calls.clear()
+        report = radar.land_check(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            names[:amount],
+            strict=True,
+            include_reviewer_suggestion=False,
+        )
+        assert report["ok"] and len(report["missing"]) == amount
+        assert calls == [1]
+        assert "deletion" in report["strict_note"].lower()

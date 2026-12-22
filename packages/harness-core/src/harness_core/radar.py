@@ -110,6 +110,7 @@ class RepoStatus:
     is_worktree: bool = False
     upstream_ref: str = ""
     upstream_behind: int = 0
+    unborn: bool = False
 
 
 @dataclass(frozen=True)
@@ -970,6 +971,7 @@ def git_repo_status(
             name=name, path=rp, branch="unknown", dirty=(), is_worktree=is_wt
         )
     branch = "HEAD"
+    unborn = False
     entries: list[DirtyEntry] = []
     tokens = proc.stdout.split(b"\x00")
     i = 0
@@ -982,6 +984,7 @@ def git_repo_status(
         if text.startswith("## "):
             head = text[3:].split("...", 1)[0].strip()
             if head.startswith("No commits yet on "):
+                unborn = True
                 head = head[len("No commits yet on ") :]
             branch = head or "HEAD"
             continue
@@ -1002,6 +1005,7 @@ def git_repo_status(
         branch=branch,
         dirty=tuple(entries),
         is_worktree=is_wt,
+        unborn=unborn,
     )
 
 
@@ -1785,6 +1789,15 @@ def land_check(
         else:
             missing.append(t)
     grouped = verify_mod.group_by_repo(ws, existing)
+    repos = _all_repo_statuses(ws) if strict and missing else None
+    missing_errors: list[dict[str, Any]] = []
+    deleted: dict[Path, set[str]] = {}
+    if repos is not None:
+        from harness_core.strict_verification import classify_missing
+
+        deleted, missing_errors = classify_missing(ws, missing, repos)
+        for repo in deleted:
+            grouped.setdefault(repo, [])
     comparison = verify_mod.compare_paths(
         config,
         ws,
@@ -1803,13 +1816,13 @@ def land_check(
     verify_steps: list[dict[str, Any]] = []
     receipt_hit = False
     coverage = None
-    if (existing or (strict and targets)) and use_receipt and safe_comparison:
+    if (existing or deleted) and not missing_errors and use_receipt and safe_comparison:
         if strict and not collisions:
             from harness_core.strict_verification import StrictCheck
 
-            # Deletions belong to the receipt tree, but only existing paths
-            # participate in test selection, including the new side of a rename.
-            coverage = StrictCheck(config, ws, existing, grouped, submit=submitting)
+            coverage = StrictCheck(
+                config, ws, existing, grouped, deleted=deleted, submit=submitting
+            )
         fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
         review_receipt = receipts_mod.latest_review_receipt(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha
@@ -1879,7 +1892,8 @@ def land_check(
     if review_receipt is not None and not review_receipt.get("cross_provider", True):
         same_provider_warning = receipts_mod.review_standing_note(review_receipt)
 
-    repos = _all_repo_statuses(ws)
+    if repos is None:
+        repos = _all_repo_statuses(ws)
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}
     target_set = set(targets)
     unrelated_dirty = sum(1 for p in dirty_by_path if p not in target_set)
@@ -1958,6 +1972,7 @@ def land_check(
     visual_ok = visual_gate is None or bool(visual_gate.get("ok", True))
     ok = (
         bool(targets)
+        and not missing_errors
         and not collisions
         and safe_comparison
         and strict_ok
@@ -1978,6 +1993,7 @@ def land_check(
     )
     if coverage is not None:
         actionable_failures = coverage.failures + actionable_failures
+    actionable_failures = missing_errors + actionable_failures
     safe_git_add = "git add -- " + " ".join(targets) if targets else ""
     if targets and not (submitting and strict and not ok):
         telemetry.record(
@@ -2019,8 +2035,8 @@ def land_check(
         "steps": verify_steps,
         "strict": strict,
         **(
-            {"strict_note": "no code source among the targets"}
-            if coverage is not None and not coverage.required
+            {"strict_note": coverage.note}
+            if coverage is not None and coverage.note
             else {}
         ),
         "unrelated_dirty_count": unrelated_dirty,

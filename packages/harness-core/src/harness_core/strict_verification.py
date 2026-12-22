@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    parity,
     paths,
     radar,
     receipts,
@@ -16,6 +18,46 @@ from harness_core import (
     verify_policy,
     workspace_policy,
 )
+from harness_core.errors import HarnessError
+
+
+def classify_missing(
+    ws: Path, missing: list[str], repos: list[radar.RepoStatus]
+) -> tuple[dict[Path, set[str]], list[dict[str, Any]]]:
+    """Prove deletions from the index plus HEAD, once per owning checkout."""
+    unborn = {repo.path: repo.unborn for repo in repos}
+    removed: dict[Path, set[str]] = {}
+    failures: list[dict[str, Any]] = []
+    for repo, names in verify.group_by_repo(ws, missing, include_missing=True).items():
+        tracked: set[str] = set()
+        unavailable = False
+        if repo in unborn:
+            args = [] if unborn[repo] else ["--with-tree=HEAD"]
+            try:
+                listing = parity.read(repo, "ls-files", "--cached", "-z", *args)
+                tracked = {os.fsdecode(p) for p in listing.split(b"\0") if p}
+            except HarnessError:
+                unavailable = True
+        for name in names:
+            if name in tracked:
+                removed.setdefault(repo, set()).add(name)
+                continue
+            failures.append(
+                dict(
+                    category="verify",
+                    rule="strict.missing_target",
+                    path=(repo / name).relative_to(ws).as_posix(),
+                    line=1,
+                    message="Could not confirm the deletion in Git."
+                    if unavailable
+                    else "The path is missing from the checkout, HEAD and the index.",
+                    fix="Check repository access and retry."
+                    if unavailable
+                    else "Check the spelling or restore the file, then retry.",
+                    command="",
+                )
+            )
+    return removed, failures
 
 
 def can_name(test: str) -> bool:
@@ -77,16 +119,18 @@ class StrictCheck:
         targets: list[str],
         grouped: dict[Path, list[str]],
         *,
+        deleted: dict[Path, set[str]],
         submit: bool,
     ) -> None:
         self.submit = submit
         self.ws = ws
         self.config = config
         self.grouped = grouped
+        self.deleted = deleted
         self.policy = verify_policy.load(ws)
         choices: dict[str, set[str]] = {}
         self.plans, self.untested = verify.plan_tests(
-            ws, grouped, self.policy, by_source=choices
+            ws, grouped, self.policy, by_source=choices, deleted=deleted
         )
         self.expected = [plan for batch in self.plans.values() for plan in batch]
         declared = unmapped.declared_tests(self.policy)
@@ -112,6 +156,18 @@ class StrictCheck:
             self.required[target] = {target} if explicit else chosen
             if key != target and key in self.policy.mappings and not chosen:
                 self.owner_misses[target] = key
+        self.note = ""
+        for repo, removed in deleted.items():
+            for name in removed:
+                path = (repo / name).relative_to(ws).as_posix()
+                if choices[path]:
+                    self.required[path] = choices[path]
+                else:
+                    self.note = (
+                        "A deletion without a surviving mapped test requires no test."
+                    )
+        if not self.required and not self.note:
+            self.note = "no code source among the targets"
         self.failures: list[dict[str, Any]] = []
         self.selected_imports: dict[str, set[str]] = {}
         self.satisfied = not self.required
