@@ -28,6 +28,7 @@ type Key = tuple[str, bool]
 type Batch = tuple[str, list[str], str]
 type Object = tuple[str, str]  # Git mode and blob ID
 
+MINIMUM_GIT = "2.51.0"
 UNBOUND = "proof_inputs_unbound"
 CHANGED = "test_plan_changed"
 NO_TESTS = "no_executed_tests"
@@ -184,7 +185,11 @@ def record(
                 "version": 1,
                 "scope": "unknown",
                 "reason": "mismatch",
-                "detail": "source tree unavailable",
+                "detail": (
+                    "Cannot read the source tree. Check repository access and git --version. "
+                    f"Portable proof needs Git {MINIMUM_GIT} or newer for "
+                    "git cat-file --batch-check with %(objectmode) and -Z."
+                ),
             }
         for path, observed in files.items():
             if (

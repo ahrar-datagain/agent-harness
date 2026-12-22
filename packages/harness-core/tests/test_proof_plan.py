@@ -587,3 +587,32 @@ def test_source_proof_seeks_latest_attempt_without_sorting(
         assert db is not None
         plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + sql)]
     assert not any("TEMP B-TREE" in x for x in plan), plan
+
+
+def test_unsupported_object_mode_names_the_required_git(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import parity, proof_plan
+
+    read = parity.read
+    attempted: list[int] = []
+
+    def unsupported(root: Path, *args: str, data: bytes = b"") -> bytes:
+        if "cat-file" in args and any("%(objectmode)" in arg for arg in args):
+            attempted.append(1)
+            # Exercise the actual Git command failure for an unsupported format.
+            args = tuple(
+                arg.replace("%(objectmode)", "%(unknown-mode)") for arg in args
+            )
+        return read(root, *args, data=data)
+
+    monkeypatch.setattr(parity, "read", unsupported)
+    row = _run(repo)
+    assert attempted == [1]
+    assert _reason(repo, row) == "proof_inputs_unbound"
+    detail = row["proof_plan"]["detail"]
+    assert "Git" in detail and "objectmode" in detail
+    requirement = f"Git {proof_plan.MINIMUM_GIT}"
+    assert requirement in detail
+    doc = Path(__file__).resolve().parents[3] / "docs/mapped-verification.md"
+    assert requirement in doc.read_text()

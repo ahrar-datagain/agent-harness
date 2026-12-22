@@ -5,6 +5,13 @@ files that exercise them. Use `--no-cache` to repeat the checks instead of
 using a fresh receipt. A test file supplied explicitly joins the same batch
 as the tests discovered from source files.
 
+Portable proof requires [Git 2.51.0 or newer](https://git-scm.com/docs/git-cat-file/2.51.0).
+The verifier uses `git cat-file --batch-check` with `%(objectmode)` and
+`-Z` to read file modes and object IDs from the recorded tree. If Git
+cannot read that format, the test result still stands, but it cannot
+prove the tree. Check `git --version` and repository access, then rerun
+`harness verify --no-cache` on the same source paths.
+
 ## When a result can be used again
 
 After this update every cached verification misses once. Run verification
