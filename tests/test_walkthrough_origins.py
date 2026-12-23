@@ -299,7 +299,7 @@ def test_a_walkthrough_uses_the_addresses_of_the_environment_it_names(
     # The application of the workspace is somewhere else, and trusts no other origin.
     (tmp_path / ".harness.toml").write_text(
         f'[ui]\nbase_url="{api}"\n[land.environments.stage]\nbase_url="{app}"\n'
-        f'allowed_origins=["{api}"]\nversion_url="{api}/version"\n'
+        f'allowed_origins=["{api}"]\nversion_url="{api}/both"\n'
     )
     cfg = paths.resolve(
         {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
@@ -325,8 +325,8 @@ def test_a_walkthrough_uses_the_addresses_of_the_environment_it_names(
         API_SHA,
     )
     # Where the revision was read is a part of the evidence, and of its digest.
-    assert there["version_url"] == f"{api}/version"
-    moved = {**there, "version_url": f"{app}/version"}
+    assert there["version_url"] == f"{api}/both"
+    moved = {**there, "version_url": f"{app}/both"}
     for record, count in ((there, 0), (moved, 1)):
         said = receipts.verify_walkthrough_artifacts_on_disk(record)[1]
         assert sum("manifest digest mismatch" in line for line in said) == count
