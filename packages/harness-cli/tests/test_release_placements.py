@@ -947,6 +947,23 @@ def test_a_volume_that_was_not_proven_in_one_run_is_asked_again_before_a_folder_
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
+@pytest.mark.parametrize("command", ["install", "doctor"])
+def test_an_agents_home_that_is_a_link_to_a_real_folder_is_an_ordinary_one(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """Dotfiles kept elsewhere, and no skills folder yet. Only a link that leads nowhere is held for a lost volume."""
+    agent(home, "claude")
+    (home / "dotfiles").mkdir()
+    (home / ".claude").rename(home / "dotfiles/claude")
+    (home / ".claude").symlink_to(home / "dotfiles/claude")
+    release(tmp_path, REV_A)
+    argv = {"install": ("skills", "install"), "doctor": ("doctor", "--fix")}[command]
+    assert "could not be read" not in run(capsys, "skills", "inventory")[1]
+    run(capsys, *argv)
+    assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
+    assert (home / "dotfiles/claude/skills/second/SKILL.md").is_file()
+
+
 def test_a_machine_with_an_installed_release_needs_no_checkout_for_its_skills(
     home: Path,
     tmp_path: Path,
