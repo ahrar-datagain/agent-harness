@@ -3370,6 +3370,10 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             else:
                 print(f"{exc}. {exc.hint}")
             return 1
+        if isinstance(exc, work.LocalRefusal):
+            told = {"ok": False, "code": exc.code, "hint": exc.said}
+            print(json.dumps(told) if opts.json else exc.said)
+            return 1
         if opts.mode == "evaluate" and exc.code in (
             "work_provenance_incomplete",
             "consult_no_eligible_target",

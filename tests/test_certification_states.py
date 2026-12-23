@@ -3086,6 +3086,38 @@ def test_an_evaluation_without_paths_is_of_its_items_own_files(
     assert packet["item_evaluation"]["can_count"]
 
 
+def test_an_evaluation_is_asked_for_the_walkthrough_that_a_close_would_look_for(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path
+) -> None:
+    assert review_catalog.is_dir()
+    now = int(time.time())
+    wid, commit, earlier = _walked_item(cfg, group, now - 5)
+    # Somebody else's file changes in the same repository, and the item is walked again.
+    # A capture is of everything that lies there.
+    (group / "api/a").write_text("somebody else's")
+    latest = _walked(cfg, group, wid, commit, now, [*TARGET, "api/a"])
+
+    def asked(**named: Any) -> str:
+        packet = consult.build_consult_packet(
+            cfg,
+            group,
+            WRITER,
+            mode="evaluate",
+            author_provider="codex",
+            author_model=GPT,
+            work_id=wid,
+            **named,
+        )
+        assert packet["targets"] == TARGET
+        return packet["walkthrough_receipt_id"]
+
+    assert asked() == latest["walkthrough_id"]
+    named = latest["walkthrough_id"]
+    assert asked(walkthrough_receipt_id=named) == named
+    with pytest.raises(HarnessError, match="walkthrough_scope_mismatch"):
+        asked(walkthrough_receipt_id=earlier["walkthrough_id"])
+
+
 def test_the_router_reads_the_items_producers_once_however_many_there_are(
     cfg: paths.HarnessPaths,
     group: Path,

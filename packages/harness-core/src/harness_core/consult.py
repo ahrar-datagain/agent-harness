@@ -1375,6 +1375,15 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
+    if own_files and not raw_paths and (is_evaluate or wt_rec is not None):
+        # A capture is of everything that lies in a repository, and not of the item's
+        # files alone. The close asks for one of the trees it judges.
+        subject = work.close_subject(
+            config, ws, cast(dict[str, Any], contract_spec_ctx)["item"]
+        )
+        if subject.unread:
+            raise work.LocalRefusal("evaluation_not_asked", subject.unread)
+        expected_repo_trees = set(subject.judged.items())
     if is_evaluate and wt_rec is None:
         # A walkthrough is of one repository. The files can be in several.
         wt_rec = receipts.latest_walkthrough_receipt(

@@ -270,7 +270,9 @@ the item named with `--work-id`, or for the caller's open item. A caller with se
 the one whose files the paths cover, or else the one they have a part of. Where that is none of them
 or more than one, the command says so, the brief carries no item's contract, and nothing is said about
 an evaluation. An item that is named, by `--work-id` or by its walkthrough, is asked about with its
-own files where no path is given, and so is the newest open item with `--mode evaluate`.
+own files where no path is given, and so is the newest open item with `--mode evaluate`. The
+walkthrough sent for that evaluation is the newest one of the trees a close would judge, with every
+uncommitted file there. Another one that is named is refused (`walkthrough_scope_mismatch`).
 
 The review goes to a reviewer of a model family outside every family that produced the item, wherever
 the workspace allows one and an assignment can bind its verdict. None binds a reviewer of the caller's
