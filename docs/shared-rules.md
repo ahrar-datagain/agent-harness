@@ -25,6 +25,9 @@ card. Otherwise keep the single opt-in card. Close private test contexts
 and their browser on every exit. Leave shared services and other tabs
 alone. See [teardown and cancellation](../skills/video-walkthrough/references/capture.md).
 
+Version 6 tells agents to look in the [daily text](history.md) before
+they ask a person again. It applies only where the nightly run is on.
+
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
 stays quiet and removal still works for an intact block.

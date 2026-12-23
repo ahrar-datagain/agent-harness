@@ -99,7 +99,7 @@ def _usage() -> str:
         f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
         f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
         f"  rules       Verify shared rule files\n"
-        f"  history     Keep what was said in T3, Codex and Claude as daily text and find it again (write, find, status, report, nightly, forget)\n"
+        f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
         f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire, map)\n"
         f"\n"
         f"Compatibility / opt-in: {{{compat}}}"

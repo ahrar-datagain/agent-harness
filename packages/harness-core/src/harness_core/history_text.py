@@ -1,21 +1,23 @@
-"""The form of one file of the daily text, and how values from T3, Codex and Claude become words in it."""
+"""The form of one file of the daily text, and how values from T3, Codex and Claude become words in it.
+
+A piece is known by its key. A change of what the key is made from puts every piece into the text a second time."""
 
 import hashlib
 import re
-from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
 __all__ = [
-    "Day",
+    "NAMELESS",
     "Doc",
     "Entry",
     "Said",
     "answer_text",
+    "changed",
     "clean",
     "clock_of",
     "items_of",
@@ -29,26 +31,21 @@ __all__ = [
     "words_of",
 ]
 
+# The title of a session that has none. What it is about is seen from its first words, wherever it is shown.
+NAMELESS: Final = "a session without a name"
+
 
 @dataclass(slots=True)
 class Entry:
+    """One piece: who said what and when. ``key`` comes from the id its source gave it, so a message that two sources
+    hold has the same key in both."""
+
     key: str
     at: datetime
     who: str
     text: str
     about: dict[str, str] = field(default_factory=dict[str, str])
     line: int = 0
-    kind: str = ""
-    origin: str | None = None
-    # The source had not finished it, or no longer has it.
-    open: bool = False
-    gone: bool = False
-
-    def digest(self) -> str:
-        return hashlib.sha256(self.text.encode("utf-8", "replace")).hexdigest()
-
-    def lines(self) -> int:
-        return self.text.count("\n") + 1
 
 
 @dataclass(slots=True)
@@ -58,54 +55,37 @@ class Doc:
     title: str
     about: dict[str, str]
     entries: list[Entry] = field(default_factory=list[Entry])
-    files: set[str] = field(default_factory=set[str])
-
-
-@dataclass(slots=True)
-class Day:
-    """What one source holds of one day."""
-
-    entries: list[Entry] = field(default_factory=list[Entry])
-    files: set[str] = field(default_factory=set[str])
-    left_out: Counter[str] = field(default_factory=Counter[str])
 
 
 @dataclass(slots=True)
 class Said:
-    """Everything one source holds, a thread of T3 or a session, cut into the owner's days."""
+    """Everything one source holds, a thread of T3 or a session."""
 
     name: str
     title: str
     about: dict[str, str]
-    days: dict[date, Day] = field(default_factory=dict[date, Day])
-    # Keys of pieces that this source also has, and of which another text is proved to hold the same message.
-    proved: set[str] = field(default_factory=set[str])
-    # What could not be read or is of a kind this version does not know, and messages still being written.
-    broken: int = 0
-    open: int = 0
-    unknown: Counter[str] = field(default_factory=Counter[str])
-    safe: bool = False
+    entries: list[Entry] = field(default_factory=list[Entry])
+    # How many entries of the source could not be read or are of a kind this version does not know.
+    unread: int = 0
 
-    def day(self, day: date) -> Day:
-        return self.days.setdefault(day, Day())
-
-    def protect(self, redact: Callable[[str], str]) -> None:
-        """Replace secrets in every word that is not an id. This is the only place, so no field can be forgotten: what
-        was not protected is not written."""
-        self.title = redact(self.title)
-        self.about = {k: v if k in _IDS else redact(v) for k, v in self.about.items()}
-        for day in self.days.values():
-            day.files = {redact(name) for name in day.files}
-            for entry in day.entries:
-                entry.text = redact(entry.text)
-        self.safe = True
+    def size(self) -> int:
+        return sum(len(entry.text) for entry in self.entries)
 
 
-_IDS: Final = ("thread", "parent", "t3 thread")
+def changed[T: (Doc, Said)](what: T, by: Callable[[str], str]) -> T:
+    """The same with ``by`` applied to every word in it: title, head and pieces with what is noted of them. Secrets are
+    replaced only through this, so no field can be forgotten."""
+    entries = [
+        replace(e, text=by(e.text), about={k: by(v) for k, v in e.about.items()})
+        for e in what.entries
+    ]
+    about = {k: by(v) for k, v in what.about.items()}
+    return replace(what, title=by(what.title), about=about, entries=entries)
+
+
 _HEAD: Final = re.compile(
     r"## (\d\d:\d\d:\d\d(?:[+-]\d\d:\d\d)?) (\w+) \((\d+) lines?, ([0-9a-f]{12})\)"
 )
-_FILES: Final = re.compile(r"## Files changed \((\d+) lines?\)")
 
 
 def _count(n: int) -> str:
@@ -124,12 +104,7 @@ def render(doc: Doc) -> bytes:
     for e in doc.entries:
         about = "".join(f"{k}: {v}\n" for k, v in e.about.items())
         blocks.append(
-            f"## {clock_of(e.at)} {e.who} ({_count(e.lines())}, {e.key})\n{about}\n{e.text}\n"
-        )
-    if doc.files:
-        names = sorted(doc.files)
-        blocks.append(
-            f"## Files changed ({_count(len(names))})\n\n" + "\n".join(names) + "\n"
+            f"## {clock_of(e.at)} {e.who} ({_count(e.text.count('\n') + 1)}, {e.key})\n{about}\n{e.text}\n"
         )
     return f"# {doc.title}\n{'\n'.join(blocks)}".encode("utf-8", "replace")
 
@@ -155,29 +130,17 @@ def parse(data: bytes, day: date, zone: ZoneInfo) -> Doc:
         meta, at = about(1)
         doc = Doc(lines[0][2:], meta)
         while at < len(lines):
-            head, files = _HEAD.fullmatch(lines[at]), _FILES.fullmatch(lines[at])
-            if head is None and files is None:
+            if not (head := _HEAD.fullmatch(lines[at])):
                 raise ValueError
             meta, at = about(at + 1)
-            size = int(head[3] if head else cast(re.Match[str], files)[1])
+            size = int(head[3])
             body = lines[at : at + size]
             if len(body) != size or lines[at + size] != "":
                 raise ValueError
-            if head:
-                shown = time.fromisoformat(head[1])
-                clock = datetime.combine(day, shown, shown.tzinfo or zone)
-                doc.entries.append(
-                    Entry(
-                        head[4],
-                        clock.astimezone(zone),
-                        head[2],
-                        "\n".join(body),
-                        meta,
-                        at + 1,
-                    )
-                )
-            else:
-                doc.files.update(body)
+            shown = time.fromisoformat(head[1])
+            clock = datetime.combine(day, shown, shown.tzinfo or zone).astimezone(zone)
+            text = "\n".join(body)
+            doc.entries.append(Entry(head[4], clock, head[2], text, meta, at + 1))
             at += size + 1
     except IndexError:
         raise ValueError from None

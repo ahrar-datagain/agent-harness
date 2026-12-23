@@ -1,23 +1,29 @@
 """Secrets that were named once and are replaced wherever else they stand. Every value here is invented."""
 
 import json
+import os
 import time
-from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from harness_core import files, history_known
+from harness_core import files
 from harness_core.errors import HarnessError
-from harness_core.history_known import Known, holds, teaches, value_of
-from harness_core.history_rules import Redactor
+from harness_core.history_known import (
+    Known,
+    Mark,
+    Redactor,
+    holds,
+    teaches,
+    value_of,
+)
 
 VALUE = "K7tulip@Rq2x"
 NOTE = "[password removed]"
 
 
 def _known(path: Path, *values: str) -> Known:
-    known = Known(path / "fingerprints.json")
+    known = Known(path / "known.json")
     for value in values:
         known.learn("password", value)
     known.adopt()
@@ -48,11 +54,10 @@ def _known(path: Path, *values: str) -> Known:
 def test_a_value_is_found_between_two_boundaries(
     tmp_path: Path, before: str, after: str
 ) -> None:
-    known, counts = _known(tmp_path, VALUE), Counter[str]()
+    known = _known(tmp_path, VALUE)
     text = before.replace("VALUE", VALUE)
     wanted = after.replace("VALUE", VALUE).replace("NOTE", NOTE)
-    assert known.clean(text, counts) == wanted
-    assert counts["password"] == wanted.count(NOTE)
+    assert known.clean(text) == wanted
     assert known.clean(wanted) == wanted
     # The quick look at a file must never miss what the careful one finds.
     assert text == wanted or holds(text.encode(), [VALUE.encode()])
@@ -101,49 +106,82 @@ def test_the_value_inside_a_replaced_place(kind: str, found: str, value: str) ->
 
 
 def test_the_file_holds_no_value_and_only_its_owner_can_read_it(tmp_path: Path) -> None:
-    known = _known(tmp_path, VALUE)
-    text = known.path.read_text()
+    path = _known(tmp_path, VALUE).path
+    text = path.read_text()
     assert VALUE not in text and VALUE.encode().hex() not in text
-    assert known.path.stat().st_mode & 0o777 == 0o600
+    assert path.stat().st_mode & 0o777 == 0o600
     # Two machines share nothing: the same value has another fingerprint there.
-    (tmp_path / "b").mkdir()
-    other = _known(tmp_path / "b", VALUE)
-    one, two = (json.loads(k.path.read_text()) for k in (known, other))
-    assert one["values"].keys().isdisjoint(two["values"])
-    assert Known(known.path).clean(VALUE) == NOTE
+    other = _known(tmp_path / "b", VALUE).path
+    one, two = (dict(json.loads(p.read_text())["values"]) for p in (path, other))
+    assert one.keys().isdisjoint(two)
+    assert Known(path).clean(VALUE) == NOTE
 
 
-def test_a_value_is_used_only_after_it_was_adopted(tmp_path: Path) -> None:
-    known = Known(tmp_path / "fingerprints.json")
-    assert not known.path.exists()
+def test_a_value_is_on_the_disk_before_it_is_used(tmp_path: Path) -> None:
+    path = tmp_path / "known.json"
+    known = Known(path)
     redact = Redactor(known)
     assert redact(f"the password is {VALUE}") == f"the password is {NOTE}"
-    assert redact(f"use {VALUE}") == f"use {VALUE}"
-    assert known.adopt() == {VALUE} and known.pending
-    assert redact(f"use {VALUE}") == f"use {NOTE}"
-    assert redact.counts == {"password": 2}
-    known.done()
+    assert redact(f"use {VALUE}") == f"use {VALUE}" and not path.exists()
+    assert known.adopt() == {VALUE}
+    assert redact(f"use {VALUE}") == f"use {NOTE}" == Known(path).clean(f"use {VALUE}")
     # Nothing new: the file is not touched.
-    stamp = known.path.stat().st_mtime_ns
+    stamp = path.stat().st_mtime_ns
     redact(f"the password is {VALUE}")
-    assert known.adopt() == frozenset() and not known.pending
-    assert known.path.stat().st_mtime_ns == stamp
+    assert known.adopt() == frozenset() and path.stat().st_mtime_ns == stamp
 
 
-def test_what_was_learned_survives_a_run_that_ends_early(tmp_path: Path) -> None:
-    known = Known(tmp_path / "fingerprints.json")
-    known.learn("password", VALUE)
-    known.keep()
-    again = Known(known.path)
-    assert again.pending and again.clean(VALUE) == NOTE
+# --- the set of this text ---------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", ["[]", '{"values": {}}', '{"key": "00"}'])
-def test_a_damaged_file_stops_the_run(tmp_path: Path, text: str) -> None:
-    path = tmp_path / "fingerprints.json"
+@pytest.mark.parametrize(
+    "text", ["[]", "{", '{"values": []}', '{"key": "00", "values": [], "lengths": []}']
+)
+def test_a_damaged_set_is_refused_whether_or_not_a_text_needs_it(
+    tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "known.json"
     files.atomic_write(path, text.encode())
-    with pytest.raises(HarnessError, match="history_known_invalid"):
-        Known(path)
+    for mark in (None, Mark(0, "x")):
+        with pytest.raises(HarnessError, match="history_secrets_lost"):
+            Known(path, mark)
+
+
+@pytest.mark.parametrize("change", ["gone", "fewer", "another key", "as many others"])
+def test_a_set_that_lacks_what_protects_this_text_is_refused(
+    tmp_path: Path, change: str
+) -> None:
+    known = _known(tmp_path, VALUE, "Rose7@Lq5z")
+    path, mark = known.path, known.mark()
+    assert Known(path, mark).clean(VALUE) == NOTE
+    path.unlink()
+    if change == "fewer":
+        _known(tmp_path, VALUE)
+    elif change != "gone":
+        _known(tmp_path, VALUE, "Fern8@Lq5z")
+    if change == "as many others":
+        said = json.loads(path.read_text())
+        path.write_text(json.dumps(said | {"key": getattr(known, "_key").hex()}))
+    with pytest.raises(HarnessError, match="history_secrets_lost"):
+        Known(path, mark)
+
+
+def test_a_set_that_knows_more_fits_and_tells_what_is_new(tmp_path: Path) -> None:
+    known = _known(tmp_path, VALUE)
+    before = known.mark()
+    known.learn("code", "Rose7@Lq5z")
+    known.adopt()
+    more = Known(known.path, before)
+    assert more.mark() != before == more.mark(1) and len(more) == 2
+
+
+def test_a_set_that_cannot_be_read_is_refused(tmp_path: Path) -> None:
+    known = _known(tmp_path, VALUE)
+    if os.geteuid() == 0:
+        pytest.skip("root may read everything")
+    known.path.chmod(0)
+    with pytest.raises(HarnessError):
+        Known(known.path, known.mark())
 
 
 def test_the_work_grows_with_the_text_and_not_faster(tmp_path: Path) -> None:
@@ -158,7 +196,3 @@ def test_the_work_grows_with_the_text_and_not_faster(tmp_path: Path) -> None:
             took.append(time.process_time() - start)
         assert took[1] < 20 * took[0] + 0.2, (shape, took)
         assert took[1] < 10, (shape, took)
-
-
-def test_the_rules_have_a_name_of_their_own() -> None:
-    assert history_known.VERSION

@@ -1,4 +1,4 @@
-<!-- Team rules, version 5 -->
+<!-- Team rules, version 6 -->
 - **Configurability before customization.** Build a shared capability once.
   Before planning, coding or reviewing business behavior, ask what can vary by
   customer, industry, organization, role, jurisdiction or time. Reuse the
@@ -53,3 +53,11 @@
   Keep unmeasured stages explicit. Carry open checks through handoff
   and recovery. Static hints need investigation. A failed or incomplete
   required check cannot support a readiness claim.
+- **What was said before.** Where a session begins with a `History:` line,
+  or `harness history status` names a last good run, everything said in T3,
+  Codex and Claude is there as plain text. Search it before asking a person
+  what they may have answered already: `harness history find "a phrase" word`,
+  with `--owner` for the person's own words. The newest hit comes first. Read
+  on after it, because a later message can withdraw an earlier one. Something
+  can be missing, so finding nothing does not prove that nothing was said.
+  Keep what you read there out of tickets, commits, pages and messages.

@@ -1,0 +1,142 @@
+"""Where the daily text lies, and the one small file that says how it stands: `state.json`.
+
+It holds what a person forgot, which known secrets protect the text, how the last run went, and which sources have entries
+that could not be read. It is replaced in one step, so an answer never mixes two moments. Whoever only looks needs nothing
+else."""
+
+import json
+import os
+import re
+import tomllib
+from dataclasses import asdict, dataclass, field
+from datetime import time
+from pathlib import Path
+from typing import Any, Final, cast
+from zoneinfo import ZoneInfo
+
+from harness_core import paths
+from harness_core.errors import HarnessError, os_error
+from harness_core.files import atomic_write, lock_is_held, read_state
+from harness_core.history_days import LOCK
+from harness_core.history_known import Mark
+from harness_core.history_text import key_of
+
+__all__ = ["Settings", "State", "at_work", "look", "settings"]
+
+# A text in another form is refused, never changed. Its folder has another name too, so that an older version of the
+# harness, which does not know this one, looks elsewhere.
+_FORM: Final = 4
+_FOLDER: Final = "history-text"
+_STATE: Final = "state.json"
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    root: Path
+    zone: ZoneInfo
+    # The hour of the nightly run in the owner's zone.
+    nightly: time = time(6)
+
+    @property
+    def secrets(self) -> Path:
+        """The known secrets lie by themselves, outside the text."""
+        name = key_of(os.path.realpath(self.root))
+        return paths.resolve().state / "history-secrets" / f"{name}.json"
+
+
+def settings() -> Settings:
+    """`history.toml` in the harness's configuration folder. `time_zone` is required, because it decides where a day
+    ends and cannot change once text exists. `dir` and `nightly` are optional."""
+    where = paths.resolve()
+    file = where.history_toml
+    try:
+        doc = tomllib.loads(file.read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        doc = {}
+    except OSError as exc:
+        raise os_error("history_config", exc, paths=[file]) from None
+    except ValueError:
+        raise HarnessError("history_config_invalid", paths=[file]) from None
+    name = doc.pop("time_zone", None)
+    folder, hour = doc.pop("dir", None), doc.pop("nightly", "06:00")
+    if name is None:
+        raise HarnessError("history_zone_unset", paths=[file])
+    root = where.state / _FOLDER
+    try:
+        if doc or not isinstance(name, str):
+            raise ValueError
+        zone = ZoneInfo(name)
+        if folder is not None:
+            root = Path(folder).expanduser()
+            if not root.is_absolute():
+                raise ValueError
+        if not re.fullmatch(r"\d\d:\d\d", hour):
+            raise ValueError
+        nightly = time.fromisoformat(hour)
+    except OSError, TypeError, ValueError, KeyError, RuntimeError:
+        raise HarnessError("history_config_invalid", paths=[file]) from None
+    return Settings(root, zone, nightly)
+
+
+def at_work(config: Settings) -> bool:
+    """Whether a run holds the folder at this moment. A session that may only read can ask too."""
+    return lock_is_held(config.root / LOCK)
+
+
+@dataclass(slots=True)
+class State:
+    path: Path
+    zone: str
+    # What a person forgot, by its key, with the day.
+    forgotten: dict[str, str] = field(default_factory=dict[str, str])
+    # All text is free of these known secrets, and this version of the rule for secrets went through it.
+    secrets: Mark | None = None
+    rule: str = ""
+    # The last run: when it `began` and `ended`, its `error`, the last `good` one, and what it counted.
+    run: dict[str, Any] = field(default_factory=dict[str, Any])
+    # The sources with entries that could not be read, by key: the name as it stands in the text, and how many.
+    unread: dict[str, tuple[str, int]] = field(
+        default_factory=dict[str, tuple[str, int]]
+    )
+    # Files of the text that something else changed.
+    damaged: list[str] = field(default_factory=list[str])
+
+    def save(self) -> None:
+        said = {"form": _FORM} | {k: v for k, v in asdict(self).items() if k != "path"}
+        atomic_write(self.path, json.dumps(said, sort_keys=True, indent=1).encode())
+
+
+def look(config: Settings) -> State | None:
+    """How the text stands, or ``None`` if there is none yet. A folder with anything else in it is not ours."""
+    path = config.root / _STATE
+    if not path.exists():
+        if config.root.is_dir() and any(
+            p.name[0] != "." for p in config.root.iterdir()
+        ):
+            raise HarnessError("history_dir_not_empty", paths=[config.root])
+        return None
+    code = "history_state_damaged"
+    try:
+        raw = cast(dict[str, Any], read_state(path))
+        if raw["form"] != _FORM:
+            code = "history_form_changed"
+        elif raw["zone"] != config.zone.key:
+            code = "history_zone_changed"
+        else:
+            mark = raw["secrets"]
+            return State(
+                path,
+                raw["zone"],
+                {str(k): str(v) for k, v in raw["forgotten"].items()},
+                Mark(int(mark[0]), str(mark[1])) if mark else None,
+                str(raw["rule"]),
+                {str(k): v for k, v in raw["run"].items()},
+                {str(k): (str(n), int(c)) for k, (n, c) in raw["unread"].items()},
+                [str(x) for x in raw["damaged"]],
+            )
+    except HarnessError as exc:
+        if exc.code != "state_file_invalid":
+            raise
+    except AttributeError, LookupError, TypeError, ValueError:
+        pass
+    raise HarnessError(code, paths=[path])

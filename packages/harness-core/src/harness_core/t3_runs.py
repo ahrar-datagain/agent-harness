@@ -151,11 +151,10 @@ def table_reader(
     indexes: _Indexes,
     *,
     functions: Collection[str],
-    rowids: Collection[str] = (),
     queries: Collection[str] = (),
 ) -> Generator[sqlite3.Connection]:
-    """A reader for another module's fixed statements: these columns and functions, the row numbers of ``rowids``, and
-    reads made inside a WITH query named in ``queries``. Nothing else, so never through a view."""
+    """A reader for another module's fixed statements: these columns and functions, and reads made
+    inside a WITH query named in ``queries``. Nothing else, so never through a view."""
     allowed = {**columns, "json_each": ("value",)}
 
     def authorize(
@@ -168,9 +167,10 @@ def table_reader(
         if (origin is None or origin in queries) and schema in (None, "main"):
             if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE):
                 return sqlite3.SQLITE_OK
-            if action == sqlite3.SQLITE_READ and (
-                (name in allowed and column in allowed[name])
-                or (name in rowids and column in ("ROWID", ""))
+            if (
+                action == sqlite3.SQLITE_READ
+                and name in allowed
+                and column in allowed[name]
             ):
                 return sqlite3.SQLITE_OK
             if action == sqlite3.SQLITE_FUNCTION and column in functions:

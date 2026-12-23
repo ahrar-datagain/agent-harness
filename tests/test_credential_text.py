@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from harness_core import credential_text, history_rules
+from harness_core import credential_text, history_known
 from harness_core.leak import Ruleset, builtins
 
 _R = random.Random(11)
@@ -27,7 +27,7 @@ VALUE = "Summer" + "2026" + "!x"
 
 
 def clean(text: str) -> str:
-    return history_rules.Redactor()(text)
+    return history_known.Redactor()(text)
 
 
 def left(text: str, body: list[str] = BODY) -> int:
@@ -472,7 +472,7 @@ def test_cleaning_again_changes_nothing() -> None:
 
 
 def test_what_was_read_before_changes_nothing() -> None:
-    used = history_rules.Redactor()
+    used = history_known.Redactor()
     for text in _SAID:
         used(text)
     assert [used(text) for text in _SAID] == [clean(text) for text in _SAID]
@@ -522,7 +522,7 @@ def test_a_text_names_the_rule_it_was_written_under(
     before = _changed(credential_text, tmp_path)
     monkeypatch.setattr(builtins, "BUILTIN_DIGEST", "other leak rules")
     assert _changed(credential_text, tmp_path) != before
-    before = _changed(history_rules, tmp_path)
-    assert before != history_rules.VERSION
+    before = _changed(history_known, tmp_path)
+    assert before != history_known.VERSION
     monkeypatch.setattr(credential_text, "VERSION", "another rule")
-    assert _changed(history_rules, tmp_path) != before
+    assert _changed(history_known, tmp_path) != before

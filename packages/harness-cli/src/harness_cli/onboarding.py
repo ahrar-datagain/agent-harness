@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from importlib import util
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from harness_core import (
     catalog,
@@ -311,37 +311,36 @@ def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
 
 
 def _history_checks() -> list[Check]:
-    """The daily text and its timers, only where they are set up."""
+    """The daily text and its timer, only where they are set up."""
     from harness_core import history_night
 
     found = history_night.health()
     if found.state == "off":
         return []
-    states: dict[str, Literal["you", "unknown"]] = {"look": "you", "unknown": "unknown"}
     text = Check(
         "workspace",
         "workspace.history",
-        states.get(found.state, "fix" if found.bad else "ok"),
+        "unknown" if found.state == "unknown" else "fix" if found.bad else "ok",
         found.what or "The daily text of what was said is kept up.",
         ""
         if found.state in ("good", "running", "stopped")
-        else "Run harness history write.",
+        else "Run harness history status.",
     )
     try:
-        timers = history_night.timers()
+        timer = history_night.timer()
     except HarnessError as exc:
-        timers = exc.code
-    if timers == "ok":
+        timer = exc.code
+    if timer == "ok":
         return [text]
     words = {
         "none": "The daily text has no nightly run.",
-        "old": "The timers of the daily text are not as this version writes them.",
-        "off": "The timers of the daily text are switched off or do not run.",
-        "elsewhere": "The timers of the daily text look in other folders than this session does.",
+        "old": "The timer of the daily text is not as this version writes it.",
+        "off": "The timer of the daily text is switched off or does not run.",
+        "elsewhere": "The timer of the daily text looks in other folders than this session does.",
     }
-    message = words.get(timers, f"The timers of the daily text: {timers}.")
+    message = words.get(timer, f"The timer of the daily text: {timer}.")
     step = "Run harness history nightly --apply."
-    return [text, Check("workspace", "workspace.history_timers", "you", message, step)]
+    return [text, Check("workspace", "workspace.history_timer", "you", message, step)]
 
 
 def _worktree_check(

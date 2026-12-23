@@ -8,6 +8,8 @@ not with the same id.
 The revision is read before the rows. A thread that changes in between is at least as new as its revision says, and the
 next run sees another one. So no read has to stay open for the sake of agreement: each one ends before anything is
 written, because T3 cannot tidy its file while one is open.
+
+A message that T3 is still writing is taken as it stands. Its thread changes when it is done, and is read again then.
 """
 
 import json
@@ -37,10 +39,8 @@ from harness_core.history_text import (
 
 __all__ = [
     "ATTACHMENT_ONLY",
-    "Thread",
     "batches",
     "known_sessions",
-    "native_id",
     "read",
     "revisions",
     "source",
@@ -50,13 +50,12 @@ ATTACHMENT_ONLY: Final = (
     "[User attached one or more files without additional text. "
     "Respond using the conversation context and the attached files.]"
 )
-STILL_OPEN: Final = "still being written when this was read"
+STILL_OPEN: Final = "T3 was still writing this when it was read"
 _SUBAGENT_ANSWER: Final = "answered in a subagent thread; T3 does not record by whom"
-# How much one read takes: threads, messages in them, and names of changed files.
+# How much one read takes: threads and messages in them.
 _THREADS_AT_ONCE: Final = 100
 _MESSAGES_AT_ONCE: Final = 2000
 _REVISIONS_AT_ONCE: Final = 500
-_NAMES_AT_ONCE: Final = 500
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
@@ -99,7 +98,6 @@ _FUNCTIONS: Final = (
     "count",
     "instr",
     "json_extract",
-    "json_group_array",
     "json_valid",
     "max",
 )
@@ -162,9 +160,6 @@ _REPORTED: Final = f"""
       FROM json_each(?1) k CROSS JOIN {_SUBAGENTS} s
      WHERE s.thread_id = k.value AND s.completed_at IS NOT NULL
 """
-_WORDS: Final = tuple(
-    kind for kind in history_rules.ITEMS_READ if kind != "file_change"
-)
 _CARRIED: Final = f"""
     SELECT i.thread_id, i.turn_item_id, i.type, coalesce({_json("i", "startedAt")}, i.updated_at),
            CASE i.type
@@ -172,29 +167,15 @@ _CARRIED: Final = f"""
              ELSE {_json("i", "label", "reason", "continuationPrompt", "secretStatus", "linkStatus", "handoffStatus")}
            END
       FROM json_each(?1) k CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = k.value AND i.type IN ({_quoted(_WORDS)})
+     WHERE i.thread_id = k.value AND i.type IN ({_quoted(history_rules.ITEMS_READ)})
 """
 _KINDS: Final = f"""
-    SELECT i.thread_id, i.type, count(*)
+    SELECT i.thread_id, count(*)
       FROM json_each(?1) k CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
      WHERE i.thread_id = k.value
        AND i.type NOT IN ({_quoted((*history_rules.ITEMS_READ, *history_rules.ITEMS_OUT))})
-     GROUP BY i.thread_id, i.type
+     GROUP BY i.thread_id
 """
-# A name on an item does not change once the item is done. So only rows above the last known one are read.
-_NAMED: Final = f"""
-    SELECT i.thread_id, i.rowid, i.status
-      FROM json_each(?1) k CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = json_extract(k.value, '$[0]') AND i.type = 'file_change'
-       AND i.rowid > json_extract(k.value, '$[1]')
-"""
-_NAMES: Final = f"""
-    SELECT i.thread_id, i.updated_at, {_json("i", "fileName")},
-           (SELECT json_group_array(json_extract(c.value, '$.path'))
-              FROM json_each(CASE WHEN json_valid(i.payload_json) THEN i.payload_json ELSE '{{}}' END, '$.changes') c)
-      FROM json_each(?1) k CROSS JOIN {_ITEMS} i WHERE i.rowid = k.value
-"""
-_DONE: Final = frozenset({"cancelled", "completed", "failed", "interrupted"})
 # Which sessions of Codex and Claude T3 knows, by their own ids, and whether the thread is deleted.
 _SESSIONS: Final = f"""
     SELECT {_json("s", "nativeThreadRef.nativeId")}, s.thread_id, t.thread_id IS NULL OR t.deleted_at IS NOT NULL
@@ -209,9 +190,7 @@ def _decode(raw: bytes) -> str:
 @contextmanager
 def source() -> Generator[sqlite3.Connection]:
     """T3's file, read-only, limited to the columns and functions the statements here need."""
-    with t3_runs.table_reader(
-        _COLUMNS, _INDEXES, functions=_FUNCTIONS, rowids=(_ITEMS,)
-    ) as db:
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         db.text_factory = _decode
         yield db
 
@@ -293,24 +272,13 @@ _OUTCOMES: Final = {
 }
 
 
-@dataclass(slots=True)
-class Thread:
-    said: Said
-    # The row up to which the names of changed files are taken.
-    names: int = 0
-    child: bool = False
-    messages: dict[str, str] = field(default_factory=dict[str, str])
+def _key(message: str) -> str:
+    """From the id that the session itself gave a message, if T3's id holds it. Then the session's file has the same."""
+    return key_of(unquote(message).partition(":native-item:")[2] or message)
 
 
-def native_id(message: str) -> str:
-    """The id the session itself gave a message, if T3's id holds it."""
-    return unquote(message).partition(":native-item:")[2]
-
-
-def read(
-    tids: Sequence[str], names: dict[str, int], zone: ZoneInfo
-) -> dict[str, Thread]:
-    """Everything these threads hold. ``names`` says from which row on the names of changed files are new."""
+def read(tids: Sequence[str], zone: ZoneInfo) -> dict[str, Said]:
+    """Everything these threads hold. One that is not in the answer is no longer there."""
     with _reading() as db:
         what = (json.dumps(tids),)
         about = db.execute(_ABOUT, what).fetchall()
@@ -319,9 +287,7 @@ def read(
         reported = db.execute(_REPORTED, what).fetchall()
         carried = db.execute(_CARRIED, what).fetchall()
         kinds = db.execute(_KINDS, what).fetchall()
-        after = (json.dumps([(tid, names.get(tid, 0)) for tid in tids]),)
-        rows = db.execute(_NAMED, after).fetchall()
-    reader = _Reader(zone, names)
+    reader = _Reader(zone)
     for row in about:
         reader.about(*row)
     for row in sorted(said, key=lambda row: (row[4], row[1])):
@@ -332,18 +298,25 @@ def read(
         reader.report(*row)
     for row in sorted(carried, key=lambda row: (row[3], row[1])):
         reader.item(*row)
-    for tid, kind, count in kinds:
-        reader.found[tid].said.unknown[kind] += count
-    reader.names(rows)
-    return reader.found
+    for tid, count in kinds:
+        if thread := reader.found.get(tid):
+            thread.said.unread += count
+    return {tid: thread.said for tid, thread in reader.found.items()}
+
+
+@dataclass(slots=True)
+class _Thread:
+    said: Said
+    child: bool
+    messages: dict[str, str] = field(default_factory=dict[str, str])
 
 
 class _Reader:
     """Turns the rows of some threads into pieces. A row without a thread was added while this was read."""
 
-    def __init__(self, zone: ZoneInfo, names: dict[str, int]) -> None:
-        self.zone, self.known = zone, names
-        self.found: dict[str, Thread] = {}
+    def __init__(self, zone: ZoneInfo) -> None:
+        self.zone = zone
+        self.found: dict[str, _Thread] = {}
 
     def about(self, tid: str, title: object, project: object, raw: str | None) -> None:
         parent, relation, instance, model = json.loads(raw) if raw else (None,) * 4
@@ -352,35 +325,19 @@ class _Reader:
             "thread": line_of(tid),
             "parent": line_of(parent),
             "agent": "/".join(filter(None, (line_of(instance), line_of(model)))),
+            "source": "T3",
         }
         said = Said(
             tid, line_of(title, "untitled"), {k: v for k, v in meta.items() if v}
         )
-        self.found[tid] = Thread(said, self.known.get(tid, 0), relation == "subagent")
+        self.found[tid] = _Thread(said, relation == "subagent")
 
     def _add(
-        self, thread: Thread, origin: str, kind: str, at: str, who: str, text: str
-    ) -> Entry:
+        self, thread: _Thread, key: str, at: str, who: str, text: str, note: str = ""
+    ) -> None:
         when = datetime.fromisoformat(at).astimezone(self.zone)
-        entry = Entry(key_of(origin), when, who, clean(text))
-        entry.kind, entry.origin = kind, origin
-        # In a subagent's thread T3 marks every answer as the user's, even if an agent gave it.
-        if (
-            who == "Owner"
-            and thread.child
-            and (kind != "message" or origin.startswith("async-answer:"))
-        ):
-            entry.about["note"] = _SUBAGENT_ANSWER
-        thread.said.day(when.date()).entries.append(entry)
-        return entry
-
-    def _leave(self, thread: Thread, at: str, why: str) -> None:
-        day = datetime.fromisoformat(at).astimezone(self.zone).date()
-        thread.said.day(day).left_out[why] += 1
-
-    def _broken(self, thread: Thread, at: str) -> None:
-        thread.said.broken += 1
-        self._leave(thread, at, "unreadable")
+        about = {"note": note} if note else {}
+        thread.said.entries.append(Entry(key, when, who, clean(text), about))
 
     def message(
         self, tid: str, mid: str, role: str, streaming: int, at: str, raw: str | None
@@ -389,10 +346,9 @@ class _Reader:
         if thread is None:
             return
         if raw is None:
-            self._broken(thread, at)
+            thread.said.unread += 1
             return
         if raw == "[]":
-            self._leave(thread, at, "reasoning")
             return
         text, by, schedule, attached = json.loads(raw)
         names = filter(None, (line_of(a.get("name")) for a in items_of(attached)))
@@ -400,17 +356,14 @@ class _Reader:
         if isinstance(text, str) and text.strip() and text != ATTACHMENT_ONLY:
             parts.insert(0, text)
         if not parts:
-            self._leave(thread, at, "empty")
             return
         who = history_rules.who(role, by, schedule)
         words = "\n".join(parts)
-        entry = self._add(thread, mid, "message", at, who, words)
         thread.messages[mid] = words
-        if streaming:
-            # When T3 finishes it, the thread has another revision and is read again.
-            entry.open = True
-            entry.about["note"] = STILL_OPEN
-            thread.said.open += 1
+        # In a subagent's thread T3 marks every answer as the user's, even if an agent gave it.
+        answer = thread.child and mid.startswith("async-answer:") and who == "Owner"
+        note = STILL_OPEN if streaming else _SUBAGENT_ANSWER if answer else ""
+        self._add(thread, _key(mid), at, who, words, note)
 
     def request(
         self,
@@ -427,7 +380,7 @@ class _Reader:
         if thread is None:
             return
         if reply is None or asked is None:
-            self._broken(thread, created)
+            thread.said.unread += 1
             return
         answers, decision, feedback = json.loads(reply)
         questions, prompt, reason = json.loads(asked)
@@ -440,68 +393,52 @@ class _Reader:
             )
         )
         label = "Question" if choice else "Approval"
-        self._add(thread, f"request:{rid}", label.lower(), created, label, what)
+        self._add(thread, key_of(f"request:{rid}"), created, label, what)
         if resolved is None:
             return
+        who = "Owner"
         if choice and answers:
-            # The message that repeats an answer can be empty or say something else. Only its words prove the copy.
-            message = thread.messages.get(f"async-answer:{rid}", "")
-            if all(words_of(value) in message for value in answers.values()):
-                self._leave(thread, resolved, "same as a message")
+            text = answer_text(questions, answers)
+            # One of T3's paths also makes a message of an answer. Only the same words prove that it did.
+            if text == thread.messages.get(f"async-answer:{rid}"):
                 return
-            text, who = answer_text(questions, answers), "Owner"
         elif decision or feedback:
             outcome = _OUTCOMES.get(str(decision), words_of(decision) or "Answered")
             text = "\n".join(filter(None, (outcome, words_of(feedback), "", what)))
-            who = "Owner"
         else:
             text, who = f"Not answered: {line_of(status)}\n{what}", "System"
-        form = "answer" if choice else "outcome"
-        self._add(thread, f"answer:{rid}", form, resolved, who, text)
+        note = _SUBAGENT_ANSWER if thread.child and who == "Owner" else ""
+        self._add(thread, key_of(f"answer:{rid}"), resolved, who, text, note)
 
     def report(self, tid: str, sid: str, at: str, raw: str | None, told: int) -> None:
         thread = self.found.get(tid)
         if thread is None:
             return
         if raw is None:
-            self._broken(thread, at)
+            thread.said.unread += 1
             return
         result, title = json.loads(raw)
-        if not isinstance(result, str) or not result.strip():
-            self._leave(thread, at, "empty")
-        elif told or result in thread.messages.values():
-            self._leave(thread, at, "same as a message")
-        else:
+        if (
+            isinstance(result, str)
+            and result.strip()
+            and not told
+            and result not in thread.messages.values()
+        ):
             head = f"{line_of(title)}\n" if title else ""
-            self._add(thread, sid, "report", at, "Report", head + result)
+            self._add(thread, key_of(sid), at, "Report", head + result)
 
     def item(self, tid: str, iid: str, kind: str, at: str, raw: str | None) -> None:
         thread = self.found.get(tid)
         if thread is None:
             return
         if raw is None:
-            self._broken(thread, at)
+            thread.said.unread += 1
             return
         first, *more = json.loads(raw)
         if kind == "proposed_plan":
-            self._add(thread, iid, "plan", at, "Plan", words_of(first))
+            note = STILL_OPEN if more[0] else ""
+            self._add(thread, key_of(iid), at, "Plan", words_of(first), note)
         else:
             words = (kind.replace("_", " "), words_of(first), *map(words_of, more))
             text = "\n".join(filter(None, words))
-            self._add(thread, iid, "request", at, "Question", text)
-
-    def names(self, rows: list[tuple[str, int, str]]) -> None:
-        """Read the names of changed files, a few hundred at a time: beside a name an item holds the whole change."""
-        waiting = {tid for tid, _, status in rows if status not in _DONE}
-        for tid, row, _ in rows:
-            # A name of a change at work can still come, so then all of the thread's new rows are read again next time.
-            if (thread := self.found.get(tid)) and tid not in waiting:
-                thread.names = max(thread.names, row)
-        for some in _parts([row for _, row, _ in rows], _NAMES_AT_ONCE):
-            for tid, at, one, several in _ask(_NAMES, some):
-                if thread := self.found.get(tid):
-                    paths = [line_of(p) for p in json.loads(several)]
-                    when = datetime.fromisoformat(at).astimezone(self.zone)
-                    thread.said.day(when.date()).files.update(
-                        filter(None, paths or [line_of(one)])
-                    )
+            self._add(thread, key_of(iid), at, "Question", text)

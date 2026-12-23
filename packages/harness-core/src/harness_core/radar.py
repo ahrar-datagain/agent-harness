@@ -1799,7 +1799,7 @@ def build_brief(
     from harness_core import history_night
 
     try:
-        if kept_up := history_night.line(workspace, self_thread):
+        if kept_up := history_night.line():
             reminders.append(kept_up)
     except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
         reminders.append("History warning · " + render(exc))

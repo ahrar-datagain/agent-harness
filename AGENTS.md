@@ -34,7 +34,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness memory [find|add|retire|status]` — What we know or have decided, as [dated notes](docs/memory.md): a few pointers for a question and its related words, a note recorded in one call, one that no longer holds replaced or retired where it is, with a way back
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
-- `harness history [write|check|find|status|report|nightly|forget]` — What was said in T3, Codex and Claude as daily text with secrets replaced, one file per thread and day, and a search over it
+- `harness history [find|status|write|forget|nightly]` — What was said in T3, Codex and Claude as plain text, one `.txt` per conversation and day, brought up to date every night, with secrets replaced and a search over all of it
 - `harness t3-sync [--check | --apply]` — Self-healing T3 delivery bridge for the installed T3 version
 
 ## Where Code Lives
@@ -58,7 +58,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/landings.py` — Which commit each landed source became, read by landing and the unit board
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
-- `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its runs and search (`history_t3.py`: what T3 holds; `history_sessions.py`: sessions T3 did not run; `history_store.py`: the text, its lists and which revision of each source is in it; `history_rules.py`: what stays out; `history_known.py`: a secret named once goes everywhere; `history_night.py`: is it kept up, who hears it, the timers)
+- `packages/harness-core/src/harness_core/history.py` — One run of the daily text: read what changed, learn secrets first, then write; and forgetting (`history_t3.py`, `history_sessions.py`: what the sources hold; `history_rules.py`: what counts as said; `history_days.py`, `history_views.py`: the files; `history_known.py`: a secret named once goes everywhere; `history_state.py`: settings and the one state file; `history_find.py`: search and status; `history_night.py`: is it kept up, the line at session start, the timer)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
 - `packages/harness-core/src/harness_core/trip.py` — A run on another machine: `content.py` proves what ran, `results.py` what the tests say, `machines.py` who may go

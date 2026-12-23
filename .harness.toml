@@ -147,6 +147,42 @@ effort = "xhigh"
   "tests/test_credential_text.py", "tests/test_history_rules.py", "tests/test_history.py",
   "packages/harness-core/tests/memory/test_notes_policy.py", "packages/harness-core/tests/memory/test_ask.py",
 ]
+"packages/harness-cli/src/harness_cli/history.py" = [
+  "tests/test_history.py", "tests/test_history_sessions.py", "tests/test_history_night.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history.py" = [
+  "tests/test_history.py", "tests/test_history_sessions.py", "tests/test_history_night.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_days.py" = [
+  "tests/test_history.py", "tests/test_history_sessions.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_find.py" = [
+  "tests/test_history.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_known.py" = [
+  "tests/test_history_known.py", "tests/test_history_rules.py", "tests/test_history_sessions.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_night.py" = [
+  "tests/test_history_night.py",
+]
+"packages/harness-core/src/harness_core/history_rules.py" = [
+  "tests/test_history_rules.py", "tests/test_history.py", "tests/test_history_sessions.py",
+]
+"packages/harness-core/src/harness_core/history_sessions.py" = [
+  "tests/test_history_sessions.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_state.py" = [
+  "tests/test_history.py", "tests/test_history_night.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_t3.py" = [
+  "tests/test_history.py", "tests/test_history_whole.py",
+]
+"packages/harness-core/src/harness_core/history_text.py" = [
+  "tests/test_history.py", "tests/test_history_sessions.py",
+]
+"packages/harness-core/src/harness_core/history_views.py" = [
+  "tests/test_history.py", "tests/test_history_whole.py",
+]
 "packages/harness-core/src/harness_core/installation.py" = [
   "tests/test_handoff_intervals.py", "packages/harness-core/tests/skills/test_bundle.py",
   "tests/test_ticket_program_guard.py",

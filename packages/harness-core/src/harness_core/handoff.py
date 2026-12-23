@@ -545,7 +545,7 @@ def collect_state(
     source: Path | None = None,
     now: int | None = None,
 ) -> Row:
-    from harness_core import handoff_interval, parity
+    from harness_core import handoff_interval, history_night, parity
 
     ws = radar.canonical_workspace(workspace)
     ts = int(time.time()) if now is None else now
@@ -608,6 +608,7 @@ def collect_state(
             "migrations", lambda: locks.list_migrations(config, ws, strict=True), []
         ),
         "unavailable": problems,
+        "history": read("history", history_night.line, ""),
     }
     # Only typed identifiers use aliases. Free text and every rendered field
     # still pass through the normal handoff screen.
@@ -740,6 +741,8 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
     section("Latest verification for each HEAD", state["verification"])
     section("Safe point", verdict)
     rows.append(describe_verdict(verdict))
+    if state["history"]:
+        rows.extend(("", "## What was said before", "", state["history"]))
     for key, title in NOTES.items():
         rows.extend(("", "## " + title))
         if notes:

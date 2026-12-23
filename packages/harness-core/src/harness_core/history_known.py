@@ -5,7 +5,12 @@ the daily text remembers each value it replaced, if the value also looks like a 
 
 What is remembered is a keyed fingerprint (HMAC-SHA256), the kind, and which lengths occur. No value is stored. Who has
 the file can still test a guess, so a short password is not safe from them. It therefore gets the protection of the text
-itself, and it is never copied: a machine without it learns again.
+itself, and it never leaves this machine.
+
+The set cannot be made again from the text, which only has the notes, and a source that named a value can be gone. So it
+lies by itself, outside the folder of the text. The text's state says how many of its values already protect every file
+(`Mark`). A set that lacks one of them does not fit this text. Then nothing is written and nothing is shown, until a
+person starts a new one.
 
 A value is looked for between two boundaries: every place that does not lie between two letters or digits. That finds it
 in quotes, in `user:VALUE@host`, before a full stop, after the `-p` of a command and where a line end cuts it in two. It
@@ -18,19 +23,22 @@ import hmac
 import json
 import re
 import secrets
-from collections import Counter
 from collections.abc import Iterable, Iterator
 from itertools import combinations
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
+from harness_core import credential_text
 from harness_core.credential_text import note
 from harness_core.errors import HarnessError
-from harness_core.files import atomic_write, read_state
+from harness_core.files import atomic_write, ensure_private_dir, read_state
 
-__all__ = ["VERSION", "Known", "holds", "teaches", "value_of"]
+__all__ = ["VERSION", "Known", "Mark", "Redactor", "holds", "teaches", "value_of"]
 
-VERSION: Final = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+# All code that decides what is replaced. When it changes, the whole text is cleaned once.
+VERSION: Final = hashlib.sha256(
+    Path(__file__).read_bytes() + credential_text.VERSION.encode()
+).hexdigest()[:16]
 _SHORT, _LONG = 8, 200
 # Small letters, capitals, digits and signs, each as what comes before the first one and the one itself. The signs that
 # ordinary names are made of do not count.
@@ -82,29 +90,42 @@ def value_of(kind: str, found: str) -> str:
     return found.strip("\"'`,; \n")
 
 
+class Mark(NamedTuple):
+    """The first ``values`` of a set, in the order in which they were learned, by a digest of them and their key."""
+
+    values: int
+    digest: str
+
+
 class Known:
-    """The remembered secrets of one text folder.
+    """The remembered secrets of one text folder, in the file ``path``. ``mark`` says which of them protect the text."""
 
-    ``pending`` says that texts written before the last value was learned may still hold it."""
-
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, mark: Mark | None = None) -> None:
         self.path = path
-        raw = read_state(path)
+        self._key, self._kinds, self._lengths = secrets.token_bytes(32), {}, set[int]()
         try:
-            if not isinstance(raw, dict):
-                raise TypeError
-            state = cast(dict[str, Any], raw)
-            self._key = bytes.fromhex(state["key"]) if raw else secrets.token_bytes(32)
-            self._kinds = dict(cast(dict[str, str], state.get("values", {})))
-            self._lengths = set(cast(list[int], state.get("lengths", [])))
-            self.pending = bool(state.get("pending", False))
-            if len(self._key) != 32:
-                raise ValueError
-        except KeyError, TypeError, ValueError:
-            raise HarnessError("history_known_invalid", paths=[path]) from None
+            if path.exists():
+                self._load(cast(dict[str, Any], read_state(path)))
+        except HarnessError, AttributeError, KeyError, TypeError, ValueError:
+            raise HarnessError("history_secrets_lost", paths=[path]) from None
+        if mark is not None and self.mark(mark.values) != mark:
+            raise HarnessError("history_secrets_lost", paths=[path])
         self._fits = sum(1 << length for length in self._lengths)
         self._new: dict[str, str] = {}
-        self._kept = 0
+
+    def _load(self, state: dict[str, Any]) -> None:
+        self._key = bytes.fromhex(state["key"])
+        values = cast(list[list[str]], state["values"])
+        self._kinds: dict[str, str] = {str(name): str(kind) for name, kind in values}
+        self._lengths = set(map(int, state["lengths"]))
+        if len(self._key) != 32:
+            raise ValueError
+
+    def mark(self, first: int | None = None) -> Mark:
+        """What the text notes once all of it is free of these values, or of the ``first`` ones."""
+        names = [*self._kinds][:first]
+        whole = hashlib.sha256(self._key + "".join(names).encode()).hexdigest()
+        return Mark(len(names), whole[:16])
 
     def __len__(self) -> int:
         return len(self._kinds)
@@ -114,47 +135,37 @@ class Known:
         return hmac.digest(self._key, data, "sha256").hex()[:32]
 
     def learn(self, kind: str, found: str) -> None:
-        """Note a value the rule replaced. It is used only after `adopt`, so that one run treats all its texts alike."""
+        """Note a value the rule replaced. It is used from the next `adopt` on."""
         value = value_of(kind, found)
         if value not in self._new and teaches(kind, value):
             if self._print(value) not in self._kinds:
                 self._new[value] = kind
 
-    def keep(self) -> None:
-        """Store what was learned so far. A run that ends here leaves the cleaning to the next one."""
-        if len(self._new) > self._kept:
-            self._kept, self.pending = len(self._new), True
-            self._save()
+    @property
+    def learning(self) -> bool:
+        """Whether something was learned that is not used yet."""
+        return bool(self._new)
 
     def adopt(self) -> frozenset[str]:
-        """Use what was learned from here on. Returns the values, which exist only in memory."""
-        self.keep()
-        new = frozenset(self._new)
-        self._kinds |= {self._print(value): kind for value, kind in self._new.items()}
+        """Store what was learned, then use it. Returns the new values, which exist only in memory. A first set is stored
+        without any, so that a text is never older than what protects it."""
+        new, self._new = self._new, {}
+        self._kinds |= {self._print(value): kind for value, kind in new.items()}
         self._lengths |= {len(value) for value in new}
         self._fits = sum(1 << length for length in self._lengths)
-        self._new, self._kept = {}, 0
-        return new
-
-    def done(self) -> None:
-        """Every text was cleaned with every value."""
-        if self.pending:
-            self.pending = False
-            self._save()
-
-    def _save(self) -> None:
-        new = {self._print(value): kind for value, kind in self._new.items()}
-        state = {
-            "key": self._key.hex(),
-            "lengths": sorted(self._lengths | {len(value) for value in self._new}),
-            "values": self._kinds | new,
-            "pending": self.pending,
-        }
-        atomic_write(self.path, json.dumps(state, sort_keys=True).encode())
+        if new or not self.path.exists():
+            state = {
+                "key": self._key.hex(),
+                "lengths": sorted(self._lengths),
+                "values": [*self._kinds.items()],
+            }
+            ensure_private_dir(self.path.parent)
+            atomic_write(self.path, json.dumps(state).encode())
+        return frozenset(new)
 
     # --- finding them again ---------------------------------------------------------------------------------------------
 
-    def clean(self, text: str, counts: Counter[str] | None = None) -> str:
+    def clean(self, text: str) -> str:
         """``text`` with a note in the place of every remembered value."""
         if not self._kinds:
             return text
@@ -167,8 +178,6 @@ class Known:
                 continue
             out += (text[at:start], note(kind))
             at = end
-            if counts is not None:
-                counts[kind] += 1
         return "".join((*out, text[at:])) if out else text
 
     def _places(self, text: str) -> Iterator[tuple[int, int, str]]:
@@ -214,3 +223,51 @@ def holds(data: bytes, values: Iterable[bytes]) -> bool:
     """Whether a file can hold one of ``values``, also one that a line end cuts in two. Fast, and never too few."""
     flat = data.translate(None, b" \t\r\n")
     return any(value in flat for value in values)
+
+
+class Redactor:
+    """Replace each secret by a note that names its kind. With ``known`` it also replaces values that a text named as a
+    secret before, and remembers those of this text."""
+
+    def __init__(self, known: Known | None = None) -> None:
+        self.known = known
+
+    def spans(self, text: str) -> list[tuple[int, int, str]]:
+        """The places to replace and the kind of each. Only what is clearly a secret: this text is there to be read."""
+        merged: list[tuple[int, int, str]] = []
+        for start, end, kind, sure in credential_text.find(text):
+            if not sure:
+                continue
+            if self.known is not None:
+                self.known.learn(kind, text[start:end])
+            if merged and start < merged[-1][1]:
+                first, last, kept = merged[-1]
+                merged[-1] = (first, max(last, end), kept)
+            else:
+                merged.append((start, end, kind))
+        return merged
+
+    def named(self, text: str) -> str:
+        """Replace what the text itself shows to be a secret, and learn it."""
+        out: list[str] = []
+        at = 0
+        for start, end, kind in self.spans(text):
+            out += (text[at:start], note(kind))
+            at = end
+        return "".join((*out, text[at:])) if out else text
+
+    def seen(self, text: str) -> str:
+        """Replace the values that are remembered."""
+        return self.known.clean(text) if self.known is not None else text
+
+    def rest(self, text: str) -> str:
+        """For a text that went through `named` before what it taught was known."""
+        done = self.seen(text)
+        return done if done == text else self(done)
+
+    def __call__(self, text: str) -> str:
+        """Both. A note can make a secret of the words before it ("the code is 482 913 482913"), so this goes on until
+        nothing is found. Doing it again changes nothing."""
+        while (done := self.seen(self.named(text))) != text:
+            text = done
+        return text
