@@ -197,13 +197,19 @@ class Stop:
 
     def __init__(self) -> None:
         self._event, self._turn = threading.Event(), threading.Lock()
+        self._signalled = False
+
+    def by_signal(self) -> None:
+        """For a signal handler. It counts at once, and takes no lock: the code it interrupts may hold it."""
+        self._signalled = True
+        threading.Thread(target=self.set).start()  # Wakes whoever waits.
 
     def set(self) -> None:
         with self._turn:
             self._event.set()
 
     def is_set(self) -> bool:
-        return self._event.is_set()
+        return self._signalled or self._event.is_set()
 
     def wait(self, timeout: float) -> bool:
         return self._event.wait(timeout)
@@ -211,7 +217,7 @@ class Stop:
     def before(self, act: Callable[[], object]) -> bool:
         """Do this if nobody wants to stop. Nobody can come in between, so it must never block."""
         with self._turn:
-            if self._event.is_set():
+            if self.is_set():
                 return False
             act()
             return True

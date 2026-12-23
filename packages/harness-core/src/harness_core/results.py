@@ -17,9 +17,10 @@ def judge(text: str, expected: Collection[str] | None = None) -> dict[str, Any]:
     rows: list[list[str]] = []
     for line in text.splitlines():
         try:
-            rows.append(json.loads(line))
-        except ValueError:
-            break  # It was ended in the middle of a line.
+            said, name = json.loads(line)
+        except ValueError, TypeError:
+            break  # It was ended in the middle of a line, or somebody else has written into it.
+        rows.append([str(said), str(name)])
     named = Counter(name for said, name in rows if said == "found")
     found = set(named)
     ends = Counter(name for said, name in rows if said in ENDS)

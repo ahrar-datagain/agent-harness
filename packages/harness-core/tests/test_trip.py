@@ -491,6 +491,23 @@ def test_two_ends_that_wait_for_each_other_do_not_wait_for_ever(
         os.close(line.source)
 
 
+def test_a_line_that_is_reset_is_a_closed_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error of the system must not get past those who know what a lost line means."""
+
+    def reset(_fd: int, _size: int) -> bytes:
+        raise ConnectionResetError
+
+    (source, other), (rest, sink) = os.pipe(), os.pipe()
+    line = trip.Line(source, sink, Stop())
+    os.write(other, b"r")
+    with monkeypatch.context() as patched, pytest.raises(trip.Gone, match="closed"):
+        patched.setattr(os, "read", reset)
+        line.receive(within=5)
+    line.close()
+    for end in (source, other, rest):
+        os.close(end)
+
+
 def test_a_quiet_command_outlasts_the_silence(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -756,6 +773,15 @@ def test_an_end_that_cannot_unpack_our_code_leaves_nothing(tmp_path: Path) -> No
     done = subprocess.run(["sh", "-c", *machine.argv()], input=head, capture_output=True, check=False)  # fmt: skip
     assert done.returncode and b"ReadError" in done.stderr
     assert [*(tmp_path / "ours").iterdir()] == []
+
+
+def test_a_temporary_folder_that_nobody_could_find_again_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trip, "_TEMP", tmp_path)
+    with pytest.raises(FileNotFoundError):
+        trip._short(tmp_path / "gone")  # pyright: ignore[reportPrivateUsage]
+    assert [*tmp_path.iterdir()] == []
 
 
 def test_the_package_store_stays_small(tmp_path: Path) -> None:

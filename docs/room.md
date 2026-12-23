@@ -68,7 +68,8 @@ The limit belongs to the machine, and no caller can raise it. **Until a machine
 has said what runs may take, nothing runs there.** `harness machines` then shows
 the lines for `host.toml` in the user's harness config folder
 (`~/.config/agent-harness` unless you moved it), filled in with a quarter of that
-machine. `harness machines --set-up` adds them.
+machine. `harness machines --set-up` writes them if there is no such file yet.
+Into one that is there, you put them yourself.
 
 ```toml
 [room]
@@ -76,11 +77,11 @@ cores = 12
 memory_gb = 48
 disk_gb = 100
 max_load = 28              # no start that would go beyond this load; at least `cores` and a half
-keep_idle_cores = 4        # leave this many cores idle, on average over the last minute
+keep_idle_cores = 3        # leave this many cores idle, on average over the last minute
 max_disk_wait = 10         # no start while somebody waits for the disk in more than 10 % of the last minute
 keep_free_memory_gb = 26   # always leave this much to others
 keep_free_disk_gb = 50
-only_on_cpus = "20-31"     # runs stay on these processors, at least as many as `cores`
+only_on_cpus = "16-31"     # runs stay on these processors, at least as many as `cores`
 pause_file = "~/check-room/pause"
 end = true                 # the last line. Without it the file was cut off
 ```
@@ -97,7 +98,8 @@ at that moment goes on waiting.
 A start needs all of this at the same moment: nobody ahead in line, no pause,
 enough of the machine's limit left, and enough memory, disk and idle cores
 right now. Some of a core is always busy, so whoever asks for all cores may start
-when all but half a core are idle. A run counts with its full size from its start to the end
+when all but half a core are idle. With `keep_idle_cores` that reserve counts in
+full, so together with `cores` it has to leave half a core over. A run counts with its full size from its start to the end
 of its last process. That errs on the full side. A run that needs many cores
 waits at the front of its line until enough others are through. `--wait` holds
 for all of that together.
@@ -275,8 +277,7 @@ Know these limits:
 | `room_too_few_processors` | You are kept to fewer processors than you ask for. Ask for fewer cores, or start it without `taskset`. With `processors=0`, `only_on_cpus` and your own processors exclude each other. |
 | `room_disk_never_enough` | The whole file system is smaller than what you ask for plus `keep_free_disk_gb`. Start it in a folder on a larger one. |
 | `room_no_such_folder` | The folder to start in is gone. |
-| `room_not_set` | This machine has not said what runs may take. `harness machines --set-up`, or add the lines it shows. On another machine, do it there. |
-| `room_set_already` | `host.toml` has a `[room]`. Change it there. |
+| `room_not_set` | This machine has not said what runs may take. `harness machines --set-up`, or add the lines it shows to your `host.toml`. On another machine, do it there. |
 | `room_run_inside_a_run` | Call the command itself. The run around it holds its place already. |
 | `room_group_unknown` | It cannot be told whether this is a run already, as in some containers. Start it outside. |
 | `trip_code_changed` | You have changed a file of the harness that would go there. Commit it, or use an installed release. |

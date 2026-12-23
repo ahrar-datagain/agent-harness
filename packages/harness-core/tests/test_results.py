@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from harness_core import results
 
 PLUGINS = Path(results.__file__).parent / "_verify_plugins"
@@ -117,6 +119,12 @@ def test_two_tests_of_one_name_are_never_taken_for_one() -> None:
     text = lines(("found", "a"), ("found", "a"), ("passed", "a"), ("over", ""))
     assert results.judge(text)["wrong"] == [("found more than once", "a")]
     assert results.judge(text, ["a"])["wrong"] == [("found more than once", "a")]
+
+
+@pytest.mark.parametrize("other", ["7", "[]", '["passed"]', '["a", "b", "c"]', "null"])
+def test_what_somebody_else_has_written_is_no_proof(other: str) -> None:
+    text = lines(("found", "a"), ("passed", "a")) + f"{other}\n" + lines(("over", ""))
+    assert results.judge(text)["wrong"] == [("broke off", "")]
 
 
 def test_double_and_unknown_results_and_half_a_line() -> None:

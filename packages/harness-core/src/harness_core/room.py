@@ -15,7 +15,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -179,7 +179,7 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
     # A run of the full size has to be able to start when nobody else is there. Otherwise it would wait for ever.
     for key, other, never in (
         ("memory_gb", "keep_free_memory_gb", room["memory_gb"] + kept["keep_free_memory_gb"] > memory),
-        ("cores", "keep_idle_cores", size.cores + kept["keep_idle_cores"] > len(cpus)),
+        ("cores", "keep_idle_cores", _idle(size.cores, kept["keep_idle_cores"]) > len(cpus)),
         ("cores", "max_load", size.cores + NOISE > load),
     ):  # fmt: skip
         if never:
@@ -199,6 +199,11 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
     )
 
 
+def _idle(cores: int, kept: float) -> float:
+    """The processors that a run and an idle reserve need. All of a machine are never idle, so some have to be over."""
+    return cores + kept + NOISE if kept else cores
+
+
 def proposal(config: paths.HarnessPaths) -> str:
     """The lines for a machine that has none. They give a quarter of it."""
     state = config.state
@@ -215,14 +220,10 @@ def proposal(config: paths.HarnessPaths) -> str:
 
 
 def set_up(config: paths.HarnessPaths) -> None:
-    """Add those lines to host.toml: a new file, then its name. So nobody ever reads half of it."""
-    if "room" in host.settings(config):
-        raise HarnessError("room_set_already")
-    before = host.read(config.host_toml) or b""
-    if before and not before.endswith(b"\n"):
-        before += b"\n"
+    """Write host.toml where there is none. In one that is there somebody may be writing, so nobody adds to it."""
     config.host_toml.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    files.atomic_write(config.host_toml, before + proposal(config).encode())
+    with suppress(FileExistsError), config.host_toml.open("x") as stream:
+        stream.write(proposal(config))
 
 
 def look(config: paths.HarnessPaths) -> dict[str, Any]:
@@ -327,7 +328,7 @@ def obstacle(
             return "minute_unknown"
         # The last minute has seen a run of this age only in part.
         unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
-        if minute - unseen < min(ask.cores + limits.keep_idle, now.cpus - NOISE):
+        if minute - unseen < ask.cores + limits.keep_idle:
             return "idle_limit"
     span = now.at - before.at
     if not WINDOW_S <= span <= STALE_S:
@@ -404,7 +405,7 @@ class Room:
             or size.disk > most.disk
         ):
             raise HarnessError("room_too_large", detail={**most.shown()})
-        if size.cores + self.limits.keep_idle > len(self.cpus):
+        if _idle(size.cores, self.limits.keep_idle) > len(self.cpus):
             # None at all when the caller and the machine exclude each other.
             why = {"cores": size.cores, "processors": len(self.cpus)}
             raise HarnessError("room_too_few_processors", detail=why)

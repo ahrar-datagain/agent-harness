@@ -13,7 +13,7 @@ import pytest
 
 import harness_cli
 from harness_cli import room as cli
-from harness_core import paths, room
+from harness_core import files, paths, room
 from harness_core.errors import HarnessError
 from harness_core.run_service import GIB, Ask, Outcome, Size, Stop, UserServices
 
@@ -201,6 +201,8 @@ def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
         turn: Any = stop._turn  # pyright: ignore[reportPrivateUsage]
         with event._cond if which == "the event" else turn:
             os.kill(os.getpid(), signal.SIGTERM)
+            seen.append(stop.is_set())  # At once, before anybody else has had a turn.
+        seen.append(stop.before(lambda: None))
         seen.append(stop.wait(10))
         return over("cancelled")
 
@@ -208,7 +210,7 @@ def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
     monkeypatch.setattr(room.Room, "run", run)
     before = signal.getsignal(signal.SIGTERM)
     assert harness_cli.main(["run", "--limit", "9s", "--", "x"]) == 130
-    assert seen == [True] and signal.getsignal(signal.SIGTERM) is before
+    assert seen == [True, False, True] and signal.getsignal(signal.SIGTERM) is before
 
 
 @real
@@ -287,10 +289,10 @@ def test_a_machine_is_set_up_with_one_command(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Until then nothing runs, and every way to ask says what is missing."""
-    settings = home / ".config/agent-harness/host.toml"
-    settings.write_text('[report]\nto = "~/project"')
+    settings, mine = home / ".config/agent-harness/host.toml", '[report]\nto = "~/a"\n'
+    settings.write_text(mine)
     assert harness_cli.main(["run", "--limit", "9s", "--", "true"]) == 70
-    assert "--set-up adds them" in capsys.readouterr().err
+    assert "--set-up writes a new one" in capsys.readouterr().err
     assert harness_cli.main(["machines"]) == 0
     shown = capsys.readouterr().out
     lines = shown[shown.index("[room]") :].strip()
@@ -298,10 +300,26 @@ def test_a_machine_is_set_up_with_one_command(
     assert harness_cli.main(["machines", "--json"]) == 0
     row = json.loads(capsys.readouterr().out)["machines"][0]
     assert row["name"] == "here" and row["not_set"].strip() == lines
-    assert settings.read_text() == '[report]\nto = "~/project"'
+    # Somebody may be writing in a file that is there. So its owner gets the lines, and nothing is changed.
     assert harness_cli.main(["machines", "--set-up"]) == 0
-    out = capsys.readouterr().out
-    assert "Room for runs: 0 of" in out and "Waiting: nobody" in out
-    assert settings.read_text() == f'[report]\nto = "~/project"\n{lines}\n'
-    assert harness_cli.main(["machines", "--set-up"]) == 1
-    assert "room_set_already" in capsys.readouterr().err
+    assert lines in capsys.readouterr().out and settings.read_text() == mine
+    settings.unlink()
+    for _ in range(2):
+        assert harness_cli.main(["machines", "--set-up"]) == 0
+        out = capsys.readouterr().out
+        assert "Room for runs: 0 of" in out and "Waiting: nobody" in out
+        assert settings.read_text() == f"{lines}\n"
+
+
+def test_a_report_that_cannot_be_written_hides_no_end(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], home: Path
+) -> None:
+    def full(*_: object) -> None:
+        raise HarnessError("file_no_space")
+
+    Seen(monkeypatch, over("finished", 7))
+    monkeypatch.setattr(files, "atomic_write", full)
+    argv = ["run", "--limit", "9s", "--report", str(home / "r"), "--", "x"]
+    assert harness_cli.main(argv) == 7
+    assert "no report could be written (file_no_space)" in capsys.readouterr().err
+    assert (home / "r").read_text() == ""

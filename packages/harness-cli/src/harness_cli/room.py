@@ -6,7 +6,6 @@ import os
 import re
 import signal
 import sys
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -149,7 +148,13 @@ def _say(text: str) -> None:
 
 def _report(path: Path | None, row: dict[str, Any]) -> None:
     if path is not None:
-        files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
+        try:
+            files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
+        except (HarnessError, OSError) as error:
+            why = (
+                error.code if isinstance(error, HarnessError) else type(error).__name__
+            )
+            _say(f"no report could be written ({why}). What is said here holds")
 
 
 def run(argv: Sequence[str]) -> int:
@@ -171,8 +176,7 @@ def run(argv: Sequence[str]) -> int:
     stop, size = Stop(), Size(args.cores, args.memory, args.disk)
 
     def cancel(_number: int, _frame: FrameType | None) -> None:
-        # Setting it here could wait for a lock that the interrupted code itself holds.
-        threading.Thread(target=stop.set).start()
+        stop.by_signal()
 
     before = {
         number: signal.signal(number, cancel)
@@ -205,7 +209,7 @@ def run(argv: Sequence[str]) -> int:
         _say(f"refused: {render(error, roots=roots)}")
         if error.code == "room_not_set":
             _say(
-                "this machine has not said what runs may take. `harness machines` shows the lines, --set-up adds them"
+                "this machine has not said what runs may take. `harness machines` shows the lines for host.toml, --set-up writes a new one"
             )
         return REFUSED
     finally:
@@ -291,7 +295,7 @@ def machines(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--set-up",
         action="store_true",
-        help="give runs a quarter of this machine: adds [room] to host.toml, in one step",
+        help="give runs a quarter of this machine: writes host.toml if there is none, else shows the lines to add",
     )
     args = parser.parse_args(argv)
     config = paths.resolve()

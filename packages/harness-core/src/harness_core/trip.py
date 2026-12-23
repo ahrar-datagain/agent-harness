@@ -194,7 +194,10 @@ class Line:
                 raise Gone("silent")
             if time.monotonic() > until:
                 raise Gone("stuck")
-            block = os.read(self.source, min(size - len(data), 1 << 16))
+            try:
+                block = os.read(self.source, min(size - len(data), 1 << 16))
+            except OSError:
+                raise Gone("closed") from None
             if not block:
                 raise Gone("closed")
             data += block
@@ -397,15 +400,13 @@ def serve(folder: str, hold: int) -> int:
     """The other end. Whatever happens, its folder is gone before it says so."""
     sink = os.dup(1)
     os.dup2(2, 1)  # What commands print is no message.
-    own, stop, kept = Path(folder), Stop(), threading.Event()
+    own, kept = Path(folder), threading.Event()
     line = Line(0, sink, Stop())
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
         try:
-            line.send(b"r", json.dumps(_answer(line, own, stop, kept)).encode())
-            # Not longer than the caller would wait, also when nobody listens to it here any more.
-            until = time.monotonic() + _REPLY_S
-            while not (stop.is_set() or kept.wait(0.2)) and time.monotonic() < until:
-                pass
+            line.send(b"r", json.dumps(_answer(line, own, kept)).encode())
+            # Until the caller has it or is gone. It may still be sending. Not longer than it would wait for us.
+            kept.wait(_REPLY_S)
         except Gone:
             pass
         finally:
@@ -417,16 +418,16 @@ def serve(folder: str, hold: int) -> int:
     return 0
 
 
-def _answer(line: Line, own: Path, stop: Stop, kept: threading.Event) -> dict[str, Any]:
+def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     job = json.loads(line.receive()[1])
     line.silence = job["silence"]
     if job.get("look"):
-        stop.set()
+        kept.set()
         try:
             return look_here(paths.resolve())
         except HarnessError as error:
             return {"unreachable": error.code}
-    trouble: list[str] = []
+    trouble, stop = list[str](), Stop()
 
     def listen() -> None:
         """Take the content, then the word that the answer has arrived. Whatever ends this ends the run.
@@ -447,12 +448,13 @@ def _answer(line: Line, own: Path, stop: Stop, kept: threading.Event) -> dict[st
                     except OSError as error:
                         trouble.append(type(error).__name__)
                         stop.set()
-            kept.set()
         except Gone:
             stop.set()
         except OSError as error:
             trouble.append(type(error).__name__)
             stop.set()
+        finally:
+            kept.set()
 
     threading.Thread(target=listen, daemon=True).start()
     try:
@@ -584,7 +586,11 @@ def _short(own: Path) -> Path:
     """
     made = Path(tempfile.mkdtemp(prefix="harness-", dir=_TEMP))
     info = made.stat()
-    (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
+    try:
+        (own / "short").write_text(json.dumps([made.name, info.st_dev, info.st_ino]))
+    except OSError:
+        made.rmdir()  # Nobody could find it later.
+        raise
     return made
 
 

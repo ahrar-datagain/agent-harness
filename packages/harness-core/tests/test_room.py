@@ -178,23 +178,22 @@ def ask(place: room.Room, seconds: float = 0, **changes: Any) -> Outcome:
 def test_a_machine_that_has_said_nothing_runs_nothing(
     config: paths.HarnessPaths,
 ) -> None:
-    """It shows the lines, and adds them when somebody asks for that. What else stands in the file stays."""
+    """It shows the lines, and writes them where there is no file yet. In one that is there somebody may be writing."""
     config.host_toml.write_text('[report]\nto = "~/a"')
     with pytest.raises(HarnessError, match="room_not_set"):
         room.Room(config)
     lines = room.look(config)["not_set"]
     assert [row.split(" = ")[0] for row in lines.splitlines()[1:]] == [*room.SETTINGS]
-    before = config.host_toml.stat().st_ino
     room.set_up(config)
-    assert config.host_toml.read_text() == '[report]\nto = "~/a"\n' + lines
-    # In one step: whoever reads it has the old file or the new one.
-    assert config.host_toml.stat().st_ino != before
+    assert config.host_toml.read_text() == '[report]\nto = "~/a"'
+    config.host_toml.unlink()
+    for _ in range(2):
+        room.set_up(config)
+        assert config.host_toml.read_text() == lines
     limits = room.ceiling(config)
     assert (limits.size.cores, limits.size.memory) == (2, 4 * GIB)
     assert limits.pause == config.home / "check-room/pause"
     assert "ceiling" in room.look(config)
-    with pytest.raises(HarnessError, match="room_set_already"):
-        room.set_up(config)
 
 
 def test_a_file_that_was_cut_off_is_never_a_wider_limit(
@@ -248,6 +247,9 @@ def test_a_line_that_is_missing_is_never_a_wider_limit(
         # Each of the two is possible, and both together never are.
         (given(keep_free_memory_gb=15.5), "memory_gb"),
         (given(keep_idle_cores=8), "cores"),
+        # Eight are never idle at once. So together the two have to leave a little.
+        (given(keep_idle_cores=7), "cores"),
+        (given(keep_idle_cores=6.5), ""),
         (given(only_on_cpus='"0"', keep_idle_cores=1), "cores"),
         (given(4, max_load=4), "cores"),
         (given(core=3), "unknown_setting"),
@@ -467,8 +469,9 @@ def test_one_decision_charges_everything(
         ("idle_limit", {"keep_idle": 2}, [held(2, age=30)], 0, 3.9),
         ("", {"keep_idle": 2}, [held(2, age=30)], 0, 4.1),
         ("", {"keep_idle": 2}, [held(2, age=600)], 0, 3.1),
-        ("", {"keep_idle": 7}, [], 0, 7.6),
-        ("idle_limit", {"keep_idle": 7}, [], 0, 7.4),
+        # The reserve counts in full, also when nearly all are asked for.
+        ("", {"keep_idle": 6.5}, [], 0, 7.5),
+        ("idle_limit", {"keep_idle": 6.5}, [], 0, 7.4),
     ],
 )
 def test_limits_over_the_last_minute(
