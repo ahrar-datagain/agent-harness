@@ -13,6 +13,7 @@ import pytest
 import harness_cli
 from harness_core import content, machines, room, trip
 from harness_core.errors import HarnessError
+from harness_core.results import read_report
 from harness_core.run_service import Outcome, UserServices
 
 # It takes what ssh would be given and runs the command in the home of the other machine.
@@ -122,7 +123,7 @@ def test_a_test_run_on_another_machine(
     assert code == 1 and "1 failed, 1 passed" in out
     assert "harness run: what is not committed does not travel" in err
     assert "harness run: 2 tests found: 1 passed, 0 skipped, 1 failed" in err
-    row = json.loads(report.read_text())
+    row = read_report(report)
     assert (row["outcome"], row["exit_code"], row["removed"]) == ("finished", 1, True)
     assert row["proof"] == "tests" and "only its exit code" not in err
     assert row["commit"] == git(repo, "rev-parse", "HEAD")
@@ -188,7 +189,7 @@ def test_a_job_goes_where_there_is_room(
     assert harness_cli.main([*ask, "--report", str(report), "--", "true"]) == 0
     err = capfd.readouterr().err
     assert "harness run: goes to big. here: that machine has no [room] yet" in err
-    row = json.loads(report.read_text())
+    row = read_report(report)
     assert (row["machine"], row["outcome"]) == ("big", "finished")
     assert row["proof"] == "exit_code" and "only its exit code says how it went" in err
     # It is asked for this size, and has two cores to give.
@@ -240,7 +241,7 @@ def test_a_set_in_parts_on_this_machine(
     assert code == 1 and "--- part 1 of 2\n" in out and out.count("--- part") == 1
     assert "4 tests found in 2 parts: 3 passed, 0 skipped, 1 failed" in err
     assert "harness run: failed: test_a.py::test_2" in err and "part: " not in err
-    row = json.loads(report.read_text())
+    row = read_report(report)
     assert (row["outcome"], row["exit_code"], row["machine"]) == ("finished", 1, "here")
     assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
     assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
@@ -333,7 +334,7 @@ def test_only_the_part_that_stopped_the_others_is_named(
     assert harness_cli.main([*ask, "--report", str(report), "--", "x"]) == 75
     err = capfd.readouterr().err
     assert err.count("part: ") == 1 and "part: 1: not run: no room" in err
-    assert len(json.loads(report.read_text())["tests"]["parts"]) == 48
+    assert len(read_report(report)["tests"]["parts"]) == 48
 
 
 @pytest.mark.parametrize("change", ["any = false\n", "any = true\n"])

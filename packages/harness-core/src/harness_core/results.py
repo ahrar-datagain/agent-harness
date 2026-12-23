@@ -2,9 +2,16 @@
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Final, cast
+
+from harness_core import files
+from harness_core.errors import HarnessError
+from harness_core.run_service import OUTCOME, Outcome, exactly
 
 ENDS = ("passed", "skipped", "failed")
 _KNOWN = ("with", "found", "not collected", *ENDS, "over")
@@ -59,6 +66,7 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
         "tests": len(found),
         **{end: sum(row[0] == end for row in results) for end in ENDS},
         "names": _digest(sorted(found)),
+        "collected_names": sorted(found),
         "results": _digest(results),
         "not_passed": [name for end, name in results if end == "failed"],
         "skipped_names": [name for end, name in results if end == "skipped"],
@@ -69,3 +77,81 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
 
 def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+# --- a report of `harness run`, read again ---------------------------------------------------------------------------
+
+_COUNTED: Final = {
+    **dict.fromkeys(("tests", *ENDS), 0),
+    **dict.fromkeys(("names", "results"), ""),
+    **dict.fromkeys(("collected_names", "not_passed", "skipped_names"), [""]),
+}
+
+
+def read_report(path: Path) -> dict[str, Any]:
+    """What `harness run --report` wrote, if it is whole and nothing in it contradicts the rest.
+
+    It says how the run ended, and a bad end is a good report. Whether it is enough is for the caller: which commit it had
+    to be, which tests, and what one that was skipped is worth.
+    """
+    try:
+        data = files.read_bytes(path)
+    except HarnessError:
+        # Not a plain file of this user, so none that `harness run` has made.
+        data = None
+    if not data:
+        raise _unreadable("missing" if data is None else "empty")
+    try:
+        row: object = json.loads(data)
+    except ValueError, RecursionError:
+        raise _unreadable("not_json") from None
+    said = cast(dict[str, Any], row if type(row) is dict else {})
+    schema = said.get("schema")
+    if type(schema) is not int or schema != 1:
+        raise _unreadable("unknown_schema")
+    try:
+        fits = _fits(said)
+    except AttributeError, KeyError, TypeError, ValueError:
+        fits = False
+    if not fits:
+        raise _unreadable("malformed")
+    return said
+
+
+def _unreadable(reason: str) -> HarnessError:
+    return HarnessError("report_unreadable", detail={"reason": reason})
+
+
+def _fits(row: dict[str, Any]) -> bool:
+    """Whether all fields are there that this ending has, and agree. One that is not known here is let through."""
+    for key in ("started_at", "finished_at"):
+        if datetime.fromisoformat(row[key]).utcoffset() != timedelta(0):
+            return False
+    if row["outcome"] == "refused":
+        return type(row["reason"]) is str
+    end = Outcome.read({key: row[key] for key in OUTCOME})
+    if row["proof"] not in ("tests", "exit_code"):
+        return False
+    if "commit" in row or "machine" in row:
+        sent = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", row["commit"])
+        if not sent or type(row["machine"]) is not str or not row["machine"]:
+            return False
+    if row["proof"] == "exit_code" or end.outcome != "finished":
+        return True
+    # It passes for tests that were counted. So the counts are looked at like those of the run itself.
+    seen = row["tests"]
+    counts = [seen[key] for key in ENDS]
+    names, others = seen["collected_names"], seen["not_passed"] + seen["skipped_names"]
+    return (
+        exactly({key: seen[key] for key in _COUNTED}, _COUNTED)
+        and seen["wrong"] == []
+        and exactly([*seen["runtimes"].values()], [[""]])
+        and seen["names"] == _digest(names)
+        and seen["tests"] == sum(counts) == len(names) > 0
+        # Each of the others once, and one of those found. So what is left has passed.
+        and len({*names} & {*others}) == len(others)
+        and len(seen["not_passed"]) == seen["failed"]
+        and len(seen["skipped_names"]) == seen["skipped"]
+        and end.looked
+        and not (seen["failed"] and not end.exit_code)
+    )

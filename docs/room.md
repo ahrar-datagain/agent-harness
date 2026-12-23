@@ -68,6 +68,12 @@ Every report has a `schema`, now 1, and two times in UTC by the clock of the
 machine that asked: `started_at`, when `harness run` was called, and
 `finished_at`, when it had the answer. The wait for room is between them.
 
+A program in Python reads it with `harness_core.results.read_report(path)`. That
+refuses whatever is cut off, has another `schema` or contradicts itself, with
+`report_unreadable`. A run that ended badly is a good report. Whether it was the
+right commit and the right tests is for you to look at. Fields may be added
+within one `schema`, so leave alone what you don't know.
+
 The report keeps three more facts apart from how the command ended. Each is
 true only if somebody saw it.
 
@@ -206,12 +212,14 @@ Files that it writes there do not.
 if every test found has a name of its own and exactly one result, and the command
 left the content as it was. Otherwise the outcome is `incomplete`. A test that
 failed makes it exit 1, also when the command itself returned 0. `--report` has
-the counts, the names of the failed and of the skipped tests, and a digest of all
-names and results. An expected failure counts as skipped.
+the counts, the names of all tests found (`collected_names`), of the failed and
+of the skipped ones, and a digest of all names and of all results. An expected
+failure counts as skipped.
 
 - **The report does not know which tests you need.** Whoever does compares
-  `skipped_names` with their own list. It also cannot say that a run was the whole
-  suite: what `-k` or a path leaves out was never found. So compare `command` too.
+  `collected_names` and `skipped_names` with their own list. It also cannot say
+  that a run was the whole suite: what `-k` or a path leaves out was never found.
+  So compare `command` too.
 - **`runtimes`** has the versions of `python`, `node` and `uv` that a test finds
   there under these names, also where the command brings its own. `none`: there is
   no such program. `unknown`: it gave no version. More than one: the parts of a set
@@ -485,4 +493,5 @@ done before you start it again.
 | `machine_settings_changed` | Its entry in `host.toml` has changed since it was chosen. The content was not sent. Start it again. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
 | `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell, or the answer is not one of ours. |
+| `report_unreadable` | There is no result. `missing`: no plain file of yours is there. `empty`: the caller was ended, or it could not be written. `not_json`, `malformed`: it is cut off or not from `harness run`. `unknown_schema`: another version of the harness wrote it. Start the run again. |
 | `room_place_lost` | Somebody removed the waiting file. Ask again. |

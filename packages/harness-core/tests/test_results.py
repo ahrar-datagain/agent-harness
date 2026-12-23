@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from harness_core import results
+from harness_core.errors import HarnessError
+from harness_core.run_service import ENDINGS, Outcome
 
 PLUGINS = Path(results.__file__).parent / "_verify_plugins"
 SUITE = """
@@ -56,6 +58,8 @@ def test_every_kind_of_end_is_counted_once(tmp_path: Path) -> None:
     code, seen = run(tmp_path, test_a=SUITE)
     assert code == 1 and seen["wrong"] == []
     assert [seen[key] for key in ("tests", *results.ENDS)] == [8, 3, 2, 3]
+    assert len(seen["collected_names"]) == 8
+    assert seen["collected_names"] == sorted(seen["collected_names"])
     assert seen["not_passed"] == [
         "test_a.py::test_bad",
         "test_a.py::test_no_setup",
@@ -155,3 +159,133 @@ def test_double_and_unknown_results_and_half_a_line() -> None:
         ("more than one result", "a"),
         ("result of an unknown test", "x"),
     ]
+
+
+REPORT: dict[str, Any] = {
+    "schema": 1,
+    "started_at": "2026-12-23T10:00:00+00:00",
+    "finished_at": "2026-12-23T10:00:05+00:00",
+    **Outcome("finished", 0, ended=True, removed=True, looked=True).to_dict(),
+    "proof": "tests",
+    "machine": "big",
+    "commit": "a" * 40,
+    "tests": results.judge(
+        [["with", "python 3.15.3"], ["found", "a"], ["found", "b"]]
+        + [["passed", "a"], ["skipped", "b"], ["over", ""]]
+    ),
+}
+TESTS = REPORT["tests"]
+THREE = results.judge([["found", name] for name in "abc"])
+
+
+def reads(folder: Path, row: Any) -> str:
+    """The reason why this is no report, or nothing."""
+    path = folder / "report.json"
+    path.write_text(row if type(row) is str else json.dumps(row))
+    try:
+        assert results.read_report(path) == row
+    except HarnessError as error:
+        assert error.code == "report_unreadable" and error.detail
+        return str(error.detail["reason"])
+    return ""
+
+
+def test_a_whole_report_is_read_however_the_run_ended(tmp_path: Path) -> None:
+    times = {key: REPORT[key] for key in ("schema", "started_at", "finished_at")}
+    assert reads(tmp_path, REPORT) == ""
+    # A bad end is a good report. A later field is let through, and a run here has no commit.
+    bad = results.judge([["found", "a"], ["failed", "a"], ["over", ""]])
+    assert reads(tmp_path, REPORT | {"exit_code": 1, "tests": bad}) == ""
+    assert reads(tmp_path, REPORT | {"later": [None]}) == ""
+    here = {key: REPORT[key] for key in REPORT if key not in ("machine", "commit")}
+    assert reads(tmp_path, here | {"proof": "exit_code", "tests": None}) == ""
+    assert reads(tmp_path, times | {"outcome": "refused", "reason": "x"}) == ""
+    for ending in set(ENDINGS) - {"finished", "incomplete"}:
+        row = REPORT | Outcome("lost").to_dict() | {"outcome": ending, "tests": None}
+        assert reads(tmp_path, row) == "", ending
+
+
+CONTRADICTIONS: list[dict[str, Any]] = [
+    {"started_at": "yesterday"},
+    {"started_at": 5},
+    {"finished_at": "2026-12-23T10:00:05"},
+    {"finished_at": "2026-12-23T10:00:05+05:30"},
+    {"outcome": "passed"},
+    {"outcome": "refused", "reason": None},
+    {"outcome": "lost"},
+    {"exit_code": None},
+    {"exit_code": False},
+    {"exit_code": 256},
+    {"ran_s": float("nan")},
+    {"ended": 1},
+    {"proof": "hope"},
+    {"looked": False},
+    {"commit": "a" * 12},
+    {"commit": None},
+    {"machine": ""},
+    {"machine": 1},
+    {"tests": None},
+    {"tests": TESTS | {"wrong": [["broke off", ""]]}},
+    {"tests": TESTS | {"tests": 3}},
+    {"tests": TESTS | {"tests": 2.0}},
+    {"tests": TESTS | {"passed": 0, "skipped": 2, "skipped_names": ["b", "b"]}},
+    {"tests": TESTS | {"passed": 2}},
+    {"tests": TESTS | {key: THREE[key] for key in ("names", "collected_names")}},
+    {"tests": TESTS | {"passed": 0, "failed": 1}},
+    {"tests": TESTS | {"skipped": 0, "passed": 2}},
+    {"tests": TESTS | {"not_passed": ["a"]}},
+    {"tests": TESTS | {"skipped_names": [1]}},
+    {"tests": TESTS | {"names": None}},
+    {"tests": TESTS | {"names": "a" * 64}},
+    {"tests": TESTS | {"collected_names": ["a"]}},
+    {"tests": TESTS | {"collected_names": ["a", "c"]}},
+    {"tests": TESTS | {"collected_names": ["a", "a", "b"]}},
+    {"tests": TESTS | {"skipped_names": ["c"]}},
+    {"tests": TESTS | {"runtimes": {"python": "3.15.3"}}},
+    {"tests": TESTS | {"runtimes": []}},
+    {"tests": results.judge([["over", ""]]) | {"wrong": []}},
+    {"tests": TESTS | {"passed": 0, "failed": 1, "not_passed": ["a"]}},
+]
+
+
+@pytest.mark.parametrize("change", CONTRADICTIONS)
+def test_a_report_that_contradicts_itself_is_none(
+    tmp_path: Path, change: dict[str, Any]
+) -> None:
+    assert reads(tmp_path, REPORT | change) == "malformed"
+
+
+@pytest.mark.parametrize("schema", [2, True, "1", None])
+def test_a_report_of_another_schema_is_none(tmp_path: Path, schema: Any) -> None:
+    assert reads(tmp_path, REPORT | {"schema": schema}) == "unknown_schema"
+
+
+def test_a_report_without_one_of_its_fields_is_none(tmp_path: Path) -> None:
+    for key in REPORT:
+        row = {name: value for name, value in REPORT.items() if name != key}
+        want = "unknown_schema" if key == "schema" else "malformed"
+        assert reads(tmp_path, row) == want, key
+    for key in TESTS:
+        less = {name: value for name, value in TESTS.items() if name != key}
+        assert reads(tmp_path, REPORT | {"tests": less}) == "malformed", key
+
+
+def test_what_is_no_whole_file_is_no_report(tmp_path: Path) -> None:
+    text = json.dumps(REPORT)
+    assert {reads(tmp_path, text[:n]) for n in range(1, len(text), 40)} == {"not_json"}
+    assert reads(tmp_path, "") == "empty"
+    assert reads(tmp_path, "[" * 200_000) == "not_json"
+    assert reads(tmp_path, "[1]") == "unknown_schema"
+    (tmp_path / "report.json").write_bytes(b"\xff{}")
+    (tmp_path / "link").symlink_to("report.json")
+    os.mkfifo(tmp_path / "pipe")
+    for name, want in (
+        ("report.json", "not_json"),
+        ("link", "missing"),
+        ("pipe", "missing"),
+        ("nobody", "missing"),
+        (".", "missing"),
+    ):
+        with pytest.raises(HarnessError) as caught:
+            results.read_report(tmp_path / name)
+        assert caught.value.detail == {"reason": want}, name

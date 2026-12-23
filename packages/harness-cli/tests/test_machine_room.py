@@ -17,6 +17,7 @@ import harness_cli
 from harness_cli import room as cli
 from harness_core import files, paths, room, run_service
 from harness_core.errors import HarnessError
+from harness_core.results import read_report
 from harness_core.run_service import (
     GIB,
     LEAST,
@@ -175,7 +176,7 @@ def test_every_ending_has_a_code_and_a_line(
     assert "it waits up to 60 min (--wait). `harness machines`" in lines[1]
     more = "nobody has seen the end" in said and code == 70
     assert len(lines) == 3 + bool(said) + more and said in lines[3 if more else -1]
-    row = json.loads(report.read_text())
+    row = read_report(report)
     begun, over = (
         datetime.fromisoformat(row.pop(f"{k}_at")) for k in ("started", "finished")
     )
