@@ -139,9 +139,8 @@ def four(m: Row, me: Collection[str]) -> Row:
     rows = [r for r in m["migrations"] if r["places"]]
     here = [r for r in rows if place in r["places"]]
     # In a checkout that several share, whoever is named for a file has it.
-    shared = place and m["places"][place]["branch"] in {
-        n["ref"].rpartition("/")[2] for n in m["lines"]
-    }
+    branch = place and "/" + (m["places"][place]["branch"] or "?")
+    shared = place and any(f"/{line['ref']}".endswith(branch) for line in m["lines"])
     mine = [
         r
         for r in here
@@ -167,7 +166,7 @@ def four(m: Row, me: Collection[str]) -> Row:
         ],
         others=_chain(others),
         after=[f"{r['number']} ({where[r['number']]})" for r in after],
-        next=m["next"] or "not numbered here",
+        next=m["next"],
         red=[say(w, place) for w in m["warnings"] if w["red"]],
         plain=[say(w, place) for w in m["warnings"] if not w["red"]]
         + [*map(say_dropped, m["dropped"])],
@@ -344,7 +343,7 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
             _open(r) for number in _chain(rows) for r in rows if r["number"] == number
         ],
         "Reserved": [
-            f"{s['revision']} {s['slug']} · {now} · {s['owner_thread']}"
+            f"{s['revision']} {s['slug']}".rstrip() + f" · {now} · {s['owner_thread']}"
             for s, now in slots
         ],
         "Not read": m["unread"],

@@ -411,8 +411,8 @@ def allocate_migration(
     )
     found = next(m for m in maps if m["folder"] == versions_dir)
     about = {"repo": repo_key, "versions_dir": versions_dir}
-    if not found["next"]:
-        return {"ok": False, **about, "reason": "revisions_are_not_numbered"}
+    if not found["next"].isdecimal():
+        return {"ok": False, **about, "reason": "no_number", "next": found["next"]}
     line = found["lines"][-1]
     resolved_base = base_ref or line["ref"]
     ref_heads = tuple(line["heads"])

@@ -801,7 +801,7 @@ def run_migration(argv: Sequence[str]) -> int:
         "--base",
         dest="base_ref",
         default="",
-        help="Base ref (defaults to origin/qa -> origin/main -> HEAD).",
+        help="Base ref (defaults to your own last migration, then the line furthest ahead).",
     )
     nxt.add_argument(
         "--slug", default="", help="Short descriptive slug for filename hint."
@@ -854,10 +854,7 @@ def run_migration(argv: Sequence[str]) -> int:
         if as_json:
             print(json.dumps(res, indent=2))
         elif not res["ok"]:
-            print(
-                f"{res['repo']}/{res['versions_dir']} has IDs and no numbers, so nothing was reserved."
-                " Alembic makes the ID itself."
-            )
+            print(f"Nothing reserved in {res['repo']}: {res['next']}.")
         else:
             print(
                 f"Allocated migration {res['revision']} (down_revision={res['down_revision'] or 'None'}, "

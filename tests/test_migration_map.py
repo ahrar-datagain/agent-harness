@@ -616,12 +616,12 @@ def test_a_setting_that_makes_no_sense_is_refused(world: World, table: str) -> N
 def test_a_number_seen_under_other_settings_does_not_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without the table 9405 is a number like any other. It must not be the highest one for ever."""
-    world.add(world.branch("one"), "9405_linked", "UPDATE a SET b = 1")
+    """Without the table 2405 is a number like any other. It must not be the highest one for ever."""
+    world.add(world.branch("one"), "2405_linked", "UPDATE a SET b = 1")
     policy = world.repo / ".harness.toml"
     policy.unlink()
-    assert world.map()["next"] == "9406"
-    policy.write_text(POLICY)
+    assert world.map()["next"] == "2406"
+    policy.write_text(POLICY.replace('"9"', '"2"'))
     assert world.map()["next"] == "1158"
     # In doubt about the settings the map is shown and not kept.
     world.add(world.branch("two"), "1158_new", "UPDATE b SET b = 1")
@@ -636,6 +636,39 @@ def test_a_number_seen_under_other_settings_does_not_count(
     world.git("worktree", "remove", "--force", str(world.base / "trees/two"))
     world.git("branch", "-D", "two")
     assert world.map()["next"] == "1158"
+
+
+def test_placeholders_that_no_setting_names_leave_the_next_number_open(
+    world: World, begun: list[Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Until the table is written, a placeholder looks like the highest number. Nobody is given the one after it."""
+    import harness_cli
+
+    one = world.branch("one")
+    world.add(one, "1160_mine", "UPDATE a SET b = 1")
+    world.add(one, "97760_later", "UPDATE b SET b = 1", parent="1160")
+    policy = world.repo / ".harness.toml"
+    policy.unlink()
+    unclear = "not clear, 1161 or 97761, set `[migrations]`"
+    assert world.map()["next"] == unclear
+    assert f"next free {unclear}" in turn(world, one)[0]
+    refused = ask(world, one, "me")
+    assert (refused["ok"], refused["next"]) == (False, unclear)
+    assert harness_cli.main(["migration", "next", "--workspace", str(one)]) == 3
+    assert unclear in capsys.readouterr().out
+    assert not locks.list_migrations(world.config, world.repo)
+    policy.write_text(POLICY)
+    assert world.map()["next"] == "1161" and ask(world, one, "me")["revision"] == "1161"
+
+
+def test_numbers_made_of_dates_go_on_into_the_next_year(world: World) -> None:
+    world.write("20251130_a", text("20251130", "1157", "UPDATE a SET b = 1"))
+    world.commit()
+    world.publish("qa")
+    world.add(
+        world.branch("one"), "20260105_b", "UPDATE c SET b = 1", parent="20251130"
+    )
+    assert world.map()["next"] == "20260106"
 
 
 def test_another_project_with_other_lines_and_two_folders(world: World) -> None:
@@ -712,7 +745,7 @@ def test_next_where_ids_are_used(
     assert not ask(ids, ids.repo, "me")["ok"]
     assert locks.list_migrations(ids.config, ids.repo) == []
     assert harness_cli.main(["migration", "next", "--workspace", str(ids.repo)]) == 3
-    assert "nothing was reserved" in capsys.readouterr().out
+    assert "Nothing reserved in" in capsys.readouterr().out
 
 
 def test_no_number_is_given_while_the_settings_are_in_doubt(
@@ -968,6 +1001,121 @@ def test_brief_and_radar_show_it_too(world: World) -> None:
         world.config, one, advisory=True, shm_root=world.base / "none"
     )
     assert line not in begins
+
+
+@pytest.fixture(scope="module")
+def shaped(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, Any]]:
+    """A repository with the shape of a large project: 164 branches, and what really went wrong on them."""
+    shape = json.loads(Path(__file__).with_name("migration_shape.json").read_text())
+    repo = tmp_path_factory.mktemp("shaped") / "app"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    out: list[str] = []
+    marks: dict[tuple[str, int, str | None], int] = {}
+
+    def commit(ref: str, files_: dict[str, str], *parents: int) -> int:
+        mark = len(out) + 1
+        clock = 1_790_000_000 + mark * 60
+        out.append(
+            f"commit {ref}\nmark :{mark}\ncommitter a <a@example.org> {clock} +0000\ndata 4\nwork\n"
+            + "".join(
+                f"{'merge' if n else 'from'} :{p}\n" for n, p in enumerate(parents)
+            )
+            + "".join(
+                f"M 100644 inline {FOLDER}/{name}\ndata {len(body.encode())}\n{body}\n"
+                for name, body in files_.items()
+            )
+        )
+        return mark
+
+    def file(
+        number: str, parent: str | None, name: int, content: int
+    ) -> dict[str, str]:
+        body = text(number, parent, f"UPDATE table_{name} SET a = {content}")
+        return {f"{number}_change_{name}.py": body}
+
+    tip, parent, at = 0, None, dict[str, int]()
+    for number, name, content in shape["line"]:
+        new = file(number, parent, name, content)
+        tip = at[number] = commit("refs/heads/line", new, *([tip] if tip else []))
+        parent = number
+    live = at[shape["line"][shape["live"] - 1][0]]
+    published = {(name, content) for _, name, content in shape["line"]}
+    states = [s for s in shape["open"] if (s[2], s[3]) not in published]
+    # The state on the most branches is the newest one.
+    for number, parent, name, content, _ in sorted(
+        states, key=lambda s: (s[0], len(s[4]))
+    ):
+        base = marks.get((number, 0, None), at.get(parent, live))
+        new = commit("refs/heads/line", file(number, parent, name, content), base)
+        marks[number, content, parent] = marks[number, 0, None] = new
+    for branch in range(shape["branches"]):
+        mine = [s for s in states if branch in s[4]]
+        base = live if mine and "1163" not in {s[1] for s in mine} else tip
+        files_ = {k: v for s in mine for k, v in file(*s[:4]).items()}
+        brought = dict.fromkeys(marks[s[0], s[3], s[1]] for s in mine)
+        commit(f"refs/heads/unit-{branch}", files_, base, *brought)
+    out += [
+        f"reset refs/remotes/origin/main\nfrom :{live}\n",
+        f"reset refs/remotes/origin/qa\nfrom :{tip}\n",
+        "reset refs/heads/main\nfrom refs/remotes/origin/main\n",
+        "reset refs/heads/line\nfrom 0000000000000000000000000000000000000000\n",
+    ]
+    stream = "\n".join(out).encode()
+    fill = ["git", "-C", str(repo), "fast-import", "--quiet", "--force"]
+    subprocess.run(fill, input=stream, check=True)
+    (repo / ".harness.toml").write_text(POLICY)
+    return repo, shape
+
+
+def test_the_shape_of_a_large_project(
+    shaped: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    repo, shape = shaped
+    config = paths.resolve({"HOME": str(tmp_path / "home")})
+    (found,) = migration_map.of_workspace(config, repo)
+    assert [line["heads"] for line in found["lines"]] == [["1156"], ["1163"]]
+    assert len(shape["line"]) == 588 and found["next"] == "1169"
+    kinds: dict[str, set[str]] = {}
+    for w in found["warnings"]:
+        kinds.setdefault(w["kind"], set()).add(w["number"])
+    # Ten are on the line under their real number. One of them, 1133, belongs to another migration there.
+    assert kinds["out"] == set(
+        "1133 9001 9232 9256 9263 9286 9310 9374 9380 9424".split()
+    )
+    given = {w["number"]: w["to"] for w in found["warnings"] if w["kind"] == "out"}
+    assert (given["1133"], given["9256"]) == ("1136", "1154")
+    assert (
+        len({p for w in found["warnings"] if w["kind"] == "out" for p in w["places"]})
+        == 17
+    )
+    assert kinds["changed"] == {"1131"} and "clash" not in kinds and "own" not in kinds
+    older = "1106 9302 9311 9336 9405 9419 9426 9437 9439 9497 9502 9674 9682 9776"
+    assert kinds["older"] == set(older.split())
+    # A placeholder beside the number it was given is no mistake.
+    numbers = [w for w in found["warnings"] if w["kind"] == "numbers"]
+    assert len(numbers) == 6 and not any(w["red"] for w in numbers)
+    assert {
+        (w["parent"], w["to"]) for w in found["warnings"] if w["kind"] == "parent"
+    } >= {
+        ("9001", "1144"),
+        ("9256", "1154"),
+        ("9310", "1156"),
+    }
+    assert not found["unread"] and not kinds.keys() & {"function", "table"}
+
+
+def test_a_line_with_a_longer_name_is_a_shared_checkout(world: World) -> None:
+    world.git("update-ref", "refs/remotes/origin/release/qa", "origin/qa")
+    policy = world.repo / ".harness.toml"
+    policy.write_text(POLICY.replace("origin/qa", "origin/release/qa"))
+    shared = world.branch("release/qa")
+    file = world.add(shared, "1158_of_another", "CREATE TABLE a (id int)")
+    assert file and world.four("release/qa", ["me"])["mine"] == ["1158"]
+    part = migration_view.part(world.map(), "release/qa")
+    for row in part["migrations"]:
+        row["threads"] = ["another"]
+    mine = migration_view.four(part, ["me"])
+    assert (mine["mine"], mine["others"]) == ([], ["1158"])
 
 
 def test_the_command_shows_it_as_text_and_as_json(

@@ -31,16 +31,17 @@ Until then:
 - **Whatever decides or writes by a setting stops** with
   `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
   `land`, `consult`, `candidate`, `gc --fix`, `ui capture` and
-  `ui walkthrough`, `work start`, `verify`, `submit`, `land` and `done`.
+  `ui walkthrough`, `migration next`, `work start`, `verify`, `submit`, `land`
+  and `done`.
   `work start` stops with `--project` too, because an item started in doubt
   may be saved where nobody finds it later. `work sync` and `config` stop only
   where they need the project key from the file. With `--project` they go on.
 - **Private names are checked** as with `private_names = "block"`, and one
   line says why. Project notes are given to nobody.
 - **What only shows something goes on** and says it: `doctor`, `brief`,
-  `radar`, `stats`, `gc`, `work status`, `work context`, `ui routes`,
-  `ui specs` and `verify --unmapped`. For `doctor` it is something to do, so
-  it ends with exit status 3. No hook ever stops.
+  `radar`, `stats`, `gc`, `migration status`, `work status`, `work context`,
+  `ui routes`, `ui specs` and `verify --unmapped`. For `doctor` it is something
+  to do, so it ends with exit status 3. No hook ever stops.
 
 For a repository, others are read for this only where the file of the folder
 around is there and does not hold. A folder in no repository can lie in a task
@@ -87,6 +88,8 @@ nothing runs in `workspace_policy.only_shows()`.
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
 - `[memory]` says who gets a project's notes and when a status note counts as old. In a folder of repositories without a policy file, each repository's own table holds for its
   notes. See [notes found by asking](memory.md#who-gets-what).
+- `[migrations]` names the published lines and what a placeholder number looks
+  like. See [everybody's migrations](migrations.md#settings).
 - `[parity]` governs [checkout readiness and cleanup](parity.md).
   `[handoff]` accepts positive integer thresholds in `observed_events`,
   `boundary_events`, `age_minutes` and `interval_minutes`.

@@ -21,6 +21,7 @@ import warnings
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -295,7 +296,7 @@ def _find_lines(look: _Look, refs: Mapping[str, str], root: Mapping[str, str]) -
     if not look.lines:
         name = next((n for n in ("main", "master") if _HEADS + n in refs), "HEAD")
         look.unread.append(f"no published line here, measured against the local {name}")
-        tip = refs.get(_HEADS + name) or root["HEAD"]
+        tip = refs.get(_HEADS + name) or root.get("HEAD", "")
         look.lines += [(f"local {name}", name, tip)] if tip.strip("0") else []
 
 
@@ -917,17 +918,25 @@ def _people(
     return found
 
 
-def free(settings: Settings, m: Row, revisions: Iterable[str]) -> str:
-    """The next free number: after the highest one seen and all that were ever reserved. A placeholder never counts."""
+def _counted(settings: Settings, revisions: Iterable[str]) -> list[int]:
+    """The numbers of these. A placeholder never counts."""
     plain = [r for r in revisions if not settings.is_placeholder(_digits(r))]
-    taken = [number for r in plain if (number := number_of(r)) is not None]
-    return str(max([m["highest"], *taken]) + 1).zfill(m["width"])
+    return [number for r in plain if (number := number_of(r)) is not None]
+
+
+def free(settings: Settings, m: Row, revisions: Iterable[str]) -> str:
+    """The next free number, after the highest one seen and all that were ever reserved, or why there is none."""
+    top = max([m["highest"], *_counted(settings, revisions)]) + 1
+    if m["low"]:
+        return f"not clear, {m['low'] + 1} or {top}, set `[migrations]`"
+    return str(top).zfill(m["width"])
 
 
 def _numbers(look: _Look, folder: _Folder, kept: Row) -> Row:
     """The highest number seen, and how wide they are here. Nothing where a folder has IDs."""
     heads = folder.heads(look.lines[-1][0]) if look.lines else []
-    if heads and all(number_of(head) is None for head in heads):
+    line = [n for head in heads if (n := number_of(head)) is not None]
+    if heads and not line:
         return {}
     paths_ = {path for c in look.history.values() for path, *_ in c.changes}
     own = [path.rpartition("/") for path in paths_]
@@ -937,8 +946,10 @@ def _numbers(look: _Look, folder: _Folder, kept: Row) -> Row:
     rules = repr(look.settings)
     before = kept.get("highest", 0) if kept.get("rules") == rules else 0
     width = max((len(_digits(head)) for head in heads), default=4)
-    top = int(free(look.settings, dict(highest=before, width=1), seen)) - 1
-    return dict(highest=top, width=width, rules=rules)
+    found = sorted({before, *_counted(look.settings, seen)})
+    # Far above the line begins another group: placeholders that no setting names.
+    far = [a for a, b in pairwise(found) if line and a >= max(line) and b > 2 * a + 999]
+    return dict(highest=found[-1], low=[*far, 0][0], width=width, rules=rules)
 
 
 def settings_of(ws: Path) -> Settings:
@@ -1028,7 +1039,9 @@ def _read(
                     for label, ref, _ in look.lines
                 ],
                 tips=[tip for *_, tip in look.lines],
-                next=free(settings, numbers, revisions) if numbers else "",
+                next=free(settings, numbers, revisions)
+                if numbers
+                else "not numbered here",
                 writing=[
                     f"{r['number']} ({at(r)})" for r in folder.rows if r.get("loose")
                 ],
