@@ -85,6 +85,11 @@ INDEXES = (
         "instance,configured_model COLLATE NOCASE",
         " WHERE broke_of IS NOT NULL",
     ),
+    (
+        "silent",
+        "instance,configured_model COLLATE NOCASE,completed_at",
+        " WHERE answered='[]' AND status='failed'",
+    ),
     ("lines", "instance,line,completed_at", ""),
 )
 # Added to a ledger from before them by the first write.
@@ -344,9 +349,10 @@ def _merge(
         """UPDATE incoming SET (executed_model,line,answered)=(
           SELECT executed_model,line,answered FROM runs r
           WHERE r.run_id=incoming.run_id AND r.attempt IS incoming.attempt)
-        WHERE answered='[]' AND NOT coalesce((SELECT r.answered IS '[]' FROM runs r
-            WHERE r.run_id=incoming.run_id AND r.completed_at IS NOT NULL),
-          completed_at>=?,0)""",
+        WHERE answered='[]' AND NOT coalesce((SELECT r.answered IS '[]'
+              AND (r.attempt IS incoming.attempt OR incoming.completed_at>=?1)
+            FROM runs r WHERE r.run_id=incoming.run_id AND r.completed_at IS NOT NULL),
+          completed_at>=?1,0)""",
         (now_seconds() - STEPS_KEPT_DAYS * DAY,),
     )
     # The end leaves the row of a run that waits again. That it had one is kept.

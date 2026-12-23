@@ -57,13 +57,15 @@ Nothing says which version is in use. **It is worked out each time**, from what 
 what a look has found out about each version, and what people said. The first of these
 that T3 lists is what everybody gets:
 
-1. what a person chose, also if it failed here,
+1. what a person chose, also if it failed here or was left before,
 2. the newest version that has passed here and has not failed,
-3. the first of those that nobody has tried here. One that T3 calls old comes last,
+3. the first of those that nobody has tried here, in the order in which they were seen. Of
+   those that one look saw first, the ones that are older than the version in use come
+   first, then the others. Of each the newest comes first, and last what T3 calls old,
 4. the newest one that failed, because something has to answer.
 
-What a person left is none of them. If a person left every version that T3 lists, every
-name of the line gives the same refusal, and the way out is `use` or `allow`.
+What a person left is none of the last three. If a person left every version that T3
+lists, every name of the line gives the same refusal, and the way out is `use` or `allow`.
 
 Whoever asks for the line gets that version, by whatever name: the line itself, an alias,
 the provider's `default`, or a team launch that copies the launching thread's model.
@@ -73,10 +75,13 @@ version, and T3's own spelling is used for the launch. A name that T3 gives to a
 to one version in it stands for the line, and the commands that need a version refuse it.
 
 A newer version than that one, which has neither passed nor failed, is on trial. The kinds
-under `[trial]` get the newest of them. The others keep the version in use.
+under `[trial]` get the newest of them. The others keep the version in use. If the one on
+trial does not offer the effort that the work asks for, the version in use does that work
+too, and the answer says why.
 
 If T3's list cannot be read, the last one that could be read counts. No new version is
-noticed then. What is known goes on being judged.
+noticed then, and every session start and doctor say so. What is known goes on being
+judged, and a trial goes on.
 
 ```sh
 harness roster versions
@@ -96,16 +101,18 @@ harness roster noted MARK
 - `use` puts a version into use now. **It stays until a person ends that**, also while T3
   does not list it: then another one answers until it is back. Newer ones are tried beside
   it. One that passes is said, with the command to take it and the command to let the rule
-  decide again.
+  decide again. `use` chooses and changes nothing else. If the version had failed or was
+  left, that stays on record, and the command says so.
 - `back` leaves a version, in use or on trial, whoever put it there. It names the model,
   never a number. If it was what a person chose, that choice ends with it, and the rule
   decides again.
 - `pin` keeps a line on one version. While T3 lists that one, nothing newer is tried.
-- `release` ends what a person chose for a line. The rule decides again at once, so a newer
-  version that has passed meanwhile is in use right away. The command says which it is.
+- `release` ends what a person chose for a line, as if nobody had chosen it. The rule
+  decides again at once, with what the runs have shown meanwhile, so a newer version that
+  has passed is in use right away. The command says which it is.
 - `allow` takes a version back in that was left or has failed. It begins anew in every
   respect: a new trial with a day of its own, the last place among the untried, and what
-  it did badly before does not count. `use` and `pin` of such a version do the same.
+  it did badly before does not count. Only `allow` forgives.
 
 Whoever decides something looks at that line first, so nobody lands on a version that has
 failed since the last look. If our runs cannot be asked, the decision counts all the same,
@@ -117,8 +124,9 @@ is a record and no proof.** Every command that is shown was checked first: it do
 something now, with the `--by` that it names. A session that may not write shows none.
 
 The lines that are followed are those in the preference order, by whatever name they stand
-there, those with any run of ours, and those that a person said something about. The
-others give the newest version that T3 lists, as before.
+there, those with any run of ours, and those that a person said something about. A line
+with a word or a fact on record stays followed for good. The others give the newest version
+that T3 lists, as before.
 
 ### How you hear of a change
 
@@ -128,16 +136,23 @@ work. The session is asked to tell its user. `versions` and doctor show the same
 stays until a person decides anything about that model line, for at most seven days. Only
 the outcome is said: a version that passed and then failed is one line.
 
-What is wrong is said for as long as it lasts: a version that failed and is used all the
-same, a choice that T3 does not list, and a line with every version left.
+What is wrong is said for as long as it lasts:
+
+- a version that failed and is used all the same. If a person chose it after that, they
+  knew, so it is said only once it has failed again,
+- a choice that T3 does not list,
+- a version that T3 calls old and that stays in use, because no writing goes to its line by
+  itself, so the newer one gets no trial. A writer that somebody starts on the newer one is
+  what helps, and the line names it,
+- a line with every version left.
 
 `noted` takes a line away and changes nothing else. The line shows the command with a mark
 of its own, so an old command takes no newer line away. What lasts comes back after a week.
 That every version of a line was left cannot be taken away, because every launch on that
-line is refused until somebody has settled it.
+line is refused until somebody has settled it. A time in the future takes no line away.
 
 If no sync has read everything for more than a day, the session start says that no version
-is judged, and what settles it. Doctor also says when T3's own list cannot be used.
+is judged, and what settles it.
 
 ### What a look finds out
 
@@ -156,10 +171,13 @@ by, and taking one back never touches the other.
    Hand-ins without a mark are named, with the command. A missing mark is unknown, never
    clean, and the version stays on trial.
 
-As long as no version of a line has passed, one finished run at any time is enough. Nothing
-better is known then, so there is nothing to protect. So at the very first look several
-versions can pass at once, and the newest of them is used, even if it has one run here and
-an older one a hundred. That is what the line gave before too.
+**Or it was at work here before the record of its line began.** That is asked once, by the
+first look that can judge the line, of each version that is not newer than the one in use
+then: what a person chose, else the newest that T3 lists. One finished run is enough. So
+several versions can pass at once there, and the newest of them is used, even if it has one
+run here and an older one a hundred. That is what the line gave before too. After that look
+nobody passes in this way any more, whatever happens to the other versions. If the run that
+showed it is corrected, another one from before that look can take its place.
 
 **A version fails** when it plainly does not work here:
 
@@ -209,6 +227,9 @@ Nothing is judged while the last sync failed, is more than a day old, lies in th
 future or has pages left to read. `versions` and `upgrade` say which it is, with its way
 out, and a person can decide at any time.
 
+A person's word that comes while nothing can be judged counts as it is. No version passes by
+it. If the runs are only old, it can still find that one failed.
+
 The day is measured by the clock of this machine. If that is wrong by most of a day while
 a line is looked at, a trial can be too short. A finished run and a clean hand-in are
 needed all the same.
@@ -235,9 +256,10 @@ owner left can be served then, so every session start, doctor, `roster`, `resolv
 disk and at the rights of its folder. If it is damaged, move the folder away to begin anew.
 
 **There is no copy.** What our runs show comes back by itself with the next look. What is
-lost with the file is what people decided, and the day of each trial that was running. A
-session start says for a week that the record began on that day, if there are runs from
-before it and nobody has decided anything since.
+lost with the file is what people decided, and each trial that was running: a version that
+has finished a run counts as one that was at work here before. A session start says for a
+week that the record began on that day, if there are runs from before it and nobody has
+decided anything since.
 
 An older harness on the same machine does not know this record and takes the
 newest version. The program is replaced in place at an install, so every new

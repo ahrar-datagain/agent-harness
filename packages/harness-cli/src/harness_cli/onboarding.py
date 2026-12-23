@@ -526,10 +526,7 @@ def line_versions_check() -> Check | None:
     for key, line in look.lines():
         if lasts := version_trials.lasting(key, line, look):
             wrong.append(f"{lasts.text} {version_trials.offer(lasts.ways)}".strip())
-        if trouble := snapshot.list_trouble(*key):
-            # Nobody notices a new version then. What is known goes on being judged.
-            wrong.append(f"{trouble['text']} Until then no new version is noticed.")
-    wrong = list(dict.fromkeys(wrong))
+    wrong += version_trials.unread(look)
     if said := [*wrong, *version_news.lines(look)]:
         # One line with trouble does not keep the news about another one back.
         return Check("t3", code, "you", " ".join(said), note=not wrong)

@@ -243,6 +243,48 @@ def test_the_answer(
     )
 
 
+def test_newer_means_one_thing(host: Host) -> None:
+    """T3 moves the name without a date along, so it is newer than each build with one."""
+    rolling, *builds = A, f"{A}-20261202", f"{A}-20261201"
+    assert catalog.newest_first([*builds, rolling, B]) == [B, rolling, *builds]
+    row = [B, rolling, *builds]
+    for i, one in enumerate(row):
+        assert [catalog.is_newer(one, other) for other in row] == [
+            i < j for j in range(len(row))
+        ]
+    # A date without a year orders nothing, but the name without a date is newer all the same.
+    odd = f"{A}-12-01"
+    assert not catalog.is_newer(odd, builds[0]) and not catalog.is_newer(builds[0], odd)
+    assert catalog.is_newer(rolling, odd) and not catalog.is_newer(odd, rolling)
+    # So it is tried when T3 lists it beside a build that has passed.
+    at = NOW.timestamp()
+    passed = Fact(at, "trial", (("r", "finished"),))
+    host.keep(
+        Line({builds[0]: Version(place=1, passed=passed), rolling: Version(place=2)})
+    )
+    host.lists(builds[0], rolling)
+    assert host.model() == builds[0] and host.model(trial=True) == rolling
+
+
+def test_a_version_on_trial_that_lacks_the_effort_leaves_the_line_working(
+    tried: Host, capsys: Capture
+) -> None:
+    deep = {"type": "select", "id": "effort", "options": [{"id": "deep"}]}
+    tried.lists(A, {"slug": B, "capabilities": {"optionDescriptors": [deep]}})
+    says = (
+        f"{B} is on trial and does not offer the effort xhigh, so {A} does this work."
+    )
+    for kind in ("writer", "docs", "review"):
+        advice = cli(capsys, "advise", "--kind", kind)
+        assert advice["target"]["model"] == A, kind
+        given = advice["candidates"][0]["warnings"]
+        assert given == ([] if kind == "review" else [says])
+    assert harness_cli.main(["roster", "advise", "--kind", "writer"]) == 0
+    assert says in capsys.readouterr().out
+    # Without an effort it can be tried.
+    assert tried.catalog().resolve(*LINE, trial=True)["target"]["model"] == B
+
+
 def test_a_newer_version_waits_and_the_small_work_gets_it(host: Host) -> None:
     host.knows(a="passed")
     host.lists(A, B)
@@ -343,11 +385,13 @@ def test_the_same_decision_once_more_is_nothing_new(tried: Host) -> None:
     # By somebody else it is, and so is a pin of it.
     assert not tried.say("use", B, "owner").already
     assert not tried.say("pin", B, "owner").already
-    # If it has failed meanwhile it is a new decision too, and begins it anew.
-    failed = known(a="passed", b="failed")
+    # If it has failed meanwhile it is a new decision too. It takes nothing back.
+    tried.now += timedelta(seconds=2)
+    failed = known(at=tried.now.timestamp() - 1, a="passed", b="failed")
     tried.keep(replace(failed, words=state().words))
     assert not tried.say("pin", B, "owner").already
-    assert state().versions[B].failed is None and tried.model() == B
+    assert state().versions[B].failed and tried.model() == B
+    assert tried.say("pin", B, "owner").already
 
 
 def test_what_the_owner_decided_only_the_owner_takes_back(tried: Host) -> None:
@@ -360,8 +404,10 @@ def test_what_the_owner_decided_only_the_owner_takes_back(tried: Host) -> None:
     tried.say("allow", C)
     tried.say("back", B, "owner")
     assert tried.refused("allow", B) == tried.refused("use", B) == "owner"
-    # One word of the owner's is enough.
+    # One word of the owner's is enough. That it was left stays on record.
     tried.say("use", B, "owner")
+    assert tried.model() == B and [*state().left] == [B]
+    tried.say("allow", B, "owner")
     assert tried.model() == B and state().left == {}
 
 
@@ -714,12 +760,14 @@ HARM = (
     "ALTER TABLE versions DROP COLUMN noted",
     "ALTER TABLE words DROP COLUMN thread",
     "UPDATE versions SET offered='perhaps'",
-    "UPDATE versions SET place=0",
+    "UPDATE versions SET place=-1",
     "UPDATE versions SET begun=1e300",
     "UPDATE versions SET passed_why='luck'",
     "UPDATE versions SET passed_at=NULL",
     "UPDATE versions SET passed_runs='{'",
     "UPDATE versions SET passed_runs='[1]' WHERE passed_at",
+    """UPDATE versions SET passed_runs='["ab"]' WHERE passed_at""",
+    """UPDATE versions SET passed_runs='[["a",1]]' WHERE passed_at""",
     "UPDATE words SET word='maybe'",
     "UPDATE words SET by='somebody'",
     "UPDATE words SET model=''",

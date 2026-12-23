@@ -2,8 +2,9 @@
 
 Lists, runs, hours, wrong clocks and people come at random, for two lines at once. The real
 look, the real words and the real SQL of both stores work on them, in memory. What is right
-comes from all that ever happened, with a clock of its own: `yes`, `no`, or `open` where a run
-that is gone or a clock that was wrong leaves it open.
+comes from the sentences of docs/roster.md and from all that ever happened, in the order in
+which it did: `yes`, `no`, or `open` where a run that is gone or a clock that was wrong leaves
+it open. The order of the versions is the one below, and not what the code makes of the names.
 
 `HARNESS_WALKS=5000` tries many of them, and `HARNESS_WALKS_SEED` other ones."""
 
@@ -42,8 +43,8 @@ type Names = dict[str, str]  # a version, and "yes" or "old"
 HOUR, DAY = 3600, 86400
 START = datetime(2026, 12, 1, tzinfo=UTC).timestamp()
 LINES = {"sky-astra": "sky-{}-astra{}", "sun-sol": "sun-{}-sol{}"}
-# From the oldest to the newest one. Two have the same number and a date, and the one
-# without a date goes along with the last of them.
+# From the oldest to the newest one. The one without a date goes along with the last of those
+# that have one.
 VERSIONS = ["1.1", "1.2", "1.3", "1.4 20261201", "1.4 20261202", "1.4"]
 
 
@@ -53,9 +54,7 @@ def full(line: str, version: str) -> str:
 
 
 def newer(a: str, b: str) -> bool:
-    """Whether a is known to be newer than b."""
-    (one, _, date), (two, _, other) = a.partition(" "), b.partition(" ")
-    return one > two or (one == two and "" not in (date, other) and date > other)
+    return VERSIONS.index(a) > VERSIONS.index(b)
 
 
 @dataclass
@@ -79,8 +78,12 @@ class Known:
     begun: int  # the event of its first sight, or since a person took it back in
     clock: float
     forgiven: int = -1
+    # The runs by which it was at work here before the first look at its line.
+    before: list[str] = field(default_factory=list[str])
+    trial: str = "no"  # whether it passed its own trial
     passed: str = "no"
     failed: str = "no"
+    seen: int = 0  # the event at which its last failure was seen
     shaky: bool = False  # a wrong clock had a part in it
 
 
@@ -91,10 +94,13 @@ class Truth:
     listed: Names | None = field(default_factory=dict[str, str])
     last: Names = field(default_factory=dict[str, str])
     known: dict[str, Known] = field(default_factory=dict[str, Known])
+    looked: bool = False  # whether it was ever judged with T3's list at hand
     queue: list[str] = field(default_factory=list[str])
     sure: bool = True  # that the queue is in the right order
     left: dict[str, str] = field(default_factory=dict[str, str])
     choice: tuple[str, str, str] | None = None  # the version, the word and by whom
+    chosen: int = -1  # the event of that word
+    said: bool = False  # whether a person ever said a word about it
 
     def right(self, listed: Names | None) -> tuple[str | None, str, list[str]] | None:
         """What has to answer, why, and what has to be on trial. None where it is open."""
@@ -103,32 +109,32 @@ class Truth:
         what = {m: self.known.get(m, Known(0, 0)) for m in names}
         if "open" in {x for m in pool for x in (what[m].passed, what[m].failed)}:
             return None
-
-        def rank(m: str) -> tuple[Any, ...]:
-            if what[m].failed == "yes":
-                return 2, -VERSIONS.index(m)
-            if what[m].passed == "yes":
-                return 0, -VERSIONS.index(m)
-            place = self.queue.index(m) if m in self.queue else 99
-            return 1, names[m] == "old", place, -VERSIONS.index(m)
-
-        chosen = self.choice if self.choice and self.choice[0] in names else None
-        if chosen:
-            answer, why = chosen[0], "chosen"
+        sound = [m for m in pool if what[m].failed == "no"]
+        passed = [m for m in sound if what[m].passed == "yes"]
+        waits = [m for m in self.queue if m in sound] or [
+            # No look has seen these yet. T3 gives the newest that it does not call old.
+            *sorted((m for m in sound if names[m] == "yes"), key=VERSIONS.index)[::-1],
+            *sorted((m for m in sound if names[m] == "old"), key=VERSIONS.index)[::-1],
+        ]
+        if self.choice and self.choice[0] in names:
+            answer, why = self.choice[0], "chosen"
+        elif passed:
+            answer, why = max(passed, key=VERSIONS.index), "passed"
+        elif waits:
+            if not self.sure:
+                return None
+            answer, why = waits[0], "untried"
         elif pool:
-            answer = min(pool, key=rank)
-            why = {0: "passed", 1: "untried", 2: "failed"}[int(rank(answer)[0])]
+            answer, why = max(pool, key=VERSIONS.index), "failed"
         else:
             return None, "left", []
-        if why == "untried" and not self.sure:
-            return None
-        if listed is None or (chosen and chosen[1] == "pin"):
+        if why == "chosen" and self.choice and self.choice[1] == "pin":
             return answer, why, []
         trial = {
             m.partition(" ")[0]: m  # the last one of each number
             for m in VERSIONS
-            if m in pool and m in self.known and names[m] == "yes"
-            if rank(m)[0] == 1 and newer(m, answer)
+            if m in sound and m not in passed and m in self.known
+            if names[m] == "yes" and newer(m, answer)
         }
         return answer, why, list(trial.values())[::-1]
 
@@ -188,6 +194,13 @@ class World:
     def models(self) -> list[tuple[str, str, str]]:
         return []
 
+    def list_trouble(self, _: str, line: str) -> dict[str, str] | None:
+        text = {"code": "unreadable", "text": "T3's list cannot be read."}
+        return text if self.truth[line].listed is None else None
+
+    def resolve(self, *_: object, **__: object) -> dict[str, Any]:
+        return {"ok": False, "warnings": []}
+
     @contextmanager
     def store(self, **_: object) -> Generator[sqlite3.Connection]:
         yield self.ledger
@@ -207,11 +220,12 @@ class World:
     def learn(self, line: str) -> None:
         """What a look at this line has to find out."""
         t = self.truth[line]
+        until_now = t.right(t.listed)
+        failed = [v for v in t.known.values() if v.failed == "yes"]
         if t.listed is not None:
             t.last = dict(t.listed)
-        fresh = [m for m in t.listed or () if m not in t.known]
-        for m in fresh:
-            t.known[m] = Known(self.event_, self.now)
+        for m in t.listed or ():
+            t.known.setdefault(m, Known(self.event_, self.now))
 
         def of(m: str, kinds: str, since: int) -> list[Run]:
             mine = (r for r in self.runs if (r.line, r.version) == (line, m))
@@ -225,7 +239,12 @@ class World:
             last = max((r.at for r in answered), default=0)
             return sum(r.at > last for r in dead) > 1
 
-        asked = {m: v for m, v in t.known.items() if m not in t.left}
+        def fails(m: str, since: int) -> bool:
+            broke, dead = seen(of(m, "broke", since)), seen(of(m, "dead", since))
+            return len(broke) > 1 or silent(dead, of(m, "ended clean broke", since))
+
+        chosen = t.choice[0] if t.choice else ""
+        asked = {m: v for m, v in t.known.items() if m not in t.left or m == chosen}
         for m, v in asked.items():
             v.clock = min(v.clock, self.now)
             mine = of(m, "ended clean broke dead none", -1)
@@ -235,7 +254,9 @@ class World:
                 for kinds in ("broke", "dead", "ended clean broke")
             )
             corrected = any(r.corrected for r in mine if r.event > v.forgiven)
-            if len(seen(broke)) > 1 or silent(seen(dead), answered):
+            if fails(m, v.forgiven):
+                if v.failed != "yes" or (m == chosen and fails(m, t.chosen)):
+                    v.seen = max(v.seen, self.event_) if v.seen <= t.chosen else v.seen
                 v.failed = "yes"
             elif v.failed == "no":
                 maybe = len(broke) > 1 or silent(dead, seen(answered))
@@ -244,44 +265,90 @@ class World:
                 v.failed = "no"
             elif corrected:
                 v.failed = "open"
+        self.first_look(t, asked, lambda m, v: seen(of(m, "ended clean", v.forgiven)))
+        # Then this very look changes which one is in use.
+        fell = any(v.failed != "yes" for v in failed)
+        for m, v in asked.items():
+            mine = of(m, "ended clean broke dead none", -1)
+            was = v.passed
+            # Its own trial: written code that needed no correction, and a day.
+            clean = of(m, "clean", v.begun)
+            if seen(clean) and self.now - v.clock >= DAY:
+                v.trial = "yes"
+            elif v.trial != "no" and any(
+                r.corrected for r in mine if r.event > v.begun
+            ):
+                v.trial = "open" if clean else "no"
+            # Or it was at work here before the first look at its line, and one of those runs
+            # still shows it.
+            there = [r for r in mine if r.id in v.before]
+            still = [r for r in there if r.shows in ("ended", "clean")]
+            worked = "yes" if still else "no"
+            if len(still) < len(there) and not seen(still):
+                worked = "open" if still or any(r.gone for r in there) else "no"
+            if worked == "no":
+                v.before = []  # that is settled for good
+            v.passed = next(
+                x for x in ("yes", "open", "no") if x in (v.trial, worked, "no")
+            )
             if any(r.corrected and r.gone for r in mine):
                 # What it was taken for stands until somebody can ask it.
                 v.passed = v.failed = "open"
-            elif not of(m, "ended clean", v.forgiven):
-                v.passed = "no"
-            elif v.passed == "yes" and corrected:
-                v.passed = "open"
-        every = {v.passed for v in t.known.values()}
-        had = next(x for x in ("yes", "open", "no") if x in {*every, "no"})
-        for m, v in asked.items():
-            worked = seen(of(m, "ended clean", v.forgiven))
-            day = self.now - v.clock >= DAY
-            if v.passed != "yes":
-                if (seen(of(m, "clean", v.begun)) and day) or (worked and had == "no"):
-                    v.passed = "yes"
-                elif worked and had == "open":
-                    v.passed = "open"
             if v.shaky:
-                mine = of(m, "ended clean broke dead none", -1)
                 if any(r.shows in ("ended", "clean") or r.corrected for r in mine):
                     v.passed = "open"
                 if sum(r.shows in ("broke", "dead") for r in mine) > 1:
                     v.failed = "open"
-        best = [m for m in VERSIONS if m in t.known and t.known[m].passed == "yes"]
-        if len(fresh) > 1 and "open" in {v.passed for v in t.known.values()}:
-            t.sure = False
-        fresh.sort(
-            key=lambda m: (bool(best) and newer(m, best[-1]), -VERSIONS.index(m))
+            fell = fell or (was != "no" and v.passed != "yes")
+        if not t.listed:
+            return
+        # Those that are new here come behind all others: first what is older than the one in
+        # use, then what nobody has tried anywhere, of each the newest first, and last what
+        # T3 calls old.
+        fresh = [m for m in t.known if m not in t.queue]
+        passed = [m for m in VERSIONS if m in t.known and t.known[m].passed == "yes"]
+        in_use = (
+            passed[-1] if passed else until_now[0] if until_now and t.looked else None
         )
-        t.queue += fresh
+        unsure = fell or "open" in {v.passed for v in t.known.values()}
+        if len(fresh) > 1 and (unsure or (until_now is None and not passed)):
+            t.sure = False
+        older = [m for m in fresh if in_use is None or not newer(m, in_use)]
+        for some in (older, [m for m in fresh if m not in older]):
+            some.sort(key=VERSIONS.index, reverse=True)
+            t.queue += [m for m in some if t.listed.get(m) != "old"]
+            t.queue += [m for m in some if t.listed.get(m) == "old"]
+        t.looked = True
+
+    def first_look(
+        self,
+        t: Truth,
+        asked: dict[str, Known],
+        worked: Callable[[str, Known], list[Run]],
+    ) -> None:
+        """Whatever was at work here before the record of the line began has passed, if it is
+        not newer than the version that was in use then. Nobody is asked that again."""
+        if t.looked or not t.listed:
+            return
+        there = [m for m in VERSIONS if m in t.listed and m not in t.left]
+        sound = [m for m in there if t.listed[m] == "yes"] or there
+        in_use = t.choice[0] if t.choice and t.choice[0] in t.listed else sound[-1:]
+        for m, v in asked.items():
+            if in_use and not newer(m, "".join(in_use)):
+                v.before = [r.id for r in worked(m, v)]
 
     def refusal(self, line: str, word: str, m: str, by: str) -> str:
         """Why this has to be refused, or "" if it has to work."""
         t = self.truth[line]
         names = t.last if t.listed is None else t.listed
         failed = t.known[m].failed if m in t.known else "no"
-        if t.choice == (m, word, by) and failed != "yes":
-            return "" if failed == "no" else "open"
+        if t.choice == (m, word, by):
+            # It is so already. But if it failed since, the person says it anew.
+            v = t.known[m]
+            if v.shaky or v.failed == "open":
+                return "open"
+            if v.failed == "no" or v.seen <= t.chosen:
+                return ""
         if by == "lead" and word != "release" and t.left.get(m) == "owner":
             return "owner"
         if by == "lead" and t.choice and t.choice[2] == "owner":
@@ -295,7 +362,8 @@ class World:
         if word in ("use", "pin"):
             why = "no_list" if t.listed is None else "not_listed"
             return "" if m in names else why
-        if t.left.get(m) in (by, "owner") or m not in {*t.known, *names}:
+        gone = t.left.get(m) in (by, "owner") and not (t.choice and t.choice[0] == m)
+        if gone or m not in {*t.known, *names}:
             return "never_here"
         others = [x for x in names if x != m and x not in t.left]
         held = t.choice and t.choice[0] != m and t.choice[0] in names
@@ -362,12 +430,33 @@ class World:
                 self.learn(line)
         again = version_trials.view(snapshot)
         assert again.then == again.record, "a second look finds more"
+        if self.synced and not self.clocks:
+            self.alarms(look)
         if self.chance.random() < 0.3:
             self.run_what_is_shown(look)
 
+    def alarms(self, look: version_trials.Look) -> None:
+        """It is said that a version is used although it failed, but not what the person knew
+        who chose it."""
+        said = " ".join(version_trials.waiting(look))
+        for line, t in self.truth.items():
+            right = t.right(t.listed)
+            v = t.known.get(right[0]) if right and right[0] else None
+            mine = (
+                r
+                for r in self.runs
+                if (r.line, r.version) == (line, right and right[0])
+            )
+            if not right or not v or any(r.corrected or r.gone for r in mine):
+                continue
+            due = v.failed == "yes" and (right[1] == "failed" or v.seen > t.chosen)
+            told = f"{full(line, right[0] or '')} is used, although" in said
+            assert told == due, f"{right[0]}: alarm {told}, and right is {due}"
+
     def run_what_is_shown(self, look: version_trials.Look) -> None:
         """Every command that somebody is told works right now, and changes something."""
-        said = " ".join([*version_news.lines(look), *version_trials.waiting(look)])
+        waits = version_trials.waiting(look)
+        said = " ".join([*version_news.lines(look), *waits])
         snapshot: Any = self
         self.dry = True
         for word, target, by in set(
@@ -385,10 +474,11 @@ class World:
         self.real += 1
         self.settle()
         before = deepcopy(self.truth[line])
-        # A person's word looks at its line first, also while nothing is judged.
-        self.learn(line)
+        # A person's word looks at its line first. While nothing is judged it finds nothing.
+        if self.synced:
+            self.learn(line)
         right = self.refusal(line, word, m, by)
-        if not before.known and not before.listed:
+        if not (before.known or before.said or before.listed):
             right = "unknown_line"
         if right == "not_sent_back" and m in before.known:
             # It had failed, and this very look takes that back. So nothing is left to do.
@@ -406,26 +496,22 @@ class World:
         if said.already:
             return
         t = self.truth[line]
-        if word in ("use", "pin", "allow"):
-            v = t.known.get(m)
-            row = said.line.versions[full(line, m)]
-            # Where it is open whether it had failed, the row says it.
-            anew = row.forgiven > 0 and row.begun == self.now
-            out = m in t.left or (
-                v and (anew if v.failed == "open" else v.failed == "yes")
-            )
-            t.left.pop(m, None)
-            if out or not v:
-                forgiven = self.event_ if out else -1
-                shaky = self.off != 0 or bool(v and v.shaky)
-                t.known[m] = Known(self.event_, self.now, forgiven, shaky=shaky)
-                t.queue = [x for x in t.queue if x != m] + [m]
+        t.said = True
         if word in ("use", "pin"):
-            t.choice = m, word, by
+            # It chooses, and changes nothing else.
+            if m not in t.known:
+                t.known[m], t.last[m] = Known(self.event_, self.now), "yes"
+            t.choice, t.chosen = (m, word, by), self.event_
+        if word == "allow":
+            shaky = self.off != 0 or (m in t.known and t.known[m].shaky)
+            t.left.pop(m, None)
+            t.known[m] = Known(self.event_, self.now, self.event_, shaky=shaky)
+            t.queue = [x for x in t.queue if x != m] + [m] * bool(t.queue)
         if word == "back":
             t.left[m] = by
         if word == "release" or (word == "back" and t.choice and t.choice[0] == m):
             t.choice = None
+        self.event_ += 1  # what a look sees from now on is news to that person
 
     def add(self, line: str, m: str, shows: str) -> None:
         if shows == "dead":
@@ -503,13 +589,21 @@ class World:
         elif what < 0.50:
             if t.choice and chance.random() < 0.4:
                 m = t.choice[0]
-            shows = chance.choice("ended clean clean broke dead".split())
-            for _ in range(chance.choice((1, 1, 2))):
+            shows = chance.choice("ended clean clean broke broke dead".split())
+            if t.choice and t.known[m := t.choice[0]].failed == "yes":
+                # What it does after the word is news again.
+                shows = chance.choice(("broke", "broke", "dead", shows))
+            for _ in range(chance.choice((1, 1, 2, 3))):
                 self.add(line, m, shows)
             self.tell("run", line, m, shows, self.runs[-1].id)
         elif what < 0.62:
             if self.runs:
-                self.change(chance.choice(self.runs), what)
+                known = [v for t in self.truth.values() for v in t.known.values()]
+                before = {run for v in known for run in v.before}
+                some = [
+                    r for r in self.runs if r.id in before and chance.random() < 0.5
+                ]
+                self.change(chance.choice(some or self.runs), what)
         elif what < 0.64:
             if self.clocks:
                 wrong = chance.choice((0, HOUR, -HOUR, 30 * DAY, -30 * DAY))
@@ -526,7 +620,7 @@ class World:
         """Something about one run is seen otherwise from now on."""
         if what < 0.56:
             if not run.gone:
-                run.shows = self.chance.choice(("ended", "clean", "none"))
+                run.shows = self.chance.choice("ended clean none none".split())
                 run.corrected = True
                 self.keep(run)
                 self.tell("corrected", run.id, run.shows)
@@ -547,8 +641,10 @@ class World:
     def somebody(self, line: str, m: str) -> None:
         """A person says something, rather often about what is in trouble."""
         chance, t = self.chance, self.truth[line]
-        word = chance.choice("use pin back back back release allow allow".split())
-        by = chance.choice(("lead", "lead", "owner"))
+        word = chance.choice(
+            "use use use pin back back back release allow allow".split()
+        )
+        by = chance.choice(("lead", "owner"))
         out = [
             x
             for x in VERSIONS
@@ -558,7 +654,9 @@ class World:
             word = "release"
         if word == "back" and chance.random() < 0.6 and (right := t.right(t.listed)):
             m = right[0] or m
-        if word == "allow" and out and chance.random() < 0.8:
+        if t.choice and chance.random() < 0.5:
+            by = "owner"  # nobody refuses that
+        if word in ("allow", "use", "pin") and out and chance.random() < 0.6:
             m = chance.choice(out)
         if out and chance.random() < 0.2:
             word, m, by = "allow", chance.choice(out), "owner"
@@ -600,12 +698,15 @@ class World:
 
 def walk(chance: random.Random, clocks: bool) -> World:
     world = World(chance, clocks)
+    # Now and then a person is faster than the first sync.
+    world.synced = chance.random() < 0.7
 
     def drained(*_: int) -> dict[str, Any]:
         return {"pages": 1, "error": None}
 
     def plan(_: object) -> version_trials.Plan:
-        return version_trials.Plan({("north", line) for line in LINES}, 24)
+        lines = {("north", line) for line in LINES}
+        return version_trials.Plan(lines, 24, {("north", "sky-astra"): "high"})
 
     with (
         pytest.MonkeyPatch.context() as patch,

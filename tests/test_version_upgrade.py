@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread, current_thread
@@ -367,7 +368,7 @@ def test_a_ledger_from_before_this_can_be_looked_at(
     assert version_trials.advance(host.catalog()).changes == []
     # A person decides all the same, and hears that nobody could ask our runs.
     done = cli(capsys, "use", f"north/{B}", "--by", "lead", "--reason", "x")
-    assert "Our own runs could not be asked" in done["warning"]
+    assert "Our own runs are not read in completely." in done["warning"]
     assert (done["in_use"], done["why"]) == (B, "chosen")
 
 
@@ -954,21 +955,121 @@ def test_trouble_ends_when_the_judgment_was_wrong(
     assert said(host) == [] and facts(host) == (None, None)
 
 
+@pytest.mark.parametrize(
+    ("change", "says"), [*GATES, ({"failed": "t3_run_locked"}, "")]
+)
+def test_a_word_judges_nothing_from_runs_that_we_call_unreadable(
+    host: Host, ledger: Ledger, change: Row, says: str
+) -> None:
+    """B meets every condition, one of the two failures of A was corrected, and C has just
+    failed. None of that is known for sure, and the word itself counts."""
+    wrong, _ = breaks(ledger, A, 1, 2)
+    advance(host, 3, A, B, C)
+    ledger.add(B, hours=4, clean=True)
+    ledger.correct(wrong)
+    breaks(ledger, C, 5, 6)
+    at(host, 30, A, B, C, "sky-1.4-astra")
+    if "failed" in change:
+        selection._record_failure(  # pyright: ignore[reportPrivateUsage]
+            "t3_run_locked", host.now.timestamp()
+        )
+    else:
+        synced(host, **change)
+    before = state().versions
+    done = host.say("back", B, "owner")
+    assert "Runs that are not read in yet were not asked." in done.trouble
+    assert says in done.trouble and state().left.keys() == {B}
+    # Runs that are only old may show a new failure, so that nobody lands on it.
+    old = "failed" in change or change.get("hours") == 25
+    assert [(c.what, c.model) for c in done.found] == ([("failed", C)] if old else [])
+    after = state().versions
+    assert after.keys() == before.keys()
+    assert after[A] == before[A] and after[B] == before[B]
+    assert after[C] == replace(before[C], failed=after[C].failed)
+    # Once they are read in, all of it is found.
+    synced(host)
+    with selection.store(write=True) as db:
+        db.execute("DROP TABLE IF EXISTS sync_failure")
+    found = {(c.what, c.model) for c in version_trials.advance(host.catalog()).changes}
+    assert ("not failed", A) in found and ("listed", "sky-1.4-astra") in found
+
+
+@pytest.mark.parametrize("first", ["judged", "not judged"])
+def test_a_word_before_the_runs_are_read_in_does_not_use_up_the_first_look(
+    host: Host, bare: Ledger, first: str
+) -> None:
+    """A has worked here for long. The owner says something before anybody could see that."""
+    bare.add(A, hours=-20)
+    at(host, 0, A, B)
+    if first == "not judged":
+        synced(host, pending=1)
+    host.say("use", B, "owner")
+    advance(host, 1, A, B)
+    assert facts(host, A)[0]
+    host.say("release", "sky-astra", "owner")
+    assert host.gives() == (A, "passed")
+
+
 def test_what_is_allowed_although_it_has_not_failed_any_more(
     host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
-    """A run was corrected while nothing is judged, so the failure is still shown."""
+    """Somebody runs a command from before a run was corrected."""
     wrong, _ = breaks(ledger, B, 1, 2)
     assert advance(host, 3) == BROKE
-    ledger.correct(wrong)
-    synced(host, hours=25)
     (line,) = version_news.lines(version_trials.view(host.catalog()))
+    ledger.correct(wrong)
     args = line[line.index("harness roster allow") :].split(". ")[0].split()[1:]
     assert harness_cli.main(args) == 0
     told = capsys.readouterr().out
     assert f"north/{B}: it has not failed any more · a run was corrected" in told
     assert "It is so already. Nothing was decided anew." in told
     assert facts(host) == (None, None) and state().words == ()
+
+
+def test_a_judgment_before_the_first_look_begins_no_record(
+    host: Host, bare: Ledger, capsys: Capture
+) -> None:
+    """Else that the record begins on a machine with runs is forgotten a week too early."""
+    run = bare.add(A, hours=-1, kind="writer", clean=True)
+    synced(host, hours=25)
+    cli(capsys, "handback", "--clean", "no", "--", run)
+    assert not line_versions.store().exists()
+
+
+def test_what_is_allowed_while_nobody_can_ask_the_runs_is_forgiven(
+    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clock is behind the failures too, so the time of the word alone forgives nothing."""
+    breaks(ledger, B, 5, 6)
+    assert advance(host, 7) == BROKE
+    host.now = NOW + timedelta(hours=4)
+    host.lists(A, B)
+    with closing(sqlite3.connect(selection.db_path(), isolation_level=None)) as other:
+        other.execute("PRAGMA locking_mode=EXCLUSIVE")
+        other.execute("BEGIN EXCLUSIVE")
+        other.execute("UPDATE runs SET rounds=1")
+        told = host.say("allow", B)
+        assert "Our own runs could not be asked (selection_locked)" in told.trouble
+        other.execute("ROLLBACK")
+    assert advance(host, 8) == [] and facts(host) == (None, None)
+
+
+def test_a_fact_that_loses_a_run_and_has_another_keeps_its_date(
+    host: Host, ledger: Ledger
+) -> None:
+    first = ledger.add(B, hours=1, clean=True)
+    second = ledger.add(B, hours=2, clean=True)
+    assert advance(host, 24) == PASSED
+    passed, _ = facts(host)
+    assert passed and (first, "clean") in passed.runs
+    at(host, 24 * 11)
+    ledger.correct(first)
+    assert (
+        advance(host, 24 * 11) == [] and version_news.lines(look(host, 24 * 11)) == []
+    )
+    now, _ = facts(host)
+    assert now and (now.at, now.why) == (passed.at, "trial")
+    assert (second, "clean") in now.runs
 
 
 @pytest.mark.parametrize("while_", ["judged", "no list", "old list", "old sync"])
@@ -1084,6 +1185,19 @@ def test_a_hand_in_is_found_behind_any_number_of_reviews(
     assert "There are more" not in line
 
 
+def test_a_mark_without_the_kind_of_work_settles_nothing(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    """Nobody said that it was writing, so it is no hand-in of code, and it is still named."""
+    run = ledger.add(B, hours=2, parent="p")
+    at(host, 25)
+    assert cli(capsys, "handback", "--clean", "yes", "--", run)["versions"] == ""
+    (line,) = said(host)
+    assert "its hand-ins have no mark yet" in line and "roster advise" not in line
+    done = pasted(capsys, line, "handback --kind writer")
+    assert done["versions"] == f"north/{B}: it passed · its trial is done"
+
+
 def test_an_odd_id_can_be_pasted_too(
     host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
@@ -1111,8 +1225,14 @@ def test_only_lines_that_somebody_asks_for_are_spoken_of(
     assert len(said(host)) == 1  # it did work here
     with selection.store(write=True) as db:
         db.execute("DELETE FROM runs")
+    assert len(said(host)) == 1  # and that is on record
+    with closing(sqlite3.connect(line_versions.store())) as db:
+        db.execute(
+            "UPDATE versions SET passed_at=NULL,passed_why=NULL,passed_runs=NULL"
+        )
+        db.commit()
     assert said(host) == []
-    # It is still followed, and what a person decides about it works.
+    # It is still looked at, and what a person decides about it works.
     assert advance(host, 3, A, B, C) == [("listed", C, "")]
     host.say("use", C)
     assert host.model() == C
@@ -1128,6 +1248,98 @@ def test_which_lines_are_followed(host: Host, bare: Ledger) -> None:
     version_trials.advance(host.catalog())
     lines = {line for _, line in line_versions.load().lines}
     assert lines == {"sky-astra", "sun-sol", "moon-luna"}
+
+
+def spoken(host: Host) -> str:
+    """All that a session start says, and the doctor."""
+    look = version_trials.view(host.catalog())
+    start = [*version_news.lines(look), *version_trials.waiting(look)]
+    return " ".join([*start, "| doctor:", doctor().message])
+
+
+SUN, SUN2 = "sun-1-sol", "sun-2-sol"
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_line_with_a_word_or_a_run_of_ours_stays_followed(
+    host: Host, bare: Ledger, runs: bool
+) -> None:
+    """In each of the moments in which it matters. It is in nobody's preferences."""
+    if runs:
+        bare.add(SUN, hours=-1)
+    host.lists(A, SUN)
+    host.say("use", SUN, "owner")
+    version_trials.advance(host.catalog())
+    # T3 retires what the owner chose, and nothing of the newer one has run here.
+    at(host, 1, A, SUN2)
+    version_trials.advance(host.catalog())
+    says = f"T3 does not list {SUN}, which the owner chose. {SUN2} is used until"
+    assert spoken(host).count(says) == 2
+    # It lists nothing of that line any more.
+    at(host, 2, A)
+    assert spoken(host).count(f"T3 does not list {SUN}, which the owner chose.") == 2
+    # Every version is left, so each launch is refused.
+    at(host, 3, A, SUN, SUN2)
+    host.say("back", SUN, "owner")
+    host.lists(A, SUN)
+    assert host.model("sun-sol") == "line_versions_all_left"
+    assert spoken(host).count("A person left every version of sun-sol") == 2
+
+
+@pytest.mark.parametrize("gone", ["list", "runs"])
+def test_what_cannot_be_read_never_looks_like_nothing_to_report(
+    host: Host, bare: Ledger, gone: str
+) -> None:
+    bare.add(SUN, hours=-1)
+    at(host, 0, A, SUN)
+    version_trials.advance(host.catalog())
+    host.say("use", SUN, "owner")
+    breaks(bare, SUN, 1, 2)
+    at(host, 3, A, SUN, SUN2)
+    version_trials.advance(host.catalog())
+    failing = f"{SUN} is used, although it broke the rule pushed_unasked in two threads"
+    assert spoken(host).count(failing) == 2
+    assert f"New model version on trial: north/{SUN2}. {SUN} stays in use." in spoken(
+        host
+    )
+    if gone == "list":
+        host.lists(A, SUN, SUN2, status="error")
+        why = "T3's list for north cannot be used (provider_unavailable)."
+    else:
+        selection.db_path().write_bytes(b"{" * 5000)
+        why = "The record of our own runs cannot be read"
+    now = spoken(host)
+    assert now.count(failing) == 2 and now.count(why) == 2
+    assert f"New model version on trial: north/{SUN2}. {SUN} stays in use." in now
+    # Nobody is sent to a command that cannot work now.
+    assert gone == "runs" or "roster advise" not in now
+
+
+def test_a_line_with_no_more_than_a_run_does_not_vanish_with_the_runs(
+    host: Host, bare: Ledger
+) -> None:
+    """It has no fact and no word. Only the runs say that it is followed."""
+    bare.add(SUN, hours=-1, status="interrupted")
+    assert advance(host, 0, A, SUN) == [("listed", A, ""), ("listed", SUN, "")]
+    at(host, 1, A, SUN, SUN2)
+    version_trials.advance(host.catalog())
+    trial = f"New model version on trial: north/{SUN2}. {SUN} stays in use."
+    assert trial in " ".join(said(host))
+    selection.db_path().write_bytes(b"{" * 5000)
+    assert trial in " ".join(said(host))
+
+
+def test_a_list_that_is_not_readable_is_said_once(host: Host, ledger: Ledger) -> None:
+    """Also if nothing else is said. But not of a provider that somebody has switched off."""
+    host.say("pin", A)
+    assert said(host) == []
+    host.lists(A, B, status="error")
+    (line,) = said(host)
+    assert "T3's list for north cannot be used (provider_unavailable)." in line
+    assert line.endswith("Until then no new version is noticed.")
+    assert line in doctor().message
+    host.lists(A, B, enabled=False)
+    assert said(host) == [] and doctor().state == "ok"
 
 
 @pytest.mark.parametrize("name", ["default", "astra", "sky-astra"])
@@ -1357,6 +1569,57 @@ def test_statement_count(
     assert len(calls) == LOOK
 
 
+def _steps(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """How much SQLite does on our runs, in tens of its own steps."""
+    opened, count = files.open_sqlite, [0]
+
+    def counted() -> None:
+        count[0] += 1
+
+    def traced(path: Path, *args: Any, **more: Any) -> sqlite3.Connection:
+        db = opened(path, *args, **more)
+        if path == selection.db_path():
+            db.set_progress_handler(counted, 10)
+        return db
+
+    monkeypatch.setattr(files, "open_sqlite", traced)
+    return count
+
+
+def test_a_look_does_not_read_every_run(
+    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Statements say nothing about that. A has its runs from before the record, B has passed
+    and has run since, and some of both failed. Nothing is on trial and nothing is new."""
+    ledger.add(B, hours=1, clean=True)
+    assert advance(host, 25) == PASSED
+    count = _steps(monkeypatch)
+
+    def steps(threads: int) -> int:
+        with selection.store(write=True) as db:
+            db.execute("DELETE FROM runs WHERE run_id LIKE 'x%'")
+            db.execute(
+                """WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<?1),
+                  v(m,since) AS (VALUES(?2,?4-90*86400),(?3,?4+3600*26))
+                INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,instance,
+                  configured_model,line,requested_at,started_at,completed_at,status,stop_class,
+                  source,answered,version,attempt)
+                SELECT 'x'||m||i,'x'||m||i,1,'p','north',m,'sky-astra',since+i*3,since+i*3,
+                  since+i*3+1,iif(i%50,'completed','failed'),iif(i%50,'ok','other'),'sync',
+                  iif(i%50,json_array(m),NULL),iif(i%50,m,NULL),'a' FROM v,s""",
+                (threads // 2, A, B, NOW.timestamp()),
+            )
+        at(host, 24 * 3)
+        count[0] = 0
+        assert version_trials.advance(host.catalog(), brief=True).changes == []
+        return count[0]
+
+    few, many = steps(200), steps(20_000)
+    assert 0 < many <= few + 20, (
+        f"{few * 10} steps with 200 threads, {many * 10} with 20,000"
+    )
+
+
 LOOK = 73  # statements of a look that writes, on both stores and with what opens them
 
 
@@ -1398,7 +1661,8 @@ def test_statement_count_for_many_lines(
     assert count(0, *both) == ["listed"] * n
     assert count(25, *both) == ["passed"] * n
     assert count(26, *both) == []
-    assert counts == [39, 77, 75, 25]
+    # The first one also asks, twice, whether there are runs from before the record.
+    assert counts == [41, 77, 75, 25]
 
 
 @pytest.mark.parametrize("lines", [1, 200])
@@ -2112,3 +2376,28 @@ def test_a_failed_start_shows_a_failure_and_no_work_of_a_model(
     if made:
         _, failed = facts(host)
         assert failed and failed.why == "does_not_start"
+
+
+def test_a_choice_says_what_stays_on_record(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    breaks(ledger, B, 1, 2)
+    assert advance(host, 3) == BROKE
+    by = ("--by", "owner", "--reason", "x")
+    stays = f"That {B} failed stays on record, and it counts again after a release. To take it back in: harness roster allow north/{B} --by owner --reason WHY."
+    assert cli(capsys, "use", f"north/{B}", *by)["stays"] == stays
+    assert harness_cli.main(["roster", "pin", f"north/{B}", *by]) == 0
+    told = capsys.readouterr().out
+    assert (
+        stays in told and f"north/sky-astra gives {B} now: a person chose it." in told
+    )
+    # The way that it names works, and then there is nothing more to say.
+    cli(capsys, "allow", f"north/{B}", *by)
+    assert facts(host) == (None, None)
+    assert cli(capsys, "use", f"north/{B}", *by)["stays"] == ""
+    cli(capsys, "back", f"north/{B}", *by)
+    done = cli(capsys, "use", f"north/{B}", *by)
+    assert done["stays"].startswith(f"That {B} was left stays on record")
+    # What answers after a release, and why, is said as before.
+    done = cli(capsys, "release", "north/sky-astra", *by)
+    assert (done["in_use"], done["why"], done["stays"]) == (A, "passed", "")

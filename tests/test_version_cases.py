@@ -3,17 +3,19 @@
 They come from the readings of this part by other models. Time is in seconds after the first
 look, so a look can lie before it. T3's list, our runs and the record are the real ones."""
 
+# pyright: reportPrivateUsage=false
+
 import json
 from datetime import timedelta
 
 import pytest
 
-from harness_core import line_versions, version_trials
+from harness_core import line_versions, version_news, version_trials
 from harness_core.line_versions import Fact
 
 from .test_line_versions import LINE, NOW, Host, Row, state
 from .test_line_versions import host as host
-from .test_version_upgrade import Ledger, synced
+from .test_version_upgrade import Ledger, doctor, synced
 from .test_version_upgrade import bare as bare
 
 DAY = 86400
@@ -44,7 +46,8 @@ class Story:
         return self
 
     def run(self, run: str, version: str, what: str, at: float) -> Story:
-        """`fin`, `clean`, `broke` or `dead`, and when it ended."""
+        """`fin`, `clean`, `fixed`, `broke` or `dead`, and when it ended. Whoever took the
+        code of a fixed one had to correct it."""
         times: Row = {"hours": at / 3600, "begun": (at - 0.5) / 3600}
         if what == "dead":
             # Something else works at the same time, so it is not the provider.
@@ -52,7 +55,8 @@ class Story:
             self.ledger.add("other-1-star", **other)
             self.runs[run] = self.ledger.dead(name(version), **times)
         else:
-            judged: Row = {"clean": True} if what == "clean" else {}
+            code = what in ("clean", "fixed")
+            judged: Row = {"clean": what == "clean"} if code else {}
             judged |= {"broke": "pushed_unasked"} if what == "broke" else {}
             self.runs[run] = self.ledger.add(name(version), **times, **judged)
         return self
@@ -66,11 +70,16 @@ class Story:
             self.ledger.correct(self.runs[run])
         return self
 
+    def another_answered(self, run: str) -> Story:
+        """A sync finds out that the run was not one of that version."""
+        self.ledger.set(self.runs[run], answered='["other-1-star"]', version=None)
+        return self
+
     def look(self, at: float | None = None) -> Story:
         if at is not None:
             self.at(at)
         version_trials.advance(self.host.catalog())
-        again = version_trials.advance(self.host.catalog())
+        again = version_trials.view(self.host.catalog())
         assert again.then == again.record, "a second look finds more"
         return self
 
@@ -97,6 +106,15 @@ class Story:
         assert self.host.catalog().current("north", name("v1")) == found
         path.write_text(kept)
         return found and f"v{int(found[6]) - 1}", why
+
+    def trials(self) -> list[str]:
+        listed = self.host.catalog().listed(*LINE)
+        return [f"v{int(m[6]) - 1}" for m in state().tried(listed)]
+
+    def alarm(self) -> str:
+        """What a session start says about the version that answers."""
+        said = version_trials.waiting(version_trials.view(self.host.catalog()))
+        return " ".join(x for x in said if "needs a decision" in x)
 
     def fact(self, version: str, what: str) -> Fact | None:
         return getattr(state().versions[name(version)], what)
@@ -339,3 +357,174 @@ def test_a_clock_that_dips_while_this_very_line_is_looked_at(two: Story) -> None
     short. A clock that is a day wrong is what it takes."""
     two.run("r2", "v2", "clean", 20).look(50 - 25 * 3600)
     assert two.look(60).gives() == ("v2", "passed")
+
+
+# --- a version passes by its own trial, or it was at work here before ------------------
+
+
+def _v1_failed(story: Story) -> Story:
+    """v2 is on trial since hour 1, its code had to be corrected, and v1 fails."""
+    story.list("v1").run("a", "v1", "fin", -10).look(0).list("v1", "v2").look(3600)
+    story.run("b", "v2", "fixed", 2 * 3600)
+    story.run("x", "v1", "broke", 7560).run("y", "v1", "broke", 7920).look(9000)
+    assert story.gives() == ("v2", "untried")
+    return story
+
+
+@pytest.mark.parametrize("word", ["use", "allow"])
+def test_what_is_said_of_one_version_lets_no_other_one_pass(
+    story: Story, word: str
+) -> None:
+    _v1_failed(story).say(word, "v1", 9360).look(9720)
+    assert story.fact("v2", "passed") is None
+    if word == "use":
+        assert story.gives() == ("v1", "chosen") and story.trials() == ["v2"]
+        story.say("release", "v1", 9800)
+    # It answers, because v1 failed. Nobody says that it has passed.
+    assert story.look(9900).gives() == ("v2", "untried")
+
+
+def test_a_run_during_its_trial_lets_no_version_pass(story: Story) -> None:
+    """Also where nothing has ever passed, because a person chose before the first look."""
+    story.list("v1", "v2").at(0).say("use", "v1").run("p", "v2", "fin", 360).look(720)
+    assert story.fact("v2", "passed") is None and story.trials() == ["v2"]
+    assert story.say("release", "v1", 800).look(900).gives() == ("v2", "untried")
+
+
+def test_the_first_version_of_a_new_machine_stays_when_t3_calls_it_old(
+    story: Story,
+) -> None:
+    """Nobody has passed, and the newer one goes to nobody before its trial."""
+    story.list("v1").look(0).run("a", "v1", "fin", 10).look(20)
+    assert story.gives() == ("v1", "untried")
+    assert story.list("v1-", "v2").look(30).gives() == ("v1", "untried")
+    assert story.trials() == ["v2"]
+    story.run("b", "v2", "clean", 40).look(DAY + 50)
+    assert story.gives() == ("v2", "passed")
+
+
+def test_who_was_at_work_here_before_is_asked_once(story: Story) -> None:
+    story.list("v1", "v2").run("a", "v1", "fin", -30).run("b", "v1", "fin", -20)
+    # A person chose v1 while nobody could ask our runs. So the next look is the first one.
+    synced(story.host, hours=-30)
+    story.host.say("use", name("v1"))
+    was = story.look(0).fact("v1", "passed")
+    assert was and was.runs == ((story.runs["a"], "finished"),)
+    # The other run from before takes the place of the first, and that is no news.
+    now = story.another_answered("a").look(10).fact("v1", "passed")
+    assert now == Fact(was.at, "worked_here", ((story.runs["b"], "finished"),))
+    # A later one does not.
+    story.run("c", "v1", "fin", 20).another_answered("b").look(30)
+    assert story.fact("v1", "passed") is None
+    assert story.look(40).gives() == ("v1", "chosen")
+
+
+def test_a_look_at_no_list_is_not_the_first_one(story: Story) -> None:
+    story.list("v1", "v2").run("a", "v1", "fin", -10)
+    synced(story.host, hours=-30)
+    story.host.say("use", name("v2"))
+    # T3 lists nothing of the line for a while, and v1 did work here before.
+    story.list().look(0).list("v1", "v2").look(10)
+    assert story.say("release", "v2").gives() == ("v1", "passed")
+
+
+# --- `use` and `pin` choose, `allow` forgives, `release` takes back the choice ----------
+
+
+@pytest.mark.parametrize("word", ["use", "pin"])
+@pytest.mark.parametrize("version", ["v0", "v1", "v2", "v3"])
+def test_a_choice_changes_nothing_else(story: Story, word: str, version: str) -> None:
+    """One is untried, one passed, one failed and one was left."""
+    story.list("v1").run("a", "v1", "fin", -10).look(0)
+    story.list("v0", "v1", "v2", "v3").look(10).say("back", "v3", 11)
+    story.run("x", "v2", "broke", 20).run("y", "v2", "broke", 30).look(40)
+    was, gives = state(), story.gives()
+    assert story.say(word, version, 50).look(60).gives() == (version, "chosen")
+    story.say("release", version, 70).look(80)
+    assert (state().versions, state().left) == (was.versions, was.left)
+    assert story.gives() == gives == ("v1", "passed")
+
+
+def test_only_what_fails_after_the_word_is_said(story: Story) -> None:
+    """Whoever chose a version that had failed knew it."""
+    _v1_failed(story)
+    first = story.fact("v1", "failed")
+    story.say("use", "v1", 9360).look(9400)
+    assert story.gives() == ("v1", "chosen") and story.alarm() == ""
+    # One thread more is no failure of its own. Two are.
+    story.run("z", "v1", "broke", 9500).look(9600)
+    assert story.fact("v1", "failed") == first and story.alarm() == ""
+    story.run("zz", "v1", "broke", 9700).look(9800)
+    again = story.fact("v1", "failed")
+    assert again and {run for run, _ in again.runs} == {
+        story.runs["z"],
+        story.runs["zz"],
+    }
+    assert "is used, although it broke the rule pushed_unasked" in story.alarm()
+    # The same word once more is a new one, because now the owner knows that too.
+    assert story.say("use", "v1", 9900).look(9950).alarm() == ""
+    # Without the word it is as if nobody had chosen it.
+    assert story.say("release", "v1", 9960).gives() == ("v2", "untried")
+
+
+@pytest.mark.parametrize("kind", ["broke", "dead"])
+def test_one_look_finds_both_that_a_run_was_wrong_and_that_it_failed_again(
+    story: Story, kind: str
+) -> None:
+    """Found by the random test. The second look found the rest."""
+    _v1_failed(story).say("use", "v1", 9360).look(9400)
+    story.run("z", "v1", kind, 9500).run("zz", "v1", kind, 9700)
+    story.corrected("x").look(9800)
+    again = story.fact("v1", "failed")
+    assert again and again.at == story.host.now.timestamp()
+    assert {run for run, _ in again.runs} >= {story.runs["z"], story.runs["zz"]}
+    assert "is used, although" in story.alarm()
+
+
+def test_a_choice_by_a_clock_that_was_ahead_hides_no_failure(two: Story) -> None:
+    two.run("x", "v2", "broke", 20).run("y", "v2", "broke", 30).look(40)
+    two.say("use", "v2", 30 * DAY).look(50)
+    assert two.gives() == ("v2", "chosen")
+    assert "is used, although" in two.alarm()
+
+
+def test_a_line_that_was_taken_away_comes_back_with_a_newer_failure(two: Story) -> None:
+    two.say("use", "v2", 11).list("v1").look(12)
+    mark = two.alarm().partition("harness roster noted ")[2].rstrip(".")
+    look = version_trials.view(two.host.catalog())
+    assert version_news.note(look, [mark]) == [mark] and two.alarm() == ""
+    # T3 lists it again, and it fails within the same week.
+    two.list("v1", "v2").run("x", "v2", "broke", 20).run("y", "v2", "broke", 30)
+    assert "is used, although" in two.look(40).alarm()
+
+
+def test_what_was_left_and_then_chosen_can_be_left_again(two: Story) -> None:
+    two.say("back", "v2", 11).say("use", "v2", 12).look(13)
+    assert two.gives() == ("v2", "chosen")
+    # It is asked about like every version that answers.
+    two.run("x", "v2", "broke", 20).run("y", "v2", "broke", 30).look(40)
+    assert two.fact("v2", "failed")
+    assert two.say("back", "v2", 50).gives() == ("v1", "passed")
+    assert state().choice is None and [*state().left] == [name("v2")]
+
+
+def test_an_old_version_that_only_a_writer_could_replace_is_named(
+    story: Story, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line that gets only reviews. T3 calls v1 old, and nothing would ever try v2."""
+    story.list("v1").run("a", "v1", "fin", -10).look(0).list("v1-", "v2").look(10)
+    assert story.gives() == ("v1", "passed") and story.alarm() == ""
+    plan = version_trials._plan(story.host.catalog())._replace(writing={})
+
+    def only_reviews(_: object) -> version_trials.Plan:
+        return plan
+
+    monkeypatch.setattr(version_trials, "_plan", only_reviews)
+    said, new = story.alarm(), name("v2")
+    assert f"T3 calls {name('v1')} old. It stays in use, because {new} passes" in said
+    assert f"delegate_task on providerInstanceId north and model {new}." in said
+    assert f"harness roster use north/{new} --by lead" in said
+    assert "no writing goes to this line by itself" in doctor().message
+    # Once it has handed something in, the line about its trial says what to do.
+    story.run("b", "v2", "fixed", 20)
+    assert story.look(30).alarm() == ""

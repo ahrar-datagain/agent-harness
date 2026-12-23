@@ -116,7 +116,8 @@ def _looked() -> dict[str, Any]:
     except HarnessError as exc:
         return {"versions": f"Model versions were not looked at ({exc.code})."}
     found = roster_versions.found([*look.changes, *look.due])
-    return {"versions": ". ".join(map(roster_versions.described, found))}
+    said = [*look.record.notes(), *map(roster_versions.described, found)]
+    return {"versions": ". ".join(said)}
 
 
 def age(seconds: int | None) -> str:

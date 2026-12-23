@@ -30,13 +30,14 @@ class _News(NamedTuple):
 
 
 def _news(look: Look) -> Iterator[_News]:
-    start = line_versions.now().timestamp() - WEEK
+    today = line_versions.now().timestamp()
     for key, line in look.lines():
         listed = look.snapshot.listed(*key)
         now, why = line.answer(listed)
-        answered = max((word.at for word in line.words), default=0)
+        words = [word.at for word in line.words]
+        # What was said by a clock that was ahead silences nothing.
         young = {
-            m: (v, max(start, answered, v.noted))
+            m: (v, max(at for at in (today - WEEK, v.noted, *words) if at <= today))
             for m, v in line.versions.items()
             if m not in line.left
         }

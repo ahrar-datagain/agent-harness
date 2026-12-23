@@ -198,6 +198,31 @@ def test_what_lasts_is_quiet_for_a_week_and_then_there_again(
     assert said(host) == []
 
 
+@pytest.mark.parametrize("how", ["decided", "noted"])
+def test_what_was_said_by_a_clock_that_was_ahead_silences_nothing(
+    host: Host,
+    ledger: Ledger,
+    capsys: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    if how == "decided":
+        at(host, 30 * 24)
+        host.say("use", A)
+        at(host, 1)
+        host.say("release", "sky-astra")
+    else:
+        line = _passes(host, ledger)
+        at(host, 30 * 24)
+        monkeypatch.setattr(version_news, "WEEK", 40 * 86400)
+        pasted(capsys, line, "noted")
+    # The clock is right again.
+    breaks(ledger, B, 32, 33)
+    assert advance(host, 34) == BROKE
+    (line,) = news(host)
+    assert f"failed on 24 December: north/{B}" in line
+
+
 def test_a_line_with_every_version_left_cannot_be_quieted(
     host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
@@ -385,13 +410,15 @@ def test_what_could_not_be_written_is_no_news(
         version_news.note(version_trials.view(host.catalog()), [_mark(line)])
 
 
-def test_only_lines_that_somebody_asks_for(host: Host, ledger: Ledger) -> None:
-    _passes(host, ledger)
+def test_what_was_found_is_said_also_if_nobody_asks_for_the_line_any_more(
+    host: Host, ledger: Ledger
+) -> None:
+    line = _passes(host, ledger)
     config = paths.resolve().config / "roster-facts.toml"
     config.write_text(config.read_text().replace("north/sky-astra", "north/sun-sol"))
     with selection.store(write=True) as db:
         db.execute("DELETE FROM runs")
-    assert news(host) == []
+    assert news(host) == [line]
 
 
 @pytest.mark.parametrize(

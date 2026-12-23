@@ -156,10 +156,12 @@ def model_line(slug: str) -> str:
 
 
 def is_newer(key: str, than: str) -> bool:
-    a, b = _line(key), _line(than)
-    # Only full dates order two builds of one version.
-    dated = len(a[2]) == len(b[2]) == 8
-    return a[1] > b[1] or (a[1] == b[1] and dated and a[2] > b[2])
+    """As `_order` has it, but of two builds of one number with a date without a year in
+    either nobody knows."""
+    (_, one, day), (_, two, other) = _line(key), _line(than)
+    if one != two or not (day and other):
+        return (one, not day) > (two, not other)
+    return len(day) == len(other) == 8 and day > other
 
 
 def _order(key: str) -> tuple[Any, ...]:
@@ -606,6 +608,13 @@ class _Provider:
             }
         if effort is not None:
             applied = _apply_effort(model, effort)
+            if applied is None and method == "trial":
+                rest = self.choose(line, effort)
+                if rest["ok"]:
+                    rest["warnings"].append(
+                        f"{model.slug} is on trial and does not offer the effort {effort}, so {rest['target']['model']} does this work."
+                    )
+                return rest
             if applied is None:
                 return details | _error(
                     "effort_unsupported",

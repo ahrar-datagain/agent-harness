@@ -308,7 +308,7 @@ def test_correction_statement_count(
     assert not selection.sync(size=1001)["more"]
     monkeypatch.setattr(sqlite3, "connect", connect)
     assert set(stored("line").values()) == {"gemini-neon"}
-    assert len(calls) == 76
+    assert len(calls) == 77
 
 
 @pytest.mark.parametrize(
@@ -1162,7 +1162,7 @@ def test_a_run_that_did_something_is_never_read_as_one_that_nobody_answered(
     elif why == "older build":
         # The last one that never looked whether a run did anything.
         with closing(sqlite3.connect(selection.db_path())) as db:
-            for index in ("versions", "hand_ins", "broken"):
+            for index, *_ in selection.INDEXES:
                 db.execute(f"DROP INDEX {index}")
             for name in selection._ADDED:  # pyright: ignore[reportPrivateUsage]
                 db.execute(f"ALTER TABLE runs DROP COLUMN {name}")
@@ -1241,3 +1241,23 @@ def test_who_answered_stays_when_t3_shows_nothing_any_more(
     drain()
     nobody_knows = {"n-1": (None, None, None, None)}
     assert stored(*fields) == (before if attempt == "the same" else nobody_knows)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_later_attempt_that_nobody_answered_is_read_for_itself(
+    host: Path, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    """The first attempt got no answer, and that was read in time. T3 tries the run again."""
+    _fails(host, "a-1")
+    drain()
+    assert stored("answered", "attempt") == {"a-1": ("[]", "aa-1")}
+    again = NOW + timedelta(hours=1)
+    _set(host, "a-1", f"completed_at='{again.isoformat()}'")
+    _set(host, "a-1", _put("activeAttemptId", "'later'"))
+    # Three days later its steps may be gone. An hour later they are all there.
+    now = again + (timedelta(days=3) if late else timedelta(hours=1))
+    monkeypatch.setattr(selection, "now_seconds", now.timestamp)
+    monkeypatch.setattr(t3_runs, "_READING", 99)
+    drain()
+    found = (None, "later") if late else ("[]", "later")
+    assert stored("answered", "attempt") == {"a-1": found}

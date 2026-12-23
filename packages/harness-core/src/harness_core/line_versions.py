@@ -62,7 +62,7 @@ _SCHEMA: Final = f"""
 CREATE TABLE began({_time("at")}) STRICT;
 CREATE TABLE versions(instance TEXT NOT NULL,line TEXT NOT NULL,model TEXT NOT NULL,
   offered TEXT NOT NULL CHECK(offered IN ('yes','old','no')),
-  place INTEGER NOT NULL CHECK(place>0),{_time("begun")},{_time("forgiven")},{_time("noted")},
+  place INTEGER NOT NULL CHECK(place>=0),{_time("begun")},{_time("forgiven")},{_time("noted")},
   {_fact("passed", "'trial','worked_here'")},{_fact("failed", "'breaks_rules','does_not_start'")},
   PRIMARY KEY(instance,line,model)) STRICT;
 CREATE TABLE words(n INTEGER PRIMARY KEY,{_time("at")},
@@ -111,7 +111,7 @@ class Fact(NamedTuple):
 @dataclass(frozen=True)
 class Version:
     offered: str = "yes"  # by the last list that could be read: yes, old or no
-    place: int = 0  # among the untried. 0 until a look has given it one
+    place: int = 0  # among the untried. 0 until a look that can judge has given it one
     begun: float = 0  # its trial, and what it did well, count from then
     forgiven: float = 0  # what it did badly counts from then, at first from always
     noted: float = 0  # when somebody last took a line about it away
@@ -153,9 +153,27 @@ class Line:
 
     @cached_property
     def left(self) -> dict[str, Word]:
-        """What a person left. It is served to nobody."""
-        last = {said.model: said for said in self.words if said.word != "release"}
+        """What a person left and did not take back in. It is served to nobody, unless a
+        person chooses it all the same."""
+        last = {w.model: w for w in self.words if w.word in ("back", "allow")}
         return {model: said for model, said in last.items() if said.word == "back"}
+
+    @cached_property
+    def judged(self) -> list[str]:
+        """The versions that a look asks our runs about."""
+        chosen = self.choice and self.choice.model
+        return [m for m in self.versions if m not in self.left or m == chosen]
+
+    def chosen(self, model: str, now: float) -> float:
+        """When a person chose this version, or 0. A word by a clock that was ahead is none
+        yet, so it hides nothing."""
+        choice = self.choice
+        return choice.at if choice and choice.model == model and choice.at <= now else 0
+
+    def knew(self, model: str, now: float) -> bool:
+        """Whether a person chose this version when it had failed already."""
+        failed = self.versions[model].failed
+        return bool(failed and failed.at <= self.chosen(model, now))
 
     def names(self, listed: Listed | None) -> dict[str, bool]:
         """What T3 lists, and whether it calls it old. If its list cannot be read, the last
@@ -172,23 +190,26 @@ class Line:
         names = self.names(listed)
         if self.choice and self.choice.model in names:
             return Answer(self.choice.model, "chosen")
-        new = Version(place=sys.maxsize)
-        known = {m: self.versions.get(m, new) for m in names if m not in self.left}
+        known = {
+            m: self.versions.get(m, Version()) for m in names if m not in self.left
+        }
         sound = {m: v for m, v in known.items() if not v.failed}
         if passed := newest_of(m for m, v in sound.items() if v.passed):
             return Answer(passed, "passed")
         if sound:
-            first = min((names[m], v.place) for m, v in sound.items())
-            these = (m for m, v in sound.items() if (names[m], v.place) == first)
+            order = {m: (v.place or sys.maxsize, names[m]) for m, v in sound.items()}
+            first = min(order.values())
+            these = (m for m, place in order.items() if place == first)
             return Answer(newest_of(these), "untried")
         return Answer(newest_of(known), "failed" if known else "left")
 
     def tried(self, listed: Listed | None) -> list[str]:
         """What is on trial, the newest first, one of each number. That one gets the small
-        work. A pin tries nothing newer while its version answers."""
+        work. A pin tries nothing newer while its version answers. While T3's list cannot be
+        read, a trial goes on by the last one that could be."""
         model, why = self.answer(listed)
         pinned = why == "chosen" and self.choice and self.choice.word == "pin"
-        if model is None or listed is None or pinned:
+        if model is None or pinned:
             return []
         return one_of_each(
             m
@@ -217,29 +238,38 @@ class Line:
             return None if model in names else unknown
         if word == "allow":
             return None if before or (known and known.failed) else "not_sent_back"
-        if (before and before.by in (by, "owner")) or not (known or model in names):
+        # What was left and then chosen can be left again.
+        chosen = choice and choice.model == model
+        gone = before and before.by in (by, "owner") and not chosen
+        if gone or not (known or model in names):
             return "never_here"
         alone = self.after(Word(0, model, word, by, "", ""), 0).answer(listed)
         return None if alone.model else "nothing_left"
 
-    def so_already(self, word: str, model: str, by: str) -> bool:
+    def so_already(self, word: str, model: str, by: str, now: float) -> bool:
+        """Whether that very word stands. If the version failed since, it is a new one: now
+        the person knows."""
         choice, known = self.choice, self.versions.get(model)
         said = choice and (choice.word, choice.model, choice.by) == (word, model, by)
-        return bool(said and not (known and known.failed))
+        unknown = known and known.failed and not self.knew(model, now)
+        return bool(said and not unknown)
 
     def after(self, word: Word, last: float) -> Line:
-        """The line once this was said. What was left or had failed begins anew with it, in
-        its place among the untried too. `last` is the end of its newest run: a clock that was
-        put back must not bring back what is forgiven."""
+        """The line once this was said. Only `allow` changes what is known of a version: it
+        begins anew, in its place among the untried too. A choice changes nothing, so a
+        release leaves nothing of it behind. `last` is the end of its newest run: a clock that
+        was put back must not bring back what is forgiven."""
         versions, known = dict(self.versions), self.versions.get(word.model)
-        out = word.model in self.left or bool(known and known.failed)
-        if word.word in (*CHOOSE, "allow") and (out or not known):
+        if word.word == "allow":
+            last_place = max((v.place for v in versions.values()), default=0)
             versions[word.model] = Version(
-                offered=known.offered if known else "yes",
-                place=1 + max((v.place for v in versions.values()), default=0),
+                offered=known.offered if known else "no",  # the next look says it
+                place=last_place and last_place + 1,
                 begun=word.at,
-                forgiven=max(word.at, last) if out else 0,
+                forgiven=max(word.at, last),
             )
+        elif word.word in CHOOSE and not known:
+            versions[word.model] = Version(begun=word.at)
         return Line(versions, (*self.words, word))
 
 
@@ -299,8 +329,10 @@ def _read(db: sqlite3.Connection) -> Record:
     def fact(at: float | None, why: str, runs: str) -> Fact | None:
         if at is None:
             return None
-        shown = tuple((str(run), str(what)) for run, what in json.loads(runs))
-        return Fact(at, why, shown)
+        shown = json.loads(runs)
+        if any([str(x) for x in proof] != proof for proof in shown):
+            raise ValueError("a run without what it shows")
+        return Fact(at, why, tuple((run, what) for run, what in shown))
 
     versions: dict[Key, dict[str, Version]] = {}
     words: dict[Key, list[Word]] = {}

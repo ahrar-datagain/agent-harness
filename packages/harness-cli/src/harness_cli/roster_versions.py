@@ -163,7 +163,15 @@ def _say(snapshot: catalog.Catalog, args: argparse.Namespace) -> dict[str, Any]:
     said = version_trials.say(
         snapshot, args.action, args.target, by=args.by, reason=args.reason
     )
-    model, why = said.line.answer(snapshot.again().listed(*said.key))
+    listed = snapshot.again().listed(*said.key)
+    model, why = said.line.answer(listed)
+    known, left = said.line.versions.get(said.model), said.model in said.line.left
+    stays = ""
+    if args.action in line_versions.CHOOSE and (left or (known and known.failed)):
+        had = "was left" if left else "failed"
+        stays = f"That {said.model} {had} stays on record, and it counts again after a release."
+        if not said.line.refusal(listed, "allow", said.model, args.by):
+            stays += f" To take it back in: harness roster allow {said.key[0]}/{said.model} --by {args.by} --reason WHY."
     return {
         "instance": said.key[0],
         "line": said.key[1],
@@ -173,6 +181,7 @@ def _say(snapshot: catalog.Catalog, args: argparse.Namespace) -> dict[str, Any]:
         "found": found(said.found),
         "in_use": model,
         "why": why,
+        "stays": stays,
         "warning": said.trouble,
     }
 
@@ -198,6 +207,8 @@ def _show_said(result: dict[str, Any]) -> None:
         print("It is so already. Nothing was decided anew.")
     where = f"{result['instance']}/{result['line']}"
     print(f"{where} gives {result['in_use'] or 'none'} now: {_ANSWERS[result['why']]}.")
+    if result["stays"]:
+        print(result["stays"])
     if result["warning"]:
         print(f"Warning: {result['warning']}")
 
