@@ -770,7 +770,7 @@ def test_a_launch_never_copies_a_model_that_the_record_refuses(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def current(_self: catalog.Catalog, _instance: str, _model: str) -> str:
-        raise HarnessError("line_versions_sent_back")
+        raise HarnessError("line_versions_all_left")
 
     monkeypatch.setattr(catalog.Catalog, "current", current)
     host.send(
