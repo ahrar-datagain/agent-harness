@@ -1533,6 +1533,35 @@ def test_a_close_without_a_commit_asks_for_the_same_deployment_after_a_cut_off_l
     assert state_of(cfg, root, item) == "in_progress"
 
 
+def test_a_branch_that_was_landed_twice_is_held_to_the_line_of_what_it_became(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = '[land.environments.stage]\nbase_url = "https://app.example.org"'
+    commit(root, ".harness.toml", settings + '\nrequire_deployed_on = ["origin/main"]')
+    git(root, "update-ref", LINE, "HEAD")
+    git(task(root), "merge", "-q", "--ff-only", "main")
+    item = work.start_work(
+        cfg, task(root), ACTOR, title="Twice", offline=True, raw_files=["b"]
+    )["item"]["id"]
+    for n in ("one", "two"):
+        # Its name alone says no more which of the two results is meant.
+        commit(task(root), "b", n)
+        commit(root, "c", n)
+        assert lands(cfg, root, cleanup=False)["applied"]
+    to_dev(root)
+    done = ["work", "done", item, "--allow-cross-thread", "--workspace", str(root)]
+    told = json.loads(types(capsys, 3, [*done, "--json"]))
+    (said,) = [r for r in told["reasons"] if r.startswith("deployment_unproven: repo:")]
+    assert state_of(cfg, root, item) == "in_progress"
+    # The command that it names is about the commit that runs there.
+    landed = git(root, "rev-parse", "HEAD")
+    assert f"origin/main has what a landing made of it, {landed}. Close" in said
+    named = said.split("`")[3]
+    assert f"--sha={landed} --repo=repo" in named
+    again = types(capsys, 3, named)
+    assert "deployment_unproven: repo:" in again and "made of it" not in again
+
+
 def test_what_git_cannot_say_of_a_cut_off_landing_closes_nothing(
     cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -3018,7 +3018,8 @@ class CloseSubject(NamedTuple):
     `absent` names, where the workspace has some of them no more, which `gone` names,
     and where Git has the commit of the `chosen` no more.
     `lies` is how the item's files lie in these trees. `lines` has the lines such a
-    commit was landed on, where a landing wrote that down (`_landed_lines`).
+    commit was landed on, where a landing wrote that down (`_landed_lines`), and
+    `made_on` those that have another commit, which a landing made of it, each with that.
     `work_elsewhere` is what these trees are not shown to have of the item's work where
     nobody named a commit, by hand-in, landing or close.
     """
@@ -3031,6 +3032,7 @@ class CloseSubject(NamedTuple):
     unread: str = ""
     absent: Collection[str] = ()
     gone: Collection[str] = ()
+    made_on: Mapping[str, Mapping[str, str]] = {}
     lies: receipts.Lying | None = None
     chosen: Collection[str] = ()
     lines: Mapping[str, Sequence[str]] = {}
@@ -3252,8 +3254,10 @@ def close_subject(
             landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
         chosen = {} if only_here else _handed_in_with(config, ws, item, landed)
         subject = _read_subject(ws, files, landed, chosen)
-        lines = {} if only_here else _landed_lines(config, ws, item, subject.commits)
-        return subject._replace(lines=lines)
+        if only_here:
+            return subject
+        lines, made_on = _landed_lines(config, ws, item, subject.commits)
+        return subject._replace(lines=lines, made_on=made_on)
     except work_scope.UnclearSource as exc:
         return CloseSubject(repo=str(exc.detail["repo"]), unread=exc.why)
     except HarnessError as exc:
@@ -3293,8 +3297,11 @@ def _landed_lines(
     ws: Path,
     item: Mapping[str, Any],
     commits: Mapping[str, str],
-) -> dict[str, list[str]]:
-    """The lines that landings really put each of these commits on, those for this item first, then the latest first.
+) -> tuple[dict[str, list[str]], dict[str, dict[str, str]]]:
+    """The lines that landings really put each of these commits on, and those that have what a landing made of it.
+
+    The second ones each have that commit with them. In both, those for this item come
+    first, then the latest.
 
     Which line that was cannot be read later: somebody can have another branch checked
     out by then, at the same commit. A landing that was killed on the way counts while the
@@ -3302,15 +3309,18 @@ def _landed_lines(
     repository is left out where no landing says anything.
     """
     if not commits:
-        return {}
+        return {}, {}
     with radar.open_db(config, radar.canonical_workspace(ws)) as db:
         history = landings.read(db, sorted(commits)) if db is not None else {}
     repos = {receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)}
     lines: dict[str, list[str]] = {}
+    made_on: dict[str, dict[str, str]] = {}
     for member, records in history.items():
         commit = commits[member]
         # Also what was only begun: the question is where this commit is.
-        rows = [r for r in records.begun if r.commit == commit and r.line]
+        rows = [
+            r for r in records.begun if commit in (r.commit, r.source_oid) and r.line
+        ]
         try:
             landed = landings.went(repos.get(member, ws / member), rows)
         except HarnessError as exc:
@@ -3320,16 +3330,20 @@ def _landed_lines(
             ) from exc
         went: list[landings.Landing | landings.Published] = [
             *landed,
-            *(p for p in records.published if p.commit == commit and p.line),
+            *(
+                p
+                for p in records.published
+                if commit in (p.commit, p.source_oid) and p.line
+            ),
         ]
         went.sort(key=lambda r: getattr(r, "work_id", "") != item["id"])
-        if went:
-            lines[member] = list(
-                dict.fromkeys(
-                    parity.REMOTE + r.line.removeprefix(parity.REMOTE) for r in went
-                )
-            )
-    return lines
+        for r in went:
+            line = parity.REMOTE + r.line.removeprefix(parity.REMOTE)
+            if r.commit != commit:
+                made_on.setdefault(member, {}).setdefault(line, r.commit)
+            elif line not in lines.setdefault(member, []):
+                lines[member].append(line)
+    return lines, made_on
 
 
 def _lines_to_ask(
@@ -4141,7 +4155,7 @@ def await_deployment(
         item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
     # Nothing is written down of a landing by an older build, or from a root that
     # followed no line then. The root is asked for those.
-    lines = _landed_lines(config, ws, item, {landed_repo: landed_sha})
+    lines, _ = _landed_lines(config, ws, item, {landed_repo: landed_sha})
     asked = ui_proof.deployments_asked(
         ws,
         [landed_repo],
@@ -4230,8 +4244,8 @@ class Close:
                 words.append(shlex.quote(f"{option}={value}"))
         return " ".join(words)
 
-    def by_commit(self) -> str:
-        """The same close by a commit that is still to be made.
+    def by_commit(self, commit: str = "", repo: str = "") -> str:
+        """The same close by another commit, or by one that is still to be made.
 
         What has to be deployed is asked for as it was. Its revision is a new one too.
         """
@@ -4240,7 +4254,11 @@ class Close:
         if self.expected_deployment_id:
             new["expected_deployment_id"] = _FillIn("<deployment id>")
         return dataclasses.replace(
-            self, action="land", landed_sha=_COMMIT, landed_repo=None, **new
+            self,
+            action="land",
+            landed_sha=commit or _COMMIT,
+            landed_repo=repo or None,
+            **new,
         ).command()
 
     def without_commit(self) -> str:
@@ -7976,7 +7994,12 @@ def evaluate_completion_decision(
     purpose = "land" if closing else "inspect"
     lines = _lines_to_ask(subject, item, lands_on or {})
     told = ui_proof.deployments_asked(
-        ws, subject.trees, purpose=purpose, landed_on=lines, commits=subject.commits
+        ws,
+        subject.trees,
+        purpose=purpose,
+        landed_on=lines,
+        commits=subject.commits,
+        made_on=subject.made_on,
     )
     asked = told.environments
     if handing_in is None:
@@ -8421,13 +8444,23 @@ def evaluate_completion_decision(
         if must and (
             evaluator_receipt is None or any(r.startswith(elsewhere) for r in said)
         ):
+            later = "If a later commit runs there, close the item by that one."
+            for member in must:
+                line, own = told.lines.get(member, ""), subject.lines.get(member, ())
+                made = subject.made_on.get(member, {}).get(line)
+                if made and line not in own:
+                    # That one runs there, and never the commit that is judged.
+                    later = (
+                        f"{line.removeprefix(parity.REMOTE)} has what a landing made of"
+                        f" it, {made}. Close the item by that one:"
+                        f" `{call.by_commit(made, member)}`."
+                    )
             reasons.append(
                 f"deployment_unproven: {', '.join(must)}: a"
                 f" deployment is required in {stages[0]} and no walkthrough of this item"
                 " shows the commit being closed running there. Capture one against the"
                 f" deployment: `harness ui walkthrough --work {wid} --env {stages[0]}"
-                " --flow <flow.json>`. If a later commit runs there, close the item by"
-                " that one."
+                f" --flow <flow.json>`. {later}"
             )
         if not wt_gate["ok"]:
             reasons.extend(said)

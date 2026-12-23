@@ -134,6 +134,10 @@ landing before somebody else's. Where none is known (nobody has landed it, or an
 the line the item kept while it waited, else what the root's branch follows. Where that follows none
 either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
 
+After all of these come the lines that have another commit, which a landing made of this one. They only
+add: no line above is left out for them. That other commit is what runs there, so the refusal names it
+with the command that closes the item by it.
+
 | Step | What happens |
 | --- | --- |
 | `harness work submit`, `harness land <source> --work <ID> --apply` | Nothing is refused for it: both come before a deployment. Each says what the item still waits for (`deployment_pending`). The landing applies its commit and leaves the item open, as `awaiting_deployment` |

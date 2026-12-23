@@ -564,6 +564,7 @@ def deployments_asked(
     purpose: workspace_policy.Purpose,
     landed_on: Mapping[str, Sequence[str]] | None = None,
     commits: Mapping[str, str] | None = None,
+    made_on: Mapping[str, Collection[str]] | None = None,
 ) -> DeploymentsAsked:
     """What the settings say about deploying each of these repositories.
 
@@ -572,6 +573,8 @@ def deployments_asked(
     follows while the branch it is on has the commit, and the remote lines that have it.
     Where none is known it is the line a landing would use now, which can depend on what
     the root has checked out. Without such settings nothing is looked for.
+    `made_on` are the lines that have what a landing made of the commit. They come after
+    all of these and take none away, so they can only ask for more.
     """
     ws = workspace.resolve()
     profiles = workspace_policy.landing_profiles(ws, purpose=purpose).values()
@@ -605,6 +608,7 @@ def deployments_asked(
             now, _ = parity.resolve_line(refs, upstreams, checked_out, override)
             lines.append(now or "")
         lines.extend(ref for ref in having if ref != checked_out)
+        lines.extend((made_on or {}).get(key, ()))
         for line in filter(None, lines):
             found = deployment_environment(ws, root.name, line, purpose=purpose)
             if found:

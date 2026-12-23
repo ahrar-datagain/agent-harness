@@ -1359,6 +1359,51 @@ def test_a_commit_is_held_to_every_line_that_really_has_it(
     assert "deployment_pending" in json.dumps(before["certification"]["reasons"])
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "a landing made another commit of it on stage",
+        "the item waits for stage",
+        "the root is on stage",
+    ],
+)
+def test_what_a_landing_made_of_a_commit_adds_its_line_and_takes_none_away(
+    cfg: paths.HarnessPaths, group: Path, case: str
+) -> None:
+    api = group / "api"
+    dev, stage = _follows(api, "main", "dev"), _follows(api, "other", "stage")
+    asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+    _settings(group, asks + 'require_deployed_on = ["origin/stage"]\n')
+    wid = _item_of(cfg, group, TARGET)
+    commit = _head(group)
+    # The commit that is judged is on no line that has to be deployed.
+    made = _git(api, "commit-tree", "HEAD^{tree}", "-m", "what the landing made")
+    _git(api, "update-ref", stage, made)
+    _git(api, "branch", "-qf", "other", made)
+    here = case == "a landing made another commit of it on stage"
+    if not here:
+        _git(api, "update-ref", dev, made)
+        _git(api, "checkout", "-q", "--detach")
+        _git(api, "branch", "-qf", "main", made)
+    if case == "the item waits for stage":
+        with work.open_db(cfg, group, write=True) as db:
+            kept = json.dumps({"api": "origin/stage"})
+            db.execute("UPDATE work_items SET landed_on_json=?", (kept,))
+    elif not here:
+        _git(api, "checkout", "-q", "other")
+    _landing_row(cfg, group, made, stage if here else dev, source=commit)
+    _checked(cfg, group, wid)
+    decided = _decide(cfg, group, wid, int(time.time()), landed={"api": commit})
+    (said,) = [r for r in decided["reasons"] if "deployment" in r]
+    assert said.startswith(
+        "deployment_unproven: api: a deployment is required in stage"
+    )
+    # What runs there is the other commit, so that is the one to close by.
+    way = f"origin/stage has what a landing made of it, {made}. Close the item by that one"
+    assert (way in said) is here
+    assert (f"--sha={made} --repo=api" in said) is here
+
+
 def test_only_the_repository_that_was_landed_in_waits_for_its_deployment(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:
