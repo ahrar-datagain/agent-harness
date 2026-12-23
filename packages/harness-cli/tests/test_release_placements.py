@@ -880,7 +880,7 @@ def test_a_placement_of_a_skill_the_release_dropped_is_reported_and_kept(
     (retired,) = [item for item in rows if item["code"] == "skills.retired"]
     assert (code, retired["state"]) == (3, "you")
     assert retired["message"] == (
-        "Claude Code / second is no longer part of the installed release."
+        "Claude Code / second  left as it is. It is no longer part of the installed release."
     )
     code, out, _ = run(capsys, "skills", "install")
     assert code == 3 and "Claude Code / second  left as it is." in out
@@ -962,6 +962,69 @@ def test_an_agents_home_that_is_a_link_to_a_real_folder_is_an_ordinary_one(
     run(capsys, *argv)
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
     assert (home / "dotfiles/claude/skills/second/SKILL.md").is_file()
+
+
+@needs_copy
+@pytest.mark.parametrize("still_there", [True, False])
+def test_an_installation_that_was_stopped_is_ended_also_when_the_next_release_dropped_the_skill(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], still_there: bool
+) -> None:
+    agent(home, "agy")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    release(tmp_path, REV_B, "Text of the next release.")
+    stop_at_exchange(1)
+    capsys.readouterr()
+    release(tmp_path, "c" * 40, names=("example",))
+    live = folders(home)["antigravity"] / "second"
+    if not still_there:
+        live.rename(tmp_path / "moved-out")
+    records = state_folders()[1]
+    (key,) = [
+        key for key, record in ownership.records(records).items() if record.pending
+    ]
+    for _ in range(2):
+        code, rows = doctor(capsys, "doctor", "--fix")
+        assert (code == 3) is still_there
+        dropped = [item for item in rows if item["code"] == "skills.retired"]
+        assert len(dropped) == still_there and live.exists() is still_there
+        record = ownership.records(records).get(key)
+        assert record is None or record.pending is None
+    # What the stopped command had prepared is found, as whatever else is kept.
+    out = run(capsys, "skills", "inventory", "--kept")[1]
+    assert "second  folder, prepared by a command that was interrupted" in out
+
+
+@pytest.mark.parametrize("asked", ["_probe_generation", "_probe"])
+def test_a_step_the_system_refused_while_a_volume_is_asked_is_no_answer_about_the_volume(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str,
+) -> None:
+    """A full disk, for one. Nobody has to move a folder for that."""
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    release(tmp_path, REV_B, "Text of the next release.")
+    folder = folders(home)["claude"]
+    before = surface(folder)
+
+    def full(*_: object) -> bool:
+        raise OSError(28, "no space")
+
+    with monkeypatch.context() as patch:
+        module = ownership if asked == "_probe_generation" else swap
+        patch.setattr(ownership, "_PROVEN", {})
+        patch.setattr(swap, "_CAPABILITIES", {})
+        patch.setattr(module, asked, full)
+        code, out, _ = run(capsys, "doctor", "--fix")
+    assert code == 3 and surface(folder) == before
+    assert "The system refused a step here. Check the free space" in out
+    assert "another volume" not in out
+    assert run(capsys, "doctor", "--fix")[0] in (0, 3)
+    assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
 def test_a_machine_with_an_installed_release_needs_no_checkout_for_its_skills(

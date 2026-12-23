@@ -1,7 +1,9 @@
 """What an exchange took out of an agent's folder: where it lies, what the list says, and what nobody listed."""
 
+import json
 import os
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -324,6 +326,77 @@ def test_a_damaged_entry_harms_only_itself(world: World) -> None:
     older.file.unlink()
     found = look(folder)
     assert not found.damaged and found.unresolved == [older.place]
+
+
+@needs_copy
+@pytest.mark.parametrize("field", ["path", "place"])
+def test_an_entry_that_does_not_belong_to_its_placement_is_damaged(
+    world: World, field: str
+) -> None:
+    """It would send a person with one skill's folder to the place of another, or call a live skill a kept one."""
+    folder = Folder(world, "copy")
+    folder.start()
+    assert folder.install(2).ok
+    ((entry,), _) = about(folder)
+    data = json.loads(entry.file.read_text())
+    live = folder.home.skills_dir / "second"
+    data[field] = str(live)
+    if field == "place":
+        data["object"], data["proof"] = asdict(identity(live)), identity(live).copy_id
+    entry.file.write_text(json.dumps(data))
+    found = look(folder)
+    assert (found.damaged, found.unresolved) == ([entry.file], [entry.place])
+    assert [item.path.name for item in found.entries] == ["second"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_only_what_is_there_is_listed_and_an_unfinished_installation_is_told_apart(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
+) -> None:
+    folder = Folder(world, kind)
+    folder.start()
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*_: object) -> None:
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "settle", killed)
+        with pytest.raises(Killed):
+            folder.install(2)
+    # Exchanged, and no run has ended it: whoever puts it back now has it replaced once more.
+    ((entry,), _) = about(folder)
+    found = look(folder)
+    assert (found.entries, found.unfinished) == ([], [entry.place]) and found.clear
+    assert folder.install(2).ok and folder.settled(2)
+    found = look(folder)
+    assert not found.unfinished
+    assert sorted(item.path.name for item in found.entries) == ["example", "second"]
+    entry.place.rename(world.base / "aside")
+    assert [item.path.name for item in look(folder).entries] == ["second"]
+
+
+def test_a_repair_reads_no_more_entries_the_longer_the_list_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = Folder(world, "link")
+    folder.start()
+    real, reads = files.read_state, list[Path]()
+
+    def read_state(path: Path, **how: Any) -> Any:
+        if path.parent.name == "kept":
+            reads.append(path)
+        return real(path, **how)
+
+    monkeypatch.setattr(files, "read_state", read_state)
+    counts: list[int] = []
+    for number in (2, 3) * 4:
+        reads.clear()
+        assert folder.install(number).ok
+        counts.append(len(reads))
+    assert len(about(folder)[0]) == 8 and set(counts) == {counts[0]}
 
 
 @needs_copy

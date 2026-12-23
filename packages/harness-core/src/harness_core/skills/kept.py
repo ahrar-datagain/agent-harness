@@ -11,6 +11,7 @@ asked as well as the list: what lies there and is named by no entry that fits is
 unresolved, and every command that shows what is kept says so.
 """
 
+import itertools
 import json
 import os
 from collections.abc import Collection, Iterable
@@ -92,6 +93,9 @@ def add(
     """Say that ``obj``, which is at ``at`` now, is kept in ``place``. ``place`` is on the volume that is asked for a proof."""
     folder = dest.private / LIST
     files.ensure_private_dir(folder)
+    # Named after the place, so whoever ends a run reads what is about it and nothing else.
+    names = (folder / f"{place.name}-{number}.json" for number in itertools.count())
+    file = next(name for name in names if not os.path.lexists(name))
     sync(dest.private)
     sure = obj.mode != "link" or ownership.stable_identity(place.parent, "link")
     entry = Entry(
@@ -101,10 +105,8 @@ def add(
         proof(at, obj) if sure else None,
         why,
         clock.utc_stamp(clock.read_ns(clock=timer)),
-        folder / f"{clock.filename_stamp(clock=timer)}.json",
+        file,
     )
-    if os.path.lexists(entry.file):
-        raise HarnessError("skill_stage_occupied")
     # Every sign of a path and of a link's text is written, also one that is no text.
     text = json.dumps(entry.document(), indent=2, sort_keys=True)
     files.atomic_write(entry.file, (text + "\n").encode())
@@ -127,6 +129,8 @@ def sync(path: Path) -> None:
 
 
 def _parse(file: Path) -> Entry:
+    """An entry, as long as it is about the placement in whose folder of records it lies."""
+    private = file.parent.parent
     try:
         data = cast(dict[str, Any], files.read_state(file))
         entry = Entry(
@@ -141,7 +145,12 @@ def _parse(file: Path) -> Entry:
         clock.parse_utc_stamp(entry.at)
         if (
             entry.why not in get_args(Why.__value__)
-            or not (entry.path.is_absolute() and entry.place.is_absolute())
+            or ownership.key(entry.path) != private.name
+            or entry.place.parent
+            not in (
+                private / AREA,
+                entry.path.parent.parent / (BESIDE + private.name),
+            )
             or entry.document() != data
         ):
             raise ValueError
@@ -159,13 +168,14 @@ def _listed(folder: Path) -> list[str]:
         return []
 
 
-def entries(private: Path) -> tuple[list[Entry], list[Path]]:
-    """The list of one placement, oldest first, and the files in it that are no entry."""
+def entries(private: Path, stage: str = "") -> tuple[list[Entry], list[Path]]:
+    """The list of one placement, or what it says about one stage, oldest first, and the files in it that are no entry."""
     good: list[Entry] = []
     damaged: list[Path] = []
     for name in _listed(private / LIST):
-        if name.startswith("."):
-            continue  # What a stopped write left beside the file it was for.
+        # One with a dot is what a stopped write left beside the file it was for.
+        if name.startswith(".") or not name.startswith(stage):
+            continue
         file = private / LIST / name
         try:
             good.append(_parse(file))
@@ -187,7 +197,10 @@ def fitting(listed: Iterable[Entry], place: Path) -> Entry | None:
 class Kept:
     """All that is kept, asked of the list and of the places themselves."""
 
+    # What an entry names and what is really there.
     entries: list[Entry] = field(default_factory=list[Entry])
+    # Places of an installation that no run has ended yet. Nothing in them is anybody's to put back.
+    unfinished: list[Path] = field(default_factory=list[Path])
     # Files of the list that cannot be read as an entry.
     damaged: list[Path] = field(default_factory=list[Path])
     # What lies in a place for kept objects and is named by no entry that fits,
@@ -204,10 +217,11 @@ class Kept:
 def look(states: Collection[Path], homes: Collection[Path]) -> Kept:
     """Everything kept for the placements recorded in ``states`` and beside the agents' folders ``homes``. Reads only.
 
-    What an interrupted installation still holds is not among it: its record
+    What an interrupted installation still holds is told apart: its record
     names that, and the next repair ends it.
     """
     result = Kept()
+    known: dict[Path, list[Entry]] = {}
     # Every folder with kept objects and the key of its placement.
     places: dict[Path, str] = {}
     busy: set[tuple[str, str]] = set()
@@ -227,11 +241,9 @@ def look(states: Collection[Path], homes: Collection[Path]) -> Kept:
             except OSError, HarnessError:
                 result.unread.append(state / key / LIST)
                 continue
-            result.entries += good
             result.damaged += damaged
-    known: dict[Path, list[Entry]] = {}
-    for entry in result.entries:
-        known.setdefault(entry.place, []).append(entry)
+            for entry in good:
+                known.setdefault(entry.place, []).append(entry)
     # An agent's folder can be gone by now, and what was beside it still there.
     beside = {place.parent for place in known if place.parent.name.startswith(BESIDE)}
     for parent in {home.parent for home in homes}:
@@ -250,11 +262,17 @@ def look(states: Collection[Path], homes: Collection[Path]) -> Kept:
     for folder, key in sorted(places.items()):
         try:
             for name in _listed(folder):
-                if (key, name) in busy or name == "quarantine":
+                place = folder / name
+                if name == "quarantine":
                     continue
-                entry = fitting(known.get(folder / name, ()), folder / name)
+                if (key, name) in busy:
+                    result.unfinished.append(place)
+                    continue
+                entry = fitting(known.get(place, ()), place)
+                if entry is not None:
+                    result.entries.append(entry)
                 if entry is None or entry.why == "unexpected":
-                    result.unresolved.append(folder / name)
+                    result.unresolved.append(place)
         except OSError, HarnessError:
             result.unread.append(folder)
     return result

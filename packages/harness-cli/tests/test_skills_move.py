@@ -837,6 +837,40 @@ def test_a_link_the_older_build_points_elsewhere_after_a_stopped_move_is_judged_
     assert surface(folder) == before
 
 
+@pytest.mark.parametrize("checkout_record", ["readable", "damaged"])
+def test_after_a_move_that_was_stopped_the_checkouts_record_says_whose_a_placement_is(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    checkout_record: str,
+) -> None:
+    """The run that ends the stopped one has to say what the next look says, and not call it nobody's."""
+    agent(home, "claude")
+    if sys.platform == "linux":
+        agent(home, "agy")
+    from_checkout(capsys)
+    release(tmp_path, REV_A)
+    for number in (1, 2) if sys.platform == "linux" else (1,):
+        with monkeypatch.context() as patch:
+            dying(patch, number=number)
+            code = harness_cli.main(["skills", "move", "--accept-links", "--all"])
+            assert code not in (0, 3)
+    for held in ownership.records(state_folders()[1]).values():
+        if checkout_record == "damaged" and held.pending is not None:
+            record = state_folders()[0] / held.destination_key / "receipt.json"
+            record.write_text("{")
+    capsys.readouterr()
+
+    said = run(capsys, "skills", "install")[1].splitlines()
+    code = "skill_receipt_invalid" if checkout_record == "damaged" else "skill_checkout"
+    left = [line for line in said if "left as it is" in line or "receipt" in line]
+    assert (
+        left and "--take" not in "".join(left) and "skill_unproven" not in "".join(left)
+    )
+    assert any(f"[{code}" in line for line in left), left
+
+
 def edited_checkout(tmp_path: Path) -> None:
     """The first skill, the same everywhere until now, gets another text in the checkout."""
     root = tmp_path / "checkout"
