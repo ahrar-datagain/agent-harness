@@ -25,7 +25,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness migration [status|list|next|release|mark-landed]` — Atomic cross-worktree Alembic revision slot allocator
 - `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
 - `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
-- `harness ui [routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
+- `harness ui [publish|routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
 - `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
 - `harness roster [versions | upgrade | use | back | pin | release | allow | noted | rebuild]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
@@ -84,6 +84,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
 - What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
 - Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)
+- A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 

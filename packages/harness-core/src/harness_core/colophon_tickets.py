@@ -622,6 +622,7 @@ def _run_colophon(
     binary: str | None = None,
     stdin_text: str | None = None,
     timeout: int = 15,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     exe = resolve_binary(binary)
     if not exe:
@@ -634,6 +635,7 @@ def _run_colophon(
             text=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         raise HarnessError("colophon_timeout") from None
@@ -1131,6 +1133,21 @@ def move_issue(
         "transition": transition,
         **_parse_json_or_key(proc.stdout),
     }
+
+
+def publish_folder(
+    folder: Path, slug: str, *, name: str, visibility: str, key: str, timeout: int
+) -> subprocess.CompletedProcess[str]:
+    """Send a folder as one site, with a key of the caller's. No ``visibility`` keeps the site's access.
+
+    The program packs the folder beside it, not in the machine's temporary folder: if it is killed, its
+    archive goes with the private copy it was made from.
+    """
+    args = ["publish", str(folder), "--slug", slug, "--name", name]
+    if visibility:
+        args.extend(["--visibility", visibility])
+    env = {**os.environ, "COLOPHON_TOKEN": key, "TMPDIR": str(folder.parent)}
+    return _run_colophon(args, timeout=timeout, env=env)
 
 
 def list_sites(
