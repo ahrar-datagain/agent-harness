@@ -2455,3 +2455,27 @@ def test_a_parent_correction_names_the_dependent_and_its_first_step(
     fixed = accept(repo, capsys, "a", "--again")
     assert git(repo, "show", fixed["release"]["repo"] + ":common") == "both changes"
     assert fixed["members"][0]["sources"]["repo"]["tip"] == fix
+
+
+def test_a_linked_member_cannot_open_another_candidate_in_a_sibling_workspace(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group = repo.parent / "owning workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    original = topic(web, "one", "web", "original")
+    ask(group, capsys, "accept", "web", "--owner", "lead", "--source", "web=one")
+    incoming = topic(api, "two", "api", "a")
+    writer = repo.parent / "elsewhere" / "api-writer"
+    writer.parent.mkdir()
+    git(api, "worktree", "add", "-q", str(writer), "two")
+    monkeypatch.chdir(writer)
+    args = ["candidate", "accept", "api", "--owner", "writer", "--source", "api=HEAD"]
+    for explicit in ([], ["--workspace", str(writer)], ["--workspace", str(api)]):
+        assert harness_cli.main([*args, *explicit]) == 3
+        message = capsys.readouterr().out
+        assert f"--workspace {shlex.quote(str(group))}" in message
+        assert not work.db_path(paths.resolve(), api).exists()
+    assert harness_cli.main([*args, "--workspace", str(group)]) == 0
+    capsys.readouterr()
+    assert ask(group, capsys, "status")["testing"] == {"api": incoming, "web": original}

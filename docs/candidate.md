@@ -72,6 +72,9 @@ harness candidate withdraw mapping
   kept from before (`kept` in JSON). To remove a repository, withdraw the unit
   and accept it again with just the repositories you want to keep.
   Only participating repositories are checked. An empty group asks no remote.
+  From a linked checkout of just one member, use the displayed
+  `--workspace` folder for the group. The command still resolves that
+  member’s `HEAD` in your checkout. The member cannot open a second list.
   One conflict in a new source stops acceptance for the whole workspace.
 * Use the exact release IDs as the heads for the full check and subsequent
   authorized push. Where Build on and Release differ, a pass on Build on

@@ -1039,6 +1039,21 @@ def locate(
     here = parity.checked_workspace(workspace, children=False)
     ws = parity.checked_workspace(radar.canonical_workspace(here), children=False)
     workspace_policy.validate(ws)
+    if (ws / ".git").exists():
+        owner = radar.resolve_workspace(ws, config=config)
+        independent = (ws / ".harness.toml").is_file() and not any(
+            p.is_file()
+            for p in (
+                owner / ".harness.toml",
+                owner / "t3.json",
+                work.db_path(config, owner),
+            )
+        )
+        if owner != ws and not independent and ws in parity.members(owner):
+            raise work.LocalRefusal(
+                "candidate_repository_ambiguous",
+                f"{ws.name} belongs to {owner}. Run the same command with --workspace {shlex.quote(str(owner))}.",
+            )
     roots = parity.members(ws)
     repos = {receipts.canonical_repo_key(repo, ws): repo for repo in roots}
     if not repos or len(repos) != len(roots):
@@ -1052,10 +1067,28 @@ def locate(
             for repo in parity.members(here)
         }
     )
+    # An explicit group selects its single shared store. HEAD of the writer's
+    # member still belongs to the checkout where the command was issued.
+    cwd = Path.cwd()
+    checkout = next((p for p in (cwd, *cwd.parents) if (p / ".git").is_file()), None)
+    if (
+        checkout
+        and here == ws
+        and (root := radar.canonical_workspace(checkout)) in roots
+    ):
+        local = {**local, receipts.canonical_repo_key(root, ws): checkout}
     if any(
         key not in repos or radar.canonical_workspace(repo) != repos[key]
         for key, repo in local.items()
     ):
+        if checkout:
+            owner = radar.resolve_workspace(
+                radar.canonical_workspace(checkout), config=config
+            )
+            raise work.LocalRefusal(
+                "candidate_repository_ambiguous",
+                f"Name the owning folder with --workspace {shlex.quote(str(owner))}.",
+            )
         raise HarnessError("candidate_repository_ambiguous")
     return Store(config, ws, repos), local
 
