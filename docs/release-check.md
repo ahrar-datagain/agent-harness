@@ -312,8 +312,9 @@ folder cannot be told, as with a relative `CLAUDE_CONFIG_DIR`.
 
 `kept` beside `backups` is the list: one small file for each object, with where
 it stood, where it lies, when and why. The file is written before the exchange,
-so an interruption never loses the place. The list only grows, by one entry for
-each placement that a new release replaces.
+so an interruption never loses the place. The list grows by one entry for each
+placement that a new release replaces. An entry is taken back only if its
+exchange was never made.
 
 `harness skills inventory --kept` lists every object that is still where it was
 put: which skill it was and for which agent, since when and why it is kept,

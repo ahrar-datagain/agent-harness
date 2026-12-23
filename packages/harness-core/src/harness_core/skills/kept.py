@@ -6,7 +6,8 @@ aside. It is written before the exchange, so a stop never loses the way to it.
 An entry counts only while the object at its place is the one it names. One
 that is damaged is named and stops nothing but its own use.
 
-Nobody but a person removes a kept object, and the list only grows. The place is
+Nobody but a person removes a kept object. An entry is taken back only if its
+exchange was never made, so the list grows with every release. The place is
 asked as well as the list: what lies there and is named by no entry that fits is
 unresolved, and every command that shows what is kept says so.
 """

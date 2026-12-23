@@ -1614,6 +1614,23 @@ def row_words(
     return f"{what} {fix} [{code}]", True
 
 
+def _left_open(
+    homes: Sequence[skills.Home], names: Collection[str], display: Callable[[str], str]
+) -> list[Refusal]:
+    """Interrupted installations in these homes of skills the release has no more. No row is about them."""
+    records = ownership.records(paths.resolve().skill_release_records_dir)
+    # Hardly ever is there one, and what is kept is read only then.
+    if not any(record.pending for record in records.values()):
+        return []
+    folders = {home.skills_dir.resolve() for home in homes}
+    left = [
+        begun
+        for begun in kept_now(homes).unfinished
+        if begun.path and begun.path.parent in folders and begun.skill not in names
+    ]
+    return kept_issues(kept.Kept(unfinished=left), homes, display)
+
+
 def _install_release(
     args: argparse.Namespace, found: bundle.Reference, store: bundle.Store | None
 ) -> int:
@@ -1658,6 +1675,9 @@ def _install_release(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
             f"{RETIRED.what} {RETIRED.fix} [{RETIRED.code}]"
         )
+    for item in _left_open(homes, report.names, scanner.display):
+        blocked = True
+        print(f"{item.what} {item.fix} [{item.code}]")
     if report.found.closed:
         print(SHUT)
     print(

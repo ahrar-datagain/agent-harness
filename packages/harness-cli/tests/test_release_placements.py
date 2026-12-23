@@ -1007,9 +1007,22 @@ def test_an_installation_that_was_stopped_is_ended_also_when_the_next_release_dr
     code, rows = doctor(capsys, "doctor", "--fix")
     (line,) = [item for item in rows if item["state"] != "ok"]
     assert (code, line["code"]) == (3, "skills.kept")
+    # An installation says it in the same words, and does not end it by itself.
+    said = f"{line['message']} {line['next']} [skill_pending]\n"
+    for flags in (["--dry-run"], []):
+        code, out, _ = run(capsys, "skills", "install", *flags)
+        assert (code, out.count(said), "ok: " in out) == (3, 1, False)
+        assert ownership.records(records)[key].pending is not None
+    # One for another folder has nothing to say about this one.
+    (home / "elsewhere").mkdir()
+    other = ("--home", f"claude={home / 'elsewhere'}")
+    code, out, _ = run(capsys, "skills", "install", *other)
+    assert code == 0 and "interrupted" not in out
     take(line, capsys, "--home")
     record = ownership.records(records).get(key)
     assert record is None or record.pending is None
+    code, out, _ = run(capsys, "skills", "install")
+    assert (code == 3) is still_there and "interrupted" not in out
     code, rows = doctor(capsys)
     left_over = [item["code"] for item in rows if item["state"] != "ok"]
     assert left_over == ["skills.retired"] * still_there
