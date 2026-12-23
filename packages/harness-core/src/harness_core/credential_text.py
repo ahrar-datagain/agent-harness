@@ -24,21 +24,18 @@ from typing import Final, NamedTuple
 from harness_core.leak import Ruleset
 from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
 
-__all__ = [
-    "NOTE",
-    "VERSION",
-    "Found",
-    "asks",
-    "find",
-    "is_answer",
-    "is_code",
-    "note",
-]
+__all__ = ["GUESS", "NOTE", "VERSION", "Found", "find", "note"]
 
 VERSION: Final = hashlib.sha256(
     Path(__file__).read_bytes() + str(BUILTIN_DIGEST).encode()
 ).hexdigest()
 """Names the rule: any change of this file or of the leak rules is a new version."""
+
+
+GUESS: Final = "possible password"
+"""The kind of a place that only the words around it suggest. It is hidden where it stands, and nobody remembers it: a
+wrong guess costs one word in one message, a wrong memory takes that word out of the whole archive. Everything else
+proves itself: by its own form, by a name right beside it, or by the command or address that it stands in."""
 
 
 class Found(NamedTuple):
@@ -377,7 +374,7 @@ def _near(text: str, low: str) -> Iterator[Found]:
                 and not _DESCRIBED.match(text, word.start())
             ):
                 end = _end(text, word.start(), value, word.end())
-                yield Found(word.start(), end, "possible password", True)
+                yield Found(word.start(), end, GUESS, True)
 
 
 _WORD_HERE: Final = rf"(?P<v>[^{_ENDS}]{{6,{_LIMIT}}}+)[\"'`*)]{{0,3}}[ \t]{{1,3}}"
@@ -393,11 +390,14 @@ _HAI: Final = re.compile(
 
 
 def _before(text: str, low: str) -> Iterator[Found]:
-    """A password that stands before what it is: "… is the password", "use … to log in", "password … hai"."""
+    """A password that stands before what it is: "… is the password", "password … hai". That "use … to log in" means one
+    is a guess."""
     for at in _places(low, *_PASSWORDS, "log", "sign"):
         if _NEAR.match(text, at) is None:
             continue
-        shape = _TO_ENTER if low.startswith(("log", "sign"), at) else _IS_THE
+        shape, kind = _IS_THE, "password"
+        if low.startswith(("log", "sign"), at):
+            shape, kind = _TO_ENTER, GUESS
         for m in (shape.search(text, max(0, at - 240), at), _HAI.match(text, at)):
             if (
                 m
@@ -406,7 +406,7 @@ def _before(text: str, low: str) -> Iterator[Found]:
                 and not _VERSION.fullmatch(value)
                 and not _DESCRIBED.match(text, m.start("v"))
             ):
-                yield Found(m.start("v"), m.start("v") + len(value), "password", True)
+                yield Found(m.start("v"), m.start("v") + len(value), kind, True)
 
 
 # --- a secret in a command or an address -------------------------------------------------------------------------------
@@ -612,6 +612,7 @@ _LABEL: Final = re.compile(
 )
 
 
+_FOUR_TO_EIGHT: Final = re.compile(r"\d{4,8}(?!\w)")
 # "Error code", "source code" and "checking the code" are no names of one.
 _SIGN_IN_CODE: Final = re.compile(
     r"(?i)(?:(?:the|my|new)[ \t]+)?(?:(?:your|log-?in|sign-?in|verification|security|auth\w*|access|backup|recovery|confirmation"
@@ -638,34 +639,6 @@ def _labels(text: str, low: str) -> Iterator[Found]:
             end = _value(text, start, _password if m["pass"] else _dense)
         if end and _alone(text, start, end):
             yield Found(start, end, "code" if code else "possible secret", True)
-
-
-# --- an answer ---------------------------------------------------------------------------------------------------------
-
-_FOUR_TO_EIGHT: Final = re.compile(r"\d{4,8}(?!\w)")
-_ASKS: Final = re.compile(
-    rf"(?i)(?:(?P<code>(?<!\w)(?:pin|t?otp|code))"
-    rf"|(?<![\w/.-])(?:{_PASSWORD}|pw|api[ -]?key|secret|token|credentials?))"
-    r"(?:[ \t]{1,3}[\w-]{1,15}){0,2}[\"'`*_)]{0,3}[ \t]{0,3}[:?.!…]{0,3}\Z"
-)
-
-
-def asks(text: str) -> str:
-    """Which kind of secret a message ends by asking for or announcing, or nothing. The next one can be just that."""
-    m = _ASKS.search(text := text.rstrip()[-120:])
-    if m is None or (m["code"] and _OTHER_CODE.search(text, 0, m.start())):
-        return ""
-    return "code" if m["code"] else "password"
-
-
-def is_code(text: str) -> bool:
-    return bool(_FOUR_TO_EIGHT.fullmatch(text) or _GROUPED.fullmatch(text))
-
-
-def is_answer(kind: str, text: str) -> bool:
-    """Whether a whole message can be what the one before `asks` for. "Where is the code?" is answered with a file or a
-    branch too."""
-    return _dense(text) if kind == "code" else _telling(text)
 
 
 # --- tables ------------------------------------------------------------------------------------------------------------

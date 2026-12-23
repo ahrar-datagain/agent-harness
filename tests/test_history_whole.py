@@ -907,20 +907,20 @@ def test_nothing_stands_twice_when_a_value_becomes_known_on_the_way(
     assert garden.clear() == [] and b"other words" not in garden.texts()
 
 
-def test_a_message_that_is_only_the_answer_goes_and_is_learned(garden: Garden) -> None:
-    """The one before it asked for a password or a code. A file or a branch is an answer to that too, and no secret."""
+def test_no_word_of_an_answer_is_lost(garden: Garden) -> None:
+    """What stands alone in a message is no secret because of the one before it. To guess so took ordinary answers out of
+    every text."""
     garden.thread("t1")
-    for said in ("What is the box password?", VALUE, "And the code?", "482 913"):
-        garden.say("t1", said)
-    for said in ("Where is the code?", "src/Beds2.tsx", "Which code?", "fix/Bed-42"):
-        garden.say("t1", said)
+    answers = ["Production!", "1Password", "Python3.15", "AuthV2Service", "8080"]
+    for n, answer in enumerate(answers):
+        garden.say("t1", f"Which is it, the password or the code {'?:.'[n % 3]}")
+        garden.say("t1", answer)
     garden.thread("t2")
-    garden.say("t2", f"{VALUE} opens it")
+    garden.say("t2", "We use 1Password and Python3.15 in Production! on 8080.")
     garden.run()
-    assert garden.clear() == []
     said = "\n".join(p.read_text() for p in garden.root.rglob("2026-*.txt"))
-    assert "\n[password removed]\n" in said and "\n[code removed]\n" in said
-    assert "\nsrc/Beds2.tsx\n" in said and "\nfix/Bed-42\n" in said
+    assert all(f"\n{answer}\n" in said for answer in answers)
+    assert "removed]" not in said and garden.state().secrets.values == 0
 
 
 def test_a_forgotten_teacher_teaches_all_the_same(garden: Garden, cuts: Cuts) -> None:

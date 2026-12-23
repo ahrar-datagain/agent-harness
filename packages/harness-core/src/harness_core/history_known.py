@@ -88,12 +88,12 @@ def _mixed(text: str) -> bool:
 def teaches(kind: str, value: str) -> bool:
     """Whether a replaced value is remembered.
 
-    The text must have said that it is a secret: a word that only stands near a sign-in word ("possible password")
-    teaches nothing. And the value must look like one by itself: 8 to 200 characters without a blank, of at least three
+    The text must have said that it is a secret: what is only guessed (`credential_text.GUESS`) teaches nothing. And the
+    value must look like one by itself: 8 to 200 characters without a blank, of at least three
     of the four kinds. That leaves out words, file names, and the ids of commits, threads and models, which have two.
     An e-mail address is never remembered, nor a web address."""
     return (
-        kind != "possible password"
+        kind != credential_text.GUESS
         and _SHORT <= len(value) <= _LONG
         and value.isprintable()
         and " " not in value
@@ -189,18 +189,6 @@ class Known:
         if value not in self._new and teaches(kind, value):
             if self._print(value) not in self._values:
                 self._new[value] = kind
-
-    def answers(self, asked: str, text: str) -> str:
-        """The kind of secret that a whole message is, or nothing. ``asked`` is the one before it, and has to end by asking
-        for one or by announcing it. The value is learned like any other."""
-        value = text.strip().strip("\"'`")
-        kind = credential_text.asks(asked)
-        if kind == "code" and credential_text.is_code(value):
-            return kind
-        if kind and credential_text.is_answer(kind, value) and teaches(kind, value):
-            self.learn(kind, value)
-            return kind
-        return ""
 
     def use(self) -> frozenset[str]:
         """Replace from now on what was learned. Returns the new values, which exist only in memory. `save` follows at once."""

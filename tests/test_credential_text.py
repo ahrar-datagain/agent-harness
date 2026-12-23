@@ -595,42 +595,49 @@ for chars in (url, url[:-2] + "+/")[part]:
 _HEX = "3f9a1c7e2b408a1d" * 2
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "postgres://app:{}@db.example.com/prod",
-        "sftp://kim:{}@files.example.com/up",
-        "ldap://kim:{}@people.example.com",
-        "password: ${}",
-        "the password is %{}",
-        "curl -u kim:{} https://a.example",
-        "curl -s --user 'kim:{}' https://a.example",
-        "mysql -u root -p{} seeds",
-        "mysql -h box -u root -p '{}' seeds",
-        "sshpass -p '{}' ssh kim@box",
-        "docker login -u kim -p {} box.example",
-        "redis-cli -h box -a {} ping",
-        "psql --password={} seeds",
-        'curl -H "Authorization: Token {}" https://a.example',
-        'curl -H "Authorization: ApiKey {}" https://a.example',
-        'curl -H "Cookie: lang=en; session_id={}" https://a.example',
-        "Email\nkim@example.com\nPassword\n{}\nSign in",
-        "Client Secret\n\n{}\nRotate",
-        "**API key (staging)**\n`{}`",
-        "{} is the password",
-        "'{}' is my new staging password",
-        "Use {} to log in.",
-        "try {} as the password",
-        "staging ka password {} hai",
-        "password `{}` rakha hai",
-        "pw: {}",
-        "root pw = {}",
-        "Password (staging): {}",
-        "Admin password - {}",
-        "ADMIN_PW={}",
-        "DB_PASS={}",
-    ],
-)
+_AS_TYPED = [
+    "postgres://app:{}@db.example.com/prod",
+    "sftp://kim:{}@files.example.com/up",
+    "ldap://kim:{}@people.example.com",
+    "password: ${}",
+    "the password is %{}",
+    "curl -u kim:{} https://a.example",
+    "curl -s --user 'kim:{}' https://a.example",
+    "mysql -u root -p{} seeds",
+    "mysql -h box -u root -p '{}' seeds",
+    "sshpass -p '{}' ssh kim@box",
+    "docker login -u kim -p {} box.example",
+    "redis-cli -h box -a {} ping",
+    "psql --password={} seeds",
+    'curl -H "Authorization: Token {}" https://a.example',
+    'curl -H "Authorization: ApiKey {}" https://a.example',
+    'curl -H "Cookie: lang=en; session_id={}" https://a.example',
+    "Email\nkim@example.com\nPassword\n{}\nSign in",
+    "Client Secret\n\n{}\nRotate",
+    "**API key (staging)**\n`{}`",
+    "{} is the password",
+    "'{}' is my new staging password",
+    "try {} as the password",
+    "staging ka password {} hai",
+    "password `{}` rakha hai",
+    "pw: {}",
+    "root pw = {}",
+    "Password (staging): {}",
+    "Admin password - {}",
+    "ADMIN_PW={}",
+    "DB_PASS={}",
+]
+# Nothing but the words around it says that this is one.
+_GUESSED = [
+    "Use {} to log in.",
+    "try {} for login",
+    "log in with {} please",
+    "the login is kim and {}",
+    "credentials kim {}",
+]
+
+
+@pytest.mark.parametrize("line", [*_AS_TYPED, *_GUESSED])
 def test_a_password_goes_in_the_forms_in_which_people_type_it(line: str) -> None:
     for value in (VALUE, "P@ss" + "w0rd!2026"):
         done = clean(line.format(value))
@@ -718,27 +725,24 @@ def test_what_only_looks_like_these_forms_stays(line: str) -> None:
     assert clean(line) == line
 
 
-@pytest.mark.parametrize(
-    ("asked", "kind"),
-    [
-        ("What is the admin password?", "password"),
-        ("Here is the staging password:", "password"),
-        ("password bhejo", "password"),
-        ("Send me the API key", "password"),
-        ("Please enter the OTP", "code"),
-        ("I sent you a verification code.", "code"),
-        ("The password is wrong, so I reset the whole box.", ""),
-        ("Where does the token budget come from in this plan?", ""),
-        # Only a bare number in the next message is taken for the answer.
-        ("What is the code?", "code"),
-        ("How many lines of code?", ""),
-        ("What was the exit code?", ""),
-        ("Fix the source code.", ""),
-        ("", ""),
-    ],
-)
-def test_a_message_can_end_by_asking_for_a_secret(asked: str, kind: str) -> None:
-    assert credential_text.asks(asked) == kind
+def test_what_a_guess_hides_is_unknown_to_the_next_message(tmp_path: Path) -> None:
+    """A wrong guess may cost one word in one message. Remembered, it would take that word out of the whole archive."""
+    said = [line.format(VALUE) for line in (*_AS_TYPED, *_GUESSED)]
+    guessed: list[str] = []
+    for n, text in enumerate(said):
+        kinds = {one.kind for one in credential_text.find(text) if one.sure}
+        known = history_known.Known(tmp_path / f"{n}.json")
+        redact = history_known.Redactor(known)
+        # A sign directly before it belongs to it.
+        value = next(iter(re.findall("[$%]" + VALUE, text)), VALUE)
+        assert VALUE not in redact(text), text
+        known.use()
+        if kinds <= {credential_text.GUESS}:
+            guessed.append(text)
+            assert len(known) == 0 and redact(value) == value, text
+        elif not re.search("(?i)token|key|secret|cookie", text):
+            assert redact(value) != value, text
+    assert guessed == [line.format(VALUE) for line in _GUESSED]
 
 
 def _changed(module: object, tmp_path: Path) -> str:

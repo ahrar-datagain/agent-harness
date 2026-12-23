@@ -149,8 +149,12 @@ are replaced by a note such as `[github secret removed]`. One rule says what a s
   secret, so "the token is expired" stays;
 - a password before what it is: "… is the password", "use … to log in", "password … hai";
 - a password that a command gets, as in `curl -u name:…`, `mysql -p…`, `sshpass -p …` or `redis-cli -a …`, and one
-  in an address, also with an `@` in it;
-- a message that is nothing but a password or code, right after one that ends by asking for it.
+  in an address, also with an `@` in it.
+
+**A password or code that is a message of its own is not caught**, also not right after a question for it. Nothing in it
+says what it is, and to guess would take ordinary answers out of the text. If an agent needs a secret from you, let it
+use T3's own request for one: that value never gets into this text. If one was typed all the same, name it once ("the
+password is …"), and it goes everywhere.
 
 A password that looks like an ordinary word, stands far from any hint, or is named in a language this rule does not
 know, can stay. Names, amounts, addresses and paths stay on purpose, because people search by them.
@@ -160,8 +164,10 @@ know, can stay. Names, amounts, addresses and paths stay on purpose, because peo
 People write "the password is …" once and later type only the value. So each value that was replaced is
 remembered, and replaced wherever else it stands, also in the text of a source that is long gone.
 
-- **What is remembered.** The text must have said that it is a secret, and the value must look like one: 8
-  to 200 characters without a blank, with three of these four: small letters, capitals, digits, signs.
+- **What is remembered.** The text must have said that it is a secret, by a name right beside it, a command or an
+  address. What is only guessed, as in "use … to log in", is hidden where it stands and not remembered. And the
+  value must look like one: 8 to 200 characters without a blank, with three of these four: small letters, capitals,
+  digits, signs.
 - **What is not found.** A value with a letter or digit directly beside it (except behind the flags `-p`, `-P` and
   `-a`), in another spelling such as `%40` for `@`, or cut by more than one line end.
 

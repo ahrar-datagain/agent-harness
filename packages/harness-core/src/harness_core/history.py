@@ -31,12 +31,10 @@ from collections.abc import (
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
-from itertools import pairwise
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core import history_known, history_rules, history_sessions, history_t3
-from harness_core.credential_text import note
 from harness_core.errors import HarnessError
 from harness_core.files import ensure_private_dir, sweep_stale_temps
 from harness_core.history_days import NAME, Damaged, Days, bytes_of, same, shown
@@ -279,26 +277,18 @@ class _Run:
     def redact(self, text: str) -> str:
         """``text`` without secrets. A new one is on the list, on the disk, before this returns."""
         done = Redactor(self.known)(text)
-        return self.redact(text) if self._learned() else done
-
-    def _learned(self) -> bool:
-        """Put what was just learned onto the list. Returns whether it was anything."""
-        new = self.known.use()
+        if not (new := self.known.use()):
+            return done
         self.new |= new
         self.known.save()
-        return bool(new)
+        return self.redact(text)
 
     def _clean[T: (Doc, Said)](self, what: T) -> T:
-        """The same without secrets, also where its first words have what only its last ones name, and where a message is
-        nothing but the secret that the one before it asked for. Only a source knows what came before."""
+        """The same without secrets, also where its first words have what only its last ones name."""
         while True:
             n = len(self.known)
             done = changed(what, self.redact)
-            said = done.entries if isinstance(done, Said) else []
-            for asked, e in pairwise(sorted(said, key=lambda e: e.at)):
-                if kind := self.known.answers(asked.text, e.text):
-                    e.text = note(kind)
-            if not self._learned() and len(self.known) == n:
+            if len(self.known) == n:
                 return done
 
     def _change(self, path: Path) -> None:
