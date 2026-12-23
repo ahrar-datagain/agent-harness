@@ -907,6 +907,10 @@ class _Comparisons:
             return self.ask(target, other)
         return answer
 
+    def beyond(self, judged: str, place: str, *, since: bool) -> merge_preview.Preview:
+        """What a place has that what is judged does not have. What that took back is among it."""
+        return self.ask(judged, place, since=since or self.history.holds(judged, place))
+
     def lacks(
         self, line: str, commit: str, *, since: bool = False
     ) -> merge_preview.Preview:
@@ -919,6 +923,11 @@ class _Comparisons:
         return bool(answer.error or answer.base_conflict) or any(
             _matches(self.files, path) for path in answer.changes
         )
+
+    def surely_own(self, answer: merge_preview.Preview) -> bool:
+        """The same, and Git says it without a conflict. One can also come from work that is there."""
+        clean = set(answer.changes) - set(answer.conflicts)
+        return not answer.base_conflict and any(_matches(self.files, p) for p in clean)
 
     def same(self, left: str, right: str) -> bool:
         """Whether the item's files are the same in both, whatever else is."""
@@ -950,12 +959,23 @@ class _Comparisons:
         """Whether a close before the item was opened again judged this, or something later.
 
         What was proved then is about these very files. A fix can be made before the item is
-        opened again, and is of the new round all the same. Where nobody wrote down what a
-        close judged, what was there at the opening answers. Without that it can be.
+        opened again, and is of the new round all the same. Where nobody wrote down what the
+        last close judged, what was there at the opening answers. Without that it can be.
         """
-        if self.ended and all(end in self.trees for end in self.ended):
-            return self._as_in(self.ended, commit)
+        if self._as_in([end for end in self.ended if end in self.trees], commit):
+            return True
+        if self.ended and self.ended[-1] in self.trees:
+            return False
         return not self.opened or self.before_the_work(commit)
+
+    def nothing_new(self, commit: str, *, again: bool) -> bool:
+        """Whether it only has what was there at the start. Then older work counts elsewhere too.
+
+        What was there when the item was opened again can be the fix, unless it closed an
+        earlier round.
+        """
+        old = not again or self.of_an_earlier_round(commit)
+        return old and self.before_the_work(commit)
 
 
 def check_submission(
@@ -1011,6 +1031,7 @@ def check_submission(
             {pin, *(p.commit for p in places)},
             starts.get(key, ()),
             said.there.get(key, ()),
+            said.ended.get(key, ()),
         )
         # Its own folder and branch can replace it: that is what an amended fix does.
         if (
@@ -1028,6 +1049,7 @@ def check_submission(
         opened = {folder for folder, what in _open(repo, root, part) if what == "own"}
         start = next(iter(check.starts), "")
         unchanged = check.before_the_work(offer.commit)
+        since = not check.nothing_new(offer.commit, again=said.again)
         # What it has of its own is unpublished, or without a line newer than the start.
         if str(here) in opened or (
             check.own(check.lacks(line, offer.commit, since=True))
@@ -1042,7 +1064,7 @@ def check_submission(
                 return True
             return (
                 bool(f.commit)
-                and check.own(check.ask(offer.commit, f.commit, since=True))
+                and check.own(check.beyond(offer.commit, f.commit, since=since))
                 and (unchanged or check.own(check.lacks(line, f.commit, since=True)))
             )
 
@@ -1340,6 +1362,8 @@ def _member_issues(
             named
             or not line
             or (_brings if fixed else checks.own)(lacking(judged, since=True))
+            # What was handed in can have been finished before the item was started.
+            or (fixed and checks.surely_own(left))
         )
     )
     text = f"{about} As of the last fetch or push, {label} does not contain it."
@@ -1510,6 +1534,7 @@ def _member_issues(
                 branch,
             )
 
+    since = not checks.nothing_new(judged, again=again)
     for place in places:
         other = place.commit
         if (place == current and not chosen) or (other and other in (judged, fixed)):
@@ -1528,7 +1553,7 @@ def _member_issues(
         # Whoever publishes what is judged brings this one along.
         if stopped and not _brings(checks.ask(judged, other)):
             continue
-        left, later = lacking(other), checks.ask(judged, other, since=True)
+        left, later = lacking(other), checks.beyond(judged, other, since=since)
         more = checks.own(later) and not fixed
         message = f"{where} at {other} brings changes outside this result"
         if more and (
@@ -1568,10 +1593,12 @@ def _member_issues(
             elsewhere.append(WorkElsewhere(name, "published", other, place.branch))
 
     if fixed and fixed != judged and judged not in records.became(fixed):
-        answer = checks.ask(judged, fixed, since=True)
-        # A merge of the line that adds nothing to it is there. Nobody publishes that.
-        older = holds(fixed, judged) and _brings(checks.ask(judged, fixed))
-        if _brings(answer) or older:
+        answer, whole = checks.ask(judged, fixed, since=True), checks.ask(judged, fixed)
+        # As above, what was handed in counts from before the start too. And a merge of the
+        # line that adds nothing to it is there. Nobody publishes that.
+        if not _brings(answer) and (holds(fixed, judged) or checks.surely_own(whole)):
+            answer = whole
+        if _brings(answer):
             how, command = advice(fixed)
             source = [p for p in places if may_merge(p) and holds(p.commit, fixed)]
             if answer.conflicts and source:
