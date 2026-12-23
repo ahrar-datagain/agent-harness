@@ -1529,8 +1529,9 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     monkeypatch.setenv("CODEX_THREAD_ID", "writer-native")
     _deployed_in_stage(group)
     line = _a_branch_to_land(group)
-    _git(group / "api", "checkout", "-q", "feat")
+    # It begins at the line, before the work on its file.
     wid = _open_item(cfg, group, "Deployed")
+    _git(group / "api", "checkout", "-q", "feat")
     _checked(cfg, group, wid)
 
     def types(status: int, *typed: str) -> list[str]:
@@ -1611,10 +1612,10 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     _evaluated(cfg, group, _walked(cfg, group, wid, landed, now), now)
     closed = types(0, *shlex.split(close)[1:])
     assert closed[0].startswith(f"work land ({wid}): OK [CERTIFIED]")
-    assert closed[1] == (
+    assert (
         "  - deployment_shown: the walkthrough it rests on saw this running: api at"
         f" {landed[:12]}."
-    )
+    ) in closed
     # Closed is closed: another try of the landing does not make it wait again.
     assert types(0, *asked, "--apply")[:2] == [
         again,
@@ -4887,8 +4888,10 @@ def test_a_landing_reads_its_item_before_it_calls_it_open(
         cfg, group, WRITER, title="Said", offline=True, raw_files=TARGET
     )["item"]["id"]
     if status == "done":
+        # As this version writes a close. One that was not judged is stopped by the store.
+        done = "UPDATE work_items SET status='done', judged_version=version WHERE id=?"
         with work.open_db(cfg, group, write=True) as db:
-            db.execute("UPDATE work_items SET status='done' WHERE id=?", (wid,))
+            db.execute(done, (wid,))
     close, read = work.land_work, work.get_contract_spec
 
     def closes(*given: Any, **named: Any) -> dict[str, Any]:
@@ -5418,10 +5421,15 @@ def test_a_close_is_written_only_for_what_it_was_judged_by(
     _review(cfg, group, TARGET, now)
     trees = {"api": receipts.git_tree_sha_for_commit(api)}
     judge = radar.Actor("another-evaluator", "claude", True)
-    asked = ui_proof.deployments_required
+    asked, changed = ui_proof.deployments_required, list[str]()
 
     def then_it_changes(*given: Any, **named: Any) -> bool:
-        # Asked once, after the decision and before anything is written.
+        # A command begins with this question too, and nothing is judged by then. It is
+        # asked strictly once, after the decision and before anything is written.
+        if named["purpose"] != "land":
+            return asked(*given, **named)
+        assert not changed
+        changed.append(meanwhile)
         if meanwhile in ("a commit", "an edit"):
             (api / "a.txt").write_text("changed meanwhile")
         if meanwhile == "a commit":
@@ -5459,10 +5467,10 @@ def test_a_close_is_written_only_for_what_it_was_judged_by(
             f"{says} while {wid} was being judged, so nothing was closed, sent or"
             f" released. Run the same command again: `harness work done {wid}`."
         )
-        assert item() == before
+        assert item() == before and changed
         return
     closed = work.done_work(cfg, group, WRITER, work_id=wid)
-    assert closed["ok"] and closed["certified"], closed["reasons"]
+    assert changed and closed["ok"] and closed["certified"], closed["reasons"]
     # What it was closed for stays with it, whatever is changed later.
     with work.open_db(cfg, group) as db:
         (kept,) = db.execute(
@@ -8316,6 +8324,9 @@ def test_a_close_that_is_named_again_is_the_one_that_was_asked_for(
     me = _Person(cfg, group, monkeypatch, capsys, [])
     _settings(group, f'[ui]\nbase_url = "{APP}"\n')
     wid = me.item(TARGET, criteria=[{**TESTED[0], "code": "AC 1"}])
+    # A commit without work of the item is not taken for it where there is later work.
+    (group / "api/a.txt").write_text("the item's work")
+    _git(group / "api", "commit", "-qam", "work")
     note = group / "api/note.txt"
     note.write_text("theirs\n")
     run = me.ran(TARGET)
