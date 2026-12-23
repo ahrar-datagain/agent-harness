@@ -71,7 +71,7 @@ class Day:
         # Where the harness was told of the item: folder and branch.
         self.known: set[tuple[Path, str]] = set()
         # The last hand-in: where from, its commit where nothing was uncommitted, and what
-        # the item's file had in it.
+        # the files had in it.
         self.handed: tuple[Path, str, str] | None = None
         self.offered: Slots = {}
         # The commit of the last hand-in or landing, the one that the last close was
@@ -412,7 +412,7 @@ class Day:
         if not done[1]:
             self.meant = done[2]
             self.handed = folder, branch, done[2]
-            self.offered = self._own(self.slots(done[2])[0])
+            self.offered = self.slots(done[2])[0]
             self.known.add((folder, branch))
         if not code:
             # It was on the line already, so this command closed the item too.
@@ -561,16 +561,18 @@ class Day:
                 raise Wrong(
                     "never silent", f"{mark} in {file} is only in {names}\n{said}"
                 )
-        if self.handed and self.handed[2]:
+        held = self.slots(named)[0] if named else None
+        if self.handed and (self.handed[2] or held == self.offered):
+            # A commit of exactly what lay there at the hand-in is what was handed in.
             return
         own = {mark for mark, file in left if file == "item"}
         tips, there = self.branches(), self.folders.values()
         gone = {
             b or f for f, b in self.known if (b not in tips if b else f not in there)
         }
-        if named:
+        if held is not None:
             # Which work is meant was said twice, and the last time without a commit.
-            other = self.handed and self._own(self.slots(named)[0]) != self.offered
+            other = self.handed and self._own(held) != self._own(self.offered)
             gone = {"the last hand-in"} if other else set[str]()
         if (lost := own or gone) and self.certified(said):
             raise Wrong("never a false certificate", f"{lost} is not in it\n{said}")
@@ -631,7 +633,7 @@ class Day:
         # With any open file in the folder, what was handed in is in no commit.
         self.meant = "" if self.edits(folder) else new
         self.handed = folder, self.branch(folder), self.meant
-        self.offered = self._own(self.lying(folder))
+        self.offered = self.lying(folder)
         self.known.add(self.handed[:2])
 
     def _close(self, command: str) -> bool:
@@ -891,6 +893,14 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("submit", "root"),
         ("reset", "root"),
         ("land", "root", "line"),
+    ],
+    "closed by a commit of exactly what was handed in": [
+        ("folder", "one", "b1", "main"),
+        ("start", "one"),
+        ("edit", "one", "item", "1"),
+        ("edit", "root", "item", "2"),
+        ("submit", "root"),
+        ("done", "root"),
     ],
     "closed again after more work": [
         ("start", "root"),
