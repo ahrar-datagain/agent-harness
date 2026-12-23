@@ -1,8 +1,11 @@
 """Git and store fixtures only. No live model or service required."""
 
 import json
+import os
+import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1028,6 +1031,44 @@ def test_preview_linked_common_objects_and_ceiling(
     (repo / ".git" / "objects").rename(tmp_path / "moved-objects")
     (result,) = merge_preview.previews(linked, base, [tip], workspace=linked)
     assert result.error == "object_directory_missing" and not result.tree
+
+
+@pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
+def test_a_comparison_runs_in_the_version_that_asked_for_it(tmp_path: Path) -> None:
+    """The one that is installed can be another, and isolated Python finds only that."""
+    from harness_core import merge_preview
+
+    repo, seen = init(tmp_path / "repo"), tmp_path / "seen"
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-qc", "topic")
+    tip = commit(repo, "topic")
+    own = tmp_path / "own/harness_core"
+    shutil.copytree(
+        Path(merge_preview.__file__).parent,
+        own,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    with (own / "merge_preview.py").open("a") as copy:
+        copy.write('    Path(os.environ["SEEN"]).write_text(__file__)\n')
+    asks = """
+import sys
+from pathlib import Path
+from harness_core.merge_preview import Merge, compare
+repo, base, tip = sys.argv[1:]
+(result,) = compare(Path(repo), [Merge(base, tip, (base,))], Path(repo))
+print([result.error, *result.changes])
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", asks, str(repo), base, tip],
+        env={**os.environ, "PYTHONPATH": str(own.parent), "SEEN": str(seen)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert seen.read_text() == str(own / "merge_preview.py")
+    changed = git(repo, "diff", "--name-only", base, tip).splitlines()
+    assert done.stdout.strip() == str(["", *changed])
 
 
 @pytest.mark.parametrize("source", ["count", "global", "config_only"])
