@@ -166,7 +166,9 @@ else had changed the same file before a squash. The refusal then prints the comm
 merges the line into that folder, and never into the shared root. Resolve it there and hand
 in the result. If the line had the work already, close by the line's commit with the printed
 `harness work land`: that commit can be deployed, and the merge is in no line. Otherwise have
-the lead publish the result first. A hand-in is compared in full since the start,
+the lead publish the result first. Where the line has the hand-in's own commit and has taken
+it back or changed the same lines since, nothing has to be merged: name that commit, it was
+published. A hand-in is compared in full since the start,
 with helper files, later tests, renames and deletions. The item's own files in it count from
 before the start too: whoever hands them in says that they are its work. Only where the line
 has changed the same lines of such older work, the close names it and goes through, because

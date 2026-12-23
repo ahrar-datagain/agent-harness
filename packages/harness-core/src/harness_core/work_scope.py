@@ -1304,6 +1304,11 @@ def _member_issues(
     def apart(left: str, right: str, answer: merge_preview.Preview) -> str:
         if answer.error:
             return f" Git found no common ancestor here for {left} and {right}."
+        if answer.changes and holds(left, right):
+            return (
+                f" {left} has had {right}, and took it back or changed the same lines"
+                " since."
+            )
         if answer.conflicts:
             return f" Git could not merge {left} and {right} or their bases."
         return ""
@@ -1327,20 +1332,21 @@ def _member_issues(
     def merge_there(place: _Folder) -> tuple[str, str]:
         """The way on where Git cannot merge: only somebody who knows both can say what belongs there."""
         how = f" Merge {label} in {place.checkout!r} and hand in the result."
+        then = "close with `harness work done`."
         if line:
+            then = "have the lead publish the result, and " + then
+        if line and not before_the_work(line):
             # By the line's commit: that can be deployed, and the merge is in no line.
-            how += (
-                f" If {label} had the work already, close with `{close_at(line)}`."
-                " Otherwise have the lead publish the result first."
-            )
+            how += f" If {label} had the work already, close with `{close_at(line)}`."
+            how += " Otherwise " + then
         else:
-            how += " Then close with `harness work done`."
+            how += " Then " + then
         return how, shlex.join(["git", "-C", place.checkout, "merge", target])
 
     def otherwise() -> str:
         """The way on where it is somebody else's. Never by a commit from before the work."""
         if line and not before_the_work(line):
-            return f" If that belongs to someone else, name the current line with `{close_at(line)}`."
+            return f" If these changes are somebody else's, name the current line with `{close_at(line)}`."
         if escape:
             return f" If the work was abandoned, close unverified with a reason using `{escape}`."
         return ""
@@ -1601,7 +1607,16 @@ def _member_issues(
         if _brings(answer):
             how, command = advice(fixed)
             source = [p for p in places if may_merge(p) and holds(p.commit, fixed)]
-            if answer.conflicts and source:
+            if answer.conflicts and holds(line, fixed):
+                if source:
+                    # Git takes the line's version there, and asks nobody.
+                    how += (
+                        f" To close by a later one instead, `{merge_there(source[0])[1]}`"
+                        f" puts the version of {label} in place of the work, without a"
+                        " conflict. Hand in the result and close with"
+                        f" `{close_at(line)}`."
+                    )
+            elif answer.conflicts and source:
                 how, command = merge_there(source[0])
             elif answer.conflicts and escape:
                 how = " Resolve and hand in the result, or close unverified with a reason."
