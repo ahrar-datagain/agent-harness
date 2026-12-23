@@ -2,7 +2,9 @@
 
 import ast
 import dataclasses
+import functools
 import hashlib
+import inspect
 import itertools
 import json
 import re
@@ -1402,6 +1404,31 @@ def test_what_a_landing_made_of_a_commit_adds_its_line_and_takes_none_away(
     way = f"origin/stage has what a landing made of it, {made}. Close the item by that one"
     assert (way in said) is here
     assert (f"--sha={made} --repo=api" in said) is here
+
+
+def test_a_hand_in_says_which_deployment_its_commit_still_waits_for(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    _follows(api, "main", "dev")
+    stage = _follows(api, "other", "stage")
+    asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+    _settings(group, asks + 'require_deployed_on = ["origin/stage"]\n')
+    wid = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, wid)
+
+    def waits() -> str:
+        handed = work.submit_work(
+            cfg, group, WRITER, work_id=wid, raw_paths=TARGET, publish_comment=False
+        )
+        assert handed["ok"], handed
+        return str(handed.get("deployment_pending", ""))
+
+    # The root is on dev, which is deployed nowhere. The commit is on stage as well.
+    assert "require api to be deployed in stage" in waits()
+    empty = _git(api, "commit-tree", "HEAD^{tree}", "-m", "without it")
+    _git(api, "update-ref", stage, empty)
+    assert not waits()
 
 
 def test_only_the_repository_that_was_landed_in_waits_for_its_deployment(
@@ -3171,7 +3198,10 @@ def test_an_evaluation_is_asked_for_the_walkthrough_that_a_close_would_look_for(
         return packet["walkthrough_receipt_id"]
 
     assert asked() == latest["walkthrough_id"]
+    # The item's own paths, typed, ask for the same.
+    assert asked(raw_paths=TARGET) == latest["walkthrough_id"]
     named = latest["walkthrough_id"]
+    assert asked(walkthrough_receipt_id=named, raw_paths=TARGET) == named
     assert asked(walkthrough_receipt_id=named) == named
     with pytest.raises(HarnessError, match="walkthrough_scope_mismatch"):
         asked(walkthrough_receipt_id=earlier["walkthrough_id"])
@@ -5403,6 +5433,10 @@ def test_a_hand_in_judges_what_its_folder_has_and_says_what_is_left_for_the_clos
         ("an edit", "What lies in api changed"),
         ("a rejection", "The evidence or the settings changed"),
         ("a failed run", "The evidence or the settings changed"),
+        (
+            "a commit on its other branch",
+            "What lies in the item's other places changed",
+        ),
         ("another pass", ""),
         ("another repository", ""),
     ],
@@ -5416,8 +5450,13 @@ def test_a_close_is_written_only_for_what_it_was_judged_by(
 ) -> None:
     _second_member(group)
     wid = _item_of(cfg, group, TARGET)
-    ran = _checked(cfg, group, wid)
     now, api = int(time.time()), group / "api"
+    if meanwhile == "a commit on its other branch":
+        # It was worked on there too, and nothing of that is missing here yet.
+        _git(api, "checkout", "-qb", "side")
+        _checked(cfg, group, wid)
+        _git(api, "checkout", "-q", "main")
+    ran = _checked(cfg, group, wid)
     _review(cfg, group, TARGET, now)
     trees = {"api": receipts.git_tree_sha_for_commit(api)}
     judge = radar.Actor("another-evaluator", "claude", True)
@@ -5434,6 +5473,11 @@ def test_a_close_is_written_only_for_what_it_was_judged_by(
             (api / "a.txt").write_text("changed meanwhile")
         if meanwhile == "a commit":
             _git(api, "commit", "-qam", "meanwhile")
+        if meanwhile == "a commit on its other branch":
+            _git(api, "checkout", "-q", "side")
+            (api / "a.txt").write_text("changed meanwhile")
+            _git(api, "commit", "-qam", "meanwhile")
+            _git(api, "checkout", "-q", "main")
         if meanwhile == "a rejection":
             _review(cfg, group, TARGET, now + 1, reviewer=judge, verdict="fail")
         if meanwhile == "another pass":
@@ -5612,23 +5656,23 @@ def test_an_item_is_judged_as_it_was_handed_in_and_not_with_what_came_after(
 
 
 def _worked_elsewhere(
-    patch: pytest.MonkeyPatch, *places: work_scope.WorkElsewhere
+    patch: pytest.MonkeyPatch,
+    *places: work_scope.WorkElsewhere,
+    at_the_close: bool = False,
 ) -> None:
-    """These places of the item's work are not shown to be in what a close judges that nobody named a commit for."""
-    read = work.close_subject
+    """These places of the item's work are not shown to be in what a close judges that nobody named a commit for.
 
-    def found(*given: Any, **named: Any) -> work.CloseSubject:
-        subject = read(*given, **named)
-        return subject if subject.by_commit else subject._replace(work_elsewhere=places)
+    `at_the_close`: only once it is known which line the item goes to.
+    """
+    # Another call takes the place of an earlier one.
+    projection = inspect.unwrap(work_scope.close_projection)
 
-    patch.setattr(work, "close_subject", found)
-    # This fixture describes a stable observation through the publication recheck.
-    projection = work_scope.close_projection
-
+    @functools.wraps(projection)
     def checked(*given: Any, **named: Any) -> dict[str, Any]:
         answer = projection(*given, **named)
-        if not named.get("landed") and not named.get("chosen"):
-            answer["work_elsewhere"] = places
+        named_commit = named.get("landed") or named.get("chosen")
+        if not named_commit and (named.get("by_commit") or not at_the_close):
+            answer["work_elsewhere"] = list(places)
         return answer
 
     patch.setattr(work_scope, "close_projection", checked)
@@ -5639,6 +5683,11 @@ WORKED_IN = {
         work_scope.WorkElsewhere("api", "published", "1a2b3c4d5e6f" + "0" * 28, "feat"),
         "work_elsewhere: more of this item's work is in feat of api at commit 1a2b3c4d5e6f.",
     ),
+    "unpublished": (
+        work_scope.WorkElsewhere("api", "unpublished", "2b" * 20, "side"),
+        "work_elsewhere: changes that are not published are in side of api at commit"
+        " 2b2b2b2b2b2b. Nobody said whether they are this item's work.",
+    ),
     "gone": (
         work_scope.WorkElsewhere("api", "gone", "", ""),
         "source_gone: the item was also worked on in a checkout of api, gone since.",
@@ -5646,6 +5695,7 @@ WORKED_IN = {
 }
 
 
+@pytest.mark.parametrize("at_the_close", [False, True])
 @pytest.mark.parametrize("why", [*WORKED_IN])
 def test_work_that_is_not_shown_to_be_in_what_is_judged_certifies_nothing(
     cfg: paths.HarnessPaths,
@@ -5653,6 +5703,7 @@ def test_work_that_is_not_shown_to_be_in_what_is_judged_certifies_nothing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     why: str,
+    at_the_close: bool,
 ) -> None:
     here = _at_the_command_line(monkeypatch, group)
     now = int(time.time())
@@ -5665,28 +5716,93 @@ def test_work_that_is_not_shown_to_be_in_what_is_judged_certifies_nothing(
     page = _decide(cfg, group, wid, now)
     assert _state(page) == "verified"
     [line] = _why(page)
+    # What is not published stays so whichever commit is named.
+    publish = why == "unpublished"
     named = f"`harness work land {wid} --sha <commit>`."
-    assert line.startswith(begins) and line.endswith(f"name its commit: {named}")
-    assert f"hand the item in from it (`harness work submit {wid}`), or" in line
-    # Several places are one line, and both causes are told.
+    ends = f"all of it: `harness work submit {wid}`."
+    assert line.startswith(begins)
+    assert line.endswith(ends if publish else f"name its commit: {named}")
+    assert ("publish what belongs to the item, then hand it in" in line) == publish
+    assert (f"hand the item in from it (`harness work submit {wid}`), or" in line) == (
+        not publish
+    )
+    # Several places are one line, and every cause is told.
     many = [place._replace(branch=f"b{n}") for n in range(1000)]
     _worked_elsewhere(monkeypatch, *many, *(p for p, _ in WORKED_IN.values()))
     lines = _why(_decide(cfg, group, wid, now))
-    assert [x.split(":")[0] for x in lines] == ["work_elsewhere", "source_gone"]
-    assert "b4 of api" in " ".join(lines) and "b5 of api" not in " ".join(lines)
+    codes = ["work_elsewhere", "work_elsewhere", "source_gone"]
+    assert [x.split(":")[0] for x in lines] == codes
+    assert (
+        re.search(r" and 99[56] more", " ".join(lines)) and max(map(len, lines)) < 900
+    )
     # Somebody who names the commit has said which work is meant.
     by_name = _decide(cfg, group, wid, now, landed={"api": _head(group)})
     assert _state(by_name) == "certified"
-    _worked_elsewhere(monkeypatch, place)
+    # Also where only the close itself sees it, which knows the line the item goes to.
+    _worked_elsewhere(monkeypatch, place, at_the_close=at_the_close)
+    assert (_state(_decide(cfg, group, wid, now)) == "certified") == at_the_close
     capsys.readouterr()
     assert harness_cli.main(["work", "done", wid, *here]) == 0, capsys.readouterr()
     printed = capsys.readouterr().out
     assert "VERIFIED, not certified" in printed and begins in printed
     # It is closed by then, and nothing is handed in for a closed item.
-    assert "harness work submit" not in printed and named in printed
+    again = f"then close it again: `harness work done {wid}`."
+    assert "harness work submit" not in printed
+    assert (again if publish else named) in printed
     with work.open_db(cfg, group) as db:
         row = db.execute("SELECT status, certified FROM work_items WHERE id=?", (wid,))
         assert tuple(row.fetchone()) == ("done", 0)
+
+
+@pytest.mark.parametrize(
+    ("older", "says"),
+    [
+        ("only its branch, gone", "source_gone: "),
+        ("its submodule, landed since", "work_elsewhere: more of this item's work"),
+    ],
+)
+def test_an_item_of_an_older_version_closes_and_says_what_is_not_shown(
+    cfg: paths.HarnessPaths, tmp_path: Path, older: str, says: str
+) -> None:
+    root, sub = tmp_path / "root", tmp_path / "comp"
+    for repo in (sub, root):
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        (repo / "a.txt").write_text("content")
+        _git(repo, "add", "--", "a.txt")
+        _git(repo, "commit", "-qm", "base")
+    local = ("-c", "protocol.file.allow=always")
+    _git(root, *local, "submodule", "add", "-q", str(sub), "comp")
+    _git(root, "commit", "-qm", "with a submodule")
+    _pushed(root)
+    file, wrote = "a.txt", ("{}", "wt", "topic")
+    if "submodule" in older:
+        # Worked on in a task, and published. The root has not fetched it.
+        task = tmp_path / "task"
+        _git(root, "worktree", "add", "-q", "-b", "topic", str(task))
+        (sub / "a.txt").write_text("the work")
+        _git(sub, "commit", "-qam", "work")
+        pointer = f"160000,{_git(sub, 'rev-parse', 'HEAD')},comp"
+        _git(task, "update-index", "--cacheinfo", pointer)
+        _git(task, "commit", "-qm", "work")
+        _pushed(task)
+        at = {"checkout": str(task / "comp"), "branch": "topic", "commit": ""}
+        file, wrote = "comp/a.txt", (json.dumps({"comp": [at]}), "root", "")
+    wid = work.start_work(
+        cfg, root, WRITER, title="Older", offline=True, raw_files=[file]
+    )["item"]["id"]
+    # As that version wrote it.
+    with work.open_db(cfg, root, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET scope_json=?, checkout=?, branch=? WHERE id=?",
+            (*wrote, wid),
+        )
+    page = _decide(cfg, root, wid, int(time.time()))
+    closed = work.done_work(cfg, root, WRITER, work_id=wid)
+    assert closed["ok"] and not closed["certified"], closed["reasons"]
+    # The page said the same before.
+    for said in (page, closed["decision"]):
+        assert [x for x in _why(said) if x.startswith(says)], _why(said)
 
 
 def test_a_fix_after_a_rejected_hand_in_is_judged_once_it_is_handed_in(

@@ -1375,9 +1375,14 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
-    if own_files and not raw_paths and (is_evaluate or wt_rec is not None):
+    if (
+        own_files
+        and (is_evaluate or wt_rec is not None)
+        and receipts.covers_files(targets)(own_files)
+    ):
         # A capture is of everything that lies in a repository, and not of the item's
-        # files alone. The close asks for one of the trees it judges.
+        # files alone. The close asks for one of the trees it judges. Paths that are
+        # typed and are none of the item's ask for something else.
         subject = work.close_subject(
             config, ws, cast(dict[str, Any], contract_spec_ctx)["item"]
         )

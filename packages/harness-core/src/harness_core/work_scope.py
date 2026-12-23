@@ -28,7 +28,7 @@ class WorkElsewhere(NamedTuple):
     """
 
     repo: str
-    why: Literal["published", "gone"]
+    why: Literal["published", "gone", "unpublished"]
     commit: str
     branch: str
 

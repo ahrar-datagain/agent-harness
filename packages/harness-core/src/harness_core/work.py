@@ -3027,8 +3027,10 @@ class CloseSubject(NamedTuple):
     `lies` is how the item's files lie in these trees. `lines` has the lines such a
     commit was landed on, where a landing wrote that down (`_landed_lines`), and
     `made_on` those that have another commit, which a landing made of it, each with that.
-    `work_elsewhere` is what these trees are not shown to have of the item's work where
-    nobody named a commit, by hand-in, landing or close.
+    `work_elsewhere` is what these trees are not shown to have of the item's work, and
+    `stops` what keeps the item open because of where its work lies, as repository and
+    code. Both are answers of `work_scope.close_projection`, which alone reads the places
+    of an item.
     """
 
     repo: str = ""
@@ -3039,6 +3041,7 @@ class CloseSubject(NamedTuple):
     unread: str = ""
     absent: Collection[str] = ()
     gone: Collection[str] = ()
+    stops: Sequence[tuple[str, str]] = ()
     made_on: Mapping[str, Mapping[str, str]] = {}
     lies: receipts.Lying | None = None
     chosen: Collection[str] = ()
@@ -3066,9 +3069,9 @@ class CloseSubject(NamedTuple):
         call: Close | None = None,
         handed_in: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Ask about this same subject at judgment and again before committing the close."""
+        """Where the item's work lies beside these trees. A close asks once more, with the line it goes to."""
         suffix = " " + shlex.quote(f"--workspace={ws}")
-        projection = work_scope.close_projection(
+        return work_scope.close_projection(
             config,
             ws,
             dict(item),
@@ -3082,12 +3085,6 @@ class CloseSubject(NamedTuple):
             escape=call.unverified() + suffix if call else "",
             by_commit=call.by_commit() + suffix if call else "",
         )
-        if call and set(self.work_elsewhere) != set(projection["work_elsewhere"]):
-            projection["ok"] = False
-            projection["issues"].append(
-                work_scope.scan_changed(self.repo, call.command())
-            )
-        return projection
 
     def other_tree(self, record: Mapping[str, Any]) -> str:
         """Why this evidence is not about the trees being closed. Empty where it is."""
@@ -3299,14 +3296,7 @@ def close_subject(
             return subject
         lines, made_on = _landed_lines(config, ws, item, subject.commits)
         subject = subject._replace(lines=lines, made_on=made_on)
-        scope = cast(work_scope.Scope, item.get("scope") or {})
-        live = scope.keys() - subject.by_commit
-        if (
-            subject.unread
-            or not files
-            or not live
-            or not work_scope.has_other_places(ws, scope, live)
-        ):
+        if subject.unread or not files:
             return subject
         with open_db(config, ws, write=False) as db:
             starts = (
@@ -3315,7 +3305,10 @@ def close_subject(
                 else {}
             )
         projection = subject.projection(config, ws, item, starts)
-        return subject._replace(work_elsewhere=projection["work_elsewhere"])
+        return subject._replace(
+            work_elsewhere=sorted(projection["work_elsewhere"]),
+            stops=sorted({(i["repo"], i["code"]) for i in projection["issues"]}),
+        )
     except work_scope.UnclearSource as exc:
         return CloseSubject(repo=str(exc.detail["repo"]), unread=exc.why)
     except HarnessError as exc:
@@ -3904,7 +3897,8 @@ def submit_work(
             ws,
             subject.trees,
             purpose="inspect",
-            landed_on={member: [line] for member, line in item["landed_on"].items()},
+            landed_on=_lines_to_ask(subject, item, {}),
+            commits=subject.commits,
         ).environments
     )
     # A tree that could not be read refuses every hand-in, with a contract or without.
@@ -4683,8 +4677,16 @@ def land_work(
                     f"{parity.describe(issue, full=True)} Run `{issue['next_command']}`."
                 )
             without_certification(decision, parity_codes)
-        elif not projection["enforce"]:
-            without_certification(decision, ["parity_not_enforced"])
+        else:
+            if not projection["enforce"]:
+                without_certification(decision, ["parity_not_enforced"])
+            # Which line the item has to be on is known only now, and what lacks with it.
+            more = set(projection["work_elsewhere"]) - set(subject.work_elsewhere)
+            only_now = subject._replace(work_elsewhere=sorted(more))
+            as_closed = {**item, "status": target_status}
+            without_certification(
+                decision, _not_shown_to_be_in(only_now, as_closed, call)
+            )
     if not decision["ok"]:
         if not unverified_close or mandatory:
             required = ui_proof.deployments_required(ws, purpose="land")
@@ -4817,14 +4819,22 @@ def land_work(
     if latest["item_version"] != item["version"]:
         raise changed
     now_on = _rests_on(closed, latest)
-    if moved := [
+    moved = [
         name
         for name in {**rests_on, **now_on}
         if rests_on.get(name) != now_on.get(name)
-    ]:
-        # For other files the evidence is another one too. That follows, and is no cause.
-        what = [name for name in moved if name != _EVIDENCE] or moved
-        raise _changed_meanwhile(str(item["id"]), call.command(), what)
+    ]
+    # For other files the evidence is another one too. That follows, and is no cause.
+    what = [name for name in moved if name != _EVIDENCE]
+    # Asked the same way both times, so what is new in its other places came in between.
+    # What is gone from there since keeps nothing open.
+    if not what and (
+        set(closed.stops) - set(subject.stops)
+        or set(closed.work_elsewhere) - set(subject.work_elsewhere)
+    ):
+        what = ["what lies in the item's other places"]
+    if what or moved:
+        raise _changed_meanwhile(str(item["id"]), call.command(), what or moved)
     # The close is written first, and only for the version that was judged. The ticket
     # call is in the item's queue from then on. It is made, and the claims are released,
     # only after that: a close that lost a race has done nothing.
@@ -7253,23 +7263,38 @@ def _not_shown_to_be_in(
 ) -> list[str]:
     """What keeps a close from certifying because the item's work is not known to be all in it.
 
-    One line for each cause. A hand-in or a named commit says which work is meant, and
-    the close is about that and nothing else.
+    One line for each cause. A hand-in or a named commit says which work is meant. What
+    is not published can matter all the same, so there the way on is to publish it.
     """
-    hand_in = (
-        ""
-        if is_closed(item)
-        else f"hand the item in from it (`harness work submit {_named(item)}{' --allow-cross-thread' if call.allow_cross_thread else ''}`), or "
+    submit = f"`harness work submit {_named(item)}{' --allow-cross-thread' if call.allow_cross_thread else ''}`"
+    closed = is_closed(item)
+    together = (
+        "bring all of it into one checkout, then"
+        f" {'' if closed else f'hand the item in from it ({submit}), or '}name its"
+        f" commit: `{call.by_commit()}`."
+    )
+    publish = "publish what belongs to the item, then " + (
+        f"close it again: `{call.command()}`."
+        if closed
+        else f"hand it in from the checkout that has all of it: {submit}."
     )
     said: list[str] = []
-    for why, cause in (
+    for why, on, cause in (
         (
             "published",
+            together,
             "work_elsewhere: more of this item's work is in {at}. That is published, so"
             " nothing is lost, and it is not in what is judged here.",
         ),
         (
+            "unpublished",
+            publish,
+            "work_elsewhere: changes that are not published are in {at}. Nobody said"
+            " whether they are this item's work.",
+        ),
+        (
             "gone",
+            together,
             "source_gone: the item was also worked on in {at}, gone since. Nobody can say"
             " whether that work is in what is judged here.",
         ),
@@ -7282,9 +7307,7 @@ def _not_shown_to_be_in(
         ]
         if places:
             said.append(
-                f"{cause.format(at=_some(places))} To have the work certified, bring all"
-                f" of it into one checkout, then {hand_in}name its commit:"
-                f" `{call.by_commit()}`."
+                f"{cause.format(at=_some(places))} To have the work certified, {on}"
             )
     return said
 
