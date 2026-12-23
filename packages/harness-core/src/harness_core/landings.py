@@ -33,6 +33,8 @@ from harness_core.leak.repository import oid
 # How many rows a repository keeps, about half a kilobyte each. Older ones go, except
 # those that somebody can still come back to.
 KEPT = 500
+# Off until the combined check keeps its record right. Then nothing reads what it wrote.
+CANDIDATE_READY = False
 # The last landing alone, in the form that every older version reads and writes.
 _LAST = "last_apply:"
 
@@ -182,7 +184,7 @@ def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
     found: dict[str, Records] = {repo: Records() for repo in repos}
     asked = (json.dumps(list(repos)),)
     tables = _tables(db)
-    if "published" in tables:
+    if CANDIDATE_READY and "published" in tables:
         for repo, *pair in db.execute(
             "SELECT repo,source_oid,commit_oid,onto_oid,line FROM published"
             " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",

@@ -9,7 +9,7 @@ import pytest
 
 import harness_cli
 
-pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment", "candidate_enabled")
 
 
 def ask(

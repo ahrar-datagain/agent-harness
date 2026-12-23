@@ -534,6 +534,7 @@ def test_only_the_item_paths_block_and_no_resource_is_released(
 
 
 @pytest.mark.parametrize("later", [False, True], ids=["this commit", "a later one"])
+@pytest.mark.usefixtures("candidate_enabled")
 def test_a_published_pair_answers_for_that_commit_and_gives_no_right_to_remove(
     config: paths.HarnessPaths, tmp_path: Path, later: bool
 ) -> None:
@@ -674,6 +675,7 @@ def test_an_unrelated_local_commit_points_to_the_items_published_result(
     assert git(repo, "rev-parse", "HEAD").decode().strip() == other
 
 
+@pytest.mark.usefixtures("candidate_enabled")
 def test_the_member_chosen_for_proof_follows_the_submission_and_its_release(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:

@@ -1757,6 +1757,7 @@ def test_the_board_marks_each_landed_source_and_says_when_a_landing_waits(
     assert land.fast_forward(cfg, root)["verdict"] == "BLOCKED"
 
 
+@pytest.mark.usefixtures("candidate_enabled")
 def test_published_pairs_are_kept_beside_the_landings_and_bounded(
     cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

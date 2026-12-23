@@ -708,9 +708,14 @@ def run(
     expected: str = "",
     timeout: float = candidate_results.DEFAULT_TIMEOUT,
 ) -> Row:
+    writing = action not in ("status", "preview", "check")
+    if writing and not landings.CANDIDATE_READY:
+        raise work.LocalRefusal(
+            "candidate_not_ready",
+            "Candidate changes are not ready in this version, so nothing was changed.",
+        )
     store, local = locate(config, workspace)
     ws = store.workspace
-    writing = action not in ("status", "preview", "check")
     raw, current = store.read()
     tips = _resolve(local, sources)
     existing = current.members if current else []

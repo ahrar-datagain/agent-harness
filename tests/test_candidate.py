@@ -38,7 +38,9 @@ def repository(root: Path) -> Path:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, candidate_enabled: None
+) -> Path:
     monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     return repository(tmp_path / "repo")
@@ -65,6 +67,40 @@ def ask(
     for field in ("checks", "github_seconds", "release_state", "testing_state"):
         record.pop(field, None)
     return record
+
+
+def test_this_release_refuses_writes_and_ignores_existing_candidate_pairs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import landings, radar
+
+    root = repository(tmp_path / "repo")
+    source = topic(root, "one", "a", "initial")
+    before = git(root, "show-ref")
+    accept_args = ["accept", "a", "--owner", "lead", "--source", "one"]
+    for args in (
+        accept_args,
+        [*accept_args, "--again"],
+        ["withdraw", "a"],
+        ["hold", "a", "--reason", "review"],
+        ["include", "a"],
+        ["refresh"],
+    ):
+        assert ask(root, capsys, *args, ok=False)["code"] == "candidate_not_ready"
+    assert harness_cli.main(["candidate", "refresh", "--workspace", str(root)]) == 3
+    assert (
+        capsys.readouterr().out.strip()
+        == "Candidate changes are not ready in this version, so nothing was changed."
+    )
+    assert git(root, "show-ref") == before
+    cfg = paths.resolve()
+    assert not work.db_path(cfg, root).exists()
+    with radar.open_db(cfg, root, write=True) as db:
+        landings.publish(
+            db, "repo", [landings.Published(source, git(root, "rev-parse", "HEAD"))]
+        )
+        record = landings.read(db, ["repo"])["repo"]
+        assert not record.known and not record.became(source)
 
 
 def test_preview_is_disposable_and_accept_is_idempotent(
@@ -176,6 +212,7 @@ def test_conflict_names_both_units_and_preserves_the_line(
     assert git(repo, "show-ref") == refs
 
 
+@pytest.mark.usefixtures("candidate_enabled")
 def test_siblings_commit_together_or_neither_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

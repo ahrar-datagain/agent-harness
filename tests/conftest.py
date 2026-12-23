@@ -13,6 +13,14 @@ from harness_core import sensors
 
 
 @pytest.fixture
+def candidate_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep exercising the candidate under development while release writes are off."""
+    from harness_core import landings
+
+    monkeypatch.setattr(landings, "CANDIDATE_READY", True)
+
+
+@pytest.fixture
 def isolated_agent_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for key in tuple(os.environ):
         if key.startswith(
