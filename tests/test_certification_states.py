@@ -8792,6 +8792,10 @@ def test_a_certificate_does_not_go_because_the_folder_was_tidied_up(
             )
             assert line.startswith("  - certificate_kept: ")
             assert ("evaluation_missing: " in line) == (since == "its review is gone")
+            # The page says before the close what the close will say.
+            page = "\n".join(me.types(0, "work", "context", "--work", wid))
+            assert "A close now would be certified: certificate_kept: " in page
+            assert "not certified" not in page
         item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
         assert item["status"] == "done" and item["certified_cached"]
 

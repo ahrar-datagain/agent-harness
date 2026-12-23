@@ -5126,18 +5126,7 @@ def land_work(
             without_certification(
                 decision, _not_shown_to_be_in(only_now, as_closed, call)
             )
-    # What the last close certified stays certified for the same files, which a squash
-    # keeps under another commit. Whatever was recorded against the item since took the
-    # certificate when it was recorded.
-    kept: dict[str, Any] = last.get("basis", {}) if item["certified_cached"] else {}
-    if (
-        decision["ok"]
-        and not decision["certified_eligible"]
-        and kept.get("trees") == subject.judged
-    ):
-        _keep_certification(decision)
-    else:
-        kept = {}
+    kept = _keep_certification(decision, item, last)
     if not decision["ok"]:
         if not unverified_close or mandatory:
             required = ui_proof.deployments_required(ws, purpose="land")
@@ -8174,13 +8163,26 @@ def without_certification(
     return decision
 
 
-def _keep_certification(decision: dict[str, Any]) -> None:
-    """Leave a closed item what its last close certified, where this one judged the same files.
+def _keep_certification(
+    decision: dict[str, Any], item: Mapping[str, Any], last: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Leave a closed item what its `last` close certified, where this one judged the same files.
 
-    In place. A folder that was tidied up since makes the same files no worse, and
-    neither does a review that is not kept any more. What this close misses is said.
+    In place, and the answer is what that certificate rests on, or empty where none is
+    kept. A squash keeps the files under another commit. A folder that was tidied up
+    since makes the same files no worse, and neither does a review that is not kept any
+    more. What this close misses is said. Whatever was recorded against the item since
+    has taken the certificate in the step that recorded it (`_take_certificates`).
     """
+    kept: dict[str, Any] = last.get("basis", {}) if item["certified_cached"] else {}
     held = cast(dict[str, Any], decision["certification"])
+    if (
+        not decision["ok"]
+        or decision["certified_eligible"]
+        or not kept
+        or kept.get("trees") != held["basis"].get("trees")
+    ):
+        return {}
     missed = [why.partition(". ")[0].rstrip(".") for why in held["reasons"]]
     said = (
         "certificate_kept: the last close certified these same files, and that stays."
@@ -8188,6 +8190,7 @@ def _keep_certification(decision: dict[str, Any]) -> None:
     )
     decision["certification"] = {**held, "state": "certified", "reasons": [said]}
     decision["certified_eligible"] = True
+    return kept
 
 
 _NAMES_NO_FILES: Final = (
@@ -8541,6 +8544,7 @@ def evaluate_completion_decision(
         latest_attempts, active_waivers, waivers_aside = _current_proof(
             conn, wid, gen, ts, _hands(parties)
         )
+        last = _last_close(conn, wid)
 
     req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
     reasons: list[str] = []
@@ -9316,6 +9320,9 @@ def evaluate_completion_decision(
         decision.update(walkthrough_gate=wt_gate, elsewhere=subject.elsewhere(stand))
     if not on_screen:
         decision.update({member: {} for member in FOR_THE_SCREEN})
+    if not closing and not subject.stops:
+        # What the close says as well. It asks once more, with the line that the item goes to.
+        _keep_certification(decision, item, last)
     return decision
 
 
