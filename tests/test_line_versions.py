@@ -586,21 +586,29 @@ def _child(do: Callable[[], object]) -> int:
 
 @pytest.mark.parametrize("new", [True, False])
 def test_two_processes_lose_nothing_of_each_other(host: Host, new: bool) -> None:
-    """Also when both make the first record at the same moment."""
+    """Also when all of them make the first record at the same moment. Each decides from what
+    the last one wrote: here each raises one number that they share."""
     if not new:
         host.knows(a="passed")
     start = time.time() + 0.2
 
+    def count(record: Record, line: str, n: int) -> Record:
+        lines = _with_word(record, line, n).lines
+        shared = record.line(("north", "all")).versions.get("m", Version())
+        after = Line({"m": replace(shared, place=shared.place + 1)})
+        return replace(record, lines={**lines, ("north", "all"): after})
+
     def many(line: str) -> None:
         time.sleep(max(0, start - time.time()))
-        for n in range(20):
-            line_versions.write(lambda record: _with_word(record, line, n), wait=20)
+        for n in range(10):
+            line_versions.write(lambda record: count(record, line, n), wait=20)
 
     children = [_child(lambda name=name: many(name)) for name in ("one", "two", "six")]
     assert [os.waitpid(pid, 0)[1] for pid in children] == [0, 0, 0]
     for line in ("one", "two", "six"):
         words = state(("north", line)).words
-        assert [word.why for word in words] == [f"{line} {n}" for n in range(20)]
+        assert [word.why for word in words] == [f"{line} {n}" for n in range(10)]
+    assert state(("north", "all")).versions["m"].place == 30
     assert new or host.model() == A
 
 
@@ -613,8 +621,17 @@ def _with_word(record: Record, line: str, n: int) -> Record:
 
 
 @pytest.mark.parametrize("new", [True, False])
-def test_whoever_is_killed_leaves_all_of_it_or_nothing(host: Host, new: bool) -> None:
-    """At every single line of what writes the record, with the first one and a later one."""
+def test_whoever_is_killed_leaves_all_of_it_or_nothing(
+    host: Host, monkeypatch: pytest.MonkeyPatch, new: bool
+) -> None:
+    """At every single line that writes something, with the first record and a later one."""
+
+    def nothing(_: int) -> None:
+        """This is about a process that ends, not about a machine that loses its power."""
+
+    monkeypatch.setattr(os, "fsync", nothing)
+    writes = {"write", "_begin", "_put", "atomic_write", "write_all"}
+    writes |= {"ensure_private_dir", "_create_parent"}
     if not new:
         host.knows(a="passed")
     folder = line_versions.store().parent
@@ -628,11 +645,11 @@ def test_whoever_is_killed_leaves_all_of_it_or_nothing(host: Host, new: bool) ->
     def ends_at(last: int) -> None:
         left = last
 
-        def step(frame: Any, *_: object) -> Any:
+        def step(frame: Any, event: str, _: object) -> Any:
             nonlocal left
             if frame.f_code.co_filename not in ours:
                 return None
-            left -= 1
+            left -= event == "line" and frame.f_code.co_name in writes
             if not left:
                 os.kill(os.getpid(), signal.SIGKILL)
             return step
@@ -655,7 +672,7 @@ def test_whoever_is_killed_leaves_all_of_it_or_nothing(host: Host, new: bool) ->
             shutil.copytree(kept, folder)
         if not ended:
             break
-    assert seen == {True, False} and last > 50 and ended == 0
+    assert seen == {True, False} and last > 20 and ended == 0
 
 
 # --- the record cannot be read ----------------------------------------------------------
@@ -669,6 +686,14 @@ def _damaged(how: str) -> None:
         store.write_bytes(b"{" * 5000)
     elif how == "short":
         store.write_bytes(store.read_bytes()[:9000])
+    elif how == "index":
+        # Nobody who reads all the rows comes past this page.
+        with closing(sqlite3.connect(store)) as db:
+            root = "SELECT rootpage FROM sqlite_schema WHERE name LIKE '%autoindex_versions%'"
+            page = db.execute(root).fetchone()[0]
+        whole = bytearray(store.read_bytes())
+        whole[(page - 1) * 4096 : (page - 1) * 4096 + 200] = b"\xff" * 200
+        store.write_bytes(whole)
     else:
         with closing(sqlite3.connect(store, isolation_level=None)) as db:
             db.execute("PRAGMA ignore_check_constraints=ON")
@@ -680,6 +705,7 @@ HARM = (
     "empty",
     "no database",
     "short",
+    "index",
     "DROP TABLE words",
     "DELETE FROM began",
     "UPDATE began SET at=-1",

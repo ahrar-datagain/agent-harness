@@ -292,7 +292,8 @@ def _all(db: sqlite3.Connection, table: str) -> tuple[int, list[Any]]:
 
 def _read(db: sqlite3.Connection) -> Record:
     if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
-        return Record(broken=f"is damaged ({found})")
+        # It is said in one line, and SQLite uses several.
+        return Record(broken=f"is damaged ({' '.join(found.split())})")
     tables = {name: _all(db, name) for name in ("began", "versions", "words")}
 
     def fact(at: float | None, why: str, runs: str) -> Fact | None:

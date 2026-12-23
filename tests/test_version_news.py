@@ -151,6 +151,13 @@ def test_noted_takes_the_line_away_and_changes_nothing(
     assert news(host) == [now]
     pasted(capsys, now, "noted")
     assert news(host) == []
+    # Not even if the same happens once more.
+    host.say("allow", B)
+    breaks(ledger, B, 50, 51)
+    assert advance(host, 52) == BROKE
+    (again,) = news(host)
+    assert again != now
+    assert cli(capsys, "noted", _mark(now), rc=1)["error"] == "version_news_none"
 
 
 @pytest.mark.parametrize("word", ["use", "pin", "back", "allow"])
