@@ -113,10 +113,9 @@ def _render(result: dict[str, Any]) -> str:
                 lines.append("  kept from before: " + ", ".join(result["kept"]))
         if m["blocked"]:
             if m["recovery"]:
-                withdraw, accept = m["recovery"]
                 lines.append(
-                    "  Set aside on both lines. A new hand-in can bring back withdrawn commits. "
-                    f"After review, run `{withdraw}` then `{accept}` to try it after the other units."
+                    "  Set aside on both lines. This can restore withdrawn commits and keeps any hold. "
+                    f"Run `{m['recovery'][0]}` to retry."
                 )
             elif key := m["clash_repo"]:
                 lines.append(
@@ -127,6 +126,12 @@ def _render(result: dict[str, Any]) -> str:
                 lines.append(
                     "  Set aside on both lines. Correct the source and accept it again."
                 )
+    if ended := result.get("ended_hold"):
+        lines.append(
+            f"Withdrawal of {ended['unit']} ended the hold by {ended['by']} · {ended['reason']}"
+        )
+    if "restored" in result:
+        lines.append("Back on Build on · " + ", ".join(result["restored"]))
     if "resumed" in result:
         lines.append(result["resumed"])
     for commit, owner in result.get("reassigned", {}).items():
