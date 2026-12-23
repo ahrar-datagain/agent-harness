@@ -826,7 +826,7 @@ def test_the_line_for_an_interrupted_placement_whose_kept_object_changed_settles
 
 
 @needs_copy
-def test_a_copy_its_owner_may_not_write_in_follows_the_release_like_any_other(
+def test_the_line_for_a_copy_without_write_permission_settles_it(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agent(home, "agy")
@@ -835,14 +835,20 @@ def test_a_copy_its_owner_may_not_write_in_follows_the_release_like_any_other(
     copy = folders(home)["antigravity"] / "second"
     copy.chmod(0o555)
     release(tmp_path, REV_B, "Second.", THREE)
+    line = left(capsys)
+    assert "Its folder has no write permission" in line["message"]
+    assert "First." in (copy / "SKILL.md").read_text()
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o555
+    # Letter for letter, as a shell reads it.
+    command = re.fullmatch(
+        r"Run (chmod u\+w .+) and then the same command again\.", line["next"]
+    )
+    assert command is not None
+    program, mode, place = shlex.split(command[1])
+    assert (program, mode, Path(os.path.expandvars(place))) == ("chmod", "u+w", copy)
+    copy.chmod(0o755)
     assert {item["state"] for item in doctor(capsys, "doctor", "--fix")[1]} == {"ok"}
     assert "Second." in (copy / "SKILL.md").read_text()
-    # The new one is its owner's to change. The old one is kept as it was.
-    assert stat.S_IMODE(copy.stat().st_mode) & stat.S_IWUSR
-    (kept,) = state_folders()[1].glob("*/backups/*")
-    assert stat.S_IMODE(kept.stat().st_mode) == 0o555
-    assert "First." in (kept / "SKILL.md").read_text()
-    kept.chmod(0o755)
 
 
 @needs_copy

@@ -189,7 +189,9 @@ one without where the launcher leads elsewhere.
 | `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | The row gives the command: `harness skills move --take --home PROVIDER=DIR --skill NAME`, first with `--dry-run`. |
 | `[fix] … An installation from the release was interrupted here, and its place holds something else now.` | A repair stopped half-way, and somebody replaced what it had placed. | `harness doctor --fix`. It ends the installation, leaves what is there and names the next step. |
 | `[you] … An installation was interrupted here, and what it kept in private was changed since.` | The same, and the harness cannot tell any more what it had kept. | Delete the record file that the row names and run `harness doctor`. |
-| `[you] … The system refused a step here.` | No space, or a folder that does not let its owner write. | Check the folders the row names, then `harness doctor --fix`. The other placements were served all the same. |
+| `[you] … The system refused a step here.` | No space, or an agent's skills folder that does not let its owner write. | Check the folders the row names, then `harness doctor --fix`. The other placements were served all the same. |
+| `[you] … Its folder has no write permission, and the system moves no such folder.` | A folder made read-only, or a copy made by hand from a bundle. The harness changes nobody's permissions. | Run the `chmod u+w` command that the row gives, then the same command again. |
+| `[you] … This agent's skills folder could not be read, so nothing is written there.` | A failed read, or a link to a volume that is not there. A repair writes only where it has read. | Bring the folder back or make it readable, then `harness doctor --fix`. |
 | `[you] … This volume cannot exchange folders and links safely.` | The agent's skills folder is on a volume that lacks the one step every change here is made of. | Put the whole folder aside, make an empty one on another volume and link to it from the old place. Copy only your own skills into it, then run `harness doctor --fix`. Do not move the folder itself: a record belongs to one place, so everything in it would become nobody's. |
 | `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | If agents no longer need it, move it out of the agent's skills folder. A later release that ships it again takes it up again. |
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
@@ -294,7 +296,11 @@ has that sentence in `changes`, and `skills move --json` has the place as
 The place is `backups` beside the placement's record in the harness state
 folder. If the agent's skills folder is on another volume than the state
 folder, it is a folder named `.harness-…` beside that skills folder. The
-harness refuses if an agent would read skills there (`skill_stage_exposed`).
+harness refuses if an agent would read skills there (`skill_stage_exposed`), or
+if its own state or data folder and any agent's skills folder lie one in the
+other (`skill_state_exposed`). That holds for every agent it knows, also for one
+that the command is not for. So a command that writes stops while one agent's
+folder cannot be told, as with a relative `CLAUDE_CONFIG_DIR`.
 Nothing removes a kept folder. Delete it yourself when you no longer need it.
 
 The move leaves these as they are, prints a line for each and exits 3.

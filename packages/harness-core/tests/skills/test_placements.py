@@ -1548,7 +1548,8 @@ def test_the_allowance_for_leftovers_is_exact_and_only_bounds_a_bounded_walk(
         census=False,
     )
     assert [(view.state, view.placements) for view in absent.homes] == [("absent", 0)]
-    assert absent.placements == ()
+    # Each place the release needs is asked about, and nothing is there.
+    assert {row.kind for row in absent.placements} == {"missing"}
 
 
 def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(

@@ -1014,6 +1014,12 @@ def test_a_take_that_was_undone_stays_a_persons_own_through_the_next_release(
     shutil.copytree(store_root(pin) / "skills/second", live)
     first, text = live.stat().st_ino, (live / "SKILL.md").read_text()
 
+    # The bundle cannot be written in, and so neither can a copy of it by hand.
+    for more in (["--dry-run"], []):
+        code, out, _ = run(capsys, "skills", "move", "--take", *only, *more)
+        assert code == 3 and "[skill_folder_closed]" in out
+        assert 'chmod u+w "$HOME/.gemini/config/skills/second"' in out
+    live.chmod(0o755)
     code, out, _ = run(capsys, "skills", "move", "--take", *only, "--dry-run")
     assert code == 0 and "It holds exactly the installed release's files." in out
     assert "It is kept whole, also after the move is closed." in out

@@ -1014,6 +1014,12 @@ class _Survey:
         )
 
 
+def _leads_nowhere(path: Path) -> bool:
+    """True where a link on the way is there and what it names is not, as on a volume that is not mounted."""
+    first = next((at for at in (path, *path.parents) if os.path.lexists(at)), path)
+    return first.is_symlink()
+
+
 def inventory(
     homes: Sequence[Home],
     *,
@@ -1073,9 +1079,23 @@ def inventory(
                 # The folder's place was worked out above, once. That is a
                 # proposal too: the walk without links has to reach the folder
                 # the system finds at the home's own path.
+                names = set(shipped)
+                names.update(
+                    name
+                    for name in recorded
+                    if any(records.knows(_key(folder, name)) for records in both)
+                )
                 try:
                     seen = _ident(os.stat(home.skills_dir))
                 except FileNotFoundError:
+                    if _leads_nowhere(home.skills_dir):
+                        lost = "skill_home_target_missing"
+                        views.append(HomeView(home, "unreadable", lost))
+                        continue
+                    if not census:
+                        # Every place in it is empty. The records tell whether one was moved.
+                        for name in sorted(names):
+                            rows.append(survey.place(position, folder, name, False, -1))
                     views.append(HomeView(home, "absent"))
                     continue
                 except OSError:
@@ -1095,12 +1115,6 @@ def inventory(
                 except OSError:
                     views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
                     continue
-                names = set(shipped)
-                names.update(
-                    name
-                    for name in recorded
-                    if any(records.knows(_key(folder, name)) for records in both)
-                )
                 if not census:
                     for name in sorted(names):
                         rows.append(survey.place(position, folder, name, True, fd))
