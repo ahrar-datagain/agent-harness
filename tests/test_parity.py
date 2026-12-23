@@ -36,9 +36,10 @@ LINE = "refs/remotes/origin/main"
 ACTOR = radar.Actor("writer", "codex", True)
 
 
-def git(repo: Path, *args: str, data: str = "") -> str:
+def git(repo: Path, *args: str, data: str = "", at: str = "") -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
+        env={**os.environ, "GIT_COMMITTER_DATE": at} if at else None,
         input=data,
         capture_output=True,
         text=True,
@@ -54,7 +55,8 @@ def init(repo: Path) -> Path:
     git(repo, "config", "user.name", "Writer")
     git(repo, "remote", "add", "origin", str(repo.parent / "offline"))
     commit(repo, "a", "initial")
-    git(repo, "update-ref", LINE, "HEAD")
+    # Git's log says that the line was there before any branch was made.
+    git(repo, "update-ref", LINE, "HEAD", at="2026-12-01T00:00:00+00:00")
     return repo
 
 
