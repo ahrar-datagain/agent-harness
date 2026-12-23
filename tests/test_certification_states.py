@@ -5744,6 +5744,163 @@ def test_a_checkout_from_before_the_work_is_not_handed_in_for_it(
     assert json.loads(wrote)["basis"]["commits"] == {"api": _head(task)}
 
 
+ORIGIN = "refs/remotes/origin/main"
+
+
+def _write(repo: Path, line: int, said: str) -> str:
+    """Commit one of the nine lines of the item's file. Two people can each have their own."""
+    rows = (repo / "a.txt").read_text().splitlines()
+    rows = rows if len(rows) == 9 else [str(n) for n in range(9)]
+    rows[line] = said
+    (repo / "a.txt").write_text("\n".join(rows) + "\n")
+    _git(repo, "commit", "-qam", said)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _merged_at_the_forge(repo: Path, tip: str, *more: str) -> str:
+    """One new commit on the line, with what the merge gives. A squash, unless `more` names the tip as well."""
+    line = _git(repo, "rev-parse", ORIGIN)
+    tree = _git(repo, "merge-tree", "--write-tree", line, tip).splitlines()[0]
+    above = [word for parent in (line, *more) for word in ("-p", parent)]
+    made = _git(repo, "commit-tree", tree, *above, "-m", "merged")
+    _git(repo, "update-ref", ORIGIN, made)
+    return made
+
+
+def _tested_and_reviewed(
+    cfg: paths.HarnessPaths, folder: Path, wid: str, commit: str
+) -> None:
+    _git(folder / "api", "checkout", "-q", "--detach", commit)
+    ran = work.verify_work(cfg, folder, WRITER, work_id=wid, use_cache=False)
+    assert ran["ok"]
+    _review(cfg, folder, TARGET, int(time.time()))
+
+
+@pytest.mark.parametrize("older", ["squash", "merge", "somebody else's", "first round"])
+def test_what_was_published_before_the_work_does_not_stand_for_it(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, older: str
+) -> None:
+    """The line had this commit when the item was started or opened again. Its tests pass, and it was reviewed."""
+    api, aside = group / "api", tmp_path / "aside"
+    first = _write(api, 1, "nine lines")
+    _pushed(api)
+    _git(api, "worktree", "add", "-q", "--detach", str(aside / "api"))
+    (aside / "api/.venv").symlink_to(sys.prefix, target_is_directory=True)
+    named = ""
+    if older in ("squash", "merge"):
+        tip = _write(api, 0, "published before the start")
+        named = _merged_at_the_forge(api, tip, *([tip] if older == "merge" else []))
+        _write(api, 4, "not published")
+    elif older == "somebody else's":
+        # The folder is behind the line, and nobody pulls.
+        named = _write(api, 0, "somebody else's")
+        _pushed(api)
+        _git(api, "reset", "-q", "--hard", first)
+
+    def started() -> str:
+        return work.start_work(
+            cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=TARGET
+        )["item"]["id"]
+
+    def closed_by(commit: str) -> dict[str, Any]:
+        return work.land_work(
+            cfg, group, WRITER, work_id=wid, landed_sha=commit, landed_repo="api"
+        )
+
+    wid = started()
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=TESTED)
+    if older == "first round":
+        named = _write(api, 0, "the first round")
+        _pushed(api)
+        _tested_and_reviewed(cfg, aside, wid, named)
+        assert closed_by(named)["certified"]
+        assert started() == wid
+    line = _merged_at_the_forge(api, _write(api, 8, "the work"))
+    _tested_and_reviewed(cfg, aside, wid, named)
+    refused = closed_by(named)
+    assert not refused["ok"] and not refused["certified"], refused["status"]
+    (why,) = [r for r in refused["reasons"] if "parity_item_unpublished" in r]
+    assert "brings changes outside this result" in why and f"--sha {line}" in why
+    with pytest.raises(work.LocalRefusal, match="item_source_unclear"):
+        work.submit_work(cfg, aside, WRITER, work_id=wid)
+    # The commit that the refusal names has the work, also where it is on top of the other one.
+    _tested_and_reviewed(cfg, aside, wid, line)
+    closed = closed_by(line)
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+def test_work_from_behind_the_line_is_certified_once_it_joined_it(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    first = _write(api, 1, "nine lines")
+    _write(api, 0, "somebody else's")
+    _pushed(api)
+    _git(api, "reset", "-q", "--hard", first)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Behind", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=TESTED)
+    _write(api, 8, "the work")
+    _git(api, "merge", "-q", "--no-edit", ORIGIN)
+    _pushed(api)
+    _tested_and_reviewed(cfg, group, wid, published := _head(group))
+    closed = work.land_work(
+        cfg, group, WRITER, work_id=wid, landed_sha=published, landed_repo="api"
+    )
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+def test_an_item_that_is_started_after_its_work_was_published_is_certified(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path
+) -> None:
+    """The folder is behind, and nothing was done since. So nothing else can be meant."""
+    api, aside = group / "api", tmp_path / "aside"
+    first = _write(api, 1, "nine lines")
+    published = _write(api, 8, "the work")
+    _pushed(api)
+    _git(api, "reset", "-q", "--hard", first)
+    _git(api, "worktree", "add", "-q", "--detach", str(aside / "api"))
+    (aside / "api/.venv").symlink_to(sys.prefix, target_is_directory=True)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Late", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=TESTED)
+    _tested_and_reviewed(cfg, aside, wid, published)
+    closed = work.land_work(
+        cfg, group, WRITER, work_id=wid, landed_sha=published, landed_repo="api"
+    )
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+def test_a_start_writes_down_the_line_of_each_repository_that_has_one(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+
+    def written() -> dict[str, Any]:
+        work.start_work(
+            cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=BOTH
+        )
+        with work.open_db(cfg, group) as db:
+            (wrote,) = db.execute(
+                "SELECT meta_json FROM work_events WHERE kind='start' ORDER BY id DESC"
+            ).fetchone()
+        return json.loads(wrote)
+
+    # Neither of them has a remote.
+    assert written()["lines"] == {}
+    # An open item that is started once more goes on with the same work.
+    _pushed(group / "api")
+    assert "lines" not in written()
+    with work.open_db(cfg, group) as db:
+        (wid,) = db.execute("SELECT id FROM work_items").fetchone()
+    work.done_work(cfg, group, WRITER, work_id=wid)
+    before = _head(group)
+    _git(group / "api", "commit", "-q", "--allow-empty", "-m", "not published")
+    assert written()["lines"] == {"api": before}
+
+
 def _worked_elsewhere(
     patch: pytest.MonkeyPatch,
     *places: work_scope.WorkElsewhere,

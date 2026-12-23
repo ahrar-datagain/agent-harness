@@ -66,6 +66,8 @@ class Day:
         # What was there when the item was started: the commits, and how many marks.
         self.starts: list[str] = []
         self.before = 0
+        # What was published by then, and again by each time it was opened again.
+        self.then = ""
         # Where the harness was told of the item: folder and branch.
         self.known: set[tuple[Path, str]] = set()
         # The last hand-in: where from, its commit where nothing was uncommitted, and what
@@ -284,7 +286,7 @@ class Day:
             return False
         self._begin(folder := self.folders[name])
         self.starts = [self.head(folder), self.head(self.root)]
-        self.before = self.marks
+        self.before, self.then = self.marks, self.line
         return True
 
     def _begin(self, folder: Path) -> None:
@@ -301,17 +303,20 @@ class Day:
         if self.closed:
             # What was said of it before is of a time that is over.
             self.closed, self.handed, self.meant = False, None, ""
+            # Without a start there is nothing to compare with, and that stays so.
+            self.then = self.line if self.starts else ""
 
     def again(self, name: str, by: str = "") -> bool:
         """Somebody goes on with it, and opens it again where it is closed."""
         if not self.wid:
             return False
-        columns = "scope_json, landed_on_json, landed_sha"
+        columns, then = "scope_json, landed_on_json, landed_sha", self.then
         with work.open_db(self.config, self.root) as db:
             scope, *kept = db.execute(f"SELECT {columns} FROM work_items").fetchone()
         self._begin(self.folders[name])
         if by == "the 24th":
             # It added this folder, left all the rest, and did not say what it opened.
+            self.then = then
             with work.open_db(self.config, self.root, write=True) as db:
                 (now,) = db.execute("SELECT scope_json FROM work_items").fetchone()
                 scope = work_scope.extend(scope, work_scope.decode(now))
@@ -320,6 +325,10 @@ class Day:
                 )
                 db.execute(
                     "UPDATE work_events SET meta_json=json_remove(meta_json, '$.opened_again')"
+                )
+                db.execute(
+                    "UPDATE work_events SET meta_json=json_remove(meta_json, '$.lines')"
+                    " WHERE id=(SELECT max(id) FROM work_events WHERE kind='start')"
                 )
         return True
 
@@ -371,6 +380,7 @@ class Day:
         with radar.open_db(self.config, self.root, write=True) as db:
             db.execute("DROP TABLE IF EXISTS landed")
         self.starts, self.handed, self.meant, self.became = [], None, "", {}
+        self.then = ""
         return True
 
     def submit(self, name: str) -> bool:
@@ -504,8 +514,9 @@ class Day:
 
     def _untouched(self, commit: str) -> bool:
         """Whether this commit has the item's file as it was when the item was started."""
-        own, *before = map(self._own, self.slots(commit, *self.starts))
-        return own in before or any(self.has(start, commit) for start in self.starts)
+        there = [*self.starts, *filter(None, [self.then])]
+        own, *before = map(self._own, self.slots(commit, *there))
+        return own in before or any(self.has(start, commit) for start in there)
 
     def judged(self) -> str:
         """The commit that the last close was about. Empty where it is in none."""
