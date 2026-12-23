@@ -1,8 +1,7 @@
 """Find in the daily text what was said, word for word, and say how the text stands.
 
-Nothing is shown without the list of known secrets, and every word goes through it once more, as whole pieces and before
-anything is shortened. If that list or what is forgotten changed while this looked, it looks again. Each answer says up to
-when the text goes and what could not be read."""
+Nothing is shown without the list of known secrets (`history_state.answer`), and every word goes through it once more, as
+whole pieces and before anything is shortened. Each answer says up to when the text goes and what could not be read."""
 
 import os
 import re
@@ -21,7 +20,7 @@ from harness_core import history_night
 from harness_core.errors import HarnessError
 from harness_core.history_days import UNREAD, Damaged, Days, bytes_of, day_of
 from harness_core.history_known import Known, Redactor
-from harness_core.history_state import Settings, State, at_work, look, settings
+from harness_core.history_state import Settings, State, answer, look, settings
 from harness_core.history_text import NAMELESS, Doc, Entry, changed, clock_of, label
 
 __all__ = ["CONTENT_NOTE", "Hit", "Page", "find", "status"]
@@ -124,30 +123,9 @@ def find(
     if not terms and not owner:
         raise HarnessError("history_words_missing")
     config = settings()
-    if not config.may_read():
-        raise HarnessError("history_not_for_caller")
-    look_for = _Search(config, terms, owner, _flat(project or ""), limit)
-    writing, before = at_work(config), _standing(config)
-    for _ in range(2):
-        if before is None:
-            return Page([], False)
-        page = look_for.page(*before, since)
-        after = _standing(config)
-        if after and _answers(*before) == _answers(*after):
-            writing |= at_work(config) or before[0].run != after[0].run
-            return page._replace(updating=writing)
-        before = after
-    raise HarnessError("history_changing")
-
-
-def _standing(config: Settings) -> tuple[State, Known] | None:
-    state = look(config)
-    return (state, Known(config.secrets, state.secrets)) if state else None
-
-
-def _answers(state: State, known: Known) -> tuple[object, ...]:
-    """What decides whether something may be shown."""
-    return known.which(), state.forgotten.keys()
+    look_for = _Search(config, terms, owner, _flat(project or ""), limit, since)
+    found = answer(config, look_for.page)
+    return found[0]._replace(updating=found[1]) if found else Page([], False)
 
 
 class _Search(NamedTuple):
@@ -156,9 +134,10 @@ class _Search(NamedTuple):
     owner: bool
     project: str
     limit: int
+    since: date | None
 
-    def page(self, state: State, known: Known, since: date | None) -> Page:
-        config, redact = self.config, Redactor(known)
+    def page(self, state: State, known: Known) -> Page:
+        config, redact, since = self.config, Redactor(known), self.since
         text = Days(config.root, config.zone)
         # A command to forget that ended early leaves files to the next run.
         files = [
@@ -209,6 +188,8 @@ class _Search(NamedTuple):
         hits = [
             _hit(path, doc, e, redact, state) for _, path, doc, e in found[: self.limit]
         ]
+        # Whoever looks for a secret itself does not learn where it still stands.
+        hits = [h for h in hits if h.who in ("Damaged", "Title") or self._in(h.text)]
         unread = {redact(name): n for name, n in state.unread.values()}
         return Page(hits, len(found) > self.limit, state.run.get("good"), unread)
 
@@ -239,16 +220,15 @@ def _hit(
 def status() -> dict[str, Any]:
     """Where the text is, which days it covers and how the last run went, all from one look at the state."""
     config = settings()
-    standing, there = _standing(config), Days(config.root, config.zone).walk()
+    state, there = look(config), Days(config.root, config.zone).walk()
     days = sorted({day for files in there.values() for day in files})
-    state = standing[0] if standing else None
     found: dict[str, Any] = {"dir": str(config.root), "time_zone": config.zone.key}
     found |= {"days": len(days), "run": state.run if state else {}}
     found["health"] = history_night.judge(config, state).what
     if days:
         found |= {"first": str(days[0]), "newest": str(days[-1])}
-    if standing:
-        state, known = standing
+    if state:
+        known = Known(config.secrets, state.secrets)
         redact = Redactor(known)
         found["unread"] = {redact(name): n for name, n in state.unread.values()}
         found |= {"damaged": state.damaged, "forgotten": len(state.forgotten)}

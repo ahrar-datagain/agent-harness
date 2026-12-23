@@ -16,8 +16,8 @@ lies by itself, outside the folder of the text, whose state says which list belo
 nothing is written and nothing is shown, until a person starts a new one.
 
 A value is looked for between two boundaries: every place that does not lie between two letters or digits. That finds it
-in quotes, in `user:VALUE@host`, before a full stop, after the `-p` of a command and where a line end cuts it in two. It
-is not found with a letter or digit directly beside it, in another spelling (`%40` for `@`), or cut by anything but one
+in quotes, in `user:VALUE@host`, before a full stop, behind a flag as in `-pVALUE` and where a line end cuts it in two,
+also inside a quotation. It is not found with a letter or digit directly beside it, in another spelling (`%40` for `@`), or cut by anything but one
 line end. The work grows with the length of the text, not with the number of values.
 """
 
@@ -36,7 +36,19 @@ from harness_core.credential_text import note
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write, ensure_private_dir, read_state
 
-__all__ = ["VERSION", "Known", "Redactor", "Which", "holds", "teaches", "value_of"]
+__all__ = [
+    "UNREADABLE",
+    "VERSION",
+    "Known",
+    "Redactor",
+    "Which",
+    "holds",
+    "teaches",
+    "value_of",
+]
+
+# A folder or a file of ours cannot be opened. What it holds could be neither used, cleaned nor found, so everything stops.
+UNREADABLE: Final = "history_text_unreadable"
 
 # All code that decides what is replaced. When it changes, the whole text is cleaned once.
 VERSION: Final = hashlib.sha256(
@@ -56,11 +68,13 @@ _ADDRESS: Final = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 _NAMED: Final = re.compile(
     r"""["'`]?[\w.\-\[\]"']{1,80}?["'`]?\s*(?::=|=>|=|:)\s*(?P<v>\S.*)""", re.DOTALL
 )
+_SCHEME: Final = re.compile(r"(?i)\A[\"']?(?:basic|bearer)[ \t]+")
 _IN_ADDRESS: Final = re.compile(r"[\w+.-]+://[^\s/:@]*:(?P<v>\S+)@")
 _WORD: Final = re.compile(rf"\S{{{_SHORT},}}")
 _BOUNDARY: Final = re.compile(r"(?<![^\W_])|(?![^\W_])")
-_BREAK: Final = re.compile(rf"(?<!\S)(\S++)[ \t\r]*+\n[ \t]*+(?=(\S{{1,{_LONG}}}))")
-_FLAG: Final = "-p"
+# A quotation repeats its sign on every line.
+_BREAK: Final = re.compile(rf"(?<!\S)(\S++)[ \t\r]*+\n[ \t>]*+(?=(\S{{1,{_LONG}}}))")
+_FLAG: Final = re.compile("-[pPa]")
 
 
 def _mixed(text: str) -> bool:
@@ -78,7 +92,8 @@ def teaches(kind: str, value: str) -> bool:
     return (
         kind != "possible password"
         and _SHORT <= len(value) <= _LONG
-        and not re.search(r"\s", value)
+        and value.isprintable()
+        and " " not in value
         and "://" not in value
         and _mixed(value)
         and _ADDRESS.fullmatch(value) is None
@@ -90,7 +105,7 @@ def value_of(kind: str, found: str) -> str:
     shape = {"generic secret": _NAMED, "dsn secret": _IN_ADDRESS}.get(kind)
     if shape and (m := shape.match(found)):
         found = m["v"]
-    return found.strip("\"'`,; \n")
+    return _SCHEME.sub("", found).strip("\"'`,; \n")
 
 
 class Which(NamedTuple):
@@ -121,11 +136,16 @@ class Known:
         # How many of them are in the file. None of a new list, whatever file is there.
         self._stored: int | None = None
         try:
-            if path.exists() and not fresh:
-                self._load(cast(dict[str, Any], read_state(path)))
+            if not fresh and (raw := read_state(path, default="")) != "":
+                self._load(cast(dict[str, Any], raw))
             if which and self.which(which.values) != which:
                 raise ValueError
-        except HarnessError, AttributeError, KeyError, TypeError, ValueError:
+        except HarnessError as exc:
+            # One that cannot be opened is not lost, and a new one would forget what only this one knows.
+            lost = exc.code == "state_file_invalid"
+            code = "history_secrets_lost" if lost else UNREADABLE
+            raise HarnessError(code, paths=[path]) from None
+        except AttributeError, KeyError, TypeError, ValueError:
             raise HarnessError("history_secrets_lost", paths=[path]) from None
         self._fits = sum({1 << value.length for value in self._values.values()})
         self._new: dict[str, str] = {}
@@ -136,14 +156,17 @@ class Known:
             if not (_PRINT.fullmatch(name) and _SHORT <= length <= _LONG):
                 raise ValueError
             self._values[name] = _Value(int(length), str(kind))
-        if len(self._key) != 32 or state["seal"] != self._seal():
+        if len(self._key) != 32 or json.dumps(state).encode() != self._whole():
             raise ValueError
         self._stored = len(self._values)
 
-    def _seal(self) -> str:
-        """Tells a list that something else changed."""
+    def _whole(self) -> bytes:
+        """The file, with a seal that tells whether something else changed anything in it."""
         said = json.dumps([*self._values.items()]).encode()
-        return hmac.digest(self._key, said, "sha256").hex()
+        seal = hmac.digest(self._key, said, "sha256").hex()
+        values = [(name, *value) for name, value in self._values.items()]
+        whole = {"key": self._key.hex(), "values": values, "seal": seal}
+        return json.dumps(whole).encode()
 
     def which(self, first: int | None = None) -> Which:
         names = [*self._values][:first]
@@ -164,10 +187,17 @@ class Known:
             if self._print(value) not in self._values:
                 self._new[value] = kind
 
-    @property
-    def learning(self) -> bool:
-        """Whether something was learned that is not used yet."""
-        return bool(self._new)
+    def answers(self, asked: str, text: str) -> str:
+        """The kind of secret that a whole message is, or nothing. ``asked`` is the one before it, and has to end by asking
+        for one or by announcing it. The value is learned like any other."""
+        value = text.strip().strip("\"'`")
+        kind = credential_text.asks(asked)
+        if kind == "code" and credential_text.is_code(value):
+            return kind
+        if kind and credential_text.is_answer(kind, value) and teaches(kind, value):
+            self.learn(kind, value)
+            return kind
+        return ""
 
     def use(self) -> frozenset[str]:
         """Replace from now on what was learned. Returns the new values, which exist only in memory. `save` follows at once."""
@@ -180,14 +210,12 @@ class Known:
     def save(self) -> Which:
         """Put what is used onto the list."""
         if self._stored != len(self._values):
-            values = [(name, *value) for name, value in self._values.items()]
-            said = {"key": self._key.hex(), "values": values, "seal": self._seal()}
             ensure_private_dir(self.path.parent)
             beside = self.path.with_suffix(".lost")
             if self._stored is None and self.path.exists() and not beside.exists():
                 # A person starts a new one. The damaged one stays beside it.
                 self.path.replace(beside)
-            atomic_write(self.path, json.dumps(said).encode())
+            atomic_write(self.path, self._whole())
             self._stored = len(self._values)
         return self.which()
 
@@ -219,7 +247,8 @@ class Known:
         """Compare what lies between two boundaries, if a remembered value is as long. The boundaries ahead are one
         number, a bit for each place up to the longest value, so one step finds all lengths that fit."""
         edges = [m.start() for m in _BOUNDARY.finditer(word)]
-        starts = sorted({*edges, len(_FLAG)}) if word.startswith(_FLAG) else edges
+        # A flag stands directly before its value, as in `-pVALUE`.
+        starts = sorted({*edges, *(m.end() for m in _FLAG.finditer(word))})
         ahead = seen = before = 0
         for start in starts:
             ahead >>= start - before
@@ -249,8 +278,9 @@ class Known:
 
 def holds(data: bytes, values: Iterable[bytes]) -> bool:
     """Whether a file can hold one of ``values``, also one that a line end cuts in two. Fast, and never too few."""
-    flat = data.translate(None, b" \t\r\n")
-    return any(value in flat for value in values)
+    between = b" \t\r\n>"
+    flat = data.translate(None, between)
+    return any(value.translate(None, between) in flat for value in values)
 
 
 class Redactor:

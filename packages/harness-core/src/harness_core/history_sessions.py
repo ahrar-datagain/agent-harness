@@ -9,8 +9,9 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from compression import zstd
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +34,7 @@ from harness_core.history_text import (
     words_of,
 )
 
-__all__ = ["Homes", "Piece", "Session", "Source", "mark", "read", "sources"]
+__all__ = ["Homes", "Piece", "Session", "Source", "above", "mark", "read", "sources"]
 
 
 class Homes(NamedTuple):
@@ -142,6 +143,17 @@ def sources(homes: Homes) -> dict[str, Source]:
     return found
 
 
+# What a file raises that cannot be read or has another form.
+_BROKEN: Final = (
+    OSError,
+    ValueError,
+    EOFError,
+    LookupError,
+    TypeError,
+    zstd.ZstdError,
+)
+
+
 def _info(path: Path) -> os.stat_result | None:
     try:
         return path.stat()
@@ -171,17 +183,42 @@ def _codex_names(path: Path) -> dict[str, str]:
     return names
 
 
+def above(source: Source) -> tuple[str, str]:
+    """The session this one worked for, and the one it was forked from. It reads no more than the first line of a file, so
+    this is known of all sessions before a word of any is written."""
+    parent = fork = ""
+    for path in source.files:
+        if path.parts[-2] == "subagents":
+            # A helper of Claude lies in a folder with the name of the session above it.
+            parent = f"claude:{path.parts[-3]}"
+        elif source.id.startswith("codex:"):
+            with suppress(*_BROKEN), _open(path) as stream:
+                head = _head(stream)
+                if head.get("originator") not in rules.T3_NAMES:
+                    parent = _codex_id(head.get("parent_thread_id")) or parent
+                    fork = _codex_id(head.get("forked_from_id")) or fork
+    return parent, fork
+
+
+def _codex_id(native: object) -> str:
+    return f"codex:{native}" if native else ""
+
+
 def read(source: Source) -> Session:
     """What the files of a session hold beside the words T3 has. ``FileNotFoundError`` if one of them went just now."""
     session = Session(source.title)
+    session.parent, session.forked_from = above(source)
     take = _codex if source.id.startswith("codex:") else _claude
     for path in source.files:
+        told, session.pieces = session.pieces, []
         try:
             take(path, session)
         except FileNotFoundError:
             raise
-        except OSError, ValueError, EOFError, LookupError, TypeError, zstd.ZstdError:
+        except _BROKEN:
             session.unread += 1
+        # Two files of one session can hold the same piece.
+        session.pieces = told + _rest(session.pieces, told, lambda piece: piece)
     return session
 
 
@@ -274,10 +311,6 @@ class _Codex:
         self.start = meta.get("subagent_history_start_ordinal") or 0
         self.session, self.pieces = session, list[Piece]()
         session.folder = session.folder or str(meta.get("cwd") or "")
-        if parent := meta.get("parent_thread_id"):
-            session.parent = f"codex:{parent}"
-        if origin := meta.get("forked_from_id"):
-            session.forked_from = f"codex:{origin}"
         self.asked: dict[str, object] = {}
         # The same words in the form of older versions, and as the model got them.
         self.events: list[Piece] = []
@@ -366,18 +399,20 @@ class _Codex:
 
     def finish(self) -> None:
         for more in (self.events, self.answers):
-            self.pieces += [p for p in _rest(more, self.pieces) if p.text]
+            rest = _rest(more, self.pieces, lambda piece: (piece.who, piece.text))
+            self.pieces += [p for p in rest if p.text]
         self.session.pieces += self.pieces
 
 
-def _rest(more: Iterable[Piece], taken: Iterable[Piece]) -> list[Piece]:
-    """The pieces of ``more`` that ``taken`` lacks. Each one taken accounts for one that the same side said with the
-    same words."""
-    have = Counter((piece.who, piece.text) for piece in taken)
+def _rest(
+    more: Iterable[Piece], taken: Iterable[Piece], what: Callable[[Piece], object]
+) -> list[Piece]:
+    """The pieces of ``more`` that ``taken`` lacks. Each one taken accounts for one that has the same ``what``."""
+    have = Counter(map(what, taken))
     rest: list[Piece] = []
     for piece in more:
-        if have[piece.who, piece.text] > 0:
-            have[piece.who, piece.text] -= 1
+        if have[what(piece)] > 0:
+            have[what(piece)] -= 1
         else:
             rest.append(piece)
     return rest
@@ -391,9 +426,6 @@ _CLAUDE_WORDS: Final = (b'"user"', b'"assistant"', b'-title"')
 
 
 def _claude(path: Path, session: Session) -> None:
-    # A helper's file lies in a folder with the name of the session above it.
-    if path.parts[-2] == "subagents":
-        session.parent = f"claude:{path.parts[-3]}"
     named = ""
     with path.open("rb") as stream:
         for raw in stream:

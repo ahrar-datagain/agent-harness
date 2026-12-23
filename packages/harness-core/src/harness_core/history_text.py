@@ -146,6 +146,8 @@ def parse(data: bytes, day: date, zone: ZoneInfo) -> Doc:
             at += size + 1
     except IndexError:
         raise ValueError from None
+    if not doc.entries:
+        raise ValueError
     return doc
 
 

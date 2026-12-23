@@ -9,6 +9,7 @@ T3 was still writing gives way to its finished form.
 Whoever changes something does so inside `alone`, which holds the one lock of the folder.
 """
 
+import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping
@@ -23,12 +24,12 @@ from harness_core import fs
 from harness_core.credential_text import NOTE
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write, ensure_private_dir, exclusive_lock
+from harness_core.history_known import UNREADABLE
 from harness_core.history_text import (
     STILL_OPEN,
     Doc,
     Entry,
     Said,
-    changed,
     key_of,
     parse,
     render,
@@ -38,19 +39,17 @@ __all__ = [
     "LOCK",
     "NAME",
     "UNREAD",
-    "UNREADABLE",
     "Damaged",
     "Days",
     "bytes_of",
     "day_of",
     "folder_of",
     "same",
+    "shown",
 ]
 
 LOCK: Final = ".lock"
 UNREAD: Final = "not understood"
-# A folder or a file of the text cannot be opened. What it holds could be neither cleaned nor found, so everything stops.
-UNREADABLE: Final = "history_text_unreadable"
 NAME: Final = re.compile(r"(\d{4}-\d\d-\d\d)-([0-9a-f]{12})\.txt")
 _NOTE: Final = "for reading and searching. Something can be missing here. The source has the last word."
 _GONE: Final = "; gone since "
@@ -104,7 +103,7 @@ class Days:
                 p
                 for folder in found
                 for p in _inside(folder)
-                if p.name.isdecimal() and len(p.name) == digits
+                if p.name.isdecimal() and len(p.name) == digits and p.is_dir()
             ]
         return found
 
@@ -163,14 +162,16 @@ class Days:
             doc.about["source"] = f"{source}{_GONE}{since}"
             self._write(path, render(doc))
 
-    def change(self, path: Path, by: Callable[[str], str]) -> bool:
-        """Take the secrets out of a file with ``by``. Returns whether it had any. In a file that something else changed,
-        nothing else changes here either."""
+    def change(
+        self, path: Path, by: Callable[[Doc], Doc], words: Callable[[str], str]
+    ) -> bool:
+        """Take the secrets out of a file with ``by``. Returns whether it had any. A file that something else changed is
+        nothing but ``words``, and nothing else changes in it here either."""
         data = bytes_of(path)
         try:
-            new = render(changed(self.read(path), by))
+            new = render(by(self.read(path)))
         except Damaged:
-            new = by(data.decode("utf-8", "surrogateescape"))
+            new = words(data.decode("utf-8", "surrogateescape"))
             new = new.encode("utf-8", "surrogateescape")
         if new == data:
             return False
@@ -204,6 +205,11 @@ def bytes_of(path: Path) -> bytes:
         raise HarnessError(UNREADABLE, paths=[path]) from None
 
 
+def shown(path: str | Path, root: Path) -> str:
+    """A place of ours as a person finds it, from the folder in which the text's own one lies."""
+    return os.path.relpath(path, root.parent)
+
+
 def _inside(folder: Path) -> list[Path]:
     try:
         return sorted(folder.iterdir())
@@ -211,31 +217,43 @@ def _inside(folder: Path) -> list[Path]:
         raise HarnessError(UNREADABLE, paths=[folder]) from None
 
 
+def _about(e: Entry, beside: bool) -> dict[str, str]:
+    """What is noted of a piece, also that it stands ``beside`` an earlier one with the same id."""
+    notes = filter(None, (e.about.get("note"), _CHANGED if beside else ""))
+    return e.about | ({"note": "; ".join(notes)} if beside else {})
+
+
+def _finished(draft: Entry, e: Entry) -> bool:
+    """Whether a piece is what became of a draft with the same id: it has its moment, or goes on with its words. Another
+    piece can have got the id when the draft was given up."""
+    moment = int(draft.at.timestamp()) == int(e.at.timestamp())
+    return moment or same(e)[2].startswith(same(draft)[2])
+
+
 def _join(there: list[Entry], said: Said, docs: dict[date, Doc]) -> None:
     """Put each piece that ``there`` lacks into the day of its time.
 
     A program can give an id out again, and a person can say the same words twice. So the pieces are counted: the text
-    has each as often as its source had it at any time. Two files of one session can both have a piece, at the same
-    moment."""
+    has each as often as its source had it at any time."""
     have = Counter(map(same, there))
-    now = {(same(e), e.at): e for e in sorted(said.entries, key=lambda e: e.at)}
-    known = {what for what, _ in now}
+    known = set(map(same, said.entries))
     ids: defaultdict[tuple[str, str], list[Entry]] = defaultdict(list)
     for e in there:
         ids[e.key, e.who].append(e)
-    for (what, _), e in now.items():
-        of_id = ids[e.key, e.who]
+    for e in sorted(said.entries, key=lambda e: e.at):
+        what, of_id = same(e), ids[e.key, e.who]
         drafts = [old for old in of_id if STILL_OPEN in old.about.get("note", "")]
         if have[what]:
             have[what] -= 1
             for old in drafts:
                 if same(old) == what:
-                    old.about = e.about
-        elif drafts := [old for old in drafts if same(old) not in known]:
-            drafts[0].text, drafts[0].about = e.text, e.about
+                    old.about = _about(e, _CHANGED in old.about["note"])
+        elif drafts := [
+            old for old in drafts if same(old) not in known and _finished(old, e)
+        ]:
+            beside = _CHANGED in drafts[0].about["note"]
+            drafts[0].text, drafts[0].about = e.text, _about(e, beside)
         else:
-            if any(same(old) != what for old in of_id):
-                notes = filter(None, (e.about.get("note"), _CHANGED))
-                e = replace(e, about=e.about | {"note": "; ".join(notes)})
+            e = replace(e, about=_about(e, any(same(old) != what for old in of_id)))
             docs.setdefault(e.at.date(), Doc("", {})).entries.append(e)
             of_id.append(e)

@@ -14,7 +14,8 @@ from pathlib import Path
 from harness_cli.discovery import agent_home
 from harness_core import history, history_find, history_night
 from harness_core.errors import HarnessError
-from harness_core.history_days import UNREADABLE
+from harness_core.history_days import shown
+from harness_core.history_known import UNREADABLE
 from harness_core.history_sessions import Homes
 from harness_core.history_state import settings
 
@@ -42,8 +43,10 @@ _HINTS = {
     "history_state_damaged": "state.json in the text's folder is damaged, or something else changed it. It says what must never be "
     "written again, so nothing was written and nothing is shown. Bring back a good copy. If there is none, choose a new dir in "
     "history.toml, name there with `harness history forget` what was forgotten here, and then write the text again.",
-    UNREADABLE: "This folder or file of the text cannot be read, so what it holds would be missing without a word. "
-    "Give its owner the right to read it, and run the command again.",
+    UNREADABLE: "This folder or file cannot be read, so what it holds would be missing without a word. Give its owner the "
+    "right to read it, and run the command again. Do not start a new list of secrets for that.",
+    "history_first_run": "The first text is still being written, so nothing of it is shown yet: a secret can stand in it that "
+    "only a later source names. `harness history status` says whether a run is at work. `harness history write` goes on.",
     "history_secrets_lost": "The list of known secrets is missing, damaged or older than the text. So nothing was written and nothing "
     "is shown. Bring back a good copy. If there is none, `harness history write --new-secrets` starts a new "
     "one and reads every source again. What only a source had named that is gone is not known any more.",
@@ -58,6 +61,7 @@ _HINTS = {
 }
 # The usual exit status for "try again later".
 _AGAIN = 75
+_LATER = ("history_changing", "history_first_run")
 _SNIPPET = 220
 
 
@@ -336,6 +340,5 @@ def run(argv: Sequence[str]) -> int:
             raise
         print(f"{exc.code}: {_HINTS[exc.code]}", file=sys.stderr)
         if exc.code == UNREADABLE:
-            where = Path(exc.raw_paths[0]).relative_to(settings().root)
-            print(f"  {where}", file=sys.stderr)
-        return _AGAIN if exc.code in (*history.BUSY, "history_changing") else 1
+            print(f"  {shown(exc.raw_paths[0], settings().root)}", file=sys.stderr)
+        return _AGAIN if exc.code in (*history.BUSY, *_LATER) else 1

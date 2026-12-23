@@ -140,6 +140,26 @@ def test_a_state_that_something_else_changed_is_said_and_never_a_guess(
     assert "Tell your user" in history_night.line(now=NIGHT + HOUR)
 
 
+@pytest.mark.parametrize("how", ["lost", "table"])
+def test_what_waiting_does_not_help_is_said_on_the_first_morning(
+    desk: Desk, manager: Path, how: str
+) -> None:
+    history_night.apply()
+    desk.run()
+    if how == "lost":
+        (path,) = (desk.root.parent / "history-secrets").iterdir()
+        path.unlink()
+        # Before any night has tried.
+        assert history_night.health(NIGHT + HOUR).asks
+    else:
+        desk.sql(f"ALTER TABLE {_T3}threads RENAME COLUMN title TO name")
+    with pytest.raises(HarnessError):
+        desk.run(NIGHT + 24 * HOUR)
+    line = history_night.line(now=NIGHT + 25 * HOUR)
+    code = "history_secrets_lost" if how == "lost" else "t3_run_schema"
+    assert code in line and "Tell your user" in line
+
+
 def test_a_record_that_is_no_json(desk: Desk) -> None:
     desk.run()
     desk.record.write_text("{")
@@ -182,6 +202,8 @@ def test_a_run_at_work_is_no_failure(desk: Desk) -> None:
 
     def look() -> bool:
         seen.append(history_night.health(NIGHT + 40 * HOUR).state)
+        said = history_find.status()["health"]
+        assert said == "A run is writing the text since 12 Mar 16:30."
         return False
 
     desk.say("Water the beans.")
@@ -379,7 +401,8 @@ def test_what_cannot_be_opened_is_named_on_the_first_morning(
     (path,) = desk.root.rglob("2026-*.txt")
     desk.say("Pick them.")
     shut = path.parent if what == "folder" else path
-    where, mode = str(shut.relative_to(desk.root)), stat.S_IMODE(shut.stat().st_mode)
+    where = str(shut.relative_to(desk.root.parent))
+    mode = stat.S_IMODE(shut.stat().st_mode)
     shut.chmod(0)
     try:
         for words in (["write"], ["find", "beans"]):
@@ -392,7 +415,7 @@ def test_what_cannot_be_opened_is_named_on_the_first_morning(
     finally:
         shut.chmod(mode)
     assert (
-        f"{where} in the folder of the text cannot be read, so the run stopped. Its owner needs the right to read it. "
+        f"{where} cannot be read, so the run stopped. Its owner needs the right to read it. "
         "Then run `harness history write`. Tell your user"
     ) in line
     desk.run(NIGHT + 31 * HOUR)

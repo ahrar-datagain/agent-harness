@@ -28,14 +28,15 @@ nightly = "06:00"               # optional: when the nightly run starts, in time
 readers = ["claude", "shell"]   # optional, and this is the default: who may search. Also codex, antigravity, any
 ```
 
-`readers` says who gets an answer from `find` and hears of the text at session start, by the
-[same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text holds what was said
-for every client, so other providers get it only if you name them. This decides what the command hands out, not who
-can open the files: every agent runs as the same user.
+`readers` says who gets an answer from `find`, sees what `forget` would remove and hears of the text at session
+start, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
+holds what was said for every client, so other providers get it only if you name them. This decides what the
+command hands out, not who can open the files: every agent runs as the same user.
 
-Then run `harness history write` once. The first run reads everything and can take an hour. You can stop
-it at any time with Ctrl+C, and the next run goes on. After that, `harness history nightly --apply` keeps
-the text up to date.
+Then run `harness history write` once. The first run reads everything and can take an hour. You can stop it at
+any time with Ctrl+C, and the next run goes on. **Until one run has gone through every source, `find` shows
+nothing** and says so: a password can stand in the text by then that only a later source names as one. After
+that, `harness history nightly --apply` keeps the text up to date.
 
 `time_zone` cannot change once text exists. To change it, choose a new `dir` and write the text again.
 
@@ -57,7 +58,7 @@ person again. Without the nightly run nothing is said, and nothing to an agent t
 Each file begins with its title, project, source, the time it was read, and how many entries could not be
 understood. File names hold no title, so no secret can get into a name.
 
-If something else changed or damaged `state.json`, nothing is written and nothing is shown: it says what must
+If something else changed `state.json` in any way, nothing is written and nothing is shown: it says what must
 never be written again. Bring back a good copy. If there is none, choose a new `dir`, name there with
 `harness history forget` what was forgotten before, and write the text again. A text by another version of the
 harness is refused too, with its own message. It is not damaged.
@@ -75,7 +76,8 @@ rg -m2 --heading '^(# |project: )' ~/.local/state/agent-harness/history-text/202
 
 1. **Finish.** If the run before was cut off while a new secret was still in files, or this version of the
    harness knows more kinds of secrets, every file is cleaned first. That takes minutes.
-2. **Look.** The run lists all threads and sessions, and takes those that changed.
+2. **Look.** The run lists all threads and sessions, and takes those that changed. It notes what belongs
+   together, and removes what belongs to something forgotten.
 3. **Read and add.** It reads one after the other. A secret that is named for the first time goes on the list of
    known secrets at once, before anything else happens. Then the files get what they lack.
 4. **Clean.** What was new on the list is taken out of all files. Only then does the state say that the night
@@ -86,19 +88,21 @@ source has it no more. If its words changed, the later ones stand beside the fir
 message that T3 was still writing is replaced, by its finished form.
 
 When a source is gone, its text stays and says since when. If a file of the text is missing, it is written
-again, or named by its id if its source is gone too. A run that ends anywhere does no harm: the next one
-finishes it, and removes what it left half written. Two runs never work at the same time. `find` works during
-a run and says that one is writing.
+again. If its source no longer has those words, the loss is counted and named. A run that ends anywhere does no
+harm: the next one finishes it, and removes what it left half written. Two runs never work at the same time.
+`find` works during a run and says that one is writing.
 
 ## What is not promised
 
-- **A file that something else changed.** If its form is broken, it is left as it is and named, its source is
-  read again every night, and no night counts as good until the file is whole again or gone. Known secrets are
-  taken out of it all the same, unless the damage goes right through one. If only words were changed or the
-  end is missing after a whole message, nobody notices.
-- **A file that somebody brings back from an old copy.** It can hold a secret again, which `find` does not show,
-  and it lacks what was added since. While its source is still there, remove the file instead: the next night
-  writes it again.
+- **A file that something else changed.** If its form is broken, it is left as it is and named as soon as a run
+  or a search reads it. Its source is then read again every night, and no night counts as good until the file is
+  whole again or gone. Known secrets are taken out of it all the same, unless the damage goes right through one.
+  If only words were changed or the end is missing after a whole message, nobody notices.
+- **A file that somebody brings back from an old copy.** It can hold a secret again, which `find` does not show, until
+  its source changes the next time. And it lacks what was added since. While its source is still there, remove
+  the file instead: the next night writes it again.
+- **A draft that T3 gave up**, and a later message with the same id that begins with the same words. The later one
+  takes the place of the draft.
 - **Another tool than `find` during a run**, or after one that was cut off. A file can still hold a secret that
   is on the list already.
 - **A source that names a secret and is gone before it was ever read.** Nobody knows that secret.
@@ -111,15 +115,16 @@ A broken line or a kind of entry that this version does not know is counted. The
 of its files, in `status`, and in **every** answer of `find`, also beside a hit: "approved" can be found
 while the later "withdrawn" could not be read.
 
-A folder or file of the text that cannot be opened stops the run and the search, because what it holds could be
-neither cleaned nor found. The message names it. Give its owner the right to read it, and run `harness history
-write`.
+A folder or file that cannot be opened stops the run and the search: a part of the text, `state.json` or the list
+of known secrets. What it holds could be neither used, cleaned nor found. The message names it. Give its owner
+the right to read it, and run `harness history write`.
 
 ## Is it kept up?
 
 Each answer names the last good night. If none went well for 26 hours, the line at session start says why.
 After the second night it asks the session to tell its user, because Claude deletes on its own. It asks on the
-first morning if waiting does not help: if a part of the text cannot be opened, or something else changed it.
+first morning if waiting does not help: if a part of the text cannot be opened or something else changed it, if
+the list of known secrets is lost, or if T3 stores its messages in another shape.
 `harness doctor` says the same, and also when the timer is off or old. Nothing is sent to anybody.
 
 The timer belongs to the systemd of this user. It has the lowest priority and a limit of two hours. If T3
@@ -139,11 +144,16 @@ are replaced by a note such as `[github secret removed]`. One rule says what a s
   key goes. One line from the middle of a key, all by itself, can stay;
 - a password in a sentence, also one of several words between quotes, a code or PIN, also in groups such
   as "482 913", and what looks like a password after a word such as "login";
-- a value beside its name, as in `api_key: …`, `the token is …`, `bearer …` or a table, or below it if it
-  is all of its line. The value itself must look like a secret, so "the token is expired" stays.
+- a value beside its name, as in `api_key: …`, `password (staging): …`, `the token is …`, `bearer …` or a table, or
+  below it if it is all of its line, also without a colon as on a screen. The value itself must look like a
+  secret, so "the token is expired" stays;
+- a password before what it is: "… is the password", "use … to log in", "password … hai";
+- a password that a command gets, as in `curl -u name:…`, `mysql -p…`, `sshpass -p …` or `redis-cli -a …`, and one
+  in an address, also with an `@` in it;
+- a message that is nothing but a password or code, right after one that ends by asking for it.
 
-A password that looks like an ordinary word, or stands far from any hint, can stay. Names, amounts,
-addresses and paths stay on purpose, because people search by them.
+A password that looks like an ordinary word, stands far from any hint, or is named in a language this rule does not
+know, can stay. Names, amounts, addresses and paths stay on purpose, because people search by them.
 
 ### A secret named once is replaced everywhere
 
@@ -152,8 +162,8 @@ remembered, and replaced wherever else it stands, also in the text of a source t
 
 - **What is remembered.** The text must have said that it is a secret, and the value must look like one: 8
   to 200 characters without a blank, with three of these four: small letters, capitals, digits, signs.
-- **What is not found.** A value with a letter or digit directly beside it, in another spelling such as
-  `%40` for `@`, or cut by more than one line end.
+- **What is not found.** A value with a letter or digit directly beside it (except behind the flags `-p`, `-P` and
+  `-a`), in another spelling such as `%40` for `@`, or cut by more than one line end.
 
 The list of known secrets lies by itself in `history-secrets/` in the harness's state folder (0600). It
 holds a random key and a keyed fingerprint of each value, never a value. **Whoever has this file can still
@@ -192,9 +202,10 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 - lines that somebody typed outside T3 in a session of T3. Claude marks them. Codex does not, so in a
   session that T3 began they are missing.
 
-A message that T3's thread or the session above a fork already has, with the same id, speaker and words, is
-not written again. Otherwise it stands twice. A session that T3 ran without a thread is left out, and `status`
-counts it. A thread deleted in T3 does not come back through its session.
+A message that T3's thread already has, or one of the sessions from which this one was forked, with the same id,
+speaker and words, is not written again. Otherwise it stands twice. A session that T3 ran without a thread is
+left out, and `status` counts it. A thread deleted in T3 does not come back through its session or the helpers
+of that one.
 
 ## Forgetting
 
@@ -220,8 +231,8 @@ thread started another one that stands by itself, so nobody can name those.
 
 ## Cost
 
-T3 is asked once for all revisions, and changed threads are read in groups of at most 100 with a fixed
-number of statements per group. No statement stays open while files are written, so T3's log does
+T3 is asked for the revisions of 500 threads at a time, and changed threads are read in groups of at most 100 with
+a fixed number of statements per group. No statement stays open while files are written, so T3's log does
 not grow. One group is held in memory at a time.
 
 `find` needs no index. With [ripgrep](https://github.com/BurntSushi/ripgrep) it goes through all files once.

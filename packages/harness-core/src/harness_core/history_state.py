@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import time
 from pathlib import Path
@@ -21,12 +22,12 @@ from harness_core import paths
 from harness_core.errors import HarnessError, os_error
 from harness_core.files import atomic_write, lock_is_held, read_state
 from harness_core.history_days import LOCK
-from harness_core.history_known import Which
+from harness_core.history_known import UNREADABLE, Known, Which
 from harness_core.history_text import key_of
 from harness_core.memory import stores
 from harness_core.memory.policy import KEEPERS, READERS
 
-__all__ = ["GONE", "Settings", "State", "at_work", "look", "settings"]
+__all__ = ["GONE", "Settings", "State", "answer", "at_work", "look", "settings"]
 
 # A text in another form is refused, never changed. Its folder has another name too, so that an older version of the
 # harness, which does not know this one, looks elsewhere.
@@ -53,8 +54,8 @@ class Settings:
     @property
     def secrets(self) -> Path:
         """The known secrets lie by themselves, outside the text."""
-        name = key_of(os.path.realpath(self.root))
-        return paths.resolve().state / "history-secrets" / f"{name}.json"
+        state = Path(os.path.realpath(paths.resolve().state))
+        return state / "history-secrets" / f"{key_of(str(self.root))}.json"
 
 
 def settings() -> Settings:
@@ -93,12 +94,17 @@ def settings() -> Settings:
             raise ValueError
     except OSError, TypeError, ValueError, KeyError, RuntimeError:
         raise HarnessError("history_config_invalid", paths=[file]) from None
+    # A link may lead to the folder. Inside it none is followed.
+    root = Path(os.path.realpath(root))
     return Settings(root, zone, nightly, tuple(cast(list[str], readers)))
 
 
 def at_work(config: Settings) -> bool:
     """Whether a run holds the folder at this moment. A session that may only read can ask too."""
-    return lock_is_held(config.root / LOCK)
+    try:
+        return lock_is_held(config.root / LOCK)
+    except HarnessError:
+        raise HarnessError(UNREADABLE, paths=[config.root / LOCK]) from None
 
 
 @dataclass(slots=True)
@@ -111,12 +117,15 @@ class State:
     # all of them. The list is always as far as this or further.
     secrets: Which
     rule: str = ""
-    # The revision in which each source was read, and how many files it had once all it said stood in them.
+    # The revision in which each source was read, how many of its files are lost for good, and the days of those it had once
+    # all it said stood in them.
     read: dict[str, str] = field(default_factory=dict[str, str])
     # What belongs together, also if T3 no longer says so: the threads of a session, and whom a helper worked for or what a
     # session was forked from.
     links: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     helpers: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    # What a session was forked from, once more by itself: it begins with all that one had.
+    forks: dict[str, str] = field(default_factory=dict[str, str])
     # What a person forgot, with the day.
     forgotten: dict[str, str] = field(default_factory=dict[str, str])
     # The sources with something that could not be read: the name as it stands in the text, and how much.
@@ -127,8 +136,8 @@ class State:
     alone: list[str] = field(default_factory=list[str])
     # Files of the text that something else changed.
     damaged: list[str] = field(default_factory=list[str])
-    # The last run: when it `began` and `ended`, its `error` and `where` that was, the last `good` one, and what it
-    # counted.
+    # The last run: when it `began` and `ended`, its `error` and `where` that was, and what it counted. And the last one that
+    # went through the `whole` of all sources, also if it named some that could not be read, and the last `good` one.
     run: dict[str, Any] = field(default_factory=dict[str, Any])
 
     def save(self) -> None:
@@ -144,26 +153,64 @@ def _whole(zone: str, said: object) -> dict[str, object]:
 def look(config: Settings) -> State | None:
     """How the text stands, or ``None`` if there is none yet. A folder with anything else in it is not ours."""
     path = config.root / _STATE
-    if not path.exists():
-        if config.root.is_dir() and any(
-            p.name[0] != "." for p in config.root.iterdir()
-        ):
-            raise HarnessError("history_dir_not_empty", paths=[config.root])
-        return None
     code = "history_state_damaged"
     try:
-        raw = cast(dict[str, Any], read_state(path))
+        found = read_state(path, default="")
+        raw = cast(dict[str, Any], found)
+        if found == "":
+            there = config.root.iterdir() if config.root.is_dir() else ()
+            if all(p.name[0] == "." for p in there):
+                return None
+            code = "history_dir_not_empty"
         # Another version may seal in another way, so its form is looked at first.
-        if raw["form"] != _FORM:
+        elif raw["form"] != _FORM:
             code = "history_form_changed"
         elif raw["zone"] != config.zone.key:
             code = "history_zone_changed"
-        elif raw == _whole(raw["zone"], raw["state"]):
+        # As text, because 5 and 5.0 are the same number.
+        elif json.dumps(raw) == json.dumps(_whole(raw["zone"], raw["state"])):
             said = raw["state"] | {"secrets": Which(*raw["state"]["secrets"])}
             return State(path, **said)
     except HarnessError as exc:
-        if exc.code != "state_file_invalid":
-            raise
+        code = code if exc.code == "state_file_invalid" else UNREADABLE
+    except OSError:
+        code = UNREADABLE
     except LookupError, TypeError:
         pass
     raise HarnessError(code, paths=[path])
+
+
+def answer[T](
+    config: Settings, look_for: Callable[[State, Known], T]
+) -> tuple[T, bool] | None:
+    """What ``look_for`` finds of words that somebody said, and whether a run was writing meanwhile. ``None`` if there is no
+    text yet. Nothing with such words is shown in another way.
+
+    Nothing is shown without the list of known secrets. If that list or what is forgotten changed while this looked, it looks
+    again, once. And nothing is shown before one run has gone through every source: until then what stands in the text can
+    be a secret that a later source names."""
+    if not config.may_read():
+        raise HarnessError("history_not_for_caller")
+    writing, before = at_work(config), _standing(config)
+    for _ in range(2):
+        if before is None:
+            return None
+        state, known = before
+        if "whole" not in state.run:
+            raise HarnessError("history_first_run")
+        found = look_for(state, known)
+        after = _standing(config)
+        if after and _decides(*before) == _decides(*after):
+            return found, writing or at_work(config) or state != after[0]
+        before = after
+    raise HarnessError("history_changing")
+
+
+def _standing(config: Settings) -> tuple[State, Known] | None:
+    state = look(config)
+    return (state, Known(config.secrets, state.secrets)) if state else None
+
+
+def _decides(state: State, known: Known) -> tuple[object, ...]:
+    """What decides whether something may be shown."""
+    return known.which(), state.forgotten.keys()

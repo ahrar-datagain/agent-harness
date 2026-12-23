@@ -17,7 +17,7 @@ from typing import Final, Literal, NamedTuple
 from harness_core import history, paths
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
-from harness_core.history_days import UNREADABLE
+from harness_core.history_known import UNREADABLE, Known
 from harness_core.history_state import Settings, State, at_work, look, settings
 from harness_core.installation import runs_from_installed
 from harness_core.user_timer import (
@@ -44,10 +44,14 @@ _DAMAGED: Final = (
     "history_config_invalid",
     "history_dir_not_empty",
     "history_form_changed",
+    "history_secrets_lost",
     "history_state_damaged",
     "history_zone_changed",
     "history_zone_unset",
 )
+
+# Every other night ends in the same way, until a person does something.
+_WAITING_IS_NO_HELP: Final = ("history_secrets_lost", "t3_run_schema")
 
 type Verdict = Literal[
     "off", "running", "good", "stopped", "late", "died", "failed", "unknown"
@@ -77,7 +81,9 @@ def _set_up() -> datetime:
 def health(now: datetime | None = None) -> Health:
     try:
         config = settings()
-        return judge(config, look(config), now)
+        if state := look(config):
+            Known(config.secrets, state.secrets)
+        return judge(config, state, now)
     except HarnessError as exc:
         if (
             exc.code == "history_zone_unset"
@@ -99,13 +105,14 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         datetime.fromisoformat(run[name]) if run.get(name) else None
         for name in ("began", "ended", "good")
     )
-    if state and at_work(config):
-        return Health("running", "", good and good.astimezone(config.zone))
 
     def shown(when: datetime) -> str:
         return f"{when.astimezone(config.zone):%-d %b %H:%M}"
 
     whole = good.astimezone(config.zone) if good else None
+    if state and at_work(config):
+        since = f" since {shown(began)}" if began and not ended else ""
+        return Health("running", f"A run is writing the text{since}.", whole)
     asks = now - (good or _set_up()) > _ASKS
     error = str(run.get("error") or "")
     if good and good - now > _AHEAD:
@@ -115,11 +122,11 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         what = f"The run of {shown(began)} never finished."
         return Health("died", what, whole, asks)
     if began and error == UNREADABLE:
-        what = f"{run.get('where')} in the folder of the text cannot be read, so the run stopped. Its owner needs the right to read it. Then run `harness history write`."
+        what = f"{run.get('where')} cannot be read, so the run stopped. Its owner needs the right to read it. Then run `harness history write`."
         return Health("failed", what, whole, asks=True)
     if began and error and error not in history.BUSY:
         what = f"The run of {shown(began)} ended with {error}."
-        return Health("failed", what, whole, asks)
+        return Health("failed", what, whole, asks or error in _WAITING_IS_NO_HELP)
     if state and state.damaged:
         n = len(state.damaged)
         what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."

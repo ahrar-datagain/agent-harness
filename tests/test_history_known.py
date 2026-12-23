@@ -43,6 +43,11 @@ def _known(path: Path, *values: str) -> Known:
         ("db://kim:VALUE@seed.example/may", "db://kim:NOTE@seed.example/may"),
         ("kim:VALUE@seed", "kim:NOTE@seed"),
         ("mysql -u kim -pVALUE seeds", "mysql -u kim -pNOTE seeds"),
+        ('mysql "-pVALUE" seeds', 'mysql "-pNOTE" seeds'),
+        ("(redis-cli -aVALUE)", "(redis-cli -aNOTE)"),
+        ("`unzip -PVALUE`", "`unzip -PNOTE`"),
+        ('mysql "-pK7tuli\np@Rq2x"', 'mysql "-pNOTE"'),
+        ("> K7tuli\n> p@Rq2x last", "> NOTE last"),
         ("BOX=VALUE;x", "BOX=NOTE;x"),
         ("a,VALUE,VALUE", "a,NOTE,NOTE"),
         ("first K7tuli\n  p@Rq2x last", "first NOTE last"),
@@ -86,6 +91,7 @@ def test_a_value_is_found_between_two_boundaries(
         ("password", "beds/north_2/plan.toml", False),
         ("password", "K7 tulip@Rq2x", False),
         ("password", "K7@" + "x" * 200, False),
+        ("password", "K7tulip\udc80@Rq2x", False),
     ],
 )
 def test_only_what_looks_like_a_secret_by_itself_is_remembered(
@@ -101,6 +107,12 @@ def test_only_what_looks_like_a_secret_by_itself_is_remembered(
         ("generic secret", f'"token": "{VALUE}",', VALUE),
         ("dsn secret", f"db://kim:{VALUE}@seed.example", VALUE),
         ("password", VALUE, VALUE),
+        (
+            "generic secret",
+            "Authorization: Basic " + "a2ltOlE3dHVsaXA",
+            "a2ltOlE3dHVsaXA",
+        ),
+        ("generic secret", "bearer Q7tulip.x9", "Q7tulip.x9"),
     ],
 )
 def test_the_value_inside_a_replaced_place(kind: str, found: str, value: str) -> None:
@@ -121,14 +133,13 @@ def test_the_file_holds_no_value_and_only_its_owner_can_read_it(tmp_path: Path) 
     assert Known(path).clean(VALUE) == NOTE
 
 
-def test_a_value_is_used_before_it_is_on_the_list(tmp_path: Path) -> None:
-    """In between it is taken out of the files, so what is on the list stands in none."""
+def test_a_value_is_used_once_somebody_says_so(tmp_path: Path) -> None:
     path = tmp_path / "known.json"
     known = Known(path)
     redact = Redactor(known)
     assert redact(f"the password is {VALUE}") == f"the password is {NOTE}"
-    assert redact(f"use {VALUE}") == f"use {VALUE}" and known.learning
-    assert known.use() == {VALUE} and not known.learning
+    assert redact(f"use {VALUE}") == f"use {VALUE}"
+    assert known.use() == {VALUE} and known.use() == frozenset()
     assert redact(f"use {VALUE}") == f"use {NOTE}" and not path.exists()
     which = known.save()
     assert which.values == 1 and Known(path, which).clean(VALUE) == NOTE
@@ -170,6 +181,10 @@ def _with(**change: object) -> Damage:
     return damage
 
 
+def _twice(state: dict[str, Any]) -> object:
+    return state | {"values": state["values"] * 2}
+
+
 def _value(name: str | None = None, length: object = 0, *more: object) -> Damage:
     """The list with another first value: its fingerprint, its length and its kind."""
 
@@ -192,6 +207,10 @@ def _value(name: str | None = None, length: object = 0, *more: object) -> Damage
         _value(None, "12", "password"),
         _value(None, 12),
         _value("x", 12, "password"),
+        _value(None, 12.0, "password"),
+        _with(more=1),
+        _twice,
+        _with(key="AB " * 32),
     ],
 )
 def test_a_damaged_list_is_refused_whether_or_not_a_text_needs_it(

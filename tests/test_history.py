@@ -590,9 +590,11 @@ def test_a_draft_gives_way_only_to_its_own_finished_form(host: Host) -> None:
     host.say("t1", "half a sent", id=ids[0], role="assistant", streaming=1)
     host.say("t1", "another", id=ids[1], role="assistant")
     host.run()
-    host.say("t1", "a third", id=ids[2], role="assistant")
+    # It begins with the same words, and the draft is still there.
+    host.say("t1", "half a sent, a third", id=ids[2], role="assistant")
     host.run()
-    assert all(w in host.only() for w in ("half a sent", "another", "a third"))
+    for words in ("half a sent", "another", "half a sent, a third"):
+        assert f"\n{words}\n" in host.only()
     host.sql(
         "UPDATE orchestration_v2_projection_messages SET streaming=0,payload_json=? WHERE message_id=?",
         json.dumps({"text": "half a sentence"}),
