@@ -747,12 +747,12 @@ def _version(env: Env, work_id: str) -> int:
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["plain", "strict"])
-def test_a_hand_in_that_stops_after_changing_the_item_has_left_its_record(
+def test_a_hand_in_that_stops_has_changed_nothing_on_the_item(
     env: Env, strict: bool
 ) -> None:
     cfg, ws, _actor, _state_file = env
-    # A contract with an unproven criterion: the hand-in stops at it, after the check of the files it
-    # rests on has been noted on the item as evidence from a party the item did not know.
+    # A contract with an unproven criterion: the hand-in stops at it. The check of the files that it
+    # looked at was made by somebody the item does not know, and does not make them a party of it.
     work_id = _item(env, "prove")
     if not strict:
         # A plain hand-in makes no check of its own: it rests on one the caller ran before, on no item.
@@ -772,22 +772,8 @@ def test_a_hand_in_that_stops_after_changing_the_item_has_left_its_record(
     )
     assert stopped["ok"] is False
     assert _everything(env, work_id)[0]["status"] == "in_progress"
-    changed = _version(env, work_id) != before or _producers(env) != recorded
-    assert changed, "the case this test is for: the stopped hand-in changed the item"
-    assert _overrides(env, work_id) == _others("submit", override=True)
-
-    # The same stopped hand-in again changes nothing more, so it records nothing more.
-    work.submit_work(
-        cfg,
-        ws,
-        SOMEONE_ELSE,
-        work_id=work_id,
-        raw_paths=["note"],
-        strict=strict,
-        allow_cross_thread=True,
-        now=2100,
-    )
-    assert _overrides(env, work_id) == _others("submit", override=True)
+    assert (_version(env, work_id), _producers(env)) == (before, recorded)
+    assert _overrides(env, work_id) == []
 
 
 def test_one_check_leaves_one_record_whatever_it_attaches(
@@ -855,7 +841,6 @@ def test_a_hand_in_that_goes_through_leaves_one_record_not_two(env: Env) -> None
         now=2000,
     )
     assert handed["ok"] is True
-    # Its check of the files was noted in a write of its own, and the hand-in in another: one record.
     assert _producers(env) != recorded
     assert _overrides(env, work_id) == _others("submit", override=True)
 

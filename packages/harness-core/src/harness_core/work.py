@@ -1689,10 +1689,8 @@ def note_evidence_producer(
     source: Mapping[str, Any],
     *,
     role: str = "verifier",
-    on_change: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> None:
-    """Note the party behind a piece of evidence. ``on_change`` runs in the same write when the item changed,
-    so a caller that must leave a record of the change commits it with the change."""
+    """Note the party behind a piece of evidence that the item rests on."""
     with open_db(config, ws, write=True) as db:
         item = db.execute(
             "SELECT id FROM work_items WHERE id=? OR colophon_key=? LIMIT 1",
@@ -1706,8 +1704,6 @@ def note_evidence_producer(
                 "UPDATE work_items SET certified=0,version=version+1 WHERE id=?",
                 (item["id"],),
             )
-            if on_change is not None:
-                on_change(db, str(item["id"]))
 
 
 def producer_history(
@@ -2722,6 +2718,8 @@ def verify_work(
         fix_format=fix_format,
         use_cache=use_cache,
     )
+    if item is not None and rep["cached"]:
+        rep |= _own_run_first(config, ws, str(item["id"]), rep)
     auto_proof_attempts: list[dict[str, Any]] = []
     not_tested = ""
     model = _author_model()
@@ -2744,8 +2742,8 @@ def verify_work(
                 ),
             )
             _note_producer(conn, item["id"], "verifier", source=rep.get("receipt"))
-            # A run from the cache is somebody else's. Whoever asks for it gives the item
-            # its files all the same.
+            # A run from the cache can be somebody else's. Whoever asks for it gives the
+            # item its files all the same.
             _note_producer(
                 conn, item["id"], "verifier", actor=actor, model=model, seen_at=ts
             )
@@ -2842,6 +2840,47 @@ def verify_work(
         "verify": rep,
         "auto_proof_attempts": auto_proof_attempts,
         "not_tested": not_tested,
+    }
+
+
+def _own_run_first(
+    config: paths.HarnessPaths,
+    ws: Path,
+    work_id: str,
+    cached: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Instead of the run from the cache one of somebody with a hand in the item, where it counts as well.
+
+    A reviewer who runs the checks to see for themselves makes the newest run. If the
+    item came to rest on that one, they could not judge it any more.
+    """
+    found = cast(dict[str, Any], cached["receipt"])
+    hands = item_hands(config, ws, work_id)
+    if found["thread_id"] in hands:
+        return {}
+    named = ("repo", "tree_sha", "targets_hash", "files_digest", "policy_hash")
+    own = receipts.lookup_fresh_receipt(
+        config,
+        ws,
+        fingerprint=receipts.TreeFingerprint(
+            **{name: found[name] for name in named}, repo_trees={}
+        ),
+        require_tests=found["run_tests"],
+        allow_local_steps=False,
+        by=hands,
+    )
+    if own is None:
+        return {}
+    proof = proof_plan.recorded(own, cached["targets"])
+    if proof and proof["code"] and not (cached["verification_proof"] or proof)["code"]:
+        return {}
+    return {
+        "receipt": own,
+        "receipt_id": own["receipt_id"],
+        "steps": own["steps"],
+        "sensor_findings": own["sensor_findings"],
+        "flaky_warnings": own["flaky_warnings"],
+        "verification_proof": proof,
     }
 
 
@@ -3620,39 +3659,15 @@ def submit_work(
         use_receipt=True,
         now=ts,
     )
-    noted = False
-    if not lc["ok"]:
-        # Before anything else is written, so that a refusal always leaves its trace.
-        noted = _note_hand_in(config, ws, actor, str(item["id"]), lc, ts)
+    # Whoever made a run that is only looked at here has no hand in the item: the item
+    # rests on the runs that were attached to it.
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
-    recorded = False
-    unwritten: Exception | None = None
-
-    def changed_before_the_hand_in(conn: sqlite3.Connection, wid: str) -> None:
-        # A hand-in can stop below, after this note has changed the item: another thread's change is
-        # recorded here, in the note's own write, and the hand-in's own write does not record it twice.
-        nonlocal recorded
-        recorded = _record_other_thread(
-            conn, wid, actor, "submit", allow_cross_thread, ts
-        )
-
-    if rcpt and (not strict or lc["ok"]):
-        origin = receipts.get_receipt(config, ws, rcpt["receipt_id"])
-        if origin is None:
-            raise HarnessError("verification_receipt_invalid")
-        try:
-            note_evidence_producer(
-                config, ws, item["id"], origin, on_change=changed_before_the_hand_in
-            )
-        except (HarnessError, OSError, sqlite3.Error) as exc:
-            if not _may_not_write(exc):
-                raise
-            # A refusal is an answer that needs no right to write. Only going on does.
-            unwritten = exc
     if not lc["ok"]:
         return {
             "ok": False,
-            "hand_in_recorded": noted,
+            "hand_in_recorded": _note_hand_in(
+                config, ws, actor, str(item["id"]), lc, ts
+            ),
             "work_id": item["id"],
             "colophon_key": item["colophon_key"],
             "land_check": lc,
@@ -3661,12 +3676,6 @@ def submit_work(
             "consult_target": lc.get("consult_target"),
             "comment_posted": False,
         }
-    # The note above can have changed it. From here on nothing else may.
-    with open_db(config, ws, write=False) as conn:
-        assert conn is not None
-        item = _resolve_active_item(
-            conn, actor, str(item["id"]), allow_cross_thread=allow_cross_thread
-        )
 
     def unchanged(row: sqlite3.Row | None) -> None:
         """Refuse to send or store the hand-in of an item that is another one by now."""
@@ -3744,8 +3753,6 @@ def submit_work(
                 "comment_posted": False,
             }
 
-    if unwritten:
-        raise unwritten
     read_version = "SELECT version FROM work_items WHERE id = ?"
     with open_db(config, ws, write=False) as conn:
         assert conn is not None
@@ -3870,10 +3877,7 @@ def submit_work(
         _note_producer(
             conn, item["id"], "submitter", actor=actor, model=model, seen_at=ts
         )
-        if not recorded:
-            _record_other_thread(
-                conn, item["id"], actor, "submit", allow_cross_thread, ts
-            )
+        _record_other_thread(conn, item["id"], actor, "submit", allow_cross_thread, ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (

@@ -154,7 +154,7 @@ def test_a_refused_hand_in_leaves_a_row_and_changes_nothing_else(env: Env) -> No
     assert work_id not in json.dumps(carried) and "note" not in json.dumps(carried)
 
 
-def test_the_row_comes_before_everything_else_of_a_refusal(
+def test_a_refusal_leaves_its_row_and_nothing_else(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg, ws, *_ = env
@@ -166,16 +166,13 @@ def test_the_row_comes_before_everything_else_of_a_refusal(
         return checked(*args, **kwargs) | {"ok": False, "steps": [FAILED]}
 
     monkeypatch.setattr(radar, "land_check", fails)
-    order: list[str] = []
-    noted = work.note_evidence_producer
-
-    def later(*args: Any, **kwargs: Any) -> None:
-        order.append(_everything(env, work_id)[2][-1])
-        noted(*args, **kwargs)
-
-    monkeypatch.setattr(work, "note_evidence_producer", later)
+    (item, contracts, events, *sent), parties = (
+        _everything(env, work_id),
+        _producers(env),
+    )
     assert _submit(env, work_id)["ok"] is False
-    assert order == ["attempt"]
+    left = (item, contracts, [*events, "attempt"], *sent)
+    assert (_everything(env, work_id), _producers(env)) == (left, parties)
     assert _attempts(env, work_id)[0]["outcome"] == "returned"
 
 

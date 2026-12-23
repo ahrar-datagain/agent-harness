@@ -2726,8 +2726,6 @@ def land_branch(
                 )
             missing_tests_error = verification_proof["message"]
 
-    if work_id.strip() and cached_receipt:
-        work.note_evidence_producer(config, ws, work_id.strip(), cached_receipt)
     review_policy = consult.load_policy(ws)
     high_risk = consult.match_high_risk_paths(changed_files, review_policy)
     prefixed_changed = (

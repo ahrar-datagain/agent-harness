@@ -3323,6 +3323,81 @@ def test_an_item_the_installed_build_made_keeps_its_owner_when_it_is_taken_over(
 RUNNER = radar.Actor("runner", "claude", True)
 
 
+@pytest.mark.parametrize("then", ["hand_in", "verify"])
+def test_a_reviewer_who_runs_the_checks_has_no_hand_in_the_item(
+    cfg: paths.HarnessPaths, group: Path, then: str
+) -> None:
+    wid = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, wid)
+    now = int(time.time())
+    _review(cfg, group, TARGET, now)
+    before = work.item_hands(cfg, group, wid)
+    # `harness verify --work <ID> --no-cache`, to see for themselves. It is the newest run now.
+    own = work.files_to_run(cfg, group, EVALUATOR, wid)
+    seen = verify.verify_changed(
+        cfg, group, EVALUATOR, own, use_cache=False, retry_flaky=False
+    )
+    assert seen["ok"] and not seen["cached"]
+    if then == "hand_in":
+        assert work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)["ok"]
+    else:
+        checked = work.verify_work(cfg, group, WRITER, work_id=wid)
+        assert checked["verify"]["cached"]
+        assert checked["verify"]["receipt_id"] != seen["receipt_id"]
+    assert work.item_hands(cfg, group, wid) == before
+    assert _state(_decide(cfg, group, wid, now + 5)) == "certified"
+
+
+def test_a_run_of_somebody_else_is_taken_where_the_items_own_does_not_count(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, wid)
+    verify.verify_changed(cfg, group, RUNNER, TARGET, use_cache=False)
+    # The item's own run is followed by a failure, and that by the run of somebody else.
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET ok=0 WHERE rowid=(SELECT MAX(rowid) FROM receipts)"
+        )
+    ran = verify.verify_changed(cfg, group, RUNNER, TARGET, use_cache=False)
+    checked = work.verify_work(cfg, group, WRITER, work_id=wid)
+    assert checked["verify"]["receipt_id"] == ran["receipt_id"]
+    # The item rests on it now, so whoever made it is no judge of the item.
+    assert "runner" in work.item_hands(cfg, group, wid)
+
+
+def test_a_landing_that_only_looks_changes_nothing_on_the_item(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    (api / ".harness.toml").write_text(
+        (group / ".harness.toml").read_text().replace("api/", "")
+    )
+    _git(api, "add", "--", ".harness.toml")
+    _git(api, "commit", "-qm", "settings")
+    _git(api, "remote", "add", "origin", str(group / "never"))
+    _git(api, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(api, "branch", "-q", "--set-upstream-to=origin/main", "main")
+    _git(api, "checkout", "-qb", "topic")
+    (api / "a.txt").write_text("changed")
+    _git(api, "commit", "-qam", "changed")
+    wid = _item_of(cfg, api, ["a.txt"])
+    _checked(cfg, api, wid)
+    verify.verify_changed(cfg, api, EVALUATOR, ["a.txt"], use_cache=False)
+    _git(api, "checkout", "-q", "main")
+
+    def item() -> tuple[int, frozenset[str]]:
+        spec = work.get_contract_spec(cfg, api, WRITER, work_id=wid)
+        return spec["item"]["version"], work.item_hands(cfg, api, wid)
+
+    before = item()
+    looked = land.land_branch(
+        cfg, api, LEAD, "topic", apply=False, run_tests=True, work_id=wid
+    )
+    assert looked["ok"], looked
+    assert item() == before
+
+
 @pytest.mark.parametrize("kind", ["receipt", "walkthrough"])
 def test_whoever_made_evidence_on_an_older_build_has_a_hand_in_the_item(
     cfg: paths.HarnessPaths, group: Path, kind: str

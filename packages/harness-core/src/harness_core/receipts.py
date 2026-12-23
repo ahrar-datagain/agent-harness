@@ -1587,12 +1587,15 @@ def lookup_fresh_receipt(
     require_tests: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
+    by: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """Return the latest receipt for this exact fingerprint iff it is fresh, passing, and satisfies `require_tests`.
 
     Always selects the latest attempt across ALL modes first (never filtering on `ok = 1` or `run_tests = 1`
     in SQL) so a newer failure — even from a `--no-tests` run — strictly invalidates any earlier passing receipt.
     Local steps can answer what ran in this checkout. They cannot establish proof of the tree.
+    `by` asks for the latest one that a thread with one of these IDs made. A failure of
+    anybody after it still counts.
     """
     ts = int(time.time()) if now is None else now
     cutoff = ts - max(0, max_age_s)
@@ -1607,6 +1610,7 @@ def lookup_fresh_receipt(
                      AND targets_hash = ?
                      AND files_digest = ?
                      AND policy_hash = ?
+                     AND (NOT ? OR thread_id IN (SELECT value FROM json_each(?)))
                    ORDER BY created_at DESC, rowid DESC
                    LIMIT 1""",
                 (
@@ -1615,6 +1619,8 @@ def lookup_fresh_receipt(
                     fingerprint.targets_hash,
                     fingerprint.files_digest,
                     fingerprint.policy_hash,
+                    bool(by),
+                    json.dumps(sorted(by)),
                 ),
             ).fetchone()
             if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:

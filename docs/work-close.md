@@ -232,8 +232,12 @@ which item it is for, so it does not act on another open item of the same caller
 There are two levels, and every check uses the same one read of the item to decide them.
 
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
-  owner, whoever wrote a contract for it, checked it (also where the run came from the cache),
-  recorded proof for it or handed it in. Only such a thread can waive a criterion or approve a weaker
+  owner, whoever wrote a contract for it, asked for `harness work verify` (also where the run came
+  from the cache), recorded proof for it, made a run it rests on, or handed it in. **Whoever only ran the
+  checks has none**: `harness verify --work <ID> --no-cache` is there for a reviewer to see for
+  themselves. A hand-in and a landing look at such a run and record nobody for it, and `harness work
+  verify` attaches the item's own run before somebody else's, where both count. Only a thread
+  without a hand can waive a criterion or approve a weaker
   contract. A waiver keeps every ID its approver was known by, and stops counting once one of them
   has a hand in the item. Whether that is so could not be told of an ID that cannot be read, so nobody
   with such an ID asks for a review (`work_caller_unidentified`) or passes one
