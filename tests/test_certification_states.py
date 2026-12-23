@@ -5219,6 +5219,37 @@ def test_a_close_is_written_only_for_what_it_was_judged_by(
     assert basis["evaluation"]["id"]
 
 
+def test_a_close_is_undone_where_its_landing_says_last_of_all_that_it_does_not_hold(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, wid)
+    radar.claim_paths(cfg, group, WRITER, TARGET)
+
+    def close(says: str) -> dict[str, Any]:
+        def still() -> str:
+            # Nobody else sees the close yet, and nobody can write in between.
+            assert item() == before
+            return says
+
+        return work.land_work(
+            cfg, group, WRITER, work_id=wid, landed_sha=_head(group), still=still
+        )
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    before = item()
+    with pytest.raises(work.LocalRefusal) as refused:
+        close("The root has left it.")
+    assert refused.value.code == "root_left_landing"
+    assert refused.value.said == "The root has left it."
+    assert item() == before
+    held, _ = radar.active_claims(cfg, group)
+    assert {claim.path for claim in held} == set(TARGET)
+    assert close("")["ok"]
+
+
 @pytest.mark.parametrize("judged", [False, True], ids=["no_contract", "contract"])
 def test_a_hand_in_is_written_only_for_the_item_it_was_judged_as(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch, judged: bool

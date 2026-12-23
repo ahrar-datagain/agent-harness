@@ -4332,6 +4332,7 @@ def land_work(
     allow_cross_thread: bool = False,
     target_status: str = "landed",
     on_screen: bool = False,
+    still: Callable[[], str] | None = None,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -4340,7 +4341,8 @@ def land_work(
 
     `landed_repo` is the repository the commit landed in, from a caller that landed it.
     Where it is None the commit is looked for by its ID. `on_screen` is handed to the decision
-    as it is: see `FOR_THE_SCREEN`.
+    as it is: see `FOR_THE_SCREEN`. `still` is asked last of all, inside the write and before
+    anybody can see it: why the landing this close is for does not hold any more, or nothing.
     """
     from harness_core import ui_proof
 
@@ -4686,6 +4688,11 @@ def land_work(
                 ts,
             ),
         ).lastrowid
+        if still is not None and (left := still()):
+            # What was written above goes with it.
+            raise LocalRefusal(
+                "root_left_landing", left, detail={"work_id": str(item["id"])}
+            )
 
     if send_now:
         try:
