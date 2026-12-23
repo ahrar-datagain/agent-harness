@@ -18,6 +18,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -952,30 +953,73 @@ def view_issue(
     return cast(dict[str, Any], raw) if isinstance(raw, dict) else None
 
 
-def other_change(ticket: str, version: int, move: str, binary: str) -> bool:
-    """Only the very next version can disprove a move bound to this version."""
-    reply = _run_colophon(
-        ["issue", "history", ticket, "--json", "--limit", "200"], binary=binary
-    )
+def ticket_time(value: str) -> float:
+    at = datetime.fromisoformat(value)
+    if at.tzinfo is None:
+        raise ValueError("missing timestamp offset")
+    return at.timestamp()
+
+
+def late_move_obstacle(
+    ticket: str,
+    binary: str,
+    destination: str,
+    live: int,
+    previous: int,
+    since: int,
+    attempted: str,
+) -> str:
+    """A late close never undoes a move that somebody made after it.
+
+    Require every version back to the original request, or the close time if
+    unversioned. The CLI exposes only the newest page, with no next cursor.
+    """
+    unknown = "ticket history is incomplete or unreadable"
+    if type(live) is not int or live < 1 or live < previous:
+        return unknown
+    if live == previous or live == 1:
+        return ""
     try:
-        history: list[dict[str, Any]] = json.loads(reply.stdout)
-        row = next(r for r in history if r["version"] == version + 1)
+        reply = _run_colophon(
+            ["issue", "history", ticket, "--json", "--limit", "200"], binary=binary
+        )
         if reply.returncode:
-            return False
-        if row["kind"] == "transitioned":
-            moved = row["changes"]["transition"]["to"]
-            return isinstance(moved, str) and bool(moved) and moved != move
-        return row["kind"] in {
-            "commented",
-            "updated",
-            "comment_deleted",
-            "comment_edited",
-            "ranked",
-            "watched",
-            "unwatched",
-        }
-    except ValueError, KeyError, TypeError, StopIteration:
-        return False
+            return unknown
+        history: list[dict[str, Any]] = json.loads(reply.stdout)
+        for row in history:
+            if type(row["version"]) is not int or row["version"] != live:
+                return unknown
+            if not previous and ticket_time(row["at"]) < since:
+                return ""
+            kind = row["kind"]
+            if kind == "transitioned":
+                change = row["changes"]
+                before, after = change["status"]["from"], change["status"]["to"]
+                move = change["transition"]["to"]
+                if not all(isinstance(s, str) and s for s in (before, after, move)):
+                    return unknown
+                if before == destination:
+                    return "ticket was reopened after this close"
+                if attempted and live == previous + 1 and move == attempted:
+                    return "the original move may already have arrived"
+            elif kind not in {
+                "commented",
+                "comment_deleted",
+                "comment_edited",
+                "updated",
+                "ranked",
+                "watched",
+                "unwatched",
+                "linked",
+                "unlinked",
+            }:
+                return unknown
+            live -= 1
+            if live == max(previous, 1):
+                return ""
+    except HarnessError, ValueError, KeyError, TypeError, OverflowError, OSError:
+        return unknown
+    return unknown
 
 
 def _parse_json_or_key(text: str) -> dict[str, Any]:
@@ -1112,7 +1156,7 @@ def _write_answer(
                 raise HarnessError("colophon_answer_unknown") from None
             if not issue:
                 raise HarnessError("colophon_answer_unknown")
-            if any(
+            if re.search(r"\n\nRef [a-f0-9]{12}\Z", text) and any(
                 c.get("body") == text
                 for c in issue.get("comments", {}).get("items", [])
             ):
