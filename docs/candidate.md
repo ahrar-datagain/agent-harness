@@ -8,11 +8,12 @@ a test. Keep the existing review, leak, test and publication gates.
 ## For a writer
 
 Run `harness candidate status`. Start a **new unit** from the exact **Build on**
-commit for your repository. For a fix to a unit already accepted, append it to
-that unit’s own branch. Rebasing it onto the latest Build on tip can bring
-later units into the earlier one. Status also lists the owners, review holds,
-reasons, generation and a separate **Release** commit. An ordinary review
-hold keeps the unit on Build on.
+commit for your repository. For an ordinary fix, append it to the unit’s own
+branch. If the published line conflicts with it, follow the rebase advice
+below. Rebasing onto the latest Build on tip can bring later units into the
+earlier one. Status also lists the owners, review holds, reasons, generation
+and a separate **Release** commit. An ordinary review hold keeps the unit
+on Build on.
 
 Run `harness candidate preview tax --source HEAD` to try your committed tip.
 Uncommitted edits stay outside the preview. It uses disposable Git objects.
@@ -45,15 +46,21 @@ harness candidate withdraw mapping
   source that needs migration re-chaining requires `--rechain-migrations`.
 * Acceptance lists the commits taken in. It starts after the last commit that
   belongs to another earlier unit, even if a later amendment replaced it. The
-  record remembers those IDs without keeping old Git objects alive. A fix that
-  takes the first part of a later branch names the previous owner. Taking the
-  entire later unit is refused with a rebase command and a withdrawal option.
+  record remembers those IDs while the unit is active in that repository.
+  A fix can take a leading commit from a later branch, even after a rebase.
+  It names the previous owner. If that commit ever ended the later unit,
+  acceptance stops and offers a rebase or withdrawal. If an older record
+  cannot establish that distinction, check with both writers before changing
+  either branch. The command withholds those remedies.
   If a change arrives on the published line under a different ID, status says when the
   member adds nothing. Withdraw it after checking the published result.
 * A hold keeps the unit on Build on and excludes it from Release. Units that
   cannot replay without it get a “needs” hold. Include retries them and keeps
-  any independent hold. Withdrawal removes only the named member. A dependent
-  that cannot replay stays listed with its sources pinned, off both lines.
+  any independent hold. Withdrawal ends the named unit’s ownership of all
+  its commits. A new hand-in can bring them back under any name. Check the
+  list of commits printed by accept, especially after withdrawing another unit.
+  Existing dependants keep their pinned parents. A dependent that cannot
+  replay stays listed off both lines, even if the published line moves again.
   Refresh retries it against the current base. A corrected hand-in can also
   free it. Holds apply across every repository of the unit.
 * Every command accepts `--workspace DIR` and `--json`. In a folder of
@@ -80,12 +87,17 @@ permission to remove branches, clean up a checkout or finish a local landing.
 
 Refresh records published commits first, then rebuilds the remaining units.
 Where a unit now conflicts, it stays listed with the reason and is set aside
-on both lines. Other units can still go ahead. Fix the source and run
-`accept ... --again` with the current generation. A fresh hand-in of a
+on both lines. Other units can still go ahead. For a conflict with the
+published base, run the displayed `git rebase` command on the writer’s
+branch in the named repository. Resolve the conflicts, finish the rebase
+and run `accept ... --again` with the current generation. A fresh hand-in of a
 withdrawn unit goes before its waiting dependants so they can be retried.
 A stale generation cannot overwrite a newer record.
 
-The canonical workspace work database owns one candidate row. Private refs
+The canonical workspace work database owns one candidate row. Version 4
+retains old commit boundaries for active units without keeping old Git objects
+alive. Reading an older row leaves it intact. The next change writes version 4,
+which older builds refuse. Use one harness version across hand-ins. Private refs
 under `refs/harness/candidates/` retain its objects. The writer creates the
 new refs, switches the row conditionally and retires other generations. The
 lock ends with the process. After interruption, status reads the last valid

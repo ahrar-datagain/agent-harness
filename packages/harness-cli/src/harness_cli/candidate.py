@@ -110,9 +110,15 @@ def _render(result: dict[str, Any]) -> str:
             for name, source in m["sources"].items():
                 lines.append(f"  {name} · " + " ".join(source["commits"]))
         if m["blocked"]:
-            lines.append(
-                "  Set aside on both lines. Correct the source and accept it again."
-            )
+            if key := m["clash_repo"]:
+                lines.append(
+                    f"  Set aside on both lines. In {key} run `git rebase {result['base'][key]}` "
+                    "on the writer's branch, resolve the conflict and accept it again."
+                )
+            else:
+                lines.append(
+                    "  Set aside on both lines. Correct the source and accept it again."
+                )
     for commit, owner in result.get("reassigned", {}).items():
         lines.append(f"  {commit} · until now with {owner}")
     for label, group in checks.items():
