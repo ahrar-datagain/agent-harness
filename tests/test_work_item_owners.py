@@ -1291,6 +1291,7 @@ def test_the_refusal_prints_the_command_with_the_override(
     action: str,
 ) -> None:
     _cfg, ws, _actor, _state_file = env
+    monkeypatch.chdir(ws)
     work_id = _start(env, waiting=action == "start")
     monkeypatch.setenv("T3CODE_THREAD_ID", "someone-else")
     typed = {
@@ -1448,12 +1449,14 @@ def _ways_on(work_id: str, key: str, state: str) -> list[str]:
 @pytest.mark.parametrize("action", ["submit", "verify"])
 def test_the_refusal_at_a_closed_item_says_the_ways_on_that_are_true_for_it(
     env: Env,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     action: str,
     state: str,
     as_json: bool,
 ) -> None:
     _cfg, ws, _actor, _state_file = env
+    monkeypatch.chdir(ws)
     work_id, key = _closed_item(env, state)
     assert bool(key) is state.startswith("with_a_ticket")
     capsys.readouterr()

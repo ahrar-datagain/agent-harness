@@ -3730,9 +3730,6 @@ def remember_integrated(
     binding: work_scope.Scope = {}
     work_scope.add_source(binding, repo, checkout, branch, commit)
     wid = decision["work_id"]
-    again = Close(
-        "land", wid, landed_sha=commit, landed_repo=repo, allow_cross_thread=True
-    ).command()
     with open_db(config, ws, write=True) as conn:
         row = conn.execute(
             "SELECT status, version, scope_json FROM work_items WHERE id=?", (wid,)
@@ -3742,7 +3739,7 @@ def remember_integrated(
         if row["status"] in _TERMINAL_STATUSES:
             return False
         if row["version"] != decision["item_version"]:
-            raise _changed_meanwhile(wid, again)
+            raise HarnessError("work_item_changed", detail={"work_id": wid})
         scope = work_scope.extend(row["scope_json"], binding)
         if scope != row["scope_json"]:
             updated = conn.execute(
@@ -3750,7 +3747,7 @@ def remember_integrated(
                 (scope, wid, row["version"]),
             )
             if not updated.rowcount:
-                raise _changed_meanwhile(wid, again)
+                raise HarnessError("work_item_changed", detail={"work_id": wid})
         return True
 
 
@@ -3846,7 +3843,6 @@ class Close:
     unverified_close: bool = False
     unverified_reason: str = ""
     allow_cross_thread: bool = False
-    workspace: str = ""
 
     def command(self) -> str:
         """The command that asks for this close. Whatever was typed is one word of it."""

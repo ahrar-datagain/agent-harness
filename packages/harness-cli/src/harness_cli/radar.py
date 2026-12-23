@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Sequence
+import re
+import shlex
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
 from harness_core.guard import settings
@@ -24,6 +26,54 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
     if explicit is not None:
         return explicit.resolve()
     return radar.resolve_workspace(config=config)
+
+
+# A command of ours in a line, up to where its own words begin. The proof check ends a
+# sentence with its command and puts no quotes around it.
+_NAMED: Final = re.compile(
+    r"(`harness (?:work|verify|land|consult|ui)|\b[Rr]un harness verify)(?= )"
+    r"(?![^`]*--workspace)"
+)
+# A command on its own. A note in it can hold anything, a quote too.
+_ALONE: Final = re.compile(
+    r"\A(harness (?:work|verify|land|consult|ui))(?= )(?!.*--workspace)", re.DOTALL
+)
+# The members of a result whose text this program wrote. Titles, notes, a reviewer's
+# words and what a test printed are somebody else's, and stay as they are.
+_OUR_LINES: Final = frozenset(
+    {
+        *("reasons", "message", "hint", "fix", "warnings", "elsewhere", "not_closed"),
+        *("command", "commands", "next", "next_command", "not_tested"),
+        *("deployment_pending", "not_judged_here", "gaps"),
+    }
+)
+
+
+def typed_here[T](value: T, ws: Path, config: paths.HarnessPaths) -> T:
+    """A line or a result as it is printed: each command in it is for this workspace.
+
+    What is stored names no folder, so a line has none. The person who reads it can have
+    asked about another workspace than the one they are in, and there the command would
+    act on theirs. Every command that prints such lines passes them through here.
+    """
+    if radar.resolve_workspace(config=config) == ws:
+        return value
+    option = shlex.quote(f"--workspace={ws}")
+
+    def said(part: Any, ours: bool) -> Any:
+        if isinstance(part, str):
+            if not ours:
+                return part
+            command = _ALONE if part.startswith("harness ") else _NAMED
+            return command.sub(lambda m: f"{m[1]} {option}", part)
+        if isinstance(part, Mapping):
+            rows = cast(Mapping[str, Any], part)
+            return {name: said(row, name in _OUR_LINES) for name, row in rows.items()}
+        if isinstance(part, list | tuple):
+            return [said(row, ours) for row in cast(Sequence[Any], part)]
+        return part
+
+    return cast(T, said(value, True))
 
 
 def run_radar(argv: Sequence[str]) -> int:

@@ -186,6 +186,8 @@ which item it is for, so it does not act on another open item of the same caller
   it could release claims the first one kept, or ask for no evaluator. A `--note` or `--reason` that was
   given is named without its text (`--note ...`). A close by a commit that is still to be made leaves the
   expected revisions open (`--expected-frontend-sha <revision>`).
+- Where the person asked about another workspace than the one they are in, each command is printed with
+  `--workspace=<folder>`. A reason that is stored has no folder in it.
 - A close by commit judges that commit, whatever is checked out. A new run sees only what is checked
   out, so the line for one names the commit to have there first.
 - Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where

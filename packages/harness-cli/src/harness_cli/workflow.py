@@ -996,7 +996,6 @@ def _close_after_apply(
         # Another repository of the item can have the same commit.
         landed_repo=report["repo"],
         allow_cross_thread=True,
-        workspace=str(ws),
         **asked,
     ).command()
 
@@ -1494,6 +1493,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 attempt = attempts[-1] if attempts else None
                 _print_interrupted(ws, opts, args_list, said, attempt)
         raise
+    report = radar_cli.typed_here(report, ws, config)
     if "source" not in report:
         if opts.json:
             print(json.dumps(report))
@@ -1761,9 +1761,11 @@ def _close_there(
     sha = str(getattr(opts, "landed_sha", "")) or main.get("commit", "")
     options = {field.name for field in dataclasses.fields(work.Close)}
     typed: dict[str, Any] = {k: v for k, v in vars(opts).items() if k in options}
-    typed |= {"landed_sha": sha, "work_id": work_id, "workspace": main["path"]}
+    typed |= {"landed_sha": sha, "work_id": work_id}
     typed["action"] = "land" if sha else action
-    return work.Close(**typed).command()
+    return (
+        f"{work.Close(**typed).command()} {shlex.quote('--workspace=' + main['path'])}"
+    )
 
 
 def _refusal_object(code: str, hint: str, **commands: object) -> str:
@@ -1776,6 +1778,11 @@ def _refusal_object(code: str, hint: str, **commands: object) -> str:
 def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     """`harness work`. A refusal because the item is another thread's, or is closed, says how to go on."""
     parsed: dict[str, Any] = {}
+
+    def here[T](said: T) -> T:
+        ws = cast(Path | None, parsed.get("workspace"))
+        return said if ws is None else radar_cli.typed_here(said, ws, paths.resolve())
+
     try:
         return _run_work(scan, argv, parsed)
     except HarnessError as exc:
@@ -1783,6 +1790,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         action, as_json = str(parsed.get("action", "")), bool(parsed.get("json"))
         if exc.code == "work_item_closed":
             closed, ways = _closed_item_ways(exc)
+            ways = [(how, here(run)) for how, run in ways]
             if as_json:
                 said = " ".join([closed, *(f"{how}: `{run}`." for how, run in ways)])
                 print(
@@ -1796,7 +1804,9 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     print(f"  {how}:")
                     print(f"    {run}")
         elif exc.code == "work_item_thread_mismatch":
-            command = _override_command(action, str(exc.detail.get("work_id", "")))
+            command = here(
+                _override_command(action, str(exc.detail.get("work_id", "")))
+            )
             hint = (
                 "This work item belongs to another thread. To act on it on purpose, "
                 "run the same command with --allow-cross-thread."
@@ -1810,7 +1820,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     print("  Keep the other options of the command you ran.")
         elif isinstance(exc, work.LocalRefusal):
             # Its sentence can name paths of this checkout: it is printed, never recorded.
-            print(_refusal_object(exc.code, exc.said) if as_json else exc.said)
+            told = here(exc.said)
+            print(_refusal_object(exc.code, told) if as_json else told)
         raise
 
 
@@ -2251,7 +2262,7 @@ def _run_work(
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
     actor = radar.current_actor()
     action = opts.action or "status"
-    parsed.update(action=action, json=as_json)
+    parsed.update(action=action, json=as_json, workspace=ws)
     if action in ("submit", "land", "done"):
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"
@@ -2477,6 +2488,7 @@ def _run_work(
             allow_cross_thread=opts.allow_cross_thread,
         )
         watchdog.command_result(config, ws, actor, "work " + action, res)
+        res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2717,6 +2729,7 @@ def _run_work(
             include_remote_specs=opts.remote_specs,
             full=opts.full,
         )
+        ctx = radar_cli.typed_here(ctx, ws, config)
         if as_json:
             print(json.dumps(ctx, indent=2))
         else:
@@ -2816,6 +2829,7 @@ def _run_work(
         )
         if not opts.strict or res["ok"]:
             watchdog.command_result(config, ws, actor, "work " + action, res)
+        res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2899,6 +2913,7 @@ def _run_work(
         main = cast(dict[str, str], decided.get("main_folder") or {})
         if main:
             res["next_command"] = _close_there(opts, action, str(res["work_id"]), main)
+        res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
         else:

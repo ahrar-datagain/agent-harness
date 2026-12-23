@@ -550,6 +550,7 @@ def test_an_item_that_names_no_files_is_covered_by_no_review(
 
 def _at_the_command_line(monkeypatch: pytest.MonkeyPatch, group: Path) -> list[str]:
     """The writer's own terminal in this workspace. No ticket program can be reached from it."""
+    monkeypatch.chdir(group)
     monkeypatch.setenv("HOME", str(group.parent))
     monkeypatch.setenv("XDG_STATE_HOME", str(group.parent / "state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(group.parent / "config"))
@@ -1107,7 +1108,7 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     walk = shlex.join(["harness", "ui", "walkthrough", "--work", wid, *here])
     close = shlex.join(
         ["harness", "work", "land", wid, f"--sha={landed}", "--repo=api"]
-        + ["--allow-cross-thread", f"--workspace={group}"]
+        + ["--allow-cross-thread"]
     )
     assert landed != line and said[:4] == [
         f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api.",
@@ -1418,6 +1419,7 @@ def test_the_close_prints_the_state_and_what_is_missing(
     capsys: pytest.CaptureFixture[str],
     state: str,
 ) -> None:
+    monkeypatch.chdir(group)
     monkeypatch.setenv("HOME", str(group.parent))
     monkeypatch.setenv("XDG_STATE_HOME", str(group.parent / "state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(group.parent / "config"))
@@ -5186,6 +5188,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
         work.land_work(cfg, root, WRITER, work_id=pair, landed_sha=commit, now=1007)
     assert unclear.value.code == "ambiguous_landed_sha"
     # At the command line each refusal says what to do, and that is a command it takes.
+    monkeypatch.chdir(root)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
@@ -6501,7 +6504,6 @@ class _Person:
         # Every line whose commands were all run, in every workspace.
         self.followed = followed
         self.runs = 0
-        patch.chdir(ws)
         _at_the_command_line(patch, ws)
         # As a session of that host has it.
         patch.setenv("CODEX_SESSION_ID", "a-session")
@@ -7190,6 +7192,46 @@ def test_an_item_of_a_thousand_files_is_named_in_a_command_and_its_files_are_not
     # The review it asks for is given all of them as well.
     ask = _one(said, "  - evaluation_missing:")
     assert ask.endswith(f"`harness consult --work-id {wid}`.")
+
+
+def test_a_command_printed_for_another_workspace_than_the_readers_names_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    _own_workspace(tmp_path / "theirs")
+    monkeypatch.chdir(tmp_path / "theirs")
+    here = f"--workspace={group}"
+
+    def named(line: str) -> str:
+        said = re.findall(r"`(harness [^`]+)`", line)
+        said += re.findall(r"^    (harness .+)$|\b[Rr]un (harness [^`]+?)\. ", line)
+        assert said and all(here in str(command) for command in said), line
+        return line
+
+    wid = me.item(PAIR)
+    said = me.types(0, "work", "verify", wid, "--no-cache", "--files=api/a.txt", here)
+    me.follow(named(_one(said, "files_not_tested")), wid)
+    # A refusal, and the page about the item that shows the same reasons.
+    note = group / "api/note.txt"
+    note.write_text("theirs\n")
+    said = me.types(3, "work", "done", wid, "--keep-resources", here)
+    line = _one(said, "Commit your own paths")
+    note.unlink()
+    me.follow(named(line), wid, commit=_head(group))
+    said = me.types(0, "work", "context", "--work", wid, here)
+    named(_one(said, "harness consult", " --work-id"))
+    # What a closed item says in place of the command it does not take.
+    said = me.types(1, "work", "verify", wid, here)
+    assert [named(line) for line in said if "harness " in line]
+    # Read in that workspace, the same line has no need of it. It is stored without.
+    monkeypatch.chdir(group)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    assert "harness consult --work-id" in "\n".join(said)
+    assert "--workspace" not in "\n".join(said)
 
 
 def test_a_run_of_an_item_is_of_every_file_it_names_or_says_what_is_missing(
