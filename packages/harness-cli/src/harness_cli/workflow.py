@@ -1077,18 +1077,25 @@ def _close_after_apply(
                 "Check the item and repeat",
             )
     if not report["ok"]:
+        # A direct close would not look at what is left here. The landing does, and closes.
+        close = repeat
         return not_closed(
             "landing_not_finished",
             [f"the landing is not finished. {report['apply_error']}"],
             "When that is settled, close it:",
         )
-    if left := land.left_since(report):
+
+    def has_left(why: str) -> dict[str, Any]:
+        nonlocal close
         close = repeat
         return not_closed(
             "root_left_landing",
-            [f"the root was read once more before the close. {left}"],
+            [f"the root was read once more before the close. {why}"],
             "When the root holds it again, run",
         )
+
+    if left := land.left_since(report):
+        return has_left(left)
     stated = cast(dict[str, Any], judged.get("certification") or {})
     waits = [r for r in stated.get("reasons", ()) if r.startswith("deployment_pending")]
     if waits:
@@ -1129,6 +1136,7 @@ def _close_after_apply(
             landed_sha=report["landed_sha"],
             landed_repo=report["repo"],
             allow_cross_thread=True,
+            still=lambda: land.left_since(report, waiting=True),
             ruleset=ruleset,
             **asked,
         )
@@ -1140,6 +1148,8 @@ def _close_after_apply(
             "When that is settled, close it:",
         )
     except Exception as exc:
+        if isinstance(exc, work.LocalRefusal) and exc.code == "root_left_landing":
+            return has_left(exc.said)
         return not_closed(
             exc.code if isinstance(exc, HarnessError) else "internal_error",
             [

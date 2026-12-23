@@ -8,7 +8,7 @@ import json
 import os
 import shlex
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -374,6 +374,40 @@ def test_no_question_to_git_is_asked_without_the_offline_environment() -> None:
                 if not any(word.arg == "env" for word in node.keywords):
                     forgotten.append(f"{path.relative_to(core)}:{node.lineno}")
     assert asked > 20 and not forgotten
+
+
+def test_every_comparison_says_what_it_does_with_submodules() -> None:
+    """Without it a setting of the clone decides what a gate gets to see."""
+    core = Path(land.__file__).parent
+    compares = {"diff", "diff-tree", "diff-index", "diff-files", "--porcelain=v1"}
+    asks = ("run", "Popen", "read", "git", "_git", "_run_git")
+
+    def words(node: ast.AST) -> Iterator[str]:
+        """What is written in this call itself, and not in one that is inside it."""
+        for part in ast.iter_child_nodes(node):
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                yield part.value
+            elif isinstance(part, ast.Name) and part.id in ("_RAW", "_EVERY"):
+                yield part.id
+            elif not isinstance(part, ast.Call):
+                yield from words(part)
+
+    asked = 0
+    silent: list[str] = []
+    for path in sorted(core.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            name = ast.unparse(node.func).rpartition(".")[2]
+            said = set(words(node))
+            if name not in asks or not compares & said or "worktree" in said:
+                continue
+            asked += 1
+            if not any(
+                x in ("_RAW", "_EVERY") or "ignore-submodules" in x for x in said
+            ):
+                silent.append(f"{path.relative_to(core)}:{node.lineno}")
+    assert asked > 10 and not silent
 
 
 def test_content_that_is_lost_stops_a_landing_and_is_no_secret(
