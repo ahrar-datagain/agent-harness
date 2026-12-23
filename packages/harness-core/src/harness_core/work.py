@@ -884,13 +884,13 @@ _CALLER_OWNS: Final = _CALLER_IS_RECORDED_OWNER.format(still=" AND p.displaced_a
 _CALLER_OWNS_UNMARKED: Final = _CALLER_IS_RECORDED_OWNER.format(still="")
 
 
-def _usable_id(text: str) -> str:
+def usable_id(text: str) -> str:
     """A thread ID in the form every comparison in this module reads, or empty when it cannot be one.
 
     Padding is not part of an ID. What is left has to be something a person can read and tell apart: an ID
     that holds a control or format character (a null, a bell, a zero-width space, a byte-order mark) can
     pass for another ID, or for none, wherever it is shown. This is the one place that decides, for every
-    command that acts on an item as its caller: each reads the caller through `_identified`, `_as_read` or
+    command that acts on an item as its caller: each reads the caller through `identified`, `_as_read` or
     `_ids_of`, and none strips or tests an ID itself.
     """
     clean = text.strip()
@@ -901,9 +901,9 @@ def _as_read(actor: radar.Actor) -> radar.Actor:
     """The caller with each of its IDs in the usable form. Its thread ID is empty when it has none."""
     seen = actor.observed
     if seen is not None:
-        seen = frozenset(one for one in map(_usable_id, seen) if one)
+        seen = frozenset(one for one in map(usable_id, seen) if one)
     return dataclasses.replace(
-        actor, thread_id=_usable_id(actor.thread_id), observed=seen
+        actor, thread_id=usable_id(actor.thread_id), observed=seen
     )
 
 
@@ -912,7 +912,7 @@ def _ids_of(actor: radar.Actor) -> frozenset[str]:
     caller = _as_read(actor)
     if not caller.thread_id:
         return frozenset()
-    return frozenset(one for one in map(_usable_id, radar.actor_ids(caller)) if one)
+    return frozenset(one for one in map(usable_id, radar.actor_ids(caller)) if one)
 
 
 def _stored_owner(stored: object) -> str:
@@ -1455,12 +1455,12 @@ def _latest_active_row(
     ).fetchone()
 
 
-def _identified(actor: radar.Actor) -> radar.Actor:
+def identified(actor: radar.Actor) -> radar.Actor:
     """The caller as a command reads and stores it, or a refusal when it has no usable thread ID.
 
-    A caller with no usable ID (`_usable_id`) acts on no work item and starts none, with or without the
+    A caller with no usable ID (`usable_id`) acts on no work item and starts none, with or without the
     override. Every command that acts on an item as someone begins here: the two starts, the check, the
-    hand-in, the contract, the proof, the waiver and the two closes. Each goes on with the caller this returns, so an
+    hand-in, the contract, the proof, the waiver, the assignment of a review and the two closes. Each goes on with the caller this returns, so an
     ID is never stored empty, padded or unreadable: not as an owner, a submitter, a contract's author or a
     prover, and not as the author of a receipt an item can later rest on. `sync_work` is not one of them:
     it sends what every owner queued and stores no caller. The code is its own: the override does not help
@@ -1806,7 +1806,7 @@ def start_work(
     made since, a start that was given something is refused (`work_no_pending_create`), and one that was given
     nothing changes nothing and says so in ``not_started``.
     """
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_ticket = ticket_key.strip().upper()
@@ -2374,7 +2374,7 @@ def complete_pending_create(
     Like every other item command it acts for the item's owner, under any of its IDs; anyone else passes
     ``allow_cross_thread`` on purpose. The event records who did it either way.
     """
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_id = work_id.strip()
@@ -2692,7 +2692,7 @@ def verify_work(
 ) -> dict[str, Any]:
     """Run Tree-SHA verified checks and attach the verification receipt to the active work item."""
     # Also with no item to attach to: the receipt names its author, and a later hand-in can rest on it.
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     item: dict[str, Any] | None = None
@@ -3556,7 +3556,7 @@ def submit_work(
     """
     from harness_core import ui_proof
 
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -3982,7 +3982,7 @@ def await_deployment(
     """
     from harness_core import ui_proof
 
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -4253,7 +4253,7 @@ def land_work(
     """
     from harness_core import ui_proof
 
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     workspace_policy.validate(ws, purpose="environment")
     ts = int(time.time()) if now is None else now
@@ -5450,7 +5450,7 @@ def _approver_conflict(
     (`_item_parties`): the same set whose passes clear nothing for the item. Its IDs are
     read as every command reads them. A caller without one is refused.
     """
-    ids = _ids_of(_identified(actor))
+    ids = _ids_of(identified(actor))
     roles = sorted(
         {role for thread, role in _hands(_item_parties(conn, wid)) if thread in ids}
     )
@@ -5486,7 +5486,7 @@ def define_contract(
     constant number of SQL statements. Prevents an author from weakening or deleting required
     criteria from a previously approved contract generation without distinct re-approval.
     """
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_approver = approved_by.strip()
@@ -5986,7 +5986,7 @@ def record_proof_attempt(
     ``already_recorded`` is for `verify_work` alone, which attaches proof as part of a check: its own
     write has left the record of another thread's command, and one command leaves one record.
     """
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_kind = evidence_kind.strip().lower()
@@ -6432,7 +6432,7 @@ def grant_waiver(
     Free-text `--approved-by` NEVER authorizes a waiver from a thread that has worked on the
     item in any role; waivers are also excluded from `certified=True` completion status.
     """
-    actor = _identified(actor)
+    actor = identified(actor)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_label = approved_by.strip()
@@ -6978,7 +6978,7 @@ def _approver_roles(waiver: sqlite3.Row, roles: Mapping[str, set[str]]) -> list[
     """
     approved_by = str(waiver["approved_by"])
     ends = [at for at, char in enumerate(approved_by) if char == ":"]
-    named = {_usable_id(approved_by[:end]) for end in (*ends, len(approved_by))} - {""}
+    named = {usable_id(approved_by[:end]) for end in (*ends, len(approved_by))} - {""}
     if not named:
         return ["an ID that cannot be read"]
     if "approver_ids_json" in waiver.keys():
@@ -7038,7 +7038,7 @@ def _current_proof(
     )
     roles: dict[str, set[str]] = {}
     for thread, role in parties:
-        if known := _usable_id(thread):
+        if known := usable_id(thread):
             roles.setdefault(known, set()).add(role)
     counted: dict[str, dict[str, Any]] = {}
     aside: dict[str, list[dict[str, Any]]] = {}

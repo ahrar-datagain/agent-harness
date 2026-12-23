@@ -226,7 +226,9 @@ There are two levels, and every check uses the same one read of the item to deci
   owner, whoever wrote a contract for it, checked it (also where the run came from the cache),
   recorded proof for it or handed it in. Only such a thread can waive a criterion or approve a weaker
   contract. A waiver keeps every ID its approver was known by, and stops counting once one of them
-  has a hand in the item.
+  has a hand in the item. Whether that is so could not be told of an ID that cannot be read, so nobody
+  with such an ID asks for a review (`work_caller_unidentified`) or passes one
+  (`review_caller_unidentified`). A rejection is taken from anybody.
 - **An independent judge of the item.** No hand in it, and its model family is known and is not the
   family of the item's owner, of whoever handed it in, or of the author of the walkthrough or
   screenshots being judged. Only the pass of such a judge clears a rejection for the item or counts as

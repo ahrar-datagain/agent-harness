@@ -491,6 +491,38 @@ def test_who_checks_an_item_from_the_cache_has_a_hand_in_it_too(
     assert _state(_decide(cfg, group, wid, now + 3)) == "certified"
 
 
+@pytest.mark.parametrize("shown", ["\u200b", "jud\u200bge"])
+def test_nobody_whose_id_cannot_be_read_asks_for_a_review_or_passes_one(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path, shown: str
+) -> None:
+    assert review_catalog.is_dir()
+    wid = _open_item(cfg, group, "Who was it")
+    _checked(cfg, group, wid)
+    with pytest.raises(HarnessError) as refused:
+        consult.build_consult_packet(
+            cfg,
+            group,
+            radar.Actor(shown, "codex", True),
+            raw_paths=TARGET,
+            author_provider="codex",
+            author_model=GPT,
+            work_id=wid,
+        )
+    assert refused.value.code == "work_caller_unidentified"
+    with receipts.open_db(cfg, group) as db:
+        assert db and not db.execute("SELECT 1 FROM review_dispatches").fetchone()
+    # Somebody asked for it who can be told. Whoever answers has to be told as well.
+    now, judge = int(time.time()), radar.Actor(shown, "claude", True)
+    with pytest.raises(HarnessError) as unknown:
+        _review(cfg, group, TARGET, now, reviewer=judge)
+    assert unknown.value.code == "review_caller_unidentified"
+    assert not _evaluation(_decide(cfg, group, wid, now))["id"]
+    # A rejection stands whoever gives it.
+    _review(cfg, group, TARGET, now + 1, reviewer=judge, verdict="fail")
+    held = _decide(cfg, group, wid, now + 2)
+    assert any(r.startswith("evaluation_rejected:") for r in held["reasons"])
+
+
 def test_a_review_by_someone_with_a_hand_in_the_item_is_no_evaluation(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -7466,6 +7498,29 @@ def _follow_what_the_router_says(me: _Person) -> None:
     (me.ws / ".harness.toml").write_text(settings)
 
 
+def _follow_what_is_said_of_work_after_a_hand_in(me: _Person) -> None:
+    """In the container: the item is judged as it was handed in, and the files went on since."""
+
+    def went_on() -> str:
+        wid = me.item(TARGET)
+        me.prove(wid, me.ran(TARGET))
+        me.types(0, "work", "submit", wid, "--no-comment")
+        (me.ws / "api/a.txt").write_text(f"after {wid}")
+        _git(me.ws / "api", "commit", "-qam", "went on")
+        _pushed(me.ws / "api")
+        # There is a run of what lies here now, so a close by its commit has its proof.
+        me.prove(wid, me.ran(TARGET))
+        return wid
+
+    wid = went_on()
+    page = me.types(0, "work", "context", "--work", wid)
+    line = _one(page, "judged_as_handed_in", "harness work submit")
+    me.follow(line, wid, commit=_head(me.ws))
+    wid = went_on()
+    said = me.types(0, "consult", "--work-id", wid, "--", *TARGET)
+    me.follow(_one(said, "  [evaluation] ", wid), wid, commit=_head(me.ws))
+
+
 def _follow_what_is_said_where_no_commit_can_be_placed(
     me: _Person, shared: str
 ) -> None:
@@ -7510,6 +7565,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     _follow_what_is_said_about_a_commit(me)
     _follow_what_is_said_about_a_verdict(me)
     _follow_what_the_router_says(me)
+    _follow_what_is_said_of_work_after_a_hand_in(me)
     shared = _twins(twins)
     me = _Person(cfg, twins, monkeypatch, capsys, followed)
     _follow_what_is_said_where_no_commit_can_be_placed(me, shared)

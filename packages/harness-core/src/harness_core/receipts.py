@@ -2725,6 +2725,13 @@ def _complete_dispatch(
         raise HarnessError("review_dispatch_not_found", detail=detail)
     if row["state"] != "dispatched":
         raise HarnessError("review_dispatch_already_used", detail=detail)
+    from harness_core import work
+
+    # Nor of a reviewer's. What they reject stays rejected all the same.
+    if verdict == "pass" and not all(
+        map(work.usable_id, (caller_thread, reviewer_thread))
+    ):
+        raise HarnessError("review_caller_unidentified", detail=detail)
     if (
         not caller_thread.strip()
         or not same_host(caller_provider, reviewer_provider)
@@ -3107,6 +3114,10 @@ def create_review_dispatch(
         or (kind != "evaluate" and (work_id.strip() or contract_gen))
     ):
         raise HarnessError("review_dispatch_incomplete")
+    from harness_core import work
+
+    # Whether the reviewer is somebody else could not be told of an ID nobody can read.
+    actor = work.identified(actor)
     target_families = resolve_model_families(clean_target, model=target_model)
     if kind != "evaluate":
         # The caller is the author and declares its own host. Its family is what its
