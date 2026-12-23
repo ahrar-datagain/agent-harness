@@ -149,7 +149,13 @@ or a vanished source, allows the close and prevents certification too. The close
 nothing.
 
 An identical result covers a squash or a rebase, also where somebody else edited the same
-file. A conflict counts as a difference. A hand-in is compared in full since the start,
+file. A conflict counts as a difference, except where the same lines changed again after the
+work was there. The history has to show it: a commit in it left the file exactly as the
+folder, or a newer branch made from it, has it now. If an older state of the file came after
+that commit, the work was taken back, and the difference stays. It also stays where somebody
+else had changed the same file before a squash. The refusal then prints the command that
+merges the line into the folder. Resolve it there, hand in the result and close with
+`harness work done`. A hand-in is compared in full since the start,
 with helper files, later tests, renames and deletions. The comparison uses a private object
 directory with rename detection disabled. The start counts as a base only where it shares
 history with the other side, so work inherited from a parent branch stays with that parent.
