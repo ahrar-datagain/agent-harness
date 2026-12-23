@@ -8296,6 +8296,37 @@ def _follow_what_is_said_of_work_that_is_elsewhere(me: _Person) -> None:
             me.follow(_one(page, begins), wid, commit=_head(me.ws))
 
 
+def _follow_what_is_said_of_a_hand_in_that_names_no_commit(me: _Person) -> None:
+    """In the container: a fix was handed in uncommitted and thrown away, then the item closed by its commit."""
+    api = me.ws / "api"
+    for ticket in ("DEMO-8", ""):
+        wid = me.item(TARGET, ticket=ticket)
+        (api / "a.txt").write_text(f"the work of {wid}")
+        _git(api, "commit", "-qam", "work")
+        _pushed(api)
+        (api / "a.txt").write_text("a fix in no commit")
+        me.prove(wid, me.ran(TARGET))
+        me.types(0, "work", "submit", wid, "--no-comment")
+        _git(api, "checkout", "--", "a.txt")
+        me.prove(wid, me.ran(TARGET))
+        _review(me.cfg, me.ws, TARGET, int(time.time()))
+        close = ["work", "land", wid, "--sha", _head(me.ws), "--keep-resources"]
+        said = me.types(0, *close)
+        assert "[VERIFIED, not certified: work_elsewhere]" in said[0]
+        line = _one(said, "  - work_elsewhere:", "handed in last")
+        if not ticket:
+            # Nothing opens it again, so no command is offered.
+            assert "start a fresh item for its files" in line and "`harness" not in line
+            continue
+        me.follow(line, wid)
+        item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+        assert item["status"] == "in_progress"
+        # The rest of that line: hand it in from here, which has the commit, and close it.
+        me.types(0, "work", "submit", wid, "--no-comment")
+        said = me.types(0, "work", "done", wid, "--keep-resources")
+        assert "[CERTIFIED]" in said[0]
+
+
 def _follow_what_is_said_where_no_commit_can_be_placed(
     me: _Person, shared: str
 ) -> None:
@@ -8343,6 +8374,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     _follow_what_the_router_says(me)
     _follow_what_is_said_of_work_after_a_hand_in(me)
     _follow_what_is_said_of_work_that_is_elsewhere(me)
+    _follow_what_is_said_of_a_hand_in_that_names_no_commit(me)
     shared = _twins(twins)
     me = _Person(cfg, twins, monkeypatch, capsys, followed)
     _follow_what_is_said_where_no_commit_can_be_placed(me, shared)
