@@ -21,7 +21,7 @@ from harness_core.trip import Machine
 NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
 ANY: Final = "any"
-ANSWER_S: Final = 5.0  # One that is silent for longer is passed over.
+ANSWER_S: Final = 10.0  # One that is silent for longer is passed over.
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
 _SSH: Final = (

@@ -221,7 +221,7 @@ none has room, it waits here**, as with `--on here`.
   line, work goes there only when somebody names the machine. `checkouts` holds as
   well. To let only some checkouts go there unasked, write two entries for the
   same machine.
-- Whoever gives no sign of life for 5 seconds is passed over and named.
+- Whoever gives no sign of life for 10 seconds is passed over and named.
 - As with every trip, only the content of the commit goes there: no environment
   variables, no sign-in, nothing uncommitted.
 - It is decided once. If somebody else takes the room in the seconds after that,
