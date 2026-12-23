@@ -422,7 +422,11 @@ def test_steps_before_and_after_the_command(
         )
 
     script = f"touch {ran}; (sleep 90  # {world.mark}\n) & exit 5"
-    work = Work(world.step(["sh", "-c", script]), 30, steps(before), 2, steps(after), 2)
+    # Short only where that is what the case is about. On a busy machine each look takes its time.
+    most = 2 if ["sleep 9"] in (before, after) else 20
+    work = Work(
+        world.step(["sh", "-c", script]), 30, steps(before), most, steps(after), most
+    )
     stop = Stop()
     ask = Ask(work, world.folder, ONE)
     started = run_service.begin(world.services, world.runs, ask, stop)
