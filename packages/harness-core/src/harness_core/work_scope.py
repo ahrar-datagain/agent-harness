@@ -49,6 +49,26 @@ class WorkElsewhere(NamedTuple):
     branch: str
 
 
+class Said(NamedTuple):
+    """What was said of an item's work since the item was started or last opened again.
+
+    `handed_in` has the trees of the last hand-in, also where one of them is in no commit.
+    `named` has the commits that a close was given. The next close means them too where it
+    is given none, and asks what was asked then.
+    `again` says that the item was closed before. So what landed for it can be of that time,
+    and so can the commits in its binding where an older version opened it again (`older`):
+    that one left them there.
+    """
+
+    handed_in: Mapping[str, str] = {}
+    named: Mapping[str, str] = {}
+    again: bool = False
+    older: bool = False
+
+
+NOTHING_SAID = Said()
+
+
 def decode(raw: str) -> Scope:
     """An old row with no column has no saved binding. Corrupt bindings are never empty scope."""
     try:
@@ -355,6 +375,14 @@ def extend(previous: str, additions: Scope, *, submitting: bool = False) -> str:
     return json.dumps(saved, sort_keys=True)
 
 
+def without_commits(raw: str) -> str:
+    """The same places. What was handed in or landed there is of before the item was opened again."""
+    scope = decode(raw)
+    for source in (s for sources in scope.values() for s in sources):
+        source["commit"] = ""
+    return json.dumps(scope, sort_keys=True)
+
+
 def _applied(repo: Path, rows: Sequence[landings.Landing]) -> landings.Landing | None:
     """Ask the same Git question as landing. A branch switch can leave the result elsewhere."""
     if not rows:
@@ -373,19 +401,21 @@ def _applied(repo: Path, rows: Sequence[landings.Landing]) -> landings.Landing |
 
 def _fixed(
     repo: Path,
+    key: str,
     sources: Sequence[dict[str, str]],
     records: landings.Records,
     item: Mapping[str, Any],
+    said: Said,
 ) -> str:
     """Only a hand-in, its exact replacement or an applied landing for this item."""
     pins = {s["commit"] for s in sources if s["commit"]}
     if len(pins) > 1:
         raise HarnessError("parity_scope_unknown")
-    pin = next(iter(pins), "")
+    pin = "" if said.older else next(iter(pins), "")
     if pin:
         rows = [r for r in records.landed if r.source_oid == pin]
-    elif item.get("status") == "submitted":
-        # A dirty re-submission supersedes any previous result.
+    elif said.again or key in said.handed_in:
+        # A hand-in without a commit supersedes any previous result.
         return ""
     else:
         rows = [r for r in records.landed if r.work_id and r.work_id == item.get("id")]
@@ -447,22 +477,22 @@ def results(
     ws: Path,
     item: Mapping[str, Any],
     named: Mapping[str, str],
+    said: Said = NOTHING_SAID,
 ) -> dict[str, str]:
     """Supply recorded results only. Every other member is judged where called."""
+    chosen = {key: c for key, c in said.named.items() if key not in named}
     if not item.get("files") or not item.get("scope"):
-        return {}
+        return chosen
     root = radar.canonical_workspace(ws)
     scope, _ = read_scope(root, item["scope"])
-    keys = scope.keys() - named.keys()
+    keys = scope.keys() - named.keys() - chosen.keys()
     if not keys:
-        return {}
+        return chosen
     history = _history(config, root, keys, item)
-    chosen: dict[str, str] = {}
     for key, part in owners(root, item["files"]).items():
         if key in keys:
-            fixed = _fixed(
-                part.repo, scope[key], history.get(key, landings.Records()), item
-            )
+            records = history.get(key, landings.Records())
+            fixed = _fixed(part.repo, key, scope[key], records, item, said)
             if fixed:
                 chosen[key] = fixed
     return chosen
@@ -1194,12 +1224,15 @@ def close_projection(
     landed: Collection[str] = (),
     chosen: Collection[str] | None = None,
     starts: StartHeads | None = None,
-    handed_in: Mapping[str, str] | None = None,
+    said: Said = NOTHING_SAID,
     can_publish: bool = False,
     escape: str = "",
     by_commit: str = "",
 ) -> Row:
     """Current item paths and reachability on the cached line. Never remove a source."""
+    given = commits or {}
+    # What an earlier close was given is asked about as if it was named again.
+    named = {*landed, *(k for k, c in said.named.items() if given.get(k) == c)}
     root = radar.canonical_workspace(workspace)
     files: list[str] = item["files"]
     scope: Scope = item.get("scope", {})
@@ -1250,7 +1283,7 @@ def close_projection(
         )
     # With no files, the initial binding lists every checkout. It says
     # nothing about ownership. An explicit landing still names its result.
-    keys = {*held, *scope, *lost} if files else set(landed)
+    keys = {*held, *scope, *lost} if files else named
     for name in sorted(keys - members.keys()):
         issues.append(_issue("parity_scope_unknown", name, files, inspect_item))
     history = _history(config, root, keys, item)
@@ -1262,9 +1295,8 @@ def close_projection(
             repo_path = held[name].repo
             parity.checked_checkout(repo_path, main=repo_path)
             initial[repo_path] = parity.read_refs(repo_path)
-            result = _fixed(
-                repo_path, scope[name], history.get(name, landings.Records()), item
-            )
+            records = history.get(name, landings.Records())
+            result = _fixed(repo_path, name, scope[name], records, item, said)
             if result:
                 fixed[name] = result
         except UnclearSource as exc:
@@ -1327,10 +1359,10 @@ def close_projection(
         if (
             chosen is not None
             and name in held
-            and name not in landed
+            and name not in named
             and (
                 (name in chosen) != (name in fixed)
-                or (name in fixed and (commits or {}).get(name) != fixed[name])
+                or (name in fixed and given.get(name) != fixed[name])
             )
         ):
             moved = "The work in another folder changed. Check again."
@@ -1345,12 +1377,12 @@ def close_projection(
                 held.get(name),
                 sources,
                 history.get(name, landings.Records()),
-                selected=(commits or {}).get(name, ""),
-                named=name in landed,
+                selected=given.get(name, ""),
+                named=name in named,
                 fixed=fixed.get(name, ""),
                 starts=(starts or {}).get(name, ()),
                 elsewhere=elsewhere,
-                saved_tree=(handed_in or {}).get(name),
+                saved_tree=said.handed_in.get(name),
                 can_publish=can_publish and repo["line_source"] != "approved",
                 escape=escape,
                 by_commit=by_commit,
@@ -1375,8 +1407,8 @@ def close_projection(
         "issues": issues,
         "warnings": warnings,
         "commits": {
-            **dict(commits or {}),
-            **{k: r for k, r in fixed.items() if k not in landed},
+            **given,
+            **{k: r for k, r in fixed.items() if k not in named},
         },
         "repos": sorted(keys),
         "mandatory": mandatory,

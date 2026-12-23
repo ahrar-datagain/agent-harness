@@ -7,18 +7,20 @@ knows how the close finds out. A day that fails is printed as a list of events, 
 
 from __future__ import annotations
 
-import functools
+import json
 import os
 import random
 import re
 import shlex
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 import harness_cli
-from harness_core import colophon_tickets, merge_preview, paths, radar, work
+from harness_core import colophon_tickets, paths, radar, work, work_scope
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
@@ -70,6 +72,11 @@ class Day:
         # the item's file had in it.
         self.handed: tuple[Path, str, str] | None = None
         self.offered: Slots = {}
+        # The commit that somebody named last, by a hand-in, a landing or a close, and
+        # what landings made of theirs.
+        self.meant = ""
+        self.became: dict[str, str] = {}
+        self.who = WRITER
         self._read: dict[str, Slots] = {}
         self.root.mkdir()
         git(self.root, "init", "-q", "-b", "main")
@@ -275,29 +282,96 @@ class Day:
     def start(self, name: str) -> bool:
         if self.wid:
             return False
-        folder = self.folders[name]
-        self.wid = work.start_work(
-            self.config, folder, WRITER, title="a day", raw_files=["item"], offline=True
-        )["item"]["id"]
+        self._begin(folder := self.folders[name])
         self.starts = [self.head(folder), self.head(self.root)]
         self.before = self.marks
+        return True
+
+    def _begin(self, folder: Path) -> None:
+        self.wid = work.start_work(
+            self.config,
+            folder,
+            self.who,
+            title="a day",
+            ticket_key="DAY-1",
+            raw_files=["item"],
+            offline=True,
+        )["item"]["id"]
         self.known.add((folder, self.branch(folder)))
+        if self.closed:
+            # What was said of it before is of a time that is over.
+            self.closed, self.handed, self.meant = False, None, ""
+
+    def again(self, name: str, by: str = "") -> bool:
+        """Somebody goes on with it, and opens it again where it is closed."""
+        if not self.wid:
+            return False
+        columns = "scope_json, landed_on_json, landed_sha"
+        with work.open_db(self.config, self.root) as db:
+            scope, *kept = db.execute(f"SELECT {columns} FROM work_items").fetchone()
+        self._begin(self.folders[name])
+        if by == "the 24th":
+            # It added this folder, left all the rest, and did not say what it opened.
+            with work.open_db(self.config, self.root, write=True) as db:
+                (now,) = db.execute("SELECT scope_json FROM work_items").fetchone()
+                scope = work_scope.extend(scope, work_scope.decode(now))
+                db.execute(
+                    f"UPDATE work_items SET ({columns}) = (?, ?, ?)", (scope, *kept)
+                )
+                db.execute(
+                    "UPDATE work_events SET meta_json=json_remove(meta_json, '$.opened_again')"
+                )
+        return True
+
+    def both(self, name: str) -> bool:
+        """Two agents. One closes it once more, the other one starts it while that is judged."""
+        if not self.closed:
+            return False
+        decide, asked = work.evaluate_completion_decision, list[int]()
+
+        def meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            decision = decide(*args, **kwargs)
+            asked.append(1)
+            if len(asked) == 2:
+                self.who = radar.Actor("another", "codex", True)
+                self._begin(self.folders[name])
+            return decision
+
+        with patch.object(work, "evaluate_completion_decision", meanwhile):
+            code, said = self.run(
+                f"harness work done {self.wid} --workspace {self.root}"
+            )
+        if not self.closed and not code:
+            raise Wrong("the last word counts", f"closed under who opened it\n{said}")
+        os.environ["T3CODE_THREAD_ID"] = self.who.thread_id
         return True
 
     def verify(self, name: str) -> bool:
         folder = self.folders[name]
         if not self.wid or self.closed:
             return False
-        work.verify_work(self.config, folder, WRITER, work_id=self.wid, run_tests=False)
+        work.verify_work(
+            self.config, folder, self.who, work_id=self.wid, run_tests=False
+        )
         self.known.add((folder, self.branch(folder)))
         return True
 
     def forget(self) -> bool:
-        """Make it an item of an older version, which wrote down no starting commit."""
+        """Until now it was 6731eaba. That one wrote down no commits for the item.
+
+        Of its last landing it kept a row that does not name the item.
+        """
+        if not self.wid:
+            return False
         with work.open_db(self.config, self.root, write=True) as db:
-            db.execute("UPDATE work_events SET meta_json='{}' WHERE kind='start'")
-        self.starts = []
-        return bool(self.wid)
+            (scope,) = db.execute("SELECT scope_json FROM work_items").fetchone()
+            scope = work_scope.without_commits(scope)
+            db.execute("UPDATE work_items SET scope_json=?", (scope,))
+            db.execute("UPDATE work_events SET meta_json='{}'")
+        with radar.open_db(self.config, self.root, write=True) as db:
+            db.execute("DROP TABLE IF EXISTS landed")
+        self.starts, self.handed, self.meant, self.became = [], None, "", {}
+        return True
 
     def submit(self, name: str) -> bool:
         if not self.wid or self.closed:
@@ -306,15 +380,36 @@ class Day:
         self._hand_in(f"harness work submit {self.wid} --no-comment --workspace {at}")
         return True
 
-    def shut(self, name: str) -> bool:
-        """Close it where nothing holds it, and the day goes on."""
+    def landing(self, name: str) -> bool:
+        """The branch of a folder is landed for the item, and is not published yet."""
+        branch = self.branch(folder := self.folders[name])
+        if not self.wid or self.closed or name == "root" or not branch:
+            return False
+        tip = self.head(folder)
+        _, said = self.run(
+            f"harness land {branch} --apply --work {self.wid} --workspace {self.root}"
+        )
+        if not (done := re.match(r"APPLIED, .*: commit ([0-9a-f]{40}) ", said)):
+            return False
+        self.meant = self.became[tip] = done[1]
+        self.handed = folder, branch, done[1]
+        self.offered = self._own(self.slots(done[1])[0])
+        self.known.add((folder, branch))
+        if not folder.exists():
+            del self.folders[name]
+        return True
+
+    def shut(self, name: str, which: str = "") -> bool:
+        """Close it where nothing holds it, by a commit or as it is, and the day goes on."""
         at = self.folders[name]
         if not self.wid or self.closed:
             return False
-        code, said = self.run(f"harness work done {self.wid} --workspace {at}")
+        named = self.line if which == "line" else ""
+        way = f"land {self.wid} --sha {named}" if named else f"done {self.wid}"
+        code, said = self.run(f"harness work {way} --workspace {at}")
         if not code:
-            self._closed(at, said, "")
-        self.closed = not code
+            self._closed(at, said, named)
+        self.closed, self.meant = not code, (not code and named) or self.meant
         return self.closed
 
     def done(self, name: str) -> bool:
@@ -412,9 +507,21 @@ class Day:
         own, *before = map(self._own, self.slots(commit, *self.starts))
         return own in before or any(self.has(start, commit) for start in self.starts)
 
+    def judged(self) -> str:
+        """The commit that the last close was about. Empty where it is in none."""
+        with work.open_db(self.config, self.root) as db:
+            (wrote,) = db.execute(
+                "SELECT meta_json FROM work_events WHERE kind='land' ORDER BY id DESC"
+            ).fetchone()
+        return json.loads(wrote)["basis"]["commits"].get("root", "")
+
     def _closed(self, here: Path, said: str, named: str) -> None:
         if "[CLOSED-UNVERIFIED]" in said:
             return
+        lies = "" if self.edits(here) else self.head(here)
+        meant = named or self.meant or lies
+        if (judged := self.judged()) not in (meant, self.became.get(meant)):
+            raise Wrong("the last word counts", f"{judged} for {meant}\n{said}")
         left = self.left(here)
         for (mark, file), names in left.items():
             if not any(
@@ -491,7 +598,8 @@ class Day:
         if others and not own:
             raise Wrong("a hand-in loses nothing", f"{others} is elsewhere\n{said}")
         # With any open file in the folder, what was handed in is in no commit.
-        self.handed = folder, self.branch(folder), "" if self.edits(folder) else new
+        self.meant = "" if self.edits(folder) else new
+        self.handed = folder, self.branch(folder), self.meant
         self.offered = self._own(self.lying(folder))
         self.known.add(self.handed[:2])
 
@@ -606,7 +714,12 @@ def something(rng: random.Random, day: Day) -> Event:
         ("verify", name): 2.5,
         ("forget",): 0.2,
         ("submit", name): 1.5,
+        ("landing", name): 0.4,
         ("shut", name): 0.4,
+        ("shut", name, "line"): 0.3,
+        ("both", name): 0.2,
+        ("again", name): 0.4,
+        ("again", name, "the 24th"): 0.2,
     }
     return rng.choices([*chances], [*chances.values()])[0]
 
@@ -633,6 +746,7 @@ def a_day(day: Day, seed: int) -> None:
 @pytest.fixture
 def day(
     isolated_agent_environment: None,
+    compared_once: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -640,15 +754,6 @@ def day(
     def offline(*, binary: str | None = None) -> colophon_tickets.ColophonStatus:
         return colophon_tickets.ColophonStatus(False, False, False, reason="offline")
 
-    compare = functools.cache(merge_preview.compare)
-
-    def once(
-        repo: Path, merges: list[merge_preview.Merge], workspace: Path
-    ) -> list[merge_preview.Preview]:
-        """A close asks about the same commits three times, each time in a new process."""
-        return compare(repo, tuple(merges), workspace)
-
-    monkeypatch.setattr(merge_preview, "compare", once)
     monkeypatch.setattr(colophon_tickets, "whoami", offline)
     monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
     return Day(paths.resolve(), tmp_path, capsys)
@@ -758,6 +863,63 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("commit", "root", "item", "1"),
         ("done", "root"),
     ],
+    "a second round, closed by the first one's hand-in": [
+        ("start", "root"),
+        ("commit", "root", "item", "1"),
+        ("submit", "root"),
+        ("publish", "root", "push"),
+        ("shut", "root"),
+        ("again", "root"),
+        ("commit", "root", "item", "2"),
+        ("publish", "root", "push"),
+        ("done", "root"),
+    ],
+    "a second round after a landing, opened while somebody closed the first one": [
+        ("start", "root"),
+        ("folder", "one", "b1", "line"),
+        ("commit", "one", "item", "1"),
+        ("landing", "one"),
+        ("publish", "root", "push"),
+        ("shut", "root"),
+        ("both", "root"),
+        ("commit", "root", "item", "2"),
+        ("publish", "root", "push"),
+        ("done", "root"),
+    ],
+    "closed by a later commit, then by the hand-in before it": [
+        ("start", "root"),
+        ("commit", "root", "item", "1"),
+        ("submit", "root"),
+        ("commit", "root", "helper", "2"),
+        ("publish", "root", "push"),
+        ("shut", "root", "line"),
+        ("peer", "other", "3"),
+        ("done", "root"),
+    ],
+    "handed in and landed by 6731eaba": [
+        ("start", "root"),
+        ("folder", "one", "b1", "line"),
+        ("commit", "one", "item", "1"),
+        ("submit", "one"),
+        ("landing", "one"),
+        ("forget",),
+        ("publish", "root", "push"),
+        ("done", "root"),
+    ],
+    "handed in and landed by the 24th, then opened again by it": [
+        ("start", "root"),
+        ("folder", "one", "b1", "line"),
+        ("commit", "one", "item", "1"),
+        ("submit", "one"),
+        ("landing", "one"),
+        ("publish", "root", "push"),
+        ("done", "root"),
+        ("shut", "root"),
+        ("again", "root", "the 24th"),
+        ("commit", "root", "item", "2"),
+        ("publish", "root", "push"),
+        ("done", "root"),
+    ],
     "named after a squash": [
         ("start", "root"),
         ("switch", "root", "b1"),
@@ -777,6 +939,9 @@ MUCH_LIKE_ANOTHER = {
     "a hand-in from another branch of the same folder",
     "named over a later hand-in without a commit",
     "a branch that is gone",
+    "closed by a later commit, then by the hand-in before it",
+    "handed in and landed by 6731eaba",
+    "handed in and landed by the 24th, then opened again by it",
     "named after a squash",
     "the same, closed by the commit that is",
     "the same, handed in before",
