@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import onboarding
 from harness_core import (
     colophon_tickets,
     parity,
@@ -332,12 +333,33 @@ def test_a_command_that_only_shows_says_it_and_goes_on(
     assert code == run(capsys, *command.split())[0]
 
 
-def test_doctor_has_a_line_for_it(
-    closed: World, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("asked", ["", "--workspace .", "--workspace . --fix"])
+def test_doctor_counts_it_and_says_it_once(
+    closed: World,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str,
 ) -> None:
-    told = json.loads(run(capsys, *"doctor --workspace . --json".split())[1])
-    (line,) = [c for c in told["checks"] if c["code"] == "workspace.policy_in_doubt"]
-    assert line["state"] == "you" and str(closed.folder) in line["message"]
+    """`verify` and `work start` stop for it with the same status. What else there is to say of the workspace stays."""
+
+    def nothing_else(**_: object) -> onboarding.Inspection:
+        return onboarding.Inspection()
+
+    monkeypatch.setattr(onboarding, "inspect", nothing_else)
+    doctor = ["doctor", *asked.split()]
+    code, out, _ = run(capsys, *doctor, "--json")
+    checks = json.loads(out)["checks"]
+    (line,) = [c for c in checks if str(closed.folder) in c["message"]]
+    assert line["code"] == "workspace.policy_in_doubt" and not line["note"]
+    assert line["next"] == f"Look at {closed.folder}."
+    assert code == json.loads(out)["exit_code"] == 3
+    assert f"[you] {closed.folder} cannot be read" in run(capsys, *doctor)[1]
+    closed.repair()
+    code, out, _ = run(capsys, *doctor, "--json")
+    if not asked:
+        assert code == 0
+    later = {c["code"] for c in json.loads(out)["checks"]}
+    assert later - {c["code"] for c in checks} <= {"workspace.policy_shadowed"}
 
 
 def test_a_close_is_not_foretold(
@@ -433,6 +455,29 @@ def test_a_folder_beside_a_worktree_that_leads_nowhere(
         assert workspace_policy.doubt(folder) == task / "backend"
         with pytest.raises(workspace_policy.InDoubt):
             workspace_policy.load_section(folder, "work")
+
+
+@pytest.mark.parametrize(
+    ("text", "doubt"),
+    [
+        pytest.param("gitdir: ../.git/modules/one", False, id="copied submodule"),
+        pytest.param("gitdir: /nonexistent/one", False, id="separate Git folder"),
+        pytest.param("gitdir: /nonexistent/.git/worktrees/x", False, id="other name"),
+        pytest.param("gitdir: /nonexistent/one/.git/worktrees/x", True, id="worktree"),
+        pytest.param("gitdir:", True, id="leads nowhere"),
+        pytest.param("one", True, id="something else"),
+        pytest.param("", True, id="empty"),
+    ],
+)
+def test_only_what_could_mark_a_task_folder_leaves_a_plain_folder_in_doubt(
+    product: Path, text: str, doubt: bool
+) -> None:
+    """What was read and leads to something else than a worktree has answered, also if that is gone."""
+    one, docs = product.parent / "one", product.parent / "docs"
+    one.mkdir()
+    docs.mkdir()
+    (one / ".git").write_text(text)
+    assert workspace_policy.doubt(docs) == (one if doubt else None)
 
 
 def test_one_repository_of_its_own_shows_what_a_folder_is(product: Path) -> None:

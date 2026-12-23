@@ -262,7 +262,10 @@ def _says(folder: Path, owner: Path) -> tuple[bool, Path | None]:
         # In a task folder a worktree has the name of its main checkout. Any other one says that it is something else.
         linked = main is not None and main != repo and main.name == repo.name
         if main is None or linked and not (main / ".git").is_dir():
-            if closed or _is_there(repo, ".git"):  # It can be removed meanwhile.
+            # What leads to something else than a worktree has answered, also if that is gone, such as a copied submodule.
+            answers = main is None and not closed and radar.git_folder(repo)
+            # It can be removed meanwhile.
+            if closed or not answers and _is_there(repo, ".git"):
                 silent.append(repo)
         else:
             shows = shows or owner == (main.parent if linked else folder)

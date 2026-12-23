@@ -293,14 +293,14 @@ def remember_message_target(
                 )
 
 
-def repo_owner(repo: Path) -> Path | None:
-    """Identify a repository by its main checkout, even if a linked slot has gone."""
-    dotgit = repo / ".git"
-    if not dotgit.is_file():
-        return repo if dotgit.is_dir() else None
+def git_folder(repo: Path) -> Path | None:
+    """Where the text of a ``.git`` file leads, whether or not that is there. ``None`` if no text says it."""
     try:
         first_line = (
-            dotgit.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+            (repo / ".git")
+            .read_text(encoding="utf-8", errors="replace")
+            .splitlines()[0]
+            .strip()
         )
     except OSError, IndexError:
         return None
@@ -309,7 +309,17 @@ def repo_owner(repo: Path) -> Path | None:
     raw_dir = first_line.split(":", 1)[1].strip()
     if not raw_dir or "\0" in raw_dir:
         return None
-    gitdir = (repo / raw_dir).resolve()
+    return (repo / raw_dir).resolve()
+
+
+def repo_owner(repo: Path) -> Path | None:
+    """Identify a repository by its main checkout, even if a linked slot has gone."""
+    dotgit = repo / ".git"
+    if not dotgit.is_file():
+        return repo if dotgit.is_dir() else None
+    gitdir = git_folder(repo)
+    if gitdir is None:
+        return None
     parts = gitdir.parts
     # A submodule's Git directory can be under the slot, in modules/<name>.
     if len(parts) > 3 and parts[-3:-1] == (".git", "worktrees"):

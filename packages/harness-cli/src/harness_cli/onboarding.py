@@ -1353,6 +1353,7 @@ def run(command: str, argv: Sequence[str]) -> int:
             return 2
     changes: list[str] = []
     policy_check: Check | None = None
+    doubt: workspace_policy.InDoubt | None = None
     if command == "doctor":
         try:
             warning = workspace_policy.validate(workspace_path or Path.cwd())
@@ -1364,7 +1365,6 @@ def run(command: str, argv: Sequence[str]) -> int:
                     "you",
                     doubt.said,
                     f"Look at {doubt.name}.",
-                    True,
                 )
             elif warning:
                 unknown = warning.startswith("workspace_policy_unknown_table")
@@ -1456,7 +1456,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.extend(runtime_checks)
         changes.extend(runtime_changes)
-    if workspace_path is not None and (not policy_check or policy_check.note):
+    if workspace_path is not None and (not policy_check or policy_check.note or doubt):
         if fix_mode:
             gc_rep = gc.cleanup_worktrees_and_branches(
                 workspace_path, config=cfg, apply=True
@@ -1484,7 +1484,12 @@ def run(command: str, argv: Sequence[str]) -> int:
                         shlex.join(["ls", "-la", "--", folder]),
                     )
                 )
-        result.checks.extend(workspace_checks(workspace_path, cfg))
+        # The doubt has its own line already.
+        result.checks.extend(
+            item
+            for item in workspace_checks(workspace_path, cfg)
+            if not doubt or doubt.said.removesuffix(".") not in item.message
+        )
         if command == "doctor":
             result.checks.append(session_budget_check(workspace_path, cfg))
     status = result.status()

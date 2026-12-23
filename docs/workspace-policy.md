@@ -39,15 +39,18 @@ Until then:
   line says why. Project notes are given to nobody.
 - **What only shows something goes on** and says it: `doctor`, `brief`,
   `radar`, `stats`, `gc`, `work status`, `work context`, `ui routes`,
-  `ui specs` and `verify --unmapped`. No hook ever stops.
+  `ui specs` and `verify --unmapped`. For `doctor` it is something to do, so
+  it ends with exit status 3. No hook ever stops.
 
 For a repository, others are read for this only where the file of the folder
 around is there and does not hold. A folder in no repository can lie in a task
 folder, which has the rules that its worktrees lead to. So the lookup asks the
 repositories in that folder and in each one above it, up to the one with the
-rules. It is in doubt if one of them cannot answer. One repository that can
-is enough for the folder that has the rules itself. A closed folder of another
-user counts as no repository.
+rules. It is in doubt if one of them cannot answer: its `.git` cannot be read,
+or names a worktree whose main checkout is gone. One that leads to anything
+else, such as a copied submodule, has answered. For the folder that has the
+rules itself, one answer is enough. A closed folder of another user counts as
+no repository.
 
 A name in the path that looks like a secret is not printed.
 
