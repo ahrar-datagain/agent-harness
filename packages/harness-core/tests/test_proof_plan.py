@@ -2047,19 +2047,70 @@ def test_unbound_local_hit_expires_when_the_line_requires_another_test(
     assert not check()["cached"]
 
 
-@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("remedy", ["commit", "move"])
+def test_fresh_landing_cannot_use_an_ignored_test_input(
+    repo: Path, remedy: str
+) -> None:
+    from harness_core import land
+
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    with (repo / ".git/info/exclude").open("a") as out:
+        out.write("conftest.py\n")
+    loader = task / "conftest.py"
+    loader.write_text("# local fixture\n")
+    assert git(task, "status", "--porcelain") == b""
+
+    def preview(*, tests: bool = True):
+        return land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            str(task),
+            into_ref="main",
+            run_tests=tests,
+        )
+
+    result = preview()
+    assert result["verification_proof"]["code"] == "proof_inputs_unbound"
+    assert result["verdict"] == "BLOCKED", result["reasons"]
+    message = result["verification_proof"]["message"]
+    assert message in result["reasons"] and "conftest.py" in message
+    assert "git add -f -- conftest.py" in message and "out of the checkout" in message
+    assert preview(tests=False)["verdict"] == "READY"
+    if remedy == "commit":
+        git(task, "add", "-f", "--", loader.name)
+        git(task, "commit", "-qm", "Include the fixture", "--", loader.name)
+    else:
+        loader.rename(repo.parent / loader.name)
+    retried = preview()
+    assert retried["verdict"] == "READY", retried["reasons"]
+    assert retried["verification_proof"]["grade"] == "exact_tree"
+
+
+@pytest.mark.parametrize(
+    ("cached", "filename"),
+    [(False, "test_service.py"), (True, "test_service.py"), (True, "conftest.py")],
+)
 def test_strict_submission_needs_the_edited_test_among_its_files(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     cached: bool,
+    filename: str,
 ) -> None:
     import harness_cli
 
     monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
     cfg, actor = paths.resolve(), radar.current_actor()
-    test = repo / "test_service.py"
-    test.write_text("# local edit\n" + test.read_text())
+    test = repo / filename
+    if filename == "conftest.py":
+        with (repo / ".git/info/exclude").open("a") as out:
+            out.write("conftest.py\n")
+        test.write_text("# ignored fixture\n")
+        assert git(repo, "status", "--porcelain") == b""
+    else:
+        test.write_text("# local edit\n" + test.read_text())
     wid = work.start_work(
         cfg, repo, actor, title="Submit", raw_files=["service.py"], offline=True
     )["item"]["id"]
@@ -2086,12 +2137,15 @@ def test_strict_submission_needs_the_edited_test_among_its_files(
         assert checked["receipt"] is None
     (failure,) = checked["actionable_failures"]
     assert failure["rule"] == "proof_inputs_unbound" and failure["path"] == test.name
-    assert "--files=test_service.py" in failure["fix"]
+    flag = f"--files={test.name}"
+    assert flag in failure["fix"]
     assert "commit or revert" in failure["fix"]
-    assert harness_cli.main([*args, "--files=test_service.py"]) == 0
+    assert harness_cli.main([*args, flag]) == 0
     submitted = json.loads(capsys.readouterr().out)
     assert submitted["ok"]
     assert set(submitted["land_check"]["targets"]) == {"service.py", test.name}
+    tree = submitted["land_check"]["receipt"]["tree_sha"]
+    assert git(repo, "show", f"{tree}:{test.name}") == test.read_bytes()
 
 
 @pytest.mark.parametrize("old_pass", [False, True])

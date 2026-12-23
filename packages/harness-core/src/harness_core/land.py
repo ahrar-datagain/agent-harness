@@ -2585,15 +2585,28 @@ def land_branch(
     if cached_receipt and not verification_proof:
         verification_proof = proof_plan.recorded(cached_receipt, changed_files) or {}
 
-    if (
-        cached_receipt
-        and (run_tests or require_proof)
-        and proof_plan.settings_unproved(cached_receipt, gap_only=not require_proof)
-    ):
-        missing_tests_error = (
-            verification_proof.get("message")
-            or "Verification settings do not establish proof."
-        )
+    if cached_receipt and (run_tests or require_proof):
+        if proof_plan.settings_unproved(cached_receipt, gap_only=not require_proof):
+            missing_tests_error = (
+                verification_proof.get("message")
+                or "Verification settings do not establish proof."
+            )
+        elif verification_proof.get("code") == proof_plan.UNBOUND:
+            binding: dict[str, Any] = cached_receipt.get("proof_plan") or {}
+            inputs: list[str] = verification_proof["paths"]
+            if (
+                inputs
+                and binding.get("scope") == "unbound"
+                and not binding.get("batch_failed")
+            ):
+                add = shlex.join(["git", "add", "-f", "--", *inputs])
+                verification_proof["message"] = (
+                    "Test inputs did not match the source commit. "
+                    f"If they belong in the repository, run `{add}` in the source checkout "
+                    "and commit them. Otherwise move them out of the checkout. "
+                    "Then run the same landing again."
+                )
+            missing_tests_error = verification_proof["message"]
 
     if work_id.strip() and cached_receipt:
         work.note_evidence_producer(config, ws, work_id.strip(), cached_receipt)
