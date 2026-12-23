@@ -28,6 +28,8 @@ class Source:
     origin: str = ""
     # parent and commits are the whole submitted range. Only cut varies by assembly.
     cut: int = 0
+    # Source IDs whose changes were already present when replayed on Build on.
+    there: list[str] = field(default_factory=list[str])
 
     @property
     def boundary(self) -> str:
@@ -121,6 +123,8 @@ def _decode(data: Row) -> Candidate:
                 or s.tip not in member.ends[key]
                 or not _strings(s.files)
                 or not _strings(s.commits)
+                or not _strings(s.there)
+                or not set(s.there).issubset(s.own)
             ):
                 raise ValueError
             for value in (

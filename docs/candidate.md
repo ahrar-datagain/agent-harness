@@ -87,6 +87,12 @@ Release with its supplier, and the reply says so. If the supplier clashes,
 is withdrawn or drops the feature, the remaining unit tries to bring its
 whole range, including the feature.
 
+A rebase can give a held change a new commit ID. A change already present
+on Build on that would be introduced on Release keeps the whole unit off
+Release, including its other repositories. If the supplier is uncertain,
+review the copied changes and rebase just this unit’s work. When the copy
+starts supplying the change itself, the reply names the commit.
+
 If the supplier now ends exactly at the shared commit, the dependent still
 retains its whole range. To accept only what comes after that commit, use
 the generation-pinned replacement command printed by status. It names

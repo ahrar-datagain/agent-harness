@@ -239,10 +239,16 @@ def _piece(
             "candidate_rechain_required",
             f"{key} · {member.unit} needs --rechain-migrations or a corrected source.",
         )
+    if release and not set(source.there).isdisjoint(c for c, _ in comes.fresh):
+        # A rebase can copy an earlier change under a different commit ID.
+        # This replay would bring back work omitted between the two lines.
+        raise HarnessError("candidate_held_copy")
     tip = land.prepare(repo, comes)[0] if comes.fresh else target
     if release:
         return replace(source, release=tip)
-    return replace(source, files=comes.files, testing=tip, release=tip)
+    return replace(
+        source, files=comes.files, testing=tip, release=tip, there=comes.there
+    )
 
 
 def _replay_range(source: Source, owners: dict[str, str]) -> Source:
@@ -389,7 +395,9 @@ def _assemble(
                     needs, clash, clash_repo = origin, "", ""
                     break
         if blocked:
-            prepared = {k: replace(s, testing=testing[k]) for k, s in prepared.items()}
+            prepared = {
+                k: replace(s, testing=testing[k], there=[]) for k, s in prepared.items()
+            }
         else:
             needs = next(
                 (
@@ -410,6 +418,7 @@ def _assemble(
                     and before.release != out
                     and before.tip == source.tip
                     and before.boundary == source.boundary
+                    and before.there == source.there
                 ):
                     source = replace(source, release=before.release)
                 else:
@@ -426,6 +435,22 @@ def _assemble(
                             release=True,
                         )
                     except HarnessError as exc:
+                        if exc.code == "candidate_held_copy":
+                            omitted = [
+                                m.unit
+                                for m in built
+                                if key in m.sources
+                                and not m.blocked
+                                and (m.hold or m.needs)
+                            ]
+                            needs = (
+                                omitted[0]
+                                if len(omitted) == 1
+                                else (
+                                    f"review of copied changes in {key}. Rebase only this unit's own changes onto the published line and submit again"
+                                )
+                            )
+                            break
                         if not _dependency(exc):
                             raise
                         if isinstance(exc, Clash):
@@ -444,7 +469,7 @@ def _assemble(
                         break
                 prepared[key] = source
 
-        empty = not blocked and all(
+        empty = not (blocked or needs) and all(
             s.testing == testing[k] for k, s in prepared.items()
         )
         if not (needs or blocked or member.hold or empty) and all(
@@ -1228,6 +1253,29 @@ def run(
         for c in s.own
         if c in owners.get(k, {}) and owners[k][c] != m.unit
     ]
+    names = {m.unit for m in existing}
+    prior_copies = {
+        (m.unit, k, s.tip): (set(s.there), m.needs if m.needs in names else "")
+        for m in existing
+        for k, s in m.sources.items()
+        if s.there
+    }
+    for m in prepared.members:
+        if m.blocked:
+            continue
+        for k, s in m.sources.items():
+            previous = prior_copies.get((m.unit, k, s.tip))
+            if previous:
+                copies, supplier = previous
+                for c in sorted(copies.intersection(s.own).difference(s.there)):
+                    changed.append(
+                        dict(
+                            repo=k,
+                            commit=c,
+                            unit=m.unit,
+                            former=supplier or "an earlier unit",
+                        )
+                    )
     if changed:
         answer["transfers"] = changed
     previously = {

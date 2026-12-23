@@ -2336,3 +2336,91 @@ def test_a_publication_lookup_asks_for_only_the_supplied_ids_in_each_repository(
             )
             assert known["repo"].published == pairs[:size][::-1]
             assert known["web"].published == [pairs[1]]
+
+
+@pytest.mark.parametrize("kind", ["printed", "direct", "only"])
+def test_a_rebased_copy_cannot_release_a_held_change(
+    repo: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    held = topic(repo, "a", "feature", "under review")
+    accept(repo, capsys, "a")
+    ask(repo, capsys, "hold", "a", "--reason", "review HIGH")
+    if kind == "only":
+        git(repo, "config", "user.name", "Second author")
+        copied = topic(repo, "b", "feature", "under review")
+        assert copied != held
+        result = accept(repo, capsys, "b")
+    else:
+        topic(repo, "b", "child", "next", held)
+        accept(repo, capsys, "b")
+        published = topic(
+            repo, "advance", "child" if kind == "printed" else "new", "main"
+        )
+        git(repo, "merge", "--ff-only", published)
+        git(repo, "update-ref", LINE, published)
+        assert harness_cli.main(["candidate", "refresh", "--workspace", str(repo)]) == 0
+        text = capsys.readouterr().out
+        git(repo, "config", "user.name", "Second author")
+        git(repo, "switch", "b")
+        if kind == "printed":
+            with pytest.raises(subprocess.CalledProcessError):
+                git(repo, *_advice(text, "git rebase ")[1:])
+            assert git(repo, "diff", "--name-only", "--diff-filter=U") == "child"
+            (repo / "child").write_text("next")
+            git(repo, "add", "--", "child")
+            git(repo, "-c", "core.editor=true", "rebase", "--continue")
+        else:
+            git(repo, "rebase", published)
+        copied = git(repo, "rev-parse", "HEAD^")
+        git(repo, "switch", "main")
+        assert copied != held
+        result = accept(repo, capsys, "b", "--again")
+    assert result["release"] == result["base"]
+    assert git(repo, "show", result["testing"]["repo"] + ":feature") == "under review"
+    b = result["members"][1]
+    assert b["needs"] == "a" and not b["adds_nothing"]
+    assert ask(repo, capsys, "refresh")["release"] == result["base"]
+    if kind == "direct":
+        freed = ask(repo, capsys, "include", "a")
+        assert freed["testing"] == freed["release"]
+    else:
+        changed = ask(repo, capsys, "withdraw", "a")
+        assert (
+            git(repo, "show", changed["release"]["repo"] + ":feature") == "under review"
+        )
+        assert any(
+            row["unit"] == "b" and row["commit"] == copied
+            for row in changed["transfers"]
+        )
+
+
+def test_an_uncertain_copy_keeps_all_repositories_off_release(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    group = repo.parent / "workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    for unit in ("a", "b"):
+        topic(api, unit, unit, unit)
+        ask(group, capsys, "accept", unit, "--owner", unit, "--source", f"api={unit}")
+        ask(group, capsys, "hold", unit, "--reason", "review")
+    git(api, "config", "user.name", "Third writer")
+    topic(api, "copy", "a", "a")
+    topic(api, "copy", "b", "b", "copy")
+    topic(web, "copy", "web", "independent")
+    result = ask(
+        group,
+        capsys,
+        "accept",
+        "copy",
+        "--owner",
+        "third",
+        "--source",
+        "api=copy",
+        "--source",
+        "web=copy",
+    )
+    assert result["release"] == result["base"]
+    assert "review" in result["members"][-1]["hold"].lower()
+    assert "rebase" in result["members"][-1]["hold"].lower()
+    assert git(web, "show", result["testing"]["web"] + ":web") == "independent"
