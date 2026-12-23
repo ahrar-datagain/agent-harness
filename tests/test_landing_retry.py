@@ -371,7 +371,13 @@ def test_a_bare_branch_goes_only_where_its_log_says_that_it_is_the_same(
     assert (f"The source is still here: {why}" in report["apply_error"]) is not goes
     if not goes:
         (said,) = lands(cfg, root)["warnings"]
-        assert said == still_here(root, tip)
+        # What the landing brought is known. What else is the branch's own, only its log says.
+        assert said == (
+            still_here(root, tip)
+            if log
+            else "Still here: the branch 'topic'. Git's logs do not say any more where the"
+            " root stood when it was made, so nobody can tell from here what of it is its own."
+        )
 
 
 @pytest.mark.parametrize("kept", [True, False], ids=["kept", "removed"])
