@@ -414,6 +414,10 @@ source. Both print the command that removes it only where all of this is certain
   hand. Git's logs of these branches say that. Where they do not go back that far any more
   (Git drops lines after 90 days), there is no command. Of the root and its line, one that
   goes back far enough will do.
+- Git could be asked, as for the merge preview of the board: in a private folder below
+  `/dev/shm`, so nothing is written into the repository, and without a merge driver of the
+  repository. Where it has one, and on a machine without `/dev/shm` such as a Mac, there is
+  no command.
 - The checkout has nothing but what was landed: no edit, no file that is in no commit
   apart from the build folders of `regenerable_dirs`, no submodule with a store of its
   own, no lock, no claim and no Git operation in progress.

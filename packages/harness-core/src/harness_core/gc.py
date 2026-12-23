@@ -357,7 +357,7 @@ def _landed(
         if name not in records or name not in left:
             continue
         for one in landed_sources.look(
-            repo, left[name], records[name], snap["regenerable_dirs"]
+            repo, left[name], records[name], snap["regenerable_dirs"], ws
         ):
             found.append(
                 {

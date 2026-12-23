@@ -25,6 +25,12 @@ from harness_core.leak.repository import lines
 from harness_core.parity import Row
 
 _UNSAID = "Git could not say whether the root has all of it."
+_UNASKED = {
+    "external_merge_driver": "This repository has a merge driver of its own. It is not run"
+    " for a list, so nobody can tell from here whether the root still has all of it.",
+    "scratch_missing": f"There is no {str(merge_preview.SCRATCH_ROOT)!r} on this machine to"
+    " ask Git in, so nobody can tell from here whether the root still has all of it.",
+}
 _OLDER = (
     "An older version landed it and did not write down where that began, so nobody can"
     " tell from here whether the root still has all of it."
@@ -57,11 +63,12 @@ def look(
     branches: Sequence[Row],
     records: landings.Records,
     regenerable: Sequence[str],
+    workspace: Path,
 ) -> list[Left]:
     """Those of these branches whose very tip was landed, while the root holds it.
 
-    `repo` is this repository as an inventory describes it. Five questions to Git for all
-    of them, and three more in each checkout that nothing else keeps.
+    `repo` is this repository as an inventory describes it. The questions to Git are the
+    same few for all of them together, and three in each checkout that nothing else keeps.
     """
     root, head = Path(repo["path"]), repo["head_oid"]
     made = defaultdict[str, list[landings.Landing | landings.Published]](list)
@@ -92,7 +99,7 @@ def look(
         if b["oid"] in applied
     }
     try:
-        lost = _lost(root, head, trees, rows, sure)
+        lost = _lost(root, head, trees, rows, sure, workspace)
     except HarnessError, ValueError:
         lost = dict.fromkeys(sure, _UNSAID)
     found: list[Left] = []
@@ -161,6 +168,7 @@ def _lost(
     trees: Mapping[str, str],
     rows: Sequence[landings.Landing | landings.Published],
     sources: Mapping[str, tuple[str, list[_Move]]],
+    workspace: Path,
 ) -> dict[str, str]:
     """For each of these branches why the root may not have all of it any more, or nothing.
 
@@ -212,7 +220,7 @@ def _lost(
             add(start, known.setdefault(start, set()))
         return known[start]
 
-    merges: dict[str, list[tuple[str, str]]] = {}
+    merges: dict[str, list[merge_preview.Merge]] = {}
     for name, (tip, moves) in asked.items():
         # A commit is its own if the root and its line had it not yet when the branch first
         # got it. A move to a commit that Git has dropped was before the next one.
@@ -234,24 +242,23 @@ def _lost(
         own &= reach(tip)
         below = {above for commit in own for above in parents[commit]} - own
         # From each of these the branch goes on with all that is its own.
-        merges[name] = [(b, tip) for b in sorted(below) if own.isdisjoint(reach(b))]
+        merges[name] = [
+            merge_preview.Merge(head, tip, (b,))
+            for b in sorted(below)
+            if own.isdisjoint(reach(b))
+        ]
         if not merges[name]:
             said[name] = _UNSAID
-    pairs = sorted({pair for ways in merges.values() for pair in ways})
-    if not pairs:
-        return said
-    raw = parity.read(
-        root,
-        *("merge-tree", "--stdin", "--write-tree", "--name-only"),
-        *("--no-messages", "-z"),
-        data="".join(f"{base} -- {head} {x}\n" for base, x in pairs).encode("ascii"),
-    )
-    left = dict(zip(pairs, merge_preview.parse_previews(raw, len(pairs)), strict=True))
+    asks = sorted({way for ways in merges.values() for way in ways})
+    # This runs no program that the repository names, and writes nothing into it.
+    left = dict(zip(asks, merge_preview.compare(root, asks, workspace), strict=True))
     for name, ways in merges.items():
         if not ways:
             continue
         if any(left[way].tree == trees[head] for way in ways):
             said[name] = ""
+        elif error := next((left[way].error for way in ways if left[way].error), ""):
+            said[name] = _UNASKED.get(error, _UNSAID)
         elif all(left[way].conflicts for way in ways):
             clash = min((left[way].conflicts for way in ways), key=len)
             said[name] = (

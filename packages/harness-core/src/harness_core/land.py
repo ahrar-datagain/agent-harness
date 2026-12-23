@@ -2055,7 +2055,9 @@ def _left_over(
         what = f"the checkout {place!r} and " if _is_there(place) else ""
         what = f"Still here: {what}the branch {landing.branch!r}."
         records = _records(config, ws, repo_key)
-        found = landed_sources.look(state, source, records, state["regenerable_dirs"])
+        found = landed_sources.look(
+            state, source, records, state["regenerable_dirs"], ws
+        )
         if not found or not found[0].command:
             return f"{what} {found[0].why if found else unread}"
         more = f" (now {_named(found[0].ignored)})" if found[0].ignored else ""

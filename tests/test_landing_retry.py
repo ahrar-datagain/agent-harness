@@ -27,6 +27,7 @@ from harness_core import (
     landed_sources,
     landings,
     locks,
+    merge_preview,
     parity,
     paths,
     radar,
@@ -2085,6 +2086,44 @@ def test_a_branch_whose_beginning_nobody_knows_gets_no_command(
     assert not row["command"] and row["why"].startswith("Git's logs do not say")
 
 
+@pytest.mark.parametrize("driver", [False, True], ids=["no driver", "a driver"])
+def test_the_list_runs_no_merge_driver_and_writes_no_object(
+    cfg: paths.HarnessPaths, root: Path, tmp_path: Path, driver: bool
+) -> None:
+    commit(task(root), "b", "one\ntwo\nthree")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    ran = tmp_path / "it ran"
+    if driver:
+        # It says that all is well, whatever is in the files, and leaves a trace.
+        does = f"touch {shlex.quote(str(ran))}"
+        git(root, "config", "merge.custom.driver", does)
+        commit(root, ".gitattributes", "b merge=custom")
+    commit(root, "b", "one\nTWO\nthree")
+    store = root / ".git/objects"
+    before = sorted(store.rglob("*"))
+    (row,) = listed(cfg, root)
+    assert not ran.exists() and not row["command"], (ran.exists(), row["command"])
+    if driver:
+        assert row["why"].startswith("This repository has a merge driver of its own.")
+    else:
+        assert row["why"].startswith("The root has changed the same places in 'b'")
+    assert sorted(store.rglob("*")) == before
+
+
+def test_without_a_place_to_ask_git_in_there_is_no_command(
+    cfg: paths.HarnessPaths, root: Path, tmp_path: Path
+) -> None:
+    """As on a Mac, where there is no `/dev/shm`."""
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    with patch.object(merge_preview, "SCRATCH_ROOT", tmp_path / "missing"):
+        (row,) = listed(cfg, root)
+    assert not row["command"] and row["landed_as"] == [git(root, "rev-parse", "HEAD")]
+    assert row["why"].startswith("There is no '/dev/shm' on this machine to ask Git in")
+
+
 def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
@@ -2121,7 +2160,7 @@ def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(
 def test_the_cost_of_the_list_does_not_grow(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
-    """Three questions in each checkout that nothing else keeps, and as many for the rest."""
+    """As many processes for six branches with six commits each as for one with one."""
     git(root, "worktree", "remove", str(task(root)))
     git(root, "branch", "-D", "topic")
     counts: list[int] = []
@@ -2139,7 +2178,7 @@ def test_the_cost_of_the_list_does_not_grow(
         snap = parity.leftovers_snapshot(cfg, root)
         (repo,) = snap["repos"]
         with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
-            rows = landed_sources.look(repo, repo["branches"], found, [])
+            rows = landed_sources.look(repo, repo["branches"], found, [], root)
         assert len([r for r in rows if r.command]) == len(rows)
         counts.append(started.call_count)
     print("Git processes for the list of landed branches", counts)
