@@ -6171,6 +6171,41 @@ def test_a_start_writes_down_the_line_of_each_repository_that_has_one(
     assert again["heads"]["api"] == [_head(group)]
 
 
+def test_a_repository_that_is_left_out_of_a_second_round_keeps_the_line_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both folders are behind their line, and only one of the two gets another commit there."""
+    _second_member(group)
+    was = {name: _head(group, name) for name in ("api", "web")}
+
+    def published(name: str) -> str:
+        _git(group / name, "commit", "-q", "--allow-empty", "-m", "published")
+        _pushed(group / name)
+        return _head(group, name)
+
+    def started(files: list[str]) -> str:
+        return work.start_work(
+            cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=files
+        )["item"]["id"]
+
+    line = {name: published(name) for name in was}
+    for name, head in was.items():
+        _git(group / name, "reset", "-q", "--hard", head)
+    wid = started(BOTH)
+    assert work.done_work(cfg, group, WRITER, work_id=wid)["ok"]
+    newer = published("api")
+    assert started(["api/a.txt"]) == wid
+    judge, before = work_scope.close_projection, list[work_scope.StartHeads]()
+
+    def watched(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        before.append(kwargs["starts"])
+        return judge(*args, **kwargs)
+
+    monkeypatch.setattr(work_scope, "close_projection", watched)
+    work.done_work(cfg, group, WRITER, work_id=wid)
+    assert before[0] == {"api": [was["api"], newer], "web": [was["web"], line["web"]]}
+
+
 @pytest.mark.parametrize("again", [False, True], ids=["first round", "second round"])
 def test_newer_changes_on_the_line_count_for_an_item_that_was_opened_again(
     cfg: paths.HarnessPaths,
