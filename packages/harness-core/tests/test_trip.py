@@ -654,6 +654,8 @@ def test_why_there_is_no_place_is_told_as_it_is(world: World, count: int) -> Non
     def go(**more: Any) -> tuple[str, str]:
         done = world.go("exit 0", tests=True, count=count, **more)
         assert done.tests is None and done.outcome.removed
+        # Nothing was ever made, so nothing can be left.
+        assert done.outcome.ended
         return ended(done)
 
     with world.full():
@@ -794,6 +796,9 @@ TALKS: dict[str, tuple[int, list[Said], tuple[str, str]]] = {
     "all heard, no room and one broken": (3, [CONTENT, THREE, early(1, "no_room"), early(2, "not_started", "y"), *untried(3), result()], ("not_started", "y")),
     "all heard, one broken and no room": (3, [CONTENT, THREE, early(1, "not_started", "y"), early(2, "no_room"), *untried(3), result()], ("not_started", "y")),
     "all heard, one never tried": (2, [CONTENT, PLAN, A, *untried(2), result()], ("incomplete", "part_not_started")),
+    # "Not tried" is a word for a part that was not started, and beside any other end it means nothing.
+    "a pass that says it was not tried": (2, [CONTENT, PLAN, part(1, "a", reason="not_tried"), part(2, "b", outcome="incomplete", reason="x"), result()], ("incomplete", "x")),
+    "a limit that says it was not tried": (2, [CONTENT, PLAN, early(1, "timed_out", "not_tried", "x"), early(2, "no_room"), result()], ("timed_out", "not_tried")),
     # Of a part that is not heard nobody knows anything, whatever the others say.
     "only the second, without room": (3, [CONTENT, THREE, early(2, "no_room"), result()], ("incomplete", "part_missing")),
     "a gap in the middle": (3, [CONTENT, THREE, A, early(3, "no_room"), result()], ("incomplete", "part_missing")),
@@ -826,6 +831,9 @@ TALKS: dict[str, tuple[int, list[Said], tuple[str, str]]] = {
     "an empty part": (2, [CONTENT, plan((["a"], ["b"], []))], ("lost", UNKNOWN)),
     "a search without its end": (2, [CONTENT, plan(found=TWO.rpartition('["over')[0])], ("lost", UNKNOWN)),
     "a search with its end in front": (2, [CONTENT, plan(found='["over", ""]\n' + TWO.rpartition('["over')[0])], ("lost", UNKNOWN)),
+    "a search that never began and found tests": (2, [CONTENT, plan((), TWO, outcome="no_room", exit_code=None)], ("lost", UNKNOWN)),
+    "a plan of a search that never began": (2, [CONTENT, plan((), "", outcome="not_started", exit_code=None)], ("lost", UNKNOWN)),
+    "a plan of a search that was cancelled": (2, [CONTENT, STOP, plan((), TWO, outcome="cancelled", exit_code=None, reason="before_the_command"), result()], ("cancelled", "")),
     "a search that may go on": (2, [CONTENT, plan(ended=False)], ("lost", UNKNOWN)),
     "a search that found nothing": (2, [CONTENT, plan((), rows()), result()], ("incomplete", "not_all_found")),
     "a search at its limit": (2, [CONTENT, plan((), "", outcome="timed_out", exit_code=None), result()], ("timed_out", "")),

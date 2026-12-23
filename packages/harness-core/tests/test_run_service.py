@@ -30,6 +30,7 @@ from harness_core.run_service import (
     Stop,
     UserServices,
     Work,
+    exactly,
 )
 
 ONE = Size(1, GIB // 4, 0)
@@ -1274,6 +1275,30 @@ def test_only_an_end_that_can_be_is_made_or_read(how: Any) -> None:
             Outcome(**row)
         with pytest.raises(ValueError):
             Outcome.read(row)
+
+
+@pytest.mark.parametrize(
+    ("value", "like", "fits"),
+    [
+        ([], [""], True),
+        (["a", "b", "c"], [""], True),
+        (["a", 1], [""], False),
+        # An example with more than one item has a length.
+        (["a", "b"], ["", ""], True),
+        (["a"], ["", ""], False),
+        (["a", "b", "c"], ["", ""], False),
+        ([["a", "b"], ["a"]], [["", ""]], False),
+        (["a", 1], ["", 0], True),
+        ([1, "a"], ["", 0], False),
+        ({"x": None}, {"x": (0, None)}, True),
+        ({"x": ""}, {"x": (0, None)}, False),
+        ({}, {"x": 0}, False),
+    ],
+)
+def test_what_another_process_says_has_the_form_of_the_example(
+    value: Any, like: Any, fits: bool
+) -> None:
+    assert exactly(value, like) is fits
 
 
 def test_only_an_end_that_says_so_never_began() -> None:

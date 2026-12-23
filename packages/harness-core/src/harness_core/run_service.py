@@ -192,7 +192,7 @@ class Ask:
 def exactly(value: Any, like: Any) -> bool:
     """Whether what another process has said has the types and the fields of this example, and no others.
 
-    Every item of a list is compared with the first one of the example. A tuple is a choice.
+    A list of one item stands for any number of such items. One of more has exactly these. A tuple is a choice.
     """
     if isinstance(like, tuple):
         return any(exactly(value, one) for one in cast(tuple[object, ...], like))
@@ -201,7 +201,11 @@ def exactly(value: Any, like: Any) -> bool:
     if isinstance(like, dict):
         form = cast(dict[str, object], like)
         return value.keys() == form.keys() and all(exactly(value[k], form[k]) for k in form)  # fmt: skip
-    return not isinstance(like, list) or all(exactly(item, like[0]) for item in value)
+    if isinstance(like, list):
+        items = cast(list[object], like)
+        items = items * len(value) if len(items) == 1 else items
+        return len(value) == len(items) and all(map(exactly, value, items))
+    return True
 
 
 @dataclass(frozen=True)
@@ -253,6 +257,12 @@ OUTCOME: Final = Outcome("lost").to_dict() | {"exit_code": (0, None)}
 def nothing(ending: Ending, reason: str = "", waited: float = 0.0) -> Outcome:
     """Nothing was ever made, so nothing can be left."""
     return Outcome(ending, reason=reason, waited_s=waited, ended=True, removed=True)
+
+
+def never_made(error: HarnessError | OSError) -> Outcome:
+    """A start that ended in an error. That happens only as long as no service was made: after that, `begin` says why."""
+    why = error.code if isinstance(error, HarnessError) else type(error).__name__
+    return nothing("not_started", why)
 
 
 class Stop:

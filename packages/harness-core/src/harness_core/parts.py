@@ -25,6 +25,7 @@ from harness_core.run_service import (
     Outcome,
     elapsed,
     exactly,
+    never_made,
     nothing,
 )
 
@@ -137,8 +138,7 @@ def run(
             done = place(name, command, env=env, label=label, begun=begun)
         except (HarnessError, OSError) as error:
             # Nothing leaves the room as an error once the command can have begun. So this one never has, but others may.
-            why = error.code if isinstance(error, HarnessError) else type(error).__name__  # fmt: skip
-            done = Outcome("not_started", reason=why)
+            done = never_made(error)
         text, changed = "", list[Any]()
         try:
             if (part / "results").exists():
@@ -204,7 +204,8 @@ def _show(log: Path, label: str) -> None:
 
 def _rank(end: Outcome) -> int:
     """Where this end stands in `_FIRST`. One that was never tried says less than any that was."""
-    return _FIRST.index(NOT_TRIED if end.reason == NOT_TRIED else end.outcome)
+    untried = end.outcome == "not_started" and end.reason == NOT_TRIED
+    return _FIRST.index(NOT_TRIED if untried else end.outcome)
 
 
 @dataclass
@@ -224,7 +225,9 @@ class Gathered:
             found, text = Outcome.read(said["outcome"]), said["found"]
             plan: list[list[str]] = said["parts"]
             given = sorted(name for part in plan for name in part)
-            if given != sorted(all_found(found, text)) or not all(plan):
+            fits = given == sorted(all_found(found, text)) and all(plan)
+            # A search that ends like this sends no plan. And what never began has not found anything.
+            if not fits or found.outcome in STOPS:
                 raise ValueError
             self.found, self.parts = found, plan
             self.rows = [row for row in results.read(text) if row[0] != "over"]

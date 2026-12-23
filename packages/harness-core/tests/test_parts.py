@@ -7,8 +7,9 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from typing import Any, get_args
 
@@ -16,7 +17,7 @@ import pytest
 
 from harness_core import parts
 from harness_core.errors import HarnessError
-from harness_core.run_service import Ending, Outcome, nothing
+from harness_core.run_service import ENDINGS, Ending, Outcome, nothing
 
 PLUGINS = Path(parts.__file__).parent / "_verify_plugins"
 ODD = ["a::b", "two words", "[", "é", "x/y.py::z", "-k", "@file"]
@@ -308,6 +309,8 @@ def test_a_part_that_is_refused_ends_the_set(
     assert seen["parts"][number - 1]["reason"] == "room_no_manager"
     # Every part is heard, also the one that nobody has tried after that.
     assert [part["reason"] for part in seen["parts"][number:]] == ["not_tried"] * (2 - number)  # fmt: skip
+    # No service was made for it, so nobody has to be warned of one.
+    assert done.ended
     assert (done.outcome, done.reason) == {
         1: ("not_started", "room_no_manager"),
         2: ("incomplete", "part_not_started"),
@@ -429,6 +432,35 @@ def test_what_the_whole_is(
     done = parts.Gathered(found, planned, ends=dict(enumerate(ends, 1))).end()
     assert (done.outcome, done.exit_code, done.reason, done.ended, done.looked) == said
     assert done.run == "find"
+
+
+def every_end() -> Iterator[Outcome]:
+    """Each that the table allows, with each reason that has a meaning, also where our own program never says it."""
+    for how, (code, looked) in ENDINGS.items():
+        codes = {True: (0, 7), False: (None,), None: (None, 0)}[code]
+        looks = (True, False) if looked is None else (looked,)
+        reasons = ("", "not_tried", "before_the_command")
+        for row in product(codes, reasons, looks, (True, False)):
+            yield Outcome(how, row[0], row[1], run="x", looked=row[2], ended=row[3])  # type: ignore[arg-type]
+
+
+def test_no_set_is_better_than_what_was_heard_of_it() -> None:
+    """Every pair of ends, and every end beside a part that nobody has heard of."""
+    ends = [*every_end()]
+    for heard in (*product(ends, repeat=2), *((end,) for end in ends)):
+        shown = parts.Gathered(FOUND, [["a"], ["b"]], ends=dict(enumerate(heard, 1)))
+        whole, both = shown.end(), len(heard) == 2
+
+        def all_are(what: Callable[[Outcome], bool], heard: Any = heard) -> bool:
+            return both and all(map(what, heard))
+
+        assert whole.outcome != "finished" or all_are(lambda x: x.outcome == "finished")
+        assert whole.exit_code != 0 or not any(end.exit_code for end in heard)
+        assert not whole.never_began or all_are(lambda x: x.never_began)
+        assert not whole.ended or all_are(lambda x: x.ended)
+        assert not whole.looked or all_are(lambda x: x.looked)
+        full = {("not_started", "not_tried"), *(("no_room", end.reason) for end in heard)}  # fmt: skip
+        assert whole.outcome != "no_room" or all_are(lambda x: (x.outcome, x.reason) in full)  # fmt: skip
 
 
 def test_without_a_plan_the_search_is_the_whole() -> None:

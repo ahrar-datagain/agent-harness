@@ -53,6 +53,7 @@ from harness_core.run_service import (
     Work,
     clear,
     exactly,
+    never_made,
     nothing,
     outside,
     way_out,
@@ -533,8 +534,7 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         done = _run(line, own, job, stop, trouble)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
-        reason = error.code if isinstance(error, HarnessError) else type(error).__name__
-        done = Outcome("not_started", reason=reason)
+        done = never_made(error)
     changed: list[Any] = []
     tests = ""
     try:

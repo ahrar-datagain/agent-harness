@@ -178,6 +178,13 @@ def test_every_ending_has_a_code_and_a_line(
         assert row == done.to_dict() | {"proof": "exit_code"}
 
 
+def test_only_a_part_that_was_not_started_can_be_one_that_was_not_tried() -> None:
+    row = {"reason": "not_tried", "exit_code": None, "failed": 0}
+    every = set(Outcome.__annotations__["outcome"].__value__.__args__)
+    named = {how for how in every if cli._bad(row | {"outcome": how})}  # pyright: ignore[reportPrivateUsage]
+    assert named == every - {"finished", "not_started"}
+
+
 def test_every_ending_is_known_to_the_command() -> None:
     every = set(Outcome.__annotations__["outcome"].__value__.__args__)
     assert every - {"finished"} == set(cli._SAID) == set(cli._EXIT)  # pyright: ignore[reportPrivateUsage]

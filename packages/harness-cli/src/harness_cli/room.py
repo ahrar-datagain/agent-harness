@@ -331,7 +331,7 @@ def _travel(
 
 def _bad(row: Mapping[str, Any]) -> bool:
     """A part whose end is not told by the tests that failed in it."""
-    if row["reason"] == parts.NOT_TRIED:
+    if row["outcome"] == "not_started" and row["reason"] == parts.NOT_TRIED:
         return False  # The part that stopped the others says why.
     return row["outcome"] != "finished" or bool(row["exit_code"] and not row["failed"])
 
