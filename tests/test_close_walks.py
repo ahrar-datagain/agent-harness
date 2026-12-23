@@ -610,8 +610,10 @@ class Day:
         state = self.config.state
         kept = {at: at.read_bytes() for at in state.rglob("*") if at.is_file()}
         line, heads = self.line, {at: self.head(at) for at in self.folders.values()}
+        meant = self.meant
         for _ in "first", "again":
             self._ask(command)
+        self.meant = meant
         git(self.root, "update-ref", LINE, line)
         for folder, head in heads.items():
             if self.head(folder) != head:
@@ -629,7 +631,10 @@ class Day:
         named = words[words.index("--sha") + 1] if "--sha" in words else ""
         code, said = self.run(command)
         if not code:
-            return self._closed(here, said, named)
+            self._closed(here, said, named)
+            # A printed command can name a commit. The same command again means that one.
+            self.meant = named or self.meant
+            return None
         if not named and not self.holds_it(here):
             raise Wrong("no false stop", f"nothing of the item is left\n{said}")
         if said in seen or len(seen) > 5:
