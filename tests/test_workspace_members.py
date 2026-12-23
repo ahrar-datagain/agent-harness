@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
+from harness_cli import onboarding
 from harness_core import (
     gc,
     land,
@@ -138,6 +139,34 @@ def test_a_root_with_another_repository_below_it_is_landed_in(
     # Its source is gone, and the same landing still knows where it was.
     again = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
     assert again["verdict"] == "ALREADY_APPLIED" and again["ok"], again
+
+
+@pytest.mark.parametrize("shape", ["new submodule", "older submodule", "clone"])
+def test_only_a_repository_of_its_own_is_a_nested_one_and_cleaned_up(
+    cfg: paths.HarnessPaths, root: Path, shape: str
+) -> None:
+    store = Path(git(below(root, shape), "rev-parse", "--absolute-git-dir"))
+    lock = store / "index.t3-refresh-99999999-42.lock"
+    lock.touch()
+    os.utime(lock, (1, 1))
+    checks = {c.code: c for c in onboarding.workspace_checks(root, cfg)}
+    layout = checks["workspace.nested_git"]
+    own = shape == "clone"
+    assert (layout.state, "(comp)" in layout.message) == (
+        ("you", True) if own else ("ok", False)
+    ), layout
+    assert ("one git repo with 1 submodule(s)" in layout.message) is not own
+    assert gc.clean_dead_git_locks(root) == own and lock.exists() is not own
+    if own:
+        return
+    # It says that it does not know, and calls nothing a trap.
+    (root / ".git/index").write_text("damaged")
+    (layout,) = (
+        c
+        for c in onboarding.workspace_checks(root, cfg)
+        if c.code == "workspace.nested_git"
+    )
+    assert layout.state == "you" and "Git could not say" in layout.message
 
 
 def test_a_submodule_is_looked_after_in_the_repository_that_names_it(

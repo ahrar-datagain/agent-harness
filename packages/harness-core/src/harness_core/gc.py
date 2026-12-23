@@ -77,7 +77,7 @@ def _scan_stale_git_locks(
     workspace: Path, *, now: float, min_age_s: int = _SAFE_LOCK_AGE_S
 ) -> list[dict[str, Any]]:
     locks: list[dict[str, Any]] = []
-    for repo in radar.discover_repos(parity.checked_workspace(workspace)):
+    for repo in parity.members(parity.checked_workspace(workspace)):
         git_dir = repo / ".git"
         if not git_dir.is_dir():
             continue
@@ -310,7 +310,7 @@ def sharing(
     task = _task(ws, target, checkout, config)
     return [target] + [
         repo
-        for repo in (radar.discover_repos(ws) if task else ())
+        for repo in (parity.members(ws) if task else ())
         if repo != target and task and os.path.lexists(task / repo.name)
     ]
 

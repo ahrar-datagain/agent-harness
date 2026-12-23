@@ -25,7 +25,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -710,6 +710,8 @@ class Incoming:
     migrations: dict[str, Any]
     # The earlier landing that this source goes on from.
     landed: landings.Landing | landings.Published | None = None
+    # Of a source that merged the target: the commits that were landed as others before.
+    twice: Collection[str] = ()
 
 
 def _links(listed: str) -> dict[str, str]:
@@ -802,16 +804,24 @@ def plan(
     replayed = bool(commits) and linear and target != fork
     since, there = fork, list[str]()
     last: landings.Landing | landings.Published | None = None
-    if replayed:
-        order = [commit for commit, _ in commits]
-        place = {commit: at for at, commit in enumerate(order)}
-        came = [x for x in landed if x.source_oid in place]
-        came.sort(key=lambda x: place[x.source_oid], reverse=True)
-        held = parity.reached(repo, target, {x.commit for x in came})
-        last = next((x for x in came if x.commit in held), None)
-        if last:
-            there = order[: order.index(last.source_oid) + 1]
-            since = last.source_oid
+    twice: set[str] = set()
+    order = [commit for commit, _ in commits]
+    place = {commit: at for at, commit in enumerate(order)}
+    came = [x for x in landed if x.source_oid in place]
+    held = parity.reached(repo, target, {x.commit for x in came}) if came else ()
+    came = [x for x in came if x.commit in held]
+    if replayed and came:
+        last = max(came, key=lambda x: place[x.source_oid])
+        there = order[: place[last.source_oid] + 1]
+        since = last.source_oid
+    elif not linear and target == fork:
+        # It goes on as it is, with all that led to those commits.
+        parents = {row[0]: row[2:] for row in rows}
+        ahead = [x.source_oid for x in came]
+        while ahead:
+            if (commit := ahead.pop()) in parents and commit not in twice:
+                twice.add(commit)
+                ahead += parents[commit]
     fresh = commits[len(there) :]
     tree, conflicts, error = (
         _merge_tree_preview(repo, target, source, since if there or base else "")
@@ -852,6 +862,7 @@ def plan(
         {path: commit for path, commit in arrives.items() if commit},
         _inspect_range_migrations(repo, since, source, target),
         last,
+        twice,
     )
 
 
@@ -1073,6 +1084,7 @@ def _result(state: dict[str, Any], verdict: str, error: str = "") -> dict[str, A
     return {
         "ok": not error,
         "repo": state["repo"],
+        "path": state.get("path", ""),
         "verdict": verdict,
         "applied": False,
         "line": state["line"],
@@ -2181,7 +2193,7 @@ def _finish(
         before, state = state, _state(config, ws, repo, unit)
         holds, head = _root_holds(repo, landing.commit)
         if not holds:
-            return Finished(holds, state, None, _left_it(repo, landing, head))
+            return Finished(holds, state, None, _left_it(repo, landing.commit, head))
         source = next(
             (b for b in state["branches"] if b["branch"] == landing.branch), None
         )
@@ -2229,19 +2241,31 @@ def _finish(
     return Finished(holds, state, report, left)
 
 
-def _left_it(repo: Path, landing: landings.Landing, head: str) -> str:
+def _left_it(
+    repo: Path, commit: str, head: str, so: str = "Nothing was removed. "
+) -> str:
     """Why nothing is finished where the root has lost the commit, or nobody can tell."""
     if not head:
-        look = _in(repo, "branch", "--contains", landing.commit)
+        look = _in(repo, "branch", "--contains", commit)
         return (
-            f"Git could not say whether the root still holds commit {landing.commit}."
-            f" {look} shows it. Nothing was removed. Then run the same landing again."
+            f"Git could not say whether the root still holds commit {commit}."
+            f" {look} shows it. {so}Then run the same landing again."
         )
     return (
         f"The root was moved to {head[:12]} meanwhile, which does not hold commit"
-        f" {landing.commit}. Nothing was removed. Look at the root with checkout-audit"
-        " before you land this again."
+        f" {commit}. {so}Look at the root with checkout-audit before you land this again."
     )
+
+
+def left_since(report: Mapping[str, Any]) -> str:
+    """Why the item of a landing is not to be closed, where the root has left the landing.
+
+    A close judges the commit, and that one is there also when no branch holds it any
+    more. So whoever closes an item for a landing asks this last, right before it.
+    """
+    repo, commit = Path(report["path"]), report["landed_sha"]
+    holds, head = _root_holds(repo, commit)
+    return "" if holds else _left_it(repo, commit, head, so="")
 
 
 def _owned(
@@ -2729,6 +2753,13 @@ def land_branch(
             f"{len(comes.there)} of the {ahead} incoming commits are on {target_ref} already"
             " and are not added again."
         )
+    if comes.twice:
+        warnings.append(
+            f"{len(comes.twice)} of the {ahead} incoming commits were landed before, as"
+            " other commits. The source has merged the target since, so the history has"
+            " both then. To have each once, bring the new commits alone onto a branch"
+            f" from {target_ref} with `git cherry-pick`, and land that."
+        )
     if records.damaged:
         warnings.append(
             "The record of earlier landings here cannot be read, so it is left out."
@@ -3079,7 +3110,8 @@ def land_branch(
                         # The record is there. It counts once the root can be read.
                         kept = "The source and its migration numbers are as they were."
                         if work_id.strip():
-                            kept += f" Work {work_id.strip()} is still open."
+                            # What state it is in was not read.
+                            kept += " No work item was closed."
                         return {
                             **_unknown(state, f"{remark} {kept}"),
                             "candidate_sha": candidate,

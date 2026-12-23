@@ -979,7 +979,8 @@ def _close_after_apply(
     would hide that. Whatever keeps the item open, the answer has the same three parts
     in `not_closed`: that the commit is applied, why the item is open, and the command
     that closes it (`next_command`) once that is settled. The item is read before it is
-    called open: it can be closed already, before this landing or by this close.
+    called open: it can be closed already, before this landing or by this close, and
+    there can be none of that name.
     """
     asked = {
         "require_proof": opts.require_proof,
@@ -1026,6 +1027,13 @@ def _close_after_apply(
                 *more,
                 f"If it is open, close it once that is settled: `{close}`.",
             ]
+        elif not status:
+            answer |= {"status": "missing", "next_command": ""}
+            answer["not_closed"][1:] = [
+                f"There is no work item {opts.work_id} in this workspace, so none was"
+                " closed. Name the right one with --work and run the same landing again.",
+                *([] if code == "work_item_not_found" else why),
+            ]
         elif work.is_closed({"status": status}):
             # Closed before this landing, or by this close before it stopped.
             settled = code in ("work_item_closed", "parity_ahead")
@@ -1066,6 +1074,13 @@ def _close_after_apply(
             "landing_not_finished",
             [f"the landing is not finished. {report['apply_error']}"],
             "When that is settled, close it:",
+        )
+    if left := land.left_since(report):
+        close = repeat
+        return not_closed(
+            "root_left_landing",
+            [f"the root was read once more before the close. {left}"],
+            "When the root holds it again, run",
         )
     stated = cast(dict[str, Any], judged.get("certification") or {})
     waits = [r for r in stated.get("reasons", ()) if r.startswith("deployment_pending")]

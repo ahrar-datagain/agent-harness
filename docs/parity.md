@@ -258,7 +258,8 @@ item that is still open is said next, with the reason and the command that
 closes it by this commit, and the command exits 3. The reason can be that the
 commit is not pushed yet, that the landing is not finished, that the close
 refused the item, or an error. An item that is closed already is said to be, without
-a command, and one that nobody can read is called not known. With `--json` the same
+a command, one that nobody can read is called not known, and one that is not in this
+workspace is called that. With `--json` the same
 is in `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
 
 When the landing says `landed here, not pushed yet`, the item is open.
@@ -314,7 +315,16 @@ between change nothing about it, also when both the branch and its checkout are 
 
 The root is read once more after the move, on the first run and on each later one. If
 somebody took it away from the landed commit meanwhile, nothing is removed and no item
-is closed: the verdict is `BLOCKED` and names where the root is now.
+is closed: the verdict is `BLOCKED` and names where the root is now. With `--work` it is
+read again right before the close (`root_left_landing`).
+
+Between that last reading and the close there are moments in which somebody can still
+move the root, and Git has no lock for the two together. The item is closed then by a
+commit that the root does not hold. Look for the commit: `git -C ROOT branch --contains
+COMMIT`. Where the root was moved by mistake, put it back on the commit, and all is as
+the item says. Where the landing was undone on purpose, open the item again: start it
+from its ticket ([a closed work item](work-tickets.md#a-closed-work-item)), or start a
+new one where it has none.
 
 An interrupted landing (Ctrl-C) exits 130 and says first whether the root holds the
 commit. With `--json` it prints one object: `code` is `interrupted`, `applied` is
@@ -365,6 +375,11 @@ With `--keep`, the writer can go on in the same branch. The next landing leaves 
 what is on the target already, and says how many commits that are. `commits`,
 `ahead` and `changed_files` name only what comes in, and `already_there` names the
 rest. The receipts of the source still cover every file it ever changed.
+
+A source that has merged the target since is taken as it is, by a fast-forward. What was
+landed of it before, as other commits, is in the history twice then. The files are right,
+and the landing says how many commits that are. To have each once, bring the new commits
+alone onto a branch from the target.
 
 **A landing that was taken back on the root** with `git revert` is still in the root's
 history. The same landing answers `ALREADY APPLIED`, and the next one of that source

@@ -715,9 +715,27 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 )
             )
 
-    # 1. Nested .git trap
+    # 1. Nested .git trap. A submodule is a part of the root and no trap.
+    unread = ""
+    own = child_repos
     if has_root_git and child_repos:
-        names = ", ".join(r.name for r in child_repos[:4])
+        try:
+            own = [r for r in parity.members(ws) if r != ws]
+        except HarnessError as exc:
+            unread = exc.code
+    if unread:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.nested_git",
+                "you",
+                f"Git could not say which repositories in {ws.name} are submodules of it"
+                f" ({unread}).",
+                "Look at it with checkout-audit.",
+            )
+        )
+    elif has_root_git and own:
+        names = ", ".join(r.name for r in own[:4])
         checks.append(
             Check(
                 "workspace",
@@ -733,6 +751,8 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             if child_repos
             else ("single git repo" if has_root_git else "non-git folder")
         )
+        if has_root_git and child_repos:
+            layout = f"one git repo with {len(child_repos)} submodule(s)"
         checks.append(
             Check(
                 "workspace",

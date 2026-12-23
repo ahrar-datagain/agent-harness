@@ -1943,8 +1943,8 @@ def test_a_landing_that_cannot_see_the_root_says_that_it_does_not_know(
     )
     if how == "source":
         told += (
-            " The source and its migration numbers are as they were. Work LOCAL-mine is"
-            " still open."
+            " The source and its migration numbers are as they were. No work item was"
+            " closed."
         )
     assert said == f"repo APPLY_UNKNOWN {told}\n"
     # The first command is about main alone, and answers while HEAD names nothing. The

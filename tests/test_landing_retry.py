@@ -562,6 +562,40 @@ def test_the_empty_double_of_an_older_build_is_not_taken_for_the_landing(
     assert not task(root).exists() and not git(root, "branch", "--list", "topic")
 
 
+def test_a_source_that_merged_the_root_says_what_it_brings_a_second_time(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    first = commit(task(root), "b", "one")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    commit(root, "b", "one, changed on the root")
+    second = commit(task(root), "d", "two")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    # Its writer brings the root in, and takes the text of the root.
+    git(task(root), "merge", "-q", "-X", "theirs", "--no-edit", "main")
+    third = commit(task(root), "e", "three")
+    said = (
+        "2 of the 4 incoming commits were landed before, as other commits. The source has"
+        " merged the target since, so the history has both then. To have each once, bring"
+        " the new commits alone onto a branch from HEAD with `git cherry-pick`, and land"
+        " that."
+    )
+    preview = land.land_branch(cfg, root, ACTOR, "topic")
+    assert preview["changed_files"] == ["e"] and said in preview["warnings"], preview
+    report = lands(cfg, root, cleanup=False)
+    assert report["ok"] and said in report["warnings"], report
+    assert git(root, "rev-parse", "HEAD") == third
+    # Both of each are in the history, and the files are as the root had them.
+    log = git(root, "log", "--format=%H %s").splitlines()
+    for oid, subject in ((first, "b one"), (second, "d two")):
+        assert f"{oid} {subject}" in log
+        assert len([x for x in log if x.endswith(" " + subject)]) == 2
+    assert (root / "b").read_text() == "one, changed on the root\n"
+    # From here on it goes on from the root like any other branch.
+    commit(task(root), "f", "four")
+    assert not any("were landed before" in w for w in lands(cfg, root)["warnings"])
+
+
 @pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "by its content"])
 def test_what_is_on_the_line_is_neither_shown_nor_added_again(
     cfg: paths.HarnessPaths, root: Path, recorded: bool
@@ -734,11 +768,20 @@ def test_a_second_try_closes_the_item_after_the_push_and_leaves_a_closed_one_alo
     closed = types(0)
     assert closed[0] == again[0]
     assert [x for x in closed if x.startswith(f"work land ({item}): OK [")]
-    # An item that is not there is not an unfinished landing either.
+    # An item that is not there is not an open one, and no command closes it.
     unknown = [x if x != item else "LOCAL-none" for x in typed]
     assert harness_cli.main(unknown) == 3
-    assert "Work LOCAL-none is still open: the close stopped with" in (
-        capsys.readouterr().out
+    told = capsys.readouterr().out
+    assert told.splitlines()[:2] == [
+        again[0],
+        "There is no work item LOCAL-none in this workspace, so none was closed. Name the"
+        " right one with --work and run the same landing again.",
+    ]
+    assert "still open" not in told and "work land LOCAL-none" not in told
+    assert harness_cli.main([*unknown, "--json"]) == 3
+    update = json.loads(capsys.readouterr().out)["work_update"]
+    assert (update["code"], update["status"], update["next_command"]) == (
+        *("work_item_not_found", "missing", ""),
     )
     before = events()
     assert before[0] == "landed"
@@ -946,6 +989,48 @@ def test_a_second_try_finishes_nothing_once_the_root_has_left_the_landing(
     assert task(root).exists() == (source == "there")
     git(root, "checkout", "-q", "main")
     assert harness_cli.main(typed) == 0 and not task(root).exists()
+
+
+@pytest.mark.parametrize("how", ["first", "again", "again, source gone"])
+def test_the_root_is_read_once_more_right_before_the_item_is_closed(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    git(root, "remote", "remove", "origin")
+    before = git(root, "rev-parse", "HEAD")
+    tip = commit(task(root), "b", "feature")
+    if how != "first":
+        assert lands(cfg, root, cleanup="gone" in how)["ok"]
+    item = work.start_work(
+        cfg, root, ACTOR, title="Open", offline=True, raw_files=["b"]
+    )["item"]["id"]
+    does = land.land_branch
+
+    def leaves(*given: Any, **named: Any) -> Any:
+        report = does(*given, **named)
+        git(root, "checkout", "-qb", "elsewhere", before)
+        return report
+
+    typed = ["land", "topic", "--apply", "--work", item, "--workspace", str(root)]
+    capsys.readouterr()
+    with patch.object(land, "land_branch", leaves):
+        assert harness_cli.main([*typed, "--keep"]) == 3
+    first, second, third = capsys.readouterr().out.splitlines()[:3]
+    assert first.endswith(
+        f"APPLIED, do not re-apply: commit {tip} is on the root checkout of repo."
+    )
+    assert second == (
+        f"Work {item} is still open: the root was read once more before the close. The"
+        f" root was moved to {before[:12]} meanwhile, which does not hold commit {tip}."
+        " Look at the root with checkout-audit before you land this again."
+    )
+    same = shlex.join(["harness", *typed, "--keep"])
+    assert third == f"When the root holds it again, run `{same}`."
+    spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
+    assert spec["item"]["status"] == "in_progress"
+    git(root, "checkout", "-q", "main")
+    assert harness_cli.main([*typed, "--keep"]) == 0
+    spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
+    assert spec["item"]["status"] == "landed"
 
 
 def taken_back(report: dict[str, Any]) -> list[str]:
