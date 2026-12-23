@@ -15,7 +15,7 @@ import shlex
 import time
 from bisect import bisect_left
 from collections import defaultdict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import accumulate
 from pathlib import Path
 from typing import NamedTuple
@@ -32,8 +32,8 @@ _UNASKED = {
     "scratch_missing": f"There is no {str(merge_preview.SCRATCH_ROOT)!r} on this machine to"
     " ask Git in, so nobody can tell from here whether the root still has all of it.",
 }
-# For all branches of a repository together. One merge in a large one takes 0.15 seconds
-# on a busy machine.
+# For all branches of a repository together, from the reading of its history on. One merge
+# in a large one takes 0.15 seconds on a busy machine.
 _SECONDS = 30
 _FIRST = 16
 _LATE = (
@@ -198,11 +198,12 @@ def _lost(
     asked = {name: x for name, x in sources.items() if name not in said}
     if not asked:
         return said
+    end = time.monotonic() + _SECONDS
     began = {x.onto or x.source_oid for x in rows} & trees.keys()
     began |= {i for _, moves in asked.values() for i in moves[0][1]} & trees.keys()
     first, *more = sorted(began)
     if more:
-        base = parity.read(root, "merge-base", "--octopus", first, *more)
+        base = parity.read(root, "merge-base", "--octopus", first, *more, missing=True)
         first = base.decode("ascii").strip()
     starts = began | {tip for tip, _ in asked.values()}
     for _, moves in asked.values():
@@ -211,55 +212,65 @@ def _lost(
     raw = parity.read(
         root,
         *("rev-list", "--parents", "--topo-order", "--stdin"),
-        data=lines([*sorted(starts), head, "--not", first + "^@"]),
+        # Histories that began apart have no such place, and then all of it is read.
+        data=lines(
+            [*sorted(starts), head, *(["--not", first + "^@"] if first else [])]
+        ),
     )
     parents: dict[str, list[str]] = {}
     for commit, *above in map(str.split, raw.decode("ascii").splitlines()):
         parents[commit] = above
-    known: dict[str, set[str]] = {}
+    # Which of these places hold a commit, one bit for each, in one pass for all branches.
+    # Few combinations occur, however long the history is, and each is judged once.
+    named = (starts | {x.source_oid for x in rows}) & parents.keys()
+    bit = {at: 1 << n for n, at in enumerate(sorted(named))}
+    holders = {commit: bit.get(commit, 0) for commit in parents}
+    for commit, above in parents.items():
+        for one in above:
+            if one in holders:
+                holders[one] |= holders[commit]
+    alike = defaultdict[int, set[str]](set)
+    for commit, by in holders.items():
+        alike[by].add(commit)
 
-    def add(start: str, found: set[str]) -> set[str]:
-        """Add what this commit holds, and answer what of it was not in there before."""
-        new: set[str] = set()
-        ahead = [start]
-        while ahead:
-            if (at := ahead.pop()) in parents and at not in found:
-                found.add(at)
-                new.add(at)
-                ahead += parents[at]
-        return new
-
-    def reach(start: str) -> set[str]:
-        if start not in known:
-            add(start, known.setdefault(start, set()))
-        return known[start]
+    def places(ids: Iterable[str]) -> int:
+        return sum(bit.get(i, 0) for i in set(ids))
 
     merges: dict[str, list[merge_preview.Merge]] = {}
     for name, (tip, moves) in asked.items():
+        if time.monotonic() >= end:
+            said[name] = _LATE
+            continue
         # A commit is its own if the root and its line had it not yet when the branch first
         # got it. A move to a commit that Git has dropped was before the next one.
-        own: set[str] = set()
-        seen: set[str] = set()
+        here = places([tip])
+        got: list[tuple[int, int]] = []
         since: list[str] | None = None
         for after, had in [*moves, (tip, moves[0][1])]:
             since = had if since is None else since
             if after in trees:
-                own |= add(after, seen).difference(*map(reach, since))
+                got.append((places([after]), places(since)))
                 since = None
         # So is what one of its landings brought, also for a branch that was made again.
-        mine = [x for x in rows if x.source_oid in reach(tip)]
-        for x in mine:
-            own |= reach(x.source_oid) - reach(x.onto) if x.onto else set[str]()
+        mine = [x for x in rows if holders.get(x.source_oid, 0) & here]
+        brought = [(places([x.source_oid]), places([x.onto])) for x in mine if x.onto]
+        own: set[str] = set()
+        for by, commits in alike.items():
+            had_it = next((had for after, had in got if by & after), by)
+            if by & here and (
+                not by & had_it
+                or any(by & source and not by & onto for source, onto in brought)
+            ):
+                own |= commits
         if any(not x.onto and x.source_oid not in own for x in mine):
             said[name] = _OLDER
             continue
-        own &= reach(tip)
         starts_at = _starts(own, tip, parents)
         if not all(starts_at):
             said[name] = _UNSAID
             continue
         merges[name] = [merge_preview.Merge(head, tip, at) for at in starts_at]
-    return said | _ask(root, trees[head], merges, workspace)
+    return said | _ask(root, trees[head], merges, workspace, end)
 
 
 def _ask(
@@ -267,6 +278,7 @@ def _ask(
     tree: str,
     merges: Mapping[str, Sequence[merge_preview.Merge]],
     workspace: Path,
+    end: float,
 ) -> dict[str, str]:
     """Why the root may not have all of these branches any more, or nothing for each.
 
@@ -274,7 +286,6 @@ def _ask(
     single commits on, and are asked for only where the first one changes nothing. The
     first branches are finished first. When the time is over, the rest was not asked about.
     """
-    end = time.monotonic() + _SECONDS
     todo = deque((name, ways[0]) for name, ways in merges.items())
     open_ways = {name: len(ways) for name, ways in merges.items()}
     said: dict[str, str] = {}

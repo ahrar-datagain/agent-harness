@@ -2075,13 +2075,15 @@ def test_a_commit_that_undid_another_one_counts_when_it_is_taken_back(
     assert row["why"].startswith("The root does not have all of it any more"), row
 
 
+@pytest.mark.parametrize("since", [2, 5], ids=["before the branch", "after it"])
 def test_a_branch_that_joined_two_histories_is_judged_like_any_other(
-    cfg: paths.HarnessPaths, root: Path
+    cfg: paths.HarnessPaths, root: Path, since: int
 ) -> None:
     """The line went over to a history of its own, and the branch brought both together.
 
-    Git merges two commits without a common root only when it is told to. Without that no
-    branch of the list got an answer, not even one that has nothing to do with it.
+    Git merges two commits without a common root only when it is told to, and where the
+    branch began with such a line, there is no commit that all of them go back to. In both
+    cases no branch of the list got an answer, not even one that has nothing to do with it.
     """
 
     def day(n: int) -> str:
@@ -2093,7 +2095,7 @@ def test_a_branch_that_joined_two_histories_is_judged_like_any_other(
     commit(task(root), "w", text + "\ndebug", at=day(4))
     git(task(root), "switch", "-q", "--orphan", "far")
     commit(task(root), "README", "of the line")
-    git(root, "update-ref", LINE, "far", at=day(5))
+    git(root, "update-ref", LINE, "far", at=day(since))
     git(task(root), "switch", "-q", "joins")
     joins = ("merge", "-q", "--no-edit", "--allow-unrelated-histories", LINE)
     git(task(root), *joins, at=day(6))
@@ -2311,6 +2313,27 @@ def test_a_list_without_enough_time_finishes_the_newest_landings_first(
     assert late[0].startswith("Git is asked for at most 30 seconds, about the newest")
     # With the time for it, each of them has its command.
     assert all(row["command"] for row in listed(cfg, root))
+
+
+def test_the_time_for_a_list_begins_with_the_reading_of_the_history(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """Nobody waits for a long history and then for the merges as well."""
+    landed_beside(cfg, root, [1, 1])
+    now, reads = [0.0], parity.read
+
+    def slow(repo: Path, *args: str, **more: Any) -> bytes:
+        now[0] += 31 if "--topo-order" in args else 0
+        return reads(repo, *args, **more)
+
+    with (
+        patch.object(parity, "read", slow),
+        patch("harness_core.landed_sources.time.monotonic", lambda: now[0]),
+        patch.object(merge_preview, "compare") as asked,
+    ):
+        rows = listed(cfg, root)
+    assert not asked.called and len(rows) == 2
+    assert all("at most 30 seconds" in row["why"] for row in rows), rows
 
 
 def test_the_cost_of_the_list_does_not_grow(
