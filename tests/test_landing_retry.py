@@ -22,7 +22,9 @@ import pytest
 
 import harness_cli
 from harness_core import (
+    gc,
     land,
+    landed_sources,
     landings,
     locks,
     parity,
@@ -38,6 +40,10 @@ pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 LINE = "refs/remotes/origin/main"
 # The version that was installed before the first one with a row for each attempt.
 OLDER = "6731eabaa555dbc283bf1e021b2e85ab1fa8883b"
+OLDER_SAID = (
+    "An older version landed it and did not write down where that began, so nobody can"
+    " tell from here whether the root still has all of it."
+)
 ACTOR = radar.Actor("writer", "codex", True)
 
 
@@ -102,8 +108,10 @@ def pinned(root: Path, source: str, *words: str) -> str:
     return shlex.join(["harness", "land", source, *words, *more])
 
 
-def still_here(root: Path, tip: str, place: Path | None = None) -> str:
+def still_here(root: Path, tip: str, place: Path | None = None, why: str = "") -> str:
     """What a later try says of a source that is still there. It removes nothing."""
+    if why:
+        return f"Still here: the checkout '{place}' and the branch 'topic'. {why}"
     ref = f"git -C {root} update-ref -d refs/heads/topic {tip}"
     if place is None:
         return f"Still here: the branch 'topic'. If nobody uses it, `{ref}` removes it."
@@ -114,7 +122,7 @@ def still_here(root: Path, tip: str, place: Path | None = None) -> str:
     return (
         f"Still here: the checkout '{place}' and the branch 'topic'. If nobody uses it,"
         f" `{looks} && git -C {root} worktree remove {place} && {ref}` removes it, with"
-        " the files that Git ignores in there."
+        " whatever Git ignores in there by then."
     )
 
 
@@ -151,11 +159,11 @@ def test_the_same_command_finishes_a_landing(
     assert first[0] == f"APPLIED, do not re-apply: {where}"
     assert [x for x in first if x.startswith("land (repo): APPLIED_INCOMPLETE")]
     unlock = f"git -C {root} worktree unlock {task(root)}"
-    here = still_here(root, tip, task(root))
+    # A lock says that somebody wants to keep it, so nothing says how it goes.
+    here = still_here(root, tip, task(root), f"'{task(root)}' is locked.")
     left = (
         f"The source is still here: '{task(root)}' is locked. Unlock it with `{unlock}`."
-        " Run the same landing again to finish it. That removes nothing more. "
-        + here[here.index("If nobody") :]
+        " Run the same landing again to finish it. That removes nothing more."
     )
     assert f"  [apply-error] Applied locally. {left}" in first
     if another:
@@ -177,7 +185,8 @@ def test_the_same_command_finishes_a_landing(
     assert said["already_applied"] and not said["applied"] and said["ok"]
     assert (said["landed_sha"], said["cleanup"]) == (landed, None)
     subprocess.run(shlex.split(unlock), check=True, capture_output=True, timeout=20)
-    assert types(0) == second and task(root).is_dir()
+    here = still_here(root, tip, task(root))
+    assert f"  [warning] {here}" in types(0) and task(root).is_dir()
     # The command it names, run as printed.
     subprocess.run(["sh", "-c", here.split("`")[1]], check=True, timeout=20)
     assert not task(root).exists() and not git(root, "branch", "--list", "topic")
@@ -191,16 +200,27 @@ def _claimed(cfg: paths.HarnessPaths, root: Path) -> None:
     radar.claim_paths(cfg, task(root), radar.Actor("peer", "codex", True), ["b"])
 
 
+# What keeps a source, as the first try says it and as a later one does.
 KEPT = {
-    "dirty": "'{task}' has uncommitted changes.",
-    "claimed": "'{task}' is claimed by peer.",
-    "files outside Git": "'{task}' holds files outside Git: 'notes.txt'.",
-    "a running rebase": "'{task}' has a Git operation in progress.",
+    "dirty": (
+        "'{task}' has uncommitted changes.",
+        "'{task}' has files that are in no commit: 'b'.",
+    ),
+    "claimed": ("'{task}' is claimed by peer.", "'{task}' is claimed by peer."),
+    "files outside Git": (
+        "'{task}' holds files outside Git: 'notes.txt'.",
+        "'{task}' has files that are in no commit: 'notes.txt'.",
+    ),
+    "a running rebase": (
+        "'{task}' has a Git operation in progress.",
+        "'{task}' has a Git operation in progress, or files whose changes Git was told"
+        " not to show.",
+    ),
 }
 
 
 @pytest.mark.parametrize("why", KEPT)
-def test_a_first_try_keeps_a_source_that_is_in_use_and_a_later_one_never_looks(
+def test_no_try_removes_a_source_that_is_in_use_or_says_how(
     cfg: paths.HarnessPaths, root: Path, why: str
 ) -> None:
     (root / ".git/info/exclude").write_text("notes.txt\n")
@@ -223,13 +243,14 @@ def test_a_first_try_keeps_a_source_that_is_in_use_and_a_later_one_never_looks(
     with patch.object(locks, "close_migration_slots", meanwhile):
         report = lands(cfg, root)
     assert (report["verdict"], report["ok"]) == ("APPLIED_INCOMPLETE", False), report
-    assert report["apply_error"].startswith(
-        f"Applied locally. The source is still here: {KEPT[why].format(task=task(root))}"
-        " Run the same landing again to finish it. That removes nothing more."
+    first, later = (said.format(task=task(root)) for said in KEPT[why])
+    assert report["apply_error"] == (
+        f"Applied locally. The source is still here: {first} Run the same landing again"
+        " to finish it. That removes nothing more."
     )
     report = lands(cfg, root)
     assert (report["verdict"], report["ok"]) == ("ALREADY_APPLIED", True), report
-    assert report["warnings"] == [still_here(root, tip, task(root))]
+    assert report["warnings"] == [still_here(root, tip, task(root), later)]
     assert task(root).is_dir() and git(root, "rev-parse", "topic") == tip
     # Kept on purpose, there is nothing to say.
     assert lands(cfg, root, cleanup=False)["warnings"] == []
@@ -428,7 +449,8 @@ def test_a_landing_killed_around_the_move_is_neither_lost_nor_repeated(
     assert (git(root, "rev-parse", "HEAD") != before) == moved
     # The record is there either way, with a commit that Git has. It counts for nothing
     # while the root does not hold that commit.
-    (attempt,) = records(cfg, root).landed
+    assert not records(cfg, root).landed
+    (attempt,) = records(cfg, root).begun
     assert attempt.source_oid == git(root, "rev-parse", "topic")
     assert not attempt.applied
     planned = attempt.commit
@@ -493,7 +515,7 @@ def test_old_landings_go_unless_somebody_can_come_back_to_them(
             landings.remember(db, "repo", replace(row, **more))
     tip = commit(task(root), "b", "feature")
     assert lands(cfg, root)["ok"]
-    left = list(dict.fromkeys(x.source_oid for x in records(cfg, root).landed))
+    left = list(dict.fromkeys(x.source_oid for x in records(cfg, root).begun))
     # The one that was just landed, the latest before it, and what is still in use.
     assert left[0] == tip and left[-3:] == [oid(2), oid(1), oid(0)]
     assert left[1:-3] == [oid(n) for n in range(29, 9, -1)], left
@@ -541,7 +563,7 @@ for n in range(25):
         for one in both:
             one.kill()
             one.wait()
-    assert len(records(cfg, root).landed) == 50
+    assert len(records(cfg, root).begun) == 50
 
 
 @pytest.mark.parametrize("damage", ["{", "[1, 2, 3]", '{"topic": 4}', '"text"'])
@@ -577,7 +599,7 @@ def test_what_an_older_version_wrote_is_read_and_moves_into_the_table(
     commit(root, "c", "the root went on")
     report = lands(cfg, root)
     assert report["ok"] and report["landed_sha"] == tip, report
-    assert report["warnings"] == [still_here(root, tip, task(root))]
+    assert report["warnings"] == [still_here(root, tip, task(root), OLDER_SAID)]
     commit(task(root), "d", "more")
     does = land._run_git  # pyright: ignore[reportPrivateUsage]
 
@@ -1164,7 +1186,7 @@ def test_two_attempts_for_one_source_both_stay_and_the_one_on_the_root_counts(
     with patch.object(land, "_write_down", another):
         assert harness_cli.main(typed) == 3
     landed = git(root, "rev-parse", "HEAD")
-    results = {x.commit for x in records(cfg, root).landed}
+    results = {x.commit for x in records(cfg, root).begun}
     assert len(results) == 2 and landed in results
     winner = json.loads(said[0])
     assert winner["applied"] and winner["landed_sha"] == landed
@@ -1224,6 +1246,59 @@ def test_a_name_that_moved_on_is_refused_for_an_item_that_waits(
     assert git(root, "rev-parse", "topic") == second and task(root).is_dir()
 
 
+@pytest.mark.parametrize("source", ["its name", "its folder"])
+def test_each_command_that_is_printed_runs_the_tests_as_the_typed_one_does(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+) -> None:
+    git(root, "remote", "remove", "origin")
+    (root / ".git/info/exclude").write_text(".venv\n.pytest_cache/\n__pycache__/\n")
+    commit(root, "pytest.ini", "[pytest]")
+    git(task(root), "merge", "-q", "--ff-only", "main")
+    for place in (root, task(root)):
+        (place / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    first = commit(task(root), "tests/test_b.py", "def test_b() -> None:\n    pass")
+    commit(root, "c", "local")
+    item = an_item(cfg, root, "Tested", "tests/test_b.py")
+    named = "topic" if source == "its name" else str(task(root))
+    typed = ["land", named, "--apply", "--keep", "--work", item]
+    typed += ["--workspace", str(root), "--json"]
+    with patch.object(work, "land_work", side_effect=KeyboardInterrupt):
+        types(capsys, 130, typed)
+    second = commit(task(root), "tests/test_c.py", "def test_c() -> None:\n    pass")
+    told = json.loads(types(capsys, 3, [*typed, "--run-tests"]))
+    assert (told["landed_source"], told["source_now"]) == (first, second)
+    # A checkout with edits is not that commit, and no other one is looked for.
+    (task(root) / "draft").write_text("draft")
+    said = json.loads(types(capsys, 3, told["other_command"]))
+    assert "--run-tests requires" in " ".join(said["reasons"])
+    (task(root) / "draft").unlink()
+    done = json.loads(types(capsys, 0, told["other_command"]))
+    assert done["applied"] and done["receipt"]["run_tests"], done
+    assert (root / "tests/test_c.py").exists() and task(root).is_dir()
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["got nowhere", "cut off"])
+def test_an_attempt_stops_its_own_name_and_no_other_branch_of_the_item(
+    cfg: paths.HarnessPaths, root: Path, moved: bool
+) -> None:
+    git(root, "branch", "follow-up")
+    git(root, "worktree", "add", "-q", str(root.parent / "next"), "follow-up")
+    tip = commit(task(root), "b", "feature")
+    commit(root.parent / "next", "d", "follow-up")
+    item = an_item(cfg, root, "Several", "b", "d")
+    cut_off(cfg, root, moved=moved, work_id=item)
+    # Then its commit is there by itself, or was there already.
+    git(root, "merge", "-q", "--ff-only", tip)
+    commit(task(root), "b", "went on")
+    own = lands(cfg, root, work_id=item, cleanup=False)
+    assert own["code"] == "name_moved_on" and own["landed_source"] == tip, own
+    other = lands(cfg, root, "follow-up", work_id=item, cleanup=False)
+    assert other["applied"] and other["ok"], other
+
+
 @pytest.mark.parametrize("line", [LINE, "refs/remotes/origin/stage", ""])
 def test_only_a_landing_on_the_same_line_is_one_to_come_back_to(
     cfg: paths.HarnessPaths, root: Path, line: str
@@ -1280,7 +1355,8 @@ def test_an_attempt_for_another_item_says_nothing_about_that_item(
     assert lands(cfg, root, work_id=mine, cleanup=False)["landed_sha"] == tip
     known = records(cfg, root)
     assert known.became(tip) == [tip]
-    assert [x.applied for x in known.landed if x.work_id == theirs] == [False]
+    assert [x.applied for x in known.begun if x.work_id == theirs] == [False]
+    assert not [x for x in known.landed if x.work_id == theirs]
     assert not known.for_item(theirs).landed
     assert [x.commit for x in known.for_item(mine).landed] == [tip]
     # Once it is asked for that item too, the root holds it for that one as well.
@@ -1404,7 +1480,8 @@ def test_a_landing_that_was_cut_off_is_held_to_its_line_whatever_comes_next(
         named = ["--work", item] if then == "without its item" else []
         said = json.loads(types(capsys, 130, [*typed, *named]))
     landed = git(root, "rev-parse", "HEAD")
-    assert said["applied"] and [x.applied for x in records(cfg, root).landed] == [False]
+    assert said["applied"] and not records(cfg, root).landed
+    assert [x.applied for x in records(cfg, root).begun] == [False]
     if then != "never again":
         again = said["next_command"] if then == "the printed command" else typed
         assert json.loads(types(capsys, 0, again))["landed_sha"] == landed
@@ -1423,6 +1500,89 @@ def test_a_landing_that_was_cut_off_is_held_to_its_line_whatever_comes_next(
         git(root, "branch", "-f", "main", f"{landed}~1")
         types(capsys, 0, close)
         assert state_of(cfg, root, item) == "landed"
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "cut off"])
+@pytest.mark.parametrize("ahead", [False, True], ids=["fast-forward", "replay"])
+def test_a_close_without_a_commit_asks_for_the_same_deployment_after_a_cut_off_landing(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    finished: bool,
+    ahead: bool,
+) -> None:
+    settings = '[land.environments.stage]\nbase_url = "https://app.example.org"'
+    commit(root, ".harness.toml", settings + '\nrequire_deployed_on = ["origin/main"]')
+    git(root, "update-ref", LINE, "HEAD")
+    git(task(root), "merge", "-q", "--ff-only", "main")
+    started = work.start_work(
+        cfg, task(root), ACTOR, title="Unnamed", offline=True, raw_files=["b"]
+    )
+    item = started["item"]["id"]
+    commit(task(root), "b", "feature")
+    if ahead:
+        commit(root, "c", "local")
+    if finished:
+        assert lands(cfg, root, cleanup=False)["ok"]
+    else:
+        cut_off(cfg, root, moved=True)
+    to_dev(root)
+    done = ["work", "done", item, "--allow-cross-thread", "--workspace", str(root)]
+    told = json.loads(types(capsys, 3, [*done, "--json"]))
+    assert [r for r in told["reasons"] if r.startswith("deployment_unproven: repo:")]
+    assert state_of(cfg, root, item) == "in_progress"
+
+
+def test_what_git_cannot_say_of_a_cut_off_landing_closes_nothing(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = work.start_work(
+        cfg, task(root), ACTOR, title="Silent", offline=True, raw_files=["b"]
+    )["item"]["id"]
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    cut_off(cfg, root, moved=True)
+    git(root, "update-ref", LINE, "HEAD")
+    done = ["work", "done", item, "--allow-cross-thread", "--workspace", str(root)]
+    asks = landings.went
+    # Each time that it is asked, the first in the decision and the last right before
+    # the item is closed.
+    for silent in range(1, 9):
+        asked = 0
+
+        def once(*given: Any, silent: int = silent) -> list[landings.Landing]:
+            nonlocal asked
+            asked += 1
+            if asked == silent:
+                raise HarnessError("leak_git_failed")
+            return asks(*given)
+
+        with patch.object(landings, "went", once):
+            closed = not value_free_main(lambda: harness_cli.main(done))
+        assert (state_of(cfg, root, item) == "done") is closed
+        assert closed is (asked < silent)
+        if closed:
+            assert silent > 2, capsys.readouterr()
+            return
+    pytest.fail("it was never closed")
+
+
+def test_a_refused_landing_does_not_stand_for_its_item_once_its_commit_came_by_itself(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = work.start_work(
+        cfg, task(root), ACTOR, title="Goes on", offline=True, raw_files=["b"]
+    )["item"]["id"]
+    tip = commit(task(root), "b", "feature")
+    cut_off(cfg, root, moved=False, work_id=item)
+    # Somebody else brings it to the line, and the writer goes on.
+    git(root, "merge", "-q", "--ff-only", tip)
+    git(root, "update-ref", LINE, "HEAD")
+    commit(task(root), "b", "not published")
+    done = ["work", "done", item, "--allow-cross-thread", "--json"]
+    told = json.loads(types(capsys, 3, [*done, "--workspace", str(task(root))]))
+    assert "parity_item_unpublished" in " ".join(told["reasons"]), told["reasons"]
+    assert state_of(cfg, root, item) == "in_progress"
 
 
 def test_an_attempt_that_got_nowhere_does_not_say_where_its_commit_is(
@@ -1650,6 +1810,7 @@ def test_gc_names_a_landed_branch_with_its_command_and_removes_none(
         report = json.loads(capsys.readouterr().out)["worktrees_and_branches"]
         (row,) = report["landed_branches"]
         assert (row["branch"], row["landed_as"]) == ("topic", [landed])
+        assert row["command"] and (row["why"], row["ignored"]) == ("", [])
         assert not report["removed_worktrees"] and not report["deleted_branches"]
         harness_cli.main([*typed, *more])
         assert f"topic (landed as {landed[:12]}): `{row['command']}`" in (
@@ -1672,6 +1833,184 @@ def test_gc_names_a_landed_branch_with_its_command_and_removes_none(
     git(task(root), "reset", "-q", "--hard", tip)
     assert runs() and not task(root).exists()
     assert not git(root, "branch", "--list", "topic")
+
+
+def listed(cfg: paths.HarnessPaths, root: Path) -> list[dict[str, Any]]:
+    """What `gc` says of landed branches that are still there. Every command is in both."""
+    report = gc.run_gc(cfg, root, include_worktrees=True, include_branches=True)
+    rows = report["worktrees_and_branches"]["landed_branches"]
+    said = gc.format_gc_text(report)
+    assert said.count("update-ref") == len([r for r in rows if r["command"]])
+    assert all((r["command"] or r["why"]) in said for r in rows)
+    assert all(bool(r["command"]) is not bool(r["why"]) for r in rows)
+    return rows
+
+
+def test_gc_gives_no_command_for_what_was_not_landed_or_what_git_cannot_say(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    silent = patch.object(
+        parity, "reached", side_effect=HarnessError("parity_scan_failed")
+    )
+    cut_off(cfg, root, moved=False)
+    assert not listed(cfg, root)
+    with silent:
+        assert not listed(cfg, root)
+    cut_off(cfg, root, moved=True)
+    (row,) = listed(cfg, root)
+    assert row["landed_as"] == [git(root, "rev-parse", "HEAD")] and not row["command"]
+    assert row["why"].startswith("That landing was cut off. To land it again finishes")
+    # As it says there.
+    assert lands(cfg, root)["verdict"] == "ALREADY_APPLIED"
+    (row,) = listed(cfg, root)
+    assert row["command"]
+    with silent:
+        (row,) = listed(cfg, root)
+    assert (row["command"], row["landed_as"]) == ("", [])
+    assert row["why"] == "Git could not say whether the root has all of it."
+
+
+SINCE = {
+    "nothing": "",
+    "work beside it": "",
+    "taken back and in again": "",
+    "a revert": "The root does not have all of it any more",
+    "a revert by hand": "The root does not have all of it any more",
+    "a part by hand": "The root does not have all of it any more",
+    "the same lines anew": "The root has changed the same places in 'w' since",
+}
+
+
+@pytest.mark.parametrize("ahead", [False, True], ids=["fast-forward", "replay"])
+def test_a_removal_command_is_given_only_while_the_root_has_all_that_was_landed(
+    cfg: paths.HarnessPaths, root: Path, ahead: bool
+) -> None:
+    lines = [str(n) for n in range(30)]
+
+    def writes(where: Path, change: dict[int, str]) -> str:
+        now = (where / "w").read_text().split("\n") if change else lines
+        for at, text in change.items():
+            now[at] = text
+        return commit(where, "w", "\n".join(now).rstrip("\n"))
+
+    writes(root, {})
+    git(task(root), "merge", "-q", "--ff-only", "main")
+    writes(task(root), {3: "three", 20: "twenty"})
+    if ahead:
+        commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    landed = git(root, "rev-parse", "HEAD")
+    for what, why in SINCE.items():
+        git(root, "reset", "-q", "--hard", landed)
+        if what == "work beside it":
+            writes(root, {11: "eleven"})
+        elif what in ("a revert", "taken back and in again"):
+            git(root, "revert", "--no-edit", landed)
+            if what != "a revert":
+                git(root, "revert", "--no-edit", "HEAD")
+        elif what == "a revert by hand":
+            writes(root, {3: "3", 20: "20"})
+        elif what == "a part by hand":
+            writes(root, {3: "3"})
+        elif what == "the same lines anew":
+            writes(root, {3: "THREE"})
+        (row,) = listed(cfg, root)
+        assert row["landed_as"] == [landed]
+        assert (row["why"].startswith(why) and bool(why)) is not bool(row["command"])
+        said = " ".join(lands(cfg, root)["warnings"])
+        assert ("removes it" in said) is not bool(why)
+        assert f"Still here: the checkout '{task(root)}'" in said and why in said
+
+
+@pytest.mark.parametrize("ahead", [False, True], ids=["fast-forward", "replay"])
+def test_an_earlier_landing_that_was_taken_back_keeps_the_branch_that_went_on(
+    cfg: paths.HarnessPaths, root: Path, ahead: bool
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    if ahead:
+        commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    first = git(root, "rev-parse", "HEAD")
+    commit(task(root), "b", "feature, next version")
+    # A branch that was made from it has all of it too, and another name.
+    git(root, "branch", "other", "topic")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    assert lands(cfg, root, "other", cleanup=False)["ok"]
+    rows = listed(cfg, root)
+    assert [r["branch"] for r in rows if r["command"]] == ["other", "topic"], rows
+    git(root, "reset", "-q", "--hard", first)
+    git(root, "revert", "--no-edit", first)
+    git(task(root), "reset", "-q", "--hard", tip)
+    commit(task(root), "d", "more")
+    git(root, "branch", "-f", "other", "topic")
+    assert lands(cfg, root, cleanup=False)["applied"]
+    assert not (root / "b").exists() and (root / "d").exists()
+    rows = listed(cfg, root)
+    assert {r["branch"] for r in rows} == {"other", "topic"}
+    assert all("does not have all of it" in r["why"] for r in rows), rows
+
+
+def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    (root / ".git/info/exclude").write_text(".env\nnode_modules/\n")
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    (task(root) / "node_modules").mkdir()
+    (task(root) / "node_modules/x").write_text("built")
+    (row,) = listed(cfg, root)
+    assert row["command"] and row["ignored"] == ["node_modules"]
+    place = str(task(root))
+    for what, keeps in {
+        "an ignored file": f"{place!r} has files that are in no commit: '.env'.",
+        "a claim": f"{place!r} is claimed by peer.",
+        "a lock": f"{place!r} is locked.",
+        "no folder": f"Its checkout {place!r} is registered here and not there.",
+    }.items():
+        if what == "an ignored file":
+            (task(root) / ".env").write_text("mine")
+        elif what == "a claim":
+            (task(root) / ".env").unlink()
+            _claimed(cfg, root)
+        elif what == "a lock":
+            radar.release_paths(cfg, task(root), "peer", ["b"])
+            git(root, "worktree", "lock", place)
+        else:
+            git(root, "worktree", "unlock", place)
+            task(root).rename(root.parent / "moved away")
+        (row,) = listed(cfg, root)
+        assert (row["command"], row["why"]) == ("", keeps), what
+
+
+def test_the_cost_of_the_list_does_not_grow(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """Three questions in each checkout that nothing else keeps, and as many for the rest."""
+    git(root, "worktree", "remove", str(task(root)))
+    git(root, "branch", "-D", "topic")
+    counts: list[int] = []
+    for size in (1, 6):
+        for n in range(size):
+            git(root, "switch", "-qc", f"t{size}-{n}", "main")
+            for k in range(size):
+                commit(root, f"d{size}/{n}-{k}", "feature")
+        git(root, "switch", "-q", "main")
+        commit(root, "c", f"local {size}")
+        for n in range(size):
+            assert lands(cfg, root, f"t{size}-{n}", cleanup=False)["ok"]
+        with radar.open_db(cfg, root) as db:
+            found = landings.read(db, ["repo"])["repo"]
+        snap = parity.leftovers_snapshot(cfg, root)
+        (repo,) = snap["repos"]
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+            rows = landed_sources.look(repo, repo["branches"], found, [])
+        assert len([r for r in rows if r.command]) == len(rows)
+        counts.append(started.call_count)
+    print("Git processes for the list of landed branches", counts)
+    assert counts[0] <= counts[1] <= 6
 
 
 def test_a_migration_number_stays_reserved_where_the_root_has_left_the_landing(
@@ -1933,7 +2272,7 @@ def test_published_pairs_are_kept_beside_the_landings_and_bounded(
 ) -> None:
     commit(task(root), "b", "feature")
     assert lands(cfg, root, cleanup=False)["ok"]
-    rows = records(cfg, root).landed
+    rows = records(cfg, root).begun
     # What was about to happen, and that it did.
     assert [x.applied for x in rows] == [True, False]
     row = rows[0]
@@ -1950,7 +2289,7 @@ def test_published_pairs_are_kept_beside_the_landings_and_bounded(
         with pytest.raises(HarnessError):
             landings.publish(db, "repo", [landings.Published("HEAD", "f" * 40)])
     found = records(cfg, root)
-    assert found.landed == rows
+    assert (found.begun, found.landed) == (rows, [row])
     assert found.published == [again, *pairs(3, 2, 1)]
     assert found.became(row.source_oid) == [row.commit, "f" * 40]
     assert found.became("e" * 40) == []

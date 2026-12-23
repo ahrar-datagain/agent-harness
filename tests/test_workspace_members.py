@@ -127,24 +127,24 @@ def test_a_root_with_another_repository_below_it_is_landed_in(
     assert report["applied"] and (root / "topic.py").exists(), report
     if shape != "clone":
         # Commits can be in the submodule of that checkout alone. Git keeps it.
-        remove = shlex.join(["git", "-C", str(root), "worktree", "remove", "--force"])
         said = report["apply_error"]
-        way = (
-            f"{str(task)!r} has submodules with stores of their own, and Git removes no"
-            " such checkout by itself. Push the commits that are only there, then run"
-            f" `{remove} {task}`."
+        why = (
+            f"{str(task)!r} has submodules with stores of their own, and commits can be"
+            " there that are nowhere else."
         )
         assert not report["ok"] and said == (
-            f"Applied locally. The source is still here: {way} Run the same landing"
-            " again to finish it. That removes nothing more."
+            f"Applied locally. The source is still here: {why} Push those, and remove it"
+            " yourself. Run the same landing again to finish it. That removes nothing"
+            " more."
         )
         report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
-        assert report["warnings"] == [f"Still here: the checkout {str(task)!r}. {way}"]
+        both = f"the checkout {str(task)!r} and the branch 'topic'"
+        assert report["warnings"] == [f"Still here: {both}. {why}"]
         listed = gc.run_gc(cfg, root, include_worktrees=True, include_branches=True)
         (row,) = listed["worktrees_and_branches"]["landed_branches"]
-        assert (row["branch"], row["command"]) == ("topic", "")
-        assert f"look at {str(task)!r} with checkout-audit" in gc.format_gc_text(listed)
-        subprocess.run(shlex.split(said.split("`")[1]), check=True, timeout=20)
+        assert (row["branch"], row["command"], row["why"]) == ("topic", "", why)
+        assert why in gc.format_gc_text(listed)
+        git(root, "worktree", "remove", "--force", str(task))
         report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
         (left,) = report["warnings"]
         assert left.startswith("Still here: the branch 'topic'.")

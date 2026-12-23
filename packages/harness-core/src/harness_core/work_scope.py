@@ -435,16 +435,20 @@ def _history(
     keys: Collection[str],
     item: Mapping[str, Any],
 ) -> dict[str, landings.Records]:
-    """Only this item's applied rows and evidence independent of any item."""
+    """Only what is known to have landed: for this item, or for none that is named.
+
+    A landing that was cut off is among them. Where Git gives no answer about it nothing
+    is decided, so this raises.
+    """
     with radar.open_db(config, root) as db:
         history = landings.read(db, sorted(keys)) if db is not None else {}
-    for key, records in history.items():
-        relevant = records.for_item(str(item.get("id", "")))
-        # Modern anonymous attempts also have to have completed. Older versions
-        # had no such marker. For those Git still has to hold the result.
-        relevant.landed = [r for r in relevant.landed if r.applied or r.older]
-        history[key] = relevant
-    return history
+    repos = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
+    return {
+        key: (
+            landings.settled(repos[key], records) if key in repos else records
+        ).for_item(str(item.get("id", "")))
+        for key, records in history.items()
+    }
 
 
 def results(

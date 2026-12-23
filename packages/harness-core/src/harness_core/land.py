@@ -35,6 +35,7 @@ from harness_core import (
     consult,
     fs,
     gc,
+    landed_sources,
     landings,
     leak,
     locks,
@@ -52,6 +53,8 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.landed_sources import few as _few
+from harness_core.landed_sources import named as _named
 from harness_core.leak.repository import OID, Repository, git, lines
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
@@ -331,7 +334,11 @@ def _having(
             return [], unsure
         keys = {repo: receipts.canonical_repo_key(repo, ws) for repo in repos}
         records = landings.read(db, list(keys.values()))
-    had = [repo for repo in repos if any(records[keys[repo]].of(asked))]
+    had = [
+        repo
+        for repo in repos
+        if any(not asked.isdisjoint(x.names) for x in records[keys[repo]].begun)
+    ]
     return had, [repo for repo in unsure if repo not in had]
 
 
@@ -1337,15 +1344,6 @@ def _counting(
         ) from None
 
 
-def _few(shown: list[str]) -> str:
-    more = f" and {len(shown) - 5} more" if len(shown) > 5 else ""
-    return ", ".join(shown[:5]) + more
-
-
-def _named(names: list[str]) -> str:
-    return _few([repr(name) for name in names])
-
-
 def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[str]:
     """What a fast-forward to `tip` alone would not have left behind."""
     said: list[str] = []
@@ -1749,7 +1747,7 @@ def _line_of(
     """
     rows = [
         x
-        for x in records.landed
+        for x in records.begun
         if x == last
         or (
             x.identity == identity
@@ -1976,15 +1974,6 @@ def interrupted(move: Move) -> dict[str, Any]:
     return said
 
 
-def _with_stores(repo: Path, where: str) -> str:
-    """How a checkout goes whose submodules have commits that can be nowhere else."""
-    remove = _in(repo, "worktree", "remove", "--force", where)
-    return (
-        f"{where!r} has submodules with stores of their own, and Git removes no such"
-        f" checkout by itself. Push the commits that are only there, then run {remove}."
-    )
-
-
 def _why_kept(repo: Path, report: dict[str, Any]) -> str:
     """The first thing that kept a source, and the way on."""
     kept = [*report["skipped_worktrees"], *report["skipped_branches"]]
@@ -2015,7 +2004,10 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
     if row.get("retained_paths"):
         return f"{where!r} holds files outside Git: {_named(row['retained_paths'])}."
     if reason == "holds_submodules":
-        return _with_stores(repo, where)
+        return (
+            f"{where!r} has submodules with stores of their own, and commits can be there"
+            " that are nowhere else. Push those, and remove it yourself."
+        )
     if reason == "busy_worktree":
         return f"{where!r} has a Git operation in progress."
     if reason == "source_advanced":
@@ -2043,40 +2035,35 @@ def _left_over(
     config: paths.HarnessPaths,
     ws: Path,
     repo: Path,
+    repo_key: str,
     state: dict[str, Any],
     landing: landings.Landing,
-) -> tuple[str, str]:
-    """What is still there of a landed source, and what removes it. Both empty where nothing is.
+) -> str:
+    """What is still there of a landed source, and what removes it. Empty where nothing is.
 
     Another try does not: by then somebody else can work in what goes by these names.
     """
-    folder = Path(landing.checkout).parent if landing.checkout and ws != repo else None
-    source = next(
-        (
-            b
-            for b in state["branches"]
-            if b["branch"] == landing.branch and b["oid"] == landing.source_oid
-        ),
-        None,
-    )
+    unread = "Review it with checkout-audit."
+    source = [
+        b
+        for b in state["branches"]
+        if b["branch"] == landing.branch and b["oid"] == landing.source_oid
+    ]
     if source:
-        place = str(source["path"] or "")
-        place = place if _is_there(place) else ""
-        try:
-            if place and parity.holds_submodules(Path(place)):
-                return f"the checkout {place!r}", _with_stores(repo, place)
-        except parity.UnsafeCheckout:
-            return f"the checkout {place!r}", "Review it with checkout-audit."
-        command = gc.removal(repo, landing.branch, landing.source_oid, place)
-        return (
-            (f"the checkout {place!r} and " if place else "")
-            + f"the branch {landing.branch!r}",
-            f"If nobody uses it, `{command}` removes it"
-            + (", with the files that Git ignores in there." if place else "."),
-        )
+        place = source[0]["path"] or ""
+        what = f"the checkout {place!r} and " if _is_there(place) else ""
+        what = f"Still here: {what}the branch {landing.branch!r}."
+        records = _records(config, ws, repo_key)
+        found = landed_sources.look(state, source, records, state["regenerable_dirs"])
+        if not found or not found[0].command:
+            return f"{what} {found[0].why if found else unread}"
+        more = f" (now {_named(found[0].ignored)})" if found[0].ignored else ""
+        goes = f", with whatever Git ignores in there by then{more}" if place else ""
+        return f"{what} If nobody uses it, `{found[0].command}` removes it{goes}."
+    folder = Path(landing.checkout).parent if landing.checkout and ws != repo else None
     if folder and folder.is_dir() and parity.task_folder(folder, config):
-        return f"the task folder {str(folder)!r}", "Review it with checkout-audit."
-    return "", ""
+        return f"Still here: the task folder {str(folder)!r}. {unread}"
+    return ""
 
 
 def _clean_up(
@@ -2123,22 +2110,18 @@ def _clean_up(
     source = next((b for b in after["branches"] if b["branch"] == branch), None)
     if source and source["oid"] != landing.source_oid:
         return after, report, _went_on(landing, source)
-    left, unjudged = "", False
+    left = ""
     if source or (checkout and os.path.lexists(checkout)):
+        # It was kept because something was not certain, so no command removes it now.
         left = f"The source is still here: {_why_kept(repo, report)}"
-        # For example because somebody changes it right now. That has to be looked at
-        # first, so no command that removes it is offered.
-        unjudged = not kept
     elif kept or report["skipped_folders"]:
         # What is kept now belongs to another repository in the same task folder.
         folder = report["skipped_folders"] or [str(Path(landing.checkout).parent)]
         why = f": {_why_kept(repo, report)}" if kept else "."
         left = f"The task folder {_named(folder)} is still here{why}"
     if left:
-        _, way = _left_over(config, ws, repo, after, landing)
-        way = "" if unjudged or way in left else way
         left += " Run the same landing again to finish it. That removes nothing more."
-        return after, report, f"{left} {way}".rstrip()
+        return after, report, left
     if moved := _changed_refs(after):
         return after, report, moved
     if (
@@ -2149,6 +2132,20 @@ def _clean_up(
     ):
         return after, report, "The root changed during the cleanup of the source."
     return after, report, ""
+
+
+def _checkout_at(repo: Path, commit: str) -> Path | None:
+    """A clean linked checkout of this very commit, to run its tests in."""
+    for row in parity.worktrees(repo)[1:]:
+        if row.get("HEAD") == commit:
+            try:
+                path = parity.checked_checkout(Path(row["worktree"]), main=repo)
+                if parity.safe_checkout(path):
+                    return path
+            except HarnessError, OSError:
+                # One that cannot be judged proves nothing.
+                continue
+    return None
 
 
 def _things(
@@ -2249,7 +2246,7 @@ def _finish(
         holds, head = _root_holds(repo, landing.commit)
         if not holds:
             return Finished(holds, state, None, _left_it(repo, landing.commit, head))
-        if seen := _where_it_is(repo, state, landing.commit, applied):
+        if seen := _where_it_is(repo, state, applied):
             with radar.open_db(config, ws, write=True) as db:
                 for row in seen:
                     landings.remember(db, repo_key, row, newest=not again)
@@ -2301,7 +2298,6 @@ def _finish(
 def _where_it_is(
     repo: Path,
     state: dict[str, Any],
-    commit: str,
     attempts: Sequence[landings.Landing],
 ) -> list[landings.Landing]:
     """These attempts as applied, each with the line that its commit really went to.
@@ -2312,7 +2308,7 @@ def _where_it_is(
     """
     now = {"line": state["line"] or "", "root_branch": state["branch"] or ""}
     got = [x for x in attempts if x.root_branch and x.root_branch == state["branch"]]
-    got += [x for x in landings.went(repo, commit, attempts) if x not in got]
+    got += [x for x in landings.went(repo, attempts) if x not in got]
     return [replace(x, applied=True) for x in got] or [
         replace(x, applied=True, **now) for x in attempts[:1]
     ]
@@ -2380,7 +2376,7 @@ def _again(
     # Whoever lands it without an item finishes what was begun without one.
     own = [
         x
-        for x in records.landed
+        for x in records.begun
         if (x.source_oid, x.commit, x.work_id) == (tip, landing.commit, item)
         and not x.older
     ]
@@ -2402,8 +2398,8 @@ def _again(
     if not done.holds:
         return _result(done.state, "BLOCKED", done.left)
     if cleanup:
-        what, way = _left_over(config, ws, repo, done.state, landing)
-        warnings += [f"Still here: {what}. {way}"] if what else []
+        still = _left_over(config, ws, repo, repo_key, done.state, landing)
+        warnings += [still] if still else []
     if decide:
         try:
             decision = decide(landing.commit)
@@ -2539,7 +2535,7 @@ def land_branch(
             _counting(
                 *(repo, state["head_oid"]),
                 # Its ID says it too, also once Git has dropped the commit.
-                [x for x in records.landed if asked & {*x.names, x.source_oid}],
+                [x for x in records.begun if asked & {*x.names, x.source_oid}],
                 item_id,
             )
             if apply
@@ -2583,18 +2579,26 @@ def land_branch(
             checkout=cleanup_wt,
             into=into_ref,
         )
+    by_id = _ID.fullmatch(source) and source_sha.startswith(source)
     if apply:
-        rows = [x for x in records.landed if x.source_oid == source_sha]
+        rows = [x for x in records.begun if x.source_oid == source_sha]
         if exact := _counting(repo, state["head_oid"], rows, item_id):
             if local_source:
                 # What is still there is named as it was asked for.
                 place = str(cleanup_wt or "")
                 exact = replace(exact, branch=local_source["branch"], checkout=place)
             return once_more(exact)
-        by_id = _ID.fullmatch(source) and source_sha.startswith(source)
         if not by_id and _waiting(config, ws, {item_id} - {""}):
             line = state["line"] or ""
-            rows = [x for x in records.landed if (x.work_id, x.line) == (item_id, line)]
+            # An attempt says nothing of another branch: its own commit can have come to
+            # the root by itself.
+            own = asked | {local_source["branch"] if local_source else source}
+            rows = [
+                x
+                for x in records.begun
+                if (x.work_id, x.line) == (item_id, line)
+                and (x.applied or not own.isdisjoint(x.names))
+            ]
             if before := _counting(repo, state["head_oid"], rows):
                 raise NameMovedOn(
                     f"Work {work_id.strip()} has a landing that is not finished: commit"
@@ -2631,12 +2635,15 @@ def land_branch(
         return _result(
             state, "BLOCKED", "Cannot land the integration checkout onto itself."
         )
+    if run_tests and by_id and not source_wt:
+        # A commit has no folder of its own, and every command that is printed names one.
+        source_wt = _checkout_at(repo, source_sha)
 
     comes = plan(
         repo,
         target_sha,
         source_sha,
-        landed=records.known,
+        landed=records.made,
         called=(source_label, target_ref),
     )
     earlier = _line_of(

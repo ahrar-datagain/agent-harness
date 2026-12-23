@@ -304,7 +304,7 @@ machine can check the root out. The landing warns where no remote branch that is
 here holds it. It asks no remote for that.
 A source checkout whose submodules were initialised stays after the landing: commits
 can be in those submodules alone, and Git does not remove such a checkout by itself.
-The landing prints the command that does.
+The landing says so and prints no command for it.
 `--ff-only --apply` answers `FAST_FORWARDED` in these cases, and exits 3 too.
 
 Where the root is decides the answer, never how the merge ended. If Git cannot say
@@ -320,14 +320,21 @@ the repository, so it means the same landing whatever became of the names since.
 line is then `ALREADY APPLIED, do not re-apply`. It adds no commit, runs no gate again and
 **removes nothing**. With `--work` it closes the item, or says what the item still waits
 for. It exits 0 when the landing and the item are done. What is still there of the source
-is named, with a command that removes it (see "What is removed"). An unfinished landing
-does not stop another one, and other landings in between change nothing about it.
+is named, with the command that removes it or why there is none (see "What is removed").
+An unfinished landing does not stop another one, and other landings in between change
+nothing about it.
 
 The same command can be typed with the name again while that name means the same commit or
 is gone. If the item has a landing on the root that is not finished, and the name is at
 another commit now, `--apply` refuses (`name_moved_on`) and prints two commands: one that
 finishes that landing, and one that lands the new commit for the same item. That holds for
-the same repository and the same line only.
+the same repository and the same line only. An attempt of which nobody knows that it landed
+counts for its own name alone, and stops no other branch of the item.
+
+Every printed command names a commit, and a commit has no folder. With `--run-tests` its
+tests run in the clean linked checkout that stands at this very commit, as they do for a
+typed folder. Where there is none, the landing asks for a checkout or a receipt. Nothing
+is removed for a source that was named by its commit.
 
 The root is read once more after the move, on the first run and on each later one. If
 somebody took it away from the landed commit meanwhile, nothing is removed and no item
@@ -361,9 +368,16 @@ is followed by an ordinary landing. For its item a row counts only as applied, b
 somebody else's landing can bring the very commit that this one failed to bring. Which
 line the commit went to is a third question: an applied row says it, and for another one
 Git says whether the branch that was about to move has the commit. A later try writes the
-line down where the commit really is. A repository keeps its 500 latest rows. An older one stays while its item is open, or while
-its branch or its checkout is still there. A branch whose tip is on the root without a
-record stays, and the landing says so.
+line down where the commit really is. A repository keeps its 500 latest rows. An older one
+stays while its item is open, or while its branch or its checkout is still there. A branch
+whose tip is on the root without a record stays, and the landing says so.
+
+The code gives a reader what is known to have landed, and the attempts only by a name of
+their own. A close also counts a landing that was cut off right after the move: a commit
+that a replay made is on the branch only because that landing got there. A source that came
+in as it was can have been brought by anybody, also after its own landing was refused. So
+its attempt says which line has the commit, and nothing of the item. Where Git gives no
+answer the close stops, and nothing is decided.
 
 If the root holds several results of one source, the first in its history is the landing.
 If they lie on two sides of a merge, nobody can tell, and the landing refuses and names
@@ -389,10 +403,23 @@ finish the landing without them by its commit ID.
 
 No later command removes a source because it was landed: by then somebody else can work in
 what goes by its name. `harness gc --worktrees --branches` lists each branch whose very tip
-was landed as another commit, with the command that removes this one. The command looks
-again when it is run: another branch or commit by then stops it. Whether somebody uses the
-checkout, or keeps it to read, only a person knows. Sources that are on the line as they
-are, are cleaned up by `gc` as before.
+was landed and whose commit the root holds. A later try of the same landing names its own
+source. Both print the command that removes it only where all of this is certain:
+
+- The landing was applied, by a version that wrote down where it began.
+- The root holds its commit, and still has all of its change. Git is asked what it would
+  change to bring everything in once more, so a change that was taken back is noticed
+  however that was done, in whole or in part. Later work beside it does no harm. Where the
+  root has changed the same places since, nobody can tell, and there is no command.
+- The checkout has nothing but what was landed: no edit, no file that is in no commit
+  apart from the build folders of `regenerable_dirs`, no submodule with a store of its
+  own, no lock, no claim and no Git operation in progress.
+
+In every other case a sentence says what is there and why no command follows, also where
+Git did not answer. The command looks again when it is run: another branch or commit by
+then stops it, and Git gives up no edit. What Git ignores in the checkout by then goes with
+it. Whether somebody uses the checkout, or keeps it to read, only a person knows. Sources
+that are on the line as they are, are cleaned up by `gc` as before.
 
 **Before an older version lands here again, somebody has to look.** Versions before this one
 know a landing only while HEAD is exactly its commit. Once the root has moved on, they land

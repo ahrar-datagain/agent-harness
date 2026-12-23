@@ -818,7 +818,7 @@ def run(
         return _answer(old, preview=not writing)
     with radar.open_db(config, ws) as db:
         records = landings.read(db, sorted(active)) if db is not None else {}
-    history = {key: records[key].known if key in records else [] for key in active}
+    history = {key: records[key].made if key in records else [] for key in active}
     if not writing:
         for key, rows in pairs.items():
             if key in history:

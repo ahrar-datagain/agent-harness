@@ -56,7 +56,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/evals_api.py` — Failure-to-eval calibration & capture (`harness eval`)
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
-- `packages/harness-core/src/harness_core/landings.py` — Which commit each landed source became, read by landing and the unit board
+- `packages/harness-core/src/harness_core/landings.py` — Which commit each landed source became, read by landing and the unit board (`landed_sources.py`: what is still there of one, and when a command that removes it may be printed)
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
 - `packages/harness-core/src/harness_core/history.py` — One run of the daily text: read what changed, learn secrets first, then write; and forgetting (`history_t3.py`, `history_sessions.py`: what the sources hold; `history_rules.py`: what counts as said; `history_days.py`, `history_views.py`: the files; `history_known.py`: a secret named once goes everywhere; `history_state.py`: settings and the one state file; `history_find.py`: search and status; `history_night.py`: is it kept up, the line at session start, the timer)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write

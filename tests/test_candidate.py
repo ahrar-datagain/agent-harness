@@ -100,7 +100,7 @@ def test_this_release_refuses_writes_and_ignores_existing_candidate_pairs(
             db, "repo", [landings.Published(source, git(root, "rev-parse", "HEAD"))]
         )
         record = landings.read(db, ["repo"])["repo"]
-        assert not record.known and not record.became(source)
+        assert not record.made and not record.became(source)
 
 
 def test_preview_is_disposable_and_accept_is_idempotent(

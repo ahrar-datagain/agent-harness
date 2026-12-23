@@ -6,12 +6,17 @@ same facts are written again as applied. No row is ever changed, and none takes 
 of another. So an attempt that was refused leaves a row that means nothing, and one that
 was killed on the way leaves everything that a later try needs.
 
-What a row says of the content counts while the root holds its commit, and Git says
-whether it does. For its item it counts only as applied: another item's landing can have
-made the very commit that this one failed to bring. Where its commit went is a third
-question. An applied row says it. Of another one Git says it: whether the branch that was
-about to move has the commit now (`went`). So a landing that was killed right after the
-move is known by its line too, also if nobody runs it again.
+So a row says three things, and each has a proof of its own. What it says of the content
+counts while the root holds its commit, and Git says whether it does. For its item it
+counts only once it is known to have landed: another item's landing can have brought the
+very commit that this one failed to bring. Where its commit is, is the third thing. An
+applied row says it, and of an attempt Git says it: whether the branch that was about to
+move has the commit now, whoever brought it (`went`).
+
+`Records.landed` has what is known to have landed, and is what a reader takes. That is each
+applied row, and what an older version left. Whoever has to know of a landing that was cut
+off right after the move asks Git too (`settled`). The other attempts are in
+`Records.begun`, for who asks by that name what a commit contains or where it is.
 
 A row gives no right to remove anything. Only the command that applied a landing removes
 its source, by what it saw itself at its start.
@@ -23,6 +28,7 @@ the pair: this commit became that one. `Records.became` answers for both.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -112,36 +118,36 @@ def _landing(row: object) -> Landing:
 class Records:
     """The landings of one repository. `damaged` says that one could not be read."""
 
-    # Every attempt, the latest first. Whether it counts is for Git to say.
+    # What is known to have landed, the latest first. Git says whether the root holds it.
     landed: list[Landing] = field(default_factory=list[Landing])
     # What came onto the line without a landing here, the latest first.
     published: list[Published] = field(default_factory=list[Published])
     damaged: bool = False
+    # Every row, the latest first: the landings, and the attempts of which nothing is
+    # known. It says what a commit was made of, and never that anybody landed it.
+    begun: list[Landing] = field(default_factory=list[Landing])
 
     @property
-    def known(self) -> list[Landing | Published]:
-        """Every pair, for `land.plan`: what is on the target already is left out."""
-        return [*self.landed, *self.published]
+    def made(self) -> list[Landing | Published]:
+        """Every pair, for `land.plan`: what the target holds already is left out."""
+        return [*self.begun, *self.published]
 
     def became(self, source: str) -> list[str]:
-        """What this very commit became, the latest first, whoever wrote it down.
+        """What this very commit became, the latest first, whoever brought it there.
 
         A later commit of the same branch became none of these. Each counts only while
         Git says that the root, or the line that is asked about, holds it.
         """
-        return list(
-            dict.fromkeys(x.commit for x in self.known if x.source_oid == source)
-        )
+        pairs: list[Landing | Published] = [*self.landed, *self.published]
+        return list(dict.fromkeys(x.commit for x in pairs if x.source_oid == source))
 
     def for_item(self, item: str) -> Records:
-        """What this item may go by: what was applied for it, then what names no item.
+        """What this item may go by: what was landed for it, then what names no item.
 
-        What an older version wrote is among the latter, and can have been for any item. An
-        attempt that is not known to have got anywhere is in neither.
+        What an older version wrote is among the latter, and can have been for any item.
         """
-        done = [x for x in self.landed if x.applied or x.older]
-        own = [x for x in done if item and x.work_id == item]
-        free = [x for x in done if not x.work_id]
+        own = [x for x in self.landed if item and x.work_id == item]
+        free = [x for x in self.landed if not x.work_id]
         return Records([*own, *free], self.published, self.damaged)
 
     def of(self, names: Collection[str]) -> Iterator[Landing]:
@@ -185,23 +191,56 @@ def counting(
     return next((x for x in rows if x in own), rows[0])
 
 
-def went(repo: Path, commit: str, rows: Sequence[Landing]) -> list[Landing]:
-    """Those of these rows whose landing brought this commit to the line that they name.
+def went(repo: Path, rows: Sequence[Landing]) -> list[Landing]:
+    """Those of these rows whose commit is known to be on the line that they name.
 
-    An applied one did. Another one was only about to, and can have been refused, or killed
-    before the root moved or right after it. It counts while the branch that it was about to
-    move has the commit. Where it does, it is on that line, whoever brought it there. One
-    question to Git at most, and none where every attempt has its applied row.
+    An applied one says it. Another one was only about to move the root, and can have been
+    refused, or cut off on the way: Git says whether that branch has the commit now, and
+    not who brought it. One question for the branches, and two for each that is still
+    there. None where every attempt has its applied row.
     """
-    rows = [x for x in rows if x.commit == commit]
-    open_ = [x for x in rows if not x.applied and replace(x, applied=True) not in rows]
-    asked = {_HEADS + x.root_branch for x in open_ if x.root_branch}
-    having = parity.refs_with(repo, commit, sorted(asked))
+
+    def fact(x: Landing) -> tuple[str, ...]:
+        return x.source_oid, x.commit, x.onto, x.line, x.work_id, x.root_branch
+
+    done = {fact(x) for x in rows if x.applied}
+    open_ = [x for x in rows if x.root_branch and fact(x) not in done]
+    held: dict[str, set[str]] = {}
+    if asked := {_HEADS + x.root_branch for x in open_}:
+        listed = ("for-each-ref", "--format=%(refname) %(objectname)", *sorted(asked))
+        said = os.fsdecode(parity.read(repo, *listed)).splitlines()
+        for ref, _, tip in (row.rpartition(" ") for row in said):
+            # A name is also taken for the folder of longer ones.
+            if ref in asked:
+                mine = {x.commit for x in open_ if _HEADS + x.root_branch == ref}
+                held[ref] = parity.reached(repo, tip, mine)
     return [
         x
         for x in rows
-        if x.applied or (x in open_ and _HEADS + x.root_branch in having)
+        if x.applied
+        or (fact(x) not in done and x.commit in held.get(_HEADS + x.root_branch, ()))
     ]
+
+
+def settled(repo: Path, records: Records) -> Records:
+    """The same records, with every landing that was cut off among the landed ones.
+
+    A landing that replays its source makes a commit that nobody else has. Where the branch
+    has it, that landing got there, and stands here as applied. A source that comes in as
+    it is can have been brought by anybody, also after its own landing was refused. So its
+    attempt says where the commit is (`went`), and nothing of its item. Where Git cannot
+    say, this raises: that is no "no".
+    """
+    made = [x for x in records.begun if x.applied or x.commit != x.source_oid]
+    cut = {id(x) for x in went(repo, made) if not x.applied}
+    if not cut:
+        return records
+    landed = [
+        replace(x, applied=True) if id(x) in cut else x
+        for x in records.begun
+        if x.applied or x.older or id(x) in cut
+    ]
+    return replace(records, landed=landed)
 
 
 def _tables(db: sqlite3.Connection) -> set[str]:
@@ -245,10 +284,13 @@ def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
             continue
         # This version writes the old row too, once it has applied a landing. An attempt
         # that is not known to have got there says nothing about what an older one did.
-        if not row.older or not any(
+        if row.older and any(
             x.applied and (x.source_oid, x.commit) == (row.source_oid, row.commit)
             for x in records.landed
         ):
+            continue
+        records.begun.append(row)
+        if row.applied or row.older:
             records.landed.append(row)
     return found
 
@@ -319,7 +361,7 @@ def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> No
 
 def surplus(records: Records) -> list[Landing]:
     """The rows before the latest `KEPT`. The caller says which of them can go."""
-    return records.landed[KEPT:]
+    return records.begun[KEPT:]
 
 
 def drop(db: sqlite3.Connection, repo: str, gone: Sequence[Landing]) -> None:

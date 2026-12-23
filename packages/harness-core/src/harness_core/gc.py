@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import sqlite3
 import stat
 import sys
@@ -22,7 +21,17 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, fs, landings, parity, paths, radar, telemetry, watchdog
+from harness_core import (
+    files,
+    fs,
+    landed_sources,
+    landings,
+    parity,
+    paths,
+    radar,
+    telemetry,
+    watchdog,
+)
 from harness_core.errors import HarnessError
 from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 from harness_core.skills import tree
@@ -317,33 +326,13 @@ def _changed(root: Path, item: dict[str, Any], thing: Thing | None, freed: bool)
     return "" if freed else "unlogged"
 
 
-def removal(repo: Path, branch: str, tip: str, checkout: str) -> str:
-    """The command that removes this one branch with its checkout, for whoever is sure.
-
-    It looks again when it is run: another branch or commit by then stops it, and Git gives
-    up no edit, no lock and no branch that has moved.
-    """
-    ref = "refs/heads/" + branch
-    steps: list[str] = []
-    if checkout:
-        at = ["git", "-C", checkout]
-        head = shlex.join([*at, "rev-parse", "HEAD"])
-        name = shlex.join([*at, "symbolic-ref", "HEAD"])
-        steps.append(f'test "$({head}) $({name})" = {shlex.quote(f"{tip} {ref}")}')
-        steps.append(
-            shlex.join(["git", "-C", str(repo), "worktree", "remove", checkout])
-        )
-    steps.append(shlex.join(["git", "-C", str(repo), "update-ref", "-d", ref, tip]))
-    return " && ".join(steps)
-
-
 def _landed(
     cfg: paths.HarnessPaths, ws: Path, snap: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """The branches whose tip was landed as another commit, which the root holds.
+    """The branches whose very tip was landed, while the root holds what it became.
 
-    That says what is in them, and nothing of who uses them: somebody can have checked one
-    out to read it. So each is named with its own command, and none is removed for it.
+    Nobody knows who uses them: somebody can have checked one out to read it. So each is
+    named, with its own command or with why it has none, and none is removed for it.
     """
     left = {
         repo["repo"]: [
@@ -364,39 +353,19 @@ def _landed(
         records = landings.read(db, sorted(left)) if db is not None else {}
     found: list[dict[str, Any]] = []
     for repo in snap["repos"]:
-        name, root = repo["repo"], Path(repo["path"])
+        name = repo["repo"]
         if name not in records or name not in left:
             continue
-        became: dict[str, set[str]] = {}
-        for row in records[name].known:
-            became.setdefault(row.source_oid, set()).add(row.commit)
-        asked = [(b, became[b["oid"]]) for b in left[name] if b["oid"] in became]
-        try:
-            every = set[str]().union(*(commits for _, commits in asked))
-            held = parity.reached(root, repo["head_oid"], every)
-        except HarnessError:
-            # That is no "no", so they are named all the same.
-            held = None
-        for b, commits in asked:
-            if held is None or held & commits:
-                path = b["path"] if os.path.lexists(b["path"] or "") else ""
-                try:
-                    # Git removes none of these, and commits can be there alone.
-                    stores = path and parity.holds_submodules(Path(path))
-                except parity.UnsafeCheckout:
-                    stores = True
-                found.append(
-                    {
-                        "repo": name,
-                        "branch": b["branch"],
-                        "oid": b["oid"],
-                        "path": path,
-                        "landed_as": sorted(held & commits) if held else [],
-                        "command": ""
-                        if stores
-                        else removal(root, b["branch"], b["oid"], path),
-                    }
-                )
+        for one in landed_sources.look(
+            repo, left[name], records[name], snap["regenerable_dirs"]
+        ):
+            found.append(
+                {
+                    **{key: one.branch[key] for key in ("repo", "branch", "oid")},
+                    "path": one.branch["path"] or "",
+                    **{k: v for k, v in one._asdict().items() if k != "branch"},
+                }
+            )
     return found
 
 
@@ -1145,20 +1114,19 @@ def format_gc_text(report: dict[str, Any]) -> str:
                 )
         if kept := cast(list[dict[str, Any]], wb.get("landed_branches", [])):
             lines.append(
-                f"  Landed as another commit, and still here ({len(kept)}). Nobody can say"
-                " who uses them, so they stay. The command removes one, with the files that"
-                " Git ignores in its checkout:"
+                f"  Landed, and still here ({len(kept)}). Nobody can say who uses them, so"
+                " they stay. A command that is given removes one, with whatever Git ignores"
+                " in its checkout by then:"
             )
             for b in kept:
                 known = ", ".join(x[:12] for x in b["landed_as"])
-                as_what = f"landed as {known}" if known else "Git could not say as what"
-                how = (
-                    f"`{b['command']}`"
-                    if b["command"]
-                    else f"look at {b['path']!r} with checkout-audit. No command removes"
-                    " it safely, for example because of submodules with stores of their own"
+                as_what = f" (landed as {known})" if known else ""
+                more = landed_sources.named(b["ignored"])
+                how = f"`{b['command']}`" + (f" (now {more})" if more else "")
+                lines.append(
+                    f"    - {b['repo']}: {b['branch']}{as_what}:"
+                    f" {how if b['command'] else b['why']}"
                 )
-                lines.append(f"    - {b['repo']}: {b['branch']} ({as_what}): {how}")
         lines.extend(cleanup_details(wb))
     if report["cleaned"]:
         lines.append("  Cleaned:")

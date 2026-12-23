@@ -3309,9 +3309,10 @@ def _landed_lines(
     lines: dict[str, list[str]] = {}
     for member, records in history.items():
         commit = commits[member]
-        rows = [r for r in records.landed if r.line]
+        # Also what was only begun: the question is where this commit is.
+        rows = [r for r in records.begun if r.commit == commit and r.line]
         try:
-            landed = landings.went(repos.get(member, ws / member), commit, rows)
+            landed = landings.went(repos.get(member, ws / member), rows)
         except HarnessError as exc:
             raise HarnessError(
                 "live_tree_resolution_failed",
