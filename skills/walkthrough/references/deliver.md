@@ -71,29 +71,30 @@ harness ui publish FOLDER --subject NAME
 ```
 
 1. The line with `--check` shows what would go out and what changes. It sends
-   nothing.
+   nothing, so run it early.
 2. The same line without `--check` sends it, reads every file back and tries
    the address signed out.
 3. For stakeholders use a second NAME and all three of these, every time:
    `--anyone-with-the-link-can-open-it`, `--pictures-show-data-of "WHOSE"` and
    `--every-picture-looked-at-by "WHO"`. WHO really looked at every picture.
+   Such a page has no e-mail address and no private name but those in WHOSE.
 4. `Link:` is the address to hand on. `May be deleted here:` lists the local
    files whose bytes came back. Delete only those, never on “Sent” or “Read
    back” alone. If the walk goes to Drive too, check that upload first.
-5. `NOT FINISHED`: something arrived and is not proven. Delete nothing. Run
+5. `NOT FINISHED`: the walk may be there or still arrive. Delete nothing. Run
    the same line again.
+6. `NOT SENT`: nothing left. Mend what the message names and run it again.
 
-`NOT SENT` means that nothing left. Mend what the line says and run it again.
-
-- **NAME** is the subject and stays for good. A new walk of the same subject
-  is a new version. Use 4 to 48 small letters, digits and single hyphens, and
-  no date.
+- **NAME** is the subject, without a date, and stays for good. A new walk of
+  the same subject is a new version.
 - **Who can open it:** without more options only members of the workspace.
-- **In the folder:** png, jpg, webp, mp4, webm, html, css and vtt. At most
-  100 MB a file and 1 GB a walk. Put nothing there that is not for the reader.
-  The command cannot see what a picture shows.
-- **Refused, also for a private walk:** a page saved from Colophon and a page
-  with a private name from the workspace's leak rules. So run `--check` early.
+  For them the workspace's own setting for private names counts.
+- **In the folder:** png, jpg, webp, mp4, webm, html, css and vtt, at most
+  100 MB a file and 1 GB a walk. The page shows or links every file. What no
+  page names is refused. So are scripts, forms, frames and anything loaded
+  from another address. Put only what is for the reader there.
+- **Pictures:** the command cannot see what they show. It refuses one that says
+  where it was taken or holds a second one. `mogrify -strip FILE` mends it.
 
 All details are in `docs/walks.md` of the harness checkout.
 
