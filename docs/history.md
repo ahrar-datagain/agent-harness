@@ -28,8 +28,8 @@ nightly = "06:00"               # optional: when the nightly run starts, in time
 readers = ["claude", "shell"]   # optional, and this is the default: who may search. Also codex, antigravity, any
 ```
 
-`readers` says who gets an answer from `find`, sees what `forget` would remove and hears of the text at session
-start, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
+`readers` says who gets an answer from `find`, sees what `forget` would remove, reads in `status` which sources have
+gaps, and hears of the text at session start, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
 holds what was said for every client, so other providers get it only if you name them. This decides what the
 command hands out, not who can open the files: every agent runs as the same user.
 

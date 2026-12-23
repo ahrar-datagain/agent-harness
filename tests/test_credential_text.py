@@ -643,7 +643,14 @@ def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> Non
     for name in ("ENCRYPTION_KEY=", "signing key: ", "SECRET_KEY=", "master_key: "):
         assert _HEX not in clean(name + _HEX), name
     assert "rosebud2026" not in clean("DB_PASS=" + "rosebud2026")
-    for text in ("TOTP: 482913", "Your verification code\n849 201\nIt expires"):
+    for text in (
+        "TOTP: 482913",
+        "Your verification code\n849 201\nIt expires",
+        "Code\n482913",
+        "The 6-digit code\n482913",
+        "password: $Summer2026",
+        "password: %Summer2026",
+    ):
         assert clean(text) != text
     hook = (
         "https://hooks.slack.com/services/"
@@ -657,6 +664,8 @@ def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> Non
     [
         "password: ${DB_PASSWORD}",
         "password: $DB_PASSWORD",
+        "password: %s",
+        "password: $Password",
         "password: $env:DB_PASSWORD",
         "password: $config.db.password",
         "password: $(cat box.txt)",
@@ -677,6 +686,18 @@ def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> Non
         "Password\nmust have eight characters",
         "Token\nbudget for this run",
         "Code\nreview is next",
+        "Error code\n10060",
+        "Status code\n4040",
+        "Exit code\n1234",
+        "Zip code\n90210",
+        "Lines of code\n3494",
+        "Source code\n3494",
+        "## Checking the code\n4096",
+        "Password\nArgon2id!",
+        "Password\nOAuth2",
+        "Use OAuth2 to log in.",
+        "Argon2id is the password hash",
+        "OAuth2 is the password flow",
         "API key\nrotation-policy.md",
         "use the button to log in",
         "use kim@example.com to log in",

@@ -218,10 +218,12 @@ def test_a_damaged_list_is_refused_whether_or_not_a_text_needs_it(
 ) -> None:
     known = _known(tmp_path, VALUE)
     path, which = known.path, known.which()
-    path.write_text(json.dumps(damage(json.loads(path.read_text()))))
-    for needed in (None, which, Which("0" * 16, 0)):
-        with pytest.raises(HarnessError, match="history_secrets_lost"):
-            Known(path, needed)
+    # An empty text is a file all the same, and damaged.
+    for text in (json.dumps(damage(json.loads(path.read_text()))), '""', "[]"):
+        path.write_text(text)
+        for needed in (None, which, Which("0" * 16, 0)):
+            with pytest.raises(HarnessError, match="history_secrets_lost"):
+                Known(path, needed)
     # Only a person starts a new one, and it is there once it is stored.
     fresh = Known(path, fresh=True)
     assert len(fresh) == 0 and fresh.save().id != which.id

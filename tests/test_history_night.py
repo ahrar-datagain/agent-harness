@@ -140,24 +140,36 @@ def test_a_state_that_something_else_changed_is_said_and_never_a_guess(
     assert "Tell your user" in history_night.line(now=NIGHT + HOUR)
 
 
-@pytest.mark.parametrize("how", ["lost", "table"])
+@pytest.mark.parametrize("how", ["lost", "shut", "table"])
 def test_what_waiting_does_not_help_is_said_on_the_first_morning(
     desk: Desk, manager: Path, how: str
 ) -> None:
     history_night.apply()
     desk.run()
+    (path,) = (desk.root.parent / "history-secrets").iterdir()
     if how == "lost":
-        (path,) = (desk.root.parent / "history-secrets").iterdir()
         path.unlink()
+    elif how == "shut":
+        if os.geteuid() == 0:
+            pytest.skip("root may read everything")
+        path.chmod(0)
+    if how != "table":
         # Before any night has tried.
-        assert history_night.health(NIGHT + HOUR).asks
+        found = history_night.health(NIGHT + HOUR)
+        assert found.state == "failed" and found.asks
     else:
         desk.sql(f"ALTER TABLE {_T3}threads RENAME COLUMN title TO name")
     with pytest.raises(HarnessError):
         desk.run(NIGHT + 24 * HOUR)
     line = history_night.line(now=NIGHT + 25 * HOUR)
-    code = "history_secrets_lost" if how == "lost" else "t3_run_schema"
-    assert code in line and "Tell your user" in line
+    if path.exists():
+        path.chmod(0o600)
+    says = {
+        "lost": "history_secrets_lost",
+        "shut": f"history-secrets/{path.name} cannot",
+    }
+    assert says.get(how, "t3_run_schema") in line and "Tell your user" in line
+    assert history_night.health(NIGHT + 25 * HOUR).state == "failed"
 
 
 def test_a_record_that_is_no_json(desk: Desk) -> None:
@@ -415,7 +427,7 @@ def test_what_cannot_be_opened_is_named_on_the_first_morning(
     finally:
         shut.chmod(mode)
     assert (
-        f"{where} cannot be read, so the run stopped. Its owner needs the right to read it. "
+        f"{where} cannot be read, so no run can go on. Its owner needs the right to read it. "
         "Then run `harness history write`. Tell your user"
     ) in line
     desk.run(NIGHT + 31 * HOUR)

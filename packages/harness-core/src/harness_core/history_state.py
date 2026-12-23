@@ -22,7 +22,7 @@ from harness_core import paths
 from harness_core.errors import HarnessError, os_error
 from harness_core.files import atomic_write, lock_is_held, read_state
 from harness_core.history_days import LOCK
-from harness_core.history_known import UNREADABLE, Known, Which
+from harness_core.history_known import NO_FILE, UNREADABLE, Known, Which
 from harness_core.history_text import key_of
 from harness_core.memory import stores
 from harness_core.memory.policy import KEEPERS, READERS
@@ -31,7 +31,7 @@ __all__ = ["GONE", "Settings", "State", "answer", "at_work", "look", "settings"]
 
 # A text in another form is refused, never changed. Its folder has another name too, so that an older version of the
 # harness, which does not know this one, looks elsewhere.
-_FORM: Final = 5
+_FORM: Final = 6
 _FOLDER: Final = "history-text"
 _STATE: Final = "state.json"
 # In the place of a revision: this source is no more, and its files say so.
@@ -155,9 +155,9 @@ def look(config: Settings) -> State | None:
     path = config.root / _STATE
     code = "history_state_damaged"
     try:
-        found = read_state(path, default="")
+        found = read_state(path, default=NO_FILE)
         raw = cast(dict[str, Any], found)
-        if found == "":
+        if found == NO_FILE:
             there = config.root.iterdir() if config.root.is_dir() else ()
             if all(p.name[0] == "." for p in there):
                 return None
@@ -167,7 +167,7 @@ def look(config: Settings) -> State | None:
             code = "history_form_changed"
         elif raw["zone"] != config.zone.key:
             code = "history_zone_changed"
-        # As text, because 5 and 5.0 are the same number.
+        # As text, because 6 and 6.0 are the same number.
         elif json.dumps(raw) == json.dumps(_whole(raw["zone"], raw["state"])):
             said = raw["state"] | {"secrets": Which(*raw["state"]["secrets"])}
             return State(path, **said)

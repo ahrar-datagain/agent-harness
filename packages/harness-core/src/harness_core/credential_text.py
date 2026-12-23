@@ -250,7 +250,7 @@ _ORDINARY: Final = frozenset(
 )
 _ORDINARY_ENDING: Final = re.compile(r"[a-z]{2,}(?:ed|ing|ly|able|ible|ory)")
 _NOT_A_VALUE: Final = re.compile(
-    r"(?i)[*•.x_-]+|\$[{(].*|\$(?:env:)?[a-z_]\w*(?:[/.:\[-].*)?\Z|\$(?:\d\w?|y|argon2\w{0,2})\$[\w=,$]{0,24}\Z|%[{(].*|%[a-z_]\w*%?\Z|\{.*|\[secret|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
+    r"(?i)[*•.x_-]+|\$[{(].*|\$(?!(?-i:[A-Z][a-z]+\d\d+)\Z)(?:env:)?[a-z_]\w*(?:[/.:\[-].*)?\Z|\$(?:\d\w?|y|argon2\w{0,2})\$[\w=,$]{0,24}\Z|%[{(].*|%[a-z_]\w*%\Z|%[a-z]{1,2}\Z|\{.*|\[secret|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
 )
 _NUMBERISH: Final = re.compile(
     r"(?i)[#~v]?\d[\d.,:/x-]*(?:[a-z]{1,4}|%)?|[a-z]{1,4}-?\d{1,5}"
@@ -259,7 +259,7 @@ _NUMBERISH: Final = re.compile(
 
 _DESCRIBED: Final = re.compile(
     r"(?i)(?:(?P<case>case[ \t-](?:in)?sensitive)"
-    r"|(?:utf-?(?:8|16|32)|unicode|ascii|base-?64|hex|md5|sha-?\d{1,3}|bcrypt|argon2(?:id?)?)(?:[ \t-](?:encoded|hashed))?)"
+    r"|(?:utf-?(?:8|16|32)|unicode|ascii|base-?64|hex|md5|sha-?\d{1,3}|bcrypt|argon2(?:id?)?|scrypt|pbkdf2|oauth-?2?(?:\.0)?)(?:[ \t-](?:encoded|hashed))?)"
     r"(?=[.,;:?!)]{0,2}(?:\s|\Z))"
 )
 """What is said of a password, although its first word is no ordinary one. With anything directly behind it, it can be
@@ -404,6 +404,7 @@ def _before(text: str, low: str) -> Iterator[Found]:
                 and _password(value := _clip(m["v"]))
                 and not _ADDRESS.fullmatch(value)
                 and not _VERSION.fullmatch(value)
+                and not _DESCRIBED.match(text, m.start("v"))
             ):
                 yield Found(m.start("v"), m.start("v") + len(value), "password", True)
 
@@ -604,10 +605,17 @@ def _short(low: str, stem: str, at: int) -> bool:
 
 
 _LABEL: Final = re.compile(
-    r"(?i)\n[\W_]{0,12}+(?:[\w'’-]{1,20}[ \t]{1,3}){0,3}?(?:"
-    r"(?P<pass>pass(?:word|phrase|code)|pwd|pw)|(?P<code>pin|t?otp|code)"
+    r"(?i)\n[\W_]{0,12}+(?P<name>(?:[\w'’-]{1,20}[ \t]{1,3}){0,3}?)(?:"
+    r"(?P<pass>pass(?:word|phrase|code)|pwd|pw)|(?:pin|t?otp|(?P<any>code))(?P<code>)"
     r"|(?:api|secret|private|access|encryption)[ _-]?key|(?:client|app|api)[ _-]?secret|(?:access|auth|api)[ _-]?token|secret|token)"
     rf"{_ASIDE}[*_`\"' \t]{{0,8}}(?=\r?\n(?:[ \t]*\r?\n)?[ \t>*`\"'-]{{0,12}}(?P<v>\S))"
+)
+
+
+# "Error code", "source code" and "checking the code" are no names of one.
+_SIGN_IN_CODE: Final = re.compile(
+    r"(?i)(?:(?:the|my|new)[ \t]+)?(?:(?:your|log-?in|sign-?in|verification|security|auth\w*|access|backup|recovery|confirmation"
+    r"|2fa|mfa|two-factor|one-time|one[ \t]+time|sms|e?-?mail|\d-digit)[ \t]+)+"
 )
 
 
@@ -618,13 +626,18 @@ def _labels(text: str, low: str) -> Iterator[Found]:
     # Each line is looked at from the line end before it. The first one gets one too.
     for m in _LABEL.finditer("\n" + text):
         start = m.start("v") - 1
-        if m["code"]:
-            code = _GROUPED.match(text, start) or _FOUR_TO_EIGHT.match(text, start)
-            end = code.end() if code else 0
+        code = m["code"] is not None
+        if _described(text, start) or (
+            m["any"] and m["name"] and not _SIGN_IN_CODE.fullmatch(m["name"])
+        ):
+            continue
+        if code:
+            number = _GROUPED.match(text, start) or _FOUR_TO_EIGHT.match(text, start)
+            end = number.end() if number else 0
         else:
             end = _value(text, start, _password if m["pass"] else _dense)
         if end and _alone(text, start, end):
-            yield Found(start, end, "code" if m["code"] else "possible secret", True)
+            yield Found(start, end, "code" if code else "possible secret", True)
 
 
 # --- an answer ---------------------------------------------------------------------------------------------------------

@@ -149,7 +149,7 @@ class _Search(NamedTuple):
         by_day: defaultdict[date, list[Path]] = defaultdict(list)
         for path in candidates(config.root, sorted(files), " ".join(self.terms)):
             by_day[day_of(path)].append(path)
-        found: list[tuple[float, Path, Doc | None, Entry | None]] = []
+        hits: list[Hit] = []
         titles: set[str] = set()
         for day in sorted(by_day, reverse=True):
             of_day: list[tuple[float, Path, Doc | None, Entry | None]] = []
@@ -161,7 +161,10 @@ class _Search(NamedTuple):
                     continue
                 except Damaged:
                     # A damaged file is still text: say where it is instead of leaving it out.
-                    of_day.append((0.0, path, None, None))
+                    with suppress(FileNotFoundError):
+                        raw = bytes_of(path).decode("utf-8", "replace")
+                        if not self._in(raw) or self._in(redact(raw)):
+                            of_day.append((0.0, path, None, None))
                     continue
                 name = label(doc)
                 if self.project not in _flat(
@@ -182,16 +185,23 @@ class _Search(NamedTuple):
                     if (e.who == "Owner" or not self.owner) and self._in(e.text)
                 ]
             # By the moment and not by what a clock showed: when it is set back, an hour comes twice.
-            found += sorted(of_day, key=lambda one: one[0], reverse=True)
-            if len(found) > self.limit:
+            for _, path, doc, e in sorted(of_day, key=lambda one: one[0], reverse=True):
+                hit = _hit(path, doc, e, redact, state)
+                # Whoever looks for a secret itself does not learn that it still stands somewhere. So only what is left
+                # after the hiding is a hit, and only that is counted.
+                if (
+                    doc is None
+                    or self._in(hit.text)
+                    and self.project in _flat(hit.where)
+                ):
+                    hits.append(hit)
+                if len(hits) > self.limit:
+                    break
+            if len(hits) > self.limit:
                 break
-        hits = [
-            _hit(path, doc, e, redact, state) for _, path, doc, e in found[: self.limit]
-        ]
-        # Whoever looks for a secret itself does not learn where it still stands.
-        hits = [h for h in hits if h.who in ("Damaged", "Title") or self._in(h.text)]
         unread = {redact(name): n for name, n in state.unread.values()}
-        return Page(hits, len(found) > self.limit, state.run.get("good"), unread)
+        more = len(hits) > self.limit
+        return Page(hits[: self.limit], more, state.run.get("good"), unread)
 
     def _in(self, words: str) -> bool:
         flat = _flat(words)
@@ -231,6 +241,9 @@ def status() -> dict[str, Any]:
         known = Known(config.secrets, state.secrets)
         redact = Redactor(known)
         found["unread"] = {redact(name): n for name, n in state.unread.values()}
+        if found["unread"] and not (config.may_read() and "whole" in state.run):
+            # A name can be the first words of a session. It is shown to whom an answer is, and as early.
+            found["unread"] = {"sources not named here": sum(found["unread"].values())}
         found |= {"damaged": state.damaged, "forgotten": len(state.forgotten)}
         found["remembered_secrets"] = len(known)
     return found

@@ -34,9 +34,10 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import credential_text
 from harness_core.credential_text import note
 from harness_core.errors import HarnessError
-from harness_core.files import atomic_write, ensure_private_dir, read_state
+from harness_core.files import JSON, atomic_write, ensure_private_dir, read_state
 
 __all__ = [
+    "NO_FILE",
     "UNREADABLE",
     "VERSION",
     "Known",
@@ -49,6 +50,8 @@ __all__ = [
 
 # A folder or a file of ours cannot be opened. What it holds could be neither used, cleaned nor found, so everything stops.
 UNREADABLE: Final = "history_text_unreadable"
+# What reading gives if there is no file. Nothing that a file can hold is equal to it, so an empty one is damaged.
+NO_FILE: Final = cast(JSON, ())
 
 # All code that decides what is replaced. When it changes, the whole text is cleaned once.
 VERSION: Final = hashlib.sha256(
@@ -136,7 +139,7 @@ class Known:
         # How many of them are in the file. None of a new list, whatever file is there.
         self._stored: int | None = None
         try:
-            if not fresh and (raw := read_state(path, default="")) != "":
+            if not fresh and (raw := read_state(path, default=NO_FILE)) != NO_FILE:
                 self._load(cast(dict[str, Any], raw))
             if which and self.which(which.values) != which:
                 raise ValueError

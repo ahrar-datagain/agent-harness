@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, Literal, NamedTuple
 
-from harness_core import history, paths
+from harness_core import history, history_days, paths
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
 from harness_core.history_known import UNREADABLE, Known
@@ -81,9 +81,18 @@ def _set_up() -> datetime:
 def health(now: datetime | None = None) -> Health:
     try:
         config = settings()
-        if state := look(config):
-            Known(config.secrets, state.secrets)
-        return judge(config, state, now)
+        state = look(config)
+        found = judge(config, state, now)
+        # What the last run said comes first. It may have stopped at the list too.
+        if state and not found.asks:
+            try:
+                Known(config.secrets, state.secrets)
+            except HarnessError as exc:
+                if exc.code != UNREADABLE:
+                    raise
+                what = _shut(history_days.shown(config.secrets, config.root))
+                return found._replace(state="failed", what=what, asks=True)
+        return found
     except HarnessError as exc:
         if (
             exc.code == "history_zone_unset"
@@ -95,6 +104,10 @@ def health(now: datetime | None = None) -> Health:
             return Health("unknown", what)
         what = f"The nightly run cannot start: {exc.code}."
         return Health("failed", what, asks=True)
+
+
+def _shut(where: object) -> str:
+    return f"{where} cannot be read, so no run can go on. Its owner needs the right to read it. Then run `harness history write`."
 
 
 def judge(config: Settings, state: State | None, now: datetime | None = None) -> Health:
@@ -122,8 +135,7 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
         what = f"The run of {shown(began)} never finished."
         return Health("died", what, whole, asks)
     if began and error == UNREADABLE:
-        what = f"{run.get('where')} cannot be read, so the run stopped. Its owner needs the right to read it. Then run `harness history write`."
-        return Health("failed", what, whole, asks=True)
+        return Health("failed", _shut(run.get("where")), whole, asks=True)
     if began and error and error not in history.BUSY:
         what = f"The run of {shown(began)} ended with {error}."
         return Health("failed", what, whole, asks or error in _WAITING_IS_NO_HELP)

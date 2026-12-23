@@ -372,15 +372,21 @@ class _Run:
             rev, _, days = _noted(state, job.key)
             return rev == job.rev and days == self.files.get(job.key, {}).keys()
 
+        sessions = {job.key: job for job in jobs}
         jobs = [job for job in jobs if not as_read(job)]
+        # Whom each one worked for, and so on upwards. One above it can be unchanged, and the thread at the top deleted.
         parents: dict[str, str] = {}
-        for job in jobs:
-            if job.source:
-                parent, fork = history_sessions.above(job.source)
-                _note(state.helpers, job.name, filter(None, (parent, fork)))
-                parents[job.key] = key_of(parent)
-                if fork:
-                    state.forks[job.key] = key_of(fork)
+        look_at = [job.key for job in jobs]
+        while look_at:
+            job = sessions.get(key := look_at.pop())
+            if job is None or job.source is None or key in parents:
+                continue
+            parent, fork = history_sessions.above(job.source)
+            _note(state.helpers, job.name, filter(None, (parent, fork)))
+            parents[key] = key_of(parent)
+            look_at.append(parents[key])
+            if fork:
+                state.forks[key] = key_of(fork)
         while more := {k for k, p in parents.items() if p in deleted} - deleted:
             deleted |= more
         self._forget()

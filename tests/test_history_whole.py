@@ -550,7 +550,9 @@ def test_a_first_run_shows_nothing_until_one_went_through_all_sources(
             for words in (["find", "opens"], ["forget", "t1"]):
                 assert harness_cli.main(["history", *words]) == 75, cut
             out = "".join(capsys.readouterr())
-            assert out.count("still being written") == 2 and VALUE not in out, cut
+            assert out.count("not finished yet") == 2 and VALUE not in out, cut
+            # The name of a source can be its first words.
+            assert not history_find.status()["unread"].keys() & {torn}, cut
         # A stop is no end of it.
         garden.run(stop=lambda: True)
         garden.run()
@@ -687,14 +689,28 @@ def test_what_would_be_forgotten_is_an_answer_like_any_other(
 def test_whoever_looks_for_a_secret_does_not_learn_where_it_stands(
     garden: Garden, cuts: Cuts
 ) -> None:
-    garden.thread("t1")
-    garden.say("t1", f"use {VALUE} it opens")
+    """Neither by a hit, nor by its title or project, by a damaged file, or by the word that there is more."""
+    for n in range(3):
+        garden.thread(f"t{n}")
+        garden.say(f"t{n}", f"use {VALUE} it opens")
+    garden.sql(f"UPDATE {_T3}threads SET title=? WHERE thread_id='t0'", f"Bed {VALUE}")
     garden.run()
+    damaged = garden.root / "2026/03/09" / f"2026-03-09-{key_of('t2')}.txt"
+    damaged.write_bytes(damaged.read_bytes() + b"by hand\n")
     garden.session(1, ("u1", f"the password is {VALUE} ok"))
     assert cuts.at(3, False, garden.run).last == "L"
     assert VALUE.encode() in garden.texts()
-    assert history_find.find([VALUE]).hits == []
-    assert len(history_find.find(["opens"]).hits) == 1
+    for limit in (1, 2, 20):
+        page = history_find.find([VALUE], limit=limit)
+        assert page.hits == [] and not page.more, limit
+    # A damaged file has no name to compare, so it is shown for any project.
+    for project, texts in ((VALUE, 0), (f"bed {VALUE}", 0), ("bed t1", 1), ("bed", 2)):
+        found = history_find.find(["opens"], project=project).hits
+        assert [hit.who for hit in found if hit.who != "Damaged"] == ["Owner"] * texts
+    # What is hidden takes no place from what is left.
+    page = history_find.find(["opens"], limit=2)
+    assert len(page.hits) == 2 and page.more
+    assert [hit.who for hit in history_find.find(["opens"]).hits][-1] == "Damaged"
 
 
 def test_an_answer_says_that_a_run_is_writing(
@@ -1081,9 +1097,9 @@ def test_an_earlier_version_never_takes_this_folder_for_its_own(
     ("change", "code"),
     [
         # Another version may seal another state in another way. That is not a damaged one.
-        ({"form": 6, "seal": "0", "state": []}, "history_form_changed"),
-        ({"form": 4}, "history_form_changed"),
-        ({"form": 5.0}, "history_state_damaged"),
+        ({"form": 7, "seal": "0", "state": []}, "history_form_changed"),
+        ({"form": 5}, "history_form_changed"),
+        ({"form": 6.0}, "history_state_damaged"),
         ({"zone": "Asia/Kolkata"}, "history_zone_changed"),
         ({"seal": "0" * 64}, "history_state_damaged"),
         ({"seal": None}, "history_state_damaged"),
@@ -1094,6 +1110,8 @@ def test_an_earlier_version_never_takes_this_folder_for_its_own(
         ("[]", "history_state_damaged"),
         ("{}", "history_state_damaged"),
         ("{", "history_state_damaged"),
+        ('""', "history_state_damaged"),
+        ("null", "history_state_damaged"),
         (None, "history_dir_not_empty"),
     ],
 )
@@ -1190,6 +1208,21 @@ def test_what_belongs_to_something_forgotten_is_known_before_any_word_is_written
     assert _words(garden) == Counter(["w5"])
     garden.run()
     assert _words(garden) == Counter(["w5"]) and garden.run().read == 0
+
+
+def test_a_helper_stays_out_if_the_thread_far_above_it_was_deleted(
+    garden: Garden,
+) -> None:
+    """The one between them has not changed since T3 still had the thread."""
+    garden.thread("t1", _sid(1))
+    garden.session(1, ("u1", "w1"), originator="T3 Code")
+    garden.session(2, ("u1", "w2"), parent_thread_id=_sid(1))
+    garden.session(3, ("u1", "w3"), parent_thread_id=_sid(2))
+    garden.run()
+    garden.sql(f"UPDATE {_T3}threads SET deleted_at='x' WHERE thread_id='t1'")
+    garden.session(4, ("u1", "w4"), parent_thread_id=_sid(3))
+    garden.run()
+    assert "w4" not in _words(garden) and _words(garden)["w3"] == 1
 
 
 def test_a_run_clears_what_a_killed_one_left_and_nothing_else(garden: Garden) -> None:

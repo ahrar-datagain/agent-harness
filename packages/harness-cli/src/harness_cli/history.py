@@ -45,7 +45,7 @@ _HINTS = {
     "history.toml, name there with `harness history forget` what was forgotten here, and then write the text again.",
     UNREADABLE: "This folder or file cannot be read, so what it holds would be missing without a word. Give its owner the "
     "right to read it, and run the command again. Do not start a new list of secrets for that.",
-    "history_first_run": "The first text is still being written, so nothing of it is shown yet: a secret can stand in it that "
+    "history_first_run": "The first text is not finished yet, so nothing of it is shown yet: a secret can stand in it that "
     "only a later source names. `harness history status` says whether a run is at work. `harness history write` goes on.",
     "history_secrets_lost": "The list of known secrets is missing, damaged or older than the text. So nothing was written and nothing "
     "is shown. Bring back a good copy. If there is none, `harness history write --new-secrets` starts a new "
