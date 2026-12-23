@@ -378,7 +378,7 @@ def _written_on(look: _Look) -> dict[str, Home]:
                     log = parity.ref_moves(look.repo, _HEADS + place.branch)
                     moves = [
                         (to, when, not old.strip("0"))
-                        for old, to, when in log
+                        for old, to, when, _ in log
                         if to in look.history
                     ]
             except OSError, ValueError:

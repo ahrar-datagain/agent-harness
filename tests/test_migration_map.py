@@ -556,7 +556,7 @@ def test_a_log_is_read_again_only_when_its_branch_has_moved(
         world.add(at, name, f"UPDATE {name} SET b = 1")
     real, read = parity.ref_moves, list[str]()
 
-    def noted(repo: Path, ref: str) -> list[tuple[str, str, int]]:
+    def noted(repo: Path, ref: str) -> list[tuple[str, str, int, str]]:
         read.append(ref)
         return real(repo, ref)
 
