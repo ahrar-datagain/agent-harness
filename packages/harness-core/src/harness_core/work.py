@@ -5248,7 +5248,9 @@ def land_work(
         "comment_posted": comment_posted,
         "transitioned_to": transitioned_to,
         "queued_sync": not comment_posted,
-        "ticket_delivery": _waiting(op, item["id"], owner_thread)
+        "ticket_delivery": _waiting(
+            op, item["id"], str(item.get("thread_id") or "").strip()
+        )
         if (item["colophon_key"] or expected_col_ws) and not comment_posted
         else "",
         "released": released,
