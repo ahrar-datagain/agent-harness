@@ -837,7 +837,6 @@ def measured(
             earlier=[pin],
             state_dir=release_state,
             repair=True,
-            ours=bundle.Releases(store).only_names,
         )
         assert report.ok and {row.action for row in report.rows} == {"restored"}
 
@@ -881,5 +880,4 @@ def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
             assert thousand[what] == fixed + 1000 * each, (run_of, what, thousand)
     # The number itself, so a change in the transaction's cost is seen here.
     assert one["move"]["files_hashed"] == 3 and one["look"]["files_hashed"] == 0
-    # The new release and the old one, each in full once and each skill once more at its exchange.
-    assert one["repair"]["files_hashed"] == 4
+    assert one["repair"]["files_hashed"] == 2

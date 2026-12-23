@@ -32,7 +32,6 @@ from .test_release_placements import (
     release,
     run,
     state_folders,
-    store_root,
     surface,
 )
 
@@ -40,7 +39,6 @@ home = shared.home
 
 CHECKOUT = "Text of the checkout, edited after the release."
 RELEASE = "Text of the installed release."
-MOVE_ALL = ("skills", "move", "--accept-links", "--all")
 KEPT = re.compile(r"Kept, not deleted: (.+?)\.(?:\n|$|\")")
 
 
@@ -239,22 +237,16 @@ def test_the_list_says_enough_to_put_a_thing_back_by_hand(
     agent(home, "agy" if kind == "folder" else "claude")
     label = f"{'Antigravity' if kind == 'folder' else 'Claude Code'} / second"
     live = folders(home)["antigravity" if kind == "folder" else "claude"] / "second"
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
     if kind == "folder":
-        release(tmp_path, REV_A)
-        assert run(capsys, "skills", "install")[0] == 0
         (live / "notes.txt").write_text("precious")
-        first = live.lstat().st_ino
-        release(tmp_path, REV_B, "Text of the next release.")
-        run(capsys, "doctor", "--fix")
-    else:
-        # A link of the harness's own is not kept. One into a checkout is.
-        from_checkout(capsys)
-        first = live.lstat().st_ino
-        release(tmp_path, REV_A)
-        assert run(capsys, *MOVE_ALL)[0] == 0
+    first = live.lstat().st_ino
+    release(tmp_path, REV_B, "Text of the next release.")
+    run(capsys, "doctor", "--fix")
 
     (row,) = listed(capsys, label)
-    assert (row["kind"], row["why"]) == (kind, "repair" if kind == "folder" else "move")
+    assert (row["kind"], row["why"]) == (kind, "repair")
     kept = place(row["place"], live.parent)
     assert kept.lstat().st_ino == first and place(row["stood"], live.parent) == live
     # No command is printed: what stands in either place can be another thing by the time it is pasted.
@@ -282,15 +274,16 @@ def test_the_list_says_where_a_link_cannot_be_proven(
 ) -> None:
     """On a volume that gives a new link the file handle of an old one, a person decides."""
     agent(home, "claude")
-    from_checkout(capsys)
     release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    release(tmp_path, REV_B, "Text of the next release.")
     real = ownership.stable_identity
 
     def links_unproven(scratch: Path, mode: str = "copy") -> bool | None:
         return False if mode == "link" else real(scratch, mode)
 
     monkeypatch.setattr(ownership, "stable_identity", links_unproven)
-    assert run(capsys, *MOVE_ALL)[0] == 0
+    run(capsys, "doctor", "--fix")
     (row,) = listed(capsys, "Claude Code / second")
     assert row["kind"] == "link (not proven to be the same one)"
 
@@ -524,17 +517,13 @@ def test_what_an_unfinished_installation_holds_is_not_offered_to_put_back(
         pytest.skip("This system gives this agent links.")
     agent(home, "agy" if kind == "folder" else "claude")
     live = folders(home)["antigravity" if kind == "folder" else "claude"] / "second"
-    if kind == "folder":
-        release(tmp_path, REV_A)
-        assert run(capsys, "skills", "install")[0] == 0
-    else:
-        from_checkout(capsys)
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
     first = live.lstat().st_ino
     release(tmp_path, REV_B, "Text of the next release.")
-    argv = ["doctor", "--fix"] if kind == "folder" else list(MOVE_ALL)
     with monkeypatch.context() as patch:
         dying(patch, after=True, number=1 if kind == "folder" else 2)
-        assert harness_cli.main(argv) not in (0, 3)
+        assert harness_cli.main(["doctor", "--fix"]) not in (0, 3)
     capsys.readouterr()
     assert live.lstat().st_ino != first
 
@@ -610,30 +599,6 @@ def test_a_file_that_came_into_the_place_is_not_called_a_folder(
     assert (row["why"], row["kind"]) == ("unexpected", "no folder and no link")
 
 
-def test_the_harness_own_links_leave_nothing_behind_however_many_releases_come(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Such a link is only a name in one of our own closed releases. A list full of them hides what matters."""
-    agent(home, "claude")
-    folder = folders(home)["claude"]
-    release(tmp_path, REV_A)
-    assert run(capsys, "skills", "install")[0] == 0
-    for number in (1, 2, 3):
-        pin = release(tmp_path, str(number) * 40, f"Text of release {number}.")
-        run(capsys, "doctor", "--fix")
-        for name in ("example", "second"):
-            assert os.readlink(folder / name) == str(store_root(pin) / "skills" / name)
-        document, said = objects(capsys)
-        assert (document["listed"], document["unfinished"]) == (0, 0), number
-        assert not document["issues"] and "0 kept." in said
-    # Neither at the place nor on the list.
-    private = [path.parent for path in state_folders()[1].glob("*/receipt.json")]
-    assert len(private) == 2
-    for at in private:
-        assert os.listdir(at / "backups") == os.listdir(at / "kept") == []
-    assert {row["state"] for row in doctor(capsys)[1]} == {"ok"}
-
-
 def test_a_link_somebody_made_is_kept_also_where_it_names_our_own_release(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -647,10 +612,11 @@ def test_a_link_somebody_made_is_kept_also_where_it_names_our_own_release(
     mine = live.lstat().st_ino
     release(tmp_path, REV_B, "Text of the next release.")
     run(capsys, "doctor", "--fix")
-    assert live.lstat().st_ino == mine and objects(capsys)[0]["objects"] == []
+    kept = [row for row in objects(capsys)[0]["objects"] if row["skill"] == "second"]
+    assert live.lstat().st_ino == mine and kept == []
     assert moved(capsys, live.parent, "--take")[0] == 0
-    (row,) = objects(capsys)[0]["objects"]
-    assert (row["skill"], row["why"]) == ("second", "take")
+    (row,) = [row for row in objects(capsys)[0]["objects"] if row["skill"] == "second"]
+    assert row["why"] == "take"
     # A Mac cannot prove that it is the same one, and says so.
     assert row["kind"].partition(" (not proven")[0] == "link"
     assert place(row["place"], live.parent).lstat().st_ino == mine

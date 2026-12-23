@@ -13,10 +13,10 @@ from typing import Literal
 import pytest
 
 from harness_core import skills
-from harness_core.skills import bundle, kept, ownership
+from harness_core.skills import bundle, ownership
 
 from .test_move import world
-from .test_move_stops import Calls, Died, How, read, unwaited, watching
+from .test_move_stops import Calls, Died, read, unwaited, watching
 from .test_placements import World, copied, needs_copy, seal
 
 __all__ = ["world"]
@@ -63,8 +63,6 @@ class Folder:
             earlier=named - {pin},
             state_dir=self.records,
             repair=repair,
-            # A new run each time, so nothing that one before had proven counts.
-            ours=bundle.Releases(self.world.store).only_names,
         )
 
     def start(self) -> None:
@@ -198,42 +196,3 @@ def test_a_text_edited_in_an_interrupted_copy_is_kept_as_a_backup(
         assert folder.install(then).ok and folder.settled(then), at
         kept = folder.dest("example").private.glob("backups/*/SKILL.md")
         assert any(path.read_text().endswith("my edit\n") for path in kept), at
-
-
-@pytest.mark.parametrize("how", ["dies", "fails"])
-def test_a_link_of_ours_is_gone_wherever_the_repair_that_replaced_it_was_stopped(
-    world: World, monkeypatch: pytest.MonkeyPatch, how: How
-) -> None:
-    """The link goes, then its entry, then the record is settled. The next run ends each stop between two of them."""
-    monkeypatch.setattr(os, "fsync", unwaited)
-    folder = Folder(world, "link")
-    earlier, later = (str(world.store.root(pin)) for pin in folder.pins[:2])
-    points = stops(folder, monkeypatch)
-    # The link and its entry, for each of the two skills.
-    assert [name for name, _ in points].count("unlink") >= 4
-    for at in points:
-        folder.start()
-        calls = Calls(at, how)
-        with watching(monkeypatch, calls):
-            try:
-                folder.install(2)
-            except Died:
-                assert how == "dies"
-        assert calls.seen[at[0]] >= at[1], at
-        for name in NAMES:
-            assert folder.holds(name, 1) or folder.holds(name, 2), (at, name)
-        assert folder.install(2).ok and folder.settled(2), at
-        found = kept.look([folder.records], [folder.home.skills_dir])
-        assert not (found.unfinished or found.damaged or found.unread), at
-        # A dead command can leave what it had prepared, or a probe's folder: named or shown, as before.
-        assert {entry.why for entry in found.entries} <= {"prepared"}, at
-        for path in [entry.place for entry in found.entries] + found.unresolved:
-            assert path.is_dir() if not path.is_symlink() else leads(path, later), at
-        # No entry is about something that is gone, and no link of the release before is anywhere.
-        entries = list(folder.records.glob("*/kept/[!.]*"))
-        assert len(entries) == len(found.entries), at
-        assert not [path for path in folder.records.rglob("*") if leads(path, earlier)]
-
-
-def leads(path: Path, root: str) -> bool:
-    return path.is_symlink() and os.readlink(path).startswith(root + "/")

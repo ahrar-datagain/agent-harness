@@ -154,7 +154,6 @@ class _Run:
         self.take = take
         self.write = write
         self.visit = Visit(clock=clock)
-        self.ours = bundle.Releases(store).only_names
         # The bundle was proven in full before this run.
         self.seal = manifest.Seal(self.root)
 
@@ -192,7 +191,7 @@ class _Run:
             if held is not None and held.pending is not None:
                 if not self.write:
                     return Step(row, "refused", "skill_pending")
-                placing.settle(new, held, self.clock, self.ours)
+                placing.settle(new, held, self.clock)
                 held = new.read({})
             obj = identify(path)
             record = standing(old.read({}), None, obj)

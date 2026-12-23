@@ -1408,7 +1408,6 @@ def _release_rows(
     )
     if "skill_locations_invalid" in (seen.records_reason, seen.release_records_reason):
         raise HarnessError("skill_records_linked")
-    ours = bundle.Releases(store).only_names
     names = tuple(spec.skills)
     position = {name: index for index, name in enumerate(names)}
     notes: dict[tuple[int, int], Refusal] = {}
@@ -1434,7 +1433,7 @@ def _release_rows(
             place = inside[row.home] / row.skill
             dest = ownership.Destination(place, records, place, None, "link")
             pending = row.release_record == "pending"
-            begun = _still_begun(dest, repair, ours) if pending else None
+            begun = _still_begun(dest, repair) if pending else None
             # Somebody's own by now, or gone: then a release has nothing to say about it.
             recorded = pending or row.release_record in placements.EQUAL
             if begun or (row.kind != "missing" and recorded):
@@ -1459,7 +1458,6 @@ def _release_rows(
         repair=repair,
         agents=agents,
         places=places,
-        ours=ours,
     )
     if report.issue:
         # Verified a moment ago and no longer what the digest names.
@@ -1483,14 +1481,12 @@ def _release_rows(
     return ReleaseRows(found, names, list(report.rows), notes, retired)
 
 
-def _still_begun(
-    dest: ownership.Destination, repair: bool, ours: placing.Ours
-) -> Refusal | None:
+def _still_begun(dest: ownership.Destination, repair: bool) -> Refusal | None:
     """End what was begun for a skill the release has no more: no row of a repair is about it. Or say that it is open."""
     code = "skill_pending"
     if repair:
         try:
-            placing.end(dest, SYSTEM, ours)
+            placing.end(dest, SYSTEM)
             return None
         except (OSError, HarnessError) as failure:
             code = (

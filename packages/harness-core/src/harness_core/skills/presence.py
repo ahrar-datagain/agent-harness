@@ -239,7 +239,6 @@ def _process(
     repair: bool,
     checkout: bool,
     seal: manifest.Seal | None,
-    ours: placing.Ours | None,
 ) -> Change:
     before = Status("unverifiable")
     backups: list[Path] = []
@@ -290,7 +289,7 @@ def _process(
             recovered = writable and record is not None and record.pending is not None
             if recovered and record is not None:
                 # The run that began it is gone. What is there says how it ended.
-                ended = placing.settle(dest, record, clock, ours)
+                ended = placing.settle(dest, record, clock)
                 if ended.kept is not None and not ended.kept.is_symlink():
                     backups.append(ended.kept)
                 record = dest.read({})
@@ -350,7 +349,6 @@ def _process(
                 verify_source,
                 discovery,
                 "repair",
-                ours,
             )
             backup = place if old is not None and old.mode == "copy" else None
             backups += [backup] if backup else []
@@ -407,7 +405,6 @@ def check(
     checkout: bool = False,
     agents: Collection[Path] = (),
     places: Collection[Path] | None = None,
-    ours: placing.Ours | None = None,
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
@@ -420,8 +417,7 @@ def check(
     Homes are actual discovery directories. ``agents`` names the others: every
     folder an agent reads skills from, whether this run looks there or not.
     Nothing is staged or kept in one of them. ``places`` names the only places
-    that a repair may write in, and None means all. ``ours`` tells of a replaced link
-    whether it holds anything. Without it every one is kept. Discovery inputs belong to this
+    that a repair may write in, and None means all. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
     """
@@ -498,7 +494,6 @@ def check(
                     repair and (places is None or dest.path in places),
                     checkout,
                     seal,
-                    ours,
                 )
             change = changes[dest.path]
             # A successful retirement confirms absence, not readiness.

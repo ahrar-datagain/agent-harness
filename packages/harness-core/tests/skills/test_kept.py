@@ -13,7 +13,7 @@ import pytest
 
 from harness_core import files, skills
 from harness_core.clock import SYSTEM
-from harness_core.skills import bundle, install, kept, move, ownership, placing, swap
+from harness_core.skills import install, kept, move, ownership, placing, swap
 from harness_core.skills.kept import Entry
 
 from .test_followed_releases import KINDS, Folder, Mode
@@ -36,12 +36,6 @@ def look(folder: Folder) -> kept.Kept:
     return found
 
 
-def opened(folder: Folder) -> None:
-    """Somebody gave these releases the write permission back, so a replaced link into one is kept."""
-    for pin in folder.pins:
-        (folder.world.store.root(pin) / "skills").chmod(0o755)
-
-
 def example(report: skills.Report) -> skills.Row:
     (row,) = [row for row in report.rows if row.skill == 0]
     return row
@@ -56,7 +50,6 @@ def identity(path: Path) -> ownership.Identity:
 @pytest.mark.parametrize("kind", KINDS)
 def test_what_a_repair_replaces_is_kept_and_listed(world: World, kind: Mode) -> None:
     folder = Folder(world, kind)
-    opened(folder)
     folder.start()
     live = folder.home.skills_dir / "example"
     first = identity(live)
@@ -79,7 +72,6 @@ def test_what_a_repair_replaces_is_kept_and_listed(world: World, kind: Mode) -> 
 def test_an_equal_link_made_later_is_not_the_kept_one(world: World) -> None:
     """The same text, owner, volume and inode number. Only the file handle differs."""
     folder = Folder(world, "link")
-    opened(folder)
     folder.start()
     assert folder.install(2).ok
     ((entry,), _) = about(folder)
@@ -99,7 +91,6 @@ def test_a_volume_that_gives_no_proof_for_a_link_is_said_in_the_entry(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = Folder(world, "link")
-    opened(folder)
     folder.start()
     real = ownership.stable_identity
 
@@ -194,7 +185,6 @@ def test_what_a_stopped_command_had_prepared_is_kept_and_never_placed(
     world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
 ) -> None:
     folder = Folder(world, kind)
-    opened(folder)
     folder.start()
     live = folder.home.skills_dir / "example"
     first = identity(live)
@@ -368,7 +358,6 @@ def test_only_what_is_there_is_listed_and_an_unfinished_installation_is_told_apa
     world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
 ) -> None:
     folder = Folder(world, kind)
-    opened(folder)
     folder.start()
 
     class Killed(BaseException):
@@ -397,7 +386,6 @@ def test_a_repair_reads_no_more_entries_the_longer_the_list_is(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = Folder(world, "link")
-    opened(folder)
     folder.start()
     real, reads = files.read_state, list[Path]()
 
@@ -476,145 +464,11 @@ def test_an_entry_says_every_sign_of_a_path_and_of_a_links_text(tmp_path: Path) 
     assert kept.entries(dest.private) == ([], [])
 
 
-def closed(path: Path, data: bytes) -> None:
-    """Another text in a file of a closed release, which is closed again after it."""
-    path.chmod(0o644)
-    path.write_bytes(data)
-    path.chmod(0o444)
-
-
-def spoil(root: Path, how: str) -> None:
-    text = root / "skills/example/SKILL.md"
-    if how == "an open folder":
-        (root / "skills").chmod(0o755)
-    elif how == "an open file":
-        text.chmod(0o644)
-    elif how == "another text":
-        closed(text, text.read_bytes().replace(b"Release", b"release"))
-    elif how == "another text in another skill":
-        closed(root / "skills/second/SKILL.md", b"other")
-    else:
-        root.parent.chmod(0o755)
-        root.rename(root.with_name("gone"))
-        if how == "a link on the way":
-            root.symlink_to(root.with_name("gone"))
-
-
-SPOILT = [
-    "an open folder",
-    "an open file",
-    "another text",
-    "another text in another skill",
-    "no folder",
-]
-
-
-@pytest.mark.parametrize("how", [None, *SPOILT])
-def test_a_replaced_link_of_ours_goes_only_if_its_release_is_whole_and_closed(
-    world: World, how: str | None
-) -> None:
-    folder = Folder(world, "link")
-    folder.start()
-    live = folder.home.skills_dir / "example"
-    first = identity(live)
-    if how:
-        spoil(world.store.root(folder.pins[0]), how)
-    assert folder.install(2).ok and folder.settled(2)
-    listed, damaged = about(folder)
-    places = list((folder.dest("example").private / "backups").iterdir())
-    assert not damaged and look(folder).clear
-    if how is None:
-        assert (listed, places, look(folder).entries) == ([], [], [])
-    else:
-        assert [entry.place for entry in listed] == places
-        assert listed[0].why == "repair" and identity(places[0]) == first
-
-
-def test_only_the_very_name_of_a_skill_in_a_release_of_ours_holds_nothing(
-    world: World,
-) -> None:
-    folder = Folder(world, "link")
-    root = world.store.root(folder.pins[0])
-    skill = root / "skills/example"
-
-    def ours(text: object, name: str = "example") -> bool:
-        return bundle.Releases(world.store).only_names(name, str(text))
-
-    assert ours(skill)
-    # Somebody else's tree, another place in ours, and another way to write the same place.
-    copy = world.base / "copy" / folder.pins[0]
-    shutil.copytree(root, copy)
-    for text in (
-        world.checkout / "skills/example",
-        copy / "skills/example",
-        skill / "references",
-        root / "skills/second",
-        root / "skills",
-        f"{skill}/",
-        f"{root}/skills/./example",
-        f"{root}/skills/second/../example",
-        f"//{str(skill).lstrip('/')}",
-        os.path.relpath(skill, folder.home.skills_dir),
-        "example",
-        ".",
-        "",
-    ):
-        assert not ours(text), text
-    assert not ours(root / "skills/unknown", "unknown")
-    spoil(root, "a link on the way")
-    assert skill.is_dir() and not ours(skill)
-
-
-@pytest.mark.parametrize("how", SPOILT)
-def test_a_release_that_was_whole_is_asked_again_before_each_link(
-    world: World, how: str
-) -> None:
-    """The release is proven in full once in a run. Its manifest, its skill and who may write are asked each time."""
-    folder = Folder(world, "link")
-    root = world.store.root(folder.pins[0])
-    only_names = bundle.Releases(world.store).only_names
-    assert only_names("second", str(root / "skills/second"))
-    assert only_names("example", str(root / "skills/example"))
-    spoil(root, how)
-    # What was changed in another skill is found by the run that asks about that one.
-    name = "second" if how == "another text in another skill" else "example"
-    assert not only_names(name, str(root / "skills" / name))
-
-
-def test_a_link_our_record_does_not_name_is_kept_whatever_it_leads_to(
-    world: World,
-) -> None:
-    """Somebody made it, letter for letter like ours. A caller that approves the store has it replaced."""
-    folder = Folder(world, "link")
-    folder.start()
-    live = folder.home.skills_dir / "example"
-    text = os.readlink(live)
-    live.rename(world.base / "aside")
-    live.symlink_to(text)
-    mine = identity(live)
-    only_names = bundle.Releases(world.store).only_names
-    assert only_names("example", text)
-    pin = folder.pins[1]
-    report = skills.check(
-        world.store.root(pin),
-        [folder.home],
-        pin=pin,
-        earlier=folder.pins[:1],
-        state_dir=folder.records,
-        releases_root=world.store.releases,
-        repair=True,
-        ours=only_names,
-    )
-    assert report.ok and folder.settled(2)
-    ((entry,), _) = about(folder)
-    assert identity(entry.place) == mine and look(folder).entries == [entry]
-
-
 @needs_copy
 def test_the_entry_of_a_folder_stays_while_its_place_cannot_be_found(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As on a volume that is not there for a while. Only the entry of a link of ours goes with its link."""
+    """As on a volume that is not there for a while."""
     folder = Folder(world, "copy")
     folder.start()
 

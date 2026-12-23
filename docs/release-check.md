@@ -289,19 +289,13 @@ place, what came is kept where the line says, and nothing puts it back by itself
 
 ### What is kept
 
-What stood in an agent's skills folder is kept when a release's skill takes its
-place, with one exception below. An agent or an editor can have a folder open or
-write in it up to the last moment. So it is moved whole and stays the same
-folder, and whoever has it open goes on in it. The line of the command that moved
-it says where: `Kept, not deleted: …`. `doctor --fix --json` has that sentence in
-`changes`. A repair says it only for a folder.
-
-The exception is the harness's own link to a release, which every new release
-replaces. It holds nothing but its text, so it is deleted and not listed. For that
-the release's record has to name that very link, its text has to name the skill in
-a release folder of the harness without another link on the way, and that release
-has to be whole and closed at that moment. Otherwise the link is kept. A folder, a
-copy, a link into a checkout and a link somebody made are always kept.
+What stood in an agent's skills folder is never deleted when a release's skill
+takes its place, a folder and a link alike. An agent or an editor can have a
+folder open or write in it up to the last moment. So it is moved whole and stays
+the same folder, and whoever has it open goes on in it. The line of the command
+that moved it says where: `Kept, not deleted: …`. `doctor --fix --json` has that
+sentence in `changes`. A repair says it only for a folder. The links it replaces
+at every release are on the list like everything else.
 
 The place is `backups` beside the placement's record in the harness state
 folder. If the agent's skills folder is on another volume than the state
@@ -314,8 +308,8 @@ folder cannot be told, as with a relative `CLAUDE_CONFIG_DIR`.
 
 `kept` beside `backups` is the list: one small file for each object, with where
 it stood, where it lies, when and why. The file is written before the exchange,
-so an interruption never loses the place. An entry goes only with a link of the
-harness's own, or if its exchange was never made.
+so an interruption never loses the place. The list only grows, by one entry for
+each placement that a new release replaces.
 
 `harness skills inventory --kept` lists every object that is still where it was
 put: which skill it was and for which agent, since when and why it is kept,
