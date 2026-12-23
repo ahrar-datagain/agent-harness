@@ -6,6 +6,7 @@ import sqlite3
 import stat
 from collections.abc import Generator
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from harness_core import (
     work,
 )
 
+from .test_run_attribution import DDL, FABLE, NOW, OPUS5, add, drain
 from .test_selection_facts import _runs  # pyright: ignore[reportPrivateUsage]
 from .test_selection_facts import stores as stores
 from .test_work_item_owners import (
@@ -360,13 +362,16 @@ def test_the_report_keeps_it_apart_from_the_marks(
             )
         db.execute(
             """CREATE TABLE run_facts(signal TEXT,link TEXT,stamp INTEGER,seq INTEGER,ok INTEGER,verdict TEXT,
-              direct INTEGER,run_id TEXT,PRIMARY KEY(signal,link)) STRICT"""
+              direct INTEGER,run_id TEXT,attempt TEXT,PRIMARY KEY(signal,link)) STRICT"""
         )
+        db.execute("UPDATE runs SET attempt='now'")
         db.execute(
-            """INSERT INTO run_facts VALUES('submit','a',940,1,0,'returned lint',1,'r0'),
-              ('submit','b',940,2,NULL,'unknown no_tests',1,'r1'),('verify','c',940,3,1,NULL,1,'r2'),
-              ('submit','d',899,4,1,'accepted',1,'r0')"""  # before T3 began this run anew
-        )
+            """INSERT INTO run_facts VALUES('submit','a',940,1,0,'returned lint',1,'r0','now'),
+              ('submit','b',940,2,NULL,'unknown no_tests',1,'r1','now'),
+              ('verify','c',940,3,1,NULL,1,'r2','now'),
+              ('submit','d',940,4,1,'accepted',1,'r0','before'),
+              ('submit','e',900,5,1,'accepted',1,'r0','now')"""
+        )  # one of an attempt before this one, one in the second in which this one began
     found = selection.report(days=1)
     assert found["first_hand_ins"] == [
         {
@@ -389,6 +394,123 @@ def test_the_report_keeps_it_apart_from_the_marks(
     assert "1 threads with writing handed nothing in that way." in out
 
 
+@pytest.fixture
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """T3's own tables, as a sync reads them."""
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp())
+    store = tmp_path / "t3/userdata/statev2.sqlite"
+    store.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(store)) as db:
+        db.executescript(DDL)
+    return store
+
+
+def _handed_in(host: Path, at: datetime, outcome: str, **more: Any) -> None:
+    facts: Row = {"unit": outcome, "outcome": outcome, "reasons": [], "first": True}
+    telemetry.record(
+        paths.resolve(),
+        host.parent,
+        radar.Actor("job", "codex", True),
+        "work_attempt",
+        ok=outcome == "accepted",
+        meta=facts | {"own": True} | more,
+        now=int(at.timestamp()),
+    )
+
+
+def _at_work(host: Path) -> datetime:
+    """A run that began an hour ago and has not ended."""
+    add(host, "job-1", OPUS5, OPUS5, [OPUS5], instance="claudeAgent", age_days=1 / 24)
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(
+            "UPDATE orchestration_v2_projection_runs SET status='running',completed_at=NULL"
+        )
+        db.commit()
+    return NOW - timedelta(hours=1)
+
+
+def _begun_anew(host: Path, model: str, at: datetime) -> None:
+    """T3 starts the same run once more, on another model, and that one ends."""
+    turn = {"model": model, "turnTokenUsage": {"models": [model]}}
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(
+            """UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=?,
+              payload_json=json_set(payload_json,'$.startedAt',?,'$.modelSelection.model',?,
+                '$.activeAttemptId','retry')""",
+            ((at + timedelta(minutes=2)).isoformat(), at.isoformat(), model),
+        )
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_provider_turns VALUES('job','retry',1,?)",
+            (json.dumps(turn),),
+        )
+        db.commit()
+
+
+@pytest.mark.parametrize("joined", ["before", "after"])
+@pytest.mark.parametrize("moment", [1.9, 40.0])
+def test_a_hand_in_belongs_to_the_attempt_that_made_it(
+    host: Path, moment: float, joined: str
+) -> None:
+    """It was made one second after the start. The run then begins anew on another model, in that same second or later."""
+    begun = _at_work(host)
+    _handed_in(host, begun + timedelta(seconds=1), "returned", reasons=["lint"])
+    if joined == "before":
+        drain()
+        (found,) = selection.report()["first_hand_ins"]
+        assert (found["line"], found["returned"]) == ("claude-opus", 1)
+    _begun_anew(host, FABLE, begun + timedelta(seconds=moment))
+    drain()
+    assert selection.report()["first_hand_ins"] == []
+    # What the new attempt hands in counts for it.
+    _handed_in(host, begun + timedelta(minutes=1), "accepted")
+    drain()
+    (found,) = selection.report()["first_hand_ins"]
+    assert (found["line"], found["accepted"]) == ("claude-fable", 1)
+
+
+def test_another_attempt_with_the_same_start_is_another_one(host: Path) -> None:
+    """The time says nothing then. What the hand-in was joined to does."""
+    begun = _at_work(host)
+    _handed_in(host, begun + timedelta(seconds=30), "returned")
+    drain()
+    assert len(selection.report()["first_hand_ins"]) == 1
+    _begun_anew(host, FABLE, begun)
+    drain()
+    assert selection.report()["first_hand_ins"] == []
+
+
+def test_both_sides_of_the_report_look_at_the_same_days(host: Path) -> None:
+    """A thread that handed in two days ago and nothing since is not lost between them."""
+    add(host, "job-1", OPUS5, OPUS5, [OPUS5], instance="claudeAgent", age_days=2.1)
+    add(host, "job-2", FABLE, FABLE, [FABLE], instance="claudeAgent", age_days=0.1)
+    _handed_in(host, NOW - timedelta(days=2.1) + timedelta(seconds=9), "accepted")
+    drain()
+    selection.choice("job-2", kind="writer", recommended="claudeAgent/claude-fable")
+
+    def seen(days: int) -> tuple[int, int]:
+        report = selection.report(days=days)
+        return len(report["first_hand_ins"]), report["without_hand_in"]
+
+    assert seen(1) == (0, 1)
+    assert seen(7) == (1, 0)
+
+
+def test_a_table_from_before_this_is_read_and_then_completed(host: Path) -> None:
+    add(host, "job-1", OPUS5, OPUS5, [OPUS5], instance="claudeAgent", age_days=1)
+    _handed_in(host, NOW - timedelta(days=1) + timedelta(seconds=9), "accepted")
+    drain()
+    with selection.store(write=True) as db:
+        db.execute("ALTER TABLE run_facts DROP COLUMN attempt")
+    assert selection.report()["first_hand_ins"] == []
+    add(host, "job-2", OPUS5, OPUS5, [OPUS5], instance="claudeAgent", age_days=0.5)
+    _handed_in(host, NOW - timedelta(days=0.5) + timedelta(seconds=9), "returned")
+    drain()
+    (found,) = selection.report()["first_hand_ins"]
+    assert (found["accepted"], found["returned"]) == (0, 1)
+
+
 @pytest.mark.parametrize("n", [1, 1000])
 def test_statement_count(stores: Path, n: int, monkeypatch: pytest.MonkeyPatch) -> None:
     with closing(sqlite3.connect(telemetry.db_path(paths.resolve()))) as events:
@@ -406,4 +528,4 @@ def test_statement_count(stores: Path, n: int, monkeypatch: pytest.MonkeyPatch) 
             ).fetchone()[0]
             == n
         )
-    assert len(calls) == 11
+    assert len(calls) == 12

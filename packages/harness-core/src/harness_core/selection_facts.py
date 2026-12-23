@@ -140,6 +140,11 @@ _SETTLE = """UPDATE runs SET verify_clean=(
     ORDER BY f.stamp DESC,f.direct DESC,f.seq DESC LIMIT 1) WHERE run_id IN """
 
 
+def columns(db: sqlite3.Connection) -> set[str]:
+    """What the table of facts has. Empty before the first one was read in."""
+    return {row[1] for row in db.execute("PRAGMA table_info(run_facts)")}
+
+
 def settle(db: sqlite3.Connection, runs: list[str]) -> None:
     """Apply the current rule to runs whose checks were joined earlier."""
     if db.execute("SELECT 1 FROM sqlite_schema WHERE name='run_facts'").fetchone():
@@ -181,14 +186,15 @@ def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
             WHERE c.item IS NOT NULL AND c.n=1
           UNION ALL SELECT b.item,r.run_id FROM batch b JOIN runs r
             ON r.run_id=b.exact AND r.thread_id=b.thread WHERE b.exact<>'')
-        SELECT b.signal,b.link,b.stamp,b.seq,b.ok,b.verdict,b.direct,m.run_id
-        FROM matched m JOIN batch b USING(item)""",
+        SELECT b.signal,b.link,b.stamp,b.seq,b.ok,b.verdict,b.direct,r.run_id,r.attempt
+        FROM matched m JOIN batch b USING(item) JOIN runs r USING(run_id)""",
         (json.dumps(facts),),
     )
-    db.execute("""INSERT INTO run_facts(signal,link,stamp,seq,ok,verdict,direct,run_id)
-        SELECT signal,link,stamp,seq,ok,verdict,direct,run_id FROM candidates WHERE true
+    db.execute("""INSERT INTO run_facts(signal,link,stamp,seq,ok,verdict,direct,run_id,attempt)
+        SELECT signal,link,stamp,seq,ok,verdict,direct,run_id,attempt FROM candidates WHERE true
         ON CONFLICT(signal,link) DO UPDATE SET stamp=excluded.stamp,seq=excluded.seq,
-         ok=excluded.ok,verdict=excluded.verdict,direct=excluded.direct,run_id=excluded.run_id
+         ok=excluded.ok,verdict=excluded.verdict,direct=excluded.direct,run_id=excluded.run_id,
+         attempt=excluded.attempt
         WHERE excluded.direct>=run_facts.direct""")
     db.execute(_SETTLE + "(SELECT run_id FROM candidates WHERE signal='verify')")
     db.execute("DROP TABLE candidates")
@@ -204,7 +210,9 @@ def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
         return result
     db.execute("""CREATE TABLE IF NOT EXISTS run_facts(
         signal TEXT,link TEXT,stamp INTEGER,seq INTEGER,ok INTEGER,verdict TEXT,
-        direct INTEGER,run_id TEXT,PRIMARY KEY(signal,link)) STRICT""")
+        direct INTEGER,run_id TEXT,attempt TEXT,PRIMARY KEY(signal,link)) STRICT""")
+    if "attempt" not in columns(db):
+        db.execute("ALTER TABLE run_facts ADD COLUMN attempt TEXT")
     db.execute(
         """CREATE INDEX IF NOT EXISTS evidence_run ON run_facts(run_id,signal,stamp,direct DESC,seq)"""
     )

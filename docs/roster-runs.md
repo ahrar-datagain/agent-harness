@@ -136,9 +136,11 @@ first one of a unit counts for the run that made it: *accepted* when it went
 through and tests ran and passed on exactly this code, *returned* when the code
 itself had a fault. Everything else is *not known*: no test ran, another thread
 holds a path, a file is missing, a proof is still to come. Only a hand-in by the
-owner of the unit counts, because nobody else wrote it, and none that was made
-before T3 began the run anew. `report` shows these
-counts below the marks of the lead and never adds the two. An accepted first
+owner of the unit counts, because nobody else wrote it, and none that another
+attempt of the same run made. In the second in which an attempt began nobody can tell
+whose it was, so it counts for neither. `report` shows these
+counts below the marks of the lead and never adds the two. The threads that handed
+nothing in are those without such a hand-in in the same days. An accepted first
 hand-in is weak evidence, since writers check until it is green before they hand
 in. A returned one is a clear sign. Neither decides anything by itself.
 A review assignment and its verdict share an opaque key. Neither is used

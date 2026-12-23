@@ -39,8 +39,8 @@ def stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _runs(db: sqlite3.Connection) -> None:
     db.row_factory = sqlite3.Row
     db.executescript("""
-    CREATE TABLE runs(run_id TEXT PRIMARY KEY, thread_id TEXT, started_at REAL,completed_at REAL,verify_clean INTEGER);
-    INSERT INTO runs VALUES ('one','t',100.1,110.1,NULL),('two','t',110.9,120.1,NULL),
+    CREATE TABLE runs(run_id TEXT PRIMARY KEY, thread_id TEXT, started_at REAL,completed_at REAL,verify_clean INTEGER,attempt TEXT);
+    INSERT INTO runs(run_id,thread_id,started_at,completed_at,verify_clean) VALUES ('one','t',100.1,110.1,NULL),('two','t',110.9,120.1,NULL),
       ('review','u',105,115,NULL);
     """)
 
