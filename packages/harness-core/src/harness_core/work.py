@@ -3681,15 +3681,20 @@ def submit_work(
     # Always union submitted paths with all declared `item["files"]` so a subset `--files` flag
     # can never narrow away an edited declared file!
     submitted = work_scope.normalized(ws, target_paths)
-    binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
+    absent = receipts.repositories_not_here(ws, all_scope_paths)
+    # The whole item is judged as it lies here, so all of it is what was handed in. What
+    # an earlier hand-in left for a repository that is not named now would be another state.
+    elsewhere = {file for files in absent.values() for file in files}
+    binding = work_scope.bind(
+        ws, [file for file in all_scope_paths if file not in elsewhere]
+    )
     subject = close_subject(config, ws, {"files": all_scope_paths}, only_here=True)
     # Only a committed hand-in can stand for a checkout that disappears.
     for member, sources in binding.items():
         if commit := subject.commits.get(member):
             for source in sources:
                 source["commit"] = commit
-    absent = receipts.repositories_not_here(ws, all_scope_paths)
     required = ui_proof.deployments_required(ws, purpose="inspect")
     pending = deployment_pending(
         ui_proof.deployments_asked(

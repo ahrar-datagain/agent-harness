@@ -5370,6 +5370,25 @@ def test_each_repository_of_an_item_is_judged_as_it_was_handed_in(
     )
 
 
+def test_a_hand_in_of_one_repository_hands_in_the_others_as_they_are_too(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _handed_in(cfg, group, BOTH)
+    (group / "web/b.txt").write_text("the second part")
+    _git(group / "web", "commit", "-qam", "the second part")
+    _checked(cfg, group, wid)
+    # Only the first one is named. The hand-in judges the whole item all the same.
+    assert work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)["ok"]
+    now = int(time.time())
+    _review(cfg, group, ["web/b.txt"], now, verdict="fail")
+    decided = _decide(cfg, group, wid, now + 1)
+    tree = receipts.git_tree_sha_for_commit(group / "web")
+    assert decided["certification"]["basis"]["trees"]["web"] == tree
+    assert not decided["judged_at"]
+    assert any(r.startswith("evaluation_rejected:") for r in decided["reasons"])
+
+
 def test_nothing_is_decided_where_the_commit_that_was_handed_in_is_gone(
     cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
