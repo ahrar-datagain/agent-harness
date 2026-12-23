@@ -8,17 +8,22 @@ that writes it. A session that may only read goes the same way and names what is
 
 import sqlite3
 from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, NamedTuple
 
 from harness_core import line_versions, selection, version_evidence
-from harness_core.catalog import Catalog, Listed, model_line, newest_of
+from harness_core.catalog import Catalog, Listed, newest_of
 from harness_core.errors import HarnessError
 from harness_core.line_versions import PEOPLE, Key, Record, State, Step, about
 from harness_core.version_evidence import Evidence, Target
 
 # Another session is writing, or this one may not. What is due stays due.
-_NOT_NOW: Final = ("line_versions_readonly", "line_versions_busy")
+_NOT_NOW: Final = tuple(
+    f"{record}_{why}"
+    for record in ("line_versions", "selection")
+    for why in ("readonly", "busy", "locked")
+)
 
 
 class Plan(NamedTuple):
@@ -124,16 +129,18 @@ def _noticed(key: Key, state: State, listed: Listed) -> list[Step]:
     ]
 
 
-def _worked(key: Key, state: State, look: Look, kept: set[str]) -> list[Step]:
+def _known(state: State, listed: Listed) -> set[str]:
+    return {*state.seen, *state.worked, *(m.key for m in listed.models)}
+
+
+def _worked(
+    key: Key, state: State, listed: Listed, look: Look, kept: set[str]
+) -> list[Step]:
     """Which versions are known to work, where that differs from what is written.
 
     It is taken back if the run is still there and counts no longer, and no other one does.
     """
-    found = {
-        t.model: look.of(key, t.model).worked or ""
-        for t in look.targets
-        if (t.instance, model_line(t.model)) == key
-    }
+    found = {m: look.of(key, m).worked or "" for m in _known(state, listed)}
     facts = {
         model: run
         for model, run in found.items()
@@ -144,40 +151,47 @@ def _worked(key: Key, state: State, look: Look, kept: set[str]) -> list[Step]:
 
 
 def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
-    """What follows from the evidence for one line. The trials first, then what is served."""
+    """What follows from the evidence for one line. What failed is sent back first, then at
+    most one goes into use. Each target is what everybody gets after that very step."""
     steps: list[Step] = []
     current, tried = state.served(listed), state.tried(listed)
     if current is None:
         return steps
 
-    def add(step: str, model: str, before: str, reason: str, of: str) -> None:
-        facts = {"list": listed.checked_at, "served": of == current}
+    def add(step: str, model: str, before: str, reason: str) -> None:
+        nonlocal state
+        of = before if step == "back" else model
+        facts = {"list": listed.checked_at, "served": of == state.served(listed)}
         facts |= look.of(key, of).facts() | look.counts.get((key[0], of), {})
         if of in tried:
             facts["hours"] = round(_age(state, of) / 3600, 1)
-        steps.append(line_versions.row(key, step, model, before, "rule", reason, facts))
+        row = line_versions.row(key, step, model, before, "rule", reason, facts)
+        steps.append(row)
+        state = line_versions.after(state, {**row, "n": 0})
 
-    passed = [model for model in tried if ready(key, state, model, look)]
-    if passed and not state.held:
+    passed = next((m for m in tried if ready(key, state, m, look)), None)
+    for m in listed.models:
+        if m.key == current or m.key not in {*tried, *state.worked}:
+            continue
+        if (bad := look.of(key, m.key).bad) and m.key not in state.sent_back:
+            add("back", current, m.key, bad)
+    taken = "" if state.held else passed
+    if taken:
         # Also if it stands in already: now it is decided.
-        add("use", passed[0], current, "conditions_met", passed[0])
-        return steps
-    if passed and state.ready != passed[0]:
-        # A person decides here.
-        add("ready", passed[0], current, "conditions_met", passed[0])
+        add("use", taken, current, "conditions_met")
+    elif passed and state.ready != passed:
+        add("ready", passed, current, "conditions_met")  # a person decides
     elif not passed and state.ready in tried:
-        add("unready", state.ready, current, "conditions_lost", state.ready)
-    for model in tried:
-        if (bad := look.of(key, model).bad) and model != current:
-            add("back", current, model, bad, model)
+        add("unready", state.ready, current, "conditions_lost")
     bad, chosen = look.of(key, current).bad, state.held and current == state.in_use
     if bad and not chosen:
-        # Only to one that is known to work, and only if it is what everybody then gets.
         left = replace(state, sent_back={**state.sent_back, current: "rule"})
+        after = left.served(listed)
+        # Only to one that is known to work, and only if it is what everybody then gets.
         sound = {m.key for m in listed.models if look.of(key, m.key).sound}
-        model = left.older(listed, sound)
-        if model and (current == state.in_use or left.served(listed) == model):
-            add("back", model, current, bad, current)
+        model = taken or left.older(listed, sound)
+        if model and (current == state.in_use or after == model):
+            add("back", model, current, bad)
     return steps
 
 
@@ -198,7 +212,7 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
             Target(key[0], m, was.seen.get(m, 0), was.allowed.get(m, 0), synced)
             for key in keys
             for was in (state(key),)
-            for m in {*was.seen, *was.worked, *(m.key for m in lists[key].models)}
+            for m in _known(was, lists[key])
         ]
         look.evidence = version_evidence.read(db, look.targets)
 
@@ -218,7 +232,7 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
         if not look.of(key, model).worked
     ]
     kept = version_evidence.kept(db, lost) if lost else set[str]()
-    take([s for key in lists for s in _worked(key, state(key), look, kept)])
+    take([s for key in lists for s in _worked(key, state(key), lists[key], look, kept)])
     look.counts = version_evidence.counts(db, _on_trial(look, lists))
     take([s for key in lists for s in _verdicts(key, state(key), lists[key], look)])
     waits = [t for t in _on_trial(look, lists) if not look.evidence[t[:2]].clean]
@@ -235,13 +249,21 @@ def _on_trial(look: Look, lists: Mapping[Key, Listed]) -> list[Target]:
     return [t for t in look.targets if (t.instance, t.model) in tried]
 
 
-def _look(record: Record, snapshot: Catalog, failed: str | None, wait: float) -> Look:
-    look = Look(snapshot, record, record, _plan(snapshot))
+def _look(
+    record: Record,
+    snapshot: Catalog,
+    plan: Plan,
+    failed: str | None,
+    wait: float,
+    runs: sqlite3.Connection | None = None,
+) -> Look:
+    """`runs` is the record of our runs if somebody holds it already."""
+    look = Look(snapshot, record, record, plan)
     if record.broken:
         look.stopped = {"code": "record"}
         return look
     try:
-        with selection.store(wait=wait) as db:
+        with nullcontext(runs) if runs else selection.store(wait=wait) as db:
             look.plan.lines.update(selection.recent_lines(db))
             look.lists = _list_troubles(look)
             if failed:
@@ -250,11 +272,14 @@ def _look(record: Record, snapshot: Catalog, failed: str | None, wait: float) ->
                 look.stopped = selection.stopped(db)
             if look.stopped is None:
                 _judge(look, db)
-    except HarnessError as exc:
-        if exc.code.startswith("line_versions"):
+    except (HarnessError, sqlite3.Error) as exc:
+        code = getattr(exc, "code", "selection_unreadable")
+        if code.startswith("line_versions"):
             raise
+        # What was found until then is half of it, so nothing of that is due.
+        look = Look(snapshot, record, record, plan)
         codes = {"selection_missing": "no_sync", "selection_locked": "busy"}
-        look.stopped = {"code": codes.get(exc.code, "unreadable"), "error": exc.code}
+        look.stopped = {"code": codes.get(code, "unreadable"), "error": code}
         look.lists = _list_troubles(look)
     return look
 
@@ -266,7 +291,7 @@ def _list_troubles(look: Look) -> dict[Key, dict[str, Any]]:
 
 def view(snapshot: Catalog) -> Look:
     """What is due now, for whoever only wants to see it."""
-    return _look(line_versions.load(), snapshot, None, 2)
+    return _look(line_versions.load(), snapshot, _plan(snapshot), None, 2)
 
 
 def advance(
@@ -275,26 +300,30 @@ def advance(
     """Notice, then judge. A session start is `brief` and waits for no other session.
 
     Read first, and write only if a step is due. What was read may be old by then, because
-    another session has acted since. So all of it is read and judged once more in the
-    transaction of the record. `failed` is why the sync just before this look did not work.
+    another session has acted since. So all of it is judged once more, while nobody can
+    change our runs or the record. `failed` is why the sync just before did not work.
     """
     wait = 0 if brief else 2
-    looks = [_look(line_versions.load(), snapshot, failed, wait)]
+    look = _look(line_versions.load(wait), snapshot, _plan(snapshot), failed, wait)
+    if not look.due:
+        return look
+    # T3's lists and our settings are read before the locks (`line_versions.write`).
+    fresh = snapshot.again()
+    plan = _plan(fresh)
 
-    def decide(record: Record) -> list[Step]:
-        looks.append(_look(record, snapshot.again(), failed, wait))
-        return looks[-1].due
+    def decide(record: Record, runs: sqlite3.Connection) -> list[Step]:
+        nonlocal look
+        look = _look(record, fresh, plan, failed, wait, runs)
+        return look.due
 
-    if not looks[0].due:
-        return looks[0]
     try:
-        taken = line_versions.write(decide, wait=wait)
+        held = selection.store(write=True, wait=wait)
+        taken = line_versions.write(decide, wait=wait, runs=held)
     except HarnessError as exc:
         if exc.code not in _NOT_NOW:
             raise
-        return looks[-1]
+        return look
     # From here on it is what stands on the disk, and not what was going to.
-    look = looks[-1]
     look.steps, look.due, look.trouble = taken.steps, [], taken.trouble
     look.recorded = look.record = taken.record
     return look

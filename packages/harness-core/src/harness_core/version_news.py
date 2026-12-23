@@ -8,14 +8,12 @@ anything about that line since. So the way back and the switch answer it by them
 
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, NamedTuple
 
 from harness_core import line_versions, version_trials
 from harness_core.errors import HarnessError
 from harness_core.line_versions import PEOPLE, Key, State, Step, about
 from harness_core.version_trials import WHERE, Look
-
-_KEPT: Final = 7 * 86400  # how long a line is said, in seconds
 
 
 class _News(NamedTuple):
@@ -30,36 +28,32 @@ def counted(n: int, what: str) -> str:
 
 def _news(look: Look) -> list[_News]:
     """What the rule did and nobody has answered. What it only would do now is none."""
-    oldest, steps = line_versions.now().timestamp() - _KEPT, look.recorded.steps
-    noted = {mark for s in steps for mark in s["facts"].get("noted", ())}
-    last: dict[tuple[Key, bool], Step] = {}
-    for step in steps:
+    noted = {mark for s in look.recorded.steps for mark in s["facts"].get("noted", ())}
+    last: dict[tuple[Key, str], Step] = {}
+    for step in look.recorded.steps:
         key, kind = (step["instance"], step["line"]), step["step"]
         if step["by"] in PEOPLE and kind != "noted":
             last = {of: s for of, s in last.items() if of[0] != key}
         elif kind in ("use", "back", "ready"):
-            last[key, kind == "ready"] = step
-    found = [
-        _News(key, step, look.recorded.lines[key]) for (key, _), step in last.items()
-    ]
+            # Of what everybody got only the outcome counts. The rest stands for itself.
+            apart = kind == "back" and not step["facts"]["served"]
+            last[key, kind if kind == "ready" else about(step) if apart else ""] = step
     return [
-        news
-        for news in sorted(found, key=lambda n: (n.key, n.step["n"]))
-        if news.key in look.plan.lines
-        and news.step["at"] > oldest
-        and news.step["n"] not in noted
-        and (news.step["step"] != "ready" or _waits(news, look))
+        _News(key, step, look.recorded.lines[key])
+        for (key, _), step in sorted(last.items(), key=lambda x: (x[0][0], x[1]["n"]))
+        if key in look.plan.lines
+        and step["id"] not in noted
+        and (step["step"] != "ready" or _waits(key, step, look))
     ]
 
 
-def _waits(news: _News, look: Look) -> bool:
+def _waits(key: Key, step: Step, look: Look) -> bool:
     """One that waits for a person is said only while it can be used, or nobody can tell."""
-    key, step, state = news
+    state, model = look.recorded.lines[key], step["model"]
     listed = look.snapshot.listed(*key)
-    tried = step["model"] if listed is None else state.tried(listed)
-    if state.ready != step["model"] or state.ready not in tried:
+    if state.ready != model or (listed and model not in state.tried(listed)):
         return False
-    return version_trials.ready(key, state, state.ready, look) is not False
+    return version_trials.ready(key, state, model, look) is not False
 
 
 def _passed(facts: Mapping[str, Any]) -> str:
@@ -95,7 +89,7 @@ def _said(news: _News, look: Look) -> tuple[str, str, str]:
     else:
         broke = f"it broke the rule {facts.get('rule')} in two threads"
         why = "it does not start here" if step["reason"] == "does_not_start" else broke
-        was = "It had been in use." if facts["served"] else "It was only on trial."
+        was = "It had been in use." if facts["served"] else "It was not in use."
         what = f"Model version sent back on {day}: {model}, because {why}. {was}"
         ways = [
             ("To use it all the same", use),
@@ -105,7 +99,7 @@ def _said(news: _News, look: Look) -> tuple[str, str, str]:
     until = f", until T3 lists {state.in_use} again" if served != state.in_use else ""
     now = f"In use now: {served}{until}." if served else "None is given out now."
     if line_versions.may_write():
-        ways.append(("To take this line away", f"harness roster noted {step['n']}"))
+        ways.append(("To take this line away", f"harness roster noted {step['id']}"))
     return f"{what} {now} Tell your user.", key[0], version_trials.offer(ways)
 
 
@@ -114,23 +108,22 @@ def lines(look: Look) -> list[str]:
     return version_trials.said_once(_said(news, look) for news in _news(look))
 
 
-def note(look: Look, marks: Collection[int]) -> list[int]:
+def note(look: Look, marks: Collection[str]) -> tuple[list[str], str]:
     """Take the lines about these changes away. Nothing about the versions changes.
 
-    An old mark takes no newer line away, because every change has a number of its own."""
+    An old mark takes no newer line away, because every change has one of its own. The
+    second text says what went wrong with the copy."""
+    found: list[_News] = []
 
-    def noted(record: line_versions.Record) -> list[Step]:
+    def noted(record: line_versions.Record, _: object) -> list[Step]:
         look.recorded = record
-        found.extend(news for news in _news(look) if news.step["n"] in marks)
+        found.extend(news for news in _news(look) if news.step["id"] in marks)
         if not found:
             raise HarnessError("version_news_none")
+        facts = [(n.key, {"noted": [n.step["id"]]}) for n in found]
         return [
-            line_versions.row(
-                n.key, "noted", "", "", "lead", "noted", {"noted": [n.step["n"]]}
-            )
-            for n in found
+            line_versions.row(k, "noted", "", "", "lead", "noted", f) for k, f in facts
         ]
 
-    found: list[_News] = []
-    line_versions.write(noted)
-    return [news.step["n"] for news in found]
+    taken = line_versions.write(noted)
+    return [news.step["id"] for news in found], taken.trouble

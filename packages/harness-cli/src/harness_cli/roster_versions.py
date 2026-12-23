@@ -26,6 +26,7 @@ _HELP = {
     "release": "End what a person chose for a line. The rule decides again from then on.",
     "allow": "Let a version that was sent back be tried again, or count one anew from now.",
     "noted": "Take away the line about a change of the rule. Nothing else changes.",
+    "restore": "Put the last copy in the place of a record that is damaged or gone. The old one is kept.",
 }
 ACTIONS = tuple(_HELP)
 _REFRESH = "In T3, open Settings, Providers, and select Refresh provider status."
@@ -43,8 +44,12 @@ _HINTS = {
     "line_versions_owner": "The owner decided this. Only --by owner changes it.",
     "line_versions_no_list": f"T3's list for this provider cannot be read now, so nobody can tell what else can be used. {_REFRESH}",
     "line_versions_unreadable": "The record of the model versions in use cannot be read, so nothing can be written to it. harness roster versions says what to do.",
+    "line_versions_sound": "The record can be read, so it stays as it is. Nothing was changed.",
+    "line_versions_closed": "The record is there and cannot be opened from here. Look at the disk and at the rights of its folder. Nothing was changed.",
+    "line_versions_no_copy": "There is no whole copy, so nothing was changed. To begin anew, move both away: the folder model-versions in the data folder of the harness, and model-versions-copy.sqlite3 in its state folder.",
+    "state_lock_busy": "Another session is putting the copy in place. Look again.",
     "line_versions_readonly": "This session may not write the record of the model versions in use. Run it in one that may.",
-    "line_versions_not_written": "The step was not written. Look at the disk and run it again.",
+    "line_versions_not_written": "Nothing was written. Look at the disk and run it again.",
     "version_news_none": "No line with this mark is shown now. A newer one has another mark. Nothing was changed.",
     "selection_readonly": "This session may not write the harness state. Run it in one that may.",
     "selection_locked": "Another session is writing to the ledger. Try again.",
@@ -72,10 +77,10 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     for name, text in _HELP.items():
         sub = actions.add_parser(name, description=text, allow_abbrev=False)
         sub.add_argument("--json", action="store_true")
-        if name in ("versions", "upgrade"):
+        if name in ("versions", "upgrade", "restore"):
             continue
         if name == "noted":
-            sub.add_argument("marks", type=int, metavar="MARK", nargs="+")
+            sub.add_argument("marks", metavar="MARK", nargs="+")
             continue
         whole = name == "release"
         sub.add_argument(
@@ -214,6 +219,15 @@ def _show_stopped(stopped: dict[str, Any] | None) -> None:
 def _show_noted(result: dict[str, Any]) -> None:
     changes = "change" if len(result["noted"]) == 1 else "changes"
     print(f"Noted. No session speaks of this {changes} any more.")
+    if result["trouble"]:
+        print(result["trouble"])
+
+
+def _show_restored(result: dict[str, Any]) -> None:
+    print(f"The record goes on with the copy of change {result['change']}.")
+    print("What was decided after that is not in it. harness roster versions shows it.")
+    if result["kept"]:
+        print(f"What was there before is kept as {result['kept']}.")
 
 
 def _show_versions(result: dict[str, Any]) -> None:
@@ -276,8 +290,12 @@ def run(argv: Sequence[str]) -> int:
             status = int(not result["settled"])
         elif args.action == "noted":
             look = version_trials.view(snapshot)
-            result = {"noted": version_news.note(look, args.marks)}
-            show = _show_noted
+            noted, trouble = version_news.note(look, args.marks)
+            result = {"noted": noted, "trouble": trouble}
+            show, status = _show_noted, int(bool(trouble))
+        elif args.action == "restore":
+            record, kept = line_versions.restore()
+            result, show = {"change": record.last, "kept": kept}, _show_restored
         else:
             taken = line_versions.act(
                 snapshot, args.action, args.target, by=args.by, reason=args.reason

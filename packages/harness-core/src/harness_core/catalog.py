@@ -404,7 +404,8 @@ class Listed:
         """Every later version that is still offered, the newest first, one of each number."""
         found: list[str] = []
         left = [m for m in self.models if not m.legacy and m.key not in without]
-        while left := [m for m in left if is_newer(m.key, key)]:
+        left = [m for m in left if is_newer(m.key, key)]
+        while left:
             peers, _ = _newest(left)
             found += [m.key for m in peers if len(peers) == 1]
             left = [m for m in left if m.version < peers[0].version]
@@ -826,8 +827,12 @@ class Catalog:
         return line_versions.load()
 
     def again(self) -> Catalog:
-        """The same lists, read once more. For whoever decides something under a lock."""
-        return Catalog(home=self.home, max_age_hours=self.limit)
+        """The same lists, read once more and all of them now. For whoever decides something
+        under a lock, and so reads none of them there."""
+        fresh = Catalog(home=self.home, max_age_hours=self.limit)
+        for instance in fresh.enabled_instances:
+            fresh._get(instance)
+        return fresh
 
     def listed(self, instance: str, line: str) -> Listed | None:
         """What T3 lists of a line, which can be nothing. None if its list cannot be read."""
@@ -922,7 +927,9 @@ class Catalog:
             return {"providers": providers} | (
                 self.problem or _error("no_enabled_providers", _SETTINGS)
             )
+        notes = self.record.notes()
         return {
             "ok": all(provider["ok"] for provider in providers),
             "providers": providers,
+            **({"warnings": notes} if notes else {}),
         }

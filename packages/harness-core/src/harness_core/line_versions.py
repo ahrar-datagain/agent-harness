@@ -7,18 +7,18 @@ what is served is what was written.
 T3 can stop listing the version in use. Then another one stands in until it is back. That
 is worked out here for everybody who asks, and never written.
 
-After each step SQLite makes a copy in another folder. No code reads it. If the record
-cannot be read, a line gives the newest version that T3 lists, as before there was a record,
-and everybody who asks is told so, with the way to put the copy in place.
+After each step SQLite makes a copy in another folder. Only `restore` reads it, when a person
+says so. If the record cannot be read, a line gives the newest version that T3 lists, as
+before there was a record, and everybody who asks is told so.
 """
 
 import json
 import os
-import shlex
+import secrets
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Mapping
-from contextlib import closing
-from dataclasses import asdict, dataclass, field, fields, replace
+from contextlib import AbstractContextManager, closing, nullcontext
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -42,10 +42,17 @@ type Step = dict[str, Any]
 SAY: Final[Mapping[str, int]] = {"rule": 0, "lead": 1, "owner": 2}
 PEOPLE: Final = ("lead", "owner")
 MAX_REASON = 500
-_TABLE: Final = """CREATE TABLE IF NOT EXISTS steps(n INTEGER PRIMARY KEY,instance TEXT NOT NULL,
-  line TEXT NOT NULL,step TEXT NOT NULL,UNIQUE(instance,line,n)) STRICT"""
-_ADD: Final = """INSERT INTO steps
-  SELECT value->>0,value->>1,value->>2,value->>3 FROM json_each(?)"""
+RECENT: Final = 7 * 86400  # how long a change is spoken of, in seconds
+_TABLE: Final = """CREATE TABLE IF NOT EXISTS steps(n INTEGER PRIMARY KEY,at REAL NOT NULL,
+  kind TEXT NOT NULL,instance TEXT NOT NULL,line TEXT NOT NULL,step TEXT NOT NULL,
+  UNIQUE(instance,line,n)) STRICT"""
+_ADD: Final = """INSERT INTO steps SELECT value->>'n',value->>'at',value->>'step',
+  value->>'instance',value->>'line',value FROM json_each(?)"""
+_LAST: Final = """SELECT step FROM steps
+  WHERE n IN (SELECT max(n) FROM steps GROUP BY instance,line)"""
+# What somebody hears of, or has answered. The silent steps are many.
+_SPOKEN: Final = """SELECT step FROM steps
+  WHERE at>? AND kind NOT IN ('seen','worked') ORDER BY n"""
 
 
 def switched_on() -> bool:
@@ -74,7 +81,7 @@ class State:
     by: str = ""  # who put it there, from which thread, why, when, and in which step
     thread: str = ""
     reason: str = ""
-    since: float = 0
+    since: float = 0.0
     change: int = 0
     held: bool = False  # a person chose it, so the rule leaves it there
     pinned: bool = False  # and nothing newer is tried
@@ -133,7 +140,7 @@ def about(step: Step) -> str:
     return step["before" if step["step"] == "back" else "model"]
 
 
-def _after(was: State, step: Step) -> State:
+def after(was: State, step: Step) -> State:
     """The one place that says what a step does, one that is written and one that is planned."""
     kind, model, by, at = step["step"], step["model"], step["by"], step["at"]
     sent_back, worked = dict(was.sent_back), dict(was.worked)
@@ -200,12 +207,13 @@ def copy() -> Path:
 
 @dataclass
 class Record:
-    """Every line as it is, and the last steps."""
+    """Every line as it is, and the steps of the last days that somebody hears of."""
 
     lines: dict[Key, State] = field(default_factory=dict[Key, State])
     steps: list[Step] = field(default_factory=list[Step])
     last: int = 0  # the number of the last step
     broken: str = ""  # why it cannot be read
+    closed: bool = False  # it may well be whole, and it only cannot be opened
 
     def plus(self, steps: Iterable[Step]) -> Record:
         """The record with these steps at its end, or the refusal."""
@@ -213,7 +221,7 @@ class Record:
         for last, step in enumerate(steps, last + 1):
             key, step["n"] = (step["instance"], step["line"]), last
             was = lines.get(key) or State()
-            lines[key] = _after(was, step)
+            lines[key] = after(was, step)
             if not _may(step["by"], was, lines[key]):
                 raise HarnessError("line_versions_owner")
             whole.append(step | {"after": asdict(lines[key])})
@@ -223,18 +231,15 @@ class Record:
         """What everybody has to know while it cannot be read."""
         if not self.broken:
             return []
-        folder, do = store().parent, list[list[str]]()
-        if folder.exists():
-            do.append(["mv", str(folder), f"{folder}.broken-{now():%Y%m%dT%H%M%S}"])
-        what = "There is no copy. To begin anew"
-        if copy().exists():
-            do.append(["mkdir", "-p", "-m", "700", str(folder)])
-            do.append(["cp", str(copy()), str(store())])
-            what = "To go on with the last copy"
+        if self.closed:
+            way = "Look at the disk and at the rights of its folder"
+        elif copy().exists():
+            way = "To go on with the last copy: harness roster restore"
+        else:
+            way = f"There is no copy. To begin anew, move this folder away: {store().parent}"
         return [
             f"The record of the model versions in use {self.broken}: {store()}. Until that is settled each line gives "
-            "the newest version that T3 lists, also one that the owner sent back, and nothing new is tried. "
-            f"Look at the disk and at the rights of the folder first. {what}: {' && '.join(map(shlex.join, do))}"
+            f"the newest version that T3 lists, also one that the owner sent back, and nothing new is tried. {way}."
         ]
 
 
@@ -250,40 +255,68 @@ def _busy(exc: Exception) -> bool:
     return _why(exc).startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
 
 
+def _fits(found: Mapping[str, Any], like: Mapping[str, Any]) -> None:
+    if any(type(found[name]) is not type(value) for name, value in like.items()):
+        raise TypeError
+
+
+def _state(row: Step) -> State:
+    """A line from a row. What a newer harness added is left out. What does not fit is damage."""
+    blank = asdict(State())
+    was = blank | {k: v for k, v in row["after"].items() if k in blank}
+    _fits(was, blank)
+    for name, value in (("seen", 0.0), ("allowed", 0.0), ("worked", "")):
+        _fits(was[name], dict.fromkeys(was[name], value))
+    for who in was["sent_back"].values():
+        SAY[who]
+    return State(**was)
+
+
 def _read(db: sqlite3.Connection) -> Record:
-    if not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
-        # Somebody began to create it. If there is a copy, there was one before.
+    begun = db.execute("SELECT 1 FROM sqlite_schema").fetchone()
+    rows = db.execute(_LAST).fetchall() if begun else []
+    if not rows:
+        # Nobody has written a step yet. If there is a copy, somebody had.
         return Record(broken="is empty" if copy().exists() else "")
-    known, lines = {f.name for f in fields(State)}, dict[Key, State]()
-    last = "SELECT max(n) FROM steps GROUP BY instance,line"
+    spoken = db.execute(_SPOKEN, (now().timestamp() - RECENT,)).fetchall()
     try:
-        for (text,) in db.execute(f"SELECT step FROM steps WHERE n IN ({last})"):
-            step = json.loads(text)
-            was = {name: v for name, v in step["after"].items() if name in known}
-            lines[step["instance"], step["line"]] = State(**was)
-        # For what is said about a change. A year makes about 500 steps.
-        rows = db.execute("SELECT step FROM steps ORDER BY n DESC LIMIT 200")
-        steps: list[Step] = [json.loads(text) for (text,) in rows][::-1]
-        return Record(lines, steps, steps[-1]["n"])
-    except (ValueError, TypeError, LookupError, AttributeError) as exc:
-        return Record(broken=f"cannot be read ({_why(exc)})")
+        last: list[Step] = [json.loads(text) for (text,) in rows]
+        steps: list[Step] = [json.loads(text) for (text,) in spoken]
+        like = {"n": 0, **row(("", ""), "", "", "", "", "")}
+        for step in (*last, *steps):
+            _fits(step, like)
+        lines = {(step["instance"], step["line"]): _state(step) for step in last}
+        return Record(lines, steps, max(step["n"] for step in last))
+    except ValueError, TypeError, LookupError, AttributeError:
+        return Record(broken="is damaged (a step has another form)")
 
 
-def load() -> Record:
-    """What everybody reads. One that is being written is no broken one."""
-    if not switched_on():
-        return Record()
+def _load(path: Path, wait: float, *, whole: bool = False) -> Record:
     try:
-        store().stat()
-        with closing(files.open_sqlite(store(), isolation_level=None)) as db:
+        path.stat()
+        with closing(files.open_sqlite(path, timeout=wait, isolation_level=None)) as db:
             db.execute("BEGIN")
+            if whole and (found := _damage(db)):
+                return Record(broken=f"is damaged ({found})")
             return _read(db)
     except FileNotFoundError:
         return Record(broken="is gone" if copy().exists() else "")
     except (sqlite3.Error, OSError) as exc:
         if _busy(exc):
             raise HarnessError("line_versions_busy") from None
-        return Record(broken=f"cannot be read ({_why(exc)})")
+        if _why(exc).startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB", "SQLITE_ERROR")):
+            return Record(broken=f"is damaged ({_why(exc)})")
+        return Record(broken=f"cannot be opened ({_why(exc)})", closed=True)
+
+
+def _damage(db: sqlite3.Connection) -> str:
+    found = db.execute("PRAGMA quick_check(1)").fetchone()[0]
+    return "" if found == "ok" else found
+
+
+def load(wait: float = 2) -> Record:
+    """What everybody reads. One that is being written is no broken one."""
+    return _load(store(), wait) if switched_on() else Record()
 
 
 class Taken(NamedTuple):
@@ -298,14 +331,31 @@ def may_write() -> bool:
     return files.may_write(store())
 
 
-def write(decide: Callable[[Record], Iterable[Step]], *, wait: float = 2) -> Taken:
-    """The only way to add steps. They are decided from what stands there now."""
+def write(
+    decide: Callable[[Record, Any], Iterable[Step]],
+    *,
+    wait: float = 2,
+    runs: AbstractContextManager[Any] | None = None,
+) -> Taken:
+    """The only way to add steps. They are decided from what stands there now.
+
+    **Whoever takes two locks takes them here and in this order: first the one of the record
+    of our runs (`runs`), so that nobody corrects what a step rests on before it stands, then
+    the one of this record.** T3's lists are read before both, and the copy comes after both.
+    """
     if not switched_on():
         raise HarnessError("line_versions_off")
-    if load().broken:
+    if load(wait).broken:
         raise HarnessError("line_versions_unreadable")
     if not may_write():
         raise HarnessError("line_versions_readonly")
+    with runs or nullcontext() as evidence:
+        taken = _commit(lambda record: decide(record, evidence), wait)
+    # Also if nothing is new: the copy of the step before may have failed.
+    return taken._replace(trouble=_copied(wait) if taken.record.last else "")
+
+
+def _commit(decide: Callable[[Record], Iterable[Step]], wait: float) -> Taken:
     try:
         files.ensure_private_dir(store().parent)
         os.close(files.open_private_append(store()))
@@ -317,33 +367,60 @@ def write(decide: Callable[[Record], Iterable[Step]], *, wait: float = 2) -> Tak
             db.execute("BEGIN IMMEDIATE")
             if (was := _read(db)).broken:
                 raise HarnessError("line_versions_unreadable")
-            after = was.plus(decide(was))
-            new = after.steps[len(was.steps) :]
-            db.execute(_TABLE)
-            rows = [(s["n"], s["instance"], s["line"], json.dumps(s)) for s in new]
-            db.execute(_ADD, (json.dumps(rows),))
-            db.execute("COMMIT")
+            then = was.plus(decide(was))
+            if new := then.steps[len(was.steps) :]:
+                db.execute(_TABLE)
+                db.execute(_ADD, (json.dumps(new),))
+                db.execute("COMMIT")
     except (sqlite3.Error, OSError) as exc:
         what = "busy" if _busy(exc) else "not_written"
         raise HarnessError(f"line_versions_{what}") from None
-    return Taken(new, after, _copied() if new else "")
+    return Taken(new, then)
 
 
-def _copied() -> str:
+def _copied(wait: float) -> str:
     """Put a copy into the other folder. The step stands, whatever comes of it."""
     try:
-        with closing(files.open_sqlite(store(), write=True)) as db:
+        with closing(files.open_sqlite(store(), write=True, timeout=wait)) as db:
             # Nobody adds a step meanwhile. So no copy takes the place of a later one.
             db.execute("BEGIN IMMEDIATE")
-            if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
+            if found := _damage(db):
                 raise sqlite3.DatabaseError(found)
             files.ensure_private_dir(copy().parent)
-            # What SQLite would write to a disk, with all that stands in its log.
-            files.atomic_write(copy(), db.serialize())
+            # What SQLite would write to a disk, with all that stands in its log. Bytes 18
+            # and 19 say that there is one, and the copy has none beside it.
+            whole = db.serialize()
+            files.atomic_write(copy(), whole[:18] + b"\1\1" + whole[20:])
     except (sqlite3.Error, OSError, HarnessError, AttributeError) as exc:
         # The last one: Python has `serialize` only if its SQLite was built with it.
         return f"The step counts. Its copy could not be written ({_why(exc)}): {copy()}. The next step tries again."
     return ""
+
+
+def restore() -> tuple[Record, str]:
+    """Put the last copy in the place of a record that is damaged or gone. Nothing else does.
+
+    It is looked at once more here, because what a person was told may be long ago. The copy
+    is proven before anything moves, and what was there is kept beside it."""
+    folder, kept = store().parent, ""
+    with files.exclusive_lock(copy().with_suffix(".lock"), timeout_s=2):
+        if not (was := load()).broken:
+            raise HarnessError("line_versions_sound")
+        if was.closed or not may_write():
+            raise HarnessError("line_versions_closed")
+        found = _load(copy(), 2, whole=True)
+        if found.broken or not found.last:
+            raise HarnessError("line_versions_no_copy")
+        try:
+            whole = copy().read_bytes()
+            if folder.exists():
+                kept = f"{folder}.broken-{now():%Y%m%dT%H%M%S%f}"
+                folder.rename(kept)
+            files.ensure_private_dir(folder)
+            files.atomic_write(store(), whole)
+        except OSError:
+            raise HarnessError("line_versions_not_written") from None
+    return found, kept
 
 
 def row(
@@ -356,6 +433,7 @@ def row(
     facts: Mapping[str, object] | None = None,
 ) -> Step:
     return {
+        "id": secrets.token_hex(4),  # what a person names. It is never given twice
         "at": now().timestamp(),
         "instance": key[0],
         "line": key[1],
@@ -437,6 +515,7 @@ def works(record: Record, snapshot: Catalog, step: str, target: str, by: str) ->
 
 def act(snapshot: Catalog, step: str, target: str, *, by: str, reason: str) -> Taken:
     """What a person decided, with the reason in their words. Nothing if it is so already."""
+    fresh = snapshot.again()
     return write(
-        lambda now: decided(now, snapshot.again(), step, target, by=by, reason=reason)
+        lambda now, _: decided(now, fresh, step, target, by=by, reason=reason),
     )

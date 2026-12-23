@@ -18,10 +18,12 @@ import harness_cli
 from harness_cli import probes
 from harness_core import (
     catalog,
+    files,
     line_versions,
     paths,
     selection,
     t3_runs,
+    version_evidence,
     version_news,
     version_trials,
 )
@@ -503,6 +505,147 @@ def test_the_state_of_the_sync_is_read_again_under_the_lock(
     assert host.model() == A
 
 
+def test_nobody_corrects_a_run_while_a_step_rests_on_it(
+    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody takes the mark back right after the last reading of it, before the step stands.
+
+    It waits for the step. So no step names a mark that everybody else already saw gone."""
+    run = ledger.add(B, hours=1, clean=True)
+    at(host, 25)
+    last = version_evidence.unmarked
+    refused: list[str] = []
+
+    def correct(*args: Any) -> None:
+        last(*args)
+        if len(refused) == 1:
+            with pytest.raises(HarnessError) as error:
+                selection.handback(run, clean=False)
+            refused.append(error.value.code)
+        else:
+            refused.append("the look before the locks")
+
+    monkeypatch.setattr(version_evidence, "unmarked", correct)
+    assert _taken(host) == ["use"]
+    assert refused == ["the look before the locks", "selection_locked"]
+    assert steps()[-1]["facts"]["clean"] == run
+    selection.handback(run, clean=False)
+    assert host.model() == B
+
+
+def test_a_correction_before_the_locks_counts(
+    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = ledger.add(B, hours=1, clean=True)
+    at(host, 25)
+    write = line_versions.write
+
+    def late(*args: Any, **more: Any) -> Any:
+        selection.handback(run, clean=False)
+        return write(*args, **more)
+
+    monkeypatch.setattr(line_versions, "write", late)
+    assert _taken(host) == [] and host.model() == A
+
+
+class Locks:
+    """Which of the two records somebody holds for writing, at every moment."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch):
+        self.held: list[str] = []
+        self.seen: list[str] = []
+        connect, provider = sqlite3.connect, catalog._provider  # pyright: ignore[reportPrivateUsage]
+        write, locks = files.atomic_write, self
+
+        class Traced(sqlite3.Connection):
+            name = ""
+
+            def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+                found = super().execute(sql, *args)
+                if sql == "BEGIN IMMEDIATE":
+                    locks.seen.append("+".join([*locks.held, self.name]))
+                    locks.held.append(self.name)
+                elif sql == "COMMIT" and self.name in locks.held:
+                    locks.held.remove(self.name)
+                return found
+
+            def close(self) -> None:
+                if self.name in locks.held:
+                    locks.held.remove(self.name)
+                super().close()
+
+        def traced(name: Any, *args: Any, **more: Any) -> sqlite3.Connection:
+            db: Any = connect(name, *args, **(more | {"factory": Traced}))
+            for file, what in (("selection.", "runs"), ("steps.", "versions")):
+                if file in str(name):
+                    db.name = what
+            return db
+
+        def listed(*args: Any) -> Any:
+            self.seen.append("+".join([*self.held, "list"]))
+            return provider(*args)
+
+        def written(path: Any, *args: Any, **more: Any) -> Any:
+            if path == line_versions.copy():
+                self.seen.append("+".join([*self.held, "copy"]))
+            return write(path, *args, **more)
+
+        monkeypatch.setattr(sqlite3, "connect", traced)
+        monkeypatch.setattr(catalog, "_provider", listed)
+        monkeypatch.setattr(files, "atomic_write", written)
+
+
+def test_the_two_locks_are_taken_in_one_order_by_everybody(
+    host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """First our runs, then the versions. So no two sessions wait for each other.
+
+    No list of T3 is read while either is held. The copy takes the second one anew, alone,
+    so that an older copy never replaces a later one."""
+    monkeypatch.setattr(
+        selection, "drain", lambda: (synced(host), {"pages": 1, "error": None})[1]
+    )
+    ledger.add(A, hours=0.5)
+    ledger.add(B, hours=1, clean=True)
+    at(host, 25)
+    locks = Locks(monkeypatch)
+    assert version_trials.advance(host.catalog()).steps[-1]["step"] == "use"
+    one = [x for x in locks.seen if "list" not in x]
+    assert one == ["runs", "runs+versions", "versions", "versions+copy"]
+    act(host, "back", B, "owner")
+    act(host, "allow", B, "owner")
+    host.now += timedelta(hours=25)
+    host.lists(A, B, C)
+    assert cli(capsys, "upgrade")["steps"][0]["step"] == "seen"
+    line_versions.store().write_bytes(b"{" * 5000)
+    cli(capsys, "restore")
+    assert set(locks.seen) == {
+        "list",
+        "runs",
+        "runs+versions",
+        "versions",
+        "versions+copy",
+    }
+    assert locks.held == []
+
+
+def test_a_look_that_breaks_off_leaves_nothing_due(
+    host: Host, ledger: Ledger, tmp_path: Path
+) -> None:
+    """The last thing that is read cannot be. What was found until then is half of it."""
+    advance(host, 1, A, B, C)
+    ledger.add(B, hours=2, clean=True)
+    ledger.add(C, hours=3, parent="p")
+    at(host, 26, A, B, C)
+    with selection.store(write=True) as db:
+        db.execute("DROP INDEX adjacent")
+    found = version_trials.view(host.catalog())
+    assert found.stopped and found.stopped["error"] == "selection_unreadable"
+    assert found.due == [] and found.record == found.recorded
+    _brief(tmp_path)
+    assert host.model() == A
+
+
 def test_a_look_that_began_before_the_last_list_undoes_nothing(
     host: Host, ledger: Ledger
 ) -> None:
@@ -823,7 +966,10 @@ def test_it_never_goes_back_to_what_does_not_work_either(
     for hours in (2, 3):
         ledger.add(A, hours=hours, broke="pushed_unasked")
     # B is the way out for A. It is better than staying.
-    assert advance(host, 25)[-1] == ("use", B, "conditions_met")
+    assert advance(host, 25) == [
+        ("use", B, "conditions_met"),
+        ("back", B, "breaks_rules"),
+    ]
     for hours in (26, 27):
         ledger.add(B, hours=hours, broke="pushed_unasked")
     assert advance(host, 28) == [] and host.model() == B
@@ -831,15 +977,16 @@ def test_it_never_goes_back_to_what_does_not_work_either(
     assert "It stays in use, because no earlier version is known to work" in line
 
 
-def test_what_stands_in_and_does_not_work_is_said(host: Host, ledger: Ledger) -> None:
+def test_only_one_that_failed_is_left(host: Host, ledger: Ledger) -> None:
     """T3 lists only A, and A is what the rule had left behind for its faults."""
     ledger.add(B, hours=1, clean=True)
     for hours in (2, 3):
         ledger.add(A, hours=hours, broke="pushed_unasked")
-    assert advance(host, 25)[-1] == ("use", B, "conditions_met")
-    assert advance(host, 26, A) == [] and host.model() == A
-    trouble, stands = said(host)
-    assert f"{A} broke one of our rules" in trouble and f"{A} stands in" in stands
+    assert advance(host, 25)[0] == ("use", B, "conditions_met")
+    assert advance(host, 26, A) == [] and host.model() == "line_versions_sent_back"
+    (stands,) = said(host)
+    assert "Every version that it lists was sent back, so none is given out." in stands
+    assert f"To use {A} all the same: harness roster use north/{A} --by lead" in stands
     # It ends by itself with the version that works.
     assert advance(host, 27, A, B) == [] and host.model() == B
     assert said(host) == []
@@ -862,7 +1009,10 @@ def test_it_never_goes_to_a_version_that_nobody_tried(
     # The commands that it names work.
     assert f"harness roster use north/{B} --by lead --reason WHY" in trouble
     pasted(capsys, trouble, "use")
-    assert host.model() == B and advance(host, 5) == [] and said(host) == []
+    assert host.model() == B
+    # The one that failed is left behind now. So it is sent back, and never stands in.
+    assert advance(host, 5) == [("back", B, "breaks_rules")] and said(host) == []
+    assert state().sent_back == {A: "rule"}
 
 
 @pytest.mark.parametrize("by", ["owner", "lead"])
@@ -1226,7 +1376,7 @@ def test_statement_count(
     calls = _traced(monkeypatch)
     found = version_trials.advance(snapshot)
     assert found.steps[-1]["facts"]["clean_count"] == n
-    assert len(calls) == 46
+    assert len(calls) == 47
 
 
 @pytest.mark.parametrize("n", [1, 200])
@@ -1267,7 +1417,50 @@ def test_statement_count_for_many_lines(
     assert count(0, *both) == ["seen"] * n
     assert count(25, *both) == ["use"] * n
     assert count(26, *both) == []
-    assert counts == [40, 48, 46, 16]
+    assert counts == [41, 49, 47, 16]
+
+
+@pytest.mark.parametrize("lines", [1, 200])
+def test_no_line_is_looked_at_for_another_one(
+    host: Host, monkeypatch: pytest.MonkeyPatch, lines: int
+) -> None:
+    """Counted in names that are taken apart: so many for each line, whatever their number."""
+    monkeypatch.setattr(selection, "now_seconds", lambda: host.now.timestamp())
+    names = [f"sky{i}-{v}-astra" for i in range(lines) for v in (1, 2)]
+    host.lists(*names[::2])
+    synced(host)
+    ledger = Ledger(host)
+    with selection.store(write=True, create=True) as db:
+        run = ledger.count
+        assert run == 0
+        db.executemany(
+            """INSERT INTO runs(run_id,thread_id,ordinal,instance,configured_model,executed_model,
+              line,requested_at,started_at,completed_at,status,stop_class,source,answered,version)
+              VALUES(?1,?1,1,'north',?2,?2,?3,?4,?4,?4,'completed','ok','sync',json_array(?2),?2)""",
+            [
+                (f"r{i}", m, catalog.model_line(m), NOW.timestamp() - 60)
+                for i, m in enumerate(names[::2])
+            ],
+        )
+    version_trials.advance(host.catalog())
+    host.lists(*names)
+    version_trials.advance(host.catalog())
+    host.now += timedelta(hours=1)
+    host.lists(*names)
+    synced(host)
+    snapshot = host.catalog()
+    snapshot.listed(*LINE)  # so that reading T3's list is not counted
+    apart = catalog._line  # pyright: ignore[reportPrivateUsage]
+    count: list[str] = []
+
+    def counted(slug: str) -> Any:
+        count.append(slug)
+        return apart(slug)
+
+    monkeypatch.setattr(catalog, "_line", counted)
+    look = version_trials.view(snapshot)
+    assert len(look.record.lines) == lines and look.due == []
+    assert len(count) <= 40 * lines + 40
 
 
 @pytest.fixture
@@ -1358,17 +1551,41 @@ def test_a_disk_that_is_mounted_read_only(
 def test_a_session_start_does_not_wait_for_a_sync(
     host: Host, ledger: Ledger, tmp_path: Path
 ) -> None:
-    """A sync writes the runs, and what is complete can be read meanwhile."""
+    """A sync writes the runs. The step waits for the next look, and the session does not."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
     with closing(sqlite3.connect(selection.db_path(), isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
         other.execute("UPDATE runs SET rounds=1")
         start = time.monotonic()
-        assert _changed(tmp_path)
+        (line,) = _brief(tmp_path)
         assert time.monotonic() - start < 1.5
+        assert "All conditions are met. It is put into use by the next" in line
+        assert host.model() == A
         other.execute("ROLLBACK")
-    assert host.model() == B
+    assert _changed(tmp_path) and host.model() == B
+
+
+def test_a_session_start_does_not_wait_for_the_copy(
+    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another session begins a step of its own right after this one stands."""
+    ledger.add(B, hours=1, clean=True)
+    at(host, 25)
+    commit = line_versions._commit  # pyright: ignore[reportPrivateUsage]
+    with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
+
+        def then_another(*args: Any) -> Any:
+            taken = commit(*args)
+            other.execute("BEGIN IMMEDIATE")
+            return taken
+
+        monkeypatch.setattr(line_versions, "_commit", then_another)
+        start = time.monotonic()
+        found = version_trials.advance(host.catalog(), brief=True)
+        assert time.monotonic() - start < 1.5
+        assert found.steps[-1]["step"] == "use" and "SQLITE_BUSY" in found.trouble
+        other.execute("ROLLBACK")
 
 
 def test_a_session_start_waits_for_nobody_at_all(
@@ -1393,6 +1610,16 @@ def test_a_session_start_waits_for_nobody_at_all(
         assert time.monotonic() - start < 1.5
         assert "All conditions are met. It is put into use by the next" in line
         assert host.model() == A
+        other.execute("ROLLBACK")
+    with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
+        other.execute("PRAGMA locking_mode=EXCLUSIVE")
+        other.execute("BEGIN EXCLUSIVE")
+        other.execute("UPDATE steps SET step=step")
+        start = time.monotonic()
+        assert _brief(tmp_path) == [
+            "Model versions were not checked (line_versions_busy)."
+        ]
+        assert time.monotonic() - start < 1.5
         other.execute("ROLLBACK")
     assert _changed(tmp_path) and host.model() == B
 

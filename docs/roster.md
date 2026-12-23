@@ -82,6 +82,7 @@ harness roster allow INSTANCE/MODEL --by lead --reason "why again"
 harness roster pin INSTANCE/MODEL --by owner --reason "why"
 harness roster release INSTANCE/LINE --by owner --reason "why"
 harness roster noted MARK
+harness roster restore
 ```
 
 - `versions` shows what is in use, since when, by which change, who decided it
@@ -131,8 +132,9 @@ it can be used. If a clean mark is taken back, the line goes, and it comes back 
 one when the version is ready again. While nobody can ask the runs, the line says so and
 offers no switch.
 
-`noted` takes a line away and changes nothing else. Every change has a number of its own,
-and the line shows the command with it. So an old command takes no newer line away.
+`noted` takes a line away and changes nothing else. Every change has a mark of its own that
+is never given twice, and the line shows the command with it. So an old command takes no
+newer line away.
 
 What is not a change but holds now is said for as long as it lasts, by every session
 start, by `versions` and by doctor: a version that does not work and stays, and one that
@@ -204,11 +206,12 @@ The first such run is written down with its name, without a word to anybody. If 
 is corrected later and no other one counts, the fact is taken back. A run that is only
 too old to be kept takes nothing back.
 
-The rule goes back only to the newest older version that T3 lists, that has worked here
-and that nothing speaks against. If there is none, the version stays. So does everything
-that a person chose and has not given back. Then `roster versions`, doctor and every
-session start say so, with the commands that work, until somebody has settled it or it
-works again. The last version that is listed is never sent back by the rule.
+**What plainly does not work here is sent back**, on trial or left behind long ago, also in
+the same look in which another one passes. So it never stands in for anybody. The version
+that everybody gets is left only for the newest older one that T3 lists, that has worked
+here and that nothing speaks against. If there is none, it stays. So does everything that a
+person chose and has not given back. Then `roster versions`, doctor and every session
+start say so, with the commands that work, until somebody has settled it or it works again.
 
 Whether a version that waits for a person still meets every condition is asked of the
 runs each time. If a clean mark is taken back, it is no longer said to be ready, and it
@@ -225,7 +228,8 @@ person can decide at any time. Everything is read and judged once more inside th
 transaction that writes a step, and the step names the list and the runs that it rests on.
 
 A session that may only read the state, or that starts while another one writes
-to it, says what is due. The next session that can write takes the step.
+to it, says what is due. The next session that can write takes the step. While a sync
+writes our runs, a session start takes no step and waits for nobody.
 
 Going back changes only what is picked next. Threads that run on the version go
 on with it, and a review that was assigned to it still counts when it is done.
@@ -243,18 +247,29 @@ nothing else. A step is one transaction, begun before the last row is read. The 
 the number of the row, whatever the clock says. While somebody writes, readers get the
 state before it.
 
-After each step SQLite writes one copy of the whole record, `model-versions-copy.sqlite3`
-in the state folder. No code reads it. If it cannot be written, the step counts all the
-same, the command says so and ends with 1, and the next step tries again.
+A step of the rule rests on our runs, which are another record. So nobody can correct a run
+between the last look at it and the step. **Whoever takes both locks takes that of our runs
+first and that of the versions after it.** T3's lists are read before both.
 
-**If the record cannot be read**, because it is damaged, closed or gone while there is a
-copy, each line gives the newest version that T3 lists, as before there was a record.
-Nothing is written and nothing new is tried. A version that the owner sent back can be
-served then, so every session start, doctor and every `resolve` say so, with the
-command that puts the damaged one aside and the copy in its place. Look at the disk and
-at the rights of the folder before that. To begin anew, put both away: with a copy left, a
-missing record counts as lost. A letter that was changed inside a record that
-can still be read is not noticed.
+After each step SQLite writes one copy of the whole record, `model-versions-copy.sqlite3`
+in the state folder. If it cannot be written, the step counts all the same, the command
+says so and ends with 1, and the next command tries again.
+
+**If the record cannot be read**, each line gives the newest version that T3 lists, as
+before there was a record. Nothing is written and nothing new is tried. A version that the
+owner sent back can be served then, so every session start, doctor, `roster`, `resolve`,
+`advise` and a team launch say so, with what helps:
+
+- **It is damaged, or gone while there is a copy:** `harness roster restore`. That is the
+  only thing that puts a copy in place. It looks at the record once more and changes
+  nothing if it can be read again. It proves the copy first, keeps the old folder beside the
+  new one and says up to which change the record goes now.
+- **It is there and cannot be opened:** look at the disk and at the rights of its folder.
+  A copy would not help, and it may be older.
+- **There is no whole copy:** to begin anew, move the folder and the copy away.
+
+A row that does not have the form of a step counts as damage. A letter that was changed
+inside one that has is not noticed.
 
 A new version makes three to five steps, about 1 kB each. Ten lines with a new version
 every month make about 500 steps a year.

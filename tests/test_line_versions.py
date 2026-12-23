@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -87,7 +86,7 @@ class Host:
 
     def look(self, *due: Row) -> line_versions.Taken:
         """A look that finds these steps due, whatever it reads."""
-        taken = line_versions.write(lambda _: due)
+        taken = line_versions.write(lambda _, __: due)
         assert taken.trouble == ""
         return taken
 
@@ -169,7 +168,12 @@ def cli(cap: Capture, *args: str, rc: int = 0) -> Row:
 
 
 def steps() -> list[Row]:
-    return line_versions.load().steps
+    """Every row, also the silent ones that no reader takes."""
+    if not line_versions.store().exists():
+        return []
+    with closing(files.open_sqlite(line_versions.store())) as db:
+        found = db.execute("SELECT step FROM steps ORDER BY n")
+        return [json.loads(text) for (text,) in found]
 
 
 def state(key: tuple[str, str] = LINE) -> line_versions.State:
@@ -572,7 +576,9 @@ def test_two_sessions_at_the_same_moment(
     tried: Host, monkeypatch: pytest.MonkeyPatch, wins: str
 ) -> None:
     """The rule has read A. Then the owner pins A, or another look has done the same."""
-    from harness_core import version_trials
+    from contextlib import nullcontext
+
+    from harness_core import selection, version_trials
 
     looked: list[int] = []
 
@@ -583,7 +589,6 @@ def test_two_sessions_at_the_same_moment(
         if state_of(record).in_use == A and not state_of(record).held:
             found.due = [line_versions.row(LINE, "use", B, A, "rule", "conditions_met")]
         if not looked:
-            monkeypatch.setattr(version_trials, "_look", due)
             looked.append(1)
             if wins == "owner":
                 tried.act("pin", A, "owner")
@@ -592,6 +597,11 @@ def test_two_sessions_at_the_same_moment(
         return found
 
     monkeypatch.setattr(version_trials, "_look", due)
+
+    def nobody(**_: Any) -> Any:
+        return nullcontext()
+
+    monkeypatch.setattr(selection, "store", nobody)
     assert version_trials.advance(tried.catalog()).steps == [] and looked
     assert in_use() == ((A, "owner", True) if wins == "owner" else (B, "rule", False))
     assert [s["n"] for s in steps()] == [1, 2, 3]
@@ -602,7 +612,7 @@ def test_the_last_row_is_read_inside_the_transaction(tried: Host) -> None:
     with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
         with pytest.raises(HarnessError, match="line_versions_busy"):
-            line_versions.write(lambda _: pytest.fail("read too early"), wait=0)
+            line_versions.write(lambda _, __: pytest.fail("read too early"), wait=0)
         # A reader sees the state before it, and never the newest version instead.
         assert tried.model() == A and line_versions.load().broken == ""
         other.execute("ROLLBACK")
@@ -689,25 +699,29 @@ def test_a_python_that_cannot_copy_a_store_loses_no_step(
     assert state().sent_back == {B: "owner"}
 
 
+def _with_an_old_long_step(host: Host) -> None:
+    much = line_versions.row(LINE, "seen", B, A, "rule", "x", {"y": "y" * 20000})
+    host.look(much, line_versions.row(LINE, "seen", B, A, "rule", "x"))
+
+
+def _old_page_damaged(whole: bytes) -> bytes:
+    """A page with nothing but the text of an older step, which nobody reads any more."""
+    page = whole.index(b"y" * 4000) // 4096 * 4096
+    return whole[:page] + b"\xff" * 4 + whole[page + 4 :]
+
+
 def test_no_copy_of_a_store_with_a_damaged_page_takes_the_place_of_a_whole_one(
     tried: Host,
 ) -> None:
-    tried.look(*[line_versions.row(LINE, "release", A, A, "rule", "x")] * 400)
+    _with_an_old_long_step(tried)
     with closing(sqlite3.connect(line_versions.store())) as db:
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        size = db.execute("PRAGMA page_size").fetchone()[0]
-        (root,) = db.execute(
-            "SELECT rootpage FROM sqlite_schema WHERE name='steps'"
-        ).fetchone()
-    whole = bytearray(line_versions.store().read_bytes())
-    # The first leaf of the table: the oldest steps, which nobody reads any more.
-    leaf = int.from_bytes(whole[(root - 1) * size + 12 :][:2]) + (root - 1) * size
-    page = int.from_bytes(whole[leaf : leaf + 4])
-    whole[(page - 1) * size : (page - 1) * size + 100] = b"\xff" * 100
+    whole = _old_page_damaged(line_versions.store().read_bytes())
     line_versions.store().write_bytes(whole)
+    assert tried.model() == A and line_versions.load().broken == ""
     kept = line_versions.copy().read_bytes()
     taken = line_versions.write(
-        lambda _: [line_versions.row(LINE, "seen", C, A, "rule", "newer_listed")]
+        lambda _, __: [line_versions.row(LINE, "seen", C, A, "rule", "newer_listed")]
     )
     assert "The step counts" in taken.trouble
     assert line_versions.copy().read_bytes() == kept
@@ -726,25 +740,43 @@ def _damaged(how: str) -> None:
         store.write_bytes(b"")
     elif how == "no database":
         store.write_bytes(b"{" * 5000)
-    elif how == "closed":
-        store.parent.chmod(0)
     else:
+        what, _, value = how.partition("=")
         with closing(sqlite3.connect(store)) as db:
-            db.execute("UPDATE steps SET step=?", (how,))
+            row = json.loads(db.execute("SELECT step FROM steps").fetchall()[-1][0])
+            where = row["after"] if what in row["after"] else row
+            where[what] = json.loads(value)
+            db.execute(
+                "UPDATE steps SET step=? WHERE n=(SELECT max(n) FROM steps)",
+                (value if what == "all" else json.dumps(row),),
+            )
             db.commit()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
-@pytest.mark.parametrize(
-    "how",
-    ["gone", "folder", "empty", "no database", "closed", "{", "{}", '{"after": 1}'],
+HARM = (
+    "gone",
+    "folder",
+    "empty",
+    "no database",
+    'all="{"',
+    "all=[]",
+    "after=1",
+    "sent_back=null",
+    'sent_back={"sky-1.2-astra": "nobody"}',
+    'seen={"sky-1.2-astra": "x"}',
+    "in_use=null",
+    "facts=null",
+    'at="now"',
 )
+
+
+@pytest.mark.parametrize("how", HARM)
 def test_while_it_cannot_be_read_it_is_as_before_there_was_one_and_that_is_said(
     tried: Host, tmp_path: Path, capsys: Capture, how: str
 ) -> None:
     tried.act("back", B, "owner")
-    for name in ("steps.sqlite3-wal", "steps.sqlite3-shm"):
-        (line_versions.store().parent / name).unlink(missing_ok=True)
+    before = steps()
+    _log_away()
     _damaged(how)
     # What the owner sent back is served, and whoever asks is told so.
     result = tried.catalog().resolve("north", "sky-astra", trial=True)
@@ -753,16 +785,85 @@ def test_while_it_cannot_be_read_it_is_as_before_there_was_one_and_that_is_said(
     assert "also one that the owner sent back" in warning
     assert tried.catalog().current("north", B) == B
     assert _brief(tmp_path) == [warning]
-    assert cli(capsys, "versions")["notes"] == [warning]
+    assert cli(capsys, "versions")["notes"] == cli(capsys)["warnings"] == [warning]
+    assert harness_cli.main(["roster"]) == 0
+    assert f"Warning: {warning}" in capsys.readouterr().out
     # Nothing is written, and no new record is begun beside the lost one.
     with pytest.raises(HarnessError, match="line_versions_unreadable"):
         tried.act("back", B, "owner")
-    # The command in it puts the copy in place, as it is shown.
-    command = warning.partition("with the last copy: ")[2]
-    subprocess.run(command, shell=True, check=True)
+    # The command in it puts the copy in place, and keeps what was there.
+    assert warning.endswith("To go on with the last copy: harness roster restore.")
+    there = line_versions.store().parent.exists()
+    result = cli(capsys, "restore")
+    assert result["change"] == 3 and bool(result["kept"]) == there
+    assert not there or Path(result["kept"]).is_dir()
+    assert steps() == before
     assert tried.model() == A and state().sent_back == {B: "owner"}
     assert tried.catalog().resolve("north", "sky-astra")["warnings"] == []
     tried.act("allow", B, "owner")
+
+
+def _log_away() -> None:
+    for name in ("steps.sqlite3-wal", "steps.sqlite3-shm"):
+        (line_versions.store().parent / name).unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_one_that_can_be_read_again_is_never_replaced(
+    tried: Host, monkeypatch: pytest.MonkeyPatch, capsys: Capture
+) -> None:
+    """The owner sends B back, the copy fails, and for a moment nobody can open the store.
+
+    Whoever was told to restore does it later. The copy does not know what the owner said."""
+    full = HarnessError("file_no_space")
+
+    def no_room(*_: Any, **__: Any) -> None:
+        raise full
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "atomic_write", no_room)
+        assert (
+            "The step counts"
+            in line_versions.act(
+                tried.catalog(), "back", f"north/{B}", by="owner", reason="no"
+            ).trouble
+        )
+    before = steps()
+    line_versions.store().parent.chmod(0)
+    try:
+        (note,) = line_versions.load().notes()
+        # Nobody is told to replace what only cannot be opened.
+        assert "rights of its folder" in note and "restore" not in note
+        assert cli(capsys, "restore", rc=1)["error"] == "line_versions_closed"
+    finally:
+        line_versions.store().parent.chmod(0o700)
+    assert cli(capsys, "restore", rc=1)["error"] == "line_versions_sound"
+    assert steps() == before and state().sent_back == {B: "owner"}
+    folder = line_versions.store().parent
+    assert [f.name for f in folder.parent.glob("model-versions*")] == [folder.name]
+
+
+@pytest.mark.parametrize("copy", ["none", "no database", "short", "page", "old page"])
+def test_a_copy_that_is_damaged_too_goes_nowhere(
+    tried: Host, capsys: Capture, copy: str
+) -> None:
+    _with_an_old_long_step(tried)
+    path = line_versions.copy()
+    whole = path.read_bytes()
+    if copy == "none":
+        path.unlink()
+    elif copy == "no database":
+        path.write_bytes(b"x" * 5000)
+    elif copy == "short":
+        path.write_bytes(whole[:5000])
+    elif copy == "old page":
+        path.write_bytes(_old_page_damaged(whole))
+    else:
+        path.write_bytes(whole[:4096] + b"\xff" * 200 + whole[4296:])
+    line_versions.store().write_bytes(b"{" * 5000)
+    found = cli(capsys, "restore", rc=1)
+    assert found["error"] == "line_versions_no_copy" and "begin anew" in found["hint"]
+    assert line_versions.store().read_bytes() == b"{" * 5000
 
 
 def _brief(tmp_path: Path) -> list[str]:
@@ -776,12 +877,49 @@ def test_without_a_copy_the_way_out_is_to_begin_anew(tried: Host) -> None:
     line_versions.copy().unlink()
     line_versions.store().write_bytes(b"{" * 5000)
     (note,) = line_versions.load().notes()
-    command = note.partition("To begin anew: ")[2]
-    assert command.startswith("mv ") and "cp" not in command
-    subprocess.run(command, shell=True, check=True)
+    folder = line_versions.store().parent
+    assert note.endswith(
+        f"There is no copy. To begin anew, move this folder away: {folder}."
+    )
+    folder.rename(folder.with_name("away"))
     assert line_versions.load().notes() == [] and tried.model() == B
     tried.rule("start", A)
     assert tried.model() == A
+
+
+def test_a_look_without_a_step_begins_no_record(host: Host) -> None:
+    """The first look found one due, and under the lock there is none any more."""
+    taken = line_versions.write(lambda _, __: [])
+    assert taken.steps == [] and taken.trouble == ""
+    assert not line_versions.copy().exists()
+    assert line_versions.load() == line_versions.Record()
+    host.rule("start", A)
+    assert host.model() == A
+    # A table without a row is what is left of a record, if there was one.
+    with closing(sqlite3.connect(line_versions.store())) as db:
+        db.execute("DELETE FROM steps")
+        db.commit()
+    assert line_versions.load().broken == "is empty"
+    line_versions.copy().unlink()
+    assert line_versions.load().broken == ""
+
+
+def test_the_same_command_once_more_makes_the_copy_that_failed(
+    tried: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session was ended between the step and its copy."""
+
+    def ended(*_: Any) -> str:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(line_versions, "_copied", ended)
+        with pytest.raises(KeyboardInterrupt):
+            tried.act("pin", A, "owner")
+    kept = line_versions.copy().read_bytes()
+    assert in_use() == (A, "owner", True)
+    assert tried.act("pin", A, "owner") == []
+    assert line_versions.copy().read_bytes() != kept
 
 
 def test_many_lines_cost_two_statements(
@@ -877,3 +1015,33 @@ def test_a_copied_model_follows_the_record_and_a_written_one_does_not(
     tried.lists(A, B)
     line_versions.store().write_bytes(b"{" * 5000)
     assert current(B) == B
+
+
+def test_a_team_launch_is_told_that_the_copied_model_may_be_one_that_was_left(
+    tried: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.coordination import threads
+
+    def text(*_: Any) -> str:
+        return "task"
+
+    def target(*_: Any, **__: Any) -> Row:
+        return {"options": {"a": 1}}
+
+    monkeypatch.setattr(threads, "_prompt", text)
+    monkeypatch.setattr(threads, "role_target", target)
+
+    def launch() -> tuple[str, list[str]]:
+        meta = {"model_options": "{}", "provider": None, "model": None}
+        slot = {"id": "one", "role": "writer", "effect": "x", "read_only": False}
+        host = {"provider": "north", "model": B}
+        store: Any = None
+        request = threads._request  # pyright: ignore[reportPrivateUsage]
+        _, call, warnings = request(store, meta, [slot], host)
+        return call["modelSelection"]["model"], warnings
+
+    tried.act("back", B, "owner")
+    assert launch() == (A, [])
+    line_versions.store().write_bytes(b"{" * 5000)
+    model, warnings = launch()
+    assert model == B and "also one that the owner sent back" in warnings[0]

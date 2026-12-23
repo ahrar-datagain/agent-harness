@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import selection, version_trials
+from harness_core import selection, version_news, version_trials
 
 from .test_line_versions import A, B, C, Host, cli, in_use, state, steps
 from .test_line_versions import host as host
@@ -60,7 +60,7 @@ def test_a_beginning_is_a_way_back_once_it_is_known_to_work(
     for run in runs:
         ledger.add(A, **run)
     ledger.add(B, hours=1, clean=True)
-    assert advance(host, 24)[-1] == ("use", B, "conditions_met")
+    assert ("use", B, "conditions_met") in advance(host, 24)
     breaks(ledger, B, 25, 26)
     if back:
         assert advance(host, 27) == [("back", A, "breaks_rules")]
@@ -132,16 +132,18 @@ def test_the_way_back_beside_a_choice_that_t3_does_not_list(
 def test_it_goes_back_only_to_what_everybody_then_gets(
     host: Host, ledger: Ledger
 ) -> None:
-    """D is chosen and not listed. C stands in and fails, and so has B before."""
+    """D is chosen and not listed. C stands in and fails. That B has worked is long ago."""
     d = "sky-1.4-astra"
-    for hour, model in ((0.4, A), (0.5, B), (0.6, C)):
+    for hour, model in ((0.4, A), (0.6, C)):
         ledger.add(model, hours=hour)
+    old = ledger.add(B, hours=0.5)
     at(host, 1, A, B, C, d)
     act(host, "use", d, "owner")
     assert advance(host, 2, A, B, C, d) == []
-    breaks(ledger, B, 3, 4)
+    with selection.store(write=True) as db:
+        db.execute("DELETE FROM runs WHERE run_id=?", (old,))
     breaks(ledger, C, 5, 6)
-    # A is known to work. But B would be served, so nothing is claimed about A.
+    # A is known to work now. But B would be served, so nothing is claimed about A.
     assert advance(host, 7, A, B, C) == [] and host.model() == C
     assert any(f"{C} broke one of our rules" in line for line in said(host))
     # Without B in the list there is nothing between them.
@@ -149,21 +151,43 @@ def test_it_goes_back_only_to_what_everybody_then_gets(
     assert host.model() == A
 
 
-def test_the_way_back_to_what_a_person_once_chose(host: Host, ledger: Ledger) -> None:
-    """After it was given back it is a decision like any other, by the same condition."""
+def test_all_that_failed_is_sent_back_beside_one_that_passes(
+    host: Host, ledger: Ledger
+) -> None:
+    """In one look. Each target is what everybody gets after that very step."""
+    advance(host, 1, A, B, C)
+    ledger.add(A, hours=1.5)
+    breaks(ledger, B, 2, 3)
+    ledger.add(C, hours=4, clean=True)
+    assert advance(host, 26, A, B, C) == [
+        ("back", A, "breaks_rules"),
+        ("use", C, "conditions_met"),
+    ]
+    assert state().sent_back == {B: "rule"} and host.model() == C
+    # So B does not stand in when T3 drops C.
+    assert advance(host, 27, A, B) == [] and host.model() == A
+
+
+def test_the_one_that_is_left_for_a_better_one_is_judged_too(
+    host: Host, ledger: Ledger
+) -> None:
+    """A is in use and fails, B is older and works, and C passes."""
+    b, c = B, C
     ledger.add(A, hours=0.5)
-    at(host, 1, A, B, C)
-    act(host, "use", B, "owner")
-    ledger.add(B, hours=2)
-    act(host, "release", "sky-astra", "owner")
-    advance(host, 2.5, A, B, C)
-    ledger.add(C, hours=3, clean=True)
-    assert advance(host, 27, A, B, C) == [("use", C, "conditions_met")]
-    breaks(ledger, C, 28, 29)
-    assert advance(host, 30, A, B, C)[0] == ("back", B, "breaks_rules")
-    # It has no privilege either. The rule leaves it for the same reasons.
-    breaks(ledger, B, 31, 32)
-    assert advance(host, 33, A, B, C) == [("back", A, "breaks_rules")]
+    ledger.add(b, hours=1, clean=True)
+    advance(host, 24, A, b, c)
+    breaks(ledger, b, 25, 26)
+    ledger.add(c, hours=27, clean=True)
+    assert advance(host, 50, A, b, c) == [
+        ("use", c, "conditions_met"),
+        ("back", c, "breaks_rules"),
+    ]
+    assert in_use() == (c, "rule", False) and state().sent_back == {b: "rule"}
+    # What everybody got changed once, and that is what is said of it.
+    changed, left = version_news.lines(version_trials.view(host.catalog()))
+    assert f"{c} (north) replaced {b}" in changed
+    assert f"sent back on 25 December: {b}" in left and "It was not in use." in left
+    assert advance(host, 51, A, b) == [] and host.model() == A
 
 
 # --- what a person chose --------------------------------------------------------------------

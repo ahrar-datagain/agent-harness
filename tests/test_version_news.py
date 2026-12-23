@@ -10,6 +10,7 @@ import pytest
 
 import harness_cli
 from harness_core import (
+    files,
     line_versions,
     paths,
     radar,
@@ -17,6 +18,7 @@ from harness_core import (
     version_news,
     version_trials,
 )
+from harness_core.errors import HarnessError
 
 from .test_line_versions import LINE, NOW, A, B, C, Host, cli, state, steps
 from .test_line_versions import host as host
@@ -68,7 +70,7 @@ def test_a_version_that_was_put_into_use(
         "because it passed its trial (31 hours, 2 finished runs, 1 of 1 hand-ins clean). "
         f"In use now: {B}. "
         f"Tell your user. To go back: harness roster back north/{B} --by lead --reason WHY. "
-        f"To take this line away: harness roster noted {steps()[-1]['n']}."
+        f"To take this line away: harness roster noted {steps()[-1]['id']}."
     )
     # The way back answers it by itself.
     pasted(capsys, line, "back")
@@ -92,9 +94,9 @@ def test_noted_takes_the_line_away_and_changes_nothing(
     ledger.add(A, hours=1)
     line = _passes(host, ledger)
     before = state()
-    assert harness_cli.main(["roster", "noted", "99"]) == 1
+    assert harness_cli.main(["roster", "noted", "0123abcd"]) == 1
     assert "version_news_none" in capsys.readouterr().out
-    mark = steps()[-1]["n"]
+    mark = steps()[-1]["id"]
     assert pasted(capsys, line, "noted")["noted"] == [mark]
     assert news(host) == [] and host.model() == B and state() == before
     assert steps()[-1]["facts"] == {"noted": [mark]}
@@ -127,7 +129,7 @@ def test_a_version_that_was_sent_back_from_its_trial(
     (line,) = news(host)
     assert line.startswith(
         f"Model version sent back on 23 December: {B} (north), because it broke the rule "
-        f"pushed_unasked in two threads. It was only on trial. In use now: {A}. Tell your user. "
+        f"pushed_unasked in two threads. It was not in use. In use now: {A}. Tell your user. "
         f"To use it all the same: harness roster use north/{B} --by lead --reason WHY. "
         f"To try it once more: harness roster allow north/{B} --by lead"
     )
@@ -278,10 +280,10 @@ def test_what_waits_for_a_person_is_said_beside_what_changed(
     _breaks(ledger, B, 2, 3)
     ledger.add(C, hours=4, clean=True)
     assert advance(host, 26, A, B, C) == [
-        ("ready", C, "conditions_met"),
         ("back", A, "breaks_rules"),
+        ("ready", C, "conditions_met"),
     ]
-    ready, back = news(host)
+    back, ready = news(host)
     assert f"{C} (north) passed" in ready and f"sent back on 24 December: {B}" in back
     # Taking note is no decision, so it answers only the line that it names.
     pasted(capsys, back, "noted")
@@ -330,7 +332,7 @@ def test_two_that_take_note_at_once_lose_nothing(
 ) -> None:
     both = _at_two_providers(host, bare)
     look = version_trials.view(host.catalog())
-    north, south = (s["n"] for s in steps()[-2:])
+    north, south = (s["id"] for s in steps()[-2:])
     write = line_versions.write
     second: list[Thread] = []
 
@@ -343,9 +345,64 @@ def test_two_that_take_note_at_once_lose_nothing(
         return write(*args, **more)
 
     monkeypatch.setattr(line_versions, "write", slow)
-    assert version_news.note(look, [north]) == [north]
+    assert version_news.note(look, [north]) == ([north], "")
     second[0].join()
     assert both and news(host) == []
+
+
+def test_a_mark_is_never_given_twice(
+    host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy did not have the promotion. After it was restored, the next step has the
+    same number, and the command of the promotion must not hide it."""
+    ledger.add(A, hours=0.5)
+    ledger.add(B, hours=2, clean=True)
+
+    def full(*_: Any, **__: Any) -> None:
+        raise HarnessError("file_no_space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "atomic_write", full)
+        at(host, 31)
+        assert "The step counts" in version_trials.advance(host.catalog()).trouble
+    (old,) = news(host)
+    number = steps()[-1]["n"]
+    line_versions.store().write_bytes(b"{" * 5000)
+    cli(capsys, "restore")
+    _breaks(ledger, B, 32, 33)
+    advance(host, 34)
+    assert steps()[-1]["n"] == number and steps()[-1]["step"] == "back"
+    mark = old.split("harness roster noted ")[1].rstrip(".")
+    assert cli(capsys, "noted", mark, rc=1)["error"] == "version_news_none"
+    assert len(news(host)) == 1
+
+
+def test_noted_says_when_the_copy_could_not_be_written(
+    host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    line = _passes(host, ledger)
+
+    def full(*_: Any, **__: Any) -> None:
+        raise HarnessError("file_no_space")
+
+    monkeypatch.setattr(files, "atomic_write", full)
+    mark = line.split("harness roster noted ")[1].rstrip(".")
+    assert harness_cli.main(["roster", "noted", mark]) == 1
+    text = capsys.readouterr().out
+    assert text.startswith("Noted.") and "file_no_space" in text
+    assert news(host) == []
+
+
+def test_silent_steps_push_nothing_out(host: Host, ledger: Ledger) -> None:
+    line = _passes(host, ledger)
+    many = [
+        line_versions.row(
+            ("other", f"z{i}"), "worked", "", "", "rule", "ran", {"worked": {"a": "r"}}
+        )
+        for i in range(300)
+    ]
+    line_versions.write(lambda _, __: many)
+    assert news(host) == [line]
 
 
 def _at_two_providers(host: Host, bare: Ledger) -> str:
@@ -371,14 +428,14 @@ def test_one_line_for_the_same_change_at_several_providers(
     host: Host, bare: Ledger, capsys: Capture
 ) -> None:
     line = _at_two_providers(host, bare)
-    north, south = (step["n"] for step in steps()[-2:])
+    north, south = (step["id"] for step in steps()[-2:])
     assert f"{B} (north, south) replaced {A}" in line
     for name, mark in (("north", north), ("south", south)):
         back = f"{name}: To go back: harness roster back {name}/{B} --by lead"
         away = f"To take this line away: harness roster noted {mark}."
         assert f"{back} --reason WHY. {away}" in line
     # Each is answered for itself.
-    cli(capsys, "noted", str(south))
+    cli(capsys, "noted", south)
     (line,) = news(host)
     assert f"{B} (north) replaced" in line and "south" not in line
 
@@ -408,7 +465,7 @@ def test_the_session_start_and_the_commands_say_the_same(
     assert check.message.startswith(f"T3 does not list {B} now.") and not check.note
     assert f"{B} (north) replaced {A}" in check.message
     host.lists(A, B)
-    assert harness_cli.main(["roster", "noted", str(steps()[-1]["n"])]) == 0
+    assert harness_cli.main(["roster", "noted", steps()[-1]["id"]]) == 0
     assert "No session speaks of this change any more." in capsys.readouterr().out
     assert B not in _brief(tmp_path) and doctor().state == "ok"
 
@@ -431,7 +488,7 @@ def test_a_step_that_could_not_be_recorded_is_no_news(
     # It says the same, without a command that would be refused.
     assert news(host) == [line.partition(" To go back: ")[0]]
     with pytest.raises(Exception, match="line_versions_readonly"):
-        version_news.note(version_trials.view(host.catalog()), [steps()[-1]["n"]])
+        version_news.note(version_trials.view(host.catalog()), [steps()[-1]["id"]])
 
 
 def test_only_lines_that_somebody_asks_for(host: Host, ledger: Ledger) -> None:

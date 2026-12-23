@@ -1714,8 +1714,8 @@ def _model_reminders(config: paths.HarnessPaths) -> list[str]:
         return []
     snapshot = catalog.Catalog()
     try:
-        record = snapshot.record
-        if snapshot.problem and not (record.lines or record.broken):
+        record = line_versions.load(wait=0) if snapshot.problem else None
+        if record and not (record.lines or record.broken):
             # No T3 here, or settings it cannot use. `harness roster` explains that.
             return []
         look = version_trials.advance(snapshot, brief=True)

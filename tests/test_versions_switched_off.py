@@ -121,7 +121,8 @@ def test_nobody_reads_or_says_anything(
         ("pin", f"north/{B}", "--by", "owner", "--reason", "x"),
         ("release", "north/sky-astra", "--by", "owner", "--reason", "x"),
         ("allow", f"north/{B}", "--by", "owner", "--reason", "x"),
-        ("noted", "3"),
+        ("noted", "0123abcd"),
+        ("restore",),
     ],
 )
 def test_every_command_says_that_it_is_switched_off(
