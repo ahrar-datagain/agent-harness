@@ -671,6 +671,14 @@ GPS = "a.jpg: says where it was taken (GPS). Take that out: mogrify -strip a.jpg
 MORE = "a.jpg: holds more than the picture one sees. Take that out"
 
 
+_LEFTOVER = _both(
+    _write("old.png", PNG),
+    _write("old.html", b"<head></head><a href='old.html'>x</a><img src='old.png'>"),
+    _write("one.html", b"<head></head><a href='two.html'>x</a>"),
+    _write("two.html", b"<head></head><a href='one.html'>x</a>"),
+)
+
+
 UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
     (_write("trace.har", b"{}"), "trace.har: this kind never goes out"),
     (_write("login.js", b"1"), "login.js: this kind never goes out"),
@@ -709,8 +717,16 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
     (_many_files, "2006 files with 0 MB are too much"),
     (_on("walk.css", lambda path: path.chmod(0)), "walk.css: cannot be read"),
     # What no page shows is a leftover until somebody says otherwise.
-    (_write("oops.png", PNG), "oops.png: no page names this file. Show it"),
+    (
+        _write("oops.png", PNG),
+        "oops.png: nobody gets to this file from index.html. Show it",
+    ),
     (_body("<!-- <img src='walk.css'> --><img data-src='a.png' src='b.png'>"), "b.png"),
+    # Leftover pages that only name themselves or each other. Nobody gets to them from the start.
+    (_LEFTOVER, "old.html: nobody gets to this file from index.html"),
+    (_LEFTOVER, "old.png: nobody gets to this file from index.html"),
+    (_LEFTOVER, "one.html: nobody gets to this file from index.html"),
+    (_LEFTOVER, "two.html: nobody gets to this file from index.html"),
     # A page that runs, sends or loads something.
     (_body("<script>1</script>"), "index.html: holds <script>, which never"),
     (_body("<form action='/x'></form>"), "holds <form>"),
@@ -736,6 +752,18 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
         _style('@import "https://fonts.example/a.css";'),
         "walk.css: loads something from",
     ),
+    (_style("p{background:image-set('https://a.example/b.png' 1x)}"), "from a.example"),
+    (_style('p{background:-webkit-image-set( "b.png" 1x )}'), "walk.css: names b.png"),
+    (
+        _style("p{background:image-set(url(c.png) 1x, 'b.png' 2x)}"),
+        "names b.png, which",
+    ),
+    (
+        _style("p{background:image-set('b.png' type('image/png'))}"),
+        "names b.png, which",
+    ),
+    (_body("<p style='background:src(\"//a.example/b\")'>"), "from a.example"),
+    (_body("<img srcset='02%20garden.png\n1x,\tb.png 2x'>"), "names b.png, which is"),
     (_style("p{background:url( 'b.png' )}"), "walk.css: names b.png, which is not in"),
     # What a picture says about itself.
     (_as_picture("png", png(0, _chunk(b"tEXt", b"by\0" + SECRET.encode()))), LEAK),
@@ -797,6 +825,12 @@ def test_nothing_leaves_a_folder_that_is_not_a_clean_walk(
             _body("<a href='more/'>more</a>"),
         ),
         _style("FORM { display: block; }"),
+        _style(
+            "p::after{content:'https://a.example/b.png'} p{width:calc(1px * (2 + 3))}"
+        ),
+        _style("p{background:image-set('02%20garden.png' type('image/png') 1x)}"),
+        _body("<img srcset='02%20garden.png\n2x,\n  pictures/01_garden_1440.png\t3x'>"),
+        _body("<img srcset='02%20garden.png, pictures/01_garden_1440.png 2x,'>"),
         _style("/* url(old.png) */ p{background:url('02%20garden.png')}"),
         _as_picture("png", png(0, _chunk(b"tEXt", b"Software\0gnome-screenshot"))),
         _as_picture("jpg", jpg((0xFFE0, b"JFIF\0"), (0xFFE1, b"Exif\0\0" + exif("<")))),
