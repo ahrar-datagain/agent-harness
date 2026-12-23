@@ -20,6 +20,7 @@ not be understood.
 
 import json
 import re
+from collections import defaultdict
 from collections.abc import (
     Callable,
     Generator,
@@ -31,6 +32,7 @@ from collections.abc import (
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
+from itertools import chain
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -343,42 +345,41 @@ class _Run:
         jobs = [
             _Job(tid, _revision(rev)) for tid, rev in history_t3.revisions().items()
         ]
-        # Somebody deleted the threads of these sessions in T3, and nobody wants them back.
+        # Somebody deleted the threads of these sessions in T3, and nobody wants them back. T3 knows them without their files.
         deleted: set[str] = set()
+        living: set[str] = set()
+        for native, links in self.threads.items():
+            (deleted if all(links.values()) else living).update(_sessions(native))
         for sid, source in history_sessions.sources(homes).items():
             links = self.threads.get(source.native, {})
             if links and "/" not in sid:
                 _note(state.links, sid, links)
             live = [tid for tid, gone in links.items() if not gone]
             if links and not live:
-                deleted.add(key_of(sid))
+                self.here.add(key_of(sid))
                 continue
             rev = _revision([history_sessions.mark(source), sorted(links.items())])
             jobs.append(_Job(sid, rev, source, live))
-        self.here |= deleted | {job.key for job in jobs}
+        self.here |= {job.key for job in jobs}
         self.files = self.days.walk()
 
         def as_read(job: _Job) -> bool:
             rev, _, days = _noted(state, job.key)
             return rev == job.rev and days == self.files.get(job.key, {}).keys()
 
-        sessions = {job.key: job for job in jobs}
         jobs = [job for job in jobs if not as_read(job)]
-        # Whom each one worked for, and so on upwards. One above it can be unchanged, and the thread at the top deleted.
-        parents: dict[str, str] = {}
-        look_at = [job.key for job in jobs]
-        while look_at:
-            job = sessions.get(key := look_at.pop())
-            if job is None or job.source is None or key in parents:
+        for job in jobs:
+            if job.source is None:
                 continue
             parent, fork = history_sessions.above(job.source)
-            _note(state.helpers, job.name, filter(None, (parent, fork)))
-            parents[key] = key_of(parent)
-            look_at.append(parents[key])
+            if parent:
+                _note(state.helpers, job.name, [parent])
             if fork:
-                state.forks[key] = key_of(fork)
-        while more := {k for k, p in parents.items() if p in deleted} - deleted:
-            deleted |= more
+                state.forks[job.key] = key_of(fork)
+        # Their helpers too, and so on downwards, through what was noted of all sessions so far: one between two others can
+        # be gone. A fork goes on by itself, and so does whatever has a thread in T3.
+        helpers = {k: above for k, above in state.helpers.items() if k not in living}
+        deleted = _family(deleted, (), helpers)
         self._forget()
         unwanted = deleted | state.forgotten.keys()
         return [job for job in jobs if job.key not in unwanted]
@@ -386,7 +387,7 @@ class _Run:
     def _forget(self) -> None:
         """Remove what belongs to something forgotten."""
         state, files = self.state, self.files
-        found = _family(state.forgotten, _linked(state, self.threads), state.helpers)
+        found = _family(state.forgotten, _linked(state, self.threads), _above(state))
         for key in found - state.forgotten.keys():
             state.forgotten[key] = str(self.now.date())
         # First the decision, then the files.
@@ -414,10 +415,10 @@ class _Run:
                 self.state.unread[job.key] = (self.redact(job.name), 1)
                 continue
             state = self.state
-            whom = {
-                key_of(name) for name in (session.parent, session.forked_from) if name
-            }
-            if not whom.issubset(state.helpers.get(job.key, [])):
+            parent, fork = session.parent, session.forked_from
+            if (parent and key_of(parent) not in state.helpers.get(job.key, [])) or (
+                fork and key_of(fork) != state.forks.get(job.key)
+            ):
                 # It has just begun. The next run knows whose helper it is before it writes a word of it.
                 continue
             job.alone = session.by_t3 and not job.threads
@@ -518,26 +519,43 @@ def _linked(state: State, threads: Mapping[str, Mapping[str, bool]]) -> list[set
     """The groups of a session and its threads: those the state remembers, and those T3 has now, for whichever program."""
     found = [{key, *others} for key, others in state.links.items()]
     return found + [
-        {*(key_of(f"{program}:{native}") for program in ("codex", "claude"))}
-        | {*map(key_of, tids)}
-        for native, tids in threads.items()
+        _sessions(native) | {*map(key_of, tids)} for native, tids in threads.items()
     ]
+
+
+def _sessions(native: str) -> set[str]:
+    """What a session is called here that T3 knows by ``native``. T3 does not say which program it was."""
+    return {key_of(f"{program}:{native}") for program in ("codex", "claude")}
+
+
+def _above(state: State) -> dict[str, list[str]]:
+    """Whose words each source has or worked for."""
+    above = {key: [*others] for key, others in state.helpers.items()}
+    for key, fork in state.forks.items():
+        above.setdefault(key, []).append(fork)
+    return above
 
 
 def _family(
     keys: Iterable[str],
     linked: Iterable[set[str]],
-    helpers: Mapping[str, Sequence[str]],
+    above: Mapping[str, Iterable[str]],
 ) -> set[str]:
-    """These sources with everything of the same conversation: a thread, its sessions, their other threads, and the
-    helpers of all of them. A helper by itself takes nobody along."""
-    found, size = set(keys), -1
-    while found and len(found) != size:
-        size = len(found)
-        for group in linked:
-            if not found.isdisjoint(group):
-                found |= group
-        found |= {k for k, above in helpers.items() if not found.isdisjoint(above)}
+    """These sources with everything of the same conversation: a thread, its sessions, their other threads, and what stands
+    below any of them, by whom it has ``above`` it. A helper by itself takes nobody along."""
+    with_it: defaultdict[str, list[Iterable[str]]] = defaultdict(list)
+    for group in linked:
+        for key in group:
+            with_it[key].append(group)
+    for key, others in above.items():
+        for other in others:
+            with_it[other].append((key,))
+    found: set[str] = set()
+    look_at = [*keys]
+    while look_at:
+        if (key := look_at.pop()) not in found:
+            found.add(key)
+            look_at += chain.from_iterable(with_it.pop(key, ()))
     return found
 
 
@@ -564,7 +582,7 @@ def forget(threads: Sequence[str], *, apply: bool) -> Going:
     def found(state: State) -> tuple[set[str], list[Path]]:
         for child, parent in children.items():
             _note(state.helpers, child, [parent])
-        family = _family(keys, _linked(state, sessions), state.helpers)
+        family = _family(keys, _linked(state, sessions), _above(state))
         there = days.walk()
         return family, [p for k in sorted(family) for p in there.get(k, {}).values()]
 

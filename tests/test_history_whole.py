@@ -703,6 +703,10 @@ def test_whoever_looks_for_a_secret_does_not_learn_where_it_stands(
     for limit in (1, 2, 20):
         page = history_find.find([VALUE], limit=limit)
         assert page.hits == [] and not page.more, limit
+    # Nor with a second word, or with a part of it. A damaged file needs every word too, and only in what is left.
+    for words in ([VALUE, "zz"], [VALUE, "opens"], ["K7tulip", "zz"], ["opens", "zz"]):
+        assert history_find.find(words, limit=1) == history_find.find(["none", "zz"])
+    assert len(history_find.find(["use", "opens"]).hits) == 3
     # A damaged file has no name to compare, so it is shown for any project.
     for project, texts in ((VALUE, 0), (f"bed {VALUE}", 0), ("bed t1", 1), ("bed", 2)):
         found = history_find.find(["opens"], project=project).hits
@@ -711,6 +715,27 @@ def test_whoever_looks_for_a_secret_does_not_learn_where_it_stands(
     page = history_find.find(["opens"], limit=2)
     assert len(page.hits) == 2 and page.more
     assert [hit.who for hit in history_find.find(["opens"]).hits][-1] == "Damaged"
+
+
+def test_a_title_that_is_hidden_does_not_stand_for_the_others(
+    garden: Garden, cuts: Cuts
+) -> None:
+    """A thread whose title matches is one hit, for the newest day on which something of it is left to show."""
+    garden.thread("t1")
+    garden.sql(f"UPDATE {_T3}threads SET title='The tulip bed'")
+    garden.say("t1", "w1")
+    garden.run()
+    garden.sql(f"UPDATE {_T3}threads SET title=?", f"Bed {VALUE}")
+    garden.say("t1", "w2", at=START + timedelta(days=1), id="d2")
+    # The older day still has the older title when the run ends.
+    first = garden.root / "2026/03/09" / f"2026-03-09-{key_of('t1')}.txt"
+    before = first.read_bytes()
+    garden.run()
+    first.write_bytes(before)
+    garden.session(1, ("u1", f"the password is {VALUE} ok"))
+    assert cuts.at(3, False, garden.run).last == "L"
+    assert [hit.text for hit in history_find.find(["tulip"]).hits] == ["The tulip bed"]
+    assert len(history_find.find(["bed"]).hits) == 1
 
 
 def test_an_answer_says_that_a_run_is_writing(
@@ -1097,9 +1122,9 @@ def test_an_earlier_version_never_takes_this_folder_for_its_own(
     ("change", "code"),
     [
         # Another version may seal another state in another way. That is not a damaged one.
-        ({"form": 7, "seal": "0", "state": []}, "history_form_changed"),
-        ({"form": 5}, "history_form_changed"),
-        ({"form": 6.0}, "history_state_damaged"),
+        ({"form": 8, "seal": "0", "state": []}, "history_form_changed"),
+        ({"form": 6}, "history_form_changed"),
+        ({"form": 7.0}, "history_state_damaged"),
         ({"zone": "Asia/Kolkata"}, "history_zone_changed"),
         ({"seal": "0" * 64}, "history_state_damaged"),
         ({"seal": None}, "history_state_damaged"),
@@ -1223,6 +1248,45 @@ def test_a_helper_stays_out_if_the_thread_far_above_it_was_deleted(
     garden.session(4, ("u1", "w4"), parent_thread_id=_sid(3))
     garden.run()
     assert "w4" not in _words(garden) and _words(garden)["w3"] == 1
+
+
+@pytest.mark.parametrize("gone", [(1,), (2,), (1, 2, 3)])
+def test_a_helper_stays_out_although_files_above_it_are_gone(
+    garden: Garden, gone: tuple[int, ...]
+) -> None:
+    """Claude deletes its sessions after a month. What was noted of them stays, and T3 knows its own."""
+    garden.thread("t1", _sid(1))
+    garden.session(1, ("u1", "w1"), originator="T3 Code")
+    for n in (2, 3):
+        garden.session(n, ("u1", f"w{n}"), parent_thread_id=_sid(n - 1))
+    garden.run()
+    garden.sql(f"UPDATE {_T3}threads SET deleted_at='x' WHERE thread_id='t1'")
+    for n in gone:
+        garden.file(n).unlink()
+    for n, above in ((4, 3), (5, 1), (6, 4)):
+        garden.session(n, ("u1", f"w{n}"), parent_thread_id=_sid(above))
+    garden.run()
+    assert _words(garden) == Counter(["w2", "w3"]) and garden.run().written == 0
+
+
+def test_only_helpers_go_with_a_deleted_thread(garden: Garden) -> None:
+    """A fork goes on by itself. So does a helper that T3 has a thread for, with those that work for it."""
+    garden.thread("t1", _sid(1))
+    garden.thread("t3", _sid(3))
+    garden.session(1, ("u1", "w1"), originator="T3 Code")
+    garden.session(2, ("u1", "w2"), forked_from_id=_sid(1))
+    garden.session(3, ("u1", "w3"), parent_thread_id=_sid(1))
+    garden.session(4, ("u1", "w4"), parent_thread_id=_sid(3))
+    # One that was begun with all that the other had, and works for it.
+    garden.session(5, ("u1", "w5"), forked_from_id=_sid(1), parent_thread_id=_sid(1))
+    garden.sql(f"UPDATE {_T3}threads SET deleted_at='x' WHERE thread_id='t1'")
+    garden.run()
+    assert {"w2", "w4"} <= _words(garden).keys() and "w5" not in _words(garden)
+    # Whoever forgets it does not want its words in a fork either.
+    history.forget([f"codex:{_sid(1)}"], apply=True)
+    garden.session(6, ("u1", "w6"), forked_from_id=_sid(1))
+    garden.run()
+    assert not {"w2", "w6"} & _words(garden).keys()
 
 
 def test_a_run_clears_what_a_killed_one_left_and_nothing_else(garden: Garden) -> None:

@@ -31,7 +31,7 @@ __all__ = ["GONE", "Settings", "State", "answer", "at_work", "look", "settings"]
 
 # A text in another form is refused, never changed. Its folder has another name too, so that an older version of the
 # harness, which does not know this one, looks elsewhere.
-_FORM: Final = 6
+_FORM: Final = 7
 _FOLDER: Final = "history-text"
 _STATE: Final = "state.json"
 # In the place of a revision: this source is no more, and its files say so.
@@ -120,11 +120,11 @@ class State:
     # The revision in which each source was read, how many of its files are lost for good, and the days of those it had once
     # all it said stood in them.
     read: dict[str, str] = field(default_factory=dict[str, str])
-    # What belongs together, also if T3 no longer says so: the threads of a session, and whom a helper worked for or what a
-    # session was forked from.
+    # What belongs together, also if T3 no longer says so or a file is gone: the threads of a session, and whom a helper
+    # worked for.
     links: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     helpers: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    # What a session was forked from, once more by itself: it begins with all that one had.
+    # What a session was forked from. It begins with all that one had, and goes on by itself.
     forks: dict[str, str] = field(default_factory=dict[str, str])
     # What a person forgot, with the day.
     forgotten: dict[str, str] = field(default_factory=dict[str, str])

@@ -163,7 +163,8 @@ class _Search(NamedTuple):
                     # A damaged file is still text: say where it is instead of leaving it out.
                     with suppress(FileNotFoundError):
                         raw = bytes_of(path).decode("utf-8", "replace")
-                        if not self._in(raw) or self._in(redact(raw)):
+                        # As with every hit below, only what is left after the hiding counts.
+                        if self._in(redact(raw)):
                             of_day.append((0.0, path, None, None))
                     continue
                 name = label(doc)
@@ -177,7 +178,6 @@ class _Search(NamedTuple):
                     and name == doc.title != NAMELESS
                     and self._in(name)
                 ):
-                    titles.add(path.stem[11:])
                     of_day.append((doc.entries[0].at.timestamp(), path, doc, None))
                 of_day += [
                     (e.at.timestamp(), path, doc, e)
@@ -195,6 +195,8 @@ class _Search(NamedTuple):
                     and self.project in _flat(hit.where)
                 ):
                     hits.append(hit)
+                    if e is None:
+                        titles.add(path.stem[11:])
                 if len(hits) > self.limit:
                     break
             if len(hits) > self.limit:
