@@ -1,7 +1,6 @@
 """Terminal work decisions on local temporary repositories, without remote ticket calls."""
 
 import json
-import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -2565,16 +2564,39 @@ def test_a_lead_can_name_the_published_tip_over_competing_work(
         assert "uncommitted" in str(result["reasons"]).lower() and "another" in str(
             result["reasons"]
         )
-    # Over a commit that Git cannot merge, whoever has that folder is told to merge there
-    # first. The lead's own way is printed beside it, one command, and it leaves the folder.
-    (issue,) = result["decision"]["parity"]["issues"]
-    printed = f"{issue['message']} `{issue['next_command']}`"
-    (command,) = re.findall(r"`(harness work land [^`]*)`", printed)
-    assert issue["next_command"].startswith("git ") == (other == "committed")
+    issue = next(
+        i
+        for i in result["decision"]["parity"]["issues"]
+        if "work land" in i["next_command"]
+    )
+    command = issue["next_command"]
     assert "--allow-cross-thread" in command and tip in command
     monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
     follow(command)
     assert (root / "item").read_text() == "peer"
+
+
+@pytest.mark.parametrize("folder", ["root", "linked"])
+def test_no_refusal_sends_anybody_into_the_root_for_a_merge(
+    config: paths.HarnessPaths, tmp_path: Path, folder: str
+) -> None:
+    """It would stop at the conflict and leave the shared root in the middle of a merge."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "feature", str(area))
+    mine, peers = (root, area) if folder == "root" else (area, root)
+    wid = start(config, mine, "item")
+    change(mine, "mine")
+    submit(config, mine, wid)
+    line = change(peers, "peer")
+    git(root, "update-ref", LINE, line)
+    refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=line)
+    (issue,) = refused["decision"]["parity"]["issues"]
+    assert "It does not carry the hand-in" in issue["message"]
+    way = issue["next_command"]
+    if folder == "root":
+        assert " merge " not in way and "--unverified-close" in way
+    else:
+        assert way.startswith(f"git -C {area} merge ")
 
 
 def test_changes_after_submission_are_named_but_do_not_revoke_it(
