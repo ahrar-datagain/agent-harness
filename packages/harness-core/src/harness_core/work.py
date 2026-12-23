@@ -2923,7 +2923,8 @@ class CloseSubject(NamedTuple):
     holds where this folder has no checkout of some of the item's repositories, which
     `absent` names, where the workspace has some of them no more, which `gone` names,
     and where Git has the commit of the `chosen` no more.
-    `lies` is how the item's files lie in these trees.
+    `lies` is how the item's files lie in these trees. `lines` has the line such a
+    commit was landed on, where its landing wrote that down.
     """
 
     repo: str = ""
@@ -2936,6 +2937,7 @@ class CloseSubject(NamedTuple):
     gone: Collection[str] = ()
     lies: receipts.Lying | None = None
     chosen: Collection[str] = ()
+    lines: Mapping[str, str] = {}
 
     @property
     def by_commit(self) -> set[str]:
@@ -3142,7 +3144,9 @@ def close_subject(
         if isinstance(landed, str):
             landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
         chosen = {} if only_here else _handed_in_with(config, ws, item, landed)
-        return _read_subject(ws, files, landed, chosen)
+        subject = _read_subject(ws, files, landed, chosen)
+        lines = {} if only_here else _landed_lines(config, ws, item, subject.commits)
+        return subject._replace(lines=lines)
     except HarnessError as exc:
         if exc.code != "live_tree_resolution_failed":
             raise
@@ -3171,6 +3175,36 @@ def _handed_in_with(
             "live_tree_resolution_failed",
             detail={"reason": "hand_in_unread", "cause": exc.code},
         ) from exc
+
+
+def _landed_lines(
+    config: paths.HarnessPaths,
+    ws: Path,
+    item: Mapping[str, Any],
+    commits: Mapping[str, str],
+) -> dict[str, str]:
+    """The line each of these commits was landed on, as the landing wrote it down before it moved the root.
+
+    Which line that was cannot be read later: somebody can have another branch checked
+    out by then, at the same commit. A repository is left out where no landing says it.
+    """
+    if not commits:
+        return {}
+    with radar.open_db(config, radar.canonical_workspace(ws)) as db:
+        history = landings.read(db, sorted(commits)) if db is not None else {}
+    lines: dict[str, str] = {}
+    for member, records in history.items():
+        # The latest comes first, and one that was made for this item before that.
+        rows = sorted(
+            (r for r in records.known if r.commit == commits[member] and r.line),
+            key=lambda row: (
+                not isinstance(row, landings.Landing)
+                or row.work_id != str(item.get("id", ""))
+            ),
+        )
+        if rows:
+            lines[member] = parity.REMOTE + rows[0].line.removeprefix(parity.REMOTE)
+    return lines
 
 
 def _read_subject(
@@ -3921,6 +3955,7 @@ def await_deployment(
     *,
     work_id: str,
     landed_sha: str,
+    landed_repo: str,
     environment: str,
     now: int | None = None,
 ) -> None:
@@ -3928,7 +3963,9 @@ def await_deployment(
 
     `awaiting_deployment` is an open status: everything that lists open items lists it,
     in an older build too, which knows the closed ones by name. The line the commit was
-    landed on is kept with it: what the root has checked out later does not say that.
+    landed on is kept with it, as the landing wrote it down: what the root has checked
+    out later does not say that. Another repository of the item can have the same commit,
+    and nothing was landed there.
     """
     from harness_core import ui_proof
 
@@ -3939,13 +3976,12 @@ def await_deployment(
         if conn is None:
             raise HarnessError("work_item_not_found")
         item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
-    touched = receipts.touched_repos(ws, item["files"])
-    lines = ui_proof.deployments_asked(ws, touched, purpose="inspect").lines
-    landed_on = item["landed_on"] | {
-        member: line
-        for member, line in lines.items()
-        if receipts.git_commit_by_id(touched[member], landed_sha)
-    }
+    lines = _landed_lines(config, ws, item, {landed_repo: landed_sha})
+    if not lines:
+        # Landed by an older build, or from a root that followed no line then.
+        asked = ui_proof.deployments_asked(ws, [landed_repo], purpose="inspect")
+        lines = dict(asked.lines)
+    landed_on = item["landed_on"] | lines
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
@@ -4308,7 +4344,7 @@ def land_work(
         projection = work_scope.close_projection(
             config,
             ws,
-            item,
+            {**item, "landed_on": {**item["landed_on"], **subject.lines}},
             now=ts,
             commits=subject.commits,
             chosen=subject.chosen,
@@ -7433,6 +7469,7 @@ def evaluate_completion_decision(
     work_id: str = "",
     subject: CloseSubject | None = None,
     landed: Mapping[str, str] | None = None,
+    lands_on: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -7472,7 +7509,8 @@ def evaluate_completion_decision(
 
     `subject` is what the close is about (`close_subject`): the caller's, or the item
     as it lies in the checkout when the caller names none. A landing by branch knows its
-    commit and not the item: it names the commit in `landed`. The result then says in
+    commit and not the item: it names the commit in `landed`, and in `lands_on` the line
+    it is about to go to. The result then says in
     `elsewhere` what the item's other repositories ask of it, and holds the
     `walkthrough_gate` it was judged by. A required walkthrough and a required
     deployment are two requirements: where only the first is there and the close rests
@@ -7635,7 +7673,12 @@ def evaluate_completion_decision(
     # What the settings ask is read strictly where the item closes: a reader is warned.
     purpose = "land" if closing else "inspect"
     told = ui_proof.deployments_asked(
-        ws, subject.trees, purpose=purpose, landed_on=item["landed_on"]
+        ws,
+        subject.trees,
+        purpose=purpose,
+        # What the landing of this very commit wrote down is more than what the item
+        # kept, which can be of an earlier one.
+        landed_on={**item["landed_on"], **(lands_on or {}), **subject.lines},
     )
     asked = told.environments
     if handing_in is None:

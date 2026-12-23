@@ -321,7 +321,13 @@ def test_a_recorded_line_survives_a_switch_and_never_falls_back(
     wid = start(config, root, "item")
     tip = change(root, "applied")
     work.await_deployment(
-        config, root, WRITER, work_id=wid, landed_sha=tip, environment="stage"
+        config,
+        root,
+        WRITER,
+        work_id=wid,
+        landed_sha=tip,
+        landed_repo=root.name,
+        environment="stage",
     )
     assert work.get_contract_spec(config, root, WRITER, work_id=wid)["item"][
         "landed_on"

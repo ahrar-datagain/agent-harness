@@ -1049,7 +1049,10 @@ def test_a_landed_item_is_held_to_the_line_it_went_to_whatever_the_root_checks_o
     _git(api, "checkout", "-q", "--detach")
     close = ("work", "land", wid, "--sha", _head(group))
     assert "  - deployment_unproven: api:" in types(3, *close)
-    # For an item that has not landed nothing says where it goes. That is no exemption.
+    # The commit on the root is that one, so an item that is judged there goes there too.
+    # Of a commit that nobody landed nothing says where it goes. That is no exemption.
+    (api / "a").write_text("not landed")
+    _git(api, "commit", "-qam", "not landed")
     other = work.start_work(
         cfg, group, WRITER, title="Elsewhere", offline=True, raw_files=TARGET
     )["item"]["id"]
@@ -1067,6 +1070,107 @@ def test_a_landed_item_is_held_to_the_line_it_went_to_whatever_the_root_checks_o
     # Settings that require nothing any more hold nobody to what was kept.
     _settings(group)
     types(0, *close)
+
+
+def _follows(repo: Path, branch: str, line: str) -> str:
+    """This branch of the repository follows this line, which stands where the root is. Returns the line."""
+    if not _git(repo, "remote"):
+        _git(repo, "remote", "add", "origin", str(repo.parent / "no-such-remote"))
+    _git(repo, "update-ref", f"refs/remotes/origin/{line}", "HEAD")
+    if not _git(repo, "branch", "--list", branch):
+        _git(repo, "branch", "-q", branch)
+    _git(repo, "branch", "-q", f"--set-upstream-to=origin/{line}", branch)
+    return f"refs/remotes/origin/{line}"
+
+
+def test_a_landing_that_was_cut_short_still_says_which_line_its_commit_went_to(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    api = group / "api"
+    stage = _follows(api, "main", "stage")
+    asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+    _settings(group, asks + 'require_deployed_on = ["origin/stage"]\n')
+    _a_branch_to_land(group)
+    _git(api, "checkout", "-q", "feat")
+    wid = _open_item(cfg, group, "Cut short")
+    _checked(cfg, group, wid)
+    _git(api, "checkout", "-q", "main")
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    # The root moves, and whoever landed is stopped before anything is said on the item.
+    made = land.land_branch(
+        cfg,
+        group,
+        WRITER,
+        "feat",
+        repo_rel="api",
+        apply=True,
+        cleanup=False,
+        work_id=wid,
+    )
+    assert made["applied"], made["reasons"]
+    assert not item()["landed_on"] and item()["status"] != "awaiting_deployment"
+    commit = _head(group)
+    _git(api, "update-ref", stage, commit)
+    # Then the root is put on a branch of another line, at the same commit.
+    _follows(api, "dev", "dev")
+    _git(api, "checkout", "-q", "dev")
+    now = int(time.time())
+    for decided in (
+        _decide(cfg, group, wid, now),
+        _decide(cfg, group, wid, now, landed={"api": commit}),
+        _closed_on_screen(cfg, group, wid, commit),
+    ):
+        assert not decided["ok"], decided
+        assert any(
+            r.startswith("deployment_unproven: api:") for r in decided["reasons"]
+        )
+    # The same landing once more finds it landed, and the item waits for that line.
+    capsys.readouterr()
+    typed = ["land", "feat", "--repo", "api", "--work", wid, "--apply", "--keep"]
+    assert harness_cli.main([*typed, *here]) == 3, capsys.readouterr()
+    assert item()["status"] == "awaiting_deployment"
+    assert item()["landed_on"] == {"api": stage}
+
+
+def test_only_the_repository_that_was_landed_in_waits_for_its_deployment(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = tmp_path / "twins"
+    commit = _twins(root)
+    # Both have both lines, and each follows another one.
+    for member, lines in (("api", ("dev", "stage")), ("docs", ("stage", "dev"))):
+        for line in lines:
+            _follows(root / member, "main", line)
+    (root / ".harness.toml").write_text(
+        "".join(
+            f'[land.environments.{name}]\nbase_url = "{APP}/{name}"\n'
+            f"[land.environments.{name}.repos]\n"
+            f'api = ["origin/{line}"]\ndocs = ["origin/{line}"]\n'
+            for name, line in (("stage", "stage"), ("test", "dev"))
+        )
+    )
+    files = ["api/a.txt", "docs/a.txt"]
+    wid = work.start_work(
+        cfg, root, WRITER, title="Twins", offline=True, raw_files=files
+    )["item"]["id"]
+    work.await_deployment(
+        cfg,
+        root,
+        WRITER,
+        work_id=wid,
+        landed_sha=commit,
+        landed_repo="api",
+        environment="stage",
+    )
+    item = work.get_contract_spec(cfg, root, WRITER, work_id=wid)["item"]
+    assert item["landed_on"] == {"api": "refs/remotes/origin/stage"}
 
 
 VERSION = f"{APP}/stage/version"
@@ -1325,6 +1429,7 @@ def test_a_closed_item_is_not_opened_again_by_a_landing_that_waits_for_its_deplo
             LEAD,
             work_id=wid,
             landed_sha=_head(group),
+            landed_repo="api",
             environment="stage",
             now=1002,
         )

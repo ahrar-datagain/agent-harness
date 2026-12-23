@@ -2422,6 +2422,7 @@ def land_branch(
             actor,
             work_id=work_id.strip(),
             landed={repo_key: commit},
+            lands_on={repo_key: state["line"]} if state["line"] else None,
             before_deployment=True,
             require_proof=require_proof,
             require_walkthrough=require_walkthrough,

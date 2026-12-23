@@ -94,9 +94,10 @@ the environment's own `base_url`. That holds for an item that changes only a doc
 that has not landed yet.
 
 Which line a repository lands on can depend on the branch its root checkout is on. A landing therefore
-keeps the line it used with the item, and the close asks about that one, whatever the root has checked
-out later. Where no line can be told, because the root is on no branch that follows one, the close is
-refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
+writes down which commit went to which line before it moves the root. Every close of that commit in
+that repository asks about that line, whatever the root has checked out later, and also where the
+landing was cut short. Where nothing was written down (an older build landed it, or nobody has), the
+root's branch says it. Where that follows no line either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
 
 | Step | What happens |
 | --- | --- |

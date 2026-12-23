@@ -1095,6 +1095,7 @@ def _close_after_apply(
                 actor,
                 work_id=opts.work_id,
                 landed_sha=report["landed_sha"],
+                landed_repo=report["repo"],
                 environment=stage,
             )
         except Exception as exc:
