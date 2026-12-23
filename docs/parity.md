@@ -120,18 +120,27 @@ what a merge of it would still change in the remote line:
 2. by what was done since the start of the item, in the item's own files.
 
 Where both answers have one of the item's files, that is certainly its work, and the
-close is refused. So it is for uncommitted edits to these files. Where only the first one
-has something, the close goes through. It names the place and the first few files
-(`parity_work_elsewhere`) and certifies nothing. A helper that is not on the item's list,
-a commit from before the start and the base of a stacked branch all look like somebody
-else's work to Git, so they stop nobody.
+close is refused. So it is for uncommitted edits to these files. A submodule can also stand
+at another commit than the one named for it, because a landing or a pull does not touch its
+files. That is nobody's edit, and the refusal prints the command that updates it, and says
+where that has to ask the remote. While somebody has a file open that the update would
+change, Git does not update. Then the refusal names this file and the close by commit.
+Where only the first answer has something, the close goes through. It names the place and
+the first few files (`parity_work_elsewhere`) and certifies nothing. A helper that is not
+on the item's list, a commit from before the start and the base of a stacked branch all
+look like somebody else's work to Git, so they stop nobody.
 
 A hand-in, a recorded landing and a commit named with `--sha` say which work is meant.
 The last of them counts, also for a close that names no commit and once the item is closed.
 Opening a closed item again (`harness work start --ticket <KEY>`) ends what was said
 before: the second round is judged as it lies until somebody says something of it. A start
 of an open item ends nothing. An older version can have opened it again and left the commit
-of the first round with it. That one does not count either.
+of the first round with it. That one does not count either. Where the item's files are judged
+as an earlier close judged them, and the line has newer changes of them, the close names those
+and certifies nothing, also after a hand-in or with `--sha`. The tests and the review of that
+round are about the old files. A fix is judged like the work of a first round, whoever goes on
+with the files later, also where it was made before the item was opened again. Of a close that
+did not write down what it judged, what was there at the opening tells which files are old.
 
 What stays outside is only named then. After `--sha` the certificate goes all the same
 where unpublished work is in the item's own files, where the last hand-in had changes
@@ -157,10 +166,37 @@ else had changed the same file before a squash. The refusal then prints the comm
 merges the line into that folder, and never into the shared root. Resolve it there and hand
 in the result. If the line had the work already, close by the line's commit with the printed
 `harness work land`: that commit can be deployed, and the merge is in no line. Otherwise have
-the lead publish the result first. A hand-in is compared in full since the start,
-with helper files, later tests, renames and deletions. The comparison uses a private object
-directory with rename detection disabled. The start counts as a base only where it shares
-history with the other side, so work inherited from a parent branch stays with that parent.
+the lead publish the result first. Where the line has the hand-in's own commit and has taken
+it back or changed the same lines since, nothing has to be merged: name that commit, it was
+published. A hand-in is compared in full since the start,
+with helper files, later tests, renames and deletions. The item's own files in it count from
+before the start too: whoever hands them in says that they are its work. Only where the line
+has changed the same lines of such older work, the close names it and goes through, because
+the work can be there. The comparison uses a private object directory with rename detection
+disabled. The start counts as a base only where it shares history with the other side. Where
+what is judged has the item's files only as they were at the start, or as an earlier close
+judged them, a place of the item is compared in full as well: the work can have been finished
+in it before.
+
+An item can be started on top of commits that nobody has published, on a parent branch for
+example. Whose they are is decided in this order:
+
+1. Another item handed the commit in, or was open in the same folder or branch when it was
+   made: it is that item's.
+2. Git's log of this item's own branch has it as a commit: it is this item's, whoever else
+   has it by now, for example an integration branch.
+3. Another branch has it, also one that is only on the remote, or another folder: it stays
+   there. The branch that is named like the line does not count, because a clone puts there
+   whatever it finds.
+4. Nobody else has it, or not any more: it counts as this item's. A parent branch that was
+   rebased or deleted meanwhile cannot say it was there, and a log that says nothing never
+   means that a commit is somebody else's.
+
+The close names somebody else's commits and goes through. Wherever a refusal sends somebody to
+publish commits from before the start or from another branch, it names them, and prints the
+way without them: a `git rebase --onto` in the item's folder and a new hand-in, or a close as
+unverified.
+
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count.
 
@@ -314,6 +350,8 @@ refused the item, or an error. An item that is closed already is said to be, wit
 a command, one that nobody can read is called not known, and one that is not in this
 workspace is called that. With `--json` the same
 is in `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
+Where the landing itself is not finished, the command is that landing again: it looks at
+what was left, and closes the item once nothing is.
 
 When the landing says `landed here, not pushed yet`, the item is open.
 After the authorized push, repeat the original landing command, including
@@ -333,7 +371,16 @@ thing that is left with the way on, and exits 3.
 A landing moves the pointer of a submodule and leaves the submodule's files as
 they are. It prints the `git submodule update` command that brings them along, and is
 finished once they stand there, on the first run as on every later one. With `--work`
-the item waits for that too.
+the item waits for that too. Each submodule that the landing moved, and every one that is
+checked out inside it, is compared with the commit that names it. No setting that hides a
+submodule from `git status` or `git diff` counts for that, or for what a landing brings.
+If somebody has staged another commit for one, the landing names the command that shows
+it and leaves it alone: it can be theirs.
+
+That is a question about the root. A close asks another one: it judges the item by the
+commit that the root names for the submodule, whatever is checked out. So a direct close
+(`harness work land`, `harness work done`) does not wait for the submodule's files. This
+is on purpose.
 
 A linked checkout keeps a store of its own for each submodule. What was committed in it
 there is in no other checkout, and the root would name a commit that nobody else has. So
@@ -345,7 +392,8 @@ command that asks the submodule's remote. A commit that came this way is on no b
 until the submodule stands there. An ordinary `git gc` keeps such a commit for two weeks.
 The commit still has to be pushed in the submodule's own repository, or nobody but this
 machine can check the root out. The landing warns where no remote branch that is known
-here holds it. It asks no remote for that.
+here holds it. It asks no remote for that. A close names such a commit too, and
+[certifies nothing](work-close.md) until it is pushed.
 A source checkout whose submodules were initialised stays after the landing: commits
 can be in those submodules alone, and Git does not remove such a checkout by itself.
 The landing says so and prints no command for it.
@@ -383,10 +431,12 @@ is removed for a source that was named by its commit.
 The root is read once more after the move, on the first run and on each later one. If
 somebody took it away from the landed commit meanwhile, nothing is removed and no item
 is closed: the verdict is `BLOCKED` and names where the root is now. With `--work` it is
-read again right before the close (`root_left_landing`).
+read again before the close and once more inside its write, before anybody can see the
+close (`root_left_landing`). That last question is asked once and waits three seconds at
+most, because others wait for the write. Without an answer the item stays open.
 
-Between that last reading and the close there are moments in which somebody can still
-move the root, and Git has no lock for the two together. The item is closed then by a
+What is left is the moment between that answer and the end of the write. Git has no lock
+for the two together. Somebody who moves the root in it leaves an item that is closed by a
 commit that the root does not hold. Look for the commit: `git -C ROOT branch --contains
 COMMIT`. Where the root was moved by mistake, put it back on the commit, and all is as
 the item says. Where the landing was undone on purpose, open the item again: start it
@@ -461,10 +511,14 @@ source. Both print the command that removes it only where all of this is certain
   first got it, however it came to the root later: by a landing, by an older version or by
   hand. Git's logs of these branches say that. Where they do not go back that far any more
   (Git drops lines after 90 days), there is no command. Of the root and its line, one that
-  goes back far enough will do.
+  goes back far enough will do. What the root got in the very second in which the branch was
+  made counts as the branch's own, so a command can be missing there.
 - Git could be asked, as for the merge preview of the board: in a private folder outside the
   workspace, so nothing is written into the repository, and without a merge driver of the
   repository. Where it has one, or where there is no such folder, there is no command.
+- There was time to ask. In each repository Git is asked for at most 30 seconds, about the
+  newest landings first, and about the single commits of a branch only where it passes as a
+  whole. A branch that was not reached has no command and says so. The others keep theirs.
 - The checkout has nothing but what was landed: no edit, no file that is in no commit
   apart from the build folders of `regenerable_dirs`, no submodule with a store of its
   own, no lock, no claim and no Git operation in progress.

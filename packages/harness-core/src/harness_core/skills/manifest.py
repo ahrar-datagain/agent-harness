@@ -108,6 +108,32 @@ def load(root: Path, pin: str) -> Manifest:
         raise HarnessError("skill_manifest_missing") from None
 
 
+class Seal:
+    """Which file the manifest of a tree is that was proven in full.
+
+    Each transaction checks its own skill's files by digest against that proof.
+    This adds only that the manifest was not replaced meanwhile: one look at the
+    file before an exchange, whatever the number of skills in the release.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.skills = root / "skills"
+        self.first = self._look()
+
+    def _look(self) -> tuple[int, ...]:
+        """In a folder reached without a link."""
+        with tree.directory(self.skills, owned=True) as fd:
+            return tree.key(os.stat("manifest.json", dir_fd=fd, follow_symlinks=False))
+
+    def still(self) -> None:
+        try:
+            same = self._look() == self.first
+        except OSError, HarnessError:
+            same = False
+        if not same:
+            raise HarnessError("skill_source_changed")
+
+
 def _manifest_temp(name: str, info: os.stat_result) -> bool:
     return bool(
         re.fullmatch(r"\.manifest\.json\.[0-9a-f]{16}\.tmp", name)

@@ -22,6 +22,14 @@ judged, the certificate stays, and `certificate_kept` names what this close coul
 as a folder that was tidied up. New proof, a new contract or a waiver takes the certificate when it is
 recorded, and `--unverified-close` takes it where the close is refused.
 
+**What is recorded against certified work takes its certificate in the same step**: a rejected code
+review, walkthrough or visual proof, and a failed run. It is taken from every item that was closed on that
+tree and has one of the files. A walkthrough that fails takes it from its own item. A record that does not
+say its files, such as the rejection of a visual proof that was made for no item, counts for all of them
+on that tree. A rejection of other files on the same tree still stops the next close, but it takes
+nothing. An older version records a rejection and leaves the certificate. The next close, which is refused
+for it, takes it then. The certificate comes back only with a new close.
+
 ## Which tree and which commit a close is about
 
 A close judges one tree for every repository the item touches. A folder that has no checkout of one of
@@ -70,7 +78,9 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   judged, so nothing is lost. Or something there is not published, and nobody said whether it is the
   item's: publish what belongs to it, or without a remote bring it into one checkout and name its commit.
   Or the last hand-in names no commit, and nothing shows that it was the same: hand the item in again
-  from a folder that has the commit. For `source_gone` its branch or
+  from a folder that has the commit. Or the item was opened again, what is judged is what an earlier
+  round ended with, and the published line has newer changes of its files. A closed item takes no new
+  run, so open it again, update the folder and hand it in from there. For `source_gone` its branch or
   folder is gone, and nobody can say whether that work is in what is judged. Bring all of it into one
   checkout and hand the item in from it, or close by its commit. Both say which work is meant.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
@@ -87,6 +97,28 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   the line `item_judged_elsewhere` names the repository and two commands: the same landing without the
   item, and the one that shows what the item still needs. A landing without `--work` never looks at an
   item. To land an item one repository at a time, give `--work` to the last landing only.
+
+**A file in a submodule is judged by the commit that the repository above names for the submodule**, where
+that repository is judged by a commit: after a hand-in, and by `--sha`. Which commit the submodule has
+checked out decides nothing then. Without either, a close judges what lies in the checkout, and is refused
+while the submodule there is behind the commit named for it. `harness land` says that it is, with the
+command that updates it. A commit of the submodule itself that was given with `--sha` counts until one of
+the repository above is given. If the named commit is not here, the close is refused
+(`submodule_commit_missing`) with the command that brings it. The commit of the repository above is what
+lands and what is deployed, so its line and its deployment are asked for, also where the item has no file
+of its own in it. A rejection of it holds such an item too, until an independent review that was given the
+submodule passes. Nothing else has to be proved there. This holds for the submodules directly in the
+workspace's own repository. One inside another submodule counts by the commit that its parent names.
+
+**A commit of a submodule is published once the line of the repository above names it**, or a later one that
+has it. A remote branch of the submodule has to have it too, or nobody else can check that repository out.
+Where one of the two is missing, the close goes through, names the commit and certifies nothing. A commit
+that was only pushed to a branch of the submodule is not landed: the repository above goes on naming another
+one. The close says whether the submodule's own line has it, because then only the repository above is
+behind. No remote is asked. A push from another folder is known here after a `git fetch` in the submodule.
+Git keeps the store of a submodule that is not checked out any more, and that one is asked too. If no
+store here has the commit, the close says that nobody here can tell, prints the `git submodule update`
+that asks the remote, and certifies nothing.
 
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item
@@ -266,7 +298,8 @@ which item it is for, so it does not act on another open item of the same caller
   out, so the line for one names the commit to have there first.
 - New proof, a new contract or a waiver is taken on a closed item too. It takes the certification away,
   because that is worked out when an item is closed. The answer says so and names the close as it was
-  asked for, and the item's history keeps it (`certification_gone`).
+  asked for. The item's history keeps every certificate that went, and what took it
+  (`certification_gone`).
 - Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where
   it takes that option. Without it the command would be refused.
 

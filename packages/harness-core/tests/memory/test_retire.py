@@ -1,8 +1,12 @@
 """Saying of one note that it no longer holds. Every note is invented."""
 
 import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
+from typing import Any
 
 import pytest
 
@@ -42,7 +46,7 @@ def test_a_note_is_retired_and_taken_back_and_its_file_is_never_touched(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
     path = store.folder / "plan.md"
-    before = (path.read_bytes(), path.stat())
+    before = (path.read_bytes(), folders.signature(path.stat()))
     was = sha(store, "plan.md")
     assert not retire.take(store, "plan.md", was) and not marks(store)
     for _ in range(2):
@@ -54,7 +58,7 @@ def test_a_note_is_retired_and_taken_back_and_its_file_is_never_touched(
         assert retire.take(store, "plan.md", was)
         assert not retire.take(store, "plan.md", was)
         assert past(config, store) == [] and not marks(store)
-    assert (path.read_bytes(), path.stat()) == before
+    assert (path.read_bytes(), folders.signature(path.stat())) == before
 
 
 def test_it_is_about_this_name_with_this_content_and_about_nothing_else(
@@ -86,10 +90,83 @@ def test_many_at_once_retire_it_once(
     assert past(config, store) == [] and not marks(store)
 
 
+def test_one_caller_takes_it_back_where_every_deletion_succeeds(
+    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS lets several callers delete one file, and tells each of them that it did. Here all eight have seen the mark
+    before the first one goes on."""
+    was = sha(store, "plan.md")
+    assert retire.put(store, "plan.md", was)
+    name, all_saw_it = marks(store)[0].name, Barrier(8, timeout=30)
+    stat, unlink = os.stat, os.unlink
+
+    def seen(path: Any, **how: Any) -> os.stat_result:
+        info = stat(path, **how)
+        if path == name:
+            all_saw_it.wait()
+        return info
+
+    def deleted(path: Any, **how: Any) -> None:
+        try:
+            unlink(path, **how)
+        except FileNotFoundError:
+            pass
+
+    monkeypatch.setattr(os, "stat", seen)
+    monkeypatch.setattr(os, "unlink", deleted)
+    with ThreadPoolExecutor(8) as pool:
+        asked = [pool.submit(retire.take, store, "plan.md", was) for _ in range(8)]
+        assert sorted(one.result() for one in asked) == [False] * 7 + [True]
+    assert past(config, store) == [] and not marks(store)
+
+
+def test_what_a_killed_command_leaves_is_no_mark_and_goes_with_the_next_one(
+    config: paths.HarnessPaths, store: stores.Store
+) -> None:
+    killed = """
+import os, sys
+from pathlib import Path
+from harness_core.memory import retire, stores
+os.unlink = lambda *_, **__: os._exit(9)
+retire.take(stores.Store("project", Path(sys.argv[1]), True), "plan.md", sys.argv[2])
+"""
+    was = sha(store, "plan.md")
+    for left in (1, 2):
+        assert retire.put(store, "plan.md", was)
+        command = [sys.executable, "-c", killed, str(store.folder), was]
+        assert subprocess.run(command, check=False, timeout=60).returncode == 9
+        # It is taken back, and nobody is told that he did it a second time.
+        assert past(config, store) == [] and len(marks(store)) == left
+        assert not retire.take(store, "plan.md", was)
+    assert retire.put(store, "plan.md", was) and past(config, store) == ["plan.md"]
+    assert retire.take(store, "plan.md", was) and not marks(store)
+
+
+def test_somebody_else_may_delete_what_is_left_first(
+    store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever takes another note back at the same moment deletes every renamed file, this one too."""
+    was, unlink = sha(store, "plan.md"), os.unlink
+    assert retire.put(store, "plan.md", was)
+
+    def second(path: Any, **how: Any) -> None:
+        unlink(path, **how)
+        unlink(path, **how)
+
+    monkeypatch.setattr(os, "unlink", second)
+    assert retire.take(store, "plan.md", was) and not marks(store)
+
+
 def test_only_its_own_empty_file_is_ever_removed(store: stores.Store) -> None:
     was = sha(store, "plan.md")
     retire.put(store, "plan.md", was)
     (mark,) = marks(store)
+    others = [mark.with_name("empty"), mark.with_name(f"{mark.name}.{'0' * 16}")]
+    others[0].touch()
+    others[1].write_text("somebody's words\n")
+    assert retire.take(store, "plan.md", was)
+    assert sorted(marks(store)) == sorted(others)
+    retire.put(store, "plan.md", was)
     mark.write_text("somebody's words\n")
     with pytest.raises(HarnessError) as caught:
         retire.take(store, "plan.md", was)
@@ -123,11 +200,12 @@ def test_something_else_in_place_of_the_corner_is_left_alone(
 
 @pytest.mark.parametrize("given", ["plan", "plan.md", "./plan.md", "{folder}/plan.md"])
 def test_a_note_is_named_by_its_path_or_its_file_name(
-    store: stores.Store, given: str
+    config: paths.HarnessPaths, store: stores.Store, given: str
 ) -> None:
-    rel, file = retire.inside(store, given.format(folder=store.folder))
+    rel, file = retire.inside(config, store, given.format(folder=store.folder))
     assert rel == "plan.md" and file.sha == sha(store, "plan.md")
-    assert retire.stands(store, rel, file.sha) and not retire.stands(store, rel, "x")
+    assert retire.stands(config, store, rel, file.sha)
+    assert not retire.stands(config, store, rel, "x")
 
 
 @pytest.mark.parametrize(
@@ -144,12 +222,12 @@ def test_a_note_is_named_by_its_path_or_its_file_name(
     ],
 )
 def test_what_is_not_a_plain_note_in_the_store_is_not_found(
-    store: stores.Store, given: str, reason: str
+    config: paths.HarnessPaths, store: stores.Store, given: str, reason: str
 ) -> None:
     (store.folder / "linked.md").symlink_to(store.folder / "plan.md")
     (store.folder / "folder.md").mkdir()
     with pytest.raises(HarnessError) as caught:
-        retire.inside(store, given)
+        retire.inside(config, store, given)
     assert caught.value.code == "memory_note_not_found"
     assert caught.value.detail["reason"] == reason
 

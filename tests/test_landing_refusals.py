@@ -3,11 +3,12 @@
 Every command that a refusal names is run here as it is printed.
 """
 
+import ast
 import json
 import os
 import shlex
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_core import land, parity, paths, radar
+from harness_core import land, parity, paths, radar, work
 from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -298,6 +299,117 @@ def test_a_preview_in_a_partial_clone_fetches_nothing_and_names_what_does(
     assert asks(clone, "origin/topic", "--apply", status=0)["applied"]
 
 
+@pytest.mark.parametrize("ours", [True, False], ids=["in it", "beside it"])
+def test_an_item_with_a_link_makes_no_preview_ask_the_remote(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asks: Asks,
+    ours: bool,
+) -> None:
+    """The close reads where a link leads, in another place than the landing itself."""
+    git(root, "config", "uploadpack.allowFilter", "true")
+    if not ours:
+        # The item's file is on the root already, and the landing brings another one.
+        (root / "link").symlink_to("a.py")
+        git(root, "add", "link")
+        git(root, "commit", "-qm", "link")
+    git(root, "checkout", "-q", "topic")
+    if ours:
+        (root / "link").symlink_to("a.py")
+        git(root, "add", "link")
+        git(root, "commit", "-qm", "link")
+    git(root, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    git(root, "clone", "-q", "-n", "--filter=blob:none", f"file://{root}", str(clone))
+    named(clone)
+    item = work.start_work(
+        cfg, clone, ACTOR, title="Link", offline=True, raw_files=["link"]
+    )["item"]["id"]
+    trace = tmp_path / "trace"
+
+    def absent() -> set[str]:
+        listed = git(clone, "rev-list", "--objects", "--missing=print", "origin/topic")
+        return {line for line in listed.splitlines() if line.startswith("?")}
+
+    before = absent()
+    assert before
+    # Every Git process writes down what it was started for, also one started by Git.
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    for more in ((), ("--apply", "--keep")):
+        said = asks(clone, "origin/topic", "--work", item, *more)
+        assert "is not here" in said["reasons"][0], said
+        assert "fetch --refetch --no-filter origin topic" in said["reasons"][0]
+    started = [
+        json.loads(line)["argv"]
+        for line in trace.read_text().splitlines()
+        if '"event":"start"' in line
+    ]
+    assert len(started) > 10
+    assert not [argv for argv in started if {"fetch", "fetch-pack"} & set(argv)]
+    monkeypatch.delenv("GIT_TRACE2_EVENT")
+    assert absent() == before
+
+
+STARTS = {"run", "Popen", "call", "check_call", "check_output", "getoutput"}
+
+
+def test_no_question_to_git_is_asked_without_the_offline_environment() -> None:
+    """One that forgets it fetches in a partial clone, from wherever it is called."""
+    core = Path(land.__file__).parent
+    asked = 0
+    forgotten: list[str] = []
+    for path in sorted(core.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            module, _, starts = ast.unparse(node.func).partition(".")
+            if module != "subprocess" or starts not in STARTS:
+                continue
+            command = ast.unparse(node.args[0])
+            if command.startswith(("['git'", "[executable")):
+                asked += 1
+                if not any(word.arg == "env" for word in node.keywords):
+                    forgotten.append(f"{path.relative_to(core)}:{node.lineno}")
+    assert asked > 20 and not forgotten
+
+
+def test_every_comparison_says_what_it_does_with_submodules() -> None:
+    """Without it a setting of the clone decides what a gate gets to see."""
+    core = Path(land.__file__).parent
+    compares = {"diff", "diff-tree", "diff-index", "diff-files", "--porcelain=v1"}
+    asks = ("run", "Popen", "read", "git", "_git", "_run_git")
+
+    def words(node: ast.AST) -> Iterator[str]:
+        """What is written in this call itself, and not in one that is inside it."""
+        for part in ast.iter_child_nodes(node):
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                yield part.value
+            elif isinstance(part, ast.Name) and part.id in ("_RAW", "_EVERY"):
+                yield part.id
+            elif not isinstance(part, ast.Call):
+                yield from words(part)
+
+    asked = 0
+    silent: list[str] = []
+    for path in sorted(core.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            name = ast.unparse(node.func).rpartition(".")[2]
+            said = set(words(node))
+            if name not in asks or not compares & said or "worktree" in said:
+                continue
+            asked += 1
+            if not any(
+                x in ("_RAW", "_EVERY") or "ignore-submodules" in x for x in said
+            ):
+                silent.append(f"{path.relative_to(core)}:{node.lineno}")
+    assert asked > 10 and not silent
+
+
 def test_content_that_is_lost_stops_a_landing_and_is_no_secret(
     root: Path, asks: Asks
 ) -> None:
@@ -314,6 +426,26 @@ def test_content_that_is_lost_stops_a_landing_and_is_no_secret(
     assert lost.parent.name + lost.name in looked.stdout + looked.stderr
     aside.rename(lost)
     assert asks(root, "topic", "--apply", "--keep", status=0)["applied"]
+
+
+def test_a_check_that_lacks_a_file_beside_the_landing_names_it(
+    root: Path, asks: Asks
+) -> None:
+    commit(root, "page.ts", 'fetch("/users")')
+    lost = loose(root, git(root, "rev-parse", "main:page.ts"))
+    aside = root.parent / "aside"
+    lost.rename(aside)
+    said = asks(root, "topic", "--check-callers", "--apply", "--keep")
+    assert (said["code"], said["reasons"]) == (
+        "git_object_missing",
+        [
+            f"The content of 'page.ts' in {root.name} is not here, so not every check"
+            f" could be made. Nothing was changed. `git -C {root} fsck"
+            " --connectivity-only` names what is missing."
+        ],
+    )
+    aside.rename(lost)
+    assert asks(root, "topic", "--check-callers", "--apply", "--keep", status=0)["ok"]
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["as left", "edited since"])

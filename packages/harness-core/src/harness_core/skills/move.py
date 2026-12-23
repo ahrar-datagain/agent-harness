@@ -1,24 +1,20 @@
-"""Move a placement from a checkout to the installed release, with an exact way back until it is closed.
+"""Give the place of a skill that comes from elsewhere to the installed release.
 
-The move runs the ordinary placement transaction up to its one exchange and
-stops there. The object it displaced stays parked where the transaction put it,
-so going back is the same exchange in the other direction and closing is the
-transaction's own ending. There is no journal of its own: the receipt in the
-release folder and the untouched receipt in the checkout folder say where every
-placement stands (`placements.phase`).
+It is an ordinary installation (`placing`): one exchange, and what stood there is
+kept and listed. Afterwards nothing is open, to be closed or to be gone on with.
+The way back is in the list of kept objects, for as long as a person keeps it.
 
 Only what a receipt names is moved. A copy's receipt proves the very folder. A
 link's receipt holds its text, owner and inode number, which an equal link made
 later can have too, so a link is moved only when the run says that such links
 are the harness's own (``accept_links``). Everything else is reported and left.
 A placement keeps its kind: a link stays a link and a copy stays a copy,
-whatever kind the listed home asks for. The move changes where it comes from and
-nothing else.
+whatever kind the listed home asks for. The checkout's receipt stays as it is: it
+names the kept object, and says so again if that comes back.
 
 What no receipt names is somebody's own, and a person decides about it: with
-``take``, for one named skill in one named home. It is the same single exchange,
-with the same way back. What stood there is kept whole, and the placement gets
-the kind its agent needs.
+``take``, for one named skill in one named home. It is the same exchange, and the
+placement gets the kind its agent needs.
 
 Where things are and where links lead is read from the listing alone
 (`placements.inventory`): the move acts in the folders the listing proved, and
@@ -26,9 +22,8 @@ what a run did is what the listing after it shows.
 """
 
 import os
-import stat
 from collections.abc import Callable, Collection, Generator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -37,108 +32,49 @@ from harness_core import files
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 
-from . import bundle, install, ownership, placements, presence, tree
-from .ownership import Destination, Identity, Receipt, identify
-from .placements import EQUAL, Match, Phase, Placement, Record, standing
+from . import bundle, manifest, ownership, placements, placing, presence, swap
+from .ownership import Destination, Identity, identify
+from .placements import EQUAL, Placement, standing
 from .report import Home
 from .snapshot import Visit
 
 LOCK = "move.lock"
-# Files beside the release's own that are named one by one for a folder somebody wants to give up.
-EXTRA_NAMED = 200
 # How long a run waits for another move or repair before it gives up, having changed nothing.
 LOCK_WAIT_S = 5.0
 
-type Direction = Literal["move", "undo", "close"]
-type Action = Literal[
-    "moved",
-    "undone",
-    # A move whose placement was replaced: its record goes, and what is there stays.
-    "given_up",
-    "closed",
-    "none",
-    "refused",
-    "failed",
-    "would_move",
-    "would_undo",
-    "would_give_up",
-    "would_close",
-]
-
-
-@dataclass(frozen=True)
-class Found:
-    """What stands where a person wants the release's skill, so that nobody replaces it unseen."""
-
-    kind: Literal["link", "folder"]
-    # Where a link leads, as the listing proved it. None where it was not opened.
-    leads: Path | None = None
-    # Its files against the release's: other text, only there, only in the release.
-    changed: tuple[str, ...] = ()
-    extra: tuple[str, ...] = ()
-    missing: tuple[str, ...] = ()
-    # Why its files could not be told one by one, or None.
-    reason: str | None = None
-
-    @property
-    def same(self) -> bool:
-        return self.reason is None and not (self.changed or self.extra or self.missing)
-
-    def to_dict(
-        self, show: Callable[[Path], str], label: Callable[[str], str]
-    ) -> dict[str, object]:
-        return {
-            "kind": self.kind,
-            "leads": show(self.leads) if self.leads else None,
-            "same": self.same,
-            "changed": [label(name) for name in self.changed],
-            "extra": [label(name) for name in self.extra],
-            "missing": [label(name) for name in self.missing],
-            "reason": self.reason,
-        }
+# ended   an installation that was interrupted there, and nothing else was to be done
+type Action = Literal["moved", "would_move", "ended", "refused", "failed"]
 
 
 @dataclass(frozen=True)
 class Step:
-    """What happened to one placement. ``before`` is where it stood when the run reached it."""
+    """What happened to one placement. ``row`` is what the listing before the run saw there."""
 
-    home: int
-    skill: str
-    before: Phase
+    row: Placement
     action: Action
     reason: str | None = None
-    receipt_key: str | None = None
-    # How what stood there compared with the installed release, as the listing before the run saw it.
-    match: Match | None = None
-    match_reason: str | None = None
-    # True where ``reason`` is about the receipt of the checkout placement.
-    of_checkout: bool = False
-    # What stood there, for a placement somebody asked to take, and what stands
-    # there where a move is closed on files that are not the release's.
-    found: Found | None = None
-    # Where the folder is that this step took out of its place or that a close leaves behind.
-    backup: Path | None = None
-    # The file that is not there, for a link that would lead to nothing if it came back.
-    lost: Path | None = None
+    # A person's word stood in for a receipt.
+    taken: bool = False
+    # Where what stood there is kept now.
+    kept: Path | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "home": self.home,
-            "skill": self.skill,
-            "before": self.before,
+            "home": self.row.home,
+            "skill": self.row.skill,
             "action": self.action,
             "reason": self.reason,
-            "bundle": self.match,
-            "bundle_reason": self.match_reason,
+            "taken": self.taken,
+            "bundle": self.row.match,
+            "bundle_reason": self.row.reason,
         }
 
 
 @dataclass(frozen=True)
 class Outcome:
-    direction: Direction
     steps: tuple[Step, ...]
-    # The homes as they are after the run, for the count of placements still open.
-    after: placements.Inventory
+    # The release that was installed when the run was alone.
+    reference: bundle.Reference
     # Homes in which nothing could be looked at, with the reason. None for one that is not there.
     unread: tuple[tuple[int, str | None], ...] = ()
 
@@ -178,444 +114,124 @@ def door(
         yield installed()
 
 
-# How the move of a placement that was replaced meanwhile can end. "back": the
-# place is empty and what the move displaced returns to it. "drop": it displaced
-# nothing, or that is back or gone, so its record goes and what is there stays.
-# "blocked": what it displaced is kept, and something else stands where that
-# belongs. "ending": its close had begun, so only the close can go on.
-type Out = Literal["back", "drop", "blocked", "ending"]
-
-
-@dataclass(frozen=True)
-class _Facts:
-    """What decides about one placement, read from the listing and again under its locks."""
-
-    now: Phase
-    present: bool
-    # What the checkout receipt and the release receipt say about the object in the home.
-    record: Record
-    release_record: Record
-    # A stopped move belongs to the release installed now.
-    current: bool
-    out: Out | None
-    # Why what stands there could not be kept for a way back, so nobody can take it here.
-    odd: str | None
-    # The file an agent could not read if what a move displaced came back now.
-    lost: Path | None = None
-
-    @property
-    def writer(self) -> placements.Writer:
-        return placements.whose(
-            self.now, self.present, self.record, self.release_record
-        )
-
-    @classmethod
-    def of(
-        cls,
-        dest: Destination,
-        obj: Identity | None,
-        old: Receipt | None,
-        new: Receipt | None,
-        pin: str | None,
-    ) -> _Facts:
-        now = placements.phase(obj, old, new)
-        return cls(
-            now,
-            obj is not None,
-            standing(old, None, obj),
-            standing(new, None, obj),
-            new is not None and new.release_id == pin,
-            _way_out(dest, obj is not None, new) if now == "conflict" else None,
-            None
-            if obj is None
-            else "skill_take_type"
-            if obj.mode not in ("link", "copy")
-            else "skill_take_owner"
-            if obj.owner_uid not in (0, os.geteuid())
-            else None,
-            _lost(dest, new) if now == "open" else None,
-        )
-
-    @classmethod
-    def listed(cls, dest: Destination, row: Placement, pin: str | None) -> _Facts:
-        new = row.release_receipt
-        present = row.kind != "missing"
-        return cls(
-            row.move,
-            present,
-            row.record,
-            row.release_record,
-            new is not None and new.release_id == pin,
-            _way_out(dest, present, new) if row.move == "conflict" else None,
-            "skill_take_type" if row.kind == "other" else None,
-            _lost(dest, new) if row.move == "open" else None,
-        )
-
-
-def _way_out(dest: Destination, present: bool, new: Receipt | None) -> Out:
-    if new is None or new.pending is None:
-        raise HarnessError("skill_pending_conflict")
-    if new.pending.quarantine is not None:
-        return "ending"
-    if install.kept(dest, new) != "displaced":
-        return "drop"
-    return "blocked" if present else "back"
-
-
-def _lost(dest: Destination, new: Receipt | None) -> Path | None:
-    """The skill's entry file, where the link that an undo would put back does not lead to one.
-
-    The system is asked from the folder the link would stand in, so a relative
-    text counts from there. None for a folder: it holds its files itself.
-    """
-    old = new.pending.old if new is not None and new.pending is not None else None
-    if old is None or old.target is None:
-        return None
-    entry = Path(old.target) / "SKILL.md"
-    with tree.directory(dest.path.parent) as parent:
-        try:
-            fd = os.open(entry, os.O_RDONLY | os.O_NONBLOCK, dir_fd=parent)
-        except OSError:
-            return dest.path.parent / entry
-        try:
-            return (
-                None if stat.S_ISREG(os.fstat(fd).st_mode) else dest.path.parent / entry
-            )
-        finally:
-            os.close(fd)
-
-
-def _decide(
-    direction: Direction, facts: _Facts, *, accept_links: bool, take: bool
-) -> tuple[bool, str | None] | None:
-    """Whether to act on a placement, or why not. None: it is no business of this run."""
-    now = facts.now
-    if direction == "move":
-        if now in ("open", "closing", "leftover"):
-            return False, None
-        if now == "stopped":
-            return (
-                (True, None) if facts.current else (False, "skill_generation_conflict")
-            )
-        if now != "none":
-            return False, f"skill_move_{now}"
-        if facts.writer == "repair":
-            # Nothing to move. One that was interrupted is a repair's to finish.
-            interrupted = facts.release_record == "pending"
-            return (False, "skill_pending") if interrupted else None
-        if facts.writer == "nobody":
-            return False, "skill_receipt_invalid"
-        if facts.writer == "move":
-            proven = facts.record == "current" or accept_links or take
-            return (True, None) if proven else (False, "skill_move_link")
-        if facts.odd is not None:
-            return False, facts.odd
-        return (True, None) if take else (False, "skill_move_unproven")
-    if now == "none":
-        return None
-    if direction == "undo":
-        if facts.lost is not None:
-            return False, "skill_undo_unreadable"
-        if now in ("stopped", "open", "undoing") or facts.out in ("back", "drop"):
-            return True, None
-        return (
-            False,
-            "skill_move_blocked" if facts.out == "blocked" else "skill_move_closed",
-        )
-    if now in ("open", "closing", "leftover") or facts.out == "ending":
-        return True, None
-    return False, f"skill_move_{now}"
+@contextmanager
+def _held(old: Destination, new: Destination) -> Generator[None]:
+    """Both destination locks. An older build repairs under the first, a current one under the second."""
+    with ExitStack() as stack:
+        with ownership.receipt_folder(old.private) as fd:
+            recorded = fd is not None
+        if recorded:
+            stack.enter_context(files.exclusive_lock(old.private / "install.lock"))
+        with ownership.receipt_folder(new.private):
+            files.ensure_private_dir(new.private, base=new.state)
+        stack.enter_context(files.exclusive_lock(new.private / "install.lock"))
+        yield
 
 
 class _Run:
     def __init__(
         self,
-        folders: Collection[Path],
         state: Path,
         records: Path,
         store: bundle.Store,
         reference: bundle.Reference,
+        discovery: set[Path],
         clock: Clock,
+        *,
         accept_links: bool,
         take: str | None,
+        write: bool,
     ) -> None:
+        if reference.manifest is None or reference.release_id is None:
+            raise HarnessError(reference.reason or "skill_source_invalid")
         self.state = state
         self.records = records
-        self.store = store
-        self.reference = reference
+        self.spec = reference.manifest
+        self.root = store.root(reference.release_id)
+        self.discovery = discovery
         self.clock = clock
         self.accept_links = accept_links
         # The kind a taken placement gets: the one its agent needs. None where nothing is taken.
         self.take = take
-        self.pin = reference.release_id if reference.manifest else None
-        self.discovery = set(folders)
+        self.write = write
         self.visit = Visit(clock=clock)
-        self.sealed = self.seal(self.pin) if self.pin else ()
+        # The bundle was proven in full before this run.
+        self.seal = manifest.Seal(self.root)
 
-    @contextmanager
-    def held(self, old: Destination, new: Destination) -> Generator[None]:
-        """Both destination locks. An older build repairs under the first, a current one under the second."""
-        with ExitStack() as stack:
-            with ownership.receipt_folder(old.private) as fd:
-                recorded = fd is not None
-            if recorded:
-                stack.enter_context(files.exclusive_lock(old.private / "install.lock"))
-            with ownership.receipt_folder(new.private):
-                files.ensure_private_dir(new.private, base=new.state)
-            stack.enter_context(files.exclusive_lock(new.private / "install.lock"))
-            yield
+    def refuses(
+        self,
+        path: Path,
+        obj: Identity,
+        writer: placements.Writer,
+        record: placements.Record,
+    ) -> str | None:
+        """Why this placement stays as it is, or None."""
+        if writer == "nobody":
+            return "skill_receipt_invalid"
+        if path.name not in self.spec.skills:
+            # Said before anything about its record: no option could move it.
+            return "skill_not_shipped"
+        if writer == "move" and not (
+            record == "current" or self.accept_links or self.take
+        ):
+            return "skill_move_link"
+        if obj.mode not in ("link", "copy"):
+            return "skill_take_type"
+        if obj.owner_uid not in (0, os.geteuid()):
+            return "skill_take_owner"
+        if swap.closed(path):
+            return "skill_folder_closed"
+        return "skill_move_unproven" if writer == "person" and not self.take else None
 
-    def seal(self, release_id: str) -> tuple[int, ...]:
-        """Which file the bundle's manifest is, looked at in a folder reached without a link."""
-        with tree.directory(self.store.root(release_id) / "skills", owned=True) as fd:
-            return tree.key(os.stat("manifest.json", dir_fd=fd, follow_symlinks=False))
-
-    def still(self) -> None:
-        """Before an exchange: the proven manifest is still the very file it was.
-
-        The bundle was proven in full before this run, and each transaction
-        checks its own skill's files by digest against that proof. This adds
-        only that the manifest was not replaced meanwhile: one look at the
-        file, whatever the number of skills in the release.
-        """
-        try:
-            same = self.pin is not None and self.seal(self.pin) == self.sealed
-        except OSError, HarnessError:
-            same = False
-        if not same:
-            raise HarnessError("skill_source_changed")
-
-    def act(self, direction: Direction, row: Placement, folder: Path) -> Step | None:
-        """One placement, under its locks, decided again from what is there now."""
-        name, path = row.skill, folder / row.skill
-        old_dest = Destination(path, self.state, path, None, "link")
-        new_dest = Destination(path, self.records, path, None, "link")
-        with self.held(old_dest, new_dest):
-            old, new = old_dest.read({}), new_dest.read({})
+    def one(self, row: Placement, path: Path) -> Step | None:
+        """One placement, decided from what is there now, under its locks if it may be changed."""
+        old = Destination(path, self.state, path, None, "link")
+        new = Destination(path, self.records, path, None, "link")
+        with _held(old, new) if self.write else nullcontext():
+            held, ended = new.read({}), None
+            if held is not None and held.pending is not None:
+                if not self.write:
+                    return Step(row, "refused", "skill_pending")
+                ended = placing.settle(new, held, self.clock)
+                held = new.read({})
             obj = identify(path)
-            facts = _Facts.of(new_dest, obj, old, new, self.pin)
-            decision = _decide(
-                direction,
-                facts,
-                accept_links=self.accept_links,
-                take=self.take is not None,
+            record = standing(old.read({}), None, obj)
+            writer = placements.whose(
+                obj is not None, record, standing(held, None, obj)
             )
-            if decision is None:
-                return None
-            go, reason = decision
-            if not go:
-                step = _step(row, "refused" if reason else "none", reason, facts.now)
-                return replace(step, lost=_named(reason, facts))
-            if direction == "move":
-                found = self.about(row, folder, obj) if self.taken(facts) else None
-                self.forward(new_dest, obj, new, name, taken=found is not None)
-                return replace(_step(row, "moved", None, facts.now), found=found)
-            if new is None:
-                raise HarnessError("skill_pending_conflict")
-            found = None
-            if direction == "undo":
-                backup = install.revert(new_dest, new)
-            else:
-                found = self.edited(row, folder)
-                backup = self.finish(old_dest, new_dest, obj, old, new)
-            step = _step(row, _ends(direction, facts), None, facts.now)
-            return replace(step, found=found, backup=backup)
-
-    def taken(self, facts: _Facts) -> bool:
-        """True where a person's word stands in for a receipt."""
-        return (
-            self.take is not None and facts.now == "none" and facts.record not in EQUAL
-        )
-
-    def edited(self, row: Placement, folder: Path) -> Found | None:
-        """What a folder holds beside the installed release's files, for one that a close leaves in its place."""
-        spec = self.reference.manifest
-        if spec is None or row.skill not in spec.skills:
-            return None
-        if row.text is not None or row.match != "differs":
-            return None
-        found = self.about(row, folder, None)
-        return None if found.same else found
-
-    def about(self, row: Placement, folder: Path, obj: Identity | None) -> Found:
-        """What stands there, file by file against the release. Reads only.
-
-        A link is followed no further than the listing proved it. ``obj`` is the
-        object under the locks, and the folder read has to be it.
-        """
-        kind: Literal["link", "folder"] = "folder" if row.text is None else "link"
-        base = folder / row.skill
-        if row.text is not None:
-            if row.resolves_to is None or row.match not in ("match", "differs"):
-                return Found(kind, reason=row.reason or "skill_target_foreign")
-            base = row.resolves_to
-        leads = base if kind == "link" else None
-        assert self.reference.manifest is not None
-        rows = {
-            entry.path: entry for entry in self.reference.manifest.skills[row.skill]
-        }
-        limit = tree.allowance(rows) + EXTRA_NAMED
-        changed: list[str] = []
-        try:
-            with tree.directory(base, owned=True) as at:
-                info = os.fstat(at)
-                if (
-                    kind == "folder"
-                    and obj is not None
-                    and (info.st_dev, info.st_ino) != (obj.dev, obj.ino)
-                ):
-                    raise HarnessError("skill_identity_changed")
-                there = tree.inventory(base, limit=limit, at=at)
-                for path, entry in rows.items():
-                    seen = there.get(path)
-                    if seen is not None and (
-                        seen.st_size != entry.bytes
-                        or tree.read(Path(path), seen, digest=True, at=at).hex()
-                        != entry.sha256
-                    ):
-                        changed.append(path)
-        except HarnessError as failure:
-            if failure.code == "skill_identity_changed":
-                raise
-            return Found(kind, leads, reason=failure.code)
-        except OSError:
-            return Found(kind, leads, reason="skill_tree_unreadable")
-        return Found(
-            kind,
-            leads,
-            tuple(changed),
-            tuple(path for path in there if path not in rows),
-            tuple(path for path in rows if path not in there),
-        )
-
-    def forward(
-        self,
-        dest: Destination,
-        obj: Identity | None,
-        new: Receipt | None,
-        name: str,
-        *,
-        taken: bool,
-    ) -> None:
-        """The one exchange, and nothing after it: what it displaced stays parked.
-
-        Every placement goes through it, a copy that holds the release's files
-        already as well. Then the record and the folder say the same to every
-        build that reads them: the folder a checkout's record names is not in
-        its place while the move is open.
-        """
-        spec = self.reference.manifest
-        if spec is None or obj is None:
-            raise HarnessError("skill_source_invalid")
-        if name not in spec.skills:
-            raise HarnessError("skill_not_shipped")
-        # A settled release receipt here names an object that is gone. It says
-        # nothing about this one, and a way back must not restore it.
-        prepared = new if new is not None and new.pending is not None else None
-        # The kind the placement has, the kind its prepared receipt already
-        # names, or for a taken one the kind its agent needs.
-        mode = prepared.identity.mode if prepared is not None else obj.mode
-        if taken and self.take is not None:
-            mode = self.take
-        source = self.store.root(spec.release_id) / "skills" / name
-        install.install(
-            replace(dest, mode=mode, source=source),
-            obj,
-            prepared,
-            spec,
-            self.visit,
-            self.clock,
-            self.still,
-            self.discovery,
-            settle=False,
-        )
-
-    def finish(
-        self,
-        old_dest: Destination,
-        dest: Destination,
-        obj: Identity | None,
-        old: Receipt | None,
-        new: Receipt,
-    ) -> Path | None:
-        """End a move for good. Returns where the folder it replaced is kept, if it replaced one.
-
-        It asks nothing about what the placement holds by now, and needs no
-        bundle. Somebody can have written in the folder since, and that is
-        judged afterwards, like the text of any settled placement.
-        """
-        backup = None
-        if new.pending is not None and obj != new.identity:
-            # Its place was taken after the close had begun. What is there stays.
-            backup = install.give_up(dest, new)
-        elif new.pending is not None:
-            backup = install.finish(dest, new)
-        if old is not None:
-            # The way back ends here. The folder, its lock and any backup stay.
-            old_dest.forget()
-        return backup
+            if obj is None or writer == "repair":
+                return Step(row, "ended", kept=ended.kept) if ended else None
+            taken = writer == "person"
+            why = self.refuses(path, obj, writer, record)
+            if why is not None:
+                return Step(row, "refused", why, kept=ended.kept if ended else None)
+            if not self.write:
+                return Step(row, "would_move", taken=taken)
+            mode = self.take if taken and self.take else obj.mode
+            # A release receipt that is there names an object that is gone, and says nothing about this one.
+            kept = placing.place(
+                replace(new, mode=mode, source=self.root / "skills" / path.name),
+                obj,
+                None,
+                self.spec,
+                self.visit,
+                self.clock,
+                self.seal.still,
+                self.discovery,
+                "take" if taken else "move",
+            )
+            return Step(row, "moved", taken=taken, kept=kept)
 
 
-def _ends(direction: Direction, facts: _Facts) -> Action:
-    """What an undo or a close comes to for this placement."""
-    if facts.out in ("drop", "ending"):
-        return "given_up"
-    return "undone" if direction == "undo" else "closed"
-
-
-_WOULD: dict[Action, Action] = {
-    "undone": "would_undo",
-    "given_up": "would_give_up",
-    "closed": "would_close",
-}
-
-
-def _step(
-    row: Placement,
-    action: Action,
-    reason: str | None = None,
-    before: Phase | None = None,
-) -> Step:
-    return Step(
-        row.home,
-        row.skill,
-        before or row.move,
-        action,
-        reason,
-        row.key,
-        row.match,
-        row.reason,
+def _shows(row: Placement | None, pin: str) -> bool:
+    """True if the listing after a run shows the release's skill in the place, and its record."""
+    return (
+        row is not None
+        and row.match == "match"
+        and row.release_record in EQUAL
+        and row.release_receipt is not None
+        and row.release_receipt.release_id == pin
     )
-
-
-def _named(reason: str | None, facts: _Facts) -> Path | None:
-    return facts.lost if reason == "skill_undo_unreadable" else None
-
-
-def _code(failure: OSError | HarnessError) -> str:
-    return failure.code if isinstance(failure, HarnessError) else "skill_io_error"
-
-
-def _shows(step: Step, row: Placement | None, pin: str | None) -> bool:
-    """True if the listing after a run shows what the step says it did."""
-    if step.action in ("none", "refused", "failed"):
-        # It says for itself what it left undone.
-        return True
-    if row is None:
-        return False
-    if step.action == "given_up":
-        # What stands in the place is somebody else's matter, or nothing at all.
-        return row.move == "none"
-    if row.kind == "missing":
-        return False
-    if step.action == "moved":
-        named = row.release_receipt.release_id if row.release_receipt else None
-        return row.move == "open" and row.match == "match" and named == pin
-    if step.action == "closed":
-        return row.move == "none" and row.release_record in EQUAL
-    if step.action == "undone":
-        return row.move == "none"
-    return True
 
 
 def run(
@@ -625,7 +241,6 @@ def run(
     release_state_dir: Path,
     store: bundle.Store,
     installed: Callable[[], bundle.Reference],
-    direction: Direction,
     names: Collection[str] | None = None,
     accept_links: bool = False,
     take: bool = False,
@@ -633,24 +248,22 @@ def run(
     agents: Collection[Path] = (),
     clock: Clock = SYSTEM,
 ) -> Outcome:
-    """Move, undo or close every selected placement in the given homes.
+    """Move every selected placement in the given homes to the installed release.
 
     ``installed`` says which release is installed. It is asked once the run is
-    alone, through the `door`. Each placement is one transaction under its own
-    locks, so a run that stops anywhere leaves every placement in a state the
-    next run continues from.
-    Without ``write`` nothing is locked, created or changed.
+    alone, through the `door`. Each placement is one installation under its own
+    locks, so a run that stops anywhere leaves every placement whole, and typing
+    the same again does the rest. Without ``write`` nothing is locked, created or
+    changed.
 
     ``take`` is for one named skill in one home, and for nothing wider.
     ``agents`` names every folder an agent reads skills from, chosen or not:
     nothing is staged or kept in one of them.
     """
-    if take and (
-        direction != "move" or len(homes) != 1 or names is None or len(names) != 1
-    ):
+    if take and (len(homes) != 1 or names is None or len(names) != 1):
         raise HarnessError("skill_take_unchosen")
     state, records = state_dir.absolute(), release_state_dir.absolute()
-    presence.separate(homes, (store.releases, state, records))
+    presence.separate(homes, (store.releases, state, records), agents)
     for folder in (state, records):
         # Before anything is made there: the writers' rule, that no link leads to the records.
         try:
@@ -662,9 +275,7 @@ def run(
 
     steps: list[Step] = []
     with door(records, installed, write=write) as reference:
-        if direction == "move" and reference.manifest is None:
-            raise HarnessError(reference.reason or "skill_source_invalid")
-        if direction == "move" and write:
+        if reference.manifest is not None and write:
             reference = bundle.closed(reference)
 
         def listed() -> placements.Inventory:
@@ -677,10 +288,9 @@ def run(
             )
 
         seen = listed()
-        for reason in (seen.records_reason, seen.release_records_reason):
-            if reason is not None:
-                # Without every record nobody can say what is the harness's own.
-                raise HarnessError("skill_records_unreadable")
+        if seen.records_reason or seen.release_records_reason:
+            # Without every record nobody can say what is the harness's own.
+            raise HarnessError("skill_records_unreadable")
         folders = {
             index: view.folder
             for index, view in enumerate(seen.homes)
@@ -692,83 +302,50 @@ def run(
             if view.folder is None
         )
         work = _Run(
-            {*folders.values(), *agents},
             state,
             records,
             store,
             reference,
+            {*folders.values(), *agents},
             clock,
-            accept_links,
-            homes[0].mode if take else None,
+            accept_links=accept_links,
+            take=homes[0].mode if take else None,
+            write=write,
         )
-        shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
         for row in seen.placements:
             if names is not None and row.skill not in names:
                 continue
-            # Whether it is in a move, or whose it is, cannot be told. Nothing is assumed.
-            if row.release_reason is not None:
-                steps.append(_step(row, "refused", row.release_reason))
+            if row.release_reason is not None or row.writer == "nobody":
+                # Whose it is cannot be told. Nothing is assumed.
+                step = Step(row, "refused", row.release_reason or row.record_reason)
+                steps.append(step)
                 continue
-            if direction == "move" and row.writer == "nobody":
-                step = _step(row, "refused", row.record_reason)
-                steps.append(replace(step, of_checkout=True))
+            if row.writer == "repair" and row.release_record != "pending":
                 continue
-            path = folders[row.home] / row.skill
-            dest = Destination(path, records, path, None, "link")
             try:
-                facts = _Facts.listed(dest, row, work.pin)
+                step = work.one(row, folders[row.home] / row.skill)
             except (OSError, HarnessError) as failure:
-                steps.append(_step(row, "failed", _code(failure)))
-                continue
-            decision = _decide(direction, facts, accept_links=accept_links, take=take)
-            if decision is None:
-                continue
-            go, reason = decision
-            if (
-                direction == "move"
-                and (go or facts.now == "none")
-                and row.skill not in shipped
-            ):
-                # Said before anything about its record: no option could move it.
-                steps.append(_step(row, "refused", "skill_not_shipped"))
-            elif not go:
-                step = _step(row, "refused" if reason else "none", reason)
-                steps.append(replace(step, lost=_named(reason, facts)))
-            elif not write:
-                # What a person would give up, or what a close would leave behind.
-                found = (
-                    work.about(row, folders[row.home], None)
-                    if direction == "move" and work.taken(facts)
-                    else work.edited(row, folders[row.home])
-                    if direction == "close"
-                    else None
+                step = Step(
+                    row,
+                    "failed",
+                    failure.code
+                    if isinstance(failure, HarnessError)
+                    else "skill_io_error",
+                    kept=failure.kept
+                    if isinstance(failure, placing.Unexpected)
+                    else None,
                 )
-                would: Action = (
-                    "would_move"
-                    if direction == "move"
-                    else _WOULD[_ends(direction, facts)]
-                )
-                steps.append(replace(_step(row, would), found=found))
-            else:
-                try:
-                    step = work.act(direction, row, folders[row.home])
-                except (OSError, HarnessError) as failure:
-                    kept = (
-                        failure.kept if isinstance(failure, install.PutBack) else None
-                    )
-                    step = replace(_step(row, "failed", _code(failure)), backup=kept)
-                if step is not None:
-                    steps.append(step)
-        done = ("moved", "undone", "given_up", "closed", "failed")
-        if any(step.action in done for step in steps):
-            after = listed()
-            shown = {(row.home, row.skill): row for row in after.placements}
+            if step is not None:
+                steps.append(step)
+        if any(step.action == "moved" for step in steps):
+            after = {(row.home, row.skill): row for row in listed().placements}
             steps = [
-                step
-                if _shows(step, shown.get((step.home, step.skill)), work.pin)
-                else replace(step, action="failed", reason="skill_move_unverified")
+                replace(step, action="failed", reason="skill_move_unverified")
+                if step.action == "moved"
+                and not _shows(
+                    after.get((step.row.home, step.row.skill)), work.spec.release_id
+                )
+                else step
                 for step in steps
             ]
-        else:
-            after = seen
-    return Outcome(direction, tuple(steps), after, unread)
+    return Outcome(tuple(steps), reference, unread)

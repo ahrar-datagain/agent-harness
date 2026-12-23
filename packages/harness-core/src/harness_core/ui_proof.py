@@ -50,6 +50,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 from harness_core.skills import tree as file_tree
 
 _UI_EXTENSIONS: Final[tuple[str, ...]] = (
@@ -712,6 +713,7 @@ def _read_tsconfig_text(repo: Path, rel_path: str, *, ref: str = "") -> str | No
             capture_output=True,
             text=True,
             timeout=10,
+            env=offline(),
             check=False,
         )
         return proc.stdout if proc.returncode == 0 else None
@@ -1119,6 +1121,7 @@ def _route_tokens(route: str) -> set[str]:
     }
 
 
+@workspace_policy.only_shows()
 def discover_design_specs(
     workspace: Path,
     *,
@@ -5212,6 +5215,7 @@ def evaluate_walkthrough_gate(
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
     require_deployed: Collection[str] = (),
+    deployed_with_another: Collection[str] = (),
     tree_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
@@ -5227,7 +5231,8 @@ def evaluate_walkthrough_gate(
     `tree_commits` is the commit that names the tree, by repository. A walkthrough is
     refused for not showing one of them running only for the repositories in
     `require_deployed`. Where the gate accepts one, `deployment` in the answer says as a
-    fact whether it shows them all (`receipts.deployment_shown`).
+    fact whether it shows them all (`receipts.deployment_shown`), beside those that are
+    `deployed_with_another`: a submodule runs with the commit that names its own.
 
     `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree, and
     `_policy` the settings it judges by, with the addresses of the environment asked for.
@@ -5328,6 +5333,7 @@ def evaluate_walkthrough_gate(
             frontend_repo=policy.frontend_repo,
             backend_repo=policy.backend_repo,
             addresses=policy.addresses,
+            only=tree_commits.keys() - set(deployed_with_another),
         )
         deployment = {"matches": shown, "not_shown": lacking}
     return {

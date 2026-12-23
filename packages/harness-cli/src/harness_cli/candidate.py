@@ -109,12 +109,50 @@ def _render(result: dict[str, Any]) -> str:
         if result.get("accepted") == m["unit"]:
             for name, source in m["sources"].items():
                 lines.append(f"  {name} · " + " ".join(source["commits"]))
-        if m["blocked"]:
+                if source["shared"]:
+                    lines.append("    Already supplied · " + " ".join(source["shared"]))
+            if result.get("kept"):
+                lines.append("  kept from before: " + ", ".join(result["kept"]))
+        if m["start_after"]:
+            shared = ", ".join(m["start_after"])
             lines.append(
-                "  Set aside on both lines. Correct the source and accept it again."
+                f"  Shares {shared} with {m['needs']}. To start after it, run `{m['recovery'][0]}`."
             )
-    for commit, owner in result.get("reassigned", {}).items():
-        lines.append(f"  {commit} · until now with {owner}")
+        if m["blocked"]:
+            if m["recovery"]:
+                lines.append(
+                    "  Set aside on both lines. This can restore withdrawn commits and keeps any hold. "
+                    f"Run `{m['recovery'][0]}` to retry."
+                )
+            elif m["needs"]:
+                lines.append(
+                    f"  Set aside on both lines. This unit returns with {m['needs']}."
+                )
+            elif key := m["clash_repo"]:
+                lines.append(
+                    f"  Set aside on both lines. In {key} run `git rebase {result['base'][key]}` "
+                    "on the writer's branch, resolve the conflict and accept it again."
+                )
+            else:
+                lines.append(
+                    "  Set aside on both lines. Correct the source and accept it again."
+                )
+    for notice in result.get("shared", []):
+        lines.append(
+            f"  {notice['held']} · {notice['repo']} · {notice['commit']} also comes with {notice['supplier']}, which is not held."
+        )
+    if ended := result.get("ended_hold"):
+        lines.append(
+            f"Withdrawal of {ended['unit']} ended the hold by {ended['by']} · {ended['reason']}"
+        )
+    if "restored" in result:
+        lines.append("Back on Build on · " + ", ".join(result["restored"]))
+    if "resumed" in result:
+        lines.append(result["resumed"])
+    for change in result.get("transfers", []):
+        lines.append(
+            f"  {change['repo']} · {change['commit']} comes with {change['unit']} now, {change['former']} no longer supplies it."
+        )
     for label, group in checks.items():
         if label == "testing" and result["release"] == result["testing"]:
             continue
@@ -147,7 +185,7 @@ def _remedy(code: str) -> str:
         "candidate_repository_ambiguous": "Name the workspace with --workspace.",
         "candidate_repositories_changed": "A repository used by this candidate is missing.",
         "candidate_corrupt": "The stored candidate cannot be read. Inspect its work database.",
-        "candidate_version_unknown": "Use the harness version that wrote the candidate.",
+        "candidate_version_unknown": "This candidate was written by another version.",
         "candidate_base_rewritten": "The published line was rewritten. Inspect its history.",
         "land_non_linear_migrations": "Resolve the competing migration heads on the writer's branch.",
     }
@@ -230,7 +268,7 @@ def run(argv: Sequence[str]) -> int:
             "ok": False,
             "code": exc.code,
             "message": exc.said
-            if isinstance(exc, work.LocalRefusal)
+            if isinstance(exc, (work.LocalRefusal, workspace_policy.InDoubt))
             else _remedy(exc.code),
         }
         if isinstance(exc, candidate.Clash):

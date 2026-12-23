@@ -96,6 +96,53 @@ def test_an_old_and_a_new_format_edit_in_one_replacement(repo: Path) -> None:
         assert [f["line"] for f in result["format_findings"]] == [3]
 
 
+def test_the_repair_of_a_syntax_error_is_checked_as_new(repo: Path) -> None:
+    """Without the old state of this one file. The other one keeps its older findings, and nothing is unverified."""
+    loop = "def read(db, rows):\n    for row in rows:\n        db.execute(row)\n"
+    broken = _base(repo, f"import os\n\n\n{loop}\n\ndef a(:\n")
+    other = _base(repo, "b=1\n", "b.py")
+    broken.write_text(f"import os\n\n\n{loop}\n\ndef a():\n    pass\n")
+    other.write_text("b=1\nc = 2\n")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    for check in (verify.verify_changed, radar.land_check):
+        result = check(cfg, repo, actor, [broken, other])
+        assert not result["ok"] and not result["comparison_errors"], result
+        assert [(f["path"], f["rule"]) for f in result["lint_findings"]] == [("sample.py", "F401")]  # fmt: skip
+        assert [f["path"] for f in result["sensor_findings"]] == ["sample.py"]
+        assert [f["path"] for f in result["older_findings"]] == ["b.py"]
+        assert result["comparison_notes"] == ["sample.py could not be parsed before this change, so what ruff and the code sensors find in it counts as new"]  # fmt: skip
+    broken.write_text("def a():\n    pass\n")
+    for check in (verify.verify_changed, radar.land_check):
+        assert check(cfg, repo, actor, [broken, other])["ok"]
+
+
+def test_the_note_is_shown(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    broken = _base(repo, "def a(:\n")
+    broken.write_text("def a():\n    pass\n")
+    for command in ("verify-changed", "land-check"):
+        assert harness_cli.main([command, "--workspace", str(repo), str(broken)]) == 0
+        assert "[note] sample.py could not be parsed before" in capsys.readouterr().out
+
+
+def test_no_note_beside_files_that_could_be_parsed(repo: Path) -> None:
+    """A shell script is no Python, and an old state with a warning is a good one."""
+    script, good = _base(repo, "echo (\n", "a.sh"), _base(repo, 'a = "\\d"\n', "b.py")
+    script.write_text("echo hello\n")
+    good.write_text('a = "\\d"\nb = 1\n')
+    for result in _checks(repo, good):
+        assert result["ok"] and result["comparison_notes"] == []
+    cfg, actor = paths.resolve(), radar.current_actor()
+    assert radar.land_check(cfg, repo, actor, [script, good])["comparison_notes"] == []
+
+
+def test_a_file_that_still_cannot_be_parsed_stays_unverified(repo: Path) -> None:
+    broken = _base(repo, "def a(:\n")
+    broken.write_text("def b(:\n")
+    for result in _checks(repo, broken):
+        assert not result["ok"] and result["comparison_errors"]
+        assert not result["comparison_notes"]
+
+
 def test_moved_sensor_and_duplicate(repo: Path) -> None:
     block = "def read(db, rows):\n    for row in rows:\n        db.execute(row)\n"
     target = _base(repo, block)
@@ -352,3 +399,191 @@ def test_a_cut_history_is_said_and_charges_nobody_with_old_findings(
     report = check()
     assert report["ok"] and not report["comparison_errors"], report
     assert report["older_count"] == 1
+
+
+_AWKWARD = {
+    "fine.py": "a = 1\n",
+    "far_apart.py": "a=1\n" + "b = 2\n" * 20 + "c=[1,2]\n",
+    "windows.py": "a = 1\r\nb=2\r\n",
+    "no_end.py": "a = 1\nb=2",
+    "too_many_ends.py": "a = 1\n\n\n\n",
+    "only_ends.py": "\n\n",
+    "form_feed.py": "a = 1\n\f\nb=2\n",
+    "separator.py": "a = '\u2028'\nb=2\n",
+    "carriage.py": "a = 1\rb=2\r",
+    "like_a_diff.py": "a = 1\n--b\n++a\n",
+    "a b/n\u00e9.py": "a=1\n",
+    "narrow/long.py": "value = function_name(argument_one, argument_two)\n",
+    "left_out.py": "a=1\n",
+}
+
+
+def test_every_version_of_ruff_gives_the_same_formatted_text(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The formatted text of one call for all files, against the one that ruff gives for each."""
+    from harness_core import changed_findings
+
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    for name, text in _AWKWARD.items():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_bytes(text.encode())
+    (repo / "narrow/ruff.toml").write_text("line-length = 30\n")
+    (repo / "ruff.toml").write_text(
+        'force-exclude = true\nextend-exclude = ["left_out.py"]\n'
+    )
+    ruff = str(Path(sys.executable).parent / "ruff")
+    seen: dict[str, tuple[list[str], list[str]]] = {}
+    real = changed_findings._formatted  # pyright: ignore[reportPrivateUsage]
+
+    def kept(*args: Any) -> dict[str, tuple[list[str], list[str]]]:
+        seen.update(real(*args))
+        return seen
+
+    monkeypatch.setattr(changed_findings, "_formatted", kept)
+    rows = list(
+        changed_findings._format_rows(  # pyright: ignore[reportPrivateUsage]
+            repo, list(_AWKWARD), [ruff], ""
+        )
+    )
+    for name, text in _AWKWARD.items():
+        alone = subprocess.run(
+            [ruff, "format", "--stdin-filename", name, "-"],
+            cwd=repo,
+            input=text.encode(),
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+        now, then = seen.pop(name, ([text], [text]))
+        assert ("".join(now), "".join(then)) == (text, alone), name
+    assert not seen
+    lines = {row["path"]: row["line"] for _, row in rows}
+    assert lines["form_feed.py"] == 2 and lines["far_apart.py"] == 22
+    assert not {"fine.py", "left_out.py"} & {*lines}
+
+
+def _program(repo: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """Another `ruff` in front of the real one, as a machine may have it."""
+    place = repo.parent / "home/bin"
+    place.mkdir(parents=True)
+    (place / "ruff").write_text("#!/bin/sh\n" + text)
+    (place / "ruff").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{place}:{Path(sys.executable).parent}:/usr/bin:/bin")
+
+
+def test_a_ruff_that_calls_json_of_its_formatter_unstable_is_understood(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path(sys.executable).parent / "ruff"
+    # What 0.15.6 does, a version that somebody still had in December 2026.
+    old = f"""case "$*" in
+      format*--output-format*) echo "1 file already formatted"; exit 0;;
+      *) exec {real} "$@";;
+    esac
+    """
+    _program(repo, monkeypatch, old)
+    target = _base(repo, "a=1\n\nb = 2\n")
+    for result in _checks(repo, target):
+        assert result["ok"] and not result["comparison_errors"], result
+    target.write_text("a=1\n\nb=3\n")
+    for result in _checks(repo, target):
+        assert not result["ok"] and result["older_count"] == 1, result
+        assert [f["line"] for f in result["format_findings"]] == [3]
+
+
+def test_a_program_that_does_not_say_its_version_is_named_by_its_place(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _program(repo, monkeypatch, "echo fine\n")
+    target = _base(repo, "a = 1\n")
+    for result in _checks(repo, target):
+        (error,) = result["comparison_errors"]
+        assert "a program of unknown version (`~/bin/ruff`) answered" in error
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        ("echo fine", "answered something that this check cannot read"),
+        ("exit 1", "answered something that this check cannot read"),
+        ("printf -- '--- sample.py\\n'; exit 1", "answered something"),
+        ("echo 'def (:'; exit 2", "ended with 2, as it does for a file or for"),
+        ("kill -9 $$", "ended with -9."),
+    ],
+)
+def test_an_answer_that_cannot_be_read_names_the_program_and_its_version(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, answer: str, says: str
+) -> None:
+    version = 'if [ "$1" = --version ]; then echo "ruff 9.8.7 (1a2b 2026-01-01)"; exit 0; fi\n'
+    _program(repo, monkeypatch, version + answer + "\n")
+    target = _base(repo, "a = 1\n")
+    target.write_text("a = 2\n")
+    for result in _checks(repo, target):
+        assert not result["ok"], result
+        (error,) = result["comparison_errors"]
+        assert "): ruff 9.8.7 (`~/bin/ruff`) " + says in error, error
+        assert "def (" not in error and str(repo.parent) not in error
+
+
+def test_half_an_answer_is_none(repo: Path) -> None:
+    """Of two files ruff formats one and cannot parse the other. The diff of the first is there."""
+    _base(repo, "a = 1\n")
+    (repo / "sample.py").write_text("a=1\n")
+    (repo / "broken.py").write_text("def (:\n")
+    result = verify.verify_changed(
+        paths.resolve(),
+        repo,
+        radar.current_actor(),
+        ["sample.py", "broken.py"],
+        run_tests=False,
+    )
+    (error,) = result["comparison_errors"]
+    assert not result["ok"] and "ended with 2, as it does for a file or for" in error
+
+
+@pytest.mark.parametrize("script", ["printf x", "exit 1"])
+def test_findings_and_the_exit_code_have_to_agree(tmp_path: Path, script: str) -> None:
+    from harness_core import changed_findings
+
+    ask = changed_findings._ruff  # pyright: ignore[reportPrivateUsage]
+    for right, said in (("printf x; exit 1", "x"), ("exit 0", "")):
+        assert ask(tmp_path, [], ["/bin/sh", "-c", right], (), str) == said
+    with pytest.raises(changed_findings.Unreadable):
+        ask(tmp_path, [], ["/bin/sh", "-c", script], (), str)
+
+
+_DIFF = "--- a.py\n+++ a.py\n@@ -1,2 +1,2 @@\n-a=1\n+a = 1\n b = 2\n\n"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _DIFF.replace("a.py", "b.py"),
+        _DIFF.replace("+++ a.py", "+++ b.py"),
+        _DIFF.replace("-a=1", "-a=2"),
+        _DIFF.replace(" b = 2", " b = 3"),
+        _DIFF.replace(" b = 2", "?b = 2"),
+        _DIFF.replace(" b = 2", "?b = 2\n b = 2"),
+        _DIFF.replace("-1,2", "-2,2"),
+        _DIFF.replace("-1,2", "-1,3"),
+        _DIFF.replace("+1,2", "+1,3"),
+        _DIFF.replace("+1,2", "+1"),
+        _DIFF.replace("+a = 1", "+a=1"),
+        _DIFF.removesuffix("\n"),
+        _DIFF.removesuffix(" b = 2\n\n"),
+        _DIFF + _DIFF,
+        _DIFF.removesuffix("\n") + _DIFF.split("a.py\n")[2],
+        _DIFF + "1 file would be reformatted\n",
+    ],
+)
+def test_a_diff_that_does_not_fit_the_file_is_never_read_as_one(
+    repo: Path, answer: str
+) -> None:
+    from harness_core import changed_findings
+
+    read = changed_findings._formatted  # pyright: ignore[reportPrivateUsage]
+    (repo / "a.py").write_text("a=1\nb = 2\n")
+    now, then = read(repo, {"a.py"}, _DIFF)["a.py"]
+    assert (now, then) == (["a=1\n", "b = 2\n"], ["a = 1\n", "b = 2\n"])
+    with pytest.raises((ValueError, IndexError)):
+        read(repo, {"a.py"}, answer)

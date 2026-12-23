@@ -178,19 +178,21 @@ def test_replacing_a_note_leaves_it_where_it_is_and_no_longer_current(
     old = write.add(config, store, draft("cache-rule"), clock=CLOCK).path
     index_file = store.folder / "MEMORY.md"
     index_file.write_text("- [Cache](cache-rule.md)\n")
-    before = {p: (p.read_bytes(), p.stat()) for p in (old, index_file)}
+    before = {
+        p: (p.read_bytes(), folders.signature(p.stat())) for p in (old, index_file)
+    }
     new = write.add(config, store, draft(), replaces=str(old), clock=CLOCK)
     assert new == write.Written(store.folder / "build-cache.md", 0, old)
     assert current(config, store) == ["build-cache.md"]
     sha = folders.sha256(old.read_bytes())
-    assert f'  supersedes: "cache-rule.md sha256:{sha}"\n' in new.path.read_text()
+    assert f'  supersedes: "sha256:{sha} cache-rule.md"\n' in new.path.read_text()
     # The one that took over can be replaced itself. To take a step back, retire the note that made it.
     third = write.add(config, store, draft("third"), replaces="build-cache")
     assert current(config, store) == ["third.md"]
     file = folders.sha256(third.path.read_bytes())
     assert retire.put(store, "third.md", file)
     assert current(config, store) == ["build-cache.md"]
-    assert {p: (p.read_bytes(), p.stat()) for p in before} == before
+    assert {p: (p.read_bytes(), folders.signature(p.stat())) for p in before} == before
     # One file for each note and one mark. Nothing else was ever needed.
     assert len([p for p in store.folder.rglob("*") if p.is_file()]) == 5
 
@@ -285,6 +287,38 @@ def test_a_name_taken_in_the_same_moment_leaves_the_old_note_current(
 
 
 @pytest.mark.parametrize("how", ["saved", "removed"])
+def test_a_note_that_was_changed_just_now_is_not_replaced(
+    config: paths.HarnessPaths,
+    store: stores.Store,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    """After it was read and before the new one is written. Whoever asked has not seen what it says now."""
+    old = write.add(config, store, draft("old")).path
+    real = write.render
+
+    def meanwhile(*given: Any, **more: Any) -> str:
+        old.write_text("saved again\n") if how == "saved" else old.unlink()
+        return real(*given, **more)
+
+    monkeypatch.setattr(write, "render", meanwhile)
+    with pytest.raises(HarnessError) as caught:
+        write.add(config, store, draft("new"), replaces="old")
+    assert code_of(caught) == "memory_note_changed"
+    assert not (store.folder / "new.md").exists()
+
+
+@pytest.mark.parametrize("name", ["login", "signin", "passcode"])
+def test_the_line_that_names_the_old_note_is_never_left_out(
+    config: paths.HarnessPaths, store: stores.Store, name: str
+) -> None:
+    """A long value after such a name looks like a password, so the digest comes first."""
+    write.add(config, store, draft(name))
+    done = write.add(config, store, draft("new"), replaces=name)
+    assert done.replaced and not done.left_out and current(config, store) == ["new.md"]
+
+
+@pytest.mark.parametrize("how", ["saved", "removed"])
 def test_a_save_in_the_same_moment_stays_current_and_is_told(
     config: paths.HarnessPaths,
     store: stores.Store,
@@ -301,8 +335,37 @@ def test_a_save_in_the_same_moment_stays_current_and_is_told(
 
     monkeypatch.setattr(files, "atomic_write", meanwhile)
     done = write.add(config, store, draft("new"), replaces="old")
-    assert done.replaced == old and done.saved_since is (how == "saved")
+    assert done.path.is_file() and done.replaced is None
     assert current(config, store) == ["new.md", *(["old.md"] * (how == "saved"))]
+
+
+def test_what_nobody_could_see_in_peace_is_not_said(
+    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody saves other notes all the while. Then nobody knows whether the old note was replaced."""
+    write.add(config, store, draft("old"))
+    real, count = folders.listing, iter(range(100))
+
+    def always_one_more(top: int) -> folders.Listing:
+        (store.folder / f"extra-{next(count)}.md").write_text("wombat\n")
+        return real(top)
+
+    monkeypatch.setattr(folders, "listing", always_one_more)
+    done = write.add(config, store, draft("new"), replaces="old")
+    assert done.path.is_file() and done.replaced is None and not done.confirmed
+
+
+@pytest.mark.parametrize("name", [b"caf\xe9 [1].md", b"foo\tbar.md", b"foo\nbar.md"])
+def test_a_name_that_no_line_can_hold_is_refused(
+    config: paths.HarnessPaths, store: stores.Store, name: bytes
+) -> None:
+    """The new note could not say which one it takes over from."""
+    with open(os.fsencode(store.folder) + b"/" + name, "wb") as handle:
+        handle.write(b"odd\n")
+    with pytest.raises(HarnessError) as caught:
+        write.add(config, store, draft("new"), replaces=os.fsdecode(name))
+    assert code_of(caught) == "memory_replace_name_odd"
+    assert not (store.folder / "new.md").exists()
 
 
 def test_who_replaces_a_note_a_second_time_hears_by_what_it_was_replaced(

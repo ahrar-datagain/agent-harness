@@ -25,6 +25,17 @@ class Source:
     files: list[str]
     testing: str
     release: str
+    origin: str = ""
+    # parent and commits are the whole submitted range. Only cut varies by assembly.
+    cut: int = 0
+
+    @property
+    def boundary(self) -> str:
+        return self.commits[self.cut - 1] if self.cut else self.parent
+
+    @property
+    def own(self) -> list[str]:
+        return self.commits[self.cut :]
 
 
 @dataclass(frozen=True)
@@ -39,6 +50,8 @@ class Member:
     blocked: bool = False
     adds_nothing: bool = False
     clash: str = ""
+    clash_repo: str = ""
+    ends: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
 
 
 @dataclass(frozen=True)
@@ -47,11 +60,7 @@ class Candidate:
     lines: dict[str, str]
     base: dict[str, str]
     members: list[Member]
-    # Superseded commits still delimit the work of writers who branched
-    # before an amendment. These IDs do not keep Git objects or refs alive.
-    previous: dict[str, dict[str, str]] = field(
-        default_factory=dict[str, dict[str, str]]
-    )
+    published: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
 
     def tips(self, *, release: bool = False) -> dict[str, str]:
         result = self.base.copy()
@@ -92,19 +101,35 @@ def _decode(data: Row) -> Candidate:
             and type(member.rechain) is bool
             and type(member.needs) is str
             and type(member.clash) is str
+            and type(member.clash_repo) is str
+            and (not member.clash_repo or member.clash_repo in sources)
             and type(member.blocked) is bool
             and type(member.adds_nothing) is bool
             and bool(member.hold.strip()) == bool(member.held_by.strip())
         ):
             raise ValueError
-        for s in sources.values():
+        if member.ends.keys() != sources.keys():
+            raise ValueError
+        for key, s in sources.items():
             if (
-                (s.commits[-1] if s.commits else s.parent) != s.tip
+                not s.commits
+                or s.commits[-1] != s.tip
+                or type(s.cut) is not int
+                or not 0 <= s.cut <= len(s.commits)
+                or type(s.origin) is not str
+                or not _strings(member.ends[key])
+                or s.tip not in member.ends[key]
                 or not _strings(s.files)
                 or not _strings(s.commits)
             ):
                 raise ValueError
-            for value in (s.parent, s.testing, s.release, *s.commits):
+            for value in (
+                s.parent,
+                s.testing,
+                s.release,
+                *s.commits,
+                *member.ends[key],
+            ):
                 oid(value)
         members.append(member)
     data["members"] = members
@@ -119,15 +144,13 @@ def _decode(data: Row) -> Candidate:
         or len({m.unit for m in members}) != len(members)
     ):
         raise ValueError
+    for key, ids in candidate.published.items():
+        if key not in candidate.base or not _strings(ids):
+            raise ValueError
+        for commit in ids:
+            oid(commit)
     for value in candidate.base.values():
         oid(value)
-    for repo, entries in candidate.previous.items():
-        if not repo:
-            raise ValueError
-        for commit, unit in entries.items():
-            oid(commit)
-            if not unit.strip():
-                raise ValueError
     return candidate
 
 
@@ -163,22 +186,20 @@ class Store:
             row = db.execute("SELECT value FROM candidate WHERE id=1").fetchone()
         if row is None:
             return "", None
+        raw = str(row[0])
+        return raw, self._parse(raw)
+
+    @staticmethod
+    def _parse(raw: str) -> Candidate | None:
         try:
-            raw = str(row[0])
             data: Row = json.loads(raw)
-            if type(data["version"]) is not int or data["version"] not in (1, 2, 3):
+            if type(data["version"]) is not int or data["version"] != 1:
                 raise HarnessError("candidate_version_unknown")
-            # An interrupted first write by v1 may have only a pending generation.
-            if data["current"] is None:
-                if data["version"] == 1 and data.get("discard"):
-                    return raw, None
-                raise ValueError
-            return raw, _decode(data["current"])
+            return _decode(data["current"])
         except ValueError, KeyError, TypeError, AttributeError, IndexError:
             raise HarnessError("candidate_corrupt") from None
 
-    def save(self, expected: str, current: Candidate) -> None:
-        value = json.dumps({"version": 3, "current": asdict(current)})
+    def _save(self, expected: str, value: str) -> None:
         with work.open_db(self.config, self.workspace, write=True) as db:
             if expected:
                 changed = db.execute(
@@ -255,11 +276,21 @@ class Store:
                     landings.publish(db, key, entries)
 
     def swap(self, expected: str, new: Candidate) -> None:
+        # Use the same bytes and reader as a subsequent status, before creating refs.
+        try:
+            value = json.dumps({"version": 1, "current": asdict(new)})
+            if self._parse(value) != new:
+                raise ValueError
+        except HarnessError, ValueError, TypeError:
+            raise work.LocalRefusal(
+                "candidate_invalid_update",
+                "The proposed candidate could not be read back. Nothing was stored.",
+            ) from None
         # The row alone selects the live generation. A killed writer can leave
         # only inactive refs which the next refresh prunes on either side of save.
         with self.writing():
             if self.read()[0] != expected:
                 raise HarnessError("candidate_changed")
             self.refs(new, "create")
-            self.save(expected, new)
+            self._save(expected, value)
             self.refs(new, "prune")

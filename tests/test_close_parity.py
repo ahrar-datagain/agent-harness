@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1036,18 +1037,21 @@ LAST_SAID = {
         "commit, hand in, close, start, commit, land, commit",
         1,
     ),
-    # What is still open when this version comes.
+    # 6731eaba writes down no commit. It leaves the one that this version wrote.
     "handed in and landed under 6731eaba": (
         "commit, hand in, as 6731eaba, land as 6731eaba, commit",
         -1,
     ),
-    "landed under the 24th": ("commit, land, commit", 0),
-    "opened again under the 24th": (
-        "commit, land, close, start as the 24th, commit",
+    "opened again and handed in under 6731eaba": (
+        "commit, land, close, start as 6731eaba, commit, hand in as 6731eaba, commit",
         -1,
     ),
-    "opened again under the 24th and handed in": (
-        "commit, hand in, close, start as the 24th, commit, hand in, commit",
+    "opened again under 6731eaba, then handed in": (
+        "commit, hand in, close, start as 6731eaba, commit, hand in, commit",
+        1,
+    ),
+    "opened again under 6731eaba, then landed": (
+        "commit, hand in, close, start as 6731eaba, commit, land, commit",
         1,
     ),
 }
@@ -1083,18 +1087,12 @@ def test_a_close_judges_what_was_said_last(
             name = f"part {len(commits)}" if commits else "item"
             commits.append(change(root, "work", name))
             git(root, "update-ref", LINE, "HEAD")
-        elif step == "hand in":
+        elif step.startswith("hand in"):
             submit(config, root, wid)
         elif step in ("name", "close"):
             close(commits[-1] if step == "name" else "")
         elif step.startswith("start"):
             assert with_ticket(config, root) == wid
-            if step.endswith("the 24th"):
-                # It left the commits in the binding, and did not say what this start was.
-                stored(
-                    f"UPDATE work_items SET scope_json='{before}'",
-                    "UPDATE work_events SET meta_json=json_remove(meta_json,'$.opened_again')",
-                )
         elif step == "as 6731eaba":
             stored(
                 "UPDATE work_items SET scope_json=json_set(scope_json,'$.repo[0].commit','')",
@@ -1116,6 +1114,12 @@ def test_a_close_judges_what_was_said_last(
                 assert work.remember_integrated(
                     config, root, judged, repo="repo", source="main", commit=tip
                 )
+        if step.endswith("in as 6731eaba") or step == "start as 6731eaba":
+            stored(
+                f"UPDATE work_items SET scope_json='{before}'",
+                "UPDATE work_events SET meta_json='{}'"
+                " WHERE id=(SELECT max(id) FROM work_events)",
+            )
     assert commits.index(close()) == expected % len(commits)
 
 
@@ -2243,7 +2247,7 @@ def test_history_cost_follows_unshared_work(
     def chain(branch: str, parent: str, count: int, date: int, path: str) -> str:
         commits: list[str] = []
         for n in range(count):
-            value = str(n)
+            value = f"{n} on {branch}"
             start_at = f"from {parent}\n" if not n else ""
             commits.append(
                 f"commit refs/heads/{branch}\ncommitter Writer <writer@example.org> {date} +0000\n"
@@ -2291,15 +2295,83 @@ def test_history_cost_follows_unshared_work(
     )
 
 
-@pytest.mark.parametrize("asked", ["done", "by the line", "by an older commit"])
+@pytest.mark.parametrize("chosen", [False, True], ids=["as it lies", "named"])
+@pytest.mark.parametrize(
+    ("judged", "newer"),
+    [
+        ("what was there at the opening", True),
+        ("an older one on the line", True),
+        ("that and another file since", True),
+        ("where nobody wrote down what was there", True),
+        ("a fix of this round", False),
+        ("a fix from before the opening", False),
+        ("a fix from before it, by what one of two closes wrote", True),
+        ("a fix from before it, by what the last of two closes wrote", False),
+        ("a fix from before it, and Git has no more what was closed", True),
+    ],
+)
+def test_only_what_is_from_before_an_opening_is_asked_for_newer_changes_on_the_line(
+    config: paths.HarnessPaths, tmp_path: Path, judged: str, newer: bool, chosen: bool
+) -> None:
+    """The item was first started on a branch of its own, and a peer has gone on with the file."""
+    from harness_core import work_scope
+
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    first = change(root, "not published")
+    git(root, "switch", "-q", "main")
+    older = change(root, "first round")
+    opened = change(root, "first round, better")
+    ended = [older] if "before" in judged else [older, opened]
+    if "one of two" in judged:
+        ended = [older, ""]
+    elif "last of two" in judged:
+        # M-40: the first one was closed by 6731eaba, which wrote nothing down.
+        ended = ["", older]
+    elif "no more" in judged:
+        ended = ["1" * 40]
+    said = work_scope.Said(again=True, there={"repo": [opened]}, ended={"repo": ended})
+    commit = older if "older" in judged else opened
+    if "another file" in judged:
+        commit = change(root, "other", "other")
+    elif "of this round" in judged:
+        commit = change(root, "second round")
+    elif "nobody" in judged:
+        said = work_scope.Said(again=True, older=True)
+    line = change(root, "a peer's")
+    git(root, "update-ref", LINE, line)
+    git(root, "reset", "-q", "--hard", commit)
+    scope = {"repo": [{"checkout": str(root), "branch": "main", "commit": ""}]}
+    projected = work_scope.close_projection(
+        config,
+        root,
+        {"id": "ITEM-1", "files": ["item"], "scope": scope},
+        commits={"repo": commit},
+        landed={"repo"} if chosen else (),
+        starts={"repo": [first] if said.older else [first, opened]},
+        said=said,
+    )
+    assert projected["ok"], projected["issues"]
+    asked = [work_scope.WorkElsewhere("repo", "newer", line, LINE)]
+    assert projected["work_elsewhere"] == (asked if newer else [])
+
+
+@pytest.mark.parametrize(
+    "asked", ["done", "by the line", "by an older commit", "on a parent branch"]
+)
 def test_the_cost_of_a_close_is_the_same_for_one_place_and_for_many(
     config: paths.HarnessPaths, tmp_path: Path, asked: str
 ) -> None:
     import subprocess
 
     root = remote(tmp_path)
+    if asked == "on a parent branch":
+        # Each place has a commit from before the start that nobody has published.
+        git(root, "switch", "-qc", "parent")
+        change(root, "unfinished", "helper")
     first = git(root, "rev-parse", "HEAD").decode().strip()
     wid = start(config, root, "item")
+    git(root, "switch", "-q", "main")
     work.verify_work(config, root, WRITER, work_id=wid, run_tests=False)
     peer = change(root, "peer", "other")
     git(root, "update-ref", LINE, change(root, "ours"))
@@ -2333,6 +2405,9 @@ def test_the_cost_of_a_close_is_the_same_for_one_place_and_for_many(
         # Refused, except where the commit that has the work is named.
         assert closed["ok"] is (asked == "by the line"), closed["reasons"]
         assert str(closed["decision"]["parity"]).count(names[-2]) >= 1
+        # The titles of the commits from before the start are read for all places at once.
+        titles = [c for c in runs.call_args_list if "--no-walk=unsorted" in c.args[0]]
+        assert bool(titles) == (asked == "on a parent branch")
         counts.append(runs.call_count)
         with work.open_db(config, root, write=True) as db:
             db.execute("UPDATE work_items SET status='in_progress'")
@@ -2432,6 +2507,8 @@ def test_a_published_folder_never_inherits_a_different_commit(
             change(root, "other", "outside")
         git(root, "update-ref", LINE, "HEAD")
     if later == "revert root":
+        with pytest.raises(work.LocalRefusal, match="item_source_unclear"):
+            submit(config, root, wid)
         root_result = work.done_work(config, root, WRITER, work_id=wid)
         assert root_result["ok"] and "work_elsewhere" in str(
             root_result["decision"]["certification"]
@@ -2537,6 +2614,308 @@ def test_no_refusal_sends_anybody_into_the_root_for_a_merge(
         assert " merge " not in way and "--unverified-close" in way
     else:
         assert way.startswith(f"git -C {area} merge ")
+
+
+@pytest.mark.parametrize("by", ["done", "commit", "hand-in"])
+def test_work_from_before_the_start_counts_in_a_folder_of_the_item(
+    config: paths.HarnessPaths, tmp_path: Path, by: str
+) -> None:
+    """M-41: it was published from a task folder, and then the item was started in a root that is behind."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    behind = git(root, "rev-parse", "HEAD").decode().strip()
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    finished = change(area, "the work")
+    git(root, "update-ref", LINE, finished)
+    wid = start(config, root, "item")
+    work.verify_work(config, area, WRITER, work_id=wid, run_tests=False)
+    if by == "hand-in":
+        with pytest.raises(work.LocalRefusal, match="item_source_unclear") as wrong:
+            submit(config, root, wid)
+        assert str(area) in wrong.value.said
+        submit(config, area, wid)
+        assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    elif by == "commit":
+        named = work.land_work(
+            config, root, WRITER, work_id=wid, landed_sha=behind, landed_repo="repo"
+        )
+        assert not named["ok"] and f"--sha {finished}" in str(named["reasons"])
+    else:
+        closed = work.done_work(config, root, WRITER, work_id=wid)
+        (place,) = closed["decision"]["parity"]["work_elsewhere"]
+        assert closed["ok"] and place.why == "published" and place.commit == finished
+
+
+def leave_out_older_commits(said: str, area: Path, *, stops: bool = False) -> None:
+    """Follow the way that a refusal prints for whoever does not own them."""
+    import shlex
+    import subprocess
+
+    [way] = [part for part in said.split("`") if " rebase --onto " in part]
+    assert way.startswith(f"git -C {area} ") and "--unverified-close" in said
+    done = subprocess.run(shlex.split(way), capture_output=True, check=False)
+    assert bool(done.returncode) == stops, done.stderr
+    if stops:
+        # What is left of it is on the line already.
+        git(area, "rebase", "--skip")
+
+
+# What became of the branch that an item was started on, and whether that still has its commit.
+STACKED = {
+    "is as it was": True,
+    "has gone on": True,
+    "is gone, and its item handed the commit in": True,
+    "is only on the remote": True,
+    "was rebased": False,
+    "went on, and the item was rebased onto it": False,
+    "is gone": False,
+    "is gone, and this item's own branch was pushed": False,
+    "changed the line beside it": False,
+}
+
+
+@pytest.mark.parametrize("by", ["done", "commit"])
+@pytest.mark.parametrize("parent", STACKED)
+def test_what_an_item_was_started_on_stays_with_that_branch(
+    config: paths.HarnessPaths, tmp_path: Path, parent: str, by: str
+) -> None:
+    """The line has this item's change alone. Nobody has published the branch below it."""
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "worktree", "add", "-qb", "parent", str(above))
+    base = "1\n2\n3\n4\nunfinished\n"
+    if "beside" in parent:
+        base = "1\nunfinished\n3\n4\n5\n"
+    below, first = change(above, base), {}
+    if "handed" in parent:
+        first = work.start_work(
+            config, above, WRITER, title="below", raw_files=["item"], offline=True
+        )
+        submit(config, above, first["item"]["id"])
+    git(root, "worktree", "add", "-qb", "topic", str(area), below)
+    wid = start(config, area, "item")
+    assert not first or wid != first["item"]["id"]
+    tip = change(area, base.replace("1", "mine"))
+    if "onto it" in parent:
+        change(above, "unfinished too", "helper")
+        git(area, "rebase", "-q", "parent")
+    submit(config, area, wid)
+    line = change(root, "mine\n2\n3\n4\n5\n")
+    git(root, "update-ref", LINE, line)
+    if "gone on" in parent:
+        change(above, "2\n")
+    elif parent == "was rebased":
+        git(above, "commit", "-q", "--amend", "-m", "rebased")
+    elif "gone" in parent or "remote" in parent:
+        git(root, "worktree", "remove", "--", str(above))
+        git(root, "branch", "-D", "parent")
+    if "remote" in parent:
+        git(root, "update-ref", "refs/remotes/origin/parent", below)
+    if "pushed" in parent:
+        git(root, "update-ref", "refs/remotes/origin/topic", tip)
+
+    def close() -> dict[str, Any]:
+        if by == "done":
+            return work.done_work(config, root, WRITER, work_id=wid)
+        return work.land_work(
+            config, root, WRITER, work_id=wid, landed_sha=line, landed_repo="repo"
+        )
+
+    closed = close()
+    decided = closed["decision"]["parity"]
+    if STACKED[parent]:
+        assert closed["ok"] and decided["work_elsewhere"] == []
+        assert "does not have" in str(decided["warnings"])
+        return
+    # Git cannot tell any more whose it was. So nobody publishes it unseen.
+    [issue] = decided["issues"]
+    said = issue["message"]
+    assert not closed["ok"] and "commits from before the start" in said
+    assert below[:7] in said and "unfinished" in said
+    leave_out_older_commits(said, area, stops="beside" in parent)
+    submit(config, area, wid)
+    closed = close()
+    assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_nobody_is_sent_to_publish_what_an_item_was_started_on(
+    config: paths.HarnessPaths, tmp_path: Path, known: bool
+) -> None:
+    """The item's own change is not published. What lies below it would come along."""
+    root, above, area = remote(tmp_path), tmp_path / "above", tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "parent", str(above))
+    below = change(above, "unfinished", "helper")
+    git(root, "worktree", "add", "-qb", "topic", str(area), below)
+    wid = start(config, area, "item")
+    if not known:
+        git(root, "worktree", "remove", "--", str(above))
+        git(root, "branch", "-D", "parent")
+    change(area, "mine")
+    submit(config, area, wid)
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    [issue] = closed["decision"]["parity"]["issues"]
+    assert "publish the result first" in issue["message"]
+    assert f"{below[:7]} unfinished" in issue["message"]
+
+
+# What there was in the same folder before the item, and whether the first commit is of that.
+FIRST = {
+    "an open item": True,
+    "a closed item": True,
+    "an item that was closed before": False,
+    "no item": False,
+}
+
+
+@pytest.mark.parametrize("by", ["done", "commit"])
+@pytest.mark.parametrize("first", FIRST)
+def test_a_commit_of_the_branch_itself_is_of_whichever_item_was_open_there(
+    config: paths.HarnessPaths, tmp_path: Path, first: str, by: str
+) -> None:
+    """Also where an integration branch has the commit. The line has the second change alone."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    ago, above = int(time.time()) - 100, ""
+    if first != "no item":
+        above = work.start_work(
+            config, area, WRITER, title="1", raw_files=["item"], offline=True, now=ago
+        )["item"]["id"]
+
+    def give_up(at: int) -> None:
+        closed = work.done_work(
+            config,
+            area,
+            WRITER,
+            work_id=above,
+            unverified_close=True,
+            unverified_reason="given up",
+            now=at,
+        )
+        assert closed["ok"]
+
+    if "before" in first:
+        give_up(ago + 50)
+    older = change(area, "1\n2\n3\n4\nfirst\n")
+    if first == "a closed item":
+        give_up(int(time.time()))
+    git(root, "branch", "integration", older)
+    wid = start(config, area, "item")
+    change(area, "second\n2\n3\n4\nfirst\n")
+    submit(config, area, wid)
+    line = change(root, "second\n2\n3\n4\n5\n")
+    git(root, "update-ref", LINE, line)
+
+    def close() -> dict[str, Any]:
+        if by == "done":
+            return work.done_work(config, root, WRITER, work_id=wid)
+        return work.land_work(
+            config, root, WRITER, work_id=wid, landed_sha=line, landed_repo="repo"
+        )
+
+    closed = close()
+    decided = closed["decision"]["parity"]
+    if FIRST[first]:
+        assert closed["ok"] and decided["work_elsewhere"] == []
+        assert "does not have" in str(decided["warnings"])
+        return
+    [issue] = decided["issues"]
+    assert not closed["ok"] and f"{older[:7]} 1 2 3 4 first" in issue["message"]
+    leave_out_older_commits(issue["message"], area)
+    submit(config, area, wid)
+    closed = close()
+    assert closed["ok"] and closed["decision"]["parity"]["work_elsewhere"] == []
+
+
+@pytest.mark.parametrize(
+    "log",
+    ["expired", "never kept", "of no branch", "of a branch that is gone", "in main"],
+)
+def test_a_silent_log_never_says_that_a_commit_is_somebody_elses(
+    config: paths.HarnessPaths, tmp_path: Path, log: str
+) -> None:
+    """The work was finished before the start, handed in and never published."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    first = git(root, "rev-parse", "HEAD").decode().strip()
+    if log == "never kept":
+        git(root, "config", "core.logAllRefUpdates", "false")
+    if log == "in main":
+        # A clone has the branch of the line where the other repository had it.
+        finished = change(root, "the work")
+        git(root, "worktree", "add", "-qb", "topic", str(area))
+    else:
+        git(root, "worktree", "add", "-q", "--detach", str(area))
+        if log != "of no branch":
+            git(area, "switch", "-qc", "scratch" if "gone" in log else "topic")
+        finished = change(area, "the work")
+    if "of" in log:
+        git(area, "switch", "-qc", "topic")
+    if "gone" in log:
+        git(root, "branch", "-D", "scratch")
+    wid = start(config, area, "item")
+    submit(config, area, wid)
+    if log == "expired":
+        git(root, "reflog", "expire", "--expire=now", "--all")
+    peers = ("commit-tree", first + "^{tree}", "-p", first, "-m", "of a peer")
+    line = git(root, *peers).decode().strip()
+    git(root, "update-ref", LINE, line)
+    refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=line)
+    assert not refused["ok"] and f"{finished[:7]} the work" in str(refused["reasons"])
+
+
+@pytest.mark.parametrize("newer", [False, True])
+def test_a_second_branch_does_not_take_the_items_only_work_away(
+    config: paths.HarnessPaths, tmp_path: Path, newer: bool
+) -> None:
+    """It was finished on the item's own branch. Then somebody made another one of that."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    work_done = tip = change(area, "the work\n2\n3\n4\n5\n")
+    git(root, "branch", "integration", "topic")
+    wid = start(config, area, "item")
+    line = "1\n2\n3\n4\n5\n"
+    if newer:
+        line = "1\n2\n3\n4\nmore\n"
+        tip = change(area, line.replace("1", "the work"))
+    submit(config, area, wid)
+    published = change(root, line) if newer else git(root, "rev-parse", LINE).decode()
+    published = published.strip()
+    git(root, "update-ref", LINE, published)
+    refused = [
+        work.done_work(config, root, WRITER, work_id=wid),
+        work.land_work(config, root, WRITER, work_id=wid, landed_sha=published),
+    ]
+    for one in refused:
+        assert not one["ok"] and f"{work_done[:7]} the work" in str(one["reasons"])
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+@pytest.mark.parametrize("by", ["done", "hand-in"])
+def test_a_fix_from_before_an_opening_does_not_make_older_work_of_a_peer_count(
+    config: paths.HarnessPaths, tmp_path: Path, by: str
+) -> None:
+    """M-39: the opening found both, the fix in its folder and a peer's newer change in the root."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    wid = with_ticket(config, root)
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    git(area, "merge", "-q", "--ff-only", LINE)
+    fix = change(area, "the fix\n2\n3\n4\n5\n")
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\na peer's\n"))
+    assert with_ticket(config, area) == wid
+    git(area, "switch", "-q", "--detach")
+    git(area, "merge", "-q", "--no-edit", LINE)
+    git(area, "update-ref", LINE, "HEAD")
+    git(area, "switch", "-q", "topic")
+    if by == "hand-in":
+        submit(config, area, wid)
+    closed = work.done_work(config, area, WRITER, work_id=wid)
+    decided = closed["decision"]["parity"]
+    assert closed["ok"] and decided["commits"] == {"repo": fix}
+    assert decided["work_elsewhere"] == []
 
 
 def test_changes_after_submission_are_named_but_do_not_revoke_it(

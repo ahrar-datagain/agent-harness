@@ -12,7 +12,7 @@ import os
 import random
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -68,16 +68,19 @@ class Day:
         self.before = 0
         # What was published by then. Once it was opened again, what was then and there.
         self.then: list[str] = []
+        # The commit that each close before that was about. Empty where nobody knows it.
+        self.ended: list[str] = []
         # Where the harness was told of the item: folder and branch.
         self.known: set[tuple[Path, str]] = set()
         # The last hand-in: where from, its commit where nothing was uncommitted, and what
-        # the item's file had in it.
+        # the files had in it.
         self.handed: tuple[Path, str, str] | None = None
         self.offered: Slots = {}
-        # The commit that somebody named last, by a hand-in, a landing or a close, and
-        # what landings made of theirs.
-        self.meant = ""
+        # The commit of the last hand-in or landing, the one that the last close was
+        # given, and what landings made of theirs.
+        self.meant = self.given = ""
         self.became: dict[str, str] = {}
+        self.opened_again = False
         self.who = WRITER
         self._read: dict[str, Slots] = {}
         self.root.mkdir()
@@ -302,10 +305,13 @@ class Day:
         self.known.add((folder, self.branch(folder)))
         if self.closed:
             # What was said of it before is of a time that is over.
-            self.closed, self.handed, self.meant = False, None, ""
+            self.ended.append(self.judged())
+            self.closed, self.handed = False, None
+            self.meant = self.given = ""
             self.then = [self.head(folder), self.head(self.root)]
             # Nobody wrote down where 6731eaba started it. Then the line says nothing either.
             self.then += [self.line] if self.starts else []
+            self.opened_again = True
 
     def again(self, name: str, by: str = "") -> bool:
         """Somebody goes on with it, and opens it again where it is closed."""
@@ -315,7 +321,7 @@ class Day:
         with work.open_db(self.config, self.root) as db:
             scope, *kept = db.execute(f"SELECT {columns} FROM work_items").fetchone()
         self._begin(self.folders[name])
-        if by == "the 24th":
+        if by == "6731eaba":
             # It added this folder, left all the rest, and did not say what it opened.
             self.then = then
             with work.open_db(self.config, self.root, write=True) as db:
@@ -380,8 +386,9 @@ class Day:
             db.execute("UPDATE work_events SET meta_json='{}'")
         with radar.open_db(self.config, self.root, write=True) as db:
             db.execute("DROP TABLE IF EXISTS landed")
-        self.starts, self.handed, self.meant, self.became = [], None, "", {}
-        self.then = []
+        self.starts, self.handed, self.became = [], None, {}
+        self.then, self.meant, self.given = [], "", ""
+        self.ended = ["" for _ in self.ended]
         return True
 
     def submit(self, name: str) -> bool:
@@ -392,22 +399,29 @@ class Day:
         return True
 
     def landing(self, name: str) -> bool:
-        """The branch of a folder is landed for the item, and is not published yet."""
+        """The branch of a folder is landed for the item, and mostly not published yet."""
         branch = self.branch(folder := self.folders[name])
         if not self.wid or self.closed or name == "root" or not branch:
             return False
         tip = self.head(folder)
-        _, said = self.run(
+        code, said = self.run(
             f"harness land {branch} --apply --work {self.wid} --workspace {self.root}"
         )
-        if not (done := re.match(r"APPLIED, .*: commit ([0-9a-f]{40}) ", said)):
-            return False
-        self.meant = self.became[tip] = done[1]
-        self.handed = folder, branch, done[1]
-        self.offered = self._own(self.slots(done[1])[0])
-        self.known.add((folder, branch))
+        done = re.match(r"(ALREADY )?APPLIED, .*: commit ([0-9a-f]{40}) ", said)
         if not folder.exists():
             del self.folders[name]
+        if not done or (code and done[1]):
+            return bool(done)
+        self.became[tip] = done[2]
+        if not done[1]:
+            self.meant = done[2]
+            self.handed = folder, branch, done[2]
+            self.offered = self.slots(done[2])[0]
+            self.known.add((folder, branch))
+        if not code:
+            # It was on the line already, so this command closed the item too.
+            self._closed(self.root, said, done[2])
+            self.closed, self.given = True, done[2]
         return True
 
     def shut(self, name: str, which: str = "") -> bool:
@@ -420,7 +434,7 @@ class Day:
         code, said = self.run(f"harness work {way} --workspace {at}")
         if not code:
             self._closed(at, said, named)
-        self.closed, self.meant = not code, (not code and named) or self.meant
+        self.closed, self.given = not code, "" if code else named
         return self.closed
 
     def done(self, name: str) -> bool:
@@ -513,9 +527,9 @@ class Day:
     def _own(self, held: Slots) -> Slots:
         return {at: mark for at, mark in held.items() if at[0] == "item"}
 
-    def _untouched(self, commit: str) -> bool:
-        """Whether this commit has the item's file as it was when the item was started."""
-        there = [*self.starts, *self.then]
+    def _untouched(self, commit: str, by: Sequence[str] = ()) -> bool:
+        """Whether this commit has the item's file as it was when the item was started, or as `by` has it."""
+        there = by or [*self.starts, *self.then]
         own, *before = map(self._own, self.slots(commit, *there))
         return own in before or any(self.has(start, commit) for start in there)
 
@@ -525,15 +539,27 @@ class Day:
             (wrote,) = db.execute(
                 "SELECT meta_json FROM work_events WHERE kind='land' ORDER BY id DESC"
             ).fetchone()
-        return json.loads(wrote)["basis"]["commits"].get("root", "")
+        basis = json.loads(wrote).get("basis", {})
+        return basis.get("commits", {}).get("root", "")
 
     def _closed(self, here: Path, said: str, named: str) -> None:
         if "[CLOSED-UNVERIFIED]" in said:
             return
+        # The same command again means the commit that the close before it was given.
+        named = named or self.given
         lies = "" if self.edits(here) else self.head(here)
         meant = named or self.meant or lies
         if (judged := self.judged()) not in (meant, self.became.get(meant)):
             raise Wrong("the last word counts", f"{judged} for {meant}\n{said}")
+        # A fix from before the ticket is one of this round. What closed an earlier one is not.
+        ended = self.ended if all(self.ended) else ()
+        old = self.opened_again and judged and self._untouched(judged, ended)
+        if old and self.certified(said):
+            line, there = self.slots(self.line, judged)
+            for at, mark in self._own(line).items():
+                if there.get(at) != mark and int(mark[1:]) > self.before:
+                    why = f"{mark} is on the line and not in {judged}\n{said}"
+                    raise Wrong("never a false certificate", why)
         left = self.left(here)
         for (mark, file), names in left.items():
             if not any(
@@ -542,16 +568,30 @@ class Day:
                 raise Wrong(
                     "never silent", f"{mark} in {file} is only in {names}\n{said}"
                 )
-        if self.handed and self.handed[2]:
+        held = self.slots(named)[0] if named else None
+        if self.handed and self.handed[2] and self.certified(said):
+            # Whoever hands something in says that it is the item's, whenever it was made.
+            # Known: what was made before the start, where the line has other words since.
+            by, offer = named or self.line, self.handed[2]
+            past = self.slots(*text(self.root, "rev-list", by).split())
+            got = {mark for one in past for mark in one.values()}
+            base = text(self.root, "merge-base", by, offer, missing=True)
+            now, was, own = self.slots(by, base or by, offer)
+            for at, mark in self._own(own).items():
+                if mark not in got and now.get(at) == was.get(at):
+                    why = f"{mark} was handed in and is not published\n{said}"
+                    raise Wrong("never a false certificate", why)
+        if self.handed and (self.handed[2] or held == self.offered):
+            # A commit of exactly what lay there at the hand-in is what was handed in.
             return
         own = {mark for mark, file in left if file == "item"}
         tips, there = self.branches(), self.folders.values()
         gone = {
             b or f for f, b in self.known if (b not in tips if b else f not in there)
         }
-        if named:
+        if held is not None:
             # Which work is meant was said twice, and the last time without a commit.
-            other = self.handed and self._own(self.slots(named)[0]) != self.offered
+            other = self.handed and self._own(held) != self._own(self.offered)
             gone = {"the last hand-in"} if other else set[str]()
         if (lost := own or gone) and self.certified(said):
             raise Wrong("never a false certificate", f"{lost} is not in it\n{said}")
@@ -612,7 +652,7 @@ class Day:
         # With any open file in the folder, what was handed in is in no commit.
         self.meant = "" if self.edits(folder) else new
         self.handed = folder, self.branch(folder), self.meant
-        self.offered = self._own(self.lying(folder))
+        self.offered = self.lying(folder)
         self.known.add(self.handed[:2])
 
     def _close(self, command: str) -> bool:
@@ -622,10 +662,10 @@ class Day:
         state = self.config.state
         kept = {at: at.read_bytes() for at in state.rglob("*") if at.is_file()}
         line, heads = self.line, {at: self.head(at) for at in self.folders.values()}
-        meant = self.meant
+        given = self.given
         for _ in "first", "again":
             self._ask(command)
-        self.meant = meant
+        self.given = given
         git(self.root, "update-ref", LINE, line)
         for folder, head in heads.items():
             if self.head(folder) != head:
@@ -644,10 +684,9 @@ class Day:
         code, said = self.run(command)
         if not code:
             self._closed(here, said, named)
-            # A printed command can name a commit. The same command again means that one.
-            self.meant = named or self.meant
+            self.given = named or self.given
             return None
-        if not named and not self.holds_it(here):
+        if not (named or self.given or self.holds_it(here)):
             raise Wrong("no false stop", f"nothing of the item is left\n{said}")
         if said in seen or len(seen) > 5:
             raise Wrong("what is printed works", f"the same refusal again\n{said}")
@@ -736,7 +775,7 @@ def something(rng: random.Random, day: Day) -> Event:
         ("shut", name, "line"): 0.3,
         ("both", name): 0.2,
         ("again", name): 0.4,
-        ("again", name, "the 24th"): 0.2,
+        ("again", name, "6731eaba"): 0.2,
     }
     return rng.choices([*chances], [*chances.values()])[0]
 
@@ -874,6 +913,14 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("reset", "root"),
         ("land", "root", "line"),
     ],
+    "closed by a commit of exactly what was handed in": [
+        ("folder", "one", "b1", "main"),
+        ("start", "one"),
+        ("edit", "one", "item", "1"),
+        ("edit", "root", "item", "2"),
+        ("submit", "root"),
+        ("done", "root"),
+    ],
     "closed again after more work": [
         ("start", "root"),
         ("shut", "root"),
@@ -903,6 +950,16 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
     ],
+    "a second round that is only on the line": [
+        ("start", "root"),
+        ("commit", "root", "item", "1"),
+        ("submit", "root"),
+        ("publish", "root", "push"),
+        ("shut", "root"),
+        ("again", "root"),
+        ("peer", "item", "2"),
+        ("done", "root"),
+    ],
     "closed by a later commit, then by the hand-in before it": [
         ("start", "root"),
         ("commit", "root", "item", "1"),
@@ -923,7 +980,7 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
     ],
-    "handed in and landed by the 24th, then opened again by it": [
+    "opened again by 6731eaba after a hand-in and a landing": [
         ("start", "root"),
         ("folder", "one", "b1", "line"),
         ("commit", "one", "item", "1"),
@@ -932,9 +989,17 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
         ("shut", "root"),
-        ("again", "root", "the 24th"),
+        ("again", "root", "6731eaba"),
         ("commit", "root", "item", "2"),
         ("publish", "root", "push"),
+        ("done", "root"),
+    ],
+    "handed in from before the start, and never published": [
+        ("commit", "root", "item", "1"),
+        ("start", "root"),
+        ("submit", "root"),
+        ("peer", "other", "2"),
+        ("land", "root", "line"),
         ("done", "root"),
     ],
     "named after a squash": [
@@ -956,9 +1021,10 @@ MUCH_LIKE_ANOTHER = {
     "a hand-in from another branch of the same folder",
     "named over a later hand-in without a commit",
     "a branch that is gone",
+    "a second round that is only on the line",
     "closed by a later commit, then by the hand-in before it",
     "handed in and landed by 6731eaba",
-    "handed in and landed by the 24th, then opened again by it",
+    "opened again by 6731eaba after a hand-in and a landing",
     "named after a squash",
     "the same, closed by the commit that is",
     "the same, handed in before",
@@ -1076,6 +1142,38 @@ ORDINARY: dict[str, tuple[list[Event], Event, list[str] | None, bool]] = {
         ("done", "root"),
         [],
         True,
+    ),
+    "the fix first, then the ticket again, and a peer goes on": (
+        [
+            *ALL_PUSHED,
+            ("shut", "root"),
+            ("commit", "root", "item", "2"),
+            ("publish", "root", "push"),
+            ("again", "root"),
+            ("peer", "item", "3"),
+        ],
+        ("done", "root"),
+        [],
+        True,
+    ),
+    # The hand-in is a commit of its own, and nobody publishes that: it only has the line.
+    "squashed, the line merged into the branch, closed by the line": (
+        [*SQUASHED, ("pull", "root"), ("submit", "root")],
+        ("land", "root", "line"),
+        [],
+        True,
+    ),
+    "published before the start, closed in a folder that is behind": (
+        [
+            ("folder", "one", "b1", "line"),
+            ("commit", "one", "item", "1"),
+            ("publish", "one", "push"),
+            ("start", "root"),
+            ("verify", "one"),
+        ],
+        ("done", "root"),
+        [],
+        False,
     ),
     "a stacked branch, its base not pushed": (
         STACKED,

@@ -3,15 +3,19 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import time
+from collections import Counter
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import harness_cli
-from harness_core.memory import ask, folders, notes, policy, stores
+from harness_core import files, paths
+from harness_core.memory import ask, folders, notes, notice, policy, retire, stores
 
 NOTE = """---
 name: {name}
@@ -168,15 +172,34 @@ def test_a_note_written_after_the_first_question_is_found_by_the_next(
     path.unlink()
     world.touch_folder()
     code, out, _ = run(capsys, "find", "rollback")
-    # Whoever finds nothing here hears where the words themselves may be.
-    assert out.startswith("No note matched.") and "harness history find WORDS" in out
-    assert "harness history find" not in run(capsys, "find", "cache")[1]
+    assert out.startswith("No note matched.")
     with open(world.folder / "release-steps.md", "a") as handle:
         handle.write("appended zeppelin\n")
     assert "release-steps" in run(capsys, "find", "zeppelin")[1]
     with open(world.folder / "release-steps.md", "w") as handle:
         handle.write("---\nname: release-steps\n---\nNo airships here.\n")
     assert run(capsys, "find", "zeppelin")[1].startswith("No note matched.")
+
+
+def test_every_answer_names_the_daily_text_where_that_search_answers(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = paths.resolve().history_toml
+    config.parent.mkdir(parents=True, exist_ok=True)
+    zone = 'time_zone = "Europe/Berlin"\n'
+    for settings, named in (
+        (None, False),
+        (zone, True),
+        (zone + 'readers = ["codex"]\n', False),
+        ("time_zone = 1\n", False),
+    ):
+        if settings is not None:
+            config.write_text(settings)
+        # Also beside a note that was found: it may not be what was asked for.
+        for word, first in (("cache", "1. "), ("numbat", "No note matched.")):
+            code, out, err = run(capsys, "find", word)
+            assert code == 0 and not err and out.startswith(first)
+            assert ("harness history find WORDS" in out) is named, (settings, word)
 
 
 @pytest.mark.parametrize("provider", ["codex", "antigravity", "t3"])
@@ -394,9 +417,7 @@ def test_a_credential_line_is_never_indexed_or_printed_for_any_reader(
     assert code == 0 and not err
     lines = out.splitlines()
     assert lines[0].endswith(str(path)) and lines[0].startswith("1. reference  ")
-    assert lines[1] == (
-        "   db-access: [line 3 of db-access.md is not shown: it matches a credential pattern]"
-    )
+    assert lines[1] == ("   db-access: Rotate the token monthly, see ops/rotate.sh.")
     assert lines[3] == (
         "   note: left out: 3 line(s) of this note match a credential pattern and are neither searched nor shown"
     )
@@ -517,7 +538,7 @@ def test_add_replaces_a_note_which_stays_and_leaves_ordinary_results(
     # Nobody edits a line for it, and whoever keeps the index hears which one leads to the old note.
     assert answer["index_lines_to_the_old_note"] == [2]
     assert {k: v for k, v in files_of(world.folder).items() if k in before} == before
-    assert '  supersedes: "build-cache.md sha256:' in new.read_text()
+    assert ' build-cache.md"\n' in new.read_text()
     found = run(capsys, "find", "build", "cache")[1]
     assert str(new) in found and str(old) not in found
     code, out, _ = run(capsys, "find", "--archived", "outside", "checkout")
@@ -736,7 +757,7 @@ def test_whoever_takes_a_note_back_hears_what_else_that_changes(
     code, out, _ = run(capsys, "retire", "pool-limit", "--json")
     assert json.loads(out)["current_again"] == [str(old)]
     code, out, _ = run(capsys, "retire", "pool-limit", "--back")
-    assert f"no longer current, because this note took over from it: {old}" in out
+    assert f"no longer current: {old}" in out
     # Somebody goes on writing in the old note: it is current again, and both sides say so.
     old.write_text(old.read_text() + "wombat\n")
     code, out, _ = run(capsys, "find", "wombat")
@@ -925,8 +946,13 @@ def test_no_other_note_names_one_that_is_withheld(
     ):
         code, out, err = run(capsys, *argv)
         assert code == 0 and "zorblatt" not in (out + err).lower(), argv
-    code, out, err = run(capsys, "retire", "zorblatt")
-    assert code == 1 and not out and "reason=withheld_or_changing" in err
+    # Whoever names it hears what they would hear if it were not there, and nothing is written.
+    fresh = (*wide, "--name", "new", *said, "--replaces")
+    for argv in (("retire",), ("retire", "--back"), fresh):
+        there = run(capsys, *argv, "zorblatt")
+        assert there == run(capsys, *argv, "nothing-like-it"), argv
+        assert there[0] == 1 and not there[1] and "reason=no_such_note" in there[2]
+    assert sorted(one.name for one in folder.glob("*.md")) == ["old.md", "zorblatt.md"]
 
 
 def test_a_hidden_word_cannot_be_confirmed_by_anything_a_command_says(
@@ -962,7 +988,7 @@ def test_a_hidden_word_cannot_be_confirmed_by_anything_a_command_says(
 def test_what_a_note_says_it_replaces_is_checked_before_it_is_printed(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """It decides what is current, so it is read also from a line that is hidden."""
+    """An escape in quotes can say what its line does not."""
     for number, claim in enumerate(('"PIN:\\t4815"', "pwd is violetleaf7")):
         (world.folder / f"n{number}.md").write_text(
             f"---\nname: n{number}\nmetadata:\n  supersedes: {claim}\n---\nwombat\n"
@@ -971,7 +997,287 @@ def test_what_a_note_says_it_replaces_is_checked_before_it_is_printed(
         for form in ((), ("--json",)):
             code, out, _ = run(capsys, *argv, *form)
             assert code == 0 and "4815" not in out and "violetleaf" not in out
-            assert out.count("[not shown: it matches a credential pattern]") >= 2
+            assert "[not shown: it matches a credential pattern]" in out
+
+
+def test_a_line_that_is_left_out_decides_nothing(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Not what a note says it is, not whether it holds, not what it took over from, and not where the index leads."""
+    sign = "pwd: sparrow"
+    block = "-----BEGIN " + "RSA PRIVATE KEY" + "-----"
+
+    def everything(*said: str) -> list[tuple[int, str, str]]:
+        word, claimed, kind, linked = said
+        world.note("n1", f"{word} {sign}", "orchard")
+        world.note("n2", "Plot", "orchard")
+        (world.folder / "n3.md").write_text(
+            f'---\nname: n3\nmetadata:\n  supersedes: "{claimed} {sign}"\n---\norchard\n'
+        )
+        (world.folder / "n4.md").write_text(
+            f"---\nname: n4\ndescription: {block}\nmetadata:\n  type: {kind}\n---\norchard\n"
+        )
+        (world.folder / notes.INDEX_NAME).write_text(f"- [x]({linked}) {sign}\n")
+        for path in world.folder.iterdir():
+            if path.is_file():
+                os.utime(path, (1_600_000_000, 1_600_000_000))
+        return [
+            run(capsys, *argv, *form)
+            for argv in (
+                ("find", "orchard"),
+                ("find", "orchard", "--type", "project"),
+                ("status",),
+                ("retire", "n2"),
+                ("status",),
+                ("retire", "n2", "--back"),
+            )
+            for form in ((), ("--json",))
+        ]
+
+    one = everything("OBSOLETE", "n1.md", "project ", "n2.md")
+    assert one == everything("RUNNING!", "n2.md", "feedback", "n1.md")
+    assert "Plot" in one[0][1] and "sparrow" not in repr(one)
+
+
+def standing_of(capsys: pytest.CaptureFixture[str], name: str) -> str:
+    """What the next command knows about a note."""
+    for more in ((), ("--archived",)):
+        out = run(capsys, "find", name, "--scope", "project", "--json", *more)[1]
+        for one in json.loads(out)["results"]:
+            if one["path"].endswith(f"/{name}.md"):
+                return str(one["standing"])
+    return "not found"
+
+
+def test_what_is_said_after_a_note_was_retired_is_what_holds_then(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody else works on the same notes, right after they were read and before the mark is there."""
+    new = world.folder / "pool-size.md"
+    old = str(world.folder / "build-cache.md")
+    assert run(capsys, *ADD, "x", "--replaces", "build-cache")[0] == 0
+    real = retire.put
+
+    def meanwhile(change: Callable[[], object]) -> Callable[..., bool]:
+        def put(*given: Any) -> bool:
+            change()
+            return real(*given)
+
+        return put
+
+    # The note itself is saved. It still takes over from the old one, and nobody retired what it says now.
+    text = new.read_text()
+    monkeypatch.setattr(
+        retire, "put", meanwhile(lambda: new.write_text(text + "One more line.\n"))
+    )
+    code, out, err = run(capsys, "retire", "pool-size")
+    assert code == 1 and not out and "memory_note_changed" in err
+    assert "What it says now is not retired or replaced by this command" in err
+    assert standing_of(capsys, "pool-size") == "current"
+    # Another note takes over from the same old one. The old one is not current again.
+    other = ("add", "--type", "feedback", "--name", "third", "--description", "x")
+    monkeypatch.setattr(
+        retire,
+        "put",
+        meanwhile(
+            lambda: harness_cli.main(["memory", *other, "--replaces", "build-cache"])
+        ),
+    )
+    code, out, _ = run(capsys, "retire", "pool-size")
+    assert code == 0 and f"retired: {new}" in out and "current again" not in out
+    monkeypatch.setattr(retire, "put", real)
+    assert (
+        f"current again, because nothing takes its place now: {old}"
+        in (run(capsys, "retire", "third")[1])
+    )
+
+
+def test_nobody_takes_back_what_somebody_else_decided(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three agents and one note. Whatever each of them heard is still so when all of them are done."""
+    plan = ("retire", "release-steps")
+    heard: list[tuple[int, str]] = []
+    real, looks = ask.look, iter(range(100))
+
+    def others(before: dict[int, Sequence[str]], after: dict[int, Sequence[str]]):
+        def look(*given: Any, **more: Any) -> ask.Folder:
+            number = next(looks)
+            if number in before:
+                heard.append(run(capsys, *before[number])[:2])
+            seen = real(*given, **more)
+            if number in after:
+                heard.append(run(capsys, *after[number])[:2])
+            return seen
+
+        return look
+
+    # The second takes it back while the first looks again, and the third retires it once more after that look.
+    monkeypatch.setattr(ask, "look", others({1: (*plan, "--back")}, {1: plan}))
+    code, out, err = run(capsys, *plan)
+    assert code == 1 and not out and "memory_note_changed" in err
+    assert [one[0] for one in heard] == [0, 0]
+    assert heard[0][1].startswith("taken back") and heard[1][1].startswith("retired: ")
+    monkeypatch.setattr(ask, "look", real)
+    assert standing_of(capsys, "release-steps") == "retired"
+    assert run(capsys, *plan, "--back")[0] == 0
+    # The second hears that it was retired already. Then the first cannot make sure, because others save all the while.
+    heard.clear()
+    looks = iter(range(100))
+    listing = folders.listing
+
+    def always_one_more(top: int) -> folders.Listing:
+        world.ticks += 1
+        (world.folder / f"extra-{world.ticks}.md").write_text("wombat\n")
+        return listing(top)
+
+    def restless(*given: Any, **more: Any) -> ask.Folder:
+        if next(looks) != 1:
+            return real(*given, **more)
+        heard.append(run(capsys, *plan)[:2])
+        with monkeypatch.context() as patch:
+            patch.setattr(folders, "listing", always_one_more)
+            return real(*given, **more)
+
+    monkeypatch.setattr(ask, "look", restless)
+    code, out, err = run(capsys, *plan)
+    assert code == 75 and not out and "nobody can say for certain. Ask again" in err
+    assert heard[0][0] == 0 and heard[0][1].startswith("was retired already")
+    monkeypatch.setattr(ask, "look", real)
+    assert standing_of(capsys, "release-steps") == "retired"
+
+
+def test_add_says_whether_the_old_note_was_replaced(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was, it was not, or nobody can say. The new note is recorded each time."""
+    old, real = world.folder / "build-cache.md", files.atomic_write
+
+    def meanwhile(path: Path, data: bytes, **more: Any) -> bool:
+        old.write_text(old.read_text() + "One more line.\n")
+        return real(path, data, **more)
+
+    monkeypatch.setattr(files, "atomic_write", meanwhile)
+    code, out, _ = run(capsys, *ADD, "x", "--replaces", "build-cache")
+    assert code == 1 and out.startswith("recorded: ") and "not replaced: " in out
+    assert "harness memory retire build-cache" in out
+    monkeypatch.setattr(files, "atomic_write", real)
+    listing = folders.listing
+
+    def always_one_more(top: int) -> folders.Listing:
+        world.ticks += 1
+        (world.folder / f"extra-{world.ticks}.md").write_text("wombat\n")
+        return listing(top)
+
+    monkeypatch.setattr(folders, "listing", always_one_more)
+    more = ("add", "--type", "feedback", "--description", "x", "--replaces")
+    code, out, _ = run(capsys, *more, "build-cache", "--name", "second")
+    assert (
+        code == 75
+        and out.startswith("recorded: ")
+        and "nobody can say for certain" in out
+    )
+    code, out, _ = run(capsys, *more, "build-cache", "--name", "third", "--json")
+    said = json.loads(out)
+    assert code == 75 and said["replaced"] is None and said["confirmed"] is False
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_the_folder_that_leaves_a_doubt_is_named(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """So that a person can do something about it."""
+    around, other = world.checkout.parent, world.checkout.with_name("lib")
+    (other / ".git").mkdir(parents=True)
+    (around / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    assert run(capsys, "find", "cache")[0] == 0
+    other.chmod(0)
+    try:
+        found = run(capsys, "find", "cache")
+        added = run(capsys, *ADD, "x")
+    finally:
+        other.chmod(0o700)
+    # `find` goes on with the machine-wide notes. It does not say that there is no folder of notes: there is one.
+    assert found[0] == 1 and "no notes folder" not in found[1]
+    assert added[0] == 3 and not added[1]
+    for said in (*found[1:], added[2]):
+        assert f"{other} cannot be read, or its .git" in said
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_what_to_do_is_said_and_no_name_that_looks_like_a_secret(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    around = world.checkout.parent
+    other = around / "password=hunter2999"
+    (other / ".git").mkdir(parents=True)
+    (around / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    other.chmod(0)
+    try:
+        said = {
+            "find": run(capsys, "find", "cache"),
+            "status": run(capsys, "status"),
+            "add": run(capsys, *ADD, "x"),
+            "retire": run(capsys, "retire", "build-cache"),
+        }
+        health = notice.health(paths.resolve(), world.checkout, "shell")
+    finally:
+        other.chmod(0o700)
+    assert health is not None and not health.good
+    printed = {name: out + err for name, (_, out, err) in said.items()}
+    for text in (*printed.values(), health.message + health.next):
+        assert "hunter2999" not in text
+        assert f"{around}/[not shown: it matches a credential pattern] cannot" in text
+        assert "open, repair or remove that folder, and the notes are there" in text
+
+
+@pytest.mark.parametrize("folders", [2, 800])
+def test_a_command_lists_each_folder_once(
+    world: World, capsys: pytest.CaptureFixture[str], folders: int
+) -> None:
+    """However many there are. The rules of three stores are looked up, and whose they are."""
+    around = world.checkout.parent
+    (around / "lib" / ".git").mkdir(parents=True)
+    for number in range(folders):
+        (around / f"dir-{number}").mkdir()
+    world.patch.chdir(around)
+    listed: list[Path] = []
+
+    def counted(real: Callable[..., Any]) -> Callable[..., Any]:
+        def ask(where: Any = ".") -> Any:
+            if not isinstance(where, int):
+                listed.append(Path(where))
+            return real(where)
+
+        return ask
+
+    for name in ("scandir", "listdir"):
+        world.patch.setattr(os, name, counted(getattr(os, name)))
+    config = paths.resolve()
+    for command in (
+        lambda: run(capsys, "find", "cache"),
+        lambda: run(capsys, "status"),
+        lambda: notice.hint(config, around),
+        lambda: notice.health(config, around, "shell"),
+        lambda: stores.project_stores(config, around),
+    ):
+        listed.clear()
+        assert command()
+        times = Counter(one for one in listed if one.is_relative_to(around))
+        assert times[around] == 1 and set(times.values()) == {1}
+
+
+def test_a_note_that_was_not_searched_whole_is_said(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (world.checkout / ".harness.toml").write_text("[memory]\nmax_note_bytes = 1000\n")
+    world.note("long", "A long note", "filler " * 300 + "zeppelin")
+    said = "over the size limit, so searched by name and description only: 1 note(s)"
+    code, out, _ = run(capsys, "find", "zeppelin")
+    assert code == 1 and out.startswith("No full answer.") and said in out
+    code, out, _ = run(capsys, "find", "cache", "--json")
+    answer = json.loads(out)
+    assert code == 0 and not answer["complete"] and said in answer["remarks"]
 
 
 def test_notes_that_keep_changing_are_no_answer(
@@ -1219,6 +1525,16 @@ def test_the_notes_an_old_script_moved_are_still_found(
     assert code == 0 and "numbat" not in out + err
 
 
+def test_help_does_not_load_the_rule_for_credentials() -> None:
+    """It takes longer to load than everything else that help needs."""
+    said = "import sys, harness_cli; harness_cli.main(['memory', '--help']); print(*sys.modules)"
+    done = subprocess.run(
+        [sys.executable, "-c", said], capture_output=True, text=True, check=True
+    )
+    assert "harness_core.memory.ask" in done.stdout.split()
+    assert "harness_core.credential_text" not in done.stdout.split()
+
+
 def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert harness_cli.main(["memory", "find"]) == 2
     assert harness_cli.main(["memory", "find", "x", "--limit", "0"]) == 2
@@ -1230,7 +1546,7 @@ def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:
         assert harness_cli.main(["memory", *gone.split()]) == 2
     capsys.readouterr()
     assert harness_cli.main(["--help"]) == 0
-    assert "  memory " in capsys.readouterr().out
+    assert "(find, status, add, retire)" in capsys.readouterr().out
     assert harness_cli.main(["memory", "find", "--help"]) == 0
     said = " ".join(capsys.readouterr().out.split())
     assert "in your own words and add five to ten related words, in any order" in said

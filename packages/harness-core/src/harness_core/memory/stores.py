@@ -26,12 +26,12 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, cast
 
-from harness_core import actor, files, paths, radar
+from harness_core import actor, files, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.memory import policy as policies
 from harness_core.memory.policy import MemoryPolicy
@@ -44,7 +44,10 @@ UNCLEAR: Final = {
     "not_folder": "there is something else in place of the folder",
     "closed": "this user has no right to open the folder",
     "moved": "a setting of Claude Code keeps this project's notes in another folder (autoMemoryDirectory)",
-    "unknown": "a folder on the way to this project cannot be listed, so another project may have the same notes folder",
+    "unknown": "{} cannot be read, or its .git does not lead to a checkout that is there, so somebody else's rules may hold: "
+    "open, repair or remove that folder, and the notes are there again",
+    "another": "{} is another project with the same notes folder, and nobody can say which rules it has: harness memory status "
+    "there names the folder to open, repair or remove",
     "renamed": "this session's notes have a folder name of its own choice (CLAUDE_CODE_PROJECT_DIR_NAME)",
 }
 """Why nobody can say whose notes a folder holds, or read them. Each of these is refused for every caller."""
@@ -71,8 +74,19 @@ class Store:
     """Another project's."""
     unclear: str = ""
     """A key of `UNCLEAR`: nobody gets these notes."""
+    doubt: Path | None = None
+    """The folder that somebody has to look at, when that is why. Of another project it is what the name of the notes folder
+    gives away: neither what is in it, nor where its main checkout is."""
     base: Path | None = None
     """No name on the way from here down to ``folder`` may be a link. Without it only ``folder`` itself may not."""
+
+    @property
+    def why(self) -> str:
+        """Why nobody gets these notes. Empty where it is known whose they are."""
+        if not self.unclear:
+            return ""
+        at = workspace_policy.shown(self.doubt) if self.doubt else ""
+        return UNCLEAR[self.unclear].format(at)
 
 
 def _dashed(text: str) -> str:
@@ -86,6 +100,16 @@ def folder_name(checkout: Path) -> str:
     return name
 
 
+def _mains(checkouts: Iterable[Path]) -> dict[Path, Path | None]:
+    """The checkouts whose notes and rules hold for these, for a linked worktree its main checkout, each with the folder that
+    leaves it in doubt. A doubt stays, whoever else leads to the same checkout."""
+    out: dict[Path, Path | None] = {}
+    for one in checkouts:
+        main = radar.canonical_workspace(one)
+        out[main] = out.get(main) or workspace_policy.whose_doubt(one)
+    return out
+
+
 class _Owners:
     """The way back from a folder's name. What was listed for one name is kept for the next: one use of this object is
     one look at the machine."""
@@ -97,8 +121,7 @@ class _Owners:
     def _folders(self, where: Path) -> list[tuple[str, str]]:
         if where not in self._inside:
             try:
-                with os.scandir(where) as listing:
-                    names = [e.name for e in listing if e.is_dir(follow_symlinks=False)]
+                names = [entry.name for entry in radar.folders_in(where)]
             except FileNotFoundError, NotADirectoryError:
                 names = []
             except OSError:
@@ -107,11 +130,11 @@ class _Owners:
             self._inside[where] = [(name, "-" + _dashed(name)) for name in names]
         return self._inside[where]
 
-    def of(self, name: str) -> tuple[list[Path], bool]:
-        """Every main checkout, or folder outside git, that Claude Code calls by this name, and whether these are certainly
-        all: every folder on the way could be listed."""
+    def of(self, name: str) -> tuple[list[tuple[Path, Path]], Path | None]:
+        """Every folder that Claude Code calls by this name, with the checkout whose notes and rules hold for it, for a
+        linked worktree its main checkout, and the folder that leaves it in doubt whether these are all."""
         found: list[Path] = []
-        certain = True
+        closed: list[Path] = []
         pending = [(Path("/"), name)]
         while pending:
             where, rest = pending.pop()
@@ -120,8 +143,10 @@ class _Owners:
                     found.append(where / entry)
                 elif rest.startswith(part + "-"):
                     pending.append((where / entry, rest[len(part) :]))
-            certain = certain and where not in self._closed
-        return sorted(p for p in found if radar.canonical_workspace(p) == p), certain
+            if where in self._closed:
+                closed.append(where)
+        named = [(radar.canonical_workspace(one), one) for one in found]
+        return sorted(named), closed[0] if closed else None
 
 
 def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:
@@ -143,9 +168,15 @@ def _rules(checkout: Path, *, own: bool) -> MemoryPolicy:
 
 
 def _place(
-    root: Path, name: str, owners: _Owners, checkout: Path | None, unclear: str = ""
+    root: Path,
+    name: str,
+    owners: _Owners,
+    checkout: Path | None,
+    unclear: str = "",
+    doubt: Path | None = None,
 ) -> Store:
-    """The one place that says what a folder is to a caller. ``root`` is the resolved folder of all projects."""
+    """The one place that says what a folder is to a caller. ``root`` is the resolved folder of all projects. ``doubt`` is
+    what is in doubt about ``checkout`` already."""
     folder = root / name / "memory"
     present = False
     if not unclear:
@@ -158,12 +189,22 @@ def _place(
             if not unclear:
                 raise
     # This checkout's rules first. Those of another project with the same folder can only take readers away.
-    others, certain = owners.of(name)
-    known = [checkout] if checkout else []
-    known += [path for path in others if path != checkout]
+    named, closed = owners.of(name)
+    mains = [main for main, _ in named]
+    known = list(dict.fromkeys([checkout, *mains] if checkout else mains))
     rules = [_rules(path, own=path == checkout) for path in known] or [MemoryPolicy()]
-    if not certain:
-        unclear = unclear or "unknown"
+    doubt = doubt or closed or (checkout and workspace_policy.doubt(checkout))
+    kind = "unknown"
+    for main, at in named:
+        if not doubt and (
+            found := workspace_policy.whose_doubt(at) or workspace_policy.doubt(main)
+        ):
+            given_away = main == checkout or found in (at, *at.parents)
+            doubt, kind = (found, "unknown") if given_away else (at, "another")
+    if unclear:
+        doubt = None
+    elif doubt:
+        unclear = kind
     readers = rules[0].project_readers
     for more in rules[1:]:
         readers = _both(readers, more.project_readers)
@@ -175,6 +216,7 @@ def _place(
         replace(rules[0], project_readers=readers),
         foreign=checkout is None,
         unclear=unclear,
+        doubt=doubt,
         base=root,
     )
 
@@ -202,6 +244,7 @@ def _moved(checkout: Path, claude: Path) -> bool:
     return False
 
 
+@radar.one_look()
 def project_stores(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -213,9 +256,7 @@ def project_stores(
     root = _projects(config, environ)
     renamed = "renamed" if environ.get("CLAUDE_CODE_PROJECT_DIR_NAME") else ""
     canonical = radar.canonical_workspace(workspace)
-    checkouts = dict.fromkeys(
-        [canonical, *map(radar.canonical_workspace, radar.discover_repos(canonical))]
-    )
+    checkouts = _mains([workspace.resolve(), *radar.discover_repos(canonical)])
     owners = _Owners()
     return [
         _place(
@@ -224,8 +265,9 @@ def project_stores(
             owners,
             checkout,
             renamed or ("moved" if _moved(checkout, root.parent) else ""),
+            doubt,
         )
-        for checkout in checkouts
+        for checkout, doubt in checkouts.items()
     ]
 
 

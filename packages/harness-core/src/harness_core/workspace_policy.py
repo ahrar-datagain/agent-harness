@@ -1,11 +1,16 @@
-"""Find workspace policy independently of the current directory and Git target."""
+"""Find workspace policy independently of the current directory and Git target.
 
+Which file holds is a finding, and it can be in doubt: a repository beside this one cannot be read, so nobody knows whether
+the folder around has rules for all of them, or a linked worktree does not lead to its main checkout. Then whoever asks for
+rules here is refused (`InDoubt`). A command that only shows something says so (`only_shows`), and is warned instead."""
+
+import errno
 import json
 import os
 import stat
 import sys
 import tomllib
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -26,6 +31,28 @@ _LEGACY = {
     "work": ".harness-work.json",
     "ui": ".agent-harness/config.toml",
 }
+TABLES = frozenset(
+    {
+        "review",
+        "consult",
+        "work",
+        "colophon",
+        "tickets",
+        "ui",
+        "leak",
+        "parity",
+        "land",
+        "handoff",
+        "verify",
+        "memory",
+        "candidate",
+        "migrations",
+        "walks",
+    }
+)
+# In doubt these have an answer of their own. Private names are checked (`allow_private_names`), the notes are given to nobody
+# (`memory.stores`), and the interval of a reminder decides nothing.
+ANSWERED = frozenset({"leak", "memory", "handoff"})
 
 
 @dataclass(frozen=True)
@@ -34,6 +61,32 @@ class Location:
     path: Path | None
     shadowed: tuple[Path, ...]
     owners: tuple[Path, ...]
+    # The folder that leaves it in doubt whether this is what holds.
+    doubt: Path | None = None
+
+
+def shown(folder: Path) -> str:
+    """How a sentence names a folder: without a name in it that looks like a secret."""
+    from harness_core.memory import sharing
+
+    text = sharing.line(str(folder))
+    if text == sharing.NOT_PRINTED:
+        text = sharing.line(str(Path(*map(sharing.line, folder.parts))))
+    return text
+
+
+class InDoubt(HarnessError):
+    """Nobody can say which rules hold here. ``said`` names the folder: it is printed, never recorded."""
+
+    def __init__(self, folder: Path) -> None:
+        self.name = shown(folder)
+        known = [folder] if self.name == str(folder) else []
+        super().__init__("workspace_policy_unreadable", paths=known)
+        self.folder = folder
+        self.said = (
+            f"{self.name} cannot be read, or its .git does not lead to a checkout that is there, so nobody knows which "
+            f"{_FILENAME} holds here. Open, repair or remove that folder, then run the command again."
+        )
 
 
 type Owner = Path | tuple[Path, ...]
@@ -61,6 +114,7 @@ class _Invocation:
     warnings: set[str] = field(default_factory=set[str])
     report_warnings: bool = True
     shape_only: bool = False
+    shows: bool = False
     validating: set[Owner] = field(default_factory=set[Owner])
     checked: dict[Owner, _Validated | HarnessError] = field(
         default_factory=dict[Owner, _Validated | HarnessError]
@@ -96,6 +150,19 @@ def reader_scope() -> Generator[None]:
         yield
 
 
+@contextmanager
+def only_shows() -> Generator[None]:
+    """Whoever runs in here decides nothing and writes nothing by these rules. In doubt it is warned once and goes on."""
+    with reader_scope():
+        scope = _invocation.get()
+        assert scope is not None
+        before, scope.shows = scope.shows, True
+        try:
+            yield
+        finally:
+            scope.shows = before
+
+
 def model_reads() -> dict[tuple[str, str, str], ModelAt | None]:
     """Share current-thread observations only within this command."""
     invocation = _invocation.get()
@@ -128,8 +195,142 @@ def _present(candidate: Path) -> bool:
     return present
 
 
-def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
-    """Return policy owners separately from mirrors that are diagnostic only."""
+def is_own(entry: os.DirEntry[str] | Path) -> bool:
+    """Whether a folder belongs to this user."""
+    return entry.stat(follow_symlinks=False).st_uid == os.geteuid()
+
+
+def _is_there(folder: Path, name: str) -> bool:
+    """Whatever it is, also a link to nothing. Where nobody can say, the error names the folder."""
+    try:
+        os.lstat(folder / name)
+    except FileNotFoundError, NotADirectoryError:
+        return False
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror, str(folder)) from None
+    return True
+
+
+def _repository(folder: Path) -> Path | None:
+    """The repository that a folder is, or lies in."""
+    return next((p for p in (folder, *folder.parents) if _is_there(p, ".git")), None)
+
+
+def _leads_on(repo: Path) -> None:
+    """Its ``.git`` leads to a checkout that is there."""
+    from harness_core import radar
+
+    main = radar.repo_owner(repo)
+    if main is None and not _is_there(repo, ".git"):
+        return  # It was removed meanwhile.
+    if main is None or not (main == repo or (main / ".git").is_dir()):
+        raise FileNotFoundError(errno.ENOENT, "no checkout", str(repo))
+
+
+def _all_lead_on(folder: Path) -> None:
+    """So does that of every repository in a plain folder. One that belongs to another user and is closed to this one is no
+    checkout of this one, such as the files of a database."""
+    for repo, closed in _repositories(folder):
+        if closed:
+            raise closed
+        _leads_on(repo)
+
+
+def _repositories(folder: Path) -> list[tuple[Path, OSError | None]]:
+    from harness_core import radar
+
+    return [
+        (Path(entry), error)
+        for entry, error in radar.git_children(folder)
+        if not isinstance(error, PermissionError) or is_own(entry)
+    ]
+
+
+def _says(folder: Path, owner: Path) -> tuple[bool, Path | None]:
+    """What the repositories in a plain folder say to `_roots`, which asks whether it is a task folder: whether one of them
+    shows that ``owner`` is whose folder this is, and which of them does not answer."""
+    from harness_core import radar
+
+    silent: list[Path] = []
+    shows = False
+    try:
+        inside = _repositories(folder)
+    except PermissionError:
+        if is_own(folder):
+            raise
+        inside = []
+    for repo, closed in inside:
+        main = None if closed else radar.repo_owner(repo)
+        # In a task folder a worktree has the name of its main checkout. Any other one says that it is something else.
+        linked = main is not None and main != repo and main.name == repo.name
+        if main is None or linked and not (main / ".git").is_dir():
+            # What leads to something else than a worktree has answered, also if that is gone, such as a copied submodule.
+            answers = main is None and not closed and radar.git_folder(repo)
+            # It can be removed meanwhile.
+            if closed or not answers and _is_there(repo, ".git"):
+                silent.append(repo)
+        else:
+            shows = shows or owner == (main.parent if linked else folder)
+    return shows, silent[0] if silent else None
+
+
+def _unanswered(question: Callable[[], None], folder: Path) -> Path | None:
+    """The folder at which a question could not be answered. ``None`` only after all of it was."""
+    try:
+        question()
+    except OSError as exc:
+        return Path(exc.filename or folder)
+    return None
+
+
+def whose_doubt(folder: Path) -> Path | None:
+    """What leaves it in doubt whose folder this is: the ``.git`` of its repository, or in a plain folder that of a repository
+    in it."""
+
+    def question() -> None:
+        repo = _repository(folder)
+        if repo:
+            _leads_on(repo)
+        if repo != folder:
+            _all_lead_on(folder)
+
+    return _unanswered(question, folder)
+
+
+def _outermost(folder: Path) -> bool:
+    return folder in (Path.home(), Path("/tmp")) or folder.parent == folder
+
+
+def _rules_doubt(
+    start: Path, owners: tuple[Path, ...], asked: list[Path]
+) -> Path | None:
+    """What leaves it in doubt that these are the owners. The file of the folder around holds for every repository in it, and
+    only its repositories show that it is such a folder. So for a repository they are read where that file is there and does
+    not hold, and nowhere else. For a plain folder `_roots` has ``asked`` them, up to the folder where it stopped. One that
+    is no task folder needs an answer from each of its repositories, unless one shows that this is where the rules are."""
+
+    def has_file(folder: Path) -> bool:
+        return any(_is_there(folder, name) for name in (_FILENAME, *_LEGACY.values()))
+
+    def question() -> None:
+        if repo := _repository(start):
+            _leads_on(repo)
+            if len(owners) == 1 and has_file(owners[0].parent):
+                _all_lead_on(owners[0].parent)
+        known = False
+        for folder in asked:
+            shows, silent = _says(folder, owners[0])
+            known = known or shows
+            if silent and not shows and (not known or has_file(folder)):
+                raise FileNotFoundError(errno.ENOENT, "no checkout", str(silent))
+
+    return _unanswered(question, start)
+
+
+def _roots(
+    start: Path,
+) -> tuple[tuple[Path, ...], tuple[Path, ...], list[Path]]:
+    """Return policy owners separately from mirrors that are diagnostic only, and the plain folders that were asked for them."""
     from harness_core import radar
 
     if start.is_file():
@@ -139,12 +340,14 @@ def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
         canonical = radar.canonical_workspace(repo)
         owner = radar.resolve_workspace(canonical)
         mirrors = (repo,) if repo != canonical else ()
-        return tuple(dict.fromkeys((owner, canonical))), mirrors
+        return tuple(dict.fromkeys((owner, canonical))), mirrors, []
     # A plain subdirectory may belong to a linked task folder. Its mirror
     # never becomes authoritative, even if the owner has no policy at all.
+    asked: list[Path] = []
     for folder in (start, *start.parents):
-        if folder == Path.home() or folder.parent == folder or folder == Path("/tmp"):
+        if _outermost(folder):
             break
+        asked.append(folder)
         canonical = radar.canonical_workspace(folder)
         if canonical != folder:
             if any(
@@ -154,14 +357,14 @@ def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
                 raise HarnessError(
                     "workspace_policy_ambiguous", detail={"file": _FILENAME}
                 )
-            return (canonical,), tuple(dict.fromkeys((folder, start)))
+            return (canonical,), tuple(dict.fromkeys((folder, start))), asked
         if (
             folder != start
             and _present(folder / _FILENAME)
             and ((folder / "t3.json").is_file() or radar.discover_repos(folder))
         ):
-            return (folder,), (start,)
-    return (start,), ()
+            return (folder,), (start,), asked
+    return (start,), (), asked
 
 
 def shadow_warning(shadowed: tuple[Path, ...]) -> str:
@@ -195,24 +398,56 @@ def shadowed_members(workspace: Path, members: list[Path]) -> tuple[Path, ...]:
     )
 
 
-def location(workspace: Path) -> Location:
+def _located(workspace: Path) -> Location:
+    from harness_core import radar
+
     start = workspace.resolve()
     scope = _invocation.get()
     if scope is not None and start in scope.locations:
         return scope.locations[start]
-    roots, mirrors = _roots(start)
+    with radar.one_look():
+        roots, mirrors, asked = _roots(start)
+        in_doubt = _rules_doubt(start, roots, asked)
     files = tuple(root / _FILENAME for root in roots if _present(root / _FILENAME))
     path = files[0] if files else None
     # The first TOML file owns the entire policy. Never fill missing tables
     # from a lower-priority checkout or its legacy sidecars.
     alternatives = files[1:] + tuple(root / _FILENAME for root in mirrors)
     shadowed = tuple(p for p in alternatives if _shadowed(path, p))
-    result = Location((path.parent,) if path else roots, path, shadowed, roots)
+    result = Location(
+        (path.parent,) if path else roots,
+        path,
+        shadowed,
+        roots,
+        in_doubt,
+    )
     if scope is not None:
         scope.locations[start] = result
     if result.shadowed:
         _warn(shadow_warning(result.shadowed))
     return result
+
+
+def doubt(workspace: Path) -> Path | None:
+    """The folder that leaves it in doubt which file holds. For whoever has an answer of their own to that."""
+    return _located(workspace).doubt
+
+
+def settled(workspace: Path) -> None:
+    """Refuse where that is in doubt, also what only shows. For a command that decides or writes, before it does."""
+    if folder := doubt(workspace):
+        raise InDoubt(folder)
+
+
+def location(workspace: Path) -> Location:
+    """Which file holds. Refused in doubt, except to what only shows and to the check of the file itself."""
+    found = _located(workspace)
+    scope = _invocation.get()
+    if found.doubt and not (scope and scope.validating):
+        if scope is None or not scope.shows:
+            raise InDoubt(found.doubt)
+        _warn(InDoubt(found.doubt).said)
+    return found
 
 
 def discover_policy(workspace: Path) -> Path | None:
@@ -297,7 +532,7 @@ def _validated(workspace: Path) -> _Validated:
     if scope is None:
         with command_scope():
             return _validated(workspace)
-    loc = location(workspace)
+    loc = _located(workspace)
     owner = loc.path or loc.roots
     if owner in scope.checked:
         result = scope.checked[owner]
@@ -327,22 +562,7 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
     doc = _read(loc.path) if loc.path else {}
     unknown: list[str] = []
     for name, section in doc.items():
-        known = name in {
-            "review",
-            "consult",
-            "work",
-            "colophon",
-            "tickets",
-            "ui",
-            "leak",
-            "parity",
-            "land",
-            "handoff",
-            "verify",
-            "memory",
-            "candidate",
-            "walks",
-        }
+        known = name in TABLES
         if not isinstance(section, dict) and (
             known
             or not isinstance(section, list)
@@ -397,6 +617,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import candidate_results
 
             candidate_results.validate(doc["candidate"])
+        if "migrations" in doc:
+            from harness_core import migration_map
+
+            migration_map.validate(doc["migrations"])
         if "memory" in doc:
             from harness_core.memory import policy as memory_policy
 
@@ -416,6 +640,7 @@ def landing_profiles(
     workspace: Path, *, purpose: Purpose = "land"
 ) -> dict[str, LandingEnvironment]:
     """Reuse the command's validated profile map without a second Git lookup."""
+    location(workspace)
     return _for_command(workspace, purpose).landing
 
 
@@ -441,6 +666,8 @@ def table_as_written(workspace: Path, name: str) -> dict[str, Any] | None:
     try:
         path = location(workspace).path
         table = _read(path).get(name) if path else None
+    except InDoubt:
+        raise
     except HarnessError:
         return None
     return cast(dict[str, Any], table) if isinstance(table, dict) else None
@@ -453,7 +680,7 @@ def section_with_source(
         with command_scope(report_warnings=False):
             return section_with_source(workspace, name)
     validate(workspace)
-    loc = location(workspace)
+    loc = _located(workspace) if name in ANSWERED else location(workspace)
     keys = _ALIASES.get(name, (name,))
     if loc.path:
         doc = _read(loc.path)
@@ -525,7 +752,16 @@ def _choice(workspace: Path, section: str, key: str, choices: tuple[str, str]) -
 
 
 def allow_private_names(workspace: Path) -> bool:
-    return _choice(workspace, "leak", "private_names", ("block", "allow")) == "allow"
+    mode = _choice(workspace, "leak", "private_names", ("block", "allow"))
+    if folder := doubt(workspace):
+        scope = _invocation.get()
+        if scope and not scope.validating:
+            _warn(
+                f"private names are checked as with block: {InDoubt(folder).name} "
+                f"leaves it in doubt which {_FILENAME} holds here"
+            )
+        return False
+    return mode == "allow"
 
 
 def recordings_in_bucket(workspace: Path) -> bool:

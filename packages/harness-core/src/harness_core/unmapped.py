@@ -11,7 +11,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import paths, radar, verify, verify_plan, verify_policy
+from harness_core import (
+    paths,
+    radar,
+    verify,
+    verify_plan,
+    verify_policy,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
@@ -73,6 +80,7 @@ def is_source(path: Path, declared: set[str]) -> bool:
     )
 
 
+@workspace_policy.only_shows()
 def inventory(ws: Path) -> dict[str, Any]:
     """Report source files for which the normal selector finds no tests."""
     policy = verify_policy.load(ws)

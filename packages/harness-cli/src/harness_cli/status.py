@@ -47,6 +47,7 @@ _PROBLEMS = {
     "check_env_missing": "An approved environment variable is missing. No tests started.",
     "check_pinned_missing": "The approved executable is missing. Run harness check approve.",
     "check_executable": "The proposed executable could not be found.",
+    "check_python": "This terminal has no python on its path, and this project has no working one in .venv/bin. Create or activate the project's environment, then run harness check approve again.",
     "check_command": "Enter one offline command without shell operators.",
     "check_ownership": "This machine could not confirm process ownership. No tests started.",
     "check_timeout": "Choose a positive time budget.",

@@ -22,7 +22,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
 - `harness lock [status|list|acquire|release|prune]` — Atomic cross-worktree singleton resource locks
-- `harness migration [status|list|next|release|mark-landed]` — Atomic cross-worktree Alembic revision slot allocator
+- `harness migration [status [--all] | next | release | mark-landed]` — [Everybody's migrations](docs/migrations.md) on every line, branch and worktree, what does not fit, and the next free number. Each agent reads its own part at the start of a turn
 - `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
 - `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
 - `harness ui [publish|routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
@@ -57,7 +57,8 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/landings.py` — Which commit each landed source became, read by landing and the unit board (`landed_sources.py`: what is still there of one, and when a command that removes it may be printed)
-- `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
+- `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & the reservations of migration numbers
+- `packages/harness-core/src/harness_core/migration_map.py` — The one map of all migrations, read from Git (`migration_view.py`: what one agent sees of it, without Git, at a turn)
 - `packages/harness-core/src/harness_core/history.py` — One run of the daily text: read what changed, learn secrets first, then write; and forgetting (`history_t3.py`, `history_sessions.py`: what the sources hold; `history_rules.py`: what counts as said; `history_days.py`, `history_views.py`: the files; `history_known.py`: a secret named once goes everywhere; `history_state.py`: settings and the one state file; `history_find.py`: search and status; `history_night.py`: is it kept up, the line at session start, the timer)
 - `packages/harness-core/src/harness_core/credential_text.py` — The one rule for credentials in text that people and agents write
 - `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
@@ -84,6 +85,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
 - What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
 - Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)
+- Everybody's migrations, what is red and what to do: [docs/migrations.md](docs/migrations.md)
 - A finished walk on Colophon, and which files may go afterwards: [docs/walks.md](docs/walks.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
@@ -92,5 +94,5 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Push the gated commit to a temporary branch and open a pull request against `main`. When its checks are green, fast-forward `main` to that exact commit and delete the branch. Install only from that commit.
+5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it.
 6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.

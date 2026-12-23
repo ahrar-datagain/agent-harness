@@ -1,0 +1,19 @@
+# Part of the test environment only. It lies outside packages/, so no release builds or installs it.
+[project]
+name = "harness-tests-home"
+version = "0.0.0"
+description = "Pytest does not begin here with the real folders of the person who runs it."
+requires-python = ">=3.15,<3.16"
+dependencies = ["pytest"]
+
+[project.entry-points.pytest11]
+harness_tests_home = "harness_tests_home"
+
+# Installed as a copy, because some tests build environments that see this one's packages but no links to a
+# source. So uv has to look at the source to know that the copy is old.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14"]
+build-backend = "uv_build"

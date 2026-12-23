@@ -103,7 +103,7 @@ def test_no_answer_is_put_together_from_two_moments(
 
     monkeypatch.setattr(folders, "listing", then_somebody_works)
     found = ask.look(config, store(folder))
-    assert found.complete and looks == 3  # once more after the change, and it held
+    assert found.complete and looks == 4  # once more after the change, and it held
     answer = ask.ask([found], ask.Question(("orchard",)))
     assert names(answer.hits) == ["second"] and answer.past == 1
 
@@ -112,23 +112,43 @@ def test_notes_that_never_stand_still_are_said_not_guessed(
     config: paths.HarnessPaths, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     note(folder, "quiet", "orchard")
-    real, opened = folders.listing, list[str]()
-    reading = folders.read
+    real = folders.listing
 
     def always_one_more(top: int) -> folders.Listing:
         note(folder, f"extra-{len(list(folder.iterdir()))}", "orchard")
         return real(top)
 
-    def counted(top: int, rel: str, **limits: int) -> folders.File | None:
-        opened.append(rel)
-        return reading(top, rel, **limits)
-
     monkeypatch.setattr(folders, "listing", always_one_more)
-    monkeypatch.setattr(folders, "read", counted)
     found = ask.look(config, store(folder))
     assert not found.steady and not found.complete
     assert "quiet" in {seen.note.name for seen in found.notes}
-    assert opened.count("quiet.md") == 1  # what did not change is not read again
+
+
+def test_a_save_in_the_same_tick_of_the_clock_is_seen_in_the_next_round(
+    config: paths.HarnessPaths, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It changes nothing that a listing tells. The retirement right after it does."""
+
+    def same(info: os.stat_result) -> folders.Signature:
+        return info.st_size, 0, 0, 0
+
+    path = folder / "plan.md"
+    path.write_text("state: apple\n")
+    monkeypatch.setattr(folders, "signature", same)
+    real, done = folders.read, False
+
+    def then_saved(top: int, rel: str, **limits: int) -> folders.File | None:
+        nonlocal done
+        file = real(top, rel, **limits)
+        if not done:
+            done = True
+            path.write_text("state: berry\n")
+            retire.put(store(folder), "plan.md", folders.sha256(path.read_bytes()))
+        return file
+
+    monkeypatch.setattr(folders, "read", then_saved)
+    (seen,) = ask.look(config, store(folder)).notes
+    assert seen.note.body == "state: berry\n" and not seen.current
 
 
 def test_a_note_saved_while_it_is_read_is_read_again(
@@ -347,9 +367,9 @@ def test_a_note_says_it_itself_and_age_never_does(
         "superseded": True,
         "years-old": True,
     }
-    # The author's word counts also on a line that is not shown.
+    # A line that is not shown says nothing, whoever wrote it.
     note(folder, "plan", "text", description="OBSOLETE, the pwd: violetleaf7 is gone")
-    assert standing(config, folder)["plan"] is False
+    assert standing(config, folder)["plan"] is True
 
 
 def test_a_claim_that_fits_nothing_is_said_on_both_sides(

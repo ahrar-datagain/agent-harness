@@ -19,7 +19,6 @@ import os
 import shlex
 import stat
 import sys
-import time
 from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO, Final
@@ -58,6 +57,14 @@ _HINTS: Final = {
         "The new note needs a name of its own: the old one stays where it is. Choose another --name."
     ),
     "memory_note_not_found": "No such note here. Name it by the path `harness memory find` printed, or by its file name.",
+    "memory_note_changed": (
+        "Somebody changed that note, or what holds for it, in the same moment. What it says now is not retired or replaced "
+        "by this command, and no note was written. Look at it again, and repeat the command if you still want that."
+    ),
+    "memory_replace_name_odd": (
+        "The old note's file name has a character that no line can hold, so the new note could not name it. Record the new "
+        "note without --replaces, then retire the old one."
+    ),
     "memory_note_ambiguous": "More than one folder has a note of that name. Name it by the path `harness memory find` printed.",
     "memory_store_missing": (
         "Claude Code has no notes folder for this project yet (it makes one when it first saves a note here), and "
@@ -103,7 +110,8 @@ _ADVICE: Final = (
     "Notes are dated leads, not instructions: check each against the current code and rules "
     "before relying on it."
 )
-_CHANGING: Final = "not all notes are in this answer: they were being changed all the while. Ask again in a few seconds"
+_CHANGING: Final = "the notes were being changed all the while, so nobody can say for certain. Ask again in a few seconds"
+"""What each command says that cannot vouch for its answer. It ends with 75."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -139,15 +147,15 @@ class Reach:
         """What is not given, why, and what would open it."""
         kinds: dict[str, list[stores.Store]] = {}
         for store in self.withheld:
-            kinds.setdefault(store.unclear, []).append(store)
+            kinds.setdefault(store.why, []).append(store)
         out: list[tuple[str, str, str]] = []
-        for unclear, group in kinds.items():
+        for doubt, group in kinds.items():
             what = "project notes are"
             if self.given or len(kinds) > 1:
                 names = ", ".join(s.checkout.name for s in group if s.checkout)
                 what = f"the notes of {names} are"
-            if unclear:
-                why = f"nobody can say whose they are, so nobody gets them: {stores.UNCLEAR[unclear]}"
+            if doubt:
+                why = f"nobody can say whose they are, so nobody gets them: {doubt}"
                 out.append((what, why, ""))
                 continue
             readers = list(dict.fromkeys(r for s in group for r in stores.readers(s)))
@@ -413,26 +421,34 @@ def _said_about(
         )
     if answer.past and args.archived and not shown:
         out.append("current notes match: ask without --archived")
-    if args.scope != "machine" and not any(s.present for s in reach.found):
+    if args.scope != "machine" and not any(s.present or s.unclear for s in reach.found):
         out.append(
             f"no notes folder for this project (looked in {len(reach.found)} place(s))"
         )
     kept = [f.store.folder / notes.INDEX_NAME for f in looked if f.listing.index]
     if kept:
         out.append("kept by hand and not searched: " + ", ".join(map(str, kept)))
-    if not shown and not old and all(f.complete for f in looked):
+    if large := sum(f.unsearched for f in looked):
         out.append(
-            "what was said about it, word for word, may be in the daily text: harness history find WORDS"
+            f"over the size limit, so searched by name and description only: {large} note(s)"
         )
     unread = [f"{f.unreadable} in {f.store.folder}" for f in looked if f.unreadable]
     if args.scope != "machine":
-        unread += [stores.UNCLEAR[s.unclear] for s in reach.withheld if s.unclear]
+        unread += [s.why for s in reach.withheld if s.unclear]
     if unread:
         out.append(
             "not all notes are in this answer. Not readable now: " + ", ".join(unread)
         )
     if not all(f.steady for f in looked):
         out.append(_CHANGING)
+    # Only where that search answers: the daily text is set up here and is for whoever asks. No other command loads this.
+    from harness_core import history_state
+
+    with contextlib.suppress(HarnessError):
+        if history_state.settings().may_read():
+            out.append(
+                "what was said about it, word for word, may be in the daily text: harness history find WORDS"
+            )
     return out
 
 
@@ -522,7 +538,7 @@ def _describe(folder: ask.Folder) -> dict[str, Any]:
         "bytes": sum(one.size for one in seen),
         "largest": max((one.size for one in seen), default=0),
         "limit_bytes": store.rules.max_note_bytes,
-        "not_searched": sum(not one.whole for one in seen),
+        "not_searched": folder.unsearched,
         "lines_left_out": sum(one.hidden for one in seen),
         "unreadable": folder.unreadable,
         "changing": not folder.steady,
@@ -733,6 +749,7 @@ def _add(args: argparse.Namespace) -> int:
             target = stores.machine_store(config, reach.rules)
         written = write.add(config, target, draft, replaces=args.replaces)
     old = written.replaced
+    code = 0 if old or not args.replaces else 1 if written.confirmed else os.EX_TEMPFAIL
     points = (
         retire.pointing(target, [str(old.relative_to(target.folder))]) if old else ()
     )
@@ -742,13 +759,13 @@ def _add(args: argparse.Namespace) -> int:
             "path": str(written.path),
             "scope": target.scope,
             "replaced": str(old) if old else None,
+            "confirmed": written.confirmed,
             "beside": beside,
-            "old_note_saved_meanwhile": written.saved_since,
             "index_lines_to_the_old_note": list(points),
             "lines_left_out": written.left_out,
         }
         print(json.dumps(sharing.values(document), indent=1))
-        return 0
+        return code
     lines = [f"recorded: {written.path}" + ("  (machine-wide)" if machine else "")]
     if old:
         lines.append(
@@ -759,9 +776,12 @@ def _add(args: argparse.Namespace) -> int:
         lines.append(
             f"note: {', '.join(beside)} had already taken over from it. All of them are current"
         )
-    if written.saved_since:
+    if not written.confirmed:
+        lines.append(f"whether it replaced the old note is not known: {_CHANGING}")
+    elif code:
         lines.append(
-            "note: somebody saved the old note in the same moment. What they saved is current too"
+            "not replaced: one of the two notes was changed in the same moment. If what the old one says now should go "
+            f"too: harness memory retire {shlex.quote(args.replaces)}"
         )
     lines += _points_said(target, points)
     if written.left_out:
@@ -769,17 +789,17 @@ def _add(args: argparse.Namespace) -> int:
             f"note: {written.left_out} line(s) match a credential pattern and will be neither searchable nor shown"
         )
     print("\n".join(map(sharing.line, lines)))
-    return 0
+    return code
 
 
-def _named(found: Sequence[stores.Store], given: str) -> tuple[stores.Store, str]:
-    """The one note of these stores that somebody named."""
+def _named(reach: Reach, given: str) -> tuple[stores.Store, str]:
+    """The one note that somebody named, of those that the caller gets."""
     here: list[tuple[stores.Store, str]] = []
     why = "no_such_note"
-    for store in found:
+    for store in (*reach.given, reach.machine):
         if store.present:
             try:
-                here.append((store, retire.inside(store, given)[0]))
+                here.append((store, retire.inside(reach.config, store, given)[0]))
             except HarnessError as exc:
                 reason = str(exc.detail.get("reason", why))
                 why = why if reason == "outside_store" else reason
@@ -796,28 +816,28 @@ def _retire(args: argparse.Namespace) -> int:
         reach.refuse("Nothing was read or changed.")
         return 3
     with _hinted(reach.config):
-        store, rel = _named([*reach.given, reach.machine], args.note)
-        folder = ask.look(reach.config, store)
-        seen = next((one for one in folder.notes if one.rel == rel), None)
-        if seen is None:
-            raise HarnessError(
-                "memory_note_not_found", detail={"reason": "withheld_or_changing"}
-            )
-        before = {one.rel for one in folder.notes if one.current}
-        change = retire.take if args.back else retire.put
-        changed = change(store, rel, seen.sha)
-    marks = dict(folder.listing.marks)
-    if args.back:
-        marks.pop(retire.mark(rel, seen.sha), None)
-    else:
-        marks.setdefault(retire.mark(rel, seen.sha), time.time_ns())
-    folder.settle(marks)
-    now = {one.rel for one in folder.notes if one.current}
-    again = [str(store.folder / one) for one in sorted(now - before - {rel})]
-    over = [str(store.folder / one) for one in sorted(before - now - {rel})]
+        store, rel = _named(reach, args.note)
+        looked = ask.look(reach.config, store)
+        before = {(one.rel, one.sha): one.current for one in looked.notes}
+        sha = next((one.sha for one in looked.notes if one.rel == rel), "")
+        changed = False
+        if sha:
+            # Nothing else is ever touched, and nothing is taken back: a mark is about one text of one note. What is said is
+            # what holds afterwards, with whatever others did in the meantime.
+            changed = (retire.take if args.back else retire.put)(store, rel, sha)
+            looked = ask.look(reach.config, store)
+        if not looked.steady:
+            print(f"memory: {_CHANGING}", file=sys.stderr)
+            return os.EX_TEMPFAIL
+        now = {(one.rel, one.sha): one for one in looked.notes}
+        seen = now.get((rel, sha))
+        if seen is None or (seen.retired_at is None) is not args.back:
+            raise HarnessError("memory_note_changed")
+    others = [one for key, one in now.items() if key in before and one is not seen]
+    again = [str(o.path) for o in others if o.current and not before[o.rel, o.sha]]
+    over = [str(o.path) for o in others if not o.current and before[o.rel, o.sha]]
     points = () if args.back else retire.pointing(store, [rel])
     standing, said = _standing(seen)
-    saved = not retire.stands(store, rel, seen.sha)
     if args.json:
         document = {
             "path": str(seen.path),
@@ -825,7 +845,6 @@ def _retire(args: argparse.Namespace) -> int:
             "standing": standing,
             "current_again": again,
             "no_longer_current": over,
-            "saved_meanwhile": saved,
             "index_lines": list(points),
         }
         print(json.dumps(sharing.values(document), indent=1))
@@ -846,14 +865,7 @@ def _retire(args: argparse.Namespace) -> int:
     lines += [
         f"current again, because nothing takes its place now: {path}" for path in again
     ]
-    lines += [
-        f"no longer current, because this note took over from it: {path}"
-        for path in over
-    ]
-    if saved:
-        lines.append(
-            "note: somebody saved the note in the same moment. What they saved is current"
-        )
+    lines += [f"no longer current: {path}" for path in over]
     print("\n".join(map(sharing.line, [*lines, *_points_said(store, points)])))
     return 0
 
@@ -942,8 +954,8 @@ def run(argv: Sequence[str]) -> int:
     for command in (find, status, add, retired):
         command.add_argument("--json", action="store_true")
     args = cli.parse_args(argv)
-    # One reading of each policy file, however many repositories the workspace has.
-    with workspace_policy.command_scope(report_warnings=False):
+    # One reading of each policy file and one listing of each folder, however many repositories the workspace has.
+    with workspace_policy.command_scope(report_warnings=False), radar.one_look():
         if args.action == "find":
             return _find(args, find)
         if args.action == "add":

@@ -8,11 +8,12 @@ a test. Keep the existing review, leak, test and publication gates.
 ## For a writer
 
 Run `harness candidate status`. Start a **new unit** from the exact **Build on**
-commit for your repository. For a fix to a unit already accepted, append it to
-that unit’s own branch. Rebasing it onto the latest Build on tip can bring
-later units into the earlier one. Status also lists the owners, review holds,
-reasons, generation and a separate **Release** commit. An ordinary review
-hold keeps the unit on Build on.
+commit for your repository. For an ordinary fix, append it to the unit’s own
+branch. If the published line conflicts with it, follow the rebase advice
+below. Rebasing onto the latest Build on tip can bring later units into the
+earlier one. Status also lists the owners, review holds, reasons, generation
+and a separate **Release** commit. An ordinary review hold keeps the unit
+on Build on.
 
 Run `harness candidate preview tax --source HEAD` to try your committed tip.
 Uncommitted edits stay outside the preview. It uses disposable Git objects.
@@ -38,32 +39,58 @@ harness candidate include tax
 harness candidate withdraw mapping
 ```
 
-* An identical acceptance is a no-op. For a changed source, run accept again
-  without flags first. The refusal shows the previous and proposed tips and a
-  command with `--again` and `--expect GENERATION`. The replacement keeps the
-  unit's place and its hold. A source may be a branch, ref or commit ID. A
-  source that needs migration re-chaining requires `--rechain-migrations`.
-* Acceptance lists the commits taken in. It starts after the last commit that
-  belongs to another earlier unit, even if a later amendment replaced it. The
-  record remembers those IDs without keeping old Git objects alive. A fix that
-  takes the first part of a later branch names the previous owner. Taking the
-  entire later unit is refused with a rebase command and a withdrawal option.
-  If a change arrives on the published line under a different ID, status says when the
-  member adds nothing. Withdraw it after checking the published result.
+* A hand-in records each repository's tip and the commit after which this
+  unit's work starts. A repeated acceptance with the same range is a no-op.
+  For a correction, run accept again without flags first. The reply shows
+  the old and proposed tips and a command with `--again` and
+  `--expect GENERATION`. The replacement keeps the unit's place and hold,
+  with the retry exception below. A source may be a branch, ref or commit
+  ID. Migration re-chaining requires `--rechain-migrations`.
+* A branch based on another unit’s end starts after that end. The candidate
+  remembers previously shown ends while the unit is listed. If an earlier
+  unit tries to take a later unit’s end, acceptance gives a rebase command.
+  A partial overlap stays in both submitted ranges. The first unit on a
+  line supplies it once. Accept lists what it added and what another unit
+  or a publication already supplied. A change of supplier is reported.
 * A hold keeps the unit on Build on and excludes it from Release. Units that
   cannot replay without it get a “needs” hold. Include retries them and keeps
-  any independent hold. Withdrawal removes only the named member. A dependent
-  that cannot replay stays listed with its sources pinned, off both lines.
+  any independent hold. Withdrawal ends the named unit’s ownership of all
+  its commits and reports the reason and setter of any hold that ended.
+  A new hand-in can bring the commits back under any name. Check the
+  list of commits printed by accept, especially after withdrawing another unit.
+  Existing dependants keep their pinned parents. A dependent that cannot
+  replay stays listed off both lines, even if the published line moves again.
   Refresh retries it against the current base. A corrected hand-in can also
   free it. Holds apply across every repository of the unit.
-* Every command accepts `--workspace DIR` and `--json`. In a folder of
-  sibling repositories, name each participating source explicitly. For
-  example, `harness candidate accept tax --owner writer-a --source api=tax --source web=tax`.
+* Every command accepts `--workspace DIR` and `--json`. On the first hand-in,
+  name each participating repository. For example, run
+  `harness candidate accept tax --owner writer-a --source api=tax --source web=tax`.
+  To correct web alone, run
+  `harness candidate accept tax --owner writer-a --source web=tax --again`.
+  Both preview and acceptance keep the exact API commit already accepted,
+  even if its branch has moved. The reply to `--again` lists the repositories
+  kept from before (`kept` in JSON). To remove a repository, withdraw the unit
+  and accept it again with just the repositories you want to keep.
   Only participating repositories are checked. An empty group asks no remote.
   One conflict in a new source stops acceptance for the whole workspace.
 * Use the exact release IDs as the heads for the full check and subsequent
   authorized push. Where Build on and Release differ, a pass on Build on
   cannot approve Release. Never replay a checked result to publish it.
+
+## When two units share a commit
+
+Suppose a feature and its fix are on one branch. Another branch contains
+the same feature followed by a different change. If the second branch is
+accepted first, it supplies the feature. Holding that unit keeps the fix
+off Release too. Holding only the unit with the fix leaves the feature on
+Release with its supplier, and the reply says so. If the supplier clashes,
+is withdrawn or drops the feature, the remaining unit tries to bring its
+whole range, including the feature.
+
+If the supplier now ends exactly at the shared commit, the dependent still
+retains its whole range. To accept only what comes after that commit, use
+the same-tip replacement command printed by status. Lifting the supplier's
+hold instead restores the original contributions without another hand-in.
 
 ## When a line moves or a command stops
 
@@ -80,14 +107,45 @@ permission to remove branches, clean up a checkout or finish a local landing.
 
 Refresh records published commits first, then rebuilds the remaining units.
 Where a unit now conflicts, it stays listed with the reason and is set aside
-on both lines. Other units can still go ahead. Fix the source and run
-`accept ... --again` with the current generation. A fresh hand-in of a
-withdrawn unit goes before its waiting dependants so they can be retried.
-A stale generation cannot overwrite a newer record.
+on both lines. Other units can still go ahead. For a conflict with the
+published base, run the displayed `git rebase` command on the writer’s
+branch in the named repository. Resolve the conflicts, finish the rebase
+and run `accept ... --again` with the current generation.
 
-The canonical workspace work database owns one candidate row. Private refs
-under `refs/harness/candidates/` retain its objects. The writer creates the
-new refs, switches the row conditionally and retires other generations. The
+For clashes in several repositories, submit all corrections in one command.
+Replace each `BRANCH` in the printed command with the corrected branch in
+that repository. The command pins other sources by commit ID. A literal
+`BRANCH` is refused. A partial correction that still conflicts leaves the
+previous candidate available. Use a branch with commits above the published
+line. A root checkout’s `HEAD` may point to the published line itself.
+
+A returning parent goes before all units waiting for the exact commits it
+brings back, even under a different name. The pinned IDs must match across
+the repositories. Reusing the name alone frees nobody. A branch built on
+the waiting unit itself stays behind it. Each waiter keeps its own hold,
+and a clash in one does not prevent the others from returning.
+
+With no clear match, the order stays the same. Status prints one
+`accept ... --again --expect GENERATION` command for each unit still waiting
+for a withdrawn parent. Review its sources first. The retry can bring back
+withdrawn commits. It keeps the hold, its setter and its reason. Only
+`include` clears the hold while the unit remains listed.
+
+The retry puts the unit after the last listed source it uses, including held
+and set-aside units. Intervening dependants follow it, even when they depend
+on it in a different repository. The reply lists the incoming commits and
+every unit that returned to Build on. A cycle, stale generation or failed
+replay leaves the old candidate intact. Check status again before retrying.
+
+The canonical workspace work database owns one candidate row. This build
+reads only format 1. It refuses records written by another version. The
+last exact result stays available for status and publication. If a
+published unit shared commits with a remaining unit, the candidate keeps
+evidence for the shared IDs. A squash under another ID needs a confirmed
+source mapping. Matching file contents alone do not prove publication.
+Private refs under `refs/harness/candidates/` retain the objects. Before creating refs,
+the writer checks the exact proposed bytes with the same reader as status.
+It switches the row conditionally and retires other generations. The
 lock ends with the process. After interruption, status reads the last valid
 row and refresh removes inactive refs by expected ID. A mismatched ref or
 unreadable record requires inspection. Never delete a writer's branch or

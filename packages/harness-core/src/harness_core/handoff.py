@@ -25,6 +25,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 
 type Row = dict[str, Any]
 NOTES = {
@@ -473,6 +474,7 @@ def runtime_revision(config: paths.HarnessPaths, source: Path | None) -> Row:
             ["git", "-C", str(source), "rev-parse", "--verify", "HEAD"],
             capture_output=True,
             timeout=5,
+            env=offline(),
             check=False,
             text=True,
         )

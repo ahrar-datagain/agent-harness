@@ -3,10 +3,14 @@
 import ast
 import difflib
 import hashlib
+import io
 import json
 import os
+import re
+import shlex
 import subprocess
 import tempfile
+import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -35,6 +39,7 @@ class Comparison:
     older: list[Row] = field(default_factory=list[Row])
     bases: list[str] = field(default_factory=list[str])
     errors: list[str] = field(default_factory=list[str])
+    notes: list[str] = field(default_factory=list[str])
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
         # Never serialize identity keys. An earlier occurrence can cover only one
@@ -58,6 +63,7 @@ class Comparison:
             "lint_findings": self.findings("lint"),
             "leak_hits": self.findings("leak"),
             "comparison_errors": self.errors,
+            "comparison_notes": self.notes,
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
@@ -80,6 +86,43 @@ class CutHistory(ValueError):
             " root checkout cannot be found. Run `git fetch --unshallow` there and"
             " check again"
         )
+
+
+class Unreadable(ValueError):
+    """A program of this machine gave no answer that can be read here."""
+
+    def __init__(self, tool: Sequence[str], root: Path, code: int) -> None:
+        said = "answered something that this check cannot read"
+        if code not in (0, 1):
+            said = f"ended with {code}"
+        if code == 2:
+            said += ", as it does for a file or for settings that it cannot read"
+        try:
+            _, version = _run(root, [*tool, "--version"], 10)
+        except OSError, subprocess.SubprocessError:
+            version = b""
+        known = re.match(rb"[\w-]+ \d[\w.+-]*", version)
+        name = known[0].decode() if known else "a program of unknown version"
+        place = shlex.join(tool).replace(str(Path.home()) + os.sep, "~/")
+        super().__init__(f"{name} (`{place}`) {said}")
+
+
+def _run(root: Path, cmd: Sequence[str], limit: int = 60) -> tuple[int, bytes]:
+    with subprocess.Popen(
+        cmd,
+        cwd=root,
+        # Somebody may force colors, for example in a pipeline. This one goes first.
+        env=os.environ | {"NO_COLOR": "1"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as child:
+        try:
+            stdout, _ = child.communicate(timeout=limit)
+        finally:
+            finish_group(child)
+    return child.returncode, stdout
 
 
 def _base(repo: Path) -> str:
@@ -122,6 +165,7 @@ def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
+        "--ignore-submodules=none",
         "--diff-filter=D",
         "--name-only",
         "-z",
@@ -141,6 +185,7 @@ def _prior(repo: Path, base: str, selected: list[str]) -> dict[str, BlobRef]:
             "diff-tree",
             "-r",
             "--no-commit-id",
+            "--ignore-submodules=none",
             "-M",
             "--diff-filter=R",
             "--name-status",
@@ -234,39 +279,28 @@ def _sensor_rows(
         )
 
 
-def _ruff(
-    root: Path, files: list[str], tool: list[str], *, lint: bool = False
-) -> list[Row]:
-    if not files:
-        return []
-    cmd = [
-        *tool,
-        *(["check"] if lint else ["format", "--check"]),
-        "--no-cache",
-        "--output-format=json",
-        "--",
-        *files,
-    ]
-    with subprocess.Popen(
-        cmd,
-        cwd=root,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    ) as child:
-        try:
-            stdout, _ = child.communicate(timeout=60)
-        finally:
-            finish_group(child)
-    if child.returncode not in (0, 1):
-        raise ValueError("formatter failed")
-    rows: object = json.loads(stdout)
-    if not isinstance(rows, list) or bool(cast(list[Row], rows)) != bool(
-        child.returncode
-    ):
-        raise ValueError("incomplete formatter output")
-    return cast(list[Row], rows)
+def _ruff[T](
+    root: Path,
+    files: list[str],
+    tool: list[str],
+    ask: Sequence[str],
+    read: Callable[[str], T],
+) -> T:
+    """What `read` makes of the answer to one call for all files.
+
+    The program is the one of this machine, of any age. So nothing is asked for that it calls
+    unstable, and an answer that is not understood is never taken for a good one.
+    """
+    code, answer = _run(root, [*tool, *ask, "--no-cache", "--", *files])
+    try:
+        if code not in (0, 1):
+            raise ValueError("no whole answer")
+        found = read(answer.decode())
+        if bool(found) != bool(code):
+            raise ValueError("the answer is not the one of this exit code")
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
+        raise Unreadable(tool, root, code) from exc
+    return found
 
 
 def _lint_rows(
@@ -276,33 +310,106 @@ def _lint_rows(
     prefix: str,
     aliases: dict[str, str] | None = None,
 ) -> Iterable[Occurrence]:
+    if not files:
+        return
     allowed = set(files)
+
+    def read(answer: str) -> list[tuple[str, str, str, int, int, int]]:
+        found: list[tuple[str, str, str, int, int, int]] = []
+        for row in cast(list[Row], json.loads(answer)):
+            rel = Path(row["filename"]).relative_to(root).as_posix()
+            if rel not in allowed or not row["code"]:
+                raise ValueError("unexpected lint result")
+            start, stop = row["location"], row["end_location"]
+            place = int(start["row"]), int(stop["row"]), int(start["column"])
+            found.append((rel, str(row["code"]), str(row["message"]), *place))
+        return found
+
     sources: dict[str, list[str]] = {}
-    for row in _ruff(root, files, tool, lint=True):
-        rel = Path(row["filename"]).relative_to(root).as_posix()
-        if rel not in allowed or not row.get("code"):
-            raise ValueError("unexpected lint result")
+    ask = ("check", "--output-format=json")
+    for rel, code, message, start, stop, col in _ruff(root, files, tool, ask, read):
         if rel not in sources:
             sources[rel] = (root / rel).read_text().splitlines()
-        start = int(row["location"]["row"])
-        stop = int(row["end_location"]["row"])
         source = "\n".join(sources[rel][start - 1 : stop]).strip()
-        key = (
-            (aliases or {}).get(rel, rel),
-            str(row["code"]),
-            str(row["message"]),
-            source,
-        )
         yield (
-            key,
+            ((aliases or {}).get(rel, rel), code, message, source),
             {
                 "category": "lint",
-                "rule": row["code"],
+                "rule": code,
                 "path": prefix + rel,
                 "line": start,
-                "col": row["location"]["column"],
+                "col": col,
             },
         )
+
+
+_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@\n")
+
+
+def _lines(text: str) -> list[str]:
+    """With their ends, and split only there. `splitlines` splits at a form feed too."""
+    return list(io.StringIO(text, newline=""))
+
+
+def _formatted(
+    root: Path, files: set[str], answer: str
+) -> dict[str, tuple[list[str], list[str]]]:
+    """Each file that a diff of `ruff format --diff` changes: its lines now, and formatted.
+
+    What the diff says of the lines now has to be what they are, or it was misread.
+    """
+    rows, at = _lines(answer), 0
+    found: dict[str, tuple[list[str], list[str]]] = {}
+    while at < len(rows):
+        rel = rows[at].removeprefix("--- ").removesuffix("\n")
+        if rel not in files or rel in found or rows[at + 1] != f"+++ {rel}\n":
+            raise ValueError("not the diff of one of these files")
+        at += 2
+        hunks: list[tuple[int, list[list[str]]]] = []
+        while at < len(rows) and (head := _HUNK.fullmatch(rows[at])):
+            old, new = int(head[2] or 1), int(head[3] or 1)
+            hunks.append((int(head[1]) - 1, part := []))
+            at += 1
+            while old > 0 or new > 0:
+                mark, text = rows[at][0], rows[at][1:]
+                at += 1
+                if at < len(rows) and rows[at].startswith("\\"):
+                    text = text.removesuffix("\n")  # "No newline at end of file"
+                    at += 1
+                part.append([mark, text])
+                old, new = old - (mark in " -"), new - (mark in " +")
+                if mark not in " -+" or old < 0 or new < 0:
+                    raise ValueError("not a line of a diff")
+        # An empty line ends each file. After a bare carriage return it looks like a part of it.
+        if at < len(rows) and rows[at] == "\n":
+            at += 1
+        elif hunks and hunks[-1][1][-1][1].endswith("\r\n"):
+            hunks[-1][1][-1][1] = hunks[-1][1][-1][1][:-1]
+        else:
+            raise ValueError("no end")
+        lines = _lines((root / rel).read_bytes().decode("utf-8"))
+        target: list[str] = []
+        done = 0
+        for start, part in hunks:
+            stop = start + sum(mark in " -" for mark, _ in part)
+            if start < done or lines[start:stop] != [t for m, t in part if m in " -"]:
+                raise ValueError("a diff of something else")
+            target += lines[done:start] + [t for m, t in part if m in " +"]
+            done = stop
+        found[rel] = lines, target + lines[done:]
+        if lines == found[rel][1]:
+            raise ValueError("a diff without a change")
+    return found
+
+
+def _parses(path: Path) -> bool:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(path.read_bytes())
+    except SyntaxError, ValueError:
+        return False
+    return True
 
 
 def _format_rows(
@@ -312,31 +419,16 @@ def _format_rows(
     prefix: str,
     aliases: dict[str, str] | None = None,
 ) -> Iterable[Occurrence]:
-    allowed = set(files)
-    for row in _ruff(root, files, tool):
-        rel = Path(row["filename"]).relative_to(root).as_posix()
-        if row.get("code") != "unformatted" or rel not in allowed:
-            raise ValueError("unexpected formatter result")
-        source = (root / rel).read_bytes().decode("utf-8")
-        lines = source.splitlines(keepends=True)
-        starts = [0]
-        for line in lines:
-            starts.append(starts[-1] + len(line))
+    if not files:
+        return
 
-        def offset(point: Row) -> int:
-            return starts[int(point["row"]) - 1] + int(point["column"]) - 1
+    def read(answer: str) -> dict[str, tuple[list[str], list[str]]]:
+        return _formatted(root, set(files), answer)
 
-        # Ruff may report one replacement spanning many separate edit runs.
-        formatted = source
-        for edit in reversed(row["fix"]["edits"]):
-            formatted = (
-                formatted[: offset(edit["location"])]
-                + edit["content"]
-                + formatted[offset(edit["end_location"]) :]
-            )
-        if formatted == source:
-            raise ValueError("missing formatter edits")
-        target = formatted.splitlines(keepends=True)
+    # A diff, for one replacement of `--output-format=json` may span many separate edits, and
+    # that form is an unstable one: older versions answer it in plain text.
+    changed = _ruff(root, files, tool, ("format", "--diff"), read)
+    for rel, (lines, target) in changed.items():
         for tag, i, j, k, end in difflib.SequenceMatcher(
             None, lines, target
         ).get_opcodes():
@@ -486,6 +578,11 @@ def compare(
                 }
                 _stage(parent, source_prior, repo)
                 aliases = {ref.path: name for name, ref in source_prior.items()}
+                broken = {
+                    path
+                    for path in aliases
+                    if path.endswith(".py") and not _parses(parent / path)
+                }
                 if include_sensors:
                     result.add(
                         _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
@@ -494,10 +591,13 @@ def compare(
                 py = [p for p in selected if p.endswith(".py")]
                 tool = tools(repo, "ruff") if py else None
                 if tool:
+                    # One file that ruff cannot parse would leave it without an answer for all of them.
                     old = [
                         prior[p].path
                         for p in py
-                        if p in prior and prior[p].path.endswith(".py")
+                        if p in prior
+                        and prior[p].path.endswith(".py")
+                        and prior[p].path not in broken
                     ]
                     _configure(parent, repo, old)
                     result.add(
@@ -508,6 +608,11 @@ def compare(
                         _lint_rows(parent, old, tool, prefix, aliases),
                         _lint_rows(repo, py, tool, prefix),
                     )
+                result.notes += [
+                    f"{prefix}{aliases[path]} could not be parsed before this change, "
+                    "so what ruff and the code sensors find in it counts as new"
+                    for path in sorted(broken)
+                ]
             if _base(repo) != base:
                 raise ValueError("base changed")
         except (
@@ -519,7 +624,7 @@ def compare(
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:
-            why = f": {exc}." if isinstance(exc, CutHistory) else ""
+            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable)) else ""
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
             result.errors.append(

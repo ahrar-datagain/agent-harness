@@ -4537,6 +4537,10 @@ STILL_OPEN = {
 }
 
 
+# The landing looks at what was left once more, and closes the item then.
+LANDS_AGAIN = ("parity_ahead", "landing_not_finished")
+
+
 @pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
 @pytest.mark.parametrize("case", STILL_OPEN)
 def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item_open(
@@ -4610,7 +4614,7 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     else:
         lines = said.out.splitlines()
         assert lines[:2] == [first, second] and lines.count(first) == 1
-        start = "`harness land " if code == "parity_ahead" else "`harness work land "
+        start = "`harness land " if code in LANDS_AGAIN else "`harness work land "
         close = next(x for x in lines if start in x).split("`")[-2]
     assert any(text.endswith(f"`{close}`.") for text in lines)
     assert ("Move it by hand first." in lines) == (code == "issue_move_failed")
@@ -4620,14 +4624,15 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     if code == "close_refused":
         _review(cfg, group, ["web/b.txt"], int(time.time()) + 1)
     typed = shlex.split(close)
-    if code == "parity_ahead":
+    if code in LANDS_AGAIN:
         # By its commit: the name of the source can mean another one by then.
         again = ["harness", "land", source, "--apply", *(["--json"] if as_json else [])]
         again += [f"--work={wid}", "--repo=api", f"--workspace={group}"]
         assert typed == again
+    if code == "parity_ahead":
         assert "push origin" in lines[3]
         _git(group / "api", "update-ref", "refs/remotes/origin/main", landed)
-    else:
+    if code not in LANDS_AGAIN:
         assert typed[:5] == ["harness", "work", "land", wid, f"--sha={landed}"]
     assert harness_cli.main(typed[1:]) == 0, capsys.readouterr()
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
@@ -6031,7 +6036,6 @@ def test_published_work_stays_published_when_the_same_line_changes_again(
         ("only a part", "commit"),
         ("taken back in the folder", "done"),
         ("taken back on the line", "done"),
-        ("taken back on the line", "commit"),
         ("a state from before the start", "done"),
         ("a neighbour in the same file", "commit"),
     ],
@@ -6065,7 +6069,7 @@ def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_cert
     if by == "commit":
         day.hands_in()
     if way in ("taken back on the line", "a neighbour in the same file"):
-        day.publishes(tip, "merge" if by == "commit" and "back" in way else "squash")
+        day.publishes(tip)
     if way == "taken back on the line":
         day.changes(4, "4")
     if way in ("only a part", "taken back on the line", "a neighbour in the same file"):
@@ -6081,19 +6085,54 @@ def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_cert
     rows = (group / "api/a.txt").read_text().splitlines()
     rows[4] = wanted
     rows[7] = "more of it" if way == "only a part" else rows[7]
-    if way == "taken back on the line" and by == "commit":
-        # The line has the very commit, so the folder only follows it.
-        _git(api, "merge", "-q", line)
-    else:
-        _joined(api, line, "\n".join(rows) + "\n")
+    _joined(api, line, "\n".join(rows) + "\n")
     day.hands_in()
-    [close] = re.findall("close with `([^`]*)`", issue["message"])
-    assert close.startswith("harness work land DEMO-1 ") and line in close
+    *close, last = re.findall("close with `([^`]*)`", issue["message"])
+    assert last == "harness work done"
+    # A line from before the start cannot have had the work.
+    assert len(close) == ("before" not in way)
+    assert all(c.startswith("harness work land DEMO-1 ") and line in c for c in close)
     news = (api / "a.txt").read_text() != (group / "api/a.txt").read_text()
     if news:
         assert not day.closes(line)["ok"]
         _pushed(api)
     closed = day.closes("" if news else line)
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+@pytest.mark.parametrize("by", ["the published commit", "the line"])
+def test_a_hand_in_that_the_line_has_had_is_closed_by_its_own_commit(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, by: str
+) -> None:
+    """The line took it back and changed the same lines. A merge there puts that over the work."""
+    day = _Day(cfg, group, tmp_path / "task")
+    api = day.task / "api"
+    day.begins(day.task)
+    tip = day.edits(4, "the work")
+    day.hands_in()
+    day.publishes(tip, "merge")
+    day.changes(4, "4")
+    day.changes(4, "changed again")
+    line = _head(group)
+    day.proves(group)
+    held = day.closes(line)
+    assert not held["ok"]
+    [issue] = held["decision"]["parity"]["issues"]
+    assert "could not merge" not in issue["message"]
+    assert f"{line} has had {tip}, and took it back" in issue["message"]
+    assert f"--sha {tip}" in issue["next_command"]
+    [merge] = re.findall("`(git [^`]*)` puts the version of", issue["message"])
+    assert shlex.split(merge) == ["git", "-C", str(api), "merge", line]
+    if by == "the line":
+        _git(api, *shlex.split(merge)[3:])
+        assert _head(day.task) == line
+        day.hands_in()
+    else:
+        # The last run was on the line, so the close asks for one on this commit.
+        asked = f"with api at {tip[:12]} checked out"
+        assert asked in str(day.closes(tip)["reasons"])
+        day.proves(day.task)
+    closed = day.closes(line if by == "the line" else tip)
     assert closed["ok"] and closed["certified"], closed["reasons"]
 
 
@@ -6131,7 +6170,7 @@ def test_the_printed_merge_leads_to_the_close_by_the_commit_that_is_deployed(
     assert harness_cli.main(asked) == 3
     said = capsys.readouterr().out
     assert f"git -C {day.task / 'api'} merge {line}" in said
-    [close] = set(re.findall("close with `([^`]*)`", said))
+    [close] = set(re.findall("close with `(harness work land [^`]*)`", said))
     _joined(day.task / "api", line, (group / "api/a.txt").read_text())
     day.hands_in()
     # A close that names nothing means the merge.
@@ -6139,6 +6178,169 @@ def test_the_printed_merge_leads_to_the_close_by_the_commit_that_is_deployed(
     capsys.readouterr()
     assert harness_cli.main(shlex.split(close)[1:]) == 0
     assert "OK [CERTIFIED]" in capsys.readouterr().out
+
+
+def _second_round(day: _Day, *, fixed_in: Path, fixed_first: bool = False) -> str:
+    """The first round is certified in the root. The item is opened again for a fix, or after it."""
+    day.begins(day.root)
+    day.changes(4, "the first round")
+    day.proves(day.root)
+    assert day.closes()["certified"]
+    first = _head(day.root)
+    _git(day.task / "api", "merge", "-q", "--ff-only", first)
+    if fixed_first:
+        _write(fixed_in / "api", 4, "the fix")
+    day.begins(day.root)
+    if fixed_in == day.task:
+        day.begins(day.task)
+    if not fixed_first:
+        _write(fixed_in / "api", 4, "the fix")
+    return first
+
+
+def _tidied(day: _Day) -> None:
+    _git(day.root / "api", "worktree", "remove", "--force", str(day.task / "api"))
+    _git(day.root / "api", "branch", "-q", "-D", "topic")
+
+
+@pytest.mark.parametrize("by", ["done", "hand-in", "commit"])
+def test_a_second_round_that_is_tidied_up_is_not_certified_by_the_commit_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, by: str
+) -> None:
+    """The fix is published, its folder and its branch are gone, and the root was not updated."""
+    day = _Day(cfg, group, tmp_path / "task")
+    first = _second_round(day, fixed_in=day.task)
+    _pushed(day.task / "api")
+    fix = _git(group / "api", "rev-parse", ORIGIN)
+    _tidied(day)
+    if by == "hand-in":
+        assert work.submit_work(cfg, group, WRITER, work_id=day.wid)["ok"]
+    closed = day.closes(first if by == "commit" else "")
+    assert closed["ok"] and not closed["certified"]
+    newer = f"work_elsewhere: {ORIGIN} of api at commit {fix[:12]} has newer changes"
+    [why] = [said for said in _why(closed["decision"]) if said.startswith(newer)]
+    # A closed item takes no new run, so the way on begins with opening it.
+    assert re.findall("`([^`]*)`", why) == ["harness work start --ticket DEMO-1"]
+    [said] = [
+        w["message"]
+        for w in closed["decision"]["parity"]["warnings"]
+        if "has newer changes" in w["message"]
+    ]
+    [update] = [shlex.split(way) for way in re.findall("`([^`]*)`", said)]
+    day.begins(group)
+    assert update[:3] == ["git", "-C", str(group / "api")]
+    _git(group / "api", *update[3:])
+    day.proves(group)
+    assert work.submit_work(cfg, group, WRITER, work_id=day.wid)["ok"]
+    done = day.closes()
+    assert done["ok"] and done["certified"], done["reasons"]
+
+
+def test_a_third_round_is_not_certified_by_the_commit_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path
+) -> None:
+    """Nobody ever updated the root. Its tests ran again, and its review of the first round still stands."""
+    day = _Day(cfg, group, tmp_path / "task")
+    _second_round(day, fixed_in=day.task)
+    _pushed(day.task / "api")
+    day.hands_in()
+    assert day.closes()["certified"]
+    day.begins(day.root)
+    day.begins(day.task)
+    day.edits(4, "the next fix")
+    _pushed(day.task / "api")
+    _tidied(day)
+    ran = work.verify_work(cfg, group, WRITER, work_id=day.wid, use_cache=False)
+    assert ran["ok"]
+    closed = day.closes()
+    assert closed["ok"] and not closed["certified"]
+    [why, *_] = [w for w in _why(closed["decision"]) if "has newer changes" in w]
+    assert _git(group / "api", "rev-parse", "--short=12", ORIGIN) in why
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["alone", "a peer went on"])
+@pytest.mark.parametrize("first", ["the ticket", "the fix"])
+def test_a_second_round_in_the_root_is_certified_whoever_goes_on_with_the_file(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, later: bool, first: str
+) -> None:
+    """What was tested and reviewed is of this round. What comes after it is as good or bad as in the first.
+
+    M-39: often the fix comes first, and then the ticket. So the opening finds it there.
+    """
+    day = _Day(cfg, group, tmp_path / "task")
+    _second_round(day, fixed_in=group, fixed_first=first == "the fix")
+    _pushed(group / "api")
+    day.proves(group)
+    if later:
+        _git(day.task / "api", "merge", "-q", "--ff-only", ORIGIN)
+        day.edits(4, "somebody else's")
+        _pushed(day.task / "api")
+    _tidied(day)
+    closed = day.closes()
+    assert closed["ok"] and closed["certified"], _why(closed["decision"])
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["left alone", "a peer went on"])
+def test_a_repository_that_the_second_round_does_not_touch_is_as_old_as_the_first(
+    cfg: paths.HarnessPaths, group: Path, later: bool
+) -> None:
+    """The fix is in one of the item's two repositories. Nobody says whose the newer change in the other is."""
+    _second_member(group)
+    api, web, at = group / "api", group / "web", int(time.time())
+
+    def proved() -> str:
+        wid = _proved(cfg, group, at, files=BOTH, ticket="DEMO-1")
+        _review(cfg, group, BOTH, at)
+        return wid
+
+    for repo in api, web:
+        _pushed(repo)
+    wid = proved()
+    assert work.done_work(cfg, group, WRITER, work_id=wid)["certified"]
+    work.start_work(
+        cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=BOTH
+    )
+    (api / "a.txt").write_text("the fix")
+    _git(api, "commit", "-qam", "the fix")
+    _pushed(api)
+    if later:
+        _git(web, "switch", "-q", "--detach")
+        (web / "b.txt").write_text("a peer's")
+        _git(web, "commit", "-qam", "a peer's")
+        _pushed(web)
+        _git(web, "switch", "-q", "main")
+    assert proved() == wid
+    closed = work.done_work(cfg, group, WRITER, work_id=wid)
+    assert closed["ok"] and closed["certified"] is not later, _why(closed["decision"])
+    assert not later or f"{ORIGIN} of web at commit" in _why(closed["decision"])[0]
+
+
+@pytest.mark.parametrize("round_", ["the second", "the first, given up"])
+def test_a_round_that_nobody_published_holds_the_close_where_the_line_has_more(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, round_: str
+) -> None:
+    day = _Day(cfg, group, tmp_path / "task")
+    if round_ == "the second":
+        _second_round(day, fixed_in=group)
+    else:
+        day.begins(group)
+        _write(group / "api", 4, "given up")
+        work.done_work(
+            cfg,
+            group,
+            WRITER,
+            work_id=day.wid,
+            unverified_close=True,
+            unverified_reason="not now",
+        )
+        day.begins(group)
+    day.edits(7, "a peer's")
+    _pushed(day.task / "api")
+    _tidied(day)
+    day.proves(group)
+    held = day.closes()
+    assert not held["ok"], _why(held["decision"])
+    assert "parity_item_unpublished" in "".join(held["reasons"])
 
 
 def test_work_from_behind_the_line_is_certified_once_it_joined_it(
@@ -6213,6 +6415,87 @@ def test_a_start_writes_down_the_line_of_each_repository_that_has_one(
     again = written()
     assert again["lines"] == {"api": before}
     assert again["heads"]["api"] == [_head(group)]
+
+
+def test_a_repository_that_is_left_out_of_a_second_round_keeps_the_line_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both folders are behind their line, and only one of the two gets another commit there."""
+    _second_member(group)
+    was = {name: _head(group, name) for name in ("api", "web")}
+
+    def published(name: str) -> str:
+        _git(group / name, "commit", "-q", "--allow-empty", "-m", "published")
+        _pushed(group / name)
+        return _head(group, name)
+
+    def started(files: list[str]) -> str:
+        return work.start_work(
+            cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=files
+        )["item"]["id"]
+
+    line = {name: published(name) for name in was}
+    for name, head in was.items():
+        _git(group / name, "reset", "-q", "--hard", head)
+    wid = started(BOTH)
+    assert work.done_work(cfg, group, WRITER, work_id=wid)["ok"]
+    newer = published("api")
+    assert started(["api/a.txt"]) == wid
+    judge, before = work_scope.close_projection, list[work_scope.StartHeads]()
+
+    def watched(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        before.append(kwargs["starts"])
+        return judge(*args, **kwargs)
+
+    monkeypatch.setattr(work_scope, "close_projection", watched)
+    work.done_work(cfg, group, WRITER, work_id=wid)
+    assert before[0] == {"api": [was["api"], newer], "web": [was["web"], line["web"]]}
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["first round", "second round"])
+def test_newer_changes_on_the_line_count_for_an_item_that_was_opened_again(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    again: bool,
+) -> None:
+    here, api = _at_the_command_line(monkeypatch, group), group / "api"
+    at = int(time.time())
+    wid = _proved(cfg, group, at, ticket="DEMO-1")
+    _review(cfg, group, TARGET, at)
+    _pushed(api)
+    if again:
+        assert work.done_work(cfg, group, WRITER, work_id=wid)["certified"]
+        work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True)
+    # The fix comes from a folder that nobody told the harness about.
+    other = group.parent / "other"
+    _git(api, "worktree", "add", "-qb", "other", str(other))
+    (other / "a.txt").write_text("the fix")
+    _git(other, "commit", "-qam", "the fix")
+    _pushed(other)
+    closed = work.done_work(cfg, group, WRITER, work_id=wid)
+    assert closed["ok"] and closed["certified"] is not again, closed["reasons"]
+    if not again:
+        # A peer went on with the file. What was done here is as good as before.
+        return
+    [why] = _why(closed["decision"])
+    newer = (
+        f"refs/remotes/origin/main of api at commit {_head(other.parent, 'other')[:12]}"
+    )
+    assert why.startswith(f"work_elsewhere: {newer} has newer changes")
+    [said] = [
+        w["message"]
+        for w in closed["decision"]["parity"]["warnings"]
+        if w["code"] == "parity_work_elsewhere"
+    ]
+    assert "'a.txt'" in said
+    # Once the folder has the fix, the run of the first round says nothing of it.
+    [update] = [shlex.split(way) for way in re.findall("`([^`]*)`", said)]
+    assert update[:3] == ["git", "-C", str(api)]
+    _git(api, *update[3:])
+    assert harness_cli.main(["work", "done", wid, *here]) == 3
+    assert "is for another tree of api" in capsys.readouterr().out
 
 
 def _worked_elsewhere(
@@ -8343,6 +8626,42 @@ TWO = [
 ]
 
 
+def _follow_what_is_said_about_a_waiting_ticket(me: _Person) -> None:
+    from unittest.mock import Mock
+
+    # Sync is workspace-wide. The newer open item has nothing to send.
+    work.complete_pending_create(
+        me.cfg,
+        me.ws,
+        WRITER,
+        work_id=me.decoy,
+        ticket_key="DEMO-90",
+        now=int(time.time()) + 10_000,
+    )
+    for ticket in ("DEMO-91", "DEMO-92"):
+        wid = me.item(["a.txt"], ticket=ticket, criteria=[])
+        lines = me.types(0, "work", "done", wid, "--keep-resources")
+        notice = _one(lines, "waiting for the ticket service", ticket)
+        if ticket == "DEMO-91":
+            signed = colophon_tickets.ColophonStatus(True, True, True)
+            with me.patch.context() as patch:
+                patch.setattr(colophon_tickets, "whoami", Mock(return_value=signed))
+                patch.setattr(colophon_tickets, "list_projects", Mock(return_value=[]))
+                patch.setattr(colophon_tickets, "list_issues", Mock(return_value=[]))
+                posted = Mock()
+                patch.setattr(colophon_tickets, "comment_issue", posted)
+                me.follow(notice, wid)
+                assert posted.call_count == 1 and posted.call_args.args[0] == ticket
+        else:
+            # Settlement is an alternative to delivery. Follow it on a separate close.
+            settle = notice[notice.index("harness work sync --settle") :].removesuffix(
+                "."
+            )
+            me.follow(f"`{settle}`", wid)
+        item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+        assert work.is_closed(item) and not item["pending_sync"]
+
+
 def _follow_what_is_said_about_a_run(me: _Person) -> None:
     """Lines about a run that no longer counts, cannot be attached or never certifies."""
     note = me.ws / "somebody-elses.txt"
@@ -8827,6 +9146,25 @@ def _follow_what_is_said_of_a_hand_in_that_names_no_commit(me: _Person) -> None:
         assert "[CERTIFIED]" in said[0]
 
 
+def _follow_what_is_said_of_the_repository_above_a_submodule(me: _Person) -> None:
+    """The item has a file in the submodule alone, and the repository that names it is rejected."""
+    # Not beside the workspace: the folder of two repositories is a workspace itself.
+    source = me.ws.parent / "sources/part"
+    source.mkdir(parents=True)
+    _git(source, "init", "-q", "-b", "main")
+    (source / "a.txt").write_text("content")
+    _git(source, "add", "--", "a.txt")
+    _git(source, "commit", "-qm", "base")
+    allowed = ("-c", "protocol.file.allow=always")
+    _git(me.ws, *allowed, "submodule", "add", "-q", str(source), "part")
+    _git(me.ws, "commit", "-qm", "a part")
+    wid = _by_hand(me.cfg, me.ws, ["part/a.txt"], int(time.time()))
+    given = [".gitmodules", "part"]
+    _review(me.cfg, me.ws, given, int(time.time()), verdict="fail")
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "evaluation_rejected", "with the submodule"), wid)
+
+
 def _follow_what_is_said_where_no_commit_can_be_placed(
     me: _Person, shared: str
 ) -> None:
@@ -8862,11 +9200,13 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     alone, twins = tmp_path / "alone", tmp_path / "twins"
     _own_workspace(alone)
     me = _Person(cfg, alone, monkeypatch, capsys, followed)
+    _follow_what_is_said_about_a_waiting_ticket(me)
     _follow_what_is_said_about_a_run(me)
     _follow_what_is_said_about_a_run_under_other_criteria(me)
     _follow_what_is_said_of_a_change_while_a_close_is_judged(me)
     _follow_what_is_said_about_an_item_without_files(me)
     _follow_what_is_said_about_the_contract(me)
+    _follow_what_is_said_of_the_repository_above_a_submodule(me)
     me = _Person(cfg, group, monkeypatch, capsys, followed)
     _follow_what_is_said_about_a_commit(me)
     _follow_what_is_said_about_a_verdict(me)
@@ -9271,8 +9611,62 @@ def test_a_certificate_does_not_go_because_the_folder_was_tidied_up(
             )
             assert line.startswith("  - certificate_kept: ")
             assert ("evaluation_missing: " in line) == (since == "its review is gone")
+            # The page says before the close what the close will say.
+            page = "\n".join(me.types(0, "work", "context", "--work", wid))
+            assert "A close now would be certified: certificate_kept: " in page
+            assert "not certified" not in page
         item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
         assert item["status"] == "done" and item["certified_cached"]
+
+
+@pytest.mark.parametrize("by", ["this version", "an older version"])
+@pytest.mark.parametrize(
+    "given", [TARGET, ["api/common.py"]], ids=["its file", "another"]
+)
+def test_a_rejection_of_a_certified_item_takes_the_certificate(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    given: list[str],
+    by: str,
+) -> None:
+    """An older version records one and leaves the certificate. The next close takes it then."""
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    files = [*TARGET, "api/a"]
+    wid = me.item(files)
+    me.prove(wid, me.ran(files))
+    now = int(time.time())
+    _review(cfg, group, files, now)
+    close = ["work", "done", wid, "--keep-resources"]
+    assert "[CERTIFIED]" in me.types(0, *close)[0]
+
+    def certified(item: str = wid) -> bool:
+        spec = work.get_contract_spec(cfg, group, WRITER, work_id=item)
+        return spec["item"]["certified_cached"]
+
+    with monkeypatch.context() as patch:
+        if by == "an older version":
+            patch.setattr(receipts, "AGAINST", {})
+        _review(cfg, group, given, now + 1, verdict="fail")
+    # One of other files on this tree holds the close, and says nothing of this work.
+    mine = given == TARGET
+    assert certified() == (by == "an older version" or not mine)
+    # Another item with that file. A pass of its files has cleared it for this one since.
+    other = me.item(TARGET)
+    me.prove(other, me.ran(TARGET))
+    _review(cfg, group, TARGET, now + 1)
+    assert "[CERTIFIED]" in me.types(0, "work", "done", other, "--keep-resources")[0]
+    said = me.types(3, *close)
+    assert _one(said, "evaluation_rejected: ")
+    stays = f"  - {wid} stays closed as it was: done."
+    if mine and by == "an older version":
+        stays += " It was certified, and a rejection has taken that."
+    assert _one(said, "stays closed as it was") == stays
+    assert certified() == (not mine) and certified(other)
+    # A pass of the item's files clears it, and the next close certifies again.
+    _review(cfg, group, files, now + 2)
+    assert "[CERTIFIED]" in me.types(0, *close)[0] and certified()
 
 
 def test_who_acts_on_anothers_item_is_told_commands_that_say_so_again(

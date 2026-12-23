@@ -8,6 +8,7 @@ private project keys or internal URLs in harness source.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -529,9 +531,27 @@ class ColophonStatus:
     person_name: str = ""
     scopes: tuple[str, ...] = ()
     reason: str = ""
+    replay_scope: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {k: v for k, v in asdict(self).items() if k != "replay_scope"}
+
+
+def _scope(exe: str, workspace: object, person: object) -> str:
+    """Workspace-key logins expose no stable principal to this CLI."""
+    if not (
+        isinstance(workspace, str) and workspace and isinstance(person, str) and person
+    ):
+        return ""
+    try:
+        path = Path(exe).resolve(strict=True)
+        stamp = path.stat()
+    except OSError:
+        return ""
+    program = (str(path), stamp.st_dev, stamp.st_ino, stamp.st_mtime_ns)
+    api, agent = os.getenv("COLOPHON_API"), os.getenv("COLOPHON_AGENT")
+    scope = (workspace, person, program, api, agent)
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
 
 
 # Where this code was loaded from: what says whether it is the installed release.
@@ -713,6 +733,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
         workspace_id=str(ws.get("id", "")),
         workspace_subdomain=str(ws.get("subdomain", "")),
         person_name=str(person.get("name", person.get("role", ""))),
+        replay_scope=_scope(exe, ws.get("id"), person.get("id")),
         scopes=scopes,
         reason="" if tickets_ok else "signed in without tickets scope",
     )
@@ -936,6 +957,73 @@ def view_issue(
     return cast(dict[str, Any], raw) if isinstance(raw, dict) else None
 
 
+def ticket_time(value: str) -> float:
+    at = datetime.fromisoformat(value)
+    if at.tzinfo is None:
+        raise ValueError("missing timestamp offset")
+    return at.timestamp()
+
+
+HISTORY_UNAVAILABLE: Final = "ticket history could not be read"
+
+
+def late_move_obstacle(
+    ticket: str,
+    binary: str,
+    live: int,
+    previous: int,
+    since: int,
+) -> str:
+    """A late close never undoes a move that somebody made after it.
+
+    Require every version back to the original request, or the close time if
+    unversioned. The CLI exposes only the newest page, with no next cursor.
+    """
+    unknown = "ticket history is incomplete or invalid"
+    if type(live) is not int or live < 1 or live < previous:
+        return unknown
+    # Version 1 is creation. Its initial status is not a transition.
+    if live == previous or live == 1:
+        return ""
+    try:
+        reply = _run_colophon(
+            ["issue", "history", ticket, "--json", "--limit", "200"], binary=binary
+        )
+        if reply.returncode:
+            return HISTORY_UNAVAILABLE
+        history: list[dict[str, Any]] = json.loads(reply.stdout)
+        for row in history:
+            if type(row["version"]) is not int or row["version"] != live:
+                return unknown
+            if not previous and ticket_time(row["at"]) < since:
+                return ""
+            kind = row["kind"]
+            change = row.get("changes")
+            if (
+                not isinstance(kind, str)
+                or not kind
+                or (change is not None and not isinstance(change, dict))
+            ):
+                return unknown
+            # Decisions can span several versions. Only the status delta is a move.
+            if change and "status" in change:
+                status = row["changes"]["status"]
+                before, after = status["from"], status["to"]
+                if not all(isinstance(s, str) and s for s in (before, after)):
+                    return unknown
+                return f"ticket moved from {before} to {after} after this close"
+            if kind == "transitioned" or "status" in (row.get("fields") or []):
+                return unknown
+            live -= 1
+            if live == max(previous, 1):
+                return ""
+    except HarnessError, OSError:
+        return HISTORY_UNAVAILABLE
+    except ValueError, KeyError, TypeError, OverflowError:
+        return unknown
+    return unknown
+
+
 def _parse_json_or_key(text: str) -> dict[str, Any]:
     stripped = text.strip()
     if stripped.startswith("{"):
@@ -1041,6 +1129,56 @@ def create_issue(
     return parsed
 
 
+def _write_answer(
+    proc: subprocess.CompletedProcess[str],
+    verb: str,
+    key: str,
+    text: str,
+    idem: str,
+    ruleset: leak.Ruleset | None,
+) -> dict[str, Any]:
+    if proc.returncode:
+        error = _refused(f"colophon_{verb}_failed", proc, ruleset, hide=(idem, text))
+        # The CLI shares exit 1 across service refusals and lost answers.
+        why = error.reason.lower()
+        if idem and (
+            proc.returncode != 1
+            or not why
+            or key_was_reused(why)
+            or re.search(
+                r"^could not (reach|confirm)|^the server did not confirm|^(429|5\d\d)$|\bbusy\b|still running|in progress|timed? out|connection (reset|lost|refused)|^fetch failed|^no answer",
+                why,
+            )
+        ):
+            raise HarnessError("colophon_answer_unknown")
+        if idem:
+            try:
+                issue = view_issue(key, binary=proc.args[0])
+            except TicketCallError:
+                raise HarnessError("colophon_answer_unknown") from None
+            if not issue:
+                raise HarnessError("colophon_answer_unknown")
+            if re.search(r"\n\nRef [a-f0-9]{12}\Z", text) and any(
+                c.get("body") == text
+                for c in issue.get("comments", {}).get("items", [])
+            ):
+                return {"ok": True, "key": key}
+        raise error
+    try:
+        result: Any = json.loads(proc.stdout)
+    except ValueError:
+        raise HarnessError("colophon_answer_unknown") from None
+    reply = cast(dict[str, Any], result if isinstance(result, dict) else {})
+    confirmed = reply.get("key") == key and (
+        reply.get("ok") is True or type(reply.get("version")) is int
+    )
+    if not confirmed and not (verb == "comment" and reply.get("id")):
+        raise HarnessError("colophon_answer_unknown")
+    if reply.get("error") or reply.get("ok") is False or reply.get("key", key) != key:
+        raise HarnessError("colophon_answer_unknown")
+    return {"ok": True, "key": key, **reply}
+
+
 def comment_issue(
     issue_key: str,
     body: str,
@@ -1050,6 +1188,7 @@ def comment_issue(
     ruleset: leak.Ruleset | None = None,
     binary: str | None = None,
     timeout: int = 15,
+    closing: bool = False,
 ) -> dict[str, Any]:
     """Post a leak-screened comment on a Colophon issue."""
     clean_body = body.strip()
@@ -1057,6 +1196,8 @@ def comment_issue(
         raise HarnessError("work_comment_empty")
     ensure_no_leaks([("comment", clean_body)], ruleset=ruleset)
     args = ["issue", "comment", issue_key]
+    if closing:
+        args.append("--json")
     if kind.strip():
         args.extend(["--kind", kind.strip()])
     if idempotency_key.strip():
@@ -1064,6 +1205,10 @@ def comment_issue(
     proc = _run_colophon(
         args, binary=binary, stdin_text=clean_body + "\n", timeout=timeout
     )
+    if closing:
+        return _write_answer(
+            proc, "comment", issue_key, clean_body, idempotency_key, ruleset
+        )
     if proc.returncode != 0:
         raise _refused("colophon_comment_failed", proc, ruleset)
     return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
@@ -1117,7 +1262,7 @@ def move_issue(
     """Transition a Colophon issue cleanly (leak-screened comment)."""
     if comment.strip():
         ensure_no_leaks([("comment", comment)], ruleset=ruleset)
-    args = ["issue", "move", issue_key, transition]
+    args = ["issue", "move", issue_key, transition, "--json"]
     if comment.strip():
         args.extend(["--comment", comment.strip()])
         if kind.strip():
@@ -1127,13 +1272,9 @@ def move_issue(
     if idempotency_key.strip():
         args.extend(["--idempotency-key", idempotency_key.strip()])
     proc = _run_colophon(args, binary=binary, timeout=timeout)
-    if proc.returncode != 0:
-        raise _refused("colophon_move_failed", proc, ruleset)
     return {
-        "ok": True,
-        "key": issue_key,
         "transition": transition,
-        **_parse_json_or_key(proc.stdout),
+        **_write_answer(proc, "move", issue_key, comment, idempotency_key, ruleset),
     }
 
 

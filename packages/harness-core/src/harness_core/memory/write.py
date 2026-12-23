@@ -42,10 +42,11 @@ class Written:
     left_out: int
     """Lines of the new note that match a credential pattern and so will be neither searchable nor shown."""
     replaced: Path | None = None
+    """``None`` also where one of the two notes was changed in the very moment of the write."""
     beside: tuple[str, ...] = ()
     """Notes that had already taken over from the same one, by their paths in the store. All of them stand."""
-    saved_since: bool = False
-    """Somebody saved the old note in the same moment. What they saved is current, beside the new note."""
+    confirmed: bool = True
+    """Nobody changed the notes all the while, so what is said about the old one is certain."""
 
 
 def _refuse(code: str, **detail: int | str) -> HarnessError:
@@ -139,30 +140,30 @@ def add(
     new = f"{draft.name}.md"
     path = store.folder / new
     rel = sha = ""
-    beside: tuple[str, ...] = ()
     if replaces:
-        rel, file = retire.inside(store, replaces)
+        rel, file = retire.inside(config, store, replaces)
         if rel.lower() == new.lower():
             raise _refuse("memory_replace_same_name")
+        if not rel.isprintable():
+            raise _refuse("memory_replace_name_odd")
         sha = file.sha
-        seen = ask.look(config, store).notes
-        old = next((one for one in seen if (one.rel, one.sha) == (rel, sha)), None)
-        if old is None:
-            raise _refuse("memory_note_not_found", reason="withheld_or_changing")
-        beside = tuple(one.rel for one in old.replaced_by)
     supersedes = ask.claim(rel, sha) if rel else ""
     text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
     _acceptable(config, store, draft, text)
-    if os.path.lexists(path) or not files.atomic_write(
-        path, text.encode("utf-8"), replace=False
-    ):
+    if os.path.lexists(path):
         raise _refuse("memory_note_exists")
-    return Written(
-        path,
-        notes.read(text, file=new).hidden,
-        store.folder / rel if rel else None,
-        beside,
-        bool(rel)
-        and os.path.lexists(store.folder / rel)
-        and not retire.stands(store, rel, sha),
-    )
+    if rel and not retire.stands(config, store, rel, sha):
+        raise _refuse("memory_note_changed")
+    if not files.atomic_write(path, text.encode("utf-8"), replace=False):
+        raise _refuse("memory_note_exists")
+    left_out = notes.read(text, file=new).hidden
+    if not rel:
+        return Written(path, left_out)
+    # What is said about the old note is what holds now, with whatever others did in the meantime.
+    looked = ask.look(config, store)
+    if not looked.steady:
+        return Written(path, left_out, confirmed=False)
+    seen = {one.rel: one for one in looked.notes}
+    old = seen[new].replaces if new in seen else None
+    beside = tuple(one.rel for one in old.replaced_by if one.rel != new) if old else ()
+    return Written(path, left_out, store.folder / rel if old else None, beside)

@@ -418,6 +418,8 @@ def _print_comparison(report: dict[str, Any]) -> None:
             print(f"  [not compared] {step['repo']} / {step['name']}")
     for error in report["comparison_errors"]:
         print(f"  [unverified] {error}")
+    for note in report["comparison_notes"]:
+        print(f"  [note] {note}")
     for item in report["format_findings"]:
         print(f"  [ruff-format] {item['path']}:{item['line']}")
     for item in report["lint_findings"]:
@@ -522,6 +524,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
     workspace_policy.validate(ws)
+    workspace_policy.settled(ws)
     report = radar.land_check(
         config,
         ws,

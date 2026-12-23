@@ -211,6 +211,43 @@ Colophon and that `harness work sync` settles it under the same key.
 
 ### What the key guarantees, and for how long
 
+A close can be complete here while its move or comment is waiting for the ticket service.
+Each new close comment includes a short reference such as `Ref 3f9a2c7b1d04`.
+Run `harness work sync` with the same account and program. For up to 12 hours it can
+repeat the original request, including the version read before a move.
+
+**A late close never undoes a move that somebody made after it, and a comment
+never becomes a move.** When replay is unavailable, sync looks for the exact
+comment. For an older close without a reference, the comment must also have a
+usable date at least as recent as the close. After 15 minutes without a match,
+sync can make a fresh request if the original ticket version still holds.
+If the ticket is already at the requested destination, sync sends only the missing comment.
+
+Any status change since the close stops a late move, whoever made the change.
+That includes a pause and forward progress. A new ticket's initial status,
+comments, links and decisions do not count as moves. Sync checks up to 200
+history entries, back to the original version or, for an offline close, its
+time. A failed history read is retried on the next sync, while a gap requires a decision.
+If the local clock is ahead of the service, a move made during that time difference
+can appear to predate an offline close. A comment can appear twice if somebody
+deleted the first one or the original request arrived very late.
+
+If the ticket has moved, inspect its current status. Move it by hand and settle
+the old request, or settle that request and close the item again to ask for a
+fresh move. The item owner can
+run `harness work sync --settle 3f9a2c7b1d04 --note "Checked the reopen"` using the
+reference shown for that operation. This records who decided, when and why, and stops
+further retries of just that operation. It sends nothing and cannot recall an in-flight call.
+The notice names the owning thread. To settle on its behalf, add
+`--allow-cross-thread` to that command. The override is recorded and ownership stays
+with the original thread.
+Run `harness work sync` again for any remaining work.
+
+An older build such as `6731eaba` can report `OK (synced=0, refreshed=0)` while leaving
+the new close and everything behind it on that item for a newer build to continue.
+After upgrading, run `harness work sync` only with the new build because an older
+build can still send its own queued moves over a later status change.
+
 Facts about the Colophon server, read on 2026-12-21:
 
 - the same key with the same request returns the first answer;

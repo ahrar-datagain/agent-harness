@@ -57,7 +57,7 @@ def common(repo: Path) -> Path:
 
 
 def uncommitted(repo: Path) -> bool:
-    return bool(_git(repo, "status", "--porcelain"))
+    return bool(_git(repo, "status", "--porcelain", "--ignore-submodules=none"))
 
 
 def committed(folder: Path, files: Mapping[str, bytes]) -> bool:

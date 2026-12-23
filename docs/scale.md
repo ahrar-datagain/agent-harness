@@ -10,17 +10,20 @@ hooks and grants no infrastructure permissions.
 | Stage | Trigger | Behavior |
 | --- | --- | --- |
 | Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |
+| Migrations | The same prompt | Say what of [everybody's migrations](migrations.md) concerns this agent, where the repository has any. |
 | Implementation | PostToolUse | Inspect the edit payload for potential repeated work and capacity changes. |
 | Consistency | The same edit | Identify affected writes, consumers, search and cache scopes to verify. |
 | Recovery | SessionStart | Keep the delivery record across compaction and resume. |
 | Review | Explicit evidence checker in review mode | Compare measured work and outcomes against the approved policy. |
 | Release | Explicit evidence checker in release mode | Require the revision, independently pinned report and source files. |
 
-The first four are local reminders from three synchronous hooks. They supply
+The first five are local reminders from three synchronous hooks. They supply
 context and never approve, deny or run a tool. They do not execute project
-code or read project files. They cannot see every edit. For example, shell
-redirects, externally generated code and changes on another machine need
-separate review. Token matches can miss indirect effects and can also flag
+code or read what is in project files. The one for migrations reads the map
+that the harness keeps, and which migrations are newer than that. If the map is
+old, it starts one reader in the background. The reminders cannot see every
+edit. For example, shell redirects, externally generated code and changes on
+another machine need separate review. Token matches can miss indirect effects and can also flag
 safe changes. A prompt needs engineering intent as well as a matching
 topic. A generic review request stays quiet. Each topic can add guidance
 once per native session across prompts and successful edits. A new edit

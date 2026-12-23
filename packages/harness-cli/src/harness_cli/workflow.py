@@ -10,7 +10,8 @@ import os
 import shlex
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, cast
@@ -23,6 +24,8 @@ from harness_core import (
     land,
     leak,
     locks,
+    migration_map,
+    migration_view,
     parity,
     paths,
     radar,
@@ -80,6 +83,9 @@ def run_stats(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = None if opts.all else _resolve_ws(opts.workspace, config)
+    if ws:
+        with workspace_policy.only_shows():
+            workspace_policy.location(ws)
     summary = telemetry.summarize(config, workspace=ws, days=opts.days)
     if opts.json:
         if opts.flaky:
@@ -766,13 +772,17 @@ def run_migration(argv: Sequence[str]) -> int:
     cli.add_argument("--repo", default="", help="Sub-repository name or path.")
     sub = cli.add_subparsers(dest="action")
 
-    sub.add_parser(
+    status = sub.add_parser(
         "status",
         aliases=("list",),
         parents=[sub_common],
-        help="Show active migration slot reservations.",
+        help="Show before yours, yours, after yours, the next free number and what does not fit.",
     )
-
+    status.add_argument(
+        "--all",
+        action="store_true",
+        help="Show every migration of every branch and worktree, not only what concerns you.",
+    )
     nxt = sub.add_parser(
         "next",
         parents=[sub_common],
@@ -788,7 +798,7 @@ def run_migration(argv: Sequence[str]) -> int:
         "--base",
         dest="base_ref",
         default="",
-        help="Base ref (defaults to origin/qa -> origin/main -> HEAD).",
+        help="Base ref (defaults to your own last migration, then the line furthest ahead).",
     )
     nxt.add_argument(
         "--slug", default="", help="Short descriptive slug for filename hint."
@@ -821,7 +831,8 @@ def run_migration(argv: Sequence[str]) -> int:
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
-    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    named = getattr(opts, "sub_workspace", None) or opts.workspace
+    ws = _resolve_ws(named, config)
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     repo_rel = getattr(opts, "sub_repo", "") or opts.repo
     actor = radar.current_actor()
@@ -840,6 +851,8 @@ def run_migration(argv: Sequence[str]) -> int:
         )
         if as_json:
             print(json.dumps(res, indent=2))
+        elif not res["ok"]:
+            print(f"Nothing reserved in {res['repo']}: {res['next']}.")
         else:
             print(
                 f"Allocated migration {res['revision']} (down_revision={res['down_revision'] or 'None'}, "
@@ -851,7 +864,7 @@ def run_migration(argv: Sequence[str]) -> int:
                     f"Note: {len(others)} other active reservation(s) exist; "
                     "Lead will serialize & re-chain cleanly at land time via 'harness land'."
                 )
-        return 0
+        return 0 if res["ok"] else 3
 
     if action in ("release", "mark-landed"):
         target_status = "landed" if action == "mark-landed" else "released"
@@ -877,18 +890,21 @@ def run_migration(argv: Sequence[str]) -> int:
         return 0 if res["ok"] else 3
 
     items = locks.list_migrations(config, ws, repo_rel=repo_rel)
+    maps = migration_map.of_workspace(config, ws, only=repo_rel)
     if as_json:
-        print(json.dumps({"workspace": str(ws), "migrations": items}, indent=2))
-    elif not items:
-        print(f"migrations ({ws.name}): no active reservations")
-    else:
-        print(f"migrations ({ws.name}): {len(items)} active reservation(s)")
-        for m in items:
-            slug = f" ({m['slug']})" if m["slug"] else ""
-            print(
-                f"  * {m['repo']}: {m['revision']} <- {m['parent_revision']}{slug} "
-                f"owner={m['owner_thread']} [{m['checkout']}]"
+        print(
+            json.dumps(
+                {"workspace": str(ws), "migrations": items, "maps": maps}, indent=2
             )
+        )
+        return 0
+    here = Path(named or Path.cwd())
+    for m in maps:
+        place = migration_view.place_of(m, str(here.resolve()))
+        whole = getattr(opts, "all", False)
+        print(migration_view.render(m, place, radar.actor_ids(actor), whole))
+    if not maps:
+        print(f"migrations ({ws.name}): no folder of migrations here")
     return 0
 
 
@@ -934,6 +950,8 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         if issue["code"] in {"parity_item_unchanged", "parity_work_elsewhere"}:
             print(f"  [warning] {issue['code']}: {issue['message']}")
     _print_settings_warning(res)
+    if res.get("ticket_delivery"):
+        print(f"  {res['ticket_delivery']}")
     judged_at = res.get("decision", {}).get("judged_at", "")
     for reason in dict.fromkeys([judged_at, *lacks] if judged_at else lacks):
         print(f"  - {reason}")
@@ -1078,18 +1096,25 @@ def _close_after_apply(
                 "Check the item and repeat",
             )
     if not report["ok"]:
+        # A direct close would not look at what is left here. The landing does, and closes.
+        close = repeat
         return not_closed(
             "landing_not_finished",
             [f"the landing is not finished. {report['apply_error']}"],
             "When that is settled, close it:",
         )
-    if left := land.left_since(report):
+
+    def has_left(why: str) -> dict[str, Any]:
+        nonlocal close
         close = repeat
         return not_closed(
             "root_left_landing",
-            [f"the root was read once more before the close. {left}"],
+            [f"the root was read once more before the close. {why}"],
             "When the root holds it again, run",
         )
+
+    if left := land.left_since(report):
+        return has_left(left)
     stated = cast(dict[str, Any], judged.get("certification") or {})
     waits = [r for r in stated.get("reasons", ()) if r.startswith("deployment_pending")]
     if waits:
@@ -1130,6 +1155,7 @@ def _close_after_apply(
             landed_sha=report["landed_sha"],
             landed_repo=report["repo"],
             allow_cross_thread=True,
+            still=lambda: land.left_since(report, waiting=True),
             ruleset=ruleset,
             **asked,
         )
@@ -1141,6 +1167,8 @@ def _close_after_apply(
             "When that is settled, close it:",
         )
     except Exception as exc:
+        if isinstance(exc, work.LocalRefusal) and exc.code == "root_left_landing":
+            return has_left(exc.said)
         return not_closed(
             exc.code if isinstance(exc, HarnessError) else "internal_error",
             [
@@ -1918,6 +1946,28 @@ def _say_closed_item(res: Mapping[str, Any]) -> None:
         print(f"  {res['closed_item']}")
 
 
+def _older_comments(
+    status: colophon_tickets.ColophonStatus, ticket: str, cursor: str
+) -> Iterator[dict[str, Any]]:
+    from harness_guardd import mcp, ticket_reader
+    from harness_tickets.contract import Problem
+
+    try:
+        policy = dict(
+            tenant=status.workspace_subdomain, **mcp.selected(Path(status.binary))
+        )
+        with mcp.process(paths.resolve(), policy) as child:
+            reader = ticket_reader.StdioReader(child, time.monotonic() + 12)
+            if reader.who()["workspace"]["id"] != status.workspace_id:
+                raise HarnessError("colophon_workspace_mismatch")
+            while cursor:
+                page = reader.page("comments", ticket, cursor)
+                yield from page["comments"]
+                cursor = page["next"]
+    except Problem, KeyError, ValueError, OSError, TypeError:
+        raise HarnessError("work_ticket_check_history") from None
+
+
 def _run_work(
     scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
 ) -> int:
@@ -2308,10 +2358,22 @@ def _run_work(
     done_p.add_argument("--reason", dest="unverified_reason", default="")
     done_p.add_argument("--allow-cross-thread", action="store_true")
 
-    sub.add_parser(
+    sync = sub.add_parser(
         "sync",
         parents=[sub_common],
         help="Flush offline-queued Colophon items/comments and refresh remote ticket statuses.",
+    )
+
+    sync.add_argument(
+        "--settle",
+        metavar="REF",
+        help="Stop retrying one checked close without sending it.",
+    )
+    sync.add_argument("--note", help="Record why that close needs no more retries.")
+    sync.add_argument(
+        "--allow-cross-thread",
+        action="store_true",
+        help="Settle another thread's close and record the override.",
     )
 
     cfg_p = sub.add_parser(
@@ -2356,6 +2418,9 @@ def _run_work(
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"
         )
+    if action in ("start", "submit", "land", "done"):
+        # In doubt another folder may count as the workspace: an item started there is not found again later.
+        workspace_policy.settled(ws)
     ruleset = (
         scan.ruleset(ws)
         if action
@@ -3039,10 +3104,20 @@ def _run_work(
 
     if action == "sync":
         res = work.sync_work(
-            config, ws, actor, project_key=project_key, ruleset=ruleset
+            config,
+            ws,
+            actor,
+            project_key=project_key,
+            ruleset=ruleset,
+            older=_older_comments,
+            settle=opts.settle,
+            allow_cross_thread=opts.allow_cross_thread,
+            note=opts.note,
         )
         if as_json:
             print(json.dumps(res, indent=2))
+        elif res.get("settled"):
+            print(f"Stopped retries for {res['settled']}. Nothing sent.")
         else:
             if not res.get("connected"):
                 print(f"work sync: OFFLINE ({res.get('reason')})")
@@ -3063,15 +3138,16 @@ def _run_work(
         return 0 if res["ok"] else 3
 
     # status / list
-    res = work.status_work(
-        config,
-        ws,
-        actor,
-        project_key=project_key,
-        include_remote=not getattr(opts, "local_only", False),
-        limit=getattr(opts, "limit", 25),
-        ruleset=ruleset,
-    )
+    with workspace_policy.only_shows():
+        res = work.status_work(
+            config,
+            ws,
+            actor,
+            project_key=project_key,
+            include_remote=not getattr(opts, "local_only", False),
+            limit=getattr(opts, "limit", 25),
+            ruleset=ruleset,
+        )
     if as_json:
         print(json.dumps(res, indent=2))
     else:
@@ -3100,6 +3176,8 @@ def _run_work(
                 )
         else:
             print("  Active local work: none")
+        for notice in res.get("waiting_tickets", []):
+            print(f"  {notice}")
         for closed in res["closed_unverified"]:
             print(
                 f"  {closed['id']} [closed_unverified] {closed['updated_at']} — {closed['reason']}"
@@ -3294,6 +3372,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     actor = radar.current_actor()
 
     workspace_policy.validate(ws)
+    workspace_policy.settled(ws)
     if opts.record_verdict:
         if not opts.reviewer_provider:
             print("Provide --reviewer-provider when using --record-verdict.")
@@ -3831,9 +3910,10 @@ def run_ui(argv: Sequence[str]) -> int:
     action = opts.action or "status"
 
     if action == "routes":
-        impact = ui_proof.analyze_ui_impact(
-            ws, opts.paths, repo_filter=repo_rel, ref=opts.ref
-        )
+        with workspace_policy.only_shows():
+            impact = ui_proof.analyze_ui_impact(
+                ws, opts.paths, repo_filter=repo_rel, ref=opts.ref
+            )
         specs_list: list[dict[str, Any]] = []
         if opts.specs:
             sp_res = ui_proof.discover_design_specs(

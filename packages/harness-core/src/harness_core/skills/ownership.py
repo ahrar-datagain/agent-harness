@@ -93,14 +93,20 @@ def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
     return hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
 
 
-_PROVEN: dict[int, bool | None] = {}
+_PROVEN: dict[tuple[int, str], bool | None] = {}
 _LOCK = Lock()
 
 
-def _probe_generation(scratch: Path) -> bool | None:
+def _probe_generation(scratch: Path, mode: str) -> bool | None:
+    def make(path: Path) -> None:
+        if mode == "link":
+            path.symlink_to("probe")
+        else:
+            path.mkdir()
+
     with tempfile.TemporaryDirectory(dir=scratch) as area:
         first, second = Path(area) / "first", Path(area) / "second"
-        first.mkdir()
+        make(first)
         original = copy_generation(first)
         if original is None:
             return None
@@ -108,18 +114,20 @@ def _probe_generation(scratch: Path) -> bool | None:
         first.rename(second)
         if copy_generation(second) != original:
             return False
-        (second / "probe").touch()
-        if copy_generation(second) != original:
-            return False
-        with fs.SafeDir.open(second, root=scratch) as sample:
-            sample.remove_file("probe", (second / "probe").lstat())
+        if mode == "copy":
+            (second / "probe").touch()
+            if copy_generation(second) != original:
+                return False
+            with fs.SafeDir.open(second, root=scratch) as sample:
+                sample.remove_file("probe", (second / "probe").lstat())
         # A fresh inode trivially has a different handle. Require actual reuse.
         # 49/50 immediate recreations reused the inode on the measured volume.
         # Bound setup to eight attempts, then withhold the capability.
         for _ in range(8):
             with fs.SafeDir.open(Path(area), root=scratch) as parent:
-                parent.remove_empty(second.name, second.lstat())
-            second.mkdir()
+                gone = parent.remove_link if mode == "link" else parent.remove_empty
+                gone(second.name, second.lstat())
+            make(second)
             inode = second.lstat().st_ino
             fresh = copy_generation(second)
             if fresh is None:
@@ -130,18 +138,22 @@ def _probe_generation(scratch: Path) -> bool | None:
         return False
 
 
-def stable_identity(scratch: Path) -> bool | None:
-    """True after observed reuse, False if unproven, None if unavailable."""
+def stable_identity(scratch: Path, mode: str = "copy") -> bool | None:
+    """True after observed reuse, False if unproven, None if unavailable.
+
+    A folder and a link are asked about apart: what a volume does for one says
+    nothing about the other.
+    """
     if sys.platform != "linux":
         return None
     volume = scratch.stat().st_dev
     with _LOCK:
-        if volume not in _PROVEN:
+        if (volume, mode) not in _PROVEN:
             try:
-                _PROVEN[volume] = _probe_generation(scratch)
+                _PROVEN[volume, mode] = _probe_generation(scratch, mode)
             except OSError:
                 raise HarnessError("skill_identity_probe_failed") from None
-        return _PROVEN[volume]
+        return _PROVEN[volume, mode]
 
 
 def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
@@ -162,6 +174,11 @@ def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
     return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
 
 
+def key(path: Path) -> str:
+    """The name of the folder of records for a place in an agent's folder."""
+    return hashlib.sha256(os.fsencode(path)).hexdigest()
+
+
 @dataclass(frozen=True)
 class Pending:
     old: Identity | None
@@ -172,7 +189,6 @@ class Pending:
     aborting: bool = False
     quarantine: str | None = None
     # "creating", "retiring": a checkout link before it has its place and after it left it.
-    # "returning": a folder stood in the place and is on its way out of it. It is kept.
     phase: str = ""
 
     def document(self) -> dict[str, files.JSON]:
@@ -213,7 +229,8 @@ class Receipt:
         }
 
 
-def _identity(data: dict[str, Any]) -> Identity:
+def _identity(data: dict[str, Any], *, proven: bool = True) -> Identity:
+    """``proven``: a folder needs its proof. One that stood in a place that a link took can be without."""
     fields = Identity(
         *(data[k] for k in ("mode", "owner_uid", "dev", "ino", "target", "copy_id"))
     )
@@ -237,8 +254,8 @@ def _identity(data: dict[str, Any]) -> Identity:
             fields.mode == "copy"
             and (
                 fields.target is not None
-                or not fields.copy_id
-                or not DIGEST.fullmatch(fields.copy_id)
+                or (proven and fields.copy_id is None)
+                or not (fields.copy_id is None or DIGEST.fullmatch(fields.copy_id))
             )
         )
     ):
@@ -268,10 +285,10 @@ def _parse(value: object) -> Receipt:
             if quarantine is not None:
                 quarantine = safe_name(quarantine, what="quarantine")
             phase = op.get("phase", "")
-            if phase not in ("", "creating", "retiring", "returning"):
+            if phase not in ("", "creating", "retiring"):
                 raise ValueError
             pending = Pending(
-                _identity(op["old"]) if op["old"] else None,
+                _identity(op["old"], proven=False) if op["old"] else None,
                 stage,
                 op["cross"],
                 prior,
@@ -292,14 +309,7 @@ def _parse(value: object) -> Receipt:
         if (
             type(record.checkout) is not bool
             or (record.checkout and record.identity.mode != "link")
-            or (
-                pending
-                and (
-                    pending.old is None or record.identity.mode != "copy"
-                    if pending.phase == "returning"
-                    else pending.phase and not record.checkout
-                )
-            )
+            or (pending and pending.phase and not record.checkout)
             or type(record.generation) is not int
             or record.generation < 1
             or not DIGEST.fullmatch(record.destination_key)
@@ -389,7 +399,7 @@ class Destination:
 
     @property
     def key(self) -> str:
-        return hashlib.sha256(os.fsencode(self.path)).hexdigest()
+        return key(self.path)
 
     @property
     def private(self) -> Path:

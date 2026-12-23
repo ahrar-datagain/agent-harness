@@ -25,7 +25,15 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
-from collections.abc import Callable, Collection, Mapping, Sequence
+import time
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,7 +80,7 @@ def _git_env(protocol: str = "") -> dict[str, str]:
 
 
 def _run_git(
-    repo: Path, args: list[str], *, timeout: int = 15, protocol: str = ""
+    repo: Path, args: list[str], *, timeout: float = 15, protocol: str = ""
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -145,6 +153,17 @@ def _git_failed(repo: Path, exc: Exception) -> Refused:
     return _unreadable(repo)
 
 
+def _not_here(exc: HarnessError) -> Refused:
+    """A check that needs the content of a file that this clone does not have."""
+    at, name = exc.raw_paths
+    repo = Path(at)
+    return Refused(
+        exc.code,
+        f"The content of {name!r} in {repo.name} is not here, so not every"
+        f" check could be made. Nothing was changed. {_fetch_content(repo, '')}",
+    )
+
+
 def _no_source(repo: Path, source: str) -> Refused:
     """Why a source was not found. A name that is there can stand for what cannot be read."""
     found = _run_git(
@@ -184,11 +203,14 @@ def _answers[**P](
         except Refused as exc:
             refused = exc
         except HarnessError as exc:
-            if exc.code != "leak_git_failed":
+            if exc.code == "git_object_missing":
+                refused = _not_here(exc)
+            elif exc.code == "leak_git_failed":
+                name = str(cast(dict[str, Any], named).get("repo_rel") or "")
+                at = workspace / name
+                refused = _git_failed(at if (at / ".git").exists() else workspace, exc)
+            else:
                 raise
-            name = str(cast(dict[str, Any], named).get("repo_rel") or "")
-            at = workspace / name
-            refused = _git_failed(at if (at / ".git").exists() else workspace, exc)
         report = _unread(workspace.name, refused.said, [])
         if isinstance(refused, RepositoryUnclear):
             report["repos"] = refused.repos
@@ -750,6 +772,11 @@ class Incoming:
     twice: Collection[str] = ()
 
 
+# A setting for a submodule can take its pointer out of every comparison that names no mode.
+_EVERY = "--ignore-submodules=none"
+_RAW = ("--no-renames", "--no-abbrev", "--raw", "-z", _EVERY)
+
+
 def _links(listed: str) -> dict[str, str]:
     """Each path of a raw diff, with the commit that it names where a submodule is there now."""
     fields = listed.split("\0")[:-1]
@@ -825,7 +852,7 @@ def plan(
     files_p = _run_git(
         repo,
         [
-            *("diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z"),
+            *("diff-tree", "-r", *_RAW),
             *(fork, source, "--"),
         ],
     )
@@ -885,7 +912,7 @@ def plan(
     if fresh and tree and target != fork:
         raw = parity.read(
             repo,
-            *("diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z"),
+            *("diff-tree", "-r", *_RAW),
             *(target, tree),
         )
         arrives = _links(os.fsdecode(raw))
@@ -923,6 +950,7 @@ def _inspect_range_migrations(
     added = parity.read(
         repo,
         "diff",
+        _EVERY,
         "--name-only",
         "-z",
         "--diff-filter=A",
@@ -1171,6 +1199,7 @@ def _overlap(
         "diff-tree",
         "--no-commit-id",
         "--no-renames",
+        _EVERY,
         "--name-only",
         "-r",
         "-z",
@@ -1307,24 +1336,33 @@ def _preserved(repo: Path, before: Edits) -> bool:
     return not _disturbed(repo, before)
 
 
-def _contains(repo: Path, at: str, commit: str) -> bool | None:
+def _contains(repo: Path, at: str, commit: str, seconds: float = 15) -> bool | None:
     """Whether the first commit holds the second. None is "Git did not say"."""
     if at == commit:
         return True
-    said = _run_git(repo, ["merge-base", "--is-ancestor", commit, at]).returncode
+    asked = ["merge-base", "--is-ancestor", commit, at]
+    said = _run_git(repo, asked, timeout=seconds).returncode
     # One is Git's no. Any other status is a question it could not answer.
     return said == 0 if said in (0, 1) else None
 
 
-def _root_holds(repo: Path, tip: str) -> tuple[bool | None, str]:
-    """Whether the root holds this commit, and the commit it is at. Asked twice for an answer."""
-    for _ in range(2):
+def _root_holds(repo: Path, tip: str, *, within: float = 0) -> tuple[bool | None, str]:
+    """Whether the root holds this commit, and the commit it is at. Asked twice for an answer.
+
+    `within` is for whoever cannot wait: both questions together get so many seconds, once.
+    """
+    asked = ["rev-parse", "--verify", "HEAD^{commit}"]
+    end = time.monotonic() + within
+
+    def seconds() -> float:
+        return max(0.1, end - time.monotonic()) if within else 15
+
+    for _ in range(1 if within else 2):
         try:
-            head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
-            at = head.decode().strip()
-            if (held := _contains(repo, at, tip)) is not None:
+            at = _run_git(repo, asked, timeout=seconds()).stdout.strip()
+            if at and (held := _contains(repo, at, tip, seconds())) is not None:
                 return held, at
-        except HarnessError, OSError, UnicodeError, subprocess.SubprocessError:
+        except OSError, subprocess.SubprocessError:
             continue
     return None, ""
 
@@ -1371,6 +1409,7 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
             "diff-tree",
             "-r",
             "--no-renames",
+            _EVERY,
             "--name-only",
             "-z",
             state["head_oid"],
@@ -1398,32 +1437,73 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
     return said
 
 
-def _update(repo: Path, paths: list[str]) -> str:
+def submodule_update(repo: Path, paths: Sequence[str]) -> str:
+    """The command that puts these submodules where this checkout names them."""
     named = parity.submodules(repo, paths)
     # Git asks the remote for a commit that is on no branch, even where it is here.
     here = all(named.values()) and not _lacking(repo, named, None)
     how = ("--no-fetch", "--recursive") if here else ("--recursive",)
-    update = _in(repo, "submodule", "update", *how, "--", *paths)
-    return (
-        f"The commit names another version of the submodule {_named(paths)}, and a"
-        f" landing leaves its files as they are. Run {update}."
+    return shlex.join(
+        ["git", "-C", str(repo), "submodule", "update", *how, "--", *paths]
     )
 
 
+def _update(repo: Path, paths: list[str]) -> str:
+    return (
+        f"The commit names another version of the submodule {_named(paths)}, and a"
+        " landing leaves its files as they are."
+        f" Run `{submodule_update(repo, paths)}`."
+    )
+
+
+class Apart(NamedTuple):
+    """A submodule that does not stand where the commit above it names it."""
+
+    above: Path
+    path: str
+    # Somebody has staged another commit for it. Then what is checked out can fit that.
+    staged: bool
+
+
+def _apart(repo: Path, named: dict[str, str]) -> Iterator[Apart]:
+    """Compare the submodules in here with a commit, and so on with those that are in them.
+
+    No diff is asked. One compares what is checked out with the index, and either can be
+    behind the commit together with the other, or be left out by a setting. Of what is not
+    checked out nobody uses anything.
+    """
+    index = parity.submodules(repo, named)
+    for path, commit in named.items():
+        at = repo / path
+        if index.get(path) != commit:
+            yield Apart(repo, path, True)
+        elif os.path.lexists(at / ".git"):
+            head = _run_git(at, ["rev-parse", "--verify", "HEAD^{commit}"])
+            if head.stdout.strip() != commit:
+                yield Apart(repo, path, False)
+            elif inner := _inner(at, commit):
+                yield from _apart(at, inner)
+
+
 def _stale(repo: Path, landing: landings.Landing) -> str:
-    """The submodules that a landing moved and that do not stand where the root names them."""
-    if not (repo / ".gitmodules").is_file():
-        return ""
-    raw = ("--no-renames", "--no-abbrev", "--raw", "-z")
+    """Why the submodules that a landing moved do not stand where the root names them now."""
     onto = landing.onto or landing.commit + "^"
-    moved = parity.read(repo, "diff-tree", "-r", *raw, onto, landing.commit, "--")
+    moved = parity.read(repo, "diff-tree", "-r", *_RAW, onto, landing.commit, "--")
     links = [path for path, oid in _links(os.fsdecode(moved)).items() if oid]
-    if not links:
-        return ""
-    # An edit in a submodule is somebody's own. One that is not checked out is not used.
-    differs = ("--literal-pathspecs", "diff-files", "--ignore-submodules=dirty")
-    old = _links(os.fsdecode(parity.read(repo, *differs, *raw[1:], "--", *links)))
-    return _update(repo, sorted(old)) if old else ""
+    # A later landing can have moved one on, or removed it.
+    named = parity.submodules(repo, links, "HEAD")
+    apart = list(_apart(repo, named))
+    for above, path, staged in apart:
+        if staged:
+            show = _in(above, "diff", "--cached", _EVERY, "--", path)
+            return (
+                f"HEAD names another commit for the submodule {path!r} than the index of"
+                f" {str(above)!r}: somebody has staged that, and {show} shows it. Commit it"
+                " or take it back. Then run the same landing again."
+            )
+    ends = [x.above / x.path for x in apart]
+    old = sorted(p for p in named if any(e.is_relative_to(repo / p) for e in ends))
+    return _update(repo, old) if old else ""
 
 
 class Lacking(NamedTuple):
@@ -1444,6 +1524,16 @@ def _has(checkout: Path, commit: str) -> bool:
     )
 
 
+def _inner(checkout: Path, commit: str) -> dict[str, str]:
+    """The submodules that this commit names, each with its own commit."""
+    tree = os.fsdecode(parity.read(checkout, "ls-tree", "-r", "-z", commit))
+    return {
+        name: about.split()[2]
+        for about, _, name in (x.partition("\t") for x in tree.split("\0"))
+        if about.startswith("160000 ")
+    }
+
+
 def _lacking(
     repo: Path, links: dict[str, str], source: Path | None, above: str = ""
 ) -> list[Lacking]:
@@ -1461,42 +1551,53 @@ def _lacking(
             continue
         if at != here:
             found.append(Lacking(above + path, commit, here, at))
-        if at and (at / ".gitmodules").is_file():
-            tree = os.fsdecode(parity.read(at, "ls-tree", "-r", "-z", commit))
-            inner = {
-                name: about.split()[2]
-                for about, _, name in (x.partition("\t") for x in tree.split("\0"))
-                if about.startswith("160000 ")
-            }
-            found += _lacking(here, inner, there, f"{above}{path}/")
+        if at:
+            found += _lacking(here, _inner(at, commit), there, f"{above}{path}/")
     return found
 
 
-def _unpushed(repo: Path, links: dict[str, str], source: Path | None) -> dict[str, str]:
-    """The commits of submodules that no remote branch holds, as far as is known here.
+def stores(folders: Sequence[Path], path: str) -> Iterator[Path]:
+    """Where Git can be asked about this submodule: each checkout has a store of its own for it.
 
-    It asks no remote. A push from one checkout is not known in the other one, so either
-    can answer. An unknown is no reason to say anything.
+    Git keeps the store of one that is not checked out any more. Inside such a store it
+    keeps those of the submodules in it, and does not read them while their folder is gone.
     """
-    asked = ["for-each-ref", "--count=1", "--format=%(refname)"]
-    found: dict[str, str] = {}
-    for path, commit in links.items():
-        for at in (source / path if source else None, repo / path):
-            if at is None or not os.path.lexists(at / ".git"):
-                continue
-            try:
-                holds = _run_git(at, [*asked, "--contains", commit, "refs/remotes"])
-                if holds.returncode:
-                    # This one does not have the commit.
-                    continue
-                if holds.stdout:
-                    found.pop(path, None)
-                    break
-                if _run_git(at, [*asked, "refs/remotes"]).stdout:
-                    found[path] = commit
-            except OSError, subprocess.SubprocessError:
-                continue
-    return found
+    names = ("config", "-z", "--blob", ":.gitmodules", "--get-regexp", r"\.path$")
+    where = ("rev-parse", "--path-format=absolute", "--git-path")
+    for folder in folders:
+        if os.path.lexists(folder / path / ".git"):
+            yield folder / path
+            continue
+        try:
+            listed = os.fsdecode(parity.read(folder, *names)).split("\0")
+            asked = (entry.partition("\n") for entry in listed)
+            if name := next((name for name, _, at in asked if at == path), ""):
+                name = name.removeprefix("submodule.").removesuffix(".path")
+                kept = os.fsdecode(parity.read(folder, *where, f"modules/{name}"))
+                if (store := Path(kept.rstrip("\n"))).is_dir():
+                    yield store
+        except HarnessError:
+            continue
+
+
+def pushed(stores: Iterable[Path], commit: str) -> bool | None:
+    """Whether a remote branch has this commit of a submodule, as far as is known here.
+
+    It asks no remote. A push from one checkout is not known in the others, so any store
+    can answer. None where the commit is in none of them.
+    """
+    asked = ("for-each-ref", "--count=1", "--format=%(refname)")
+    known: bool | None = None
+    for store in stores:
+        try:
+            if parity.read(store, *asked, "--contains", commit, "refs/remotes"):
+                return True
+            # Without any remote branch there is nobody to push it for.
+            alone = not parity.read(store, *asked, "refs/remotes")
+        except HarnessError:
+            continue
+        known = alone and known is not False
+    return known
 
 
 def _bring(lacking: Lacking) -> str:
@@ -1527,7 +1628,8 @@ def _left_behind(repo: Path, tip: str, before: Edits) -> str:
     if not changed:
         return "The root is as it was."
     others = parity.read(
-        repo, "diff", "--cached", "--no-renames", "--name-only", "-z", tip, "--"
+        repo,
+        *("diff", "--cached", "--no-renames", _EVERY, "--name-only", "-z", tip, "--"),
     ).split(b"\0")
     # Staged, and as the commit has it. Nothing was staged before.
     staged = sorted(
@@ -2268,10 +2370,7 @@ def _finish(
         source = next(
             (b for b in state["branches"] if b["branch"] == landing.branch), None
         )
-        if again:
-            # The first run has looked at the whole root by now.
-            left = _stale(repo, landing)
-        if left := left or _changed_refs(state):
+        if left := left or _stale(repo, landing) or _changed_refs(state):
             if things and source:
                 left += " The source was not removed. Then run the same landing again."
         elif not again and (
@@ -2335,14 +2434,16 @@ def _left_it(
     )
 
 
-def left_since(report: Mapping[str, Any]) -> str:
+def left_since(report: Mapping[str, Any], *, waiting: bool = False) -> str:
     """Why the item of a landing is not to be closed, where the root has left the landing.
 
     A close judges the commit, and that one is there also when no branch holds it any
-    more. So whoever closes an item for a landing asks this last, right before it.
+    more. So whoever closes an item for a landing asks this last, inside the write of the
+    close. Others are `waiting` for that write then, so it is asked once and for three
+    seconds. No answer is a reason like any other: the item stays open.
     """
     repo, commit = Path(report["path"]), report["landed_sha"]
-    holds, head = _root_holds(repo, commit)
+    holds, head = _root_holds(repo, commit, within=3 if waiting else 0)
     return "" if holds else _left_it(repo, commit, head, so="")
 
 
@@ -2872,11 +2973,13 @@ def land_branch(
             else f"{commit} not in the root's checkout of it, and not in the source."
             f" After the landing, {update} asks its remote for it."
         )
-    for path, oid in _unpushed(repo, comes.links, cleanup_wt or source_wt).items():
-        warnings.append(
-            f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
-            " known here. Push it before the root, or nobody else can check the root out."
-        )
+    folders = [*filter(None, [cleanup_wt or source_wt]), repo]
+    for path, oid in comes.links.items():
+        if pushed(stores(folders, path), oid) is False:
+            warnings.append(
+                f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
+                " known here. Push it before the root, or nobody else can check the root out."
+            )
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
     if unowned:
@@ -2900,7 +3003,8 @@ def land_branch(
         )
 
     caller_drift: dict[str, Any] | None = None
-    if check_callers and changed_files:
+    # What is not here is said once, for all of it. No check can read around it.
+    if check_callers and changed_files and not absent:
         caller_drift = routes.check_route_callers(
             ws,
             backend_repo=repo_key,
@@ -2915,7 +3019,7 @@ def land_branch(
             )
 
     visual_gate: dict[str, Any] | None = None
-    if changed_files:
+    if changed_files and not absent:
         visual_gate = ui_proof.evaluate_visual_gate(
             config,
             ws,
@@ -2936,7 +3040,7 @@ def land_branch(
             "--require-proof requires explicit --work <work_id> "
             "(will not silently evaluate an unrelated active work item)."
         )
-    elif work_id.strip():
+    elif work_id.strip() and not absent:
         if not source_tree_sha:
             missing_work_id_error = (
                 f"Could not resolve git tree SHA for {source_label} ({source_sha[:12]}) "

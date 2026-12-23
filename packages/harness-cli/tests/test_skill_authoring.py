@@ -826,7 +826,7 @@ def test_bad_receipt_is_local(
                 f"$XDG_STATE_HOME/agent-harness/skills/{receipt.parent.name}/receipt.json"
                 in out
             )
-            assert "Delete that file" in out and "uv run harness skills install" in out
+            assert "delete that file" in out and "uv run harness skills install" in out
             assert (
                 "skill_receipt_invalid" in out
                 and str(directory.parent) not in out + err

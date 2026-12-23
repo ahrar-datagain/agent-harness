@@ -66,8 +66,7 @@ git switch -c example-change
 
 Git should say it switched to the new branch. Edit the relevant package
 under `packages/` and include tests for success and failure. From the top
-folder, run the five checks used by continuous integration (CI), plus the
-skill check. CI runs automatically on each pull request.
+folder, run the checks below. Nothing runs by itself on a pull request.
 
 ```sh
 uv lock --check
@@ -79,17 +78,28 @@ uv run --no-sync pyright
 uv run --no-sync pytest
 ```
 
+**No test may touch the real folders of the person who runs it.** `conftest.py` in the top folder gives each test a home
+of its own and refuses a call, or the start of a program, that would reach the real ones. Without that file a run does
+not start: the environment has a small plugin of ours for it (`tests/own_home`). So:
+
+- Run tests in the project, or in a complete copy of it (`git archive`). Never with `--noconftest`.
+- "Missing required plugins: harness-tests-home" means that the environment is older than this. Run `uv sync --frozen`.
+- Give a program that a test starts the test's environment (`os.environ | {…}`), or at least a `HOME` of the test.
+- What a service does that a test starts, nobody sees: `systemd-run` gives it the real home. If the harness's settings
+  changed during a run, the run is red at its end and names the file.
+
 The lock check verifies the dependency versions. The sync step installs
 them. The remaining commands check skills, code quality, formatting and
 types, then run the tests. Expect no errors, no files needing formatting
 and no failed tests. Stop at the first failure, fix it and rerun the checks.
-The [workflow](.github/workflows/ci.yml) runs on Linux.
+The [workflow](.github/workflows/ci.yml) lists the full set, for Linux. A maintainer
+runs that set on our own machines before a change goes to `main`.
 
 ## Open a pull request
 
 **Never push directly to `main`.** Every change goes through a pull request.
 A pull request asks a maintainer to review and merge your branch into
-`main`. It needs a green CI check and approval from one maintainer.
+`main`. It needs green checks and approval from one maintainer.
 
 For a code change, replace the example paths, message and branch
 below with your own. For a skill, use the [worked commands](docs/adding-a-skill.md#submit-the-change).

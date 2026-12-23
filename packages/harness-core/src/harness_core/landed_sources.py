@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import os
 import shlex
+import time
 from bisect import bisect_left
-from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections import defaultdict, deque
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import accumulate
 from pathlib import Path
 from typing import NamedTuple
@@ -29,6 +30,15 @@ _UNASKED = {
     "external_merge_driver": "This repository has a merge driver of its own. It is not run"
     " for a list, so nobody can tell from here whether the root still has all of it.",
 }
+# For all branches of a repository together, from the reading of its history on. One merge
+# in a large one takes 0.15 seconds on a busy machine.
+_SECONDS = 30
+_FIRST = 16
+_LATE = (
+    f"Git is asked for at most {_SECONDS} seconds, about the newest landings first, and that"
+    " was not enough for this one. So nobody can tell from here whether the root still has"
+    " all of it."
+)
 _OLDER = (
     "An older version landed it and did not write down where that began, so nobody can"
     " tell from here whether the root still has all of it."
@@ -65,8 +75,8 @@ def look(
 ) -> list[Left]:
     """Those of these branches whose very tip was landed, while the root holds it.
 
-    `repo` is this repository as an inventory describes it. The questions to Git are the
-    same few for all of them together, and three in each checkout that nothing else keeps.
+    `repo` is this repository as an inventory describes it. The questions to Git are a few
+    for all of them together, and three in each checkout that nothing else keeps.
     """
     root, head = Path(repo["path"]), repo["head_oid"]
     made = defaultdict[str, list[landings.Landing | landings.Published]](list)
@@ -86,16 +96,16 @@ def look(
         done = {x.source_oid for x in (*records.landed, *records.published)}
         return [Left(b, [], "", _UNSAID, []) for b in branches if b["oid"] in done]
     rows = [x for x in records.made if x.commit in held]
-    applied = {
+    # The newest landing first: there is not always the time for all of them.
+    applied = [
         x.source_oid
         for x in records.landed
         if x.applied and x.onto and x.commit in held
-    }
-    sure = {
-        b["branch"]: (b["oid"], moves[b["branch"]])
-        for b in branches
-        if b["oid"] in applied
-    }
+    ]
+    newest = {oid: n for n, oid in enumerate(dict.fromkeys(applied))}
+    asked = [b for b in branches if b["oid"] in newest]
+    asked.sort(key=lambda b: newest[b["oid"]])
+    sure = {b["branch"]: (b["oid"], moves[b["branch"]]) for b in asked}
     try:
         lost = _lost(root, head, trees, rows, sure, workspace)
     except HarnessError, ValueError:
@@ -126,15 +136,16 @@ def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
     The oldest first. Empty where Git's logs do not say any more how a branch began, or
     where any of the two was then. Where they say it of one alone, what only the other had
     counts as the branch's own, and more is asked for. Git writes no less than the second,
-    so what happened in the same second counts as later.
+    so what happened in the same second counts as later. The first line of a branch does not
+    help there: it names the commit, and not who had it first.
     """
     root, here = Path(repo["path"]), repo["branch"]
     stood: list[tuple[list[int], list[str]]] = []
     for ref in ("refs/heads/" + here if here else "", repo["line"]):
         if ref and (log := parity.ref_moves(root, ref)):
             # A clock that was put back makes no move an earlier one.
-            times = list(accumulate((when for _, _, when in log), max))
-            stood.append((times, [after for _, after, _ in log]))
+            times = list(accumulate((when for _, _, when, _ in log), max))
+            stood.append((times, [after for _, after, *_ in log]))
 
     def before(when: int) -> list[str]:
         return [at[n - 1] for times, at in stood if (n := bisect_left(times, when))]
@@ -144,7 +155,7 @@ def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
         log = parity.ref_moves(root, "refs/heads/" + b["branch"])
         known = log and not log[0][0].strip("0") and before(log[0][2])
         found[b["branch"]] = [
-            (after, before(when)) for _, after, when in (log if known else ())
+            (after, before(when)) for _, after, when, _ in (log if known else ())
         ]
     return found
 
@@ -175,7 +186,7 @@ def _lost(
     root. Where that changes nothing, all of it is there. Nothing less is enough: a landing
     says only what it brought itself. The same is asked from each commit of its own on,
     because one that undoes an earlier one leaves nothing to see in the whole. `sources`
-    has the tip of each branch and its moves.
+    has the tip of each branch and its moves, the newest landing first.
     """
     said = {
         name: "Git's logs do not say any more where the root stood when it was made, so"
@@ -186,11 +197,12 @@ def _lost(
     asked = {name: x for name, x in sources.items() if name not in said}
     if not asked:
         return said
+    end = time.monotonic() + _SECONDS
     began = {x.onto or x.source_oid for x in rows} & trees.keys()
     began |= {i for _, moves in asked.values() for i in moves[0][1]} & trees.keys()
     first, *more = sorted(began)
     if more:
-        base = parity.read(root, "merge-base", "--octopus", first, *more)
+        base = parity.read(root, "merge-base", "--octopus", first, *more, missing=True)
         first = base.decode("ascii").strip()
     starts = began | {tip for tip, _ in asked.values()}
     for _, moves in asked.values():
@@ -199,78 +211,126 @@ def _lost(
     raw = parity.read(
         root,
         *("rev-list", "--parents", "--topo-order", "--stdin"),
-        data=lines([*sorted(starts), head, "--not", first + "^@"]),
+        # Histories that began apart have no such place, and then all of it is read.
+        data=lines(
+            [*sorted(starts), head, *(["--not", first + "^@"] if first else [])]
+        ),
     )
     parents: dict[str, list[str]] = {}
     for commit, *above in map(str.split, raw.decode("ascii").splitlines()):
         parents[commit] = above
-    known: dict[str, set[str]] = {}
+    # Which of these places hold a commit, one bit for each, in one pass for all branches.
+    # Few combinations occur, however long the history is, and each is judged once.
+    named = (starts | {x.source_oid for x in rows}) & parents.keys()
+    bit = {at: 1 << n for n, at in enumerate(sorted(named))}
+    holders = {commit: bit.get(commit, 0) for commit in parents}
+    for commit, above in parents.items():
+        for one in above:
+            if one in holders:
+                holders[one] |= holders[commit]
+    alike = defaultdict[int, set[str]](set)
+    for commit, by in holders.items():
+        alike[by].add(commit)
 
-    def add(start: str, found: set[str]) -> set[str]:
-        """Add what this commit holds, and answer what of it was not in there before."""
-        new: set[str] = set()
-        ahead = [start]
-        while ahead:
-            if (at := ahead.pop()) in parents and at not in found:
-                found.add(at)
-                new.add(at)
-                ahead += parents[at]
-        return new
-
-    def reach(start: str) -> set[str]:
-        if start not in known:
-            add(start, known.setdefault(start, set()))
-        return known[start]
+    def places(ids: Iterable[str]) -> int:
+        return sum(bit.get(i, 0) for i in set(ids))
 
     merges: dict[str, list[merge_preview.Merge]] = {}
     for name, (tip, moves) in asked.items():
+        if time.monotonic() >= end:
+            said[name] = _LATE
+            continue
         # A commit is its own if the root and its line had it not yet when the branch first
         # got it. A move to a commit that Git has dropped was before the next one.
-        own: set[str] = set()
-        seen: set[str] = set()
+        here = places([tip])
+        got: list[tuple[int, int]] = []
         since: list[str] | None = None
         for after, had in [*moves, (tip, moves[0][1])]:
             since = had if since is None else since
             if after in trees:
-                own |= add(after, seen).difference(*map(reach, since))
+                got.append((places([after]), places(since)))
                 since = None
         # So is what one of its landings brought, also for a branch that was made again.
-        mine = [x for x in rows if x.source_oid in reach(tip)]
-        for x in mine:
-            own |= reach(x.source_oid) - reach(x.onto) if x.onto else set[str]()
+        mine = [x for x in rows if holders.get(x.source_oid, 0) & here]
+        brought = [(places([x.source_oid]), places([x.onto])) for x in mine if x.onto]
+        own: set[str] = set()
+        for by, commits in alike.items():
+            had_it = next((had for after, had in got if by & after), by)
+            if by & here and (
+                not by & had_it
+                or any(by & source and not by & onto for source, onto in brought)
+            ):
+                own |= commits
         if any(not x.onto and x.source_oid not in own for x in mine):
             said[name] = _OLDER
             continue
-        own &= reach(tip)
         starts_at = _starts(own, tip, parents)
         if not all(starts_at):
             said[name] = _UNSAID
             continue
         merges[name] = [merge_preview.Merge(head, tip, at) for at in starts_at]
-    asks = sorted({way for ways in merges.values() for way in ways})
-    # This runs no program that the repository names, and writes nothing into it.
-    left = dict(zip(asks, merge_preview.compare(root, asks, workspace), strict=True))
-    for name, ways in merges.items():
-        found = [left[way] for way in ways]
-        if all(x.tree == trees[head] for x in found):
-            said[name] = ""
-        elif error := next((x.error for x in found if x.error), ""):
-            why = _UNASKED.get(error) or merge_preview.no_scratch(error)
-            said[name] = why or _UNSAID
-        elif any(x.tree not in ("", trees[head]) for x in found):
-            said[name] = (
-                "The root does not have all of it any more: a later commit took back or"
-                " moved a part of it."
-            )
-        elif any(x.base_conflict for x in found):
-            said[name] = _UNSAID
-        else:
-            clash = next(x.conflicts for x in found if x.conflicts)
-            said[name] = (
-                f"The root has changed the same places in {named(sorted(clash))} since,"
-                " so nobody can tell from here whether it still has all of it."
-            )
-    return said
+    return said | _ask(root, trees[head], merges, workspace, end)
+
+
+def _ask(
+    root: Path,
+    tree: str,
+    merges: Mapping[str, Sequence[merge_preview.Merge]],
+    workspace: Path,
+    end: float,
+) -> dict[str, str]:
+    """Why the root may not have all of these branches any more, or nothing for each.
+
+    The first merge of a branch is all that it has of its own. The others go from its
+    single commits on, and are asked for only where the first one changes nothing. The
+    first branches are finished first. When the time is over, the rest was not asked about.
+    """
+    todo = deque((name, ways[0]) for name, ways in merges.items())
+    open_ways = {name: len(ways) for name, ways in merges.items()}
+    said: dict[str, str] = {}
+    size = _FIRST
+    while todo and (left := end - (began := time.monotonic())) > 0:
+        batch = [todo.popleft() for _ in range(min(size, len(todo)))]
+        # This runs no program that the repository names, and writes nothing into it.
+        answers = merge_preview.compare(
+            root, [way for _, way in batch], workspace, timeout=left
+        )
+        single: list[tuple[str, merge_preview.Merge]] = []
+        for (name, way), answer in zip(batch, answers, strict=True):
+            if answer.tree == tree:
+                open_ways[name] -= 1
+                if way == merges[name][0]:
+                    single += [(name, x) for x in merges[name][1:]]
+                if not open_ways[name]:
+                    said[name] = ""
+            elif answer.error != "merge_timeout":
+                said.setdefault(name, _missing(answer))
+        todo = deque(x for x in (*single, *todo) if x[0] not in said)
+        # Twice as many, as far as they fit into half of the time that is left. A batch that
+        # is cut off answers for none of its branches, and a list of any length takes few.
+        now = time.monotonic()
+        size *= 2
+        if took := now - began:
+            size = max(1, min(size, int((end - now) / took * len(batch) / 2)))
+    return {name: said.get(name, _LATE) for name in merges}
+
+
+def _missing(answer: merge_preview.Preview) -> str:
+    """Why the root may not have it any more, where this merge changes the root."""
+    if answer.error:
+        why = _UNASKED.get(answer.error) or merge_preview.no_scratch(answer.error)
+        return why or _UNSAID
+    if answer.tree:
+        return (
+            "The root does not have all of it any more: a later commit took back or"
+            " moved a part of it."
+        )
+    if answer.base_conflict:
+        return _UNSAID
+    return (
+        f"The root has changed the same places in {named(sorted(answer.conflicts))}"
+        " since, so nobody can tell from here whether it still has all of it."
+    )
 
 
 def _starts(

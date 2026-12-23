@@ -19,6 +19,46 @@ If you roll back, restore the previous policy file first, then the previous
 harness build. A linked checkout cannot supply its own policy when the
 owner has none.
 
+## When nobody can say which file holds
+
+The harness knows a folder of repositories only by its repositories. If one
+of them cannot be read and the folder's file does not hold without it, or if
+the `.git` of a linked worktree cannot be read or does not lead to a checkout
+that is there, another file would silently take over. So the harness names
+that folder and says that it is in doubt. Open, repair or remove the folder.
+Until then:
+
+- **Whatever decides or writes by a setting stops** with
+  `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
+  `land`, `consult`, `candidate`, `gc --fix`, `ui capture` and
+  `ui walkthrough`, `migration next`, `work start`, `verify`, `submit`, `land`
+  and `done`.
+  `work start` stops with `--project` too, because an item started in doubt
+  may be saved where nobody finds it later. `work sync` and `config` stop only
+  where they need the project key from the file. With `--project` they go on.
+- **Private names are checked** as with `private_names = "block"`, and one
+  line says why. Project notes are given to nobody.
+- **What only shows something goes on** and says it: `doctor`, `brief`,
+  `radar`, `stats`, `gc`, `migration status`, `work status`, `work context`,
+  `ui routes`, `ui specs` and `verify --unmapped`. For `doctor` it is something
+  to do, so it ends with exit status 3. No hook ever stops.
+
+For a repository, others are read for this only where the file of the folder
+around is there and does not hold. A folder in no repository can lie in a task
+folder, which has the rules that its worktrees lead to. So the lookup asks the
+repositories in that folder and in each one above it, up to the one with the
+rules. It is in doubt if one of them cannot answer: its `.git` cannot be read,
+or names a worktree whose main checkout is gone. One that leads to anything
+else, such as a copied submodule, has answered. For the folder that has the
+rules itself, one answer is enough. A closed folder of another user counts as
+no repository.
+
+A name in the path that looks like a secret is not printed.
+
+For whoever adds a command: `workspace_policy.location` and every function
+that reads a table refuse in doubt. Code that decides nothing and writes
+nothing runs in `workspace_policy.only_shows()`.
+
 ## Select the rules
 
 - `[work]` accepts a ticket project key in `project`. The explicit project
@@ -48,6 +88,8 @@ owner has none.
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
 - `[memory]` says who gets a project's notes and when a status note counts as old. In a folder of repositories without a policy file, each repository's own table holds for its
   notes. See [notes found by asking](memory.md#who-gets-what).
+- `[migrations]` names the published lines and what a placeholder number looks
+  like. See [everybody's migrations](migrations.md#settings).
 - `[walks]` accepts `recordings`: `"colophon"` (default) keeps the recordings
   of a walk with its page, `"bucket"` puts them into
   [the owner's bucket](walks.md#recordings-in-your-own-bucket).

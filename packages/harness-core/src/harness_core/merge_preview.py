@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from harness_core import parity, radar
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import OID, git, oid
+from harness_core.leak.repository import OID, git, offline, oid
 from harness_core.processes import finish_group
 
 SCRATCH_ROOT = Path("/dev/shm")
@@ -135,11 +135,13 @@ class Merge(NamedTuple):
     bases: tuple[str, ...] = ()
 
 
-def compare(repo: Path, merges: Sequence[Merge], workspace: Path) -> list[Preview]:
+def compare(
+    repo: Path, merges: Sequence[Merge], workspace: Path, *, timeout: float = 30
+) -> list[Preview]:
     """Merge each source and its bases in the same disposable object directory."""
     if not merges:
         return []
-    return _previews(repo, merges, workspace, 30, None, compare_entries=True)
+    return _previews(repo, merges, workspace, timeout, None, compare_entries=True)
 
 
 def _batch(
@@ -216,6 +218,7 @@ def _tree_changes(pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], lis
             "-z",
         ],
         input="".join(f"{a} {b}\n" for a, b in unique).encode("ascii"),
+        env=offline(),
     )
     fields = raw.removesuffix(b"\0").split(b"\0")
     changes: dict[tuple[str, str], list[str]] = {}
@@ -245,13 +248,17 @@ def _questions() -> None:
         subprocess.check_output(
             ["git", "cat-file", "--batch-check=%(objectname)"],
             input="".join(c + "^{tree}\n" for c in commits).encode("ascii"),
+            env=offline(),
         )
         .decode("ascii")
         .splitlines()
     )
     tree = dict(zip(commits, map(oid, trees), strict=True))
     with subprocess.Popen(
-        ["git", *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ["git", *sys.argv[1:]],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=offline(),
     ) as stream:
         try:
             combined = _combined(stream, {q.bases for q in asks if len(q.bases) > 1})

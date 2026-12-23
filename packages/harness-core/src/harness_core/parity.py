@@ -98,6 +98,8 @@ def is_config_error(code: str) -> bool:
 
 
 def policy(ws: Path) -> Row:
+    # It says what counts as merged and what may be deleted. So whoever only shows that is refused too, and reports it.
+    workspace_policy.settled(ws)
     return validate_parity(workspace_policy.load_section(ws, "parity"))
 
 
@@ -216,8 +218,10 @@ def branch_identity(repo: Path, branch: str) -> str:
     return hashlib.sha256(first).hexdigest()[:32] if first else ""
 
 
-def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int]]:
-    """Where a ref stood before and after each move, and in which second, the oldest first.
+def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int, str]]:
+    """Where a ref stood before and after each move, in which second, and what Git says of it.
+
+    The oldest first.
 
     Only what Git still has in its log. The commit before the first line is all zeros while
     that line is the one that made the ref.
@@ -226,13 +230,12 @@ def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int]]:
         text = (store(repo) / "logs" / ref).read_bytes()
     except FileNotFoundError, NotADirectoryError:
         return []
-    moves: list[tuple[str, str, int]] = []
+    moves: list[tuple[str, str, int, str]] = []
     for line in text.splitlines():
+        row, _, why = line.decode(errors="replace").partition("\t")
         # The name of whoever did it can have spaces. The time and its zone are the last.
-        before, after, *_, when, _zone = (
-            line.partition(b"\t")[0].decode(errors="replace").split()
-        )
-        moves.append((before, after, int(when)))
+        before, after, *_, when, _zone = row.split()
+        moves.append((before, after, int(when), why))
     return moves
 
 
@@ -287,6 +290,7 @@ def registration_clean(repo: Path, slot: Path | None, path: Path, tip: str) -> b
         f"--work-tree={repo}",
         "diff-index",
         "--cached",
+        "--ignore-submodules=none",
         "--name-only",
         "--no-ext-diff",
         "-z",
@@ -553,6 +557,7 @@ def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
                 "diff-tree",
                 "--stdin",
                 "--no-renames",
+                "--ignore-submodules=none",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--full-index",
@@ -1482,7 +1487,9 @@ def leftovers_snapshot(
                 "repo": ws.name,
                 "count": 1,
                 "paths": [],
-                "message": str(exc),
+                "message": exc.said.removesuffix(".")
+                if isinstance(exc, workspace_policy.InDoubt)
+                else str(exc),
                 "next_command": shlex.join(
                     ["harness", "doctor", "--workspace", str(ws)]
                 ),

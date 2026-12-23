@@ -735,6 +735,58 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
     return findings
 
 
+MIGRATION_FOLDERS: Final = (("alembic", "versions"), ("migrations", "versions"))
+
+
+def migration_folder(path: str) -> str:
+    """The folder of an Alembic migration by its path, or nothing if it is no migration."""
+    folder, _, name = path.rpartition("/")
+    if not name.endswith(".py") or name == "__init__.py":
+        return ""
+    return folder if tuple(folder.split("/")[-2:]) in MIGRATION_FOLDERS else ""
+
+
+ALEMBIC_NAMES: Final = ("revision", "down_revision")
+
+
+def alembic_name(node: ast.stmt) -> str:
+    """What a statement gives a value to, where that is one plain name."""
+    targets = node.targets if isinstance(node, ast.Assign) else []
+    targets = [node.target] if isinstance(node, ast.AnnAssign) else targets
+    only = targets[0] if len(targets) == 1 else None
+    return only.id if isinstance(only, ast.Name) else ""
+
+
+def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
+    """Revision and parents as an Alembic migration names them, and what of it cannot be read.
+
+    A parent that is computed looks like no parent otherwise, and that is another thing.
+    """
+    rev: str | None = None
+    downs: tuple[str, ...] = ()
+    unread = dict.fromkeys(ALEMBIC_NAMES, "")
+    for node in tree.body:
+        name = alembic_name(node)
+        value = getattr(node, "value", None)
+        if name not in unread or value is None:
+            continue
+        several = isinstance(value, (ast.Tuple, ast.List))
+        parts = value.elts if several else [value]
+        values = [p.value for p in parts if isinstance(p, ast.Constant)]
+        plain = [text for text in values if isinstance(text, str | None)]
+        texts = [text.strip() for text in plain if text]
+        unread[name] = ""
+        if name == "revision":
+            rev = texts[0] if texts and not several else rev
+            unread[name] = "" if texts else "its number is computed or no text"
+            continue
+        if len(plain) < len(parts):
+            unread[name] = "its parent is computed or no text"
+        if texts or several:
+            downs = tuple(filter(None, texts))
+    return rev, downs, unread["revision"] or unread["down_revision"]
+
+
 def parse_alembic_source(
     text: str, filename: str = "<migration>"
 ) -> tuple[str | None, tuple[str, ...]]:
@@ -743,53 +795,23 @@ def parse_alembic_source(
         tree = ast.parse(text, filename=filename)
     except SyntaxError:
         return None, ()
-    rev: str | None = None
-    downs: list[str] = []
-    for node in tree.body:
-        target_name: str | None = None
-        value: ast.expr | None = None
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-        ):
-            target_name = node.targets[0].id
-            value = node.value
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            target_name = node.target.id
-            value = node.value
-        if (
-            target_name == "revision"
-            and isinstance(value, ast.Constant)
-            and isinstance(value.value, str)
-        ):
-            rev = value.value.strip()
-        elif target_name == "down_revision" and value is not None:
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                s = value.value.strip()
-                if s:
-                    downs = [s]
-            elif isinstance(value, (ast.Tuple, ast.List)):
-                downs = [
-                    elt.value.strip()
-                    for elt in value.elts
-                    if isinstance(elt, ast.Constant)
-                    and isinstance(elt.value, str)
-                    and elt.value.strip()
-                ]
-    return rev, tuple(downs)
+    return alembic_header(tree)[:2]
 
 
 def _git_untracked_and_origin_names(
     folder: Path,
 ) -> tuple[frozenset[str], frozenset[str], str]:
     """Return (untracked_basenames, origin_basenames, origin_ref) for an Alembic folder."""
+    # Hooks load this module alone, so it takes nothing else along at the top.
+    from harness_core.leak.repository import offline
+
     try:
         top_proc = subprocess.run(
             ["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
             timeout=3,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -817,6 +839,7 @@ def _git_untracked_and_origin_names(
             capture_output=True,
             text=True,
             timeout=3,
+            env=offline(),
             check=False,
         )
         if uproc.returncode == 0:
@@ -844,6 +867,7 @@ def _git_untracked_and_origin_names(
                     capture_output=True,
                     text=True,
                     timeout=2,
+                    env=offline(),
                     check=False,
                 )
                 if ocheck.returncode != 0:
@@ -863,6 +887,7 @@ def _git_untracked_and_origin_names(
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    env=offline(),
                     check=False,
                 )
                 if ls.returncode == 0:

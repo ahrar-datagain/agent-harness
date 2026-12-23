@@ -8,14 +8,22 @@ removes its own empty file, and nothing else.
 Whoever loses such a file sees a note too many, never one too few.
 """
 
+import contextlib
 import hashlib
 import os
+import re
+import secrets
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
+from harness_core import paths
 from harness_core.errors import HarnessError
-from harness_core.memory import folders, notes, stores
+from harness_core.memory import folders, notes, sharing, stores
+
+_TAKEN: Final = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}")
+"""A mark that somebody took back, by the name it has until it is deleted. It is no mark any more."""
 
 
 def mark(rel: str, sha: str) -> str:
@@ -36,7 +44,10 @@ def put(store: stores.Store, rel: str, sha: str) -> bool:
 
 
 def take(store: stores.Store, rel: str, sha: str) -> bool:
-    """Take that back. ``False`` if it was not retired."""
+    """Take that back. ``False`` if it was not retired, or if somebody else took it back first.
+
+    Whoever gives the mark another name is the one. The deletion does not tell: macOS lets several callers delete one file.
+    A command that is killed in between leaves its renamed file, and the next one that takes something back deletes it."""
     name = mark(rel, sha)
     with (
         folders.opened(store) as top,
@@ -45,20 +56,33 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
         if where is None:
             return False
         try:
-            info = os.stat(name, dir_fd=where, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode) or info.st_size:
+            if not _empty(where, name):
                 raise HarnessError("memory_mark_not_ours")
-            # harness: allow-private-unlink The harness's own mark. It is empty, and the note it is about stays.
-            os.unlink(name, dir_fd=where)
+            mine = f"{name}.{secrets.token_hex(8)}"
+            os.rename(name, mine, src_dir_fd=where, dst_dir_fd=where)
         except FileNotFoundError:
             return False
+        for taken in filter(_TAKEN.fullmatch, os.listdir(where)):
+            with contextlib.suppress(FileNotFoundError):
+                if _empty(where, taken):
+                    # harness: allow-private-unlink The harness's own mark. It is empty, and the note it is about stays.
+                    os.unlink(taken, dir_fd=where)
         os.fsync(where)
     return True
 
 
-def inside(store: stores.Store, given: str) -> tuple[str, folders.File]:
+def _empty(where: int, name: str) -> bool:
+    """Whether it is as the harness made it."""
+    info = os.stat(name, dir_fd=where, follow_symlinks=False)
+    return stat.S_ISREG(info.st_mode) and not info.st_size
+
+
+def inside(
+    config: paths.HarnessPaths, store: stores.Store, given: str
+) -> tuple[str, folders.File]:
     """A note named the way `find` prints it (its full path), by a path relative to the store, or by its file name with or
-    without ``.md``: its path inside the store, and the file. Refuses anything that is not a plain note there."""
+    without ``.md``: its path inside the store, and the file. Refuses anything that is not a plain note there. A note that is
+    withheld is refused like one that is not there."""
 
     def refuse(reason: str) -> HarnessError:
         return HarnessError("memory_note_not_found", detail={"reason": reason})
@@ -85,13 +109,18 @@ def inside(store: stores.Store, given: str) -> tuple[str, folders.File]:
             raise refuse("unreadable") from None
     if file is None:
         raise refuse("no_such_note")
+    if store.scope == "machine":
+        text = file.data.decode("utf-8", errors="replace")
+        note = notes.read(text, file=path.name).note
+        if not (file.whole and sharing.Screen(config).passes(rel, file.data, note)):
+            raise refuse("no_such_note")
     return rel, file
 
 
-def stands(store: stores.Store, rel: str, sha: str) -> bool:
+def stands(config: paths.HarnessPaths, store: stores.Store, rel: str, sha: str) -> bool:
     """Whether the note still says exactly this."""
     try:
-        return inside(store, rel)[1].sha == sha
+        return inside(config, store, rel)[1].sha == sha
     except HarnessError:
         return False
 
@@ -107,9 +136,7 @@ def pointing(store: stores.Store, rels: Sequence[str]) -> tuple[int, ...]:
             file = None
     if file is None or not wanted:
         return ()
-    text = file.data.decode("utf-8", errors="replace")
+    lines, _ = notes.visible(file.data.decode("utf-8", errors="replace"))
     return tuple(
-        number
-        for number, line in enumerate(text.split("\n"), 1)
-        if wanted & notes.links_in(line)
+        number for number, line in enumerate(lines, 1) if wanted & notes.links_in(line)
     )

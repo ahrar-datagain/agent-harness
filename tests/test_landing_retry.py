@@ -2076,6 +2076,58 @@ def test_a_commit_that_undid_another_one_counts_when_it_is_taken_back(
     assert row["why"].startswith("The root does not have all of it any more"), row
 
 
+@pytest.mark.parametrize("since", [2, 5], ids=["before the branch", "after it"])
+def test_a_branch_that_joined_two_histories_is_judged_like_any_other(
+    cfg: paths.HarnessPaths, root: Path, since: int
+) -> None:
+    """The line went over to a history of its own, and the branch brought both together.
+
+    Git merges two commits without a common root only when it is told to, and where the
+    branch began with such a line, there is no commit that all of them go back to. In both
+    cases no branch of the list got an answer, not even one that has nothing to do with it.
+    """
+
+    def day(n: int) -> str:
+        return f"2026-12-{n:02}T00:00:00+00:00"
+
+    text = "\n".join(str(n) for n in range(30))
+    commit(root, "w", text, at=day(2))
+    git(task(root), "switch", "-qc", "joins", "main", at=day(3))
+    commit(task(root), "w", text + "\ndebug", at=day(4))
+    git(task(root), "switch", "-q", "--orphan", "far")
+    commit(task(root), "README", "of the line")
+    git(root, "update-ref", LINE, "far", at=day(since))
+    git(task(root), "switch", "-q", "joins")
+    joins = ("merge", "-q", "--no-edit", "--allow-unrelated-histories", LINE)
+    git(task(root), *joins, at=day(6))
+    commit(task(root), "w", text, at=day(7))
+    # The line is the root's again, or the root could not move.
+    git(root, "update-ref", LINE, "main", at=day(8))
+    git(root, "branch", "-D", "far")
+    git(root, "switch", "-qc", "plain")
+    commit(root, "p", "of its own")
+    git(root, "switch", "-q", "main")
+    assert lands(cfg, root, "joins", cleanup=False)["applied"]
+    commit(task(root), "d", "more")
+    for name in ("plain", "joins"):
+        assert lands(cfg, root, name, cleanup=False)["applied"]
+    landed = git(root, "rev-parse", "HEAD")
+
+    def offered() -> list[str]:
+        rows = listed(cfg, root)
+        assert {r["branch"] for r in rows} == {"joins", "plain"}
+        lost = [r["why"] for r in rows if not r["command"]]
+        assert all("does not have all of it" in why for why in lost), rows
+        return sorted(r["branch"] for r in rows if r["command"])
+
+    assert offered() == ["joins", "plain"]
+    # The last commit is taken back, or the one before it, which undid the first one.
+    for commit_there in (landed, "joins~1"):
+        git(root, "reset", "-q", "--hard", landed)
+        git(root, "revert", "--no-edit", commit_there)
+        assert offered() == ["plain"], commit_there
+
+
 def test_what_the_line_had_first_is_not_the_branchs_own(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
@@ -2124,10 +2176,43 @@ def test_a_branch_whose_beginning_nobody_knows_gets_no_command(
     assert not row["command"] and row["why"].startswith("Git's logs do not say")
 
 
+@pytest.mark.parametrize("first", ["the root", "another branch", "a second before"])
+def test_who_had_a_commit_first_is_not_known_within_one_second(
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The logs have the same commits and times for both, and one was taken back.
+
+    The first line of a branch names the commit that it was made from, and not who had it.
+    So neither gets a command. Where the root had the commit a second before, there is one.
+    """
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-20T00:00:01Z")
+    if first != "another branch":
+        before = first == "a second before"
+        begin = commit(root, "b", "of the root", at="2026-12-20T00:00:00Z" * before)
+        git(root, "branch", "made", begin)
+        commit(root, "b", "of the root, next version")
+    else:
+        begin = commit(task(root), "b", "feature")
+        git(root, "branch", "made", begin)
+        git(root, "merge", "-q", "--ff-only", "topic")
+        git(root, "revert", "--no-edit", begin)
+    log = parity.ref_moves(root, "refs/heads/main")
+    (made,) = parity.ref_moves(root, "refs/heads/made")
+    assert made[1] == log[1][1] == begin
+    assert made[2] - log[1][2] == (first == "a second before")
+    git(task(root), "switch", "-q", "made")
+    commit(task(root), "d", "more")
+    assert lands(cfg, root, "made", cleanup=False)["ok"]
+    (row,) = [r for r in listed(cfg, root) if r["branch"] == "made"]
+    assert bool(row["command"]) is (first == "a second before"), row
+
+
 @pytest.mark.parametrize("driver", [False, True], ids=["no driver", "a driver"])
 def test_the_list_runs_no_merge_driver_and_writes_no_object(
     cfg: paths.HarnessPaths, root: Path, tmp_path: Path, driver: bool
 ) -> None:
+    # After a commit Git looks in the background whether to tidy up, and has a lock there.
+    git(root, "config", "maintenance.auto", "false")
     commit(task(root), "b", "one\ntwo\nthree")
     commit(root, "c", "local")
     assert lands(cfg, root, cleanup=False)["ok"]
@@ -2209,14 +2294,111 @@ def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(
         assert (row["command"], row["why"]) == ("", keeps), what
 
 
-def test_the_cost_of_the_list_does_not_grow(
+def landed_beside(cfg: paths.HarnessPaths, root: Path, sizes: Sequence[int]) -> None:
+    """Branches `b0`, `b1` and so on, landed in this order, with so many commits each."""
+    git(root, "worktree", "remove", str(task(root)))
+    git(root, "branch", "-D", "topic")
+    for n, size in enumerate(sizes):
+        git(root, "switch", "-qc", f"b{n}", "main")
+        for k in range(size):
+            commit(root, f"d{n}/{k}", "feature")
+    git(root, "switch", "-q", "main")
+    commit(root, "c", "local")
+    for n in range(len(sizes)):
+        assert lands(cfg, root, f"b{n}", cleanup=False)["ok"]
+
+
+def test_single_commits_are_asked_about_only_where_the_whole_branch_passes(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
-    """As many processes for six branches with six commits each as for one with one."""
+    sizes = [3, 1, 3]
+    landed_beside(cfg, root, sizes)
+    landed = git(root, "rev-parse", "HEAD")
+    with patch.object(merge_preview, "compare", wraps=merge_preview.compare) as asked:
+        assert all(row["command"] for row in listed(cfg, root))
+        # One for each branch. Then one for each commit before the tip.
+        assert [len(x.args[1]) for x in asked.call_args_list] == [3, 4]
+        asked.reset_mock()
+        git(root, "revert", "--no-edit", f"{landed}~{sum(sizes)}..{landed}")
+        rows = listed(cfg, root)
+    assert [r["branch"] for r in rows] == ["b0", "b1", "b2"]
+    assert not any(r["command"] for r in rows), rows
+    assert all("does not have all of it" in r["why"] for r in rows), rows
+    assert [len(x.args[1]) for x in asked.call_args_list] == [3]
+
+
+@pytest.mark.parametrize("cut_off", [False, True], ids=["between two", "in a batch"])
+def test_a_list_without_enough_time_finishes_the_newest_landings_first(
+    cfg: paths.HarnessPaths, root: Path, cut_off: bool
+) -> None:
+    """Each merge takes ten seconds here, by a clock that nothing else moves."""
+    landed_beside(cfg, root, [1, 1, 2, 1, 1])
+    now, given = [0.0], list[tuple[int, float]]()
+    does = merge_preview.compare
+
+    def slow(
+        repo: Path, merges: Sequence[Any], workspace: Path, *, timeout: float
+    ) -> list[merge_preview.Preview]:
+        given.append((len(merges), timeout))
+        now[0] += 10 * len(merges)
+        if cut_off and given[1:]:
+            return [merge_preview.Preview("", (), "merge_timeout")] * len(merges)
+        return does(repo, merges, workspace)
+
+    with (
+        patch.object(merge_preview, "compare", slow),
+        patch.object(landed_sources, "_FIRST", 2),
+        patch("harness_core.landed_sources.time.monotonic", lambda: now[0]),
+    ):
+        rows = {row["branch"]: row for row in listed(cfg, root)}
+    # The third newest passes as a whole. There is no time for its first commit any more.
+    assert given == [(2, 30.0), (1, 10.0)]
+    assert [name for name, row in rows.items() if row["command"]] == ["b3", "b4"]
+    late = [row["why"] for name, row in rows.items() if name in ("b0", "b1", "b2")]
+    assert late == [landed_sources._LATE] * 3  # pyright: ignore[reportPrivateUsage]
+    assert late[0].startswith("Git is asked for at most 30 seconds, about the newest")
+    # With the time for it, each of them has its command.
+    assert all(row["command"] for row in listed(cfg, root))
+
+
+def test_the_time_for_a_list_begins_with_the_reading_of_the_history(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """Nobody waits for a long history and then for the merges as well."""
+    landed_beside(cfg, root, [1, 1])
+    now, reads = [0.0], parity.read
+
+    def slow(repo: Path, *args: str, **more: Any) -> bytes:
+        now[0] += 31 if "--topo-order" in args else 0
+        return reads(repo, *args, **more)
+
+    with (
+        patch.object(parity, "read", slow),
+        patch("harness_core.landed_sources.time.monotonic", lambda: now[0]),
+        patch.object(merge_preview, "compare") as asked,
+    ):
+        rows = listed(cfg, root)
+    assert not asked.called and len(rows) == 2
+    assert all("at most 30 seconds" in row["why"] for row in rows), rows
+
+
+def test_the_cost_of_the_list_does_not_grow(
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two more for six branches with six commits each than for one with one.
+
+    That is the second batch, for the single commits. The batches double in size, as long
+    as there is time for it. A slow machine splits into more and smaller ones, and that is
+    wanted: a batch that is cut off answers for none of its branches. Each branch that is
+    reached gets the same answer. So the clock stands still here, or this would count how
+    fast the machine is. Git's clock goes on by days: a quick machine lands the first branch
+    and makes the next one within one second, and then nobody can tell which came first.
+    """
     git(root, "worktree", "remove", str(task(root)))
     git(root, "branch", "-D", "topic")
     counts: list[int] = []
     for size in (1, 6):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"2026-12-{size + 1:02}T00:00:00Z")
         for n in range(size):
             git(root, "switch", "-qc", f"t{size}-{n}", "main")
             for k in range(size):
@@ -2229,12 +2411,70 @@ def test_the_cost_of_the_list_does_not_grow(
             found = landings.read(db, ["repo"])["repo"]
         snap = parity.leftovers_snapshot(cfg, root)
         (repo,) = snap["repos"]
-        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+        with (
+            patch("harness_core.landed_sources.time.monotonic", lambda: 0.0),
+            patch("subprocess.Popen", wraps=subprocess.Popen) as started,
+        ):
             rows = landed_sources.look(repo, repo["branches"], found, [], root)
         assert len([r for r in rows if r.command]) == len(rows)
         counts.append(started.call_count)
     print("Git processes for the list of landed branches", counts)
-    assert counts[0] <= counts[1] <= 6
+    assert counts[0] <= 6 and counts[1] <= 8
+
+
+@pytest.mark.parametrize("when", ["as the close begins", "inside its write", "silent"])
+def test_the_root_that_leaves_the_landing_during_the_close_leaves_the_item_open(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str], when: str
+) -> None:
+    git(root, "remote", "remove", "origin")
+    tip, before = commit(task(root), "b", "feature"), git(root, "rev-parse", "HEAD")
+    item = an_item(cfg, root, "Leaves")
+    typed = ["land", "topic", "--apply", "--keep", "--work", item]
+    typed += ["--workspace", str(root)]
+    closes, left = work.land_work, land.left_since
+    runs = land._run_git  # pyright: ignore[reportPrivateUsage]
+    waited: list[float] = []
+
+    def goes() -> None:
+        git(root, "checkout", "-qB", "elsewhere", before)
+
+    def close(*given: Any, **named: Any) -> Any:
+        if when == "as the close begins":
+            goes()
+        return closes(*given, **named)
+
+    def asked(report: Any, *, waiting: bool = False) -> str:
+        if not waiting or when == "as the close begins":
+            return left(report, waiting=waiting)
+        if when == "inside its write":
+            goes()
+            return left(report, waiting=waiting)
+
+        def silent(
+            repo: Path, args: list[str], *, timeout: float = 15, **_: Any
+        ) -> Any:
+            waited.append(timeout)
+            raise subprocess.TimeoutExpired(["git"], timeout)
+
+        with patch.object(land, "_run_git", silent):
+            said = left(report, waiting=waiting)
+        assert land._run_git is runs  # pyright: ignore[reportPrivateUsage]
+        return said
+
+    with (
+        patch.object(work, "land_work", close),
+        patch.object(land, "left_since", asked),
+    ):
+        said = types(capsys, 3, typed)
+    assert said.startswith("APPLIED") and "read once more before the close" in said
+    assert state_of(cfg, root, item) == "in_progress"
+    # Somebody else waits for that write. It is asked once, for seconds.
+    assert [round(x) for x in waited] == ([3] if when == "silent" else [])
+    git(root, "checkout", "-q", "main")
+    (again,) = [x for x in said.split("`") if x.startswith("harness land")]
+    assert tip in again
+    types(capsys, 0, again)
+    assert state_of(cfg, root, item) == "landed"
 
 
 def test_a_migration_number_stays_reserved_where_the_root_has_left_the_landing(

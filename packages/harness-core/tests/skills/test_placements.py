@@ -333,7 +333,6 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
             "release_id": None,
             "pins_reference": None,
         },
-        "move": {"phase": "none", "since": None},
     }
 
 
@@ -1286,7 +1285,9 @@ def test_the_inventory_opens_nothing_for_writing_and_starts_no_process(
     with watched() as attempts:
         (world.base / "proof").write_text("x")
         (world.base / "proof").rename(world.base / "moved")
-        child = os.posix_spawn(sys.executable, [sys.executable, "-c", "pass"], {})
+        child = os.posix_spawn(
+            sys.executable, [sys.executable, "-c", "pass"], os.environ
+        )
         os.waitpid(child, 0)
     assert {"open-for-writing", "os.rename", "os.posix_spawn"} <= set(attempts)
 
@@ -1548,7 +1549,8 @@ def test_the_allowance_for_leftovers_is_exact_and_only_bounds_a_bounded_walk(
         census=False,
     )
     assert [(view.state, view.placements) for view in absent.homes] == [("absent", 0)]
-    assert absent.placements == ()
+    # Each place the release needs is asked about, and nothing is there.
+    assert {row.kind for row in absent.placements} == {"missing"}
 
 
 def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(

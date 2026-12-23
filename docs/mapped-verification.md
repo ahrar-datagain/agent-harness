@@ -426,6 +426,10 @@ sides. An occurrence already present in the base is listed under
 count is new. Removing a finding does not grant credit for a different one.
 The commands use Git rename detection and match moved statements by rule
 and code instead of line number. An incomplete comparison is unverified.
+A Python file that could not be parsed before has no older findings of Ruff
+and of the code sensors. So after the repair of a syntax error, all that they
+find in that file is new, and a `[note]` names it. The others are compared as
+usual.
 The review packet still refuses to emit private material.
 
 Check the older count even on a passing run. It describes remaining cleanup.
@@ -437,6 +441,8 @@ Ruff lint uses the same occurrence comparison as formatting and sensors.
 Both revisions are checked. For example, removing the last use of a name
 can make an unchanged import newly unused. Such a finding still blocks.
 Reports give the rule and current location without copying the source text.
+Each machine uses its own Ruff, and versions differ in what they find by
+default. A repository that wants the same answer everywhere names its rules.
 
 Pyright, ESLint and Oxlint can depend on project imports, plugins and
 configuration beyond the selected files. The quick checks cannot reconstruct

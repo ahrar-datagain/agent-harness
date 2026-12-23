@@ -41,6 +41,7 @@ def run(folder: Path, *argv: str, **files: str) -> tuple[int, dict[str, Any]]:
         "PYTEST_ADDOPTS": "-p harness_results",
         "HARNESS_RESULTS": str(out),
         "PYTHONDONTWRITEBYTECODE": "1",
+        "HOME": str(folder),
     }
     argv = (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *argv)
     done = subprocess.run(argv, cwd=folder, env=env, capture_output=True, check=False)

@@ -1,8 +1,11 @@
 """Git and store fixtures only. No live model or service required."""
 
 import json
+import os
+import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +56,7 @@ def observe(
         "repos",
         "units",
         "work_count",
+        "waiting_tickets",
         "unknown_count",
         "unknowns",
         "run_sync_at",
@@ -365,7 +369,27 @@ def test_missing_empty_and_unreadable_work(
         pass
     empty = observe(repo, capsys)
     assert empty["work_count"] == 0
+    assert empty["waiting_tickets"] == []
     assert not any(i["field"] == "work" for i in empty["unknowns"])
+    # A closed item can be waiting for its ticket without becoming active again.
+    close = dict(
+        op="land_v2", ref="123456abcdef", transition="done", body="hidden note"
+    )
+    with work.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            """INSERT INTO work_items(id,title,status,thread_id,colophon_key,
+               pending_sync_json,created_at,updated_at)
+               VALUES('closed','Example','done','writer','DEMO-1',?,1,1)""",
+            (json.dumps([close]),),
+        )
+    pending = observe(repo, capsys)
+    assert pending["work_count"] == 0
+    (notice,) = pending["waiting_tickets"]
+    assert "DEMO-1 (done)" in notice and "writer" in notice
+    assert (
+        "waiting for the ticket service" in notice and "--settle 123456abcdef" in notice
+    )
+    assert "hidden note" not in notice and notice in unit_board.render(pending)
     work.db_path(cfg, repo).write_bytes(b"not sqlite")
     unreadable = observe(repo, capsys)
     assert unreadable["work_count"] is None
@@ -1032,6 +1056,44 @@ def test_preview_linked_common_objects_and_ceiling(
     assert result.error == "object_directory_missing" and not result.tree
 
 
+@pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
+def test_a_comparison_runs_in_the_version_that_asked_for_it(tmp_path: Path) -> None:
+    """The one that is installed can be another, and isolated Python finds only that."""
+    from harness_core import merge_preview
+
+    repo, seen = init(tmp_path / "repo"), tmp_path / "seen"
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-qc", "topic")
+    tip = commit(repo, "topic")
+    own = tmp_path / "own/harness_core"
+    shutil.copytree(
+        Path(merge_preview.__file__).parent,
+        own,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    with (own / "merge_preview.py").open("a") as copy:
+        copy.write('    Path(os.environ["SEEN"]).write_text(__file__)\n')
+    asks = """
+import sys
+from pathlib import Path
+from harness_core.merge_preview import Merge, compare
+repo, base, tip = sys.argv[1:]
+(result,) = compare(Path(repo), [Merge(base, tip, (base,))], Path(repo))
+print([result.error, *result.changes])
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", asks, str(repo), base, tip],
+        env={**os.environ, "PYTHONPATH": str(own.parent), "SEEN": str(seen)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert seen.read_text() == str(own / "merge_preview.py")
+    changed = git(repo, "diff", "--name-only", base, tip).splitlines()
+    assert done.stdout.strip() == str(["", *changed])
+
+
 @pytest.mark.parametrize("source", ["count", "global", "config_only"])
 def test_preview_effective_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
@@ -1269,9 +1331,11 @@ def test_one_lookup_per_distinct_participant(
     board = unit_board.observe(cfg, root)
     assert board["work_count"] == count + 1 and len(board["units"]) == count
     assert {w["id"] for w in board["units"][0]["work"]} == {"w0", "closed"}
-    # One active read and one terminal read at either size. The former
-    # per-tip scan took over 110,000 callbacks for the shared verifier.
-    assert sum("work_items" in q and "SELECT" in q for q in statements) == 2
+    # One active read, one terminal evidence read and one ordered pending queue
+    # read at either size. Closed tickets can be waiting without a matching tip.
+    reads = [q for q in statements if "work_items" in q and "SELECT" in q]
+    assert len(reads) == 3
+    assert sum("json_each(w.pending_sync_json)" in q for q in reads) == 1
     assert 0 < len(steps) < 10000
 
 

@@ -10,6 +10,16 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
+
+# Isolated Python knows only what is installed. A caller that was found another way would
+# meet another version there, or none.
+_COMPARE = """
+import runpy, sys
+place = sys.argv.pop(1)
+place in sys.path or sys.path.insert(0, place)
+runpy.run_module("harness_core.merge_preview", run_name="__main__")
+"""
 
 
 def main() -> int:
@@ -40,8 +50,9 @@ def main() -> int:
                     sys.executable,
                     "-I",
                     "-B",
-                    "-m",
-                    "harness_core.merge_preview",
+                    "-c",
+                    _COMPARE,
+                    str(Path(__file__).parents[1]),
                     *git_args[1:],
                 ]
                 if git_args[0] == "--compare"

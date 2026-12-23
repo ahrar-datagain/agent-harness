@@ -11,7 +11,7 @@ from harness_core import files
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 
-from . import install, manifest, ownership, tree
+from . import install, manifest, ownership, placing, tree
 from .ownership import (
     Destination,
     Identity,
@@ -38,7 +38,11 @@ class Change(NamedTuple):
 
 
 def _locations(
-    root: Path, homes: Sequence[Home], state: Path, releases: Path | None
+    root: Path,
+    homes: Sequence[Home],
+    state: Path,
+    releases: Path | None,
+    agents: Collection[Path],
 ) -> dict[Path, str]:
     if not homes or (releases is not None and root.parent != releases):
         raise HarnessError("skill_locations_invalid")
@@ -50,14 +54,21 @@ def _locations(
             pass  # The manifest loader will report an unavailable installation.
         except OSError, HarnessError:
             raise HarnessError("skill_locations_invalid") from None
-    return separate(homes, (releases or root, state))
+    return separate(homes, (releases or root, state), agents)
 
 
-def separate(homes: Sequence[Home], protected: Sequence[Path]) -> dict[Path, str]:
+def separate(
+    homes: Sequence[Home], protected: Sequence[Path], agents: Collection[Path] = ()
+) -> dict[Path, str]:
     """Each home's folder with its kind.
 
-    No home may be, hold or lie inside another home or a protected folder.
+    No home may be, hold or lie inside another home or a protected folder. Nor
+    may a protected folder and one of ``agents``, where a skill that is kept
+    would be one that an agent reads.
     """
+    for folder in (folder.resolve() for folder in protected):
+        if any(folder.is_relative_to(a) or a.is_relative_to(folder) for a in agents):
+            raise HarnessError("skill_state_exposed")
     modes: dict[Path, str] = {}
     for home in homes:
         folder = home.skills_dir.resolve()
@@ -133,7 +144,6 @@ def _checkout_link(
     record: Receipt | None,
     old: Identity | None,
     visit: Visit,
-    clock: Clock,
     discovery: set[Path],
     verify: Callable[[], None],
     write: bool,
@@ -203,7 +213,7 @@ def _checkout_link(
             )
     else:
         verify()
-        install.install(dest, old, record, spec, visit, clock, verify, discovery)
+        install.install(dest, old, record, spec, visit, verify, discovery)
     action = (
         "relinked"
         if switch
@@ -214,25 +224,6 @@ def _checkout_link(
         else "none"
     )
     return Change(before, Status("ok"), action)
-
-
-def _ended(dest: Destination, record: Receipt, old: Identity | None) -> Path | None:
-    """End an interrupted placement by what is there. Returns where a folder it moved is kept.
-
-    Before its exchange it is taken back, and after it, it is finished. Where
-    something else took the place since, or nothing is there, it is given up:
-    what is there stays, and no record of this placement says otherwise. One
-    that was on its way back goes back.
-    """
-    plan = record.pending
-    if plan is not None and not plan.aborting:
-        if old == record.identity and plan.phase != "returning":
-            return install.finish(dest, record)
-        if old not in (record.identity, plan.old) and (
-            plan.quarantine is not None or install.kept(dest, record) == "displaced"
-        ):
-            return install.give_up(dest, record)
-    return install.revert(dest, record)
 
 
 def _process(
@@ -247,6 +238,7 @@ def _process(
     discovery: set[Path],
     repair: bool,
     checkout: bool,
+    seal: manifest.Seal | None,
 ) -> Change:
     before = Status("unverifiable")
     backups: list[Path] = []
@@ -266,7 +258,9 @@ def _process(
             issue = issues.get(dest.path.name)
 
             def verify_source() -> None:
-                if any(sources(dest.source.parents[1], spec, visit).values()):
+                if seal is not None:
+                    seal.still()
+                elif any(sources(dest.source.parents[1], spec, visit).values()):
                     raise HarnessError("skill_source_changed")
 
             if checkout:
@@ -278,56 +272,26 @@ def _process(
                     record,
                     old,
                     visit,
-                    clock,
                     discovery,
                     verify_source,
                     writable,
                 )
             # A directory without a copy receipt is foreign even on a volume
-            # without handles. Keep unresolved installs on hold until verified.
+            # without handles. One that has a receipt is on hold until verified.
             if (
                 old
                 and old.mode == "copy"
                 and old.copy_id is None
                 and record
-                and (
-                    record.identity.mode == "copy"
-                    or (
-                        record.pending
-                        and record.pending.old
-                        and record.pending.old.mode == "copy"
-                    )
-                )
+                and record.identity.mode == "copy"
             ):
                 raise HarnessError(ownership.identity_unavailable())
-            if (
-                writable
-                and record
-                and record.pending
-                and (
-                    record.release_id in earlier
-                    or record.release_id == spec.release_id
-                    and (
-                        record.pending.aborting
-                        or record.pending.phase == "returning"
-                        or old not in (record.identity, record.pending.old)
-                        or (
-                            old != record.identity
-                            and _needs_copy(dest, record.identity)
-                        )
-                        or (
-                            old == record.identity
-                            and _classify(dest, old, record, spec, issue, visit).state
-                            == "drifted"
-                        )
-                    )
-                )
-            ):
-                # The previous process stopped, and its placement cannot go on
-                # as it was begun: for another release, taken back half-way, or
-                # with something else or edited files in its place.
-                ended = _ended(dest, record, old)
-                backups += [ended] if ended else []
+            recovered = writable and record is not None and record.pending is not None
+            if recovered and record is not None:
+                # The run that began it is gone. What is there says how it ended.
+                ended = placing.settle(dest, record, clock)
+                if ended.kept is not None and not ended.kept.is_symlink():
+                    backups.append(ended.kept)
                 record = dest.read({})
                 old = identify(dest.path)
             pending = record is not None and record.pending is not None
@@ -348,22 +312,17 @@ def _process(
                         "skill_pending" if pending else "skill_identity_changed"
                     )
                 return Change(before, before)
-            if not pending and before.state == "foreign":
+            if before.state == "foreign":
                 return Change(before, before, backups=tuple(backups))
             if (
                 record
                 and record.release_id != spec.release_id
-                and (
-                    pending
-                    or (
-                        record.release_id != previous_pin
-                        and record.release_id not in earlier
-                    )
-                )
+                and record.release_id != previous_pin
+                and record.release_id not in earlier
             ):
                 raise HarnessError("skill_generation_conflict")
 
-            if before.state == "ok" and not pending:
+            if before.state == "ok":
                 if (
                     record
                     and old == record.identity
@@ -377,29 +336,25 @@ def _process(
                             generation=record.generation + 1,
                         )
                     )
-                return Change(before, before, backups=tuple(backups))
+                action = "recovered" if recovered else "none"
+                return Change(before, before, action, tuple(backups))
             verify_source()
-            backup = install.install(
-                dest, old, record, spec, visit, clock, verify_source, discovery
+            place = placing.place(
+                dest,
+                old,
+                record,
+                spec,
+                visit,
+                clock,
+                verify_source,
+                discovery,
+                "repair",
             )
+            backup = place if old is not None and old.mode == "copy" else None
             backups += [backup] if backup else []
-            if record and record.pending and _needs_copy(dest, record.identity):
-                # The prior process already published its link. Finish its
-                # exchange checks before converting that exact link under this lock.
-                verify_source()
-                install.install(
-                    dest,
-                    record.identity,
-                    replace(record, pending=None),
-                    spec,
-                    visit,
-                    clock,
-                    verify_source,
-                    discovery,
-                )
             action = (
                 "recovered"
-                if pending
+                if recovered
                 else "backed_up_and_restored"
                 if backup
                 else "restored"
@@ -408,7 +363,7 @@ def _process(
     except (OSError, HarnessError) as failure:
         code = failure.code if isinstance(failure, HarnessError) else "skill_io_error"
         state: State = "foreign" if code == "skill_path_occupied" else "unverifiable"
-        if isinstance(failure, install.PutBack) and failure.kept is not None:
+        if isinstance(failure, placing.Unexpected):
             backups.append(failure.kept)
         return Change(before, Status(state, code), "failed", tuple(backups))
 
@@ -449,7 +404,7 @@ def check(
     repair: bool = False,
     checkout: bool = False,
     agents: Collection[Path] = (),
-    left: Collection[Path] = (),
+    places: Collection[Path] | None = None,
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
@@ -461,8 +416,8 @@ def check(
 
     Homes are actual discovery directories. ``agents`` names the others: every
     folder an agent reads skills from, whether this run looks there or not.
-    Nothing is staged or kept in one of them. ``left`` names the places that a
-    repair may only look at. Discovery inputs belong to this
+    Nothing is staged or kept in one of them. ``places`` names the only places
+    that a repair may write in, and None means all. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
     """
@@ -478,10 +433,12 @@ def check(
     if state != state_dir.resolve():
         raise HarnessError("skill_locations_invalid")
     releases = releases_root.absolute() if releases_root is not None else None
-    modes = _locations(root, homes, state, releases)
+    modes = _locations(root, homes, state, releases, agents)
     try:
         spec = manifest.load(root, pin)
-    except HarnessError:
+        # A person edits a checkout also while a run goes on. There every file is asked again.
+        seal = manifest.Seal(root) if repair and not checkout else None
+    except OSError, HarnessError:
         return Report(None, (), 0, "unverifiable")
     evidence = external(ownership)
     visit = Visit(None if repair else snapshot, clock, checkout=checkout)
@@ -534,8 +491,9 @@ def check(
                     earlier,
                     clock,
                     discovery,
-                    repair and dest.path not in left,
+                    repair and (places is None or dest.path in places),
                     checkout,
+                    seal,
                 )
             change = changes[dest.path]
             # A successful retirement confirms absence, not readiness.

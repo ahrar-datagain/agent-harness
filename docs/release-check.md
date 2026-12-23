@@ -41,16 +41,17 @@ Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.
 
-Push the checked commit to a temporary branch and open a pull request
-against `main`. CI runs every check on that exact commit. Wait until all four
-required checks appear and report success on that commit, including
-`lock, lint, format, types, tests`, `Mapped Node tests (22)`,
-`Mapped Node tests (24)` and `Mapped Node tests (26)`.
-For a retry, choose **Re-run all jobs** so every worker gets a plan from
-the same attempt as its results.
-Then fast-forward `main` to the same commit and delete the branch.
-The push to `main` then reuses the pull request's result instead of running
-the suite again. Install only that verified commit.
+Then run the full set of checks on that exact commit on one of our own machines.
+[The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
+skills, every test, the browser journeys and the mapped Node tests with Node 22,
+24 and 26. The tests named with `--require-pass` have to pass, a skip isn't enough.
+GitHub starts none of this by itself. The workflow is only there to be started
+by hand, and that uses paid minutes, so ask the owner first.
+
+A run that stopped early, or that reports fewer tests than it collected, is no
+result. After a fix, run the full set again on the new commit.
+When all of it is green, fast-forward `main` to the same commit.
+Install only that verified commit.
 
 ## Publish the release's skills
 
@@ -181,17 +182,17 @@ one without where the launcher leads elsewhere.
 | `[you] … left as it is. It links into a checkout, so saved edits there reach agents at once.` | The placement was made from a checkout before the release was installed. | `harness skills move --accept-links --home PROVIDER=DIR` |
 | `[you] … It links into a checkout that is gone, so agents cannot load it.` | The same, and the checkout or the skill no longer exists. | `harness skills move --accept-links --home PROVIDER=DIR` |
 | `[you] … It is a copy made from a checkout` that matches or differs from the installed release. | A copy placed from a checkout. | `harness skills move --home PROVIDER=DIR` |
-| `[you] N skill placements are in a move that is not closed, the oldest since …` | The row above the placements it counts. The time is that of the oldest placement's release record. | Close or undo them, as the rows below say. |
-| `[you] … moved to the installed release and not closed yet.` | The placement comes from the release and what it replaced is still kept. | `harness skills move --close --home PROVIDER=DIR`, or the same with `--undo` to go back. |
-| `[you] … Its move to the installed release stopped before the exchange.` | A move was interrupted before it changed the placement. | `harness skills move --home PROVIDER=DIR` goes on, the same with `--undo` goes back. |
-| `[you] … Closing its move stopped half-way.` or `… Taking its move back stopped half-way.` | The last part of a close or an undo was interrupted. | Run the same command again. |
-| `[you] … Another placement in this agent's folder is in a move that is not closed.` | Nothing else writes to an agent's folder while a move there is not closed. | Close or undo that move first. |
 | `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | The row gives the command: `harness skills move --take --home PROVIDER=DIR --skill NAME`, first with `--dry-run`. |
 | `[fix] … An installation from the release was interrupted here, and its place holds something else now.` | A repair stopped half-way, and somebody replaced what it had placed. | `harness doctor --fix`. It ends the installation, leaves what is there and names the next step. |
-| `[you] … An installation was interrupted here, and what it kept in private was changed since.` | The same, and the harness cannot tell any more what it had kept. | Delete the record file that the row names and run `harness doctor`. |
-| `[you] … The system refused a step here.` | No space, or a folder that does not let its owner write. | Check the folders the row names, then `harness doctor --fix`. The other placements were served all the same. |
+| `[you] … An installation was interrupted. Its place is …` | An installation stopped half-way where no repair comes by itself: the next release dropped the skill, or somebody had named the folder with `--home`. | The command in the row. It ends this one installation and touches no other placement. What is there stays, but the move of a copy from a checkout goes on. |
+| `[you] … An installation was interrupted here, and its record does not fit what is there.` | The record was changed by hand. | Delete the record file that the row names and run `harness doctor`. What was kept stays on the list. |
+| `[you] … The system refused a step here.` | No space, or a folder that does not let its owner write: the agent's, or the harness's own for this placement. | Check the folders the row names, then run the same command again. The other placements were served all the same. Delete nothing. |
+| `[you] … Its folder has no write permission, and the system moves no such folder.` | A folder made read-only, or a copy made by hand from a bundle. The harness changes nobody's permissions. | Give that folder write permission yourself, then run the same command again. |
+| `[you] … This agent's skills folder could not be read, so nothing is written there.` | A failed read, or a link to a volume that is not there. A repair writes only where it has read. | Bring the folder back or make it readable, then `harness doctor --fix`. |
 | `[you] … This volume cannot exchange folders and links safely.` | The agent's skills folder is on a volume that lacks the one step every change here is made of. | Put the whole folder aside, make an empty one on another volume and link to it from the old place. Copy only your own skills into it, then run `harness doctor --fix`. Do not move the folder itself: a record belongs to one place, so everything in it would become nobody's. |
+| `[you] … This run could not prove that the volume tells a new folder from an old one.` | Mostly other programs that made files there at the same moment. Each run asks the volume again. | Run the same command again. Only if it says so every time, do what the row above says. |
 | `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | If agents no longer need it, move it out of the agent's skills folder. A later release that ships it again takes it up again. |
+| `[you] Something is kept in …`, `… is damaged` or `… could not be looked at` | Not about a placement but about what is kept. They come also where no agent is set up. | [As below](#what-is-kept). |
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
 
 `harness skills install`, `harness onboard` and `harness doctor --fix` do the
@@ -202,18 +203,23 @@ every other placement exactly as it is and print its row. Only
 usable bundle all three place nothing and exit 3. `harness skills install`
 refuses `--release-root` there (`skill_release_only`). The low-level
 `harness skills repair` and `harness skills check --repair` are refused there
-with any options (`skill_repair_managed`): they know nothing of a move.
-`harness skills check` still reads.
+with any options (`skill_repair_managed`). `harness skills check` still reads.
 
 What a release placed is told by its record and by nothing else. A link that
 leads into the harness data folder and has no record is somebody's own, and all
-three leave it alone.
+three leave it alone. One made by hand in the place of a release's link, with
+exactly the same text, can look the same to the record. The next release then
+replaces it like the one that was there, and keeps it.
 
 Records for release placements are kept in `skills-release` in the harness
 state folder, beside `skills`, which holds the records of placements made from
 a checkout. An older harness build reads only `skills`, so it treats a release
 placement as not its own and leaves it alone. It can still add a checkout link
-where nothing is placed. Doctor then shows that link as a `[you]` row.
+where nothing is placed. Doctor then shows that link as a `[you]` row. If
+somebody points the low-level repair of an older build at `skills-release` by
+hand, it can carry out an exchange that a stopped move had begun, and where the
+agent's folder is on another volume it can remove a kept link. A kept folder
+stays in every case.
 
 ### Move placements made from a checkout
 
@@ -234,10 +240,9 @@ option.
 A move that writes must be told where. Name one agent's skills folder with
 `--home PROVIDER=DIR`, as below. `--all` takes every discovered agent folder in
 one run instead. With neither, the command refuses before it looks at any
-agent's folder, changes nothing and exits 3 (`skill_move_unchosen`). The same
-holds for `--undo` and `--close`. `--all` and `--home` cannot be given
-together. Only a preview with `--dry-run` needs neither, and it lists every
-folder.
+agent's folder, changes nothing and exits 3 (`skill_move_unchosen`). `--all` and
+`--home` cannot be given together. Only a preview with `--dry-run` needs
+neither, and it lists every folder.
 
 Preview first. The preview says of each placement whether agents will read the
 same files afterwards or other text. Then move one placement in one folder,
@@ -250,52 +255,19 @@ harness skills move --accept-links --home "claude=$HOME/.claude/skills"
 ```
 
 Each placement is one exchange. At every moment the name leads to a complete
-skill: the one from the checkout or the one from the release. The link or
-folder that was there is not deleted. It is kept beside the placement's release
-record until you close the move. A copy whose files already equal the release
-is exchanged too. So nothing that reads the checkout's record, an older harness
-build included, takes the placement for its own while the move is open.
+skill: the one from the checkout or the one from the release. A copy whose files
+already equal the release is exchanged too. So nothing that reads the checkout's
+record, an older harness build included, takes the new placement for its own.
 
-A moved placement is open until you close it. While a placement in an agent's
-folder is open, doctor shows it as `[you]` with a count and the time of the
-oldest in a row above, and `harness skills install`, `harness onboard` and
-`harness doctor --fix` write nothing in that folder. `harness skills inventory`
-prints the same count.
+Then the move is done. There is nothing to close, and the next `harness doctor
+--fix` treats the placement like any other from a release. The link or folder
+that was there is [kept](#what-is-kept), and the line says where. The checkout's
+record stays as it is and names the kept object.
 
-```sh
-harness skills move --undo --home "claude=$HOME/.claude/skills"
-harness skills move --close --home "claude=$HOME/.claude/skills"
-```
-
-`--undo` exchanges the kept link or folder back. The object that returns is the
-one that was there, so the placement is exactly what it was. It needs no
-checkout to do so. `--close` ends the way back. It drops a kept link, leaves a
-replaced folder where it is kept and removes the placement's checkout record.
-Both need `--home` or `--all` like the move, and take `--skill`. All three can
-be run again after any interruption: each continues from where the placement
-stands. A placement that something else replaced after its close had begun is
-given up by the same `--close`: what is there stays. Both work when the
-installed release has no usable bundle.
-
-A close asks nothing about the files in the folder. If somebody wrote in it
-while the move was open, the line says which files differ from the installed
-release, and the next `harness doctor --fix` replaces that folder and keeps it.
-
-### Folders that are kept
-
-A folder that stood in an agent's skills folder is never deleted, not by a move
-or an undo, and not by a repair. An agent or an editor can have it open or
-write in it up to the last moment. It is moved whole and stays the same folder,
-so whoever has it open goes on in it. The line of the command that moved it
-says where: `The folder that stood there is kept in …`. `doctor --fix --json`
-has that sentence in `changes`, and `skills move --json` has the place as
-`backup`.
-
-The place is `backups` beside the placement's record in the harness state
-folder. If the agent's skills folder is on another volume than the state
-folder, it is a folder named `.harness-…` beside that skills folder. The
-harness refuses if an agent would read skills there (`skill_stage_exposed`).
-Nothing removes a kept folder. Delete it yourself when you no longer need it.
+A move that was interrupted leaves every placement whole. Type it again to go
+on. If a repair comes first, it ends the one placement the move had begun and
+does not carry it on: before the exchange the old link or folder stays, after it
+the release's does.
 
 The move leaves these as they are, prints a line for each and exits 3.
 
@@ -304,15 +276,79 @@ The move leaves these as they are, prints a line for each and exits 3.
 | `No installation record proves it is the harness's own.` (`skill_move_unproven`) | A folder or link under a skill's name that the harness did not place, or that was replaced since. | Look and decide with `--take`, as below. The line gives the command. |
 | `What stands there is neither a folder nor a link.` (`skill_take_type`) | A file under a skill's name. No agent can load it. | Move it out of the agent's skills folder and run `harness doctor --fix`. |
 | `It belongs to another user.` (`skill_take_owner`) | A folder or link of neither yours nor root's. | The same, by its owner. |
+| `Its folder has no write permission` (`skill_folder_closed`) | The system moves no such folder, and the harness never changes its permissions. A copy made by hand from a bundle is like that. | Give that folder write permission yourself, then run the move again. |
 | `It equals its record, but a link's record cannot prove it is the same link.` (`skill_move_link`) | A link into a checkout, as the harness made it, or an equal one made since. | Run the move with `--accept-links`. |
-| `An installation from the release was interrupted here.` (`skill_pending`) | Nothing of a checkout is left to move. | `harness doctor --fix` finishes it. |
-| `Cannot read the installation record` and the file's path | Whose the placement is, or where its move stands, cannot be told. | Delete the named file and run `harness doctor`. It names the next step. |
+| `An installation from the release was interrupted here.` (`skill_pending`) | Only in a preview. A move that writes ends it first. | The command in the line. |
+| `Cannot read the installation record` and the file's path | Whose the placement is cannot be told. | If the permissions of the named file are not 0600, set them to that and run the move again. Otherwise delete the file and run `harness doctor`. It names the next step. |
 | `The installed release does not ship this skill.` (`skill_not_shipped`) | A checkout's skill that no installed release carries. | Nothing. It stays until a release ships it. |
-| `Its move began with an earlier release.` (`skill_generation_conflict`) | A move stopped before its exchange and a newer release was installed since. | `harness skills move --undo --home PROVIDER=DIR`, then the same without `--undo`. |
-| `Something else took its place during its move.` (`skill_move_conflict`) | The placement was replaced or deleted by hand while its move was not closed. | `harness skills move --undo --home PROVIDER=DIR`. If the place is empty, what the move displaced returns to it. If nothing had been displaced yet, the move is given up and what is there stays. |
-| `The link that would come back leads to no skill an agent can read` (`skill_undo_unreadable`) | An undo of a link whose checkout, or whose skill in it, is gone. Nothing is changed, and agents go on reading the release. | Put the named file back and run the undo again, or close the move. |
-| `Something else stands where the link or folder belongs that its move still keeps.` (`skill_move_blocked`) | The same undo, where returning the kept object would replace somebody's own. | Move what stands there out of the agent's skills folder and run the undo again. |
-| `Its move is closed or being closed, so there is no way back.` (`skill_move_closed`) | An undo was asked for after the close began. | `harness skills move --close --home PROVIDER=DIR` finishes it. |
+
+One line can say that a step was done and still exit 1: `Something else had come
+into this place in the moment before an exchange.` (`skill_kept_unexpected`).
+Another program put something there after the last look. The release's skill is in
+place, what came is kept where the line says, and nothing puts it back by itself.
+
+### What is kept
+
+What stood in an agent's skills folder is never deleted when a release's skill
+takes its place, a folder and a link alike, whoever made it. Whether it is the
+harness's own only decides if anybody is asked first. An agent or an editor can
+have a folder open or write in it up to the last moment. So it is moved whole
+and stays the same folder, and whoever has it open goes on in it. The line of
+the command that moved it says where: `Kept, not deleted: …`. `doctor --fix
+--json` has that sentence in `changes`. A repair says it only for a folder. The
+links it replaces at every release are on the list like everything else.
+
+On a machine without an installed release, the harness still deletes a link into
+a checkout when it replaces or removes it.
+
+The place is `backups` beside the placement's record in the harness state
+folder. If the agent's skills folder is on another volume than the state
+folder, it is a folder named `.harness-…` beside that skills folder. The
+harness refuses if an agent would read skills there (`skill_stage_exposed`), or
+if its own state or data folder and any agent's skills folder lie one in the
+other (`skill_state_exposed`). That holds for every agent it knows, also for one
+that the command is not for. So a command that writes stops while one agent's
+folder cannot be told, as with a relative `CLAUDE_CONFIG_DIR`.
+
+`kept` beside `backups` is the list: one small file for each object, with where
+it stood, where it lies, when and why. The file is written before the exchange,
+so an interruption never loses the place. The list grows by one entry for each
+placement that a new release replaces. An entry is taken back only if its
+exchange was never made.
+
+`harness skills inventory --kept` lists every object that is still where it was
+put: which skill it was and for which agent, since when and why it is kept,
+where it lies and where it stood. What a stopped command had only prepared
+never stood anywhere, and the list says what it was meant for. A link or folder
+that the system cannot tell from an equal one says so, as on every Mac.
+
+A place is named by its folder and its own name, never by what a link there
+leads to. If the folder is not shown, as one outside your home folder, the line
+says that it is the agent's skills folder, or names the file of the list that has
+the whole path.
+
+The links that repairs have replaced and that only name a skill in an earlier
+release are one line with their number. `--json` names each of them.
+
+To put one back, look at both places first and move what stands there now
+aside, to where no agent reads skills. Then move the kept one to where it stood.
+
+No repair and no later release replaces what you put back. To give the place to
+the release again, use the [move](#move-placements-made-from-a-checkout).
+
+`harness skills inventory` and `harness doctor` ask the list and the places.
+
+| Line | What it is | What to do |
+| --- | --- | --- |
+| `An installation was interrupted. Its place is …` (`skill_pending`) | An installation that stopped half-way, whatever folder it was for. What had stood there can lie in the place the line names. | Run the command in the line first. It ends that installation and says where what had stood there is kept. Put nothing back before that. |
+| `Something is kept in … that nobody had meant to put there` (`skill_kept_unresolved`) | Another program put something under the skill's name in the moment before an exchange, or no entry of the list fits what lies there. A version from before the list kept folders there too. | Look at it and take what you need. The harness neither puts it back nor deletes it. Delete it by hand when nobody needs it, and the line goes. |
+| `An entry in the list of kept objects is damaged` (`skill_kept_invalid`) | One file of the list that cannot be read, or that names another placement or a place where nothing is kept. | If its permissions are not 0600, set them to that and look again. Otherwise delete that file. What it named stays, and has the line above from then on. |
+| `What is kept in … could not be looked at` (`skill_kept_unread`) | A folder without permission or of another user. | Correct that and look again. |
+
+You may delete by hand anything in `backups` or in a `.harness-…` folder that no
+line calls interrupted, and its entry in `kept` with it or not: an entry whose
+object is gone does no harm. Do not delete the placement's folder of records
+itself.
 
 ### Give the place of something nobody recorded to the release
 
@@ -325,17 +361,16 @@ harness skills move --take --home "claude=$HOME/.claude/skills" --skill centaur 
 harness skills move --take --home "claude=$HOME/.claude/skills" --skill centaur
 ```
 
-Both print what stands there: a folder or a link and where that leads, which
-files hold other text, which are only there and which only the release has. A
-link that leads somewhere the listing does not know is not opened, and the line
-says so.
+Both say whether the text differs from the release's, name what stands there, a
+folder or a link and where that leads, and give both folders to compare. A link
+that leads somewhere the listing does not know is not opened, and the line says
+so.
 
 It is the same single exchange as any move, so an agent finds the skill at
 every moment. Do not move the old one aside by hand: the skill would be missing
-until something is placed. What stood there is kept whole, `--undo` puts it
-back, and `--close` leaves a folder [where it is kept](#folders-that-are-kept)
-and prints where. The new placement has the kind the agent needs. After an undo
-the old one is somebody's own again, and no later release replaces it.
+until something is placed. What stood there is [kept](#what-is-kept) whole, and
+the line says where. The new placement has the kind the agent needs. Once put back, the old one is somebody's own again, and no later
+release replaces it.
 
 `--take` needs one `--home` and one `--skill` (`skill_take_unchosen`).
 `--accept-links` never takes, and neither does `harness doctor --fix`.
@@ -366,16 +401,17 @@ cannot tell and nothing differs. For a changed skill, a running session keeps
 what it has already read and gets the new text for any file it opens
 afterwards. A new session reads only the new text. A copy is replaced only when
 its files differ from the new bundle, in one exchange of folders, and the
-replaced folder is [kept](#folders-that-are-kept). An unchanged copy is left in place.
+replaced folder is [kept](#what-is-kept). An unchanged copy is left in place.
 
 Each placement follows by its own record, whatever release the records beside
 it name. A folder can hold placements of several earlier releases: after a
 repair that was stopped, for a skill that one release dropped and a later one
 ships again, or where a folder was moved in two parts. One `harness doctor
 --fix` brings them all to the installed release. A placement that was
-interrupted is ended first: finished if its exchange was made, taken back if it
-was not, and given up where something else stands there now. What stands there
-stays.
+interrupted is ended first, by what stands there now. If its exchange was made,
+its record is settled. If not, the record says again what it said before, and
+what had been prepared is kept and listed. No repair makes an exchange that an
+earlier command had begun. It decides afresh.
 
 ## Refresh installed hooks
 

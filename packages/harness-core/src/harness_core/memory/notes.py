@@ -32,11 +32,6 @@ MAX_CITES: Final = 64
 HEAD_BYTES: Final = 64 * 1024
 """What is read of a note whose body is over the size limit: enough for its name, description and heading."""
 
-NOT_SHOWN: Final = (
-    "[line {line} of {file} is not shown: it matches a credential pattern]"
-)
-"""What stands in for a note's description when the line it comes from is a credential line."""
-
 _LABEL: Final = re.compile(r"^\W*(SUPERSEDED|OBSOLETE|RETIRED|ARCHIVED|DEPRECATED)\b")
 _CREDENTIAL_WORDS: Final = re.compile(
     r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
@@ -73,8 +68,7 @@ class Reading:
     labelled: bool
     """Its author says that it is over: its name, description or first heading starts with a word such as OBSOLETE."""
     supersedes: str
-    """The note it says it takes over from, as `write.claim` words it. Like ``labelled`` it comes from the whole note, also
-    from a line that is not shown: it decides what is current."""
+    """The note it says it takes over from, as `ask.claim` words it."""
 
 
 class _Field(NamedTuple):
@@ -120,12 +114,20 @@ def credential_lines(text: str) -> frozenset[int]:
     )
 
 
+def visible(text: str) -> tuple[list[str], set[int]]:
+    """The lines of a text, and the numbers of those that are taken out. These are blank before anything is read from the
+    text, so nothing that is not shown decides anything."""
+    lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
+    hidden = set(credential_lines("\n".join(lines)))
+    return ["" if n in hidden else line for n, line in enumerate(lines, 1)], hidden
+
+
 @functools.lru_cache(maxsize=1 << 14)
 def credential_named(rel: str) -> bool:
     """A file whose name, or whose folder inside the store, suggests credentials or holds one. Such a file is never
-    opened or shown by name. The name is judged by a list of words and by the rule for a note's lines. A path with a
+    opened or shown by name. The path is judged by a list of words and by the rule for a note's lines. A path with a
     folder in it is also put to the leak engine's own rules about where credentials live."""
-    if _CREDENTIAL_WORDS.search(rel.rsplit("/", 1)[-1]):
+    if _CREDENTIAL_WORDS.search(rel):
         return True
     parts = {name.removesuffix(".md") for name in rel.split("/")}
     if any(credential_lines(part) for part in {rel, *parts}):
@@ -203,55 +205,47 @@ def read(text: str, *, file: str) -> Reading:
     """A note as the harness uses it. Never raises: what cannot be read as expected is still a note, with fewer known
     fields.
 
-    Every line that `credential_lines` names goes, and so do a name and a description whose value the rule names once it is
-    unquoted, or once the two stand side by side. Something safe takes their place, never another line of the note."""
-    lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
-    hidden = set(credential_lines("\n".join(lines)))
+    A name and a description are put to the rule once more as they are shown: unquoted, and side by side. What does not pass
+    is taken out like any other line, and the next thing that can stand there does."""
+    lines, hidden = visible(text)
     top, nested, start = _frontmatter(lines)
-    body = enumerate(lines[start:], start + 1)
-    first = next((_Field(ln.strip(), n) for n, ln in body if ln.strip()), _Field())
-    heading = next(
-        (
-            _Field(plain(found.group(1)), n)
-            for n, line in enumerate(lines[start:], start + 1)
-            if line.startswith("#") and (found := _HEADING.fullmatch(line))
-        ),
-        _Field(),
-    )
     none, stem = _Field(), plain(file.removesuffix(".md"))
+    first = heading = none
+    for number, line in enumerate(lines[start:], start + 1):
+        if not first.value and line.strip():
+            first = _Field(plain(line.strip()[:200]), number)
+        if line.startswith("#") and (found := _HEADING.fullmatch(line)):
+            heading = _Field(plain(found.group(1)), number)
+            break
     named = top.get("name", none)
-    said = top.get("description", none)
-    if not said.value:
-        said = (
-            heading if heading.value else _Field(plain(first.value[:200]), first.line)
-        )
-    name, description = named.value or stem, said.value
-    labelled = any(_LABEL.search(text) for text in (name, description, heading.value))
-    if named.line in hidden or credential_lines(name):
+    if credential_lines(named.value):
         hidden.add(named.line)
-        name = stem
-    if (
-        said.line in hidden
-        or credential_lines(description)
-        or credential_lines(f"{name}: {description}")
-    ):
-        hidden.add(said.line)
-        description = NOT_SHOWN.format(line=said.line, file=plain(file))
-    hidden.discard(0)
+        named = none
+    name, description = named.value or stem, ""
+    for said in (top.get("description", none), heading, first):
+        if not said.value or said.line in hidden:
+            continue
+        if credential_lines(said.value) or credential_lines(f"{name}: {said.value}"):
+            hidden.add(said.line)
+            continue
+        description = said.value
+        break
+    title = "" if heading.line in hidden else heading.value
     kind = (nested.get("type", none).value or top.get("type", none).value).lower()
-    claim = nested.get("supersedes", none).value or top.get("supersedes", none).value
-    rest = (
-        "" if number in hidden else line
-        for number, line in enumerate(lines[start:], start + 1)
-    )
+    rest = ("" if n in hidden else line for n, line in enumerate(lines, 1) if n > start)
     note = Note(
         name=name,
         description=description,
         type=kind if kind in TYPES else UNKNOWN,
-        heading="" if heading.line in hidden else heading.value,
+        heading=title,
         body="\n".join(rest).lstrip("\n"),
     )
-    return Reading(note, len(hidden), labelled, claim)
+    return Reading(
+        note,
+        len(hidden),
+        any(_LABEL.search(text) for text in (name, description, title)),
+        nested.get("supersedes", none).value or top.get("supersedes", none).value,
+    )
 
 
 def links_in(text: str) -> set[str]:

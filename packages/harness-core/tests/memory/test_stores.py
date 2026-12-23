@@ -2,12 +2,12 @@
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
-from harness_core import paths
+from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import policy, stores
 
@@ -298,6 +298,344 @@ def test_a_file_among_the_notes_keeps_the_rules_of_its_project(
     assert not stores.kept_by_harness(config, own / "a.md")
     config.ensure_state_dir(machine)
     assert stores.kept_by_harness(config, machine / "a.md")
+
+
+def test_a_linked_worktree_has_the_rules_of_its_main_checkout(
+    home: Path, tmp_path: Path
+) -> None:
+    """For a file in the folder that is named after it, and where another project has the same folder name."""
+    main = repo(tmp_path / "away" / "closed", "claude")
+    tree = tmp_path / "work" / "app" / "x"
+    tree.mkdir(parents=True)
+    (main / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/x\n")
+    mine = repo(tmp_path / "work" / "app-x", "any")
+    folder = claude_folder(home, tree)
+    held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+    assert held is not None and stores.readers(held) == ("claude",)
+    assert stores.readers(found(mine)[0]) == ("claude",)
+    (main / ".harness.toml").write_text("[memory]\nproject_readers = []\n")
+    held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+    assert held is not None and stores.readers(held) == ()
+
+
+def _unreadable(tree: Path, main: Path) -> None:
+    (tree / ".git").chmod(0)
+
+
+def _empty(tree: Path, main: Path) -> None:
+    (tree / ".git").write_text("")
+
+
+def _something_else(tree: Path, main: Path) -> None:
+    (tree / ".git").write_text("no such line\n")
+
+
+def _link_to_nothing(tree: Path, main: Path) -> None:
+    (tree / ".git").unlink()
+    (tree / ".git").symlink_to(main / "nothing")
+
+
+def _main_moved(tree: Path, main: Path) -> None:
+    main.rename(main.with_name("elsewhere"))
+
+
+def _main_with_an_empty_git(tree: Path, main: Path) -> None:
+    _main_without_git(tree, main)
+    (main / ".git").write_text("")
+
+
+def _main_that_leads_nowhere(tree: Path, main: Path) -> None:
+    _main_without_git(tree, main)
+    (main / ".git").write_text("gitdir: /nonexistent/.git/worktrees/x\n")
+
+
+def _main_without_git(tree: Path, main: Path) -> None:
+    (main / ".git").rename(main / "git-is-gone")
+    (main / ".harness.toml").unlink()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+@pytest.mark.parametrize(
+    "broken",
+    [
+        _unreadable,
+        _empty,
+        _something_else,
+        _link_to_nothing,
+        _main_moved,
+        _main_without_git,
+        _main_with_an_empty_git,
+        _main_that_leads_nowhere,
+    ],
+)
+def test_a_linked_worktree_that_leads_nowhere_opens_nothing(
+    home: Path, tmp_path: Path, broken: Callable[[Path, Path], None]
+) -> None:
+    """Its main checkout's rules hold for it. Where nobody finds that checkout, nobody knows the rules."""
+    main = repo(tmp_path / "away" / "closed", "claude")
+    tree = tmp_path / "work" / "app" / "x"
+    tree.mkdir(parents=True)
+    (main / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/x\n")
+    mine = repo(tmp_path / "work" / "app-x", "any")
+    folder = claude_folder(home, tree)
+    broken(tree, main)
+    # A file in the folder named after it, a session that starts in it, and another project with the same folder name.
+    held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+    for one in (held, *found(tree), *found(mine)):
+        assert one is not None and one.unclear == "unknown"
+        assert stores.readers(one) == () and not one.present
+        # The worktree, or its main checkout where that is what leads nowhere.
+        assert one.doubt in (tree, main)
+        assert one.why.startswith(f"{one.doubt} cannot be read, or its .git does not")
+
+
+def linked(tree: Path, main: Path) -> Path:
+    """A linked worktree of ``main``, as Git makes one."""
+    known = main / ".git" / "worktrees" / tree.parent.name
+    known.mkdir(parents=True)
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {known}\n")
+    return tree
+
+
+@pytest.fixture
+def closing() -> Iterator[Callable[[Path, int], None]]:
+    """Take rights away for one test, and give them back so that its folders can be removed."""
+    closed: list[Path] = []
+
+    def close(path: Path, mode: int = 0) -> None:
+        closed.append(path)
+        path.chmod(mode)
+
+    yield close
+    for path in closed:
+        path.chmod(0o700)
+
+
+def said(home: Path, folder: Path, session: Path) -> set[tuple[str, ...]]:
+    """Who gets the notes named after ``folder``, asked for as a file and by a session in ``session``."""
+    name = home / ".claude" / "projects" / stores.folder_name(folder) / "memory"
+    there = stores.holding(paths.resolve(), home, name / "a.md")
+    assert there is not None
+    return {stores.readers(one) for one in (there, *found(session))}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+@pytest.mark.parametrize("how", ["git", "link", "empty", "repository", "folder"])
+def test_a_task_folder_that_cannot_be_read_whole_opens_nothing(
+    home: Path, tmp_path: Path, how: str, closing: Callable[..., None]
+) -> None:
+    """A folder of linked worktrees has the rules of the folder that their main checkouts are in."""
+    product, task = tmp_path / "work" / "product", tmp_path / "tasks" / "one"
+    main, _ = repo(product / "backend"), repo(product / "frontend")
+    (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    tree = linked(task / "backend", main)
+    claude_folder(home, task)
+    assert said(home, task, task) == {("claude",)}
+    if how == "git":
+        (tree / ".git").chmod(0)
+    elif how == "link":
+        _link_to_nothing(tree, main)
+    elif how == "empty":
+        _empty(tree, main)
+    else:
+        closing(tree if how == "repository" else task, 0 if how != "folder" else 0o111)
+    assert said(home, task, task) == {()}
+
+
+def test_one_repository_that_leads_on_does_not_vouch_for_the_others(
+    home: Path, tmp_path: Path
+) -> None:
+    """The folder that the good one leads to is certain by itself, and what is said about it is the more careful of the two."""
+    product = repo(tmp_path / "work" / "product")
+    main, task = repo(product / "backend"), tmp_path / "tasks" / "one"
+    linked(task / "backend", main)
+    claude_folder(home, product)
+    (only, *_) = found(task)
+    assert only.checkout == product and not only.unclear
+    (task / "frontend").mkdir()
+    (task / "frontend" / ".git").write_text("")
+    (only, *_) = found(task)
+    assert only.checkout == product and only.unclear == "unknown"
+    # The same where the task folder has the name of the folder that it leads to, whichever of the two is found first.
+    for at, name, other in (
+        ("one", "app/product", "app-product"),
+        ("two", "app-product", "app/product"),
+    ):
+        whole, task = tmp_path / at / name, tmp_path / at / other
+        linked(task / "part", repo(whole / "part"))
+        claude_folder(home, whole)
+        assert not found(whole)[0].unclear
+        (task / "more").mkdir()
+        (task / "more" / ".git").write_text("")
+        assert found(whole)[0].doubt == task / "more"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_rules_around_a_repository_do_not_end_where_something_cannot_be_read(
+    home: Path, tmp_path: Path, closing: Callable[..., None]
+) -> None:
+    """A folder of repositories is known by them. If one cannot be looked into, nobody knows whether its table holds."""
+    product, others = tmp_path / "work" / "product", tmp_path / "trees" / "one"
+    backend, frontend = repo(product / "backend"), repo(product / "frontend")
+    (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    tree = linked(others / "x", backend)
+    # What a repository says for itself does not count here, and neither does it for a folder inside.
+    (backend / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    (backend / "src").mkdir()
+    for one in (product, backend, backend / "src", tree):
+        claude_folder(home, one)
+    assert said(home, tree, backend) == said(home, backend, product) == {("claude",)}
+    assert said(home, backend / "src", backend) == {("claude",)}
+    closing(frontend)
+    assert said(home, tree, backend) == said(home, backend, product) == {()}
+    assert said(home, backend / "src", backend) == {()}
+    assert {one.doubt for one in (*found(product), *found(backend))} == {frontend}
+    frontend.chmod(0o700)
+    # A third one that leads nowhere changes nothing for the other two. They still show what the folder is.
+    (product / "third").mkdir()
+    (product / "third" / ".git").write_text("")
+    assert said(home, tree, backend) == {("claude",)}
+    assert [one.unclear for one in found(product)] == ["unknown", "", "", "unknown"]
+    (product / "third" / ".git").unlink()
+    closing(product, 0o111)
+    assert said(home, tree, backend) == {()}
+    assert [one.doubt for one in found(backend)] == [product]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_a_closed_folder_of_another_user_is_no_checkout_of_this_one(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    closing: Callable[..., None],
+) -> None:
+    """Such as the files of a database beside the repositories."""
+    product = tmp_path / "work" / "product"
+    repo(product / "backend")
+    (product / "data").mkdir()
+    claude_folder(home, product)
+    closing(product / "data")
+    assert found(product)[0].unclear == "unknown"
+
+    def is_own(entry: os.DirEntry[str]) -> bool:
+        return entry.name != "data"
+
+    monkeypatch.setattr(workspace_policy, "is_own", is_own)
+    assert not found(product)[0].unclear
+
+
+def test_a_folder_inside_a_worktree_has_the_rules_of_its_main_checkout(
+    home: Path, tmp_path: Path
+) -> None:
+    main = repo(tmp_path / "away" / "closed", "claude")
+    tree = linked(tmp_path / "trees" / "one" / "x", main)
+    (tree / "src").mkdir()
+    claude_folder(home, tree / "src")
+    assert said(home, tree / "src", tree) == {("claude",)}
+    _empty(tree, main)
+    assert said(home, tree / "src", tree) == {()}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_a_folder_inside_a_worktree_has_the_rules_around_its_main_checkout(
+    home: Path, tmp_path: Path, closing: Callable[..., None]
+) -> None:
+    """Not those around the worktree. That is so for whoever names it, and for a project with the same folder name."""
+    product, trees = tmp_path / "work" / "product", tmp_path / "trees" / "one"
+    backend, frontend = repo(product / "backend", "any"), repo(product / "frontend")
+    (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    tree, same = linked(trees / "x", backend), repo(trees / "x-src", "any")
+    (tree / "src").mkdir()
+    claude_folder(home, tree / "src")
+    for session in (tree / "src", same):
+        assert said(home, tree / "src", session) == {("claude",)}
+    closing(frontend)
+    for session in (tree / "src", same):
+        assert said(home, tree / "src", session) == {()}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+@pytest.mark.parametrize("how", ["closed", "empty"])
+def test_a_plain_folder_in_a_task_folder_has_the_rules_that_its_worktrees_lead_to(
+    home: Path, tmp_path: Path, how: str, closing: Callable[..., None]
+) -> None:
+    product, task = tmp_path / "work" / "product", tmp_path / "tasks" / "one"
+    (product / "docs").mkdir(parents=True)
+    (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    main = repo(product / "backend")
+    tree = linked(task / "backend", main)
+    (task / "docs").mkdir()
+    claude_folder(home, task / "docs")
+    assert said(home, task / "docs", task / "docs") == {("claude",)}
+    if how == "empty":
+        _empty(tree, main)
+    else:
+        closing(tree)
+    assert said(home, task / "docs", task / "docs") == {()}
+    assert found(task / "docs")[0].doubt == tree
+
+
+def test_a_repository_that_is_removed_meanwhile_is_no_doubt(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command lists a folder once, so what it knows of it can be older than what it finds there."""
+    product = tmp_path / "work" / "product"
+    repo(product / "backend")
+    gone = repo(product / "gone") / ".git"
+    (product / "docs").mkdir()
+    real = radar.repo_owner
+
+    def removed(one: Path) -> Path | None:
+        if one == gone.parent and gone.is_dir():
+            gone.rmdir()
+        return real(one)
+
+    monkeypatch.setattr(radar, "repo_owner", removed)
+    for asked in (product, product / "docs"):
+        gone.mkdir(exist_ok=True)
+        assert not found(asked)[0].unclear and not gone.is_dir()
+
+
+def test_of_another_project_only_the_path_is_said_that_the_name_gives_away(
+    home: Path, tmp_path: Path
+) -> None:
+    mine = repo(tmp_path / "work" / "app-x", "any")
+    other, main = tmp_path / "work" / "app" / "x", repo(tmp_path / "away" / "zephyr")
+    folder = claude_folder(home, mine)
+    inner = other / "client-zephyr"
+    inner.mkdir(parents=True)
+    (inner / ".git").write_text("")
+    held = stores.holding(paths.resolve(), home, folder / "a.md")
+    for one in (held, *found(mine)):
+        assert one is not None and one.unclear == "another" and one.doubt == other
+        assert "zephyr" not in one.why and str(other) in one.why
+        assert stores.readers(one) == ()
+    # Whoever works there is told the whole path.
+    (own,) = [one for one in found(other) if one.checkout == other]
+    assert own.doubt == inner and str(inner) in own.why
+    # A linked worktree: where its main checkout is, its name does not say.
+    (inner / ".git").unlink()
+    inner.rmdir()
+    other.rmdir()
+    linked(other, main)
+    (tmp_path / "away" / ".harness.toml").write_text("[memory]\n")
+    (tmp_path / "away" / "vesper").mkdir()
+    (tmp_path / "away" / "vesper" / ".git").write_text("")
+    assert not found(mine)[0].present and "away" not in found(mine)[0].why
+
+
+def test_a_submodule_is_a_checkout_of_its_own(home: Path, tmp_path: Path) -> None:
+    outer = repo(tmp_path / "work" / "app")
+    (outer / ".git" / "modules" / "part").mkdir(parents=True)
+    part = outer / "part"
+    part.mkdir()
+    (part / ".git").write_text("gitdir: ../.git/modules/part\n")
+    claude_folder(home, part)
+    (only,) = found(part)
+    assert only.checkout == part and only.present and not only.unclear
 
 
 def test_notes_in_the_folder_of_a_linked_worktree_are_named(

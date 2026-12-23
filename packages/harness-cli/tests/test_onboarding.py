@@ -290,9 +290,10 @@ def test_failed_check(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     private.parent.mkdir(parents=True)
     private.write_text("re:[")
     data = report(capsys, "onboard", 1)
-    assert (
-        not data["changes"] and check(data, "checkout.validation")["state"] == "unknown"
-    )
+    assert not data["changes"]
+    # What is kept could hold a private name, so it is said that nobody has looked.
+    for code in ("checkout.validation", "skills.kept"):
+        assert check(data, code)["state"] == "unknown"
 
 
 def test_timeout_kills_descendant(

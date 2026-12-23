@@ -1,5 +1,6 @@
 """The harness command-line tool. A command receives only its own arguments."""
 
+import json
 import sys
 from collections.abc import Sequence
 from importlib import import_module
@@ -100,7 +101,7 @@ def _usage() -> str:
         f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
         f"  rules       Verify shared rule files\n"
         f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
-        f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire, map)\n"
+        f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire)\n"
         f"\n"
         f"Compatibility / opt-in: {{{compat}}}"
     )
@@ -154,7 +155,16 @@ def _dispatch(argv: Sequence[str]) -> int:
         from harness_core import workspace_policy
 
         with workspace_policy.command_scope():
-            result = handler(argv[1:])
+            try:
+                result = handler(argv[1:])
+            except workspace_policy.InDoubt as exc:
+                told = {"ok": False, "code": exc.code, "folder": exc.name}
+                print(
+                    json.dumps({**told, "message": exc.said})
+                    if "--json" in argv
+                    else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
+                )
+                return 3
     else:
         result = handler(argv[1:])
     if type(result) is not int:

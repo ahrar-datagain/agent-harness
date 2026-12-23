@@ -342,6 +342,27 @@ def folders(threads: Collection[str]) -> dict[str, str]:
         return {}
 
 
+def working_in(folders: Collection[str]) -> dict[str, list[str]]:
+    """The threads T3 records for each of these folders. The other way round from `folders`, with the same limits."""
+    if not folders:
+        return {}
+    found: dict[str, list[str]] = {}
+    try:
+        with reader() as db:
+            db.set_authorizer(_sync_authorize)
+            for folder, thread in db.execute(
+                f"""SELECT {_field("t", "$.worktreePath")} AS folder, t.thread_id FROM {_THREADS} t
+                     WHERE folder IN (SELECT value FROM json_each(?1))
+                       AND {_field("t", "$.archivedAt")} IS NULL
+                       AND {_field("t", "$.deletedAt")} IS NULL ORDER BY t.thread_id""",
+                (json.dumps(sorted(folders)),),
+            ):
+                found.setdefault(folder, []).append(thread)
+    except OSError, sqlite3.Error, HarnessError:
+        return {}
+    return found
+
+
 def _check_sync(db: sqlite3.Connection) -> None:
     # Validate that the forced partial index excludes *all* non-error rows.
     for table, key in ((_THREADS, "thread_id"), (_RUNS, "run_id")):

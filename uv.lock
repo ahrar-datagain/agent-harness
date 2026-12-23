@@ -30,6 +30,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "harness-tests-home" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
     { name = "ruff" },
@@ -48,6 +49,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "harness-tests-home", directory = "tests/own_home" },
     { name = "pyright", extras = ["nodejs"], specifier = "==1.1.414" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "ruff", specifier = "==0.17.7" },
@@ -141,6 +143,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
+
+[[package]]
+name = "harness-tests-home"
+version = "0.0.0"
+source = { directory = "tests/own_home" }
+dependencies = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pytest" }]
 
 [[package]]
 name = "harness-tickets"

@@ -18,9 +18,10 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -292,14 +293,14 @@ def remember_message_target(
                 )
 
 
-def _repo_owner(repo: Path) -> Path | None:
-    """Identify a repository by its main checkout, even if a linked slot has gone."""
-    dotgit = repo / ".git"
-    if not dotgit.is_file():
-        return repo if dotgit.is_dir() else None
+def git_folder(repo: Path) -> Path | None:
+    """Where the text of a ``.git`` file leads, whether or not that is there. ``None`` if no text says it."""
     try:
         first_line = (
-            dotgit.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+            (repo / ".git")
+            .read_text(encoding="utf-8", errors="replace")
+            .splitlines()[0]
+            .strip()
         )
     except OSError, IndexError:
         return None
@@ -308,7 +309,17 @@ def _repo_owner(repo: Path) -> Path | None:
     raw_dir = first_line.split(":", 1)[1].strip()
     if not raw_dir or "\0" in raw_dir:
         return None
-    gitdir = (repo / raw_dir).resolve()
+    return (repo / raw_dir).resolve()
+
+
+def repo_owner(repo: Path) -> Path | None:
+    """Identify a repository by its main checkout, even if a linked slot has gone."""
+    dotgit = repo / ".git"
+    if not dotgit.is_file():
+        return repo if dotgit.is_dir() else None
+    gitdir = git_folder(repo)
+    if gitdir is None:
+        return None
     parts = gitdir.parts
     # A submodule's Git directory can be under the slot, in modules/<name>.
     if len(parts) > 3 and parts[-3:-1] == (".git", "worktrees"):
@@ -330,7 +341,7 @@ def _is_container_excluded(path: Path) -> bool:
 
 def canonical_workspace(root: Path) -> Path:
     """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
-    return _canonical_workspace(root, _repo_owner, _child_git_repos)
+    return _canonical_workspace(root, repo_owner, _child_git_repos)
 
 
 def _canonical_workspace(
@@ -411,7 +422,7 @@ def resolve_workspace(
     cfg = paths.resolve() if config is None else config
     # The board walk and parent inference can visit the same siblings. A later
     # hook must see a checkout added, removed or moved since this call.
-    owner = cache(_repo_owner)
+    owner = cache(repo_owner)
     children = cache(_child_git_repos)
     # 1. If an enrolled Harness team workspace exists on this path or an ancestor, anchor there.
     #    Check enrolled team IDs once via a single listdir so we never stat /tmp or / children!
@@ -461,21 +472,84 @@ def resolve_workspace(
     return base
 
 
-def _child_git_repos(root: Path) -> list[Path]:
-    repos: list[Path] = []
+_LOOK: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("look", default=None)
+
+
+@contextmanager
+def one_look() -> Generator[None]:
+    """In here a folder is listed once, whoever asks for it. Only for what asks: a folder that comes or goes in between is
+    not seen."""
+    token = _LOOK.set({}) if _LOOK.get() is None else None
     try:
-        entries = sorted(root.iterdir(), key=lambda p: p.name)
-    except OSError:
-        return repos
-    for entry in entries:
-        if entry.name.startswith(".") or entry.name in _SKIP_DIRS:
-            continue
+        yield
+    finally:
+        if token:
+            _LOOK.reset(token)
+
+
+def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
+    seen = _LOOK.get()
+    if seen is None:
+        return ask()
+    if (what, where) not in seen:
         try:
-            if entry.is_dir() and not entry.is_symlink() and (entry / ".git").exists():
-                repos.append(entry)
-        except OSError:
-            continue
-    return repos
+            seen[what, where] = ask(), None
+        except OSError as exc:
+            seen[what, where] = None, exc
+    answer, error = seen[what, where]
+    if error:
+        raise error.with_traceback(None)
+    return answer
+
+
+def folders_in(where: Path) -> list[os.DirEntry[str]]:
+    """The folders in a folder by name, without links. One that nobody can say it of counts as a folder."""
+
+    def ask() -> list[os.DirEntry[str]]:
+        with os.scandir(where) as inside:
+            return sorted(filter(_is_folder, inside), key=lambda entry: entry.name)
+
+    return _once("folders", where, ask)
+
+
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return True
+
+
+def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
+    """The folders in a folder that have a ``.git``, whatever it is, and those of which nobody can say it, with the error."""
+
+    def ask() -> list[tuple[os.DirEntry[str], OSError | None]]:
+        found: list[tuple[os.DirEntry[str], OSError | None]] = []
+        for entry in folders_in(where):
+            if not entry.name.startswith("."):
+                try:
+                    os.lstat(f"{entry.path}/.git")
+                    found.append((entry, None))
+                except FileNotFoundError, NotADirectoryError:
+                    continue
+                except OSError as exc:
+                    found.append((entry, OSError(exc.errno, exc.strerror, entry.path)))
+        return found
+
+    return _once("repositories", where, ask)
+
+
+def _child_git_repos(root: Path) -> list[Path]:
+    try:
+        found = git_children(root)
+    except OSError:
+        return []
+    return [
+        Path(entry)
+        for entry, error in found
+        if not error
+        and entry.name not in _SKIP_DIRS
+        and os.path.exists(f"{entry.path}/.git")
+    ]
 
 
 def discover_repos(workspace: Path) -> list[Path]:
@@ -1046,6 +1120,9 @@ def git_repo_status(
     repo: Path, workspace: Path, *, directories: bool = False
 ) -> RepoStatus:
     """Capture branch, worktree flag, and dirty paths for one repo."""
+    # Hooks load this module on every call. This part of it is not needed for most.
+    from harness_core.leak.repository import offline
+
     ws = workspace.resolve()
     rp = repo.resolve()
     is_wt = (rp / ".git").is_file()
@@ -1069,6 +1146,7 @@ def git_repo_status(
             ],
             capture_output=True,
             timeout=5,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -1496,6 +1574,7 @@ def snapshot(
         else []
     )
     from harness_core import locks as locks_mod
+    from harness_core import migration_view
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
@@ -1572,6 +1651,10 @@ def snapshot(
         "collisions": collisions,
         "locks": active_locks,
         "migrations": active_migrations,
+        # At the start of a session the text of the first turn brings them.
+        "migration_lines": []
+        if advisory
+        else migration_view.brief(config.state, ws, owner_ids(self_thread or "")),
         "alembic_warnings": alembic_warnings,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1658,7 +1741,9 @@ def format_radar_text(data: dict[str, Any]) -> str:
         ]
         lines.append("Locks: " + ", ".join(bits))
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
-    if active_migs:
+    if (seen := data.get("migration_lines")) is not None:
+        lines.extend(seen)
+    elif active_migs:
         bits = [
             f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
             for m in active_migs[:5]
@@ -1767,6 +1852,8 @@ def build_brief(
     from harness_core.errors import render
 
     reminders: list[str] = []
+    if work_summary:
+        reminders.extend(work_summary.get("waiting_tickets", []))
     if data.get("team_error"):
         reminders.append("Team board open count unavailable.")
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
@@ -1871,7 +1958,9 @@ def build_brief(
             for lk in active_locks[:3]
         )
         lines.append(f"Active locks: {lk_str}.")
-    if active_migs:
+    if (seen := data.get("migration_lines")) is not None:
+        lines.extend(seen)
+    elif active_migs:
         mg_str = ", ".join(
             f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
             for m in active_migs[:3]
@@ -1919,7 +2008,7 @@ def build_brief(
             f"{contract_pointer['unresolved_count']}/{contract_pointer['required_count']} required criteria unresolved, "
             f"{contract_pointer['reference_count']} approved ref(s). Run `harness work context`."
         )
-    if work_summary:
+    if work_summary and work_summary.get("active_count"):
         unsync = (
             f", {work_summary['unsynced']} pending sync"
             if work_summary.get("unsynced")
@@ -2316,6 +2405,8 @@ def build_review_packet(
     context: dict[str, Any] | None = None,
 ) -> str:
     """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access."""
+    from harness_core.leak.repository import offline
+
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
     repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -2343,10 +2434,14 @@ def build_review_packet(
             break
         try:
             proc = subprocess.run(
-                ["git", "-C", str(repo), "diff", "HEAD", "--", *rpaths],
+                [
+                    *("git", "-C", str(repo), "diff", "--ignore-submodules=none"),
+                    *("HEAD", "--", *rpaths),
+                ],
                 capture_output=True,
                 text=True,
                 timeout=10,
+                env=offline(),
                 check=False,
             )
             text = proc.stdout or ""

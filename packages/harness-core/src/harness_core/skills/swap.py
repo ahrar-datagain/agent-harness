@@ -3,11 +3,8 @@
 import ctypes
 import errno
 import os
-import stat
 import sys
 import tempfile
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -44,45 +41,11 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
         raise OSError(ctypes.get_errno(), "rename")
 
 
-@contextmanager
-def _movable(parent: int, name: str) -> Generator[None]:
-    """Let the system move a folder that its owner may not write in, and leave its permissions as they were.
-
-    A folder that goes from one folder to another has its own entry for the
-    one above it rewritten, and the system asks for the write permission for
-    that. A skill copied by hand out of a closed bundle has none.
-    """
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        yield
-        return
-    if (
-        not stat.S_ISDIR(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or info.st_mode & stat.S_IWUSR
-    ):
-        yield
-        return
-    fd = os.open(name, tree.DIR, dir_fd=parent)
-    mode = stat.S_IMODE(info.st_mode)
-    try:
-        os.fchmod(fd, mode | stat.S_IWUSR)
-        yield
-    finally:
-        os.fchmod(fd, mode)
-        os.close(fd)
-
-
 def move_at(
     src: int, name: str, dst: int, target: str, *, exchange: bool = False
 ) -> None:
     """Keep both directories pinned through the rename and durability barriers."""
-    if os.path.sameopenfile(src, dst):
-        _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
-    else:
-        with _movable(src, name), _movable(dst, target):
-            _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
+    _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
     os.fsync(dst)
     os.fsync(src)
 
@@ -90,6 +53,15 @@ def move_at(
 def _move(stage: Path, destination: Path, *, exchange: bool) -> None:
     with tree.directory(stage.parent) as src, tree.directory(destination.parent) as dst:
         move_at(src, stage.name, dst, destination.name, exchange=exchange)
+
+
+def closed(path: Path) -> bool:
+    """True for a folder without write permission. The system moves such a folder into no other one.
+
+    Its permissions are its owner's to change. A step that changed them for a
+    moment could stop before it had put them back.
+    """
+    return not path.is_symlink() and path.is_dir() and not os.access(path, os.W_OK)
 
 
 def exchange_back(stage: Path, dest: Path) -> None:

@@ -66,8 +66,6 @@ class Links:
     found: bundle.Reference | None = None
     store: bundle.Store | None = None
     retired: list[str] = field(default_factory=list[str])
-    # Placements in a move that is not closed, and since when the oldest.
-    open: tuple[int, float | None] = (0, None)
     # True where this repair took the write permission from the release's bundle.
     shut: bool = False
 
@@ -87,7 +85,7 @@ class Links:
             if report.found.manifest is None:
                 raise HarnessError(report.found.reason or "skill_source_invalid")
             names, rows, notes = report.names, report.rows, report.notes
-            self.open, self.shut = report.open, report.found.closed
+            self.shut = report.found.closed
             self.retired = [
                 f"{self.homes[home].provider} / {self.scanner.display(name)}"
                 for home, name in report.retired
@@ -152,6 +150,11 @@ def first_problem(
             # The validation finding still holds if the old inventory can't be decoded.
             pass
     return authoring.message(problem, scanner)
+
+
+def _scanner() -> Scanner:
+    """What hides private names, where no checkout was validated with it."""
+    return Scanner(authoring.rules(argparse.Namespace(action="install"), quiet=True)[0])
 
 
 def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] | None:
@@ -231,7 +234,7 @@ def link_check(
     release: bool = False,
 ) -> Check:
     """``release``: the row is judged against the installed release, not a checkout."""
-    if note is not None and (row.state != "ok" or note.always):
+    if note is not None and row.state != "ok":
         whose = "fix" if note.repair else "you"
         return Check("skills", "skills.link", whose, f"{label}  {note.what}", note.fix)
     retry = RELEASE_RETRY if release else RETRY
@@ -546,6 +549,7 @@ def line_versions_check() -> Check | None:
     )
 
 
+@workspace_policy.only_shows()
 def reviewer_check(workspace: Path) -> Check:
     """Show the actual configured targets without echoing arbitrary provider options."""
     from harness_core import consult
@@ -658,6 +662,7 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
     )
 
 
+@workspace_policy.only_shows()
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
     try:
@@ -1115,6 +1120,9 @@ def inspect(
     # The machine decides where skills come from. A managed one never uses a checkout.
     found, store = bundle.source(config)
     managed = found.state != "unmanaged"
+    scanner = verified[1] if verified is not None else None
+    # Places with a line of their own, which a repair settles.
+    covered: set[Path | None] = set()
     if managed and found.manifest is None:
         refusal = authoring.release_blocked(found)
         result.checks.append(
@@ -1142,13 +1150,7 @@ def inspect(
         )
     else:
         if managed and found.manifest is not None:
-            scanner = (
-                verified[1]
-                if verified is not None
-                else Scanner(
-                    authoring.rules(argparse.Namespace(action="install"), quiet=True)[0]
-                )
-            )
+            scanner = scanner or _scanner()
             result.links = Links(
                 root,
                 found.manifest,
@@ -1164,7 +1166,6 @@ def inspect(
                 root, verified[0], homes, config.skills_dir, verified[1]
             )
         links = result.links
-        first = len(result.checks)
         try:
             for path, label, row, note in links.rows(repair=False):
                 item = link_check(
@@ -1193,28 +1194,18 @@ def inspect(
                         message=item.message
                         + " This link points into the checkout. Saved edits are immediately live.",
                     )
+                if item.state != "ok":
+                    covered.add(path.parent.resolve() / path.name)
                 result.checks.append(item)
-            if links.open[0]:
-                # Above the placements it counts, so an open move is not overlooked.
-                result.checks.insert(
-                    first,
-                    Check(
-                        "skills",
-                        "skills.move_open",
-                        "you",
-                        authoring.open_words(*links.open, "skill placement") + ".",
-                        f"Close with {authoring.MOVE} --close or go back with {authoring.MOVE} --undo. "
-                        + authoring.WHERE,
-                    ),
-                )
             for label in links.retired:
+                note = authoring.RETIRED
                 result.checks.append(
                     Check(
                         "skills",
                         "skills.retired",
                         "you",
-                        f"{label} is no longer part of the installed release.",
-                        authoring.RETIRED,
+                        f"{label}  {note.what}",
+                        note.fix,
                     )
                 )
         except OSError, HarnessError:
@@ -1228,6 +1219,28 @@ def inspect(
                     "Run uv run harness skills install --dry-run to check the folders.",
                 )
             )
+    # Whatever the machine has or lacks: what is kept is somebody's.
+    everywhere = skill_homes(result.agents, absent=True)
+    try:
+        display = (scanner or _scanner()).display
+    except OSError, HarnessError:
+        result.failed = True
+        result.checks.append(
+            Check(
+                "skills",
+                "skills.kept",
+                "unknown",
+                "What is kept was not looked at, because the list of private names cannot be read.",
+                "Run harness skills inventory --kept. It says what is wrong with that list.",
+            )
+        )
+    else:
+        result.checks.extend(
+            Check("skills", "skills.kept", "you", item.what, item.fix)
+            for item in authoring.kept_issues(
+                authoring.kept_now(everywhere), everywhere, display, covered
+            )
+        )
     result.checks.append(t3_check())
     bridge = t3_sync.doctor_check(config)
     if bridge is not None:
@@ -1340,10 +1353,20 @@ def run(command: str, argv: Sequence[str]) -> int:
             return 2
     changes: list[str] = []
     policy_check: Check | None = None
+    doubt: workspace_policy.InDoubt | None = None
     if command == "doctor":
         try:
             warning = workspace_policy.validate(workspace_path or Path.cwd())
-            if warning:
+            if folder := workspace_policy.doubt(workspace_path or Path.cwd()):
+                doubt = workspace_policy.InDoubt(folder)
+                policy_check = Check(
+                    "agents",
+                    "workspace.policy_in_doubt",
+                    "you",
+                    doubt.said,
+                    f"Look at {doubt.name}.",
+                )
+            elif warning:
                 unknown = warning.startswith("workspace_policy_unknown_table")
                 policy_check = Check(
                     "agents",
@@ -1433,7 +1456,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.extend(runtime_checks)
         changes.extend(runtime_changes)
-    if workspace_path is not None and (not policy_check or policy_check.note):
+    if workspace_path is not None and (not policy_check or policy_check.note or doubt):
         if fix_mode:
             gc_rep = gc.cleanup_worktrees_and_branches(
                 workspace_path, config=cfg, apply=True
@@ -1461,7 +1484,12 @@ def run(command: str, argv: Sequence[str]) -> int:
                         shlex.join(["ls", "-la", "--", folder]),
                     )
                 )
-        result.checks.extend(workspace_checks(workspace_path, cfg))
+        # The doubt has its own line already.
+        result.checks.extend(
+            item
+            for item in workspace_checks(workspace_path, cfg)
+            if not doubt or doubt.said.removesuffix(".") not in item.message
+        )
         if command == "doctor":
             result.checks.append(session_budget_check(workspace_path, cfg))
     status = result.status()
