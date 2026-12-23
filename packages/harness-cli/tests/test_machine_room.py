@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -161,6 +162,7 @@ def test_every_ending_has_a_code_and_a_line(
     Seen(monkeypatch, done)
     report = home / "report.json"
     argv = ["run", "--limit", "9s", "--report", str(report), "--", "x"]
+    before = datetime.now(UTC).replace(microsecond=0)
     assert harness_cli.main(argv) == code
     out, err = capsys.readouterr()
     lines = err.splitlines()
@@ -174,10 +176,33 @@ def test_every_ending_has_a_code_and_a_line(
     more = "nobody has seen the end" in said and code == 70
     assert len(lines) == 3 + bool(said) + more and said in lines[3 if more else -1]
     row = json.loads(report.read_text())
+    begun, over = (
+        datetime.fromisoformat(row.pop(f"{k}_at")) for k in ("started", "finished")
+    )
+    assert row.pop("schema") == 1 and begun.utcoffset() == timedelta(0)
+    assert before <= begun <= over <= datetime.now(UTC)
     if isinstance(done, HarnessError):
         assert row == {"outcome": "refused", "reason": "room_too_large"}
     else:
         assert row == done.to_dict() | {"proof": "exit_code"}
+
+
+def test_a_report_begins_with_the_question_and_ends_with_the_answer(
+    monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    times = ["asked"]
+    monkeypatch.setattr("harness_cli.room._now", lambda: times[-1])
+    seen = Seen(monkeypatch, Outcome("finished", 0, ended=True))
+
+    def later(_: object, asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+        times.append("answered")
+        return seen.run(asked, stop=stop, tell=tell)
+
+    monkeypatch.setattr(room.Room, "run", later)
+    argv = ["run", "--limit", "9s", "--report", str(home / "r"), "--", "x"]
+    assert harness_cli.main(argv) == 0
+    row = json.loads((home / "r").read_text())
+    assert (row["started_at"], row["finished_at"]) == ("asked", "answered")
 
 
 def test_only_a_part_that_was_not_started_can_be_one_that_was_not_tried() -> None:

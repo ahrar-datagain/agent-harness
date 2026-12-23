@@ -64,6 +64,10 @@ gate reads `outcome` in `--report`. Nothing is repeated on its own.
 was counted here. `exit_code`: only the command's own number, which is all there
 is without `--tests`. A gate that wants tests to have passed asks for `tests`.
 
+Every report has a `schema`, now 1, and two times in UTC by the clock of the
+machine that asked: `started_at`, when `harness run` was called, and
+`finished_at`, when it had the answer. The wait for room is between them.
+
 The report keeps three more facts apart from how the command ended. Each is
 true only if somebody saw it.
 
@@ -202,7 +206,16 @@ Files that it writes there do not.
 if every test found has a name of its own and exactly one result, and the command
 left the content as it was. Otherwise the outcome is `incomplete`. A test that
 failed makes it exit 1, also when the command itself returned 0. `--report` has
-the counts, the names that did not pass, and a digest of all names and results.
+the counts, the names of the failed and of the skipped tests, and a digest of all
+names and results. An expected failure counts as skipped.
+
+- **The report does not know which tests you need.** Whoever does compares
+  `skipped_names` with their own list. It also cannot say that a run was the whole
+  suite: what `-k` or a path leaves out was never found. So compare `command` too.
+- **`runtimes`** has the versions of `python`, `node` and `uv` that a test finds
+  there under these names, also where the command brings its own. `none`: there is
+  no such program. `unknown`: it gave no version. More than one: the parts of a set
+  did not find the same. Without `--tests` nobody looks, so it is not there.
 
 A run spread over several processes by `pytest-xdist` always ends as
 `incomplete`: its main process sees the results, but not which tests were found.

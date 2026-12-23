@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -31,14 +32,16 @@ def test_many(n): pass
 """
 
 
-def run(folder: Path, *argv: str, **files: str) -> tuple[int, dict[str, Any]]:
+def run(
+    folder: Path, *argv: str, path: str = os.environ["PATH"], **files: str
+) -> tuple[int, dict[str, Any]]:
     for name, text in files.items():
         (folder / f"{name}.py").write_text(text)
     (folder / "pytest.ini").write_text("[pytest]\n")
     out = folder / "results"
     out.unlink(missing_ok=True)
     env = {
-        "PATH": os.environ["PATH"],
+        "PATH": path,
         "PYTHONPATH": str(PLUGINS),
         "PYTEST_ADDOPTS": "-p harness_results",
         "HARNESS_RESULTS": str(out),
@@ -58,10 +61,28 @@ def test_every_kind_of_end_is_counted_once(tmp_path: Path) -> None:
         "test_a.py::test_no_setup",
         "test_a.py::test_no_teardown",
     ]
+    assert seen["skipped_names"] == ["test_a.py::test_known", "test_a.py::test_skipped"]
     _, again = run(tmp_path, "test_a.py::test_many", "test_a.py")
     assert again["names"] == seen["names"] and again["results"] == seen["results"]
     _, fewer = run(tmp_path, "-k", "many")
     assert fewer["tests"] == 2 and fewer["names"] != seen["names"]
+
+
+def test_the_versions_are_those_that_a_test_finds(tmp_path: Path) -> None:
+    own = tmp_path / "bin"
+    own.mkdir()
+    (own / "node").write_text("#!/bin/sh\necho v22.1.0-rc.1\n")
+    (own / "node").chmod(0o755)
+    suite = "def test_1(): pass\n"
+    _, seen = run(tmp_path, path=str(own), test_a=suite)
+    here = [platform.python_version()]
+    assert seen["runtimes"] == {"python": here, "node": ["22.1.0-rc.1"], "uv": ["none"]}
+    for said in ("echo v22.1.0; exit 1", "echo what", "kill $$"):
+        (own / "node").write_text(f"#!/bin/sh\n{said}\n")
+        code, seen = run(tmp_path, path=str(own))
+        assert (code, seen["wrong"], seen["runtimes"]["node"]) == (0, [], ["unknown"])
+    rows = [["with", "node 22.1.0"], ["with", "node 24.0.0"], ["with", "node 22.1.0"]]
+    assert results.judge(rows)["runtimes"] == {"node": ["22.1.0", "24.0.0"]}
 
 
 def test_a_run_that_breaks_off_is_noticed_though_pytest_returns_nought(

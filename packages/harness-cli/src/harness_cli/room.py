@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -180,8 +181,13 @@ def _say(text: str) -> None:
     print(f"harness run: {text}", file=sys.stderr, flush=True)
 
 
-def _report(path: Path | None, row: dict[str, Any]) -> None:
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _report(path: Path | None, since: str, row: dict[str, Any]) -> None:
     if path is not None:
+        row = {"schema": 1, "started_at": since, "finished_at": _now(), **row}
         try:
             files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
         except (HarnessError, OSError) as error:
@@ -209,7 +215,7 @@ def run(argv: Sequence[str]) -> int:
             args.report.touch(mode=0o600, exist_ok=False)
         except OSError as error:
             parser.error(f"--report needs a new file ({type(error).__name__})")
-    stop, size = Stop(), Size(args.cores, args.memory, args.disk)
+    since, stop, size = _now(), Stop(), Size(args.cores, args.memory, args.disk)
 
     def cancel(_number: int, _frame: FrameType | None) -> None:
         stop.by_signal()
@@ -241,7 +247,7 @@ def run(argv: Sequence[str]) -> int:
             ask = Ask(work, here, size, args.purpose, args.wait, args.label)
             done = room.Room(paths.resolve()).run(ask, stop=stop, tell=tell)
     except HarnessError as error:
-        _report(args.report, {"outcome": "refused", "reason": error.code})
+        _report(args.report, since, {"outcome": "refused", "reason": error.code})
         roots = None
         if args.on is not None:
             with suppress(HarnessError):
@@ -256,7 +262,7 @@ def run(argv: Sequence[str]) -> int:
         for number, handler in before.items():
             signal.signal(number, handler)
     proof = "tests" if args.tests else "exit_code"
-    _report(args.report, done.to_dict() | more | {"proof": proof})
+    _report(args.report, since, done.to_dict() | more | {"proof": proof})
     if args.on is not None and not args.tests and done.outcome == "finished":
         _say("only its exit code says how it went. No result was checked")
     return _finish(done)

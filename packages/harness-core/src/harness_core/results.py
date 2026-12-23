@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 ENDS = ("passed", "skipped", "failed")
-_KNOWN = ("found", "not collected", *ENDS, "over")
+_KNOWN = ("with", "found", "not collected", *ENDS, "over")
 
 
 def read(text: str) -> list[list[str]]:
@@ -49,12 +49,20 @@ def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
     if not whole(rows):
         wrong.append(("broke off", ""))
     results = sorted([*row] for row in rows if row[0] in ENDS)
+    # More than one version of a program, if the parts of a set have found different ones.
+    versions: dict[str, set[str]] = {}
+    for program, _, version in (
+        name.partition(" ") for said, name in rows if said == "with"
+    ):
+        versions.setdefault(program, set()).add(version)
     return {
         "tests": len(found),
         **{end: sum(row[0] == end for row in results) for end in ENDS},
         "names": _digest(sorted(found)),
         "results": _digest(results),
         "not_passed": [name for end, name in results if end == "failed"],
+        "skipped_names": [name for end, name in results if end == "skipped"],
+        "runtimes": {program: sorted(those) for program, those in versions.items()},
         "wrong": sorted(wrong),
     }
 

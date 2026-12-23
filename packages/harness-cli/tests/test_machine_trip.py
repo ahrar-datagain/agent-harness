@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -128,6 +129,7 @@ def test_a_test_run_on_another_machine(
     assert row["tree"] == git(repo, "rev-parse", "HEAD^{tree}")
     assert (row["machine"], row["command"]) == ("big", command)
     assert row["tests"]["not_passed"] == ["test_a.py::test_2"]
+    assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
     assert not [*(base / "there/ours").glob("trip-*")]
     asked = (base / "asked").read_text()
     for option in ("BatchMode=yes", "ForwardAgent=no", "ClearAllForwardings=yes"):
@@ -241,6 +243,7 @@ def test_a_set_in_parts_on_this_machine(
     row = json.loads(report.read_text())
     assert (row["outcome"], row["exit_code"], row["machine"]) == ("finished", 1, "here")
     assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
+    assert row["tests"]["runtimes"]["python"] == [platform.python_version()]
     assert not (base / "asked").exists()
     assert not [*(base / "home/.local/state/agent-harness/trips").glob("trip-*")]
     ask.remove("--tests")
