@@ -2038,6 +2038,37 @@ def test_a_commit_that_was_taken_back_leaves_its_branch_without_a_command(
     assert "Still here" in said and "removes it" not in said and "&&" not in said
 
 
+@pytest.mark.parametrize(
+    "takes", [False, True], ids=["straight", "takes over the root"]
+)
+@pytest.mark.parametrize("at_once", [False, True], ids=["one by one", "at once"])
+def test_a_commit_that_undid_another_one_counts_when_it_is_taken_back(
+    cfg: paths.HarnessPaths, root: Path, at_once: bool, takes: bool
+) -> None:
+    """The two leave nothing to see in the whole, so the whole alone cannot tell."""
+    text = "\n".join(str(n) for n in range(30))
+    commit(root, "w", text, at="2026-12-02T00:00:00+00:00")
+    git(task(root), "merge", "-q", "--ff-only", "main")
+    commit(task(root), "w", text + "\ndebug")
+    commit(root, "c", "local", at="2026-12-03T00:00:00+00:00")
+    if not at_once:
+        assert lands(cfg, root, cleanup=False)["applied"]
+    if takes:
+        git(task(root), "merge", "-q", "--no-edit", "main")
+    commit(task(root), "w", text)
+    assert lands(cfg, root, cleanup=False)["applied"]
+    landed = git(root, "rev-parse", "HEAD")
+    # The root goes on at a place that the branch, at most, has from there.
+    commit(root, "c", "of the root")
+    (row,) = listed(cfg, root)
+    assert row["command"], row
+    git(root, "revert", "--no-edit", landed)
+    assert "debug" in (root / "w").read_text()
+    (row,) = listed(cfg, root)
+    assert not row["command"]
+    assert row["why"].startswith("The root does not have all of it any more"), row
+
+
 def test_what_the_line_had_first_is_not_the_branchs_own(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:

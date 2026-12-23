@@ -175,7 +175,9 @@ def _lost(
     A later commit can take a change back without saying so. So Git is asked what it would
     change to bring in once more all that the branch has of its own, however it came to the
     root. Where that changes nothing, all of it is there. Nothing less is enough: a landing
-    says only what it brought itself. `sources` has the tip of each branch and its moves.
+    says only what it brought itself. The same is asked from each commit of its own on,
+    because one that undoes an earlier one leaves nothing to see in the whole. `sources`
+    has the tip of each branch and its moves.
     """
     said = {
         name: "Git's logs do not say any more where the root stood when it was made, so"
@@ -198,10 +200,12 @@ def _lost(
     # With the first one itself: it can be what an older version landed.
     raw = parity.read(
         root,
-        *("rev-list", "--parents", "--stdin"),
+        *("rev-list", "--parents", "--topo-order", "--stdin"),
         data=lines([*sorted(starts), head, "--not", first + "^@"]),
     )
-    parents = {c: above for c, *above in map(str.split, raw.decode().splitlines())}
+    parents: dict[str, list[str]] = {}
+    for commit, *above in map(str.split, raw.decode("ascii").splitlines()):
+        parents[commit] = above
     known: dict[str, set[str]] = {}
 
     def add(start: str, found: set[str]) -> set[str]:
@@ -240,37 +244,63 @@ def _lost(
             said[name] = _OLDER
             continue
         own &= reach(tip)
-        below = {above for commit in own for above in parents[commit]} - own
-        # From each of these the branch goes on with all that is its own.
-        merges[name] = [
-            merge_preview.Merge(head, tip, (b,))
-            for b in sorted(below)
-            if own.isdisjoint(reach(b))
-        ]
-        if not merges[name]:
+        starts_at = _starts(own, tip, parents)
+        if not all(starts_at):
             said[name] = _UNSAID
+            continue
+        merges[name] = [merge_preview.Merge(head, tip, at) for at in starts_at]
     asks = sorted({way for ways in merges.values() for way in ways})
     # This runs no program that the repository names, and writes nothing into it.
     left = dict(zip(asks, merge_preview.compare(root, asks, workspace), strict=True))
     for name, ways in merges.items():
-        if not ways:
-            continue
-        if any(left[way].tree == trees[head] for way in ways):
+        found = [left[way] for way in ways]
+        if all(x.tree == trees[head] for x in found):
             said[name] = ""
-        elif error := next((left[way].error for way in ways if left[way].error), ""):
+        elif error := next((x.error for x in found if x.error), ""):
             said[name] = _UNASKED.get(error, _UNSAID)
-        elif all(left[way].conflicts for way in ways):
-            clash = min((left[way].conflicts for way in ways), key=len)
-            said[name] = (
-                f"The root has changed the same places in {named(sorted(clash))} since,"
-                " so nobody can tell from here whether it still has all of it."
-            )
-        else:
+        elif any(x.tree not in ("", trees[head]) for x in found):
             said[name] = (
                 "The root does not have all of it any more: a later commit took back or"
                 " moved a part of it."
             )
+        elif any(x.base_conflict for x in found):
+            said[name] = _UNSAID
+        else:
+            clash = next(x.conflicts for x in found if x.conflicts)
+            said[name] = (
+                f"The root has changed the same places in {named(sorted(clash))} since,"
+                " so nobody can tell from here whether it still has all of it."
+            )
     return said
+
+
+def _starts(
+    own: set[str], tip: str, parents: dict[str, list[str]]
+) -> list[tuple[str, ...]]:
+    """Where the branch began, and each of its own commits before the tip, as merge bases.
+
+    Each comes with what the branch took over from others, as far as that holds nothing of
+    its own that came later. So from there to the tip only its own changes are left. The
+    commits of `parents` are in Git's order, a commit before its parents.
+    """
+    below = {above for commit in own for above in parents[commit]} - own
+    bit = {commit: 1 << n for n, commit in enumerate([*own, *below])}
+    mine = (1 << len(own)) - 1
+    holds = dict(bit)
+    for commit, above in reversed(parents.items()):
+        has = holds.get(commit, 0)
+        for one in above:
+            has |= holds.get(one, 0)
+        if has:
+            holds[commit] = has
+    found: list[tuple[str, ...]] = []
+    for point in ["", *sorted(own - {tip})]:
+        inside = holds[point] if point else 0
+        at = [b for b in below if not holds[b] & mine & ~inside]
+        at += [point] if point else []
+        top = [c for c in at if not any(holds[o] & bit[c] for o in at if o != c)]
+        found.append(tuple(sorted(top)))
+    return found
 
 
 def _in_checkout(
