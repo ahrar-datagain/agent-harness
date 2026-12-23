@@ -202,7 +202,7 @@ def test_copying_advice_never_selects_someone_elses_path(
     subprocess.run(
         ["/bin/sh", "-c", command],
         cwd=tmp_path,
-        env={"PATH": str(tmp_path)},
+        env={"PATH": str(tmp_path), "HOME": str(tmp_path)},
         capture_output=True,
         timeout=5,
     )

@@ -3,10 +3,11 @@ test reaches the state of the machine it runs on, or a ticket program that is no
 
 import itertools
 import os
+import pwd
 import shutil
 import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 
 # The guard below calls these by their own names, and nothing that looks them up in `os` again, as
 # `os.path.realpath` does. A test that replaces one of them there, to count or to break the calls of
@@ -15,6 +16,7 @@ from os import PathLike, fspath, getcwd, lstat, readlink
 from os.path import normpath
 from pathlib import Path
 from stat import S_ISDIR, S_ISLNK
+from typing import cast
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -28,34 +30,44 @@ CACHES = {
 }
 
 
-def _folders(variable: str, default: str) -> tuple[Path, ...]:
-    """The usual folder, and the one that the shell of this run names instead."""
-    named = os.environ.get(variable)
-    return (HOME / default, *([Path(named)] if named else []))
+# Where a program finds itself that was started without `HOME`.
+_NO_HOME = pwd.getpwuid(os.geteuid()).pw_dir
+_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache")
+# Each variable that names a folder, the usual one below the home, and what in it is real.
+_PLACES = (
+    ("XDG_STATE_HOME", ".local/state", ("agent-harness",)),
+    ("XDG_CONFIG_HOME", ".config", ("agent-harness",)),
+    ("XDG_DATA_HOME", ".local/share", ("agent-harness",)),
+    ("T3CODE_HOME", ".t3", ("userdata", "caches")),
+)
 
 
-_CACHE = _folders("XDG_CACHE_HOME", ".cache")[-1]
-_STATE = [
-    *(
-        folder / "agent-harness"
-        for folder in _folders("XDG_STATE_HOME", ".local/state")
-    ),
-    *(folder / "agent-harness" for folder in _folders("XDG_CONFIG_HOME", ".config")),
-    *(folder / "agent-harness" for folder in _folders("XDG_DATA_HOME", ".local/share")),
-    *(
-        home / part
-        for home in _folders("T3CODE_HOME", ".t3")
-        for part in ("userdata", "caches")
-    ),
-]
-# As written and with every link followed, so that neither way in is missed.
+def _state(home: object, env: Mapping[str, str]) -> list[str]:
+    """What the harness and T3 use as theirs in this environment."""
+    return [
+        f"{env.get(variable) or f'{home}/{usual}'}/{part}"
+        for variable, usual, parts in _PLACES
+        for part in parts
+    ]
+
+
+# The usual folders of both homes, and those that the shell of this run names instead. As written and
+# with every link followed, so that neither way in is missed.
 MACHINE = tuple(
     {
         f(folder) + os.sep
-        for folder in _STATE
+        for folder in (
+            *_state(HOME, {}),
+            *_state(_NO_HOME, {}),
+            *_state(HOME, os.environ),
+        )
         for f in (os.path.abspath, os.path.realpath)
     }
 )
+# A program that a test starts is not watched, so what counts is what it is given. Its name, and its environment.
+_STARTED = {"subprocess.Popen": (0, 3), "os.posix_spawn": (0, 2), "os.exec": (0, 2)}
+# These only speak to the manager of services, and that gives a service the real home whatever a test has set.
+_TO_THE_MANAGER = ("systemctl", "systemd-run")
 # Which arguments are paths, each with the argument that holds the folder it is relative to.
 # `open` does not tell that folder, so a file opened below an open folder is not seen.
 _WATCHED: dict[str, tuple[tuple[int, int | None], ...]] = {
@@ -83,13 +95,19 @@ _reached: list[str] = []
 _folders_seen: dict[str, str] = {}
 
 
-def _path(value: object, folder: object) -> str:
-    """The absolute path that a call names, as it is written, or nothing if it names none."""
+def _text(value: object) -> str:
+    """A name or a path as text, or nothing if it is neither."""
     if isinstance(value, PathLike):
         value = fspath(value)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
     if isinstance(value, bytes):
         value = value.decode(*_ENCODING)
-    if not isinstance(value, str) or not value:
+    return value if isinstance(value, str) else ""
+
+
+def _path(value: object, folder: object) -> str:
+    """The absolute path that a call names, as it is written, or nothing if it names none."""
+    value = _text(value)
+    if not value:
         return ""
     if value.startswith("file:"):
         value = unquote(urlsplit(value).path)
@@ -135,8 +153,28 @@ def _leads_to(path: str, left: list[None]) -> str:
     return real
 
 
+def _refuse(name: str, how: str = "") -> None:
+    # As it is written too: a link on the way may lead out of the folder again.
+    for path in (normpath(name), _leads_to(name, [None] * 40)):
+        if f"{path}/".startswith(MACHINE):
+            _reached.append(path + how)
+            raise PermissionError(f"a test reached for {path}{how}")
+
+
 def _keep_out(event: str, args: tuple[object, ...]) -> None:
     """Refuse before the call, so that even a test that does this leaves no trace."""
+    if event in _STARTED:
+        program, env = (args[at] for at in _STARTED[event])
+        name = _text(program).rpartition("/")[2]
+        pairs = cast(Mapping[object, object], os.environ if env is None else env)
+        given = {_text(key): _text(value) for key, value in pairs.items()}
+        home = given.get("HOME")
+        # Git asks `HOME` alone. Without it, it finds no home at all.
+        if name in _TO_THE_MANAGER or (name == "git" and not home):
+            return
+        for path in _state(home or _NO_HOME, given):
+            _refuse(path, f" (through {name}, started without folders of its own)")
+        return
     watched = _WATCHED.get(event)
     if watched is None:
         return
@@ -144,13 +182,8 @@ def _keep_out(event: str, args: tuple[object, ...]) -> None:
         _folders_seen.clear()
     for at, base in watched:
         name = _path(args[at], args[base] if base is not None else None)
-        if not name:
-            continue
-        # As it is written too: a link on the way may lead out of the folder again.
-        for path in (normpath(name), _leads_to(name, [None] * 40)):
-            if f"{path}/".startswith(MACHINE):
-                _reached.append(path)
-                raise PermissionError(f"a test reached for {path}")
+        if name:
+            _refuse(name)
 
 
 def _fail_if_reached() -> None:
@@ -163,6 +196,18 @@ def _fail_if_reached() -> None:
         "Give the code under test a folder of the test's own.",
         pytrace=False,
     )
+
+
+_settings: dict[str, tuple[int, int] | None] = {}
+
+
+def _last_change(path: str) -> tuple[int, int] | None:
+    """When a file changed last, and its size. To ask for that is no reach for what is in it."""
+    try:
+        info = lstat(path)
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
 
 
 def _leave_the_home_of_this_machine(home: Path) -> None:
@@ -187,6 +232,9 @@ def pytest_configure(config: pytest.Config) -> None:
         home.cleanup()
 
     config.add_cleanup(restore)
+    folder = HOME / ".config/agent-harness"
+    for path in map(str, (folder, *folder.rglob("*"))):
+        _settings[path] = _last_change(path)
     _leave_the_home_of_this_machine(Path(home.name))
     sys.addaudithook(_keep_out)
     config.addinivalue_line(
@@ -243,6 +291,17 @@ def pytest_sessionfinish(session: pytest.Session) -> Generator[None]:
         except pytest.fail.Exception as exc:
             session.config.get_terminal_writer().line(f"\n{exc}", red=True)
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        # The net below all this, for what no test process sees, such as a service. Hardly anything else
+        # writes there, so a person looks, even if it was somebody else.
+        if changed := [
+            path for path, was in _settings.items() if _last_change(path) != was
+        ]:
+            session.config.get_terminal_writer().line(
+                f"\nChanged while these tests ran: {', '.join(changed)}. These are the settings of this "
+                "machine. Look now whether a test did it.",
+                red=True,
+            )
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 _count = itertools.count()
@@ -261,9 +320,13 @@ def no_state_of_this_machine(
     call is refused and the test fails with one line, also when the code under test hides
     the refusal. The same holds while the test files are imported and after the last test.
 
-    This finds mistakes. It is no wall: a process that a test starts is not watched, Python
-    does not tell when a file's status is read, and `open` does not tell which open folder a
-    name is relative to.
+    A program is refused too if a test starts it without `HOME`, or with one of these
+    folders: without `HOME` it finds the real home in the password database.
+
+    This finds mistakes. It is no wall: what a program does that a test has started is not
+    seen, Python does not tell when a file's status is read, and `open` does not tell which
+    open folder a name is relative to. If the harness's settings on this machine change
+    during a run, the run fails at its end.
     """
     home = tmp_path_factory.getbasetemp() / "homes" / str(next(_count))
     home.mkdir(parents=True)

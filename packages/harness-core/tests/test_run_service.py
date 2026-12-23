@@ -951,7 +951,7 @@ def supervisor(
     return subprocess.Popen(
         [sys.executable, "-I", str(worker), str(folder / f"{1:016x}")],
         stdin=given,
-        env={"NOTIFY_SOCKET": str(address)},
+        env={"NOTIFY_SOCKET": str(address), "HOME": str(folder)},
         start_new_session=True,
     )
 
@@ -1015,7 +1015,7 @@ def test_a_full_disk_is_noticed_before_anything_begins(tmp_path: Path) -> None:
         done = subprocess.run(
             [sys.executable, "-I", "-c", text, str(tmp_path / "full")],
             stdin=subprocess.DEVNULL,
-            env={"NOTIFY_SOCKET": str(tmp_path / "notify")},
+            env={"NOTIFY_SOCKET": str(tmp_path / "notify"), "HOME": str(tmp_path)},
             capture_output=True,
             timeout=20,
             check=False,

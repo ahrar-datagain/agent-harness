@@ -312,7 +312,7 @@ def _typed(shell: str, before: str, path: str) -> tuple[list[str], str]:
         pytest.skip(f"no {shell} on this machine")
     ran = subprocess.run(
         [shell, "-c", before + colophon_tickets.NAME_THE_PROGRAM + AFTERWARDS],
-        env={"PATH": path},
+        env={"PATH": path, "HOME": os.environ["HOME"]},
         capture_output=True,
         text=True,
         timeout=30,

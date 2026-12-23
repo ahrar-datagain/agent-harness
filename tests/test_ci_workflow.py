@@ -94,6 +94,7 @@ def test_failed_dependencies_cannot_make_a_required_name_green(
 ) -> None:
     env = {
         "PATH": str(tmp_path) + os.pathsep + os.defpath,
+        "HOME": str(tmp_path),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "PREPARE": state,
         "PARTS": state,

@@ -38,8 +38,12 @@ def test_root_depends_on_every_member() -> None:
 
 
 def test_root_sources_every_member_from_the_workspace() -> None:
-    sources = _read(ROOT / "pyproject.toml")["tool"]["uv"]["sources"]
-    assert sources == {name: {"workspace": True} for name in _members()}
+    root = _read(ROOT / "pyproject.toml")
+    sources = root["tool"]["uv"]["sources"]
+    # The guard of the tests belongs to the test environment alone. As a member, a release would install it.
+    guard = {"harness-tests-home": {"path": "tests/own_home"}}
+    assert sources == {name: {"workspace": True} for name in _members()} | guard
+    assert "harness-tests-home" in root["dependency-groups"]["dev"]
 
 
 def test_members_share_the_root_python_range() -> None:
