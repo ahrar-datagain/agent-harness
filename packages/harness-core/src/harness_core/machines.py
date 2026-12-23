@@ -96,8 +96,7 @@ def for_checkout(
     if row is None:
         raise HarnessError("machine_unknown")
     listed = {
-        (Path(item.replace("~", str(config.home), 1)) / ".git").resolve()
-        for item in row["checkouts"]
+        (host.place(config, item) / ".git").resolve() for item in row["checkouts"]
     }
     if content.common(repo) not in listed:
         raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})

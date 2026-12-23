@@ -14,6 +14,11 @@ from harness_core.errors import HarnessError
 PARTS: Final = ("machines", "report", "room")
 
 
+def place(config: paths.HarnessPaths, text: str) -> Path:
+    """A folder or a file as the settings name it: absolute, or below the home folder with `~/`."""
+    return config.home / text[2:] if text.startswith("~/") else Path(text)
+
+
 def settings(config: paths.HarnessPaths) -> dict[str, Any]:
     """Every part of the file by its name. Empty without the file."""
     raw = read(config.host_toml)

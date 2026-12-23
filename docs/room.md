@@ -264,8 +264,9 @@ each part that did not end well.
 | --- | --- |
 | A test in it fails | `finished`, exit 1. The other parts run to their end, so you see all failures |
 | `timed_out`, `out_of_memory`, `lost` | The same, after the other parts are through |
-| It gets no room, or cannot be started | `incomplete`, and no further part starts. `no_room` or `not_started` only if no part has run |
-| Nothing is heard of it, though the other end says that all is over | `incomplete`, `ended` is false |
+| It gets no room, or cannot be started | `incomplete`, and no further part starts. If no part has run: `not_started` if one of them could not be started, otherwise `no_room` |
+| No further part was started | It is in the report too, with the reason `not_tried` |
+| Nothing is heard of it, though the other end says that all is over | `incomplete`, `ended` is false. Nobody knows what it does |
 | You cancel, or the line breaks | `cancelled` or `lost`. All parts end |
 
 Nothing is repeated on its own. In `--report`, `tests.rest` names every test
@@ -398,7 +399,7 @@ can take a pass away. It never makes one.**
 | --- | --- | --- | --- | --- |
 | Before the end of the content | not believed: `not_started` | believed. Nothing can have run | `not_started` | `cancelled` |
 | After it | believed if it adds up, otherwise `lost` | **only said** | `lost` | `cancelled` as soon as it answers. Without an answer `ended` is false, and the exit is 70 |
-| Parts of a set have come in | worked out here from the parts | the same | `lost`, with all results so far and the tests without one | the same as above |
+| Parts of a set have come in | worked out here, as soon as every part is heard, also those that were never tried | only if every part says so | `lost`, with all results so far and the tests without one | the same as above |
 | The result is there | it stays | it stays | it stays, `removed` is false | it stays |
 
 **"It never began" is only said once the content is there.** If that word is wrong,
@@ -408,7 +409,7 @@ done before you start it again.
 
 | In the report | What it is |
 | --- | --- |
-| `tests` | Counted here, result by result: found once, one result each, none failed. The parts have to be exactly what was found. |
+| `tests` | Counted here, result by result: found once, one result each, none failed. The parts have to be exactly what was found, and each of them is asked with exactly the tests it was given. |
 | `exit_code` | The word of the other end. With `--tests` it can only take a pass away. |
 | `looked`, `changed` | Its word too. Both can only take a pass away. |
 | `ended`, `removed` | Its word too. If one is missing, a line says so. |

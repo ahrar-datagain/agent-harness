@@ -31,7 +31,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, cast
 
 from harness_core import _directories, fs
 from harness_core.errors import HarnessError
@@ -189,6 +189,21 @@ class Ask:
     label: str = ""
 
 
+def exactly(value: Any, like: Any) -> bool:
+    """Whether what another process has said has the types and the fields of this example, and no others.
+
+    Every item of a list is compared with the first one of the example. A tuple is a choice.
+    """
+    if isinstance(like, tuple):
+        return any(exactly(value, one) for one in cast(tuple[object, ...], like))
+    if type(value) is not type(like):
+        return False
+    if isinstance(like, dict):
+        form = cast(dict[str, object], like)
+        return value.keys() == form.keys() and all(exactly(value[k], form[k]) for k in form)  # fmt: skip
+    return not isinstance(like, list) or all(exactly(item, like[0]) for item in value)
+
+
 @dataclass(frozen=True)
 class Outcome:
     """How the command ended. Beside it, each true only if somebody saw it: nothing of it is alive (`ended`), its folder
@@ -223,17 +238,16 @@ class Outcome:
 
     @classmethod
     def read(cls, row: Any) -> Outcome:
-        """One that another process has written. Whatever is not exactly an outcome is a ValueError or a TypeError."""
+        """One that another process has written. Whatever is not exactly an outcome is a ValueError."""
+        if not exactly(row, OUTCOME):
+            raise ValueError
         said = cls(**row)
-
-        def kinds(one: Outcome) -> list[str]:
-            return [type(value).__name__ for value in one.to_dict().values()]
-
-        known = cls("finished", 0) if said.exit_code is not None else cls("lost")
-        times = 0 <= said.waited_s < math.inf and 0 <= said.ran_s < math.inf
-        if not times or kinds(said) != kinds(known) or len(row) != len(said.to_dict()):
+        if not (0 <= said.waited_s < math.inf and 0 <= said.ran_s < math.inf):
             raise ValueError
         return said
+
+
+OUTCOME: Final = Outcome("lost").to_dict() | {"exit_code": (0, None)}
 
 
 def nothing(ending: Ending, reason: str = "", waited: float = 0.0) -> Outcome:

@@ -171,6 +171,15 @@ def test_what_was_agreed_to_holds_as_long_as_the_entry_says_so(
     assert (now(unasked=False) == before) == (holds or change == "only by name")
 
 
+def test_a_folder_may_have_a_tilde_in_its_name(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    code = tmp_path / "v1~rc/code"
+    git(tmp_path, "init", "-q", str(code))
+    config.host_toml.write_text(GOOD.replace("~/code", str(code)))
+    assert machines.for_checkout(config, "big", code).reach[-1] == "alias"
+
+
 def test_without_a_table_of_machines_nothing_goes_anywhere(
     config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -348,7 +348,7 @@ def test_it_ends_while_it_waits_for_a_place(
             breaker.join()
         wait_for(lambda: not [*line.iterdir()] and not [*world.there.glob("trip-*")])
     assert ended(done) == {
-        "cancelled": ("cancelled", ""),
+        "cancelled": ("cancelled", "before_the_command"),
         "no patience": ("no_room", "cores_taken"),
     }.get(how, ("not_started", f"connection_{how}"))
     assert set(world.heard) <= {"measuring", "cores_taken"}
@@ -531,17 +531,27 @@ def test_a_quiet_command_outlasts_the_silence(
 # --- others on that machine -------------------------------------------------------------------------------------------
 
 
-def test_a_temporary_folder_that_took_the_name_is_left(world: World) -> None:
-    """A trip was killed, its temporary folder went away, and somebody else made one of the same name."""
+@pytest.mark.parametrize("what", ["folder", "link"])
+def test_a_temporary_folder_that_took_the_name_is_left(world: World, what: str) -> None:
+    """A trip was killed, its temporary folder went away, and somebody else made one of the same name, or a link."""
     own = world.there / "trip-abcdefgh"
     own.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="harness-", dir="/tmp") as other:
-        info = os.stat(other)
-        note = [Path(other).name, info.st_dev, info.st_ino + 1]
+        kept, info = Path(other, "kept"), os.stat(other)
+        kept.touch()
+        name = Path(other)
+        if what == "link":
+            name = Path(f"{other}-link")
+            name.symlink_to(other)
+        note = [name.name, info.st_dev, info.st_ino + 1]
         (own / "short").write_text(json.dumps(note))
-        assert world.go("exit 0").outcome.exit_code == 0
-        wait_for(world.nothing_left)
-        assert Path(other).is_dir()
+        try:
+            assert world.go("exit 0").outcome.exit_code == 0
+            wait_for(world.nothing_left)
+            assert kept.exists() and name.exists()
+        finally:
+            if what == "link":
+                name.unlink()
 
 
 def test_a_running_trip_is_not_cleared_by_the_next(world: World) -> None:
@@ -637,6 +647,22 @@ def test_a_room_that_is_blocked_there_says_the_way_out_here(
     wait_for(world.nothing_left)
 
 
+@pytest.mark.parametrize("count", [0, 2])
+def test_why_there_is_no_place_is_told_as_it_is(world: World, count: int) -> None:
+    """Also of a set. Its search has not begun then, so there is no plan, and nothing to count."""
+
+    def go(**more: Any) -> tuple[str, str]:
+        done = world.go("exit 0", tests=True, count=count, **more)
+        assert done.tests is None and done.outcome.removed
+        return ended(done)
+
+    with world.full():
+        assert go(wait=1) == ("no_room", "cores_taken")
+    assert go(size=Size(3, GIB // 4, 0)) == ("not_started", "room_too_large")
+    paths.resolve().host_toml.unlink()
+    assert go() == ("not_started", "room_not_set")
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -665,6 +691,8 @@ def rows(*pairs: tuple[str, str]) -> str:
 FINE = Outcome("finished", 0, run="x", ended=True, looked=True).to_dict()
 OTHER = Outcome("lost", run="x", ended=True).to_dict()
 TWO = rows(("found", "a"), ("found", "b"))
+ONE_TEST = rows(("found", "a"), ("passed", "a"))
+EARLY = ("no_room", "not_started", "cancelled")
 type Said = tuple[bytes, bytes] | trip.Gone | None
 
 
@@ -672,29 +700,42 @@ def says(text: str, kind: bytes = b"s") -> Said:
     return kind, text.encode()
 
 
-def plan(cut: Any = (["a"], ["b"]), found: str = TWO, **more: Any) -> Said:
+def plan(cut: Any = (["a"], ["b"]), found: Any = TWO, **more: Any) -> Said:
     said = {"parts": cut, "found": found, "outcome": FINE | {"looked": False} | more}
     return b"p", json.dumps(said).encode()
 
 
-def part(number: Any, name: str, **more: Any) -> Said:
-    text = rows(("found", name), ("passed", name)) if "outcome" not in more else ""
+def part(number: Any, name: str, text: Any = None, **more: Any) -> Said:
+    if text is None:
+        text = rows(("found", name), ("passed", name))
     none = list[Any]()
     row = {"part": number, "outcome": FINE | more, "rows": text, "changed": none}
     return b"p", json.dumps(row).encode()
 
 
+def early(number: int, how: str, reason: str = "x", run: str = "") -> Said:
+    """A part without any test: it has no room, cannot be started, or was ended."""
+    more = {"reason": reason, "run": run, "exit_code": None, "looked": False}
+    return part(number, "", "", outcome=how, **more)
+
+
+def untried(*numbers: int) -> list[Said]:
+    return [early(number, "not_started", "not_tried") for number in numbers]
+
+
 def result(how: str = "finished", reason: str = "", **more: Any) -> Said:
     outcome = FINE if how == "finished" else OTHER | {"outcome": how}
-    text = rows(("found", "a"), ("passed", "a"))
+    text = ONE_TEST if how not in EARLY else ""
+    other = {key: more.pop(key) for key in ("tests", "beside") if key in more}
     end, none = outcome | {"reason": reason} | more, list[Any]()
-    said = {"outcome": end, "changed": none, "tests": text}
+    said = {"outcome": end, "changed": none, "tests": text} | other
     return b"r", json.dumps(said).encode()
 
 
 CONTENT, REMOVED, ODD = says("content"), (b"d", b""), says("?", b"z")
 WAITS, CLOSED, STOP = says("cores_taken"), trip.Gone("closed"), None
 A, B, PLAN = part(1, "a"), part(2, "b"), plan()
+THREE = plan((["a"], ["b"], ["c"]), rows(("found", "a"), ("found", "b"), ("found", "c")))  # fmt: skip
 UNKNOWN = "connection_not_understood"
 
 # Where the caller stands, what comes then, and how it ends: for one run, and for a set in two parts.
@@ -742,7 +783,41 @@ TALKS: dict[str, tuple[int, list[Said], tuple[str, str]]] = {
     "no plan, never began": (2, [CONTENT, result("not_started", "x")], ("not_started", "x")),
     "no part": (2, [CONTENT, PLAN, result()], ("incomplete", "part_missing")),
     "one part missing": (2, [CONTENT, PLAN, A, result()], ("incomplete", "part_missing")),
-    "one part without room": (2, [CONTENT, PLAN, A, part(2, "b", outcome="no_room", exit_code=None, looked=False), result()], ("incomplete", "part_no_room")),
+    # A search that never began has no plan, and its own reason is the answer.
+    "no room for the search": (2, [WAITS, result("no_room", "cores_taken"), REMOVED], ("no_room", "cores_taken")),
+    "a search that may not run": (2, [result("not_started", "room_not_set"), REMOVED], ("not_started", "room_not_set")),
+    "a search on other content": (2, [CONTENT, result("not_started", "x"), REMOVED], ("not_started", "x")),
+    # Every part is heard. What the worst of them says holds for all.
+    "all heard, one without room": (3, [CONTENT, THREE, A, early(2, "no_room"), *untried(3), result()], ("incomplete", "part_no_room")),
+    "all heard, one not started": (3, [CONTENT, THREE, A, early(2, "not_started"), *untried(3), result()], ("incomplete", "part_not_started")),
+    "all heard, no room for any": (3, [CONTENT, THREE, early(1, "no_room"), *untried(2, 3), result()], ("no_room", "x")),
+    "all heard, no room and one broken": (3, [CONTENT, THREE, early(1, "no_room"), early(2, "not_started", "y"), *untried(3), result()], ("not_started", "y")),
+    "all heard, one broken and no room": (3, [CONTENT, THREE, early(1, "not_started", "y"), early(2, "no_room"), *untried(3), result()], ("not_started", "y")),
+    "all heard, one never tried": (2, [CONTENT, PLAN, A, *untried(2), result()], ("incomplete", "part_not_started")),
+    # Of a part that is not heard nobody knows anything, whatever the others say.
+    "only the second, without room": (3, [CONTENT, THREE, early(2, "no_room"), result()], ("incomplete", "part_missing")),
+    "a gap in the middle": (3, [CONTENT, THREE, A, early(3, "no_room"), result()], ("incomplete", "part_missing")),
+    "only one, and it was cancelled": (3, [CONTENT, THREE, STOP, early(1, "cancelled", "", "x"), result()], ("cancelled", "")),
+    "only one, and it was cancelled early": (3, [CONTENT, THREE, STOP, early(1, "cancelled", "before_the_command", "x"), result()], ("cancelled", "part_cancelled")),
+    "only one, and it was not started": (3, [CONTENT, THREE, early(1, "not_started", "x", "x"), result()], ("incomplete", "part_missing")),
+    "only one, at its limit": (3, [CONTENT, THREE, early(1, "timed_out", "", "x"), result()], ("timed_out", "")),
+    # Each part is asked with what it was given.
+    "one part passes the tests of all": (2, [CONTENT, PLAN, part(1, "", rows(("passed", "a"), ("passed", "b"))), part(2, "", rows()), result()], ("incomplete", "tests")),
+    "two parts pass each other's tests": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("passed", "b"))), part(2, "", rows(("found", "b"), ("passed", "a"))), result()], ("incomplete", "tests")),
+    "a part finds a test twice": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("found", "a"), ("passed", "a"))), B, result()], ("incomplete", "tests")),
+    "a part finds more than it was given": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("found", "b"), ("passed", "a"))), B, result()], ("incomplete", "tests")),
+    "a part that breaks off": (2, [CONTENT, PLAN, part(1, "", rows(("found", "a"), ("passed", "a")).rpartition('["over')[0]), B, result()], ("incomplete", "tests")),
+    "results of a part that never began": (2, [CONTENT, PLAN, part(1, "a", outcome="no_room", exit_code=None, looked=False)], ("lost", UNKNOWN)),
+    "results of a run that never began": (0, [CONTENT, result("not_started", tests=ONE_TEST)], ("lost", UNKNOWN)),
+    # Another type is not understood, and nothing breaks.
+    "a plan without tests": (2, [CONTENT, plan(found=None)], ("lost", UNKNOWN)),
+    "a plan of names": (2, [CONTENT, plan(["a", "b"])], ("lost", UNKNOWN)),
+    "a plan of numbers": (2, [CONTENT, plan([[1], [2]])], ("lost", UNKNOWN)),
+    "a part without rows": (2, [CONTENT, PLAN, part(1, "a", 123)], ("lost", UNKNOWN)),
+    "a part that is true": (2, [CONTENT, PLAN, part(True, "a")], ("lost", UNKNOWN)),
+    "a part that is a list": (2, [CONTENT, PLAN, (b"p", b"[1]")], ("lost", UNKNOWN)),
+    "an answer without tests": (0, [CONTENT, result(tests=None)], ("lost", UNKNOWN)),
+    "an answer with more": (0, [CONTENT, result(beside=1)], ("lost", UNKNOWN)),
     "a part before its plan": (2, [CONTENT, A], ("lost", UNKNOWN)),
     "two plans": (2, [CONTENT, PLAN, plan((["a"],), rows(("found", "a")))], ("lost", UNKNOWN)),
     "less than was found": (2, [CONTENT, plan((["a"],))], ("lost", UNKNOWN)),
@@ -828,8 +903,15 @@ def test_the_end_follows_from_what_came_and_when(
     assert talk.sent.count(b"c") == 2 * (CONTENT in said)
     if PLAN in said and A in said and B not in said:
         assert done.tests is not None and done.tests["rest"] == ["b"]
-    if name == "stopped without an answer":
+    if name == "stopped without an answer" or name.startswith(
+        ("only", "a gap", "no part")
+    ):
         assert not (done.outcome.ended or done.outcome.never_began)
+    if name.startswith("all heard"):
+        assert done.outcome.ended
+    # Where nothing has run there is nothing to count.
+    if done.outcome.never_began and PLAN not in said and THREE not in said:
+        assert done.tests is None
 
 
 def test_what_a_part_says_of_itself_stays_with_the_set(
@@ -1037,6 +1119,37 @@ def test_a_set_that_breaks_off_says_what_is_open(world: World, how: str) -> None
     assert ended(done)[0] == ("cancelled" if how == "cancelled" else "lost")
     assert done.tests is not None and done.tests["passed"] == 1
     assert done.tests["rest"] == ["test_b.py::test_1"]
+    wait_for(world.nothing_left)
+
+
+def test_a_part_whose_start_was_sent_off_is_never_one_that_was_not_tried(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cancel comes in the second between the start and the first look at it. So nobody has seen its end."""
+    sent = world.base / "sent"
+    put_tests(world, **{name: "def test_1(): pass\n" for name in "abc"})
+    # The third start is that of the second part, after the search and the first one.
+    there_too(
+        monkeypatch,
+        f"""
+from harness_core import run_service as r
+look, asked = r._listed, []
+def listed(services, started, stop):
+    asked.append(started)
+    if len(asked) < 3: return look(services, started, stop)
+    open({str(sent)!r}, "w").close()
+    stop.wait(60)
+    return "cancelled"
+r._listed = listed
+""",
+    )
+    breaker = when(sent.exists, world.stop.set)
+    done = world.go(PYTEST, tests=True, count=3)
+    breaker.join()
+    assert done.outcome.outcome == "cancelled" and not done.outcome.ended
+    assert done.tests is not None and len(done.tests["parts"]) == 3
+    said = [part["reason"] for part in done.tests["parts"][1:]]
+    assert said == ["before_the_command", "not_tried"]
     wait_for(world.nothing_left)
 
 

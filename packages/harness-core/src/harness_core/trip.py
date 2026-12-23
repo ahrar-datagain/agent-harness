@@ -44,6 +44,7 @@ from harness_core.room import look as look_here
 from harness_core.run_service import (
     GIB,
     LEAST,
+    OUTCOME,
     Ask,
     Outcome,
     Size,
@@ -51,6 +52,7 @@ from harness_core.run_service import (
     Stop,
     Work,
     clear,
+    exactly,
     nothing,
     outside,
     way_out,
@@ -64,6 +66,7 @@ _PREPARE_S: Final = (
 _LOOK_S: Final = 120.0
 _REPLY_S: Final = 60.0
 _LARGEST: Final = 1 << 26
+_ANSWER: Final = {"outcome": OUTCOME, "changed": [["", ""]], "tests": ""}
 _FOLDER: Final = re.compile(r"trip-[a-z0-9_]{8}")
 _TEMP: Final = Path("/tmp")
 # All of this harness that travels, by name. What else lies in its folder is nobody's business there.
@@ -81,7 +84,6 @@ CODE: Final = (
     "parts",
     "paths",
     "processes",
-    "pytest_parts",
     "results",
     "room",
     "run_service",
@@ -393,14 +395,18 @@ def travel(
                 tell(said)
             with _understood():
                 answer = json.loads(message[1])
-                outcome, text = Outcome.read(answer["outcome"]), str(answer["tests"])
-                changed = tuple((str(side), str(name)) for side, name in answer["changed"])  # fmt: skip
+                if not exactly(answer, _ANSWER):
+                    raise ValueError
+                outcome, text = Outcome.read(answer["outcome"]), answer["tests"]
+                changed = tuple((side, name) for side, name in answer["changed"])
                 if shown.found is not None:
                     # Of this answer only the time counts then.
                     outcome = replace(shown.end(), ran_s=outcome.ran_s)
-                elif (count or not sent) and outcome.outcome not in parts.STOPS:
+                elif outcome.outcome not in parts.STOPS and (count or not sent):
                     # Without the content, or before the tests of a set are named, nothing can have run.
                     raise ValueError
+                elif outcome.never_began and text:
+                    raise ValueError  # What never began has no results.
             removed = False
             with suppress(Gone):
                 line.send(b"k")
@@ -421,7 +427,7 @@ def travel(
         # It no longer heard us, though we still heard it.
         ending = "not_started" if outcome.never_began or not sent else "lost"
         outcome = replace(outcome, outcome=ending, reason="connection_one_way")
-    if not tests:
+    if not tests or (outcome.never_began and not shown.rows):
         return Arrival(outcome, changed)
     seen = shown.judge() if count else results.judge(results.read(text))
     if outcome.outcome == "finished":
@@ -696,7 +702,7 @@ def _remove(area: fs.SafeDir, name: str, info: os.stat_result) -> None:
 
     Nobody else uses them any more, so what a test has left without the right to change it goes as well.
     """
-    with suppress(FileNotFoundError, ValueError):
+    with suppress(FileNotFoundError, ValueError, HarnessError):
         short, *made = json.loads((area.path / name / "short").read_text())
         with fs.SafeDir.open(_TEMP, root=_TEMP) as temp:
             found = temp.info(short, directory=True)

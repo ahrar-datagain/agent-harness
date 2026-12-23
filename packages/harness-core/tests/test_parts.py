@@ -16,7 +16,7 @@ import pytest
 
 from harness_core import parts
 from harness_core.errors import HarnessError
-from harness_core.run_service import Ending, Outcome
+from harness_core.run_service import Ending, Outcome, nothing
 
 PLUGINS = Path(parts.__file__).parent / "_verify_plugins"
 ODD = ["a::b", "two words", "[", "é", "x/y.py::z", "-k", "@file"]
@@ -107,7 +107,8 @@ class Stage:
             place=self.place,
             say=say,
         )
-        return replace(self.shown.end(), ran_s=back.ran_s), self.shown.judge()
+        done = back if self.shown.found is None else self.shown.end()
+        return replace(done, ran_s=back.ran_s), self.shown.judge()
 
 
 @pytest.fixture
@@ -212,7 +213,8 @@ def test_a_failed_test_lends_its_code_to_no_other_end(stage: Stage) -> None:
 
 
 def test_every_ending_has_its_place_among_the_others() -> None:
-    assert {*parts._FIRST} == {*get_args(Ending.__value__)}  # pyright: ignore[reportPrivateUsage]
+    known = {*get_args(Ending.__value__), "not_tried"}
+    assert {*parts._FIRST} == known  # pyright: ignore[reportPrivateUsage]
 
 
 def test_what_any_part_changes_is_known_of_the_whole(stage: Stage) -> None:
@@ -303,7 +305,9 @@ def test_a_part_that_is_refused_ends_the_set(
 
     monkeypatch.setattr(stage, "place", place)
     done, seen = stage.go(2)
-    assert seen["parts"][-1]["reason"] == "room_no_manager"
+    assert seen["parts"][number - 1]["reason"] == "room_no_manager"
+    # Every part is heard, also the one that nobody has tried after that.
+    assert [part["reason"] for part in seen["parts"][number:]] == ["not_tried"] * (2 - number)  # fmt: skip
     assert (done.outcome, done.reason) == {
         1: ("not_started", "room_no_manager"),
         2: ("incomplete", "part_not_started"),
@@ -389,6 +393,7 @@ FOUND = Outcome("finished", 0, run="find", ended=True)
 END = Outcome("finished", 0, run="x", ended=True, looked=True)
 LIMIT, FULL = Outcome("timed_out", run="x", ended=True), Outcome("no_room", ended=True)
 EARLY = Outcome("cancelled", reason="before_the_command", run="x", ended=True)
+UNTRIED = nothing("not_started", "not_tried")
 
 
 @pytest.mark.parametrize(
@@ -402,14 +407,19 @@ EARLY = Outcome("cancelled", reason="before_the_command", run="x", ended=True)
         # A code stands only beside an end that can have one.
         (FOUND, [replace(END, exit_code=7), LIMIT], ("timed_out", None, "", True, False)),
         (FOUND, [replace(END, exit_code=7), FULL], ("incomplete", 7, "part_no_room", True, False)),
-        # Fewer than planned: fine after an end that stops the rest, otherwise nobody knows of the others.
-        (FOUND, [FULL], ("no_room", None, "", True, False)),
+        # Of one that was not heard nobody knows anything.
+        (FOUND, [FULL], ("incomplete", None, "part_missing", False, False)),
+        (FOUND, [FULL, UNTRIED], ("no_room", None, "", True, False)),
+        (FOUND, [END, UNTRIED], ("incomplete", None, "part_not_started", True, False)),
         (FOUND, [END], ("incomplete", None, "part_missing", False, False)),
         (FOUND, [LIMIT], ("timed_out", None, "", False, False)),
         (FOUND, [], ("incomplete", None, "part_missing", False, False)),
         # It has not begun only if no part has.
         (FOUND, [END, EARLY], ("cancelled", None, "part_cancelled", True, False)),
-        (FOUND, [EARLY], ("cancelled", None, "before_the_command", True, False)),
+        (FOUND, [EARLY, UNTRIED], ("cancelled", None, "before_the_command", True, False)),
+        (FOUND, [EARLY], ("cancelled", None, "part_cancelled", False, False)),
+        # Its start was sent off, and nobody has seen it.
+        (FOUND, [replace(EARLY, ended=False), UNTRIED], ("cancelled", None, "before_the_command", False, False)),
     ],
 )  # fmt: skip
 def test_what_the_whole_is(

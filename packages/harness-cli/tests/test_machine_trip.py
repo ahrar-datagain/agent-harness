@@ -306,6 +306,31 @@ def test_nothing_is_started_a_second_time(
     assert len(gone) == 1 and "not started (content_failed)" in capfd.readouterr().err
 
 
+def test_only_the_part_that_stopped_the_others_is_named(
+    base: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, report = (
+        base / "home/.config/agent-harness/host.toml",
+        base / "report.json",
+    )
+    settings.write_text(f"{ROOM}[machines]\n")
+    how = {"outcome": "not_started", "exit_code": None, "tests": 1, "failed": 0}
+    rows = [how | {"part": 1, "outcome": "no_room", "reason": "cores_taken"}]
+    rows += [how | {"part": n, "reason": "not_tried"} for n in range(2, 49)]
+    seen = {"of": 48, "tests": 48, "passed": 0, "skipped": 0, "failed": 0}
+    seen |= {"not_passed": [], "wrong": [], "parts": rows}
+
+    def travel(*_args: object, **_more: object) -> trip.Arrival:
+        return trip.Arrival(Outcome("no_room", reason="cores_taken"), tests=seen)
+
+    monkeypatch.setattr(trip, "travel", travel)
+    ask = ["run", "--on", "here", "--tests", "--parts", "48", *ASK[3:]]
+    assert harness_cli.main([*ask, "--report", str(report), "--", "x"]) == 75
+    err = capfd.readouterr().err
+    assert err.count("part: ") == 1 and "part: 1: not run: no room" in err
+    assert len(json.loads(report.read_text())["tests"]["parts"]) == 48
+
+
 @pytest.mark.parametrize("change", ["any = false\n", "any = true\n"])
 def test_a_machine_that_changes_its_mind_while_it_is_asked_gets_nothing(
     base: Path,

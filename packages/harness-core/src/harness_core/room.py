@@ -189,7 +189,7 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
             raise _wrong(key, "never_met", **{"with": other})
     pause = None
     if place != OFF:
-        pause = config.home / place[2:] if place.startswith("~/") else Path(place)
+        pause = host.place(config, place)
     return Ceiling(
         size,
         pause,
