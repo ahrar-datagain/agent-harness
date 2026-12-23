@@ -8,6 +8,7 @@ private project keys or internal URLs in harness source.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -527,9 +528,32 @@ class ColophonStatus:
     person_name: str = ""
     scopes: tuple[str, ...] = ()
     reason: str = ""
+    replay_scope: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {k: v for k, v in asdict(self).items() if k != "replay_scope"}
+
+
+def _scope(exe: str, workspace: object, person: object) -> str:
+    """Workspace-key logins expose no stable principal to this CLI."""
+    if not (
+        isinstance(workspace, str) and workspace and isinstance(person, str) and person
+    ):
+        return ""
+    try:
+        path = Path(exe).resolve(strict=True)
+        stamp = path.stat()
+    except OSError:
+        return ""
+    program = (str(path), stamp.st_dev, stamp.st_ino, stamp.st_mtime_ns)
+    scope = (
+        workspace,
+        person,
+        program,
+        os.getenv("COLOPHON_API"),
+        os.getenv("COLOPHON_AGENT"),
+    )
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
 
 
 # Where this code was loaded from: what says whether it is the installed release.
@@ -709,6 +733,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
         workspace_id=str(ws.get("id", "")),
         workspace_subdomain=str(ws.get("subdomain", "")),
         person_name=str(person.get("name", person.get("role", ""))),
+        replay_scope=_scope(exe, ws.get("id"), person.get("id")),
         scopes=scopes,
         reason="" if tickets_ok else "signed in without tickets scope",
     )
@@ -1037,6 +1062,47 @@ def create_issue(
     return parsed
 
 
+def _write_answer(
+    proc: subprocess.CompletedProcess[str],
+    verb: str,
+    key: str,
+    text: str,
+    idem: str,
+    ruleset: leak.Ruleset | None,
+) -> dict[str, Any]:
+    if proc.returncode:
+        error = _refused(f"colophon_{verb}_failed", proc, ruleset, hide=(idem, text))
+        # Exit 1 also covers transport failures. Only positive refusals
+        # can undo a close. Unknown replies leave the request pending.
+        if idem and not re.match(
+            rf"{re.escape(key)} (?:cannot take |changed since you read it)|"
+            r"your role in \S+ (?:\(\w+\) )?does not allow |"
+            r"(?:(?:the|that) )?(?:move|status|transition|comments?) (?:is|are) (?:not allowed|not open|closed)\b",
+            error.reason,
+            re.I,
+        ):
+            raise HarnessError("colophon_answer_unknown")
+        raise error
+    try:
+        result: Any = json.loads(proc.stdout)
+    except ValueError:
+        raise HarnessError("colophon_answer_unknown") from None
+    if not isinstance(result, dict):
+        raise HarnessError("colophon_answer_unknown")
+    reply = cast(dict[str, Any], result)
+    matched = reply.get("key") == key and (
+        reply.get("ok") is True or reply.get("version")
+    )
+    if (
+        reply.get("error")
+        or reply.get("ok") is False
+        or reply.get("key", key) != key
+        or not (matched or verb == "comment" and reply.get("id"))
+    ):
+        raise HarnessError("colophon_answer_unknown")
+    return {"ok": True, "key": key, **reply}
+
+
 def comment_issue(
     issue_key: str,
     body: str,
@@ -1046,6 +1112,7 @@ def comment_issue(
     ruleset: leak.Ruleset | None = None,
     binary: str | None = None,
     timeout: int = 15,
+    closing: bool = False,
 ) -> dict[str, Any]:
     """Post a leak-screened comment on a Colophon issue."""
     clean_body = body.strip()
@@ -1053,6 +1120,8 @@ def comment_issue(
         raise HarnessError("work_comment_empty")
     ensure_no_leaks([("comment", clean_body)], ruleset=ruleset)
     args = ["issue", "comment", issue_key]
+    if closing:
+        args.append("--json")
     if kind.strip():
         args.extend(["--kind", kind.strip()])
     if idempotency_key.strip():
@@ -1060,6 +1129,10 @@ def comment_issue(
     proc = _run_colophon(
         args, binary=binary, stdin_text=clean_body + "\n", timeout=timeout
     )
+    if closing:
+        return _write_answer(
+            proc, "comment", issue_key, clean_body, idempotency_key, ruleset
+        )
     if proc.returncode != 0:
         raise _refused("colophon_comment_failed", proc, ruleset)
     return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
@@ -1113,7 +1186,7 @@ def move_issue(
     """Transition a Colophon issue cleanly (leak-screened comment)."""
     if comment.strip():
         ensure_no_leaks([("comment", comment)], ruleset=ruleset)
-    args = ["issue", "move", issue_key, transition]
+    args = ["issue", "move", issue_key, transition, "--json"]
     if comment.strip():
         args.extend(["--comment", comment.strip()])
         if kind.strip():
@@ -1123,13 +1196,9 @@ def move_issue(
     if idempotency_key.strip():
         args.extend(["--idempotency-key", idempotency_key.strip()])
     proc = _run_colophon(args, binary=binary, timeout=timeout)
-    if proc.returncode != 0:
-        raise _refused("colophon_move_failed", proc, ruleset)
     return {
-        "ok": True,
-        "key": issue_key,
         "transition": transition,
-        **_parse_json_or_key(proc.stdout),
+        **_write_answer(proc, "move", issue_key, comment, idempotency_key, ruleset),
     }
 
 

@@ -745,8 +745,13 @@ def _current_git_context(workspace: Path) -> tuple[str, str]:
 ASSIGNEE_SHOWN: Final = "(set, not shown)"
 
 
-def _shown(create: Mapping[str, Any]) -> dict[str, Any]:
+def _shown(create: Mapping[str, Any], row: sqlite3.Row | None = None) -> dict[str, Any]:
     """A pending operation, or a project's create defaults, as it may leave the store for display."""
+    if row is not None and create.get("op") in ("land", "land_v2"):
+        ticket = row["colophon_key"] or row["id"]
+        if row["status"] not in _TERMINAL_STATUSES:
+            create = {**create, "manual": True}
+        return {"op": create["op"], "ticket_delivery": _waiting(create, ticket)}
     if create.get("assignee"):
         return {**create, "assignee": ASSIGNEE_SHOWN}
     return dict(create)
@@ -825,7 +830,7 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "landed_sha": str(row["landed_sha"]),
         "synced": bool(row["synced"]),
         "pending_sync": [
-            _shown(cast(dict[str, Any], op)) if isinstance(op, dict) else op
+            _shown(cast(dict[str, Any], op), row) if isinstance(op, dict) else op
             for op in _load_list(row["pending_sync_json"])
         ],
         "version": int(row["version"]) if "version" in row.keys() else 1,
@@ -1450,9 +1455,7 @@ def _record_first_sends(
             )
     for row in rows:
         if str(row["id"]) in live:
-            fresh = live[str(row["id"])]
-            row["pending_sync"] = fresh["pending_sync"]
-            row["colophon_key"] = fresh["colophon_key"]
+            row.update(live[str(row["id"])])
 
 
 def _conversation_ref(actor: radar.Actor) -> dict[str, str] | None:
@@ -2611,6 +2614,7 @@ def status_work(
     ws = workspace.resolve()
     local_items: list[dict[str, Any]] = []
     closed_unverified: list[dict[str, Any]] = []
+    waiting: list[str] = []
     saved_proj = ""
     with open_db(config, ws, write=False) as conn:
         if conn is not None:
@@ -2622,6 +2626,7 @@ def status_work(
                 (limit,),
             ).fetchall()
             local_items = [_row_to_item(r) for r in rows]
+            waiting = waiting_tickets(conn, limit)
             closed_unverified = [
                 dict(row)
                 for row in conn.execute(
@@ -2692,6 +2697,7 @@ def status_work(
         "project_source": proj_source,
         "available_projects": projects,
         "local_items": local_items,
+        "waiting_tickets": waiting,
         "closed_unverified": closed_unverified,
         "remote_open_issues": remote_issues,
         "ticket_warnings": ticket_warnings,
@@ -4478,6 +4484,79 @@ def _rests_on(subject: CloseSubject, decision: Mapping[str, Any]) -> dict[str, A
     }
 
 
+# harness: commands-about item
+def _waiting(op: Mapping[str, Any], ticket: str = "") -> str:
+    name = op.get("ticket") or ticket or "pending ticket"
+    action = op.get("transition") or "comment"
+    if op.get("op") == "land" or op.get("manual"):
+        return f"{name} ({action}) · delivery unknown. Check the ticket history and comment."
+    state = "waiting for the ticket service"
+    if op.get("refused"):
+        state = "ticket service refused the request, no move or comment confirmed"
+    return f"{name} ({action}) · closed here, {state}. Run harness work sync."
+
+
+def waiting_tickets(db: sqlite3.Connection, limit: int = 1) -> list[str]:
+    # Unary + keeps the ordered pending index ahead of the much larger status index.
+    return [
+        _waiting(json.loads(op), ticket or wid)
+        for wid, ticket, op in db.execute(
+            """SELECT w.id,w.colophon_key,j.value FROM work_items w
+               CROSS JOIN json_each(w.pending_sync_json) j
+               WHERE w.synced=0 AND w.pending_sync_json!='[]' AND json_valid(w.pending_sync_json)
+               AND +w.status IN ('done','landed','closed_unverified')
+               AND j.type='object' AND j.value->>'op' IN ('land','land_v2')
+               ORDER BY w.updated_at,w.id LIMIT ?""",
+            (limit,),
+        )
+    ]
+
+
+def _freeze(
+    op: dict[str, Any], ticket: str, status: colophon_tickets.ColophonStatus, ts: int
+) -> None:
+    # The shortest server retention is a day. Allow half for clock skew and transport.
+    if "attempted_at" in op:
+        if (
+            not status.replay_scope
+            or op.get("scope") != status.replay_scope
+            or op.get("ticket") != ticket
+            or not 0 <= ts - op["attempted_at"] < 43200
+        ):
+            raise HarnessError("work_ticket_check_history")
+        return
+    if op["transition"]:
+        issue = colophon_tickets.view_issue(ticket, binary=status.binary or None)
+        move, version = _match_transition(issue, op["transition"])
+        if not move or not version:
+            raise HarnessError("work_transition_not_found")
+        op.update(transition=move, version=version)
+    op.update(
+        ticket=ticket,
+        scope=status.replay_scope,
+        attempted_at=ts,
+        colophon_workspace_id=status.workspace_id,
+    )
+
+
+def _send_close(
+    op: dict[str, Any], ruleset: leak.Ruleset | None, binary: str | None
+) -> None:
+    args: dict[str, Any] = dict(
+        idempotency_key=op["op_id"], ruleset=ruleset, binary=binary
+    )
+    if op["transition"]:
+        colophon_tickets.move_issue(
+            op["ticket"],
+            op["transition"],
+            comment=op["body"],
+            if_version=op["version"],
+            **args,
+        )
+    else:
+        colophon_tickets.comment_issue(op["ticket"], op["body"], closing=True, **args)
+
+
 def _without_op(row: sqlite3.Row, op: Mapping[str, Any]) -> tuple[str, int]:
     """An item's queue without this operation, and whether the item is then in step with its ticket."""
     left = [o for o in _stored_ops(row) if _op_identity(o) != op["op_id"]]
@@ -4487,7 +4566,9 @@ def _without_op(row: sqlite3.Row, op: Mapping[str, Any]) -> tuple[str, int]:
 def _drop_op(conn: sqlite3.Connection, work_id: str, op: Mapping[str, Any]) -> None:
     """Take an operation that was carried out from the item's queue, whatever else changed on the item."""
     row = conn.execute("SELECT * FROM work_items WHERE id=?", (work_id,)).fetchone()
-    if row is not None:
+    if row is not None and any(
+        _op_identity(o) == op["op_id"] for o in _stored_ops(row)
+    ):
         conn.execute(
             "UPDATE work_items SET pending_sync_json=?, synced=?, version=version+1"
             " WHERE id=?",
@@ -4499,27 +4580,32 @@ def _take_back_close(
     config: paths.HarnessPaths,
     ws: Path,
     item: Mapping[str, Any],
-    op: Mapping[str, Any],
-    error: BaseException,
+    op: dict[str, Any],
+    error: colophon_tickets.TicketCallError,
     *,
     event: int | None,
     now: int,
-) -> None:
+) -> bool:
     """Put an item back as it was before its close was written, because the ticket call did not go through.
 
     Only while nobody has changed it since: then it stays closed, with the call in its
     queue for `harness work sync`. The event of the close becomes the record of this,
     since the last event of that kind says whether an item is closed.
     """
-    code = error.code if isinstance(error, HarnessError) else type(error).__name__
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         row = conn.execute(
-            "SELECT * FROM work_items WHERE id=? AND version=?",
-            (item["id"], item["version"] + 1),
+            "SELECT * FROM work_items WHERE id=?", (item["id"],)
         ).fetchone()
-        if row is None:
-            return
+        if row is None or op not in (pending := _stored_ops(row)):
+            return False
+        if row["version"] != item["version"] + 1:
+            pending[pending.index(op)]["refused"] = op["refused"] = True
+            conn.execute(
+                "UPDATE work_items SET pending_sync_json=?,version=version+1 WHERE id=?",
+                (_ops_json(pending), item["id"]),
+            )
+            return False
         conn.execute(
             "UPDATE work_items SET status=?, certified=?, landed_sha=?,"
             " pending_sync_json=?, synced=?, version=version+1,"
@@ -4535,8 +4621,9 @@ def _take_back_close(
         )
         conn.execute(
             "UPDATE work_events SET kind='close_taken_back', summary=? WHERE id=?",
-            (f"the ticket call did not go through: {code}", event),
+            (f"the ticket call did not go through: {error.code}", event),
         )
+        return True
 
 
 # harness: commands-about item
@@ -4810,29 +4897,34 @@ def land_work(
     transitioned_to = ""
     expected_col_ws = str(item.get("colophon_workspace_id") or "")
     ticket_warnings: list[dict[str, str]] = []
-    send_now = False
-    if item["colophon_key"]:
+    op: dict[str, Any] = dict(
+        op="land_v2",
+        op_id="harness-" + secrets.token_hex(16),
+        ticket=item["colophon_key"],
+        colophon_workspace_id=expected_col_ws,
+        body=comment_body,
+        transition=target_transition,
+        ts=ts,
+        close_version=item["version"] + 1,
+    )
+    if item["colophon_key"] and not item["pending_sync"]:
         status = colophon_tickets.whoami(binary=colophon_bin)
-        send_now = status.authenticated and status.tickets_enabled
-        if send_now:
+        if status.authenticated and status.tickets_enabled:
             _assert_colophon_workspace_match(
                 expected_col_ws, status.workspace_id, work_id=str(item["id"])
             )
-    idem = _idempotency_key(
-        f"land:{item['colophon_key']}:{landed_sha}:{item['last_receipt_id']}:{final_status}:{ts // 60}"
-    )
-    op: dict[str, Any] = {
-        "op_id": _idempotency_key(
-            f"op-land:{item['id']}:{landed_sha}:{target_transition}:{final_status}:{ts}"
-        ),
-        "op": "land",
-        "colophon_workspace_id": expected_col_ws,
-        "body": comment_body,
-        "transition": target_transition,
-        "ts": ts,
-        # A call made below and sent again by `work sync` is one call for Colophon.
-        **({"idempotency_key": idem} if send_now else {}),
-    }
+            try:
+                _freeze(op, item["colophon_key"], status, ts)
+            except HarnessError as exc:
+                ticket_warnings.append(
+                    _ticket_failure(
+                        "issue_view",
+                        exc,
+                        ruleset,
+                        ticket=item["colophon_key"],
+                        transition_not_applied=target_transition,
+                    )
+                )
     # Read strictly, so settings that require nothing any more take the mark away.
     required = ui_proof.deployments_required(ws, purpose="land")
     # What was judged can have changed since: a file, a verdict, a run, the settings.
@@ -4869,6 +4961,14 @@ def land_work(
         ).fetchone()
         if live_row is None:
             raise changed
+        pending = _stored_ops(live_row)
+        for prior in pending:
+            if prior.get("op") != "land_v2" or not is_closed(item):
+                continue
+            if "attempted_at" in prior:
+                raise LocalRefusal("work_ticket_pending", _waiting(prior))
+            if prior["close_version"] == live_row["judged_version"]:
+                prior["close_version"] = op["close_version"]
         _mark_required(conn, required)
         conn.execute(
             """UPDATE work_items
@@ -4886,7 +4986,7 @@ def land_work(
                 1 if is_certified else 0,
                 landed_sha.strip(),
                 landed_sha.strip(),
-                _ops_json([*_stored_ops(live_row), op]),
+                _ops_json([*pending, op]),
                 ts,
                 item["id"],
             ),
@@ -4937,52 +5037,24 @@ def land_work(
                 "root_left_landing", left, detail={"work_id": str(item["id"])}
             )
 
-    if send_now:
+    stop: BaseException | None = None
+    if "attempted_at" in op:
         try:
-            if target_transition:
-                try:
-                    live = colophon_tickets.view_issue(
-                        item["colophon_key"], binary=colophon_bin
-                    )
-                except colophon_tickets.TicketCallError as exc:
-                    live = None
-                    ticket_warnings.append(
-                        _ticket_failure(
-                            "issue_view",
-                            exc,
-                            ruleset,
-                            ticket=str(item["colophon_key"]),
-                            transition_not_applied=target_transition,
-                        )
-                    )
-                matched_id, ver = _match_transition(live, target_transition)
-                if matched_id:
-                    colophon_tickets.move_issue(
-                        item["colophon_key"],
-                        matched_id,
-                        comment=comment_body,
-                        if_version=ver,
-                        idempotency_key=idem,
-                        ruleset=ruleset,
-                        binary=colophon_bin,
-                    )
-                    transitioned_to = matched_id
-            if not transitioned_to:
-                colophon_tickets.comment_issue(
-                    item["colophon_key"],
-                    comment_body,
-                    idempotency_key=idem,
-                    ruleset=ruleset,
-                    binary=colophon_bin,
-                )
+            _send_close(op, ruleset, colophon_bin)
+            with open_db(config, ws, write=True) as conn:
+                _drop_op(conn, str(item["id"]), op)
+            transitioned_to = op["transition"]
             comment_posted = True
+        except colophon_tickets.TicketCallError as exc:
+            if _take_back_close(config, ws, item, op, exc, event=event, now=ts):
+                raise
+            ticket_warnings.append(_ticket_failure("close", exc, ruleset))
+        except HarnessError, OSError:
+            ticket_warnings.append(
+                dict(call="close", code="colophon_answer_unknown", reason=_waiting(op))
+            )
         except BaseException as exc:
-            # A close whose ticket call is refused is no close: the item is as it was.
-            _take_back_close(config, ws, item, op, exc, event=event, now=ts)
-            raise
-        with open_db(config, ws, write=True) as conn:
-            assert conn is not None
-            _drop_op(conn, str(item["id"]), op)
+            stop = exc
 
     release_repos = sorted(
         subject.landed
@@ -5002,6 +5074,8 @@ def land_work(
             )
             released = {kind: n + of_this_id[kind] for kind, n in released.items()}
 
+    if stop is not None:
+        raise stop
     telemetry.record(
         config,
         ws,
@@ -5034,7 +5108,8 @@ def land_work(
         "reasons": list(cast(list[str], decision.get("reasons", []))),
         "comment_posted": comment_posted,
         "transitioned_to": transitioned_to,
-        "queued_sync": not send_now,
+        "queued_sync": not comment_posted,
+        "ticket_delivery": "" if comment_posted else _waiting(op),
         "released": released,
         "ticket_warnings": ticket_warnings,
     }
@@ -5237,6 +5312,9 @@ def sync_work(
     # Collect per-item delivery acknowledgements across the page, then commit in ONE O(1) SQL batch!
     delivered: list[tuple[str, str, str, str, set[str]]] = []
 
+    closes: dict[str, tuple[dict[str, Any], set[str]]] = {}
+    reservations: dict[str, list[Any]] = {}
+    failures: dict[str, str] = {}
     # 1. Deliver bounded pending operations in FIFO order (globally capped at `page_limit` total ops!).
     ops_budget = page_limit
     for item in pending_rows:
@@ -5252,7 +5330,7 @@ def sync_work(
         acked_ids: set[str] = set()
         changed = False
 
-        for op in pending:
+        for index, op in enumerate(pending):
             if ops_budget <= 0:
                 break
             kind = str(op.get("op", ""))
@@ -5330,39 +5408,20 @@ def sync_work(
                     )
                     acked_ids.add(op_id)
                     changed = True
-                elif kind == "land" and ckey:
-                    body = str(op.get("body", ""))
-                    tr = str(op.get("transition", "")).strip()
-                    idem = str(op.get("idempotency_key") or "") or _idempotency_key(
-                        f"sync-land:{ckey}:{op_id}"
-                    )
-                    if tr:
-                        # A refused read raises with its own reason, so it is never reported as a missing transition.
-                        live = colophon_tickets.view_issue(ckey, binary=colophon_bin)
-                        matched, ver = _match_transition(live, tr)
-                        if not matched:
-                            # Never silently acknowledge a requested transition that failed lookup!
-                            fail(str(item["id"]), f"transition_not_found:{tr}", op=kind)
-                            break
-                        colophon_tickets.move_issue(
-                            ckey,
-                            matched,
-                            comment=body,
-                            if_version=ver,
-                            idempotency_key=idem,
-                            ruleset=ruleset,
-                            binary=colophon_bin,
-                        )
-                    elif body:
-                        colophon_tickets.comment_issue(
-                            ckey,
-                            body,
-                            idempotency_key=idem,
-                            ruleset=ruleset,
-                            binary=colophon_bin,
-                        )
-                    acked_ids.add(op_id)
-                    changed = True
+                elif kind in ("land", "land_v2") and ckey:
+                    if kind == "land" or not is_closed(item):
+                        raise HarnessError("work_ticket_check_history")
+                    _freeze(op, ckey, status, ts)
+                    closes[item["id"]] = op, acked_ids
+                    reservations[item["id"]] = [
+                        item["version"],
+                        _ops_json(pending[index:]),
+                        op["close_version"],
+                        ckey,
+                        pkey,
+                        live_col_ws,
+                    ]
+                    break
                 else:
                     # Dependent operation cannot run until remote key exists; stop FIFO replay for this item.
                     break
@@ -5387,9 +5446,23 @@ def sync_work(
                         ruleset=ruleset,
                         cross_thread=another_threads(item),
                     )
+                code = exc.code
+                if kind in ("land", "land_v2"):
+                    if code == "work_transition_not_found":
+                        code = f"transition_not_found:{op['transition']}"
+                        op["manual"] = True
+                    if (
+                        exc.code == "work_ticket_check_history"
+                        and kind == "land_v2"
+                        and not op.get("manual")
+                    ):
+                        failures[op_id] = "manual"
+                        op["manual"] = changed = True
+                    hints = [_waiting(op, ckey)]
+                    kind = "land"
                 fail(
                     str(item["id"]),
-                    exc.code,
+                    code,
                     op=kind,
                     reason=failure["reason"],
                     hints=hints,
@@ -5400,6 +5473,44 @@ def sync_work(
             delivered.append(
                 (str(item["id"]), ckey, pkey, item_col_ws or live_col_ws, acked_ids)
             )
+
+    if closes:
+        # Freeze the page and acknowledge its earlier creates/comments together.
+        # A reopened or newly closed item cannot send an earlier owner's move.
+        with open_db(config, ws, write=True) as db:
+            reserved = {
+                r[0]
+                for r in db.execute(
+                    """UPDATE work_items AS w SET
+                pending_sync_json=j.value->>1,version=version+1,
+                colophon_key=j.value->>3,project_key=j.value->>4,colophon_workspace_id=j.value->>5
+                FROM json_each(?) j
+                WHERE w.id=j.key AND w.version=j.value->>0 AND w.judged_version=j.value->>2
+                RETURNING id""",
+                    (json.dumps(reservations),),
+                )
+            }
+        for wid, (op, acked_ids) in closes.items():
+            if wid not in reserved:
+                fail(wid, "work_item_changed", op="land", hints=[_waiting(op)])
+                continue
+            if not acked_ids:
+                delivered.append((wid, op["ticket"], "", live_col_ws, acked_ids))
+            try:
+                _send_close(op, ruleset, colophon_bin)
+            except HarnessError as exc:
+                if isinstance(exc, colophon_tickets.TicketCallError):
+                    op["refused"] = True
+                    failures[op["op_id"]] = "refused"
+                fail(
+                    wid,
+                    exc.code,
+                    op="land",
+                    reason=_ticket_failure("land", exc, ruleset)["reason"],
+                    hints=[_waiting(op)],
+                )
+            else:
+                acked_ids.add(op["op_id"])
 
     if delivered or pending_rows:
         # Advance pending cursor past the last inspected row so a failing item can NEVER starve subsequent items!
@@ -5427,6 +5538,12 @@ def sync_work(
                     still_pending = [
                         op for op in live_pending if _op_identity(op) not in acked_ids
                     ]
+                    changed = len(still_pending) != len(live_pending)
+                    for queued in still_pending:
+                        if state := failures.get(_op_identity(queued)):
+                            queued[state] = changed = True
+                    if not changed:
+                        continue
                     final_ckey = live_item["colophon_key"] or ckey
                     final_pkey = live_item["project_key"] or pkey
                     final_col_ws = live_item["colophon_workspace_id"] or col_ws
@@ -5444,19 +5561,16 @@ def sync_work(
                         )
                     )
                 if batch_updates:
-                    conn.executemany(
-                        """UPDATE work_items
-                           SET colophon_key=?,
-                               project_key=?,
-                               colophon_workspace_id=?,
-                               synced=?,
-                               pending_sync_json=?,
-                               version=version + 1,
-                               updated_at=MAX(updated_at, ?)
-                           WHERE id=? AND version=?""",
-                        batch_updates,
+                    conn.execute(
+                        """UPDATE work_items AS w
+                           SET colophon_key=j.value->>0, project_key=j.value->>1,
+                               colophon_workspace_id=j.value->>2, synced=j.value->>3,
+                               pending_sync_json=j.value->>4, version=version+1,
+                               updated_at=MAX(updated_at,j.value->>5)
+                           FROM json_each(?) j WHERE w.id=j.value->>6 AND w.version=j.value->>7""",
+                        (json.dumps(batch_updates),),
                     )
-                    synced_items = len(batch_updates)
+                synced_items = sum(bool(ids) for *_, ids in delivered)
             conn.executemany(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -5564,12 +5678,14 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
             "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
             "ORDER BY updated_at DESC, id DESC LIMIT 5"
         ).fetchall()
+        waiting = waiting_tickets(conn)
         if not rows:
-            return None
+            return {"waiting_tickets": waiting} if waiting else None
         unsynced = sum(1 for r in rows if int(r["synced"]) == 0)
         top = rows[0]
         return {
             "active_count": len(rows),
+            "waiting_tickets": waiting,
             "unsynced": unsynced,
             "top_id": str(top["colophon_key"] or top["id"]),
             "top_title": str(top["title"])[:80],

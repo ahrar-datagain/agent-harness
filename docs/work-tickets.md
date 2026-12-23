@@ -211,6 +211,14 @@ Colophon and that `harness work sync` settles it under the same key.
 
 ### What the key guarantees, and for how long
 
+A close can be complete here while its move or comment is waiting for the ticket service.
+Run `harness work sync` with the same account and program. For up to 12 hours it can
+repeat the original request, including the version read before a move. After that, or
+if the original sender cannot be confirmed, inspect the ticket's history and comment
+before deciding what to do. Another person's move to Done cannot confirm this request.
+An older build such as `6731eaba` can report `OK (synced=0, refreshed=0)` while leaving
+the new close and everything behind it on that item for a newer build to continue.
+
 Facts about the Colophon server, read on 2026-12-21:
 
 - the same key with the same request returns the first answer;
