@@ -394,22 +394,29 @@ class Day:
         return True
 
     def landing(self, name: str) -> bool:
-        """The branch of a folder is landed for the item, and is not published yet."""
+        """The branch of a folder is landed for the item, and mostly not published yet."""
         branch = self.branch(folder := self.folders[name])
         if not self.wid or self.closed or name == "root" or not branch:
             return False
         tip = self.head(folder)
-        _, said = self.run(
+        code, said = self.run(
             f"harness land {branch} --apply --work {self.wid} --workspace {self.root}"
         )
-        if not (done := re.match(r"APPLIED, .*: commit ([0-9a-f]{40}) ", said)):
-            return False
-        self.meant = self.became[tip] = done[1]
-        self.handed = folder, branch, done[1]
-        self.offered = self._own(self.slots(done[1])[0])
-        self.known.add((folder, branch))
+        done = re.match(r"(ALREADY )?APPLIED, .*: commit ([0-9a-f]{40}) ", said)
         if not folder.exists():
             del self.folders[name]
+        if not done or (code and done[1]):
+            return bool(done)
+        self.became[tip] = done[2]
+        if not done[1]:
+            self.meant = done[2]
+            self.handed = folder, branch, done[2]
+            self.offered = self._own(self.slots(done[2])[0])
+            self.known.add((folder, branch))
+        if not code:
+            # It was on the line already, so this command closed the item too.
+            self._closed(self.root, said, done[2])
+            self.closed, self.meant = True, done[2]
         return True
 
     def shut(self, name: str, which: str = "") -> bool:
