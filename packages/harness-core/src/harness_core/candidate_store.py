@@ -25,6 +25,17 @@ class Source:
     files: list[str]
     testing: str
     release: str
+    origin: str = ""
+    # parent and commits are the whole submitted range. Only cut varies by assembly.
+    cut: int = 0
+
+    @property
+    def boundary(self) -> str:
+        return self.commits[self.cut - 1] if self.cut else self.parent
+
+    @property
+    def own(self) -> list[str]:
+        return self.commits[self.cut :]
 
 
 @dataclass(frozen=True)
@@ -40,27 +51,7 @@ class Member:
     adds_nothing: bool = False
     clash: str = ""
     clash_repo: str = ""
-
-
-@dataclass(frozen=True)
-class Claim:
-    unit: str
-    # True if this ID ever ended the unit. Older records did not say.
-    end: bool | None
-
-
-type History = dict[str, dict[str, Claim]]
-
-
-def surviving(members: list[Member], previous: History) -> History:
-    """An ID belongs to one membership in one repository. A current tip is explicit."""
-    tips = {(key, m.unit): s.tip for m in members for key, s in m.sources.items()}
-    kept: History = {}
-    for key, rows in previous.items():
-        for commit, claim in rows.items():
-            if (tip := tips.get((key, claim.unit))) and commit != tip:
-                kept.setdefault(key, {})[commit] = claim
-    return kept
+    ends: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
 
 
 @dataclass(frozen=True)
@@ -69,9 +60,7 @@ class Candidate:
     lines: dict[str, str]
     base: dict[str, str]
     members: list[Member]
-    # Superseded commits still delimit the work of writers who branched
-    # before an amendment. These IDs do not keep Git objects or refs alive.
-    previous: History = field(default_factory=dict[str, dict[str, Claim]])
+    published: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
 
     def tips(self, *, release: bool = False) -> dict[str, str]:
         result = self.base.copy()
@@ -98,7 +87,7 @@ def _strings(value: object) -> bool:
     )
 
 
-def _decode(data: Row, version: int) -> Candidate:
+def _decode(data: Row) -> Candidate:
     members: list[Member] = []
     for raw in data["members"]:
         sources = {k: Source(**s) for k, s in raw["sources"].items()}
@@ -119,29 +108,32 @@ def _decode(data: Row, version: int) -> Candidate:
             and bool(member.hold.strip()) == bool(member.held_by.strip())
         ):
             raise ValueError
-        for s in sources.values():
+        if member.ends.keys() != sources.keys():
+            raise ValueError
+        for key, s in sources.items():
             if (
-                (s.commits[-1] if s.commits else s.parent) != s.tip
+                not s.commits
+                or s.commits[-1] != s.tip
+                or type(s.cut) is not int
+                or not 0 <= s.cut <= len(s.commits)
+                or type(s.origin) is not str
+                or not _strings(member.ends[key])
+                or s.tip not in member.ends[key]
                 or not _strings(s.files)
                 or not _strings(s.commits)
             ):
                 raise ValueError
-            for value in (s.parent, s.testing, s.release, *s.commits):
+            for value in (
+                s.parent,
+                s.testing,
+                s.release,
+                *s.commits,
+                *member.ends[key],
+            ):
                 oid(value)
         members.append(member)
     data["members"] = members
-    previous: History = {}
-    for repo, entries in data.pop("previous", {}).items():
-        if not repo:
-            raise ValueError
-        for commit, value in entries.items():
-            claim = Claim(value, None) if version < 4 else Claim(**value)
-            if not claim.unit.strip() or (
-                claim.end is not None and type(claim.end) is not bool
-            ):
-                raise ValueError
-            previous.setdefault(repo, {})[oid(commit)] = claim
-    candidate = Candidate(**data, previous=surviving(members, previous))
+    candidate = Candidate(**data)
     if (
         not re.fullmatch("[0-9a-f]{32}", candidate.generation)
         or (candidate.members and not candidate.base)
@@ -152,6 +144,11 @@ def _decode(data: Row, version: int) -> Candidate:
         or len({m.unit for m in members}) != len(members)
     ):
         raise ValueError
+    for key, ids in candidate.published.items():
+        if key not in candidate.base or not _strings(ids):
+            raise ValueError
+        for commit in ids:
+            oid(commit)
     for value in candidate.base.values():
         oid(value)
     return candidate
@@ -196,14 +193,9 @@ class Store:
     def _parse(raw: str) -> Candidate | None:
         try:
             data: Row = json.loads(raw)
-            if type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4):
+            if type(data["version"]) is not int or data["version"] != 1:
                 raise HarnessError("candidate_version_unknown")
-            # An interrupted first write by v1 may have only a pending generation.
-            if data["current"] is None:
-                if data["version"] == 1 and data.get("discard"):
-                    return None
-                raise ValueError
-            return _decode(data["current"], data["version"])
+            return _decode(data["current"])
         except ValueError, KeyError, TypeError, AttributeError, IndexError:
             raise HarnessError("candidate_corrupt") from None
 
@@ -286,7 +278,7 @@ class Store:
     def swap(self, expected: str, new: Candidate) -> None:
         # Use the same bytes and reader as a subsequent status, before creating refs.
         try:
-            value = json.dumps({"version": 4, "current": asdict(new)})
+            value = json.dumps({"version": 1, "current": asdict(new)})
             if self._parse(value) != new:
                 raise ValueError
         except HarnessError, ValueError, TypeError:

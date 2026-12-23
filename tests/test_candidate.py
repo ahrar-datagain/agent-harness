@@ -581,11 +581,17 @@ def test_store_reads_one_and_a_thousand_members_in_the_same_two_queries(
     assert count(1000) == 2
     with work.open_db(cfg, repo, write=True) as db:
         db.execute("""UPDATE candidate SET value='{"version":999}'""")
-    assert ask(repo, capsys, "status", ok=False)["code"] == "candidate_version_unknown"
+    refused = ask(repo, capsys, "status", ok=False)
+    assert refused["code"] == "candidate_version_unknown"
+    assert "written by another version" in refused["message"]
 
 
+@pytest.mark.parametrize("resubmit", [False, True])
 def test_a_fix_brought_in_by_a_child_belongs_to_the_earlier_unit(
-    repo: Path, capsys: pytest.CaptureFixture[str]
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    resubmit: bool,
 ) -> None:
     first = topic(repo, "a", "first", "one")
     accept(repo, capsys, "a")
@@ -609,14 +615,34 @@ def test_a_fix_brought_in_by_a_child_belongs_to_the_earlier_unit(
         )
         == 0
     )
-    assert f"{fix} · until now with b" in capsys.readouterr().out
+    assert f"{fix} comes with a now, b no longer supplies it" in capsys.readouterr().out
     held = ask(repo, capsys, "hold", "a", "--reason", "review H")
-    assert git(repo, "ls-tree", "--name-only", held["release"]["repo"]) == "child"
+    assert held["release"] == held["base"]
     a, b = held["members"]
+    assert b["needs"] == "a"
     assert a["sources"]["repo"]["commits"] == [first, fix]
     assert b["sources"]["repo"]["commits"] == [child]
     assert b["sources"]["repo"]["parent"] == fix
-    assert ask(repo, capsys, "include", "a")["release"] == held["testing"]
+    assert b["sources"]["repo"]["start"] == first
+    if resubmit:
+        assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+        text = capsys.readouterr().out
+        assert fix in text
+        _paste_candidate(
+            repo, monkeypatch, capsys, _advice(text, "harness candidate accept ")
+        )
+        again = ask(repo, capsys, "status")
+        assert again["members"][1]["sources"]["repo"]["start"] == fix
+        assert git(repo, "ls-tree", "--name-only", again["release"]["repo"]) == "child"
+    included = ask(repo, capsys, "include", "a")
+    assert included["release"] == included["testing"]
+    amended = ask(
+        repo, capsys, "accept", "a", "--owner", "writer-a", "--source", first, "--again"
+    )
+    assert (
+        "fix"
+        in git(repo, "ls-tree", "--name-only", amended["testing"]["repo"]).splitlines()
+    ) != resubmit
 
 
 def test_first_clash_can_be_published_or_an_earlier_member(
@@ -936,7 +962,7 @@ def test_refresh_records_the_published_pairs_once_even_after_a_later_edit(
         raise OSError("after evidence, before switching the work row")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Store, "save", stop)
+        patch.setattr(Store, "_save", stop)
         ask(repo, capsys, "refresh", ok=False)
     assert evidence().became(second) == [tip]
     assert [m["unit"] for m in ask(repo, capsys, "refresh")["members"]] == ["held"]
@@ -1155,7 +1181,7 @@ def test_a_withdrawn_branch_comes_back_whole_under_another_name(
         commits.append(topic(repo, "tax", "fix.py", "fix", "tax"))
     fresh = ask(repo, capsys, "accept", "vat", "--owner", "writer", "--source", "tax")
     assert fresh["members"][0]["sources"]["repo"]["commits"] == commits
-    assert "reassigned" not in fresh
+    assert "transfers" not in fresh
     for line in ("testing", "release"):
         assert git(repo, "diff", "--name-only", "tax", fresh[line]["repo"]) == ""
 
@@ -1223,7 +1249,7 @@ def test_a_rebased_child_does_not_make_its_old_prefix_a_boundary(
     git(repo, "switch", "main")
     accept(repo, capsys, "b", "--again")
     result = accept(repo, capsys, "a", "--again")
-    assert result["reassigned"] == {fix: "b"}
+    assert "transfers" not in result  # b no longer brings that ID after rebasing.
     assert result["members"][1]["sources"]["repo"]["commits"] == [first, fix]
     assert git(repo, "show", result["release"]["repo"] + ":a2") == "my fix"
 
@@ -1279,40 +1305,6 @@ def test_follow_the_rebase_advice_for_a_clash_with_the_published_line(
         assert git(repo, "show", tip + ":a") == "a"
         if not build_on:
             assert git(repo, "show", tip + ":independent") == "d"
-
-
-def test_v3_discards_withdrawn_owners_and_withholds_uncertain_rebase_advice(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from harness_core.candidate_store import Store
-
-    first = topic(repo, "a", "a", "first")
-    accept(repo, capsys, "a")
-    possible_fix = topic(repo, "a", "fix", "correction", first)
-    topic(repo, "b", "b", "child")
-    accept(repo, capsys, "b")
-    orphan = topic(repo, "c", "c", "withdrawn")
-    store = Store(paths.resolve(), repo, {"repo": repo})
-    data = json.loads(store.read()[0])
-    data["version"] = 3
-    for member in data["current"]["members"]:
-        member.pop("clash_repo")
-    data["current"]["previous"] = {"repo": {possible_fix: "b", orphan: "gone"}}
-    original = json.dumps(data)
-    with work.open_db(store.config, repo, write=True) as db:
-        db.execute("UPDATE candidate SET value=?", (original,))
-    raw, current = store.read()
-    assert (
-        raw == original and current and set(current.previous["repo"]) == {possible_fix}
-    )
-    for _ in range(2):
-        failure = accept(repo, capsys, "a", "--again", ok=False)
-        assert "cannot tell" in failure["message"]
-        assert (
-            "rebase" not in failure["message"] and "withdraw" not in failure["message"]
-        )
-        accept(repo, capsys, "c")
-    assert json.loads(store.read()[0])["version"] == 4
 
 
 def test_an_old_end_stays_an_end_when_a_later_unit_grows(
@@ -1377,9 +1369,11 @@ def test_correcting_one_repository_restores_the_whole_unit(
     fixed = ask(group, capsys, *args, "--again")
     assert fixed["kept"] == ["api"]
     assert fixed["testing"] == fixed["release"] == {"api": original, "web": corrected}
-    assert (
-        fixed["members"][0]["sources"]["api"] == before["members"][0]["sources"]["api"]
-    )
+    kept = fixed["members"][0]["sources"]["api"]
+    prior = before["members"][0]["sources"]["api"]
+    assert kept["tip"] == prior["tip"] and kept["start"] == prior["start"]
+    assert kept["shared"] + kept["commits"] == prior["commits"] == [original]
+    assert kept["commits"] == ([] if published_api else [original])
     assert fixed.pop("restored") == ["t"]
     assert ask(group, capsys, *args, "--again") == fixed
 
@@ -1418,8 +1412,12 @@ def test_a_renamed_parent_releases_the_unit_waiting_for_it(
     assert git(repo, "show", result["release"]["repo"] + ":shared") == "b"
 
 
-def test_a_renamed_parent_does_not_pick_between_two_waiting_units(
-    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("event", ["same name", "renamed", "unrelated", "clash"])
+def test_a_returning_parent_frees_every_matching_waiter_in_order(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
 ) -> None:
     topic(repo, "tax", "first", "tax")
     parent = topic(repo, "tax", "second", "also tax", "tax")
@@ -1427,18 +1425,32 @@ def test_a_renamed_parent_does_not_pick_between_two_waiting_units(
     for unit, name in (("b", "first"), ("c", "second")):
         topic(repo, unit, name, unit, parent)
         accept(repo, capsys, unit)
+    ask(repo, capsys, "hold", "c", "--reason", "review")
     ask(repo, capsys, "withdraw", "tax")
-    git(repo, "branch", "vat", parent)
-    result = accept(repo, capsys, "vat")
-    assert [m["unit"] for m in result["members"]] == ["b", "c", "vat"]
-    assert [m["blocked"] for m in result["members"]] == [True, True, False]
-    for unit in ("b", "c"):
-        _retry_waiting_unit(repo, capsys, monkeypatch, unit)
-    fixed = ask(repo, capsys, "status")
-    # Each retry follows its last supplier immediately. Neither sibling needs the other.
-    assert [m["unit"] for m in fixed["members"]] == ["vat", "c", "b"]
-    assert git(repo, "show", fixed["release"]["repo"] + ":first") == "b"
-    assert git(repo, "show", fixed["release"]["repo"] + ":second") == "c"
+    if event == "unrelated":
+        topic(repo, "tax", "unrelated", "new")
+        result = accept(repo, capsys, "tax")
+        assert [m["unit"] for m in result["members"]] == ["b", "c", "tax"]
+        for m in result["members"][:2]:
+            assert m["blocked"] and len(m["recovery"]) == 1
+        # The first explicit retry restores the shared parent for both waiters.
+        text = _retry_waiting_unit(repo, capsys, monkeypatch, "b")
+        assert "Back on Build on · b, c" in text
+        result = ask(repo, capsys, "status")
+    else:
+        source = "tax" if event == "same name" else "vat"
+        if event == "clash":
+            topic(repo, source, "first", "conflict", parent)
+        elif source != "tax":
+            git(repo, "branch", source, parent)
+        result = accept(repo, capsys, source)
+        assert [m["unit"] for m in result["members"]] == [source, "b", "c"]
+        assert result["restored"] == (["c"] if event == "clash" else ["b", "c"])
+        assert result["members"][1]["blocked"] == (event == "clash")
+    c = next(m for m in result["members"] if m["unit"] == "c")
+    assert c["hold"] == "review" and not c["blocked"]
+    assert git(repo, "show", result["testing"]["repo"] + ":second") == "c"
+    assert git(repo, "show", result["release"]["repo"] + ":second") == "also tax"
 
 
 def _retry_waiting_unit(
@@ -1641,7 +1653,7 @@ def test_a_replacement_cannot_use_withdrawal_to_bypass_another_units_hold(
 def test_a_pinned_retry_moves_behind_held_sources_with_its_dependants(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    topic(repo, "tax", "first", "tax")
+    earlier = topic(repo, "tax", "first", "tax")
     parent = topic(repo, "tax", "second", "also tax", "tax")
     accept(repo, capsys, "tax")
     child = topic(repo, "b", "first", "b", parent)
@@ -1651,7 +1663,8 @@ def test_a_pinned_retry_moves_behind_held_sources_with_its_dependants(
     topic(repo, "other", "second", "other", parent)
     accept(repo, capsys, "other")
     ask(repo, capsys, "withdraw", "tax")
-    git(repo, "branch", "vat", parent)
+    # Only part of the withdrawn source returns. The exact parent is still missing.
+    git(repo, "branch", "vat", earlier)
     accept(repo, capsys, "vat")
     ask(repo, capsys, "hold", "vat", "--reason", "review")
     topic(repo, "last", "unrelated", "last")
@@ -1742,3 +1755,219 @@ def test_two_conflicts_print_one_command_and_pin_the_first_correction(
     command[command.index("web=BRANCH")] = "web=fix"
     _paste_candidate(group, monkeypatch, capsys, command)
     assert ask(group, capsys, "status")["release"] == {"api": first, "web": last}
+
+
+@pytest.mark.parametrize("event", ["hold", "clash", "withdraw", "amend"])
+def test_a_fix_never_outlives_the_shared_feature(
+    repo: Path, capsys: pytest.CaptureFixture[str], event: str
+) -> None:
+    feature = topic(repo, "a", "feature", "feature")
+    accept(repo, capsys, "a")
+    ask(repo, capsys, "withdraw", "a")
+    topic(repo, "b", "other", "other", feature)
+    accept(repo, capsys, "b")
+    fix = topic(repo, "a", "fix", "fix", feature)
+    accept(repo, capsys, "a")
+    if event == "hold":
+        held = ask(repo, capsys, "hold", "b", "--reason", "review")
+        assert held["members"][1]["needs"] == "b"
+        assert held["release"] == held["base"]
+        other = topic(repo, "unrelated", "new", "new")
+        published = accept(repo, capsys, "unrelated")["release"]["repo"]
+        assert published == other
+        git(repo, "merge", "--ff-only", published)
+        git(repo, "update-ref", LINE, published)
+        assert [m["unit"] for m in ask(repo, capsys, "refresh")["members"]] == [
+            "b",
+            "a",
+        ]
+        ready = ask(repo, capsys, "include", "b")
+    elif event == "clash":
+        main = topic(repo, "p", "other", "competing")
+        git(repo, "merge", "--ff-only", main)
+        git(repo, "update-ref", LINE, main)
+        aside = ask(repo, capsys, "refresh")
+        assert [m["blocked"] for m in aside["members"]] == [True, False]
+        for line in ("testing", "release"):
+            assert git(repo, "show", aside[line]["repo"] + ":feature") == "feature"
+            assert git(repo, "show", aside[line]["repo"] + ":fix") == "fix"
+        topic(repo, "b", "other", "resolved")
+        ready = accept(repo, capsys, "b", "--again")
+    elif event == "withdraw":
+        ready = ask(repo, capsys, "withdraw", "b")
+    else:
+        topic(repo, "b", "other", "revised")
+        ready = accept(repo, capsys, "b", "--again")
+    for line in ("testing", "release"):
+        assert git(repo, "show", ready[line]["repo"] + ":feature") == "feature"
+        assert git(repo, "show", ready[line]["repo"] + ":fix") == "fix"
+    if event in ("withdraw", "amend"):
+        assert ready["members"][-1]["sources"]["repo"]["commits"] == [feature, fix]
+        assert {"former": "b", "unit": "a", "repo": "repo", "commit": feature} in ready[
+            "transfers"
+        ]
+
+
+@pytest.mark.parametrize("arrives_later", [False, True])
+def test_a_hold_names_the_shared_commit_released_by_an_earlier_unit(
+    repo: Path, capsys: pytest.CaptureFixture[str], arrives_later: bool
+) -> None:
+    feature = topic(repo, "feature", "feature", "one")
+    topic(repo, "b", "other", "two", "main" if arrives_later else feature)
+    accept(repo, capsys, "b")
+    topic(repo, "a", "fix", "three", feature)
+    accept(repo, capsys, "a")
+    command = ["hold", "a", "--reason", "review"]
+    if arrives_later:
+        ask(repo, capsys, *command)
+        topic(repo, "b", "other", "revised", feature)
+        command = ["accept", "b", "--source", "b", "--owner", "writer-b", "--again"]
+    assert harness_cli.main(["candidate", *command, "--workspace", str(repo)]) == 0
+    assert f"{feature} also comes with b, which is not held" in capsys.readouterr().out
+    shown = ask(repo, capsys, "status")
+    assert (
+        git(repo, "ls-tree", "--name-only", shown["release"]["repo"])
+        == "feature\nother"
+    )
+
+
+@pytest.mark.parametrize("squashed", [False, True])
+def test_a_published_replay_still_supplies_an_interior_commit(
+    repo: Path, capsys: pytest.CaptureFixture[str], squashed: bool
+) -> None:
+    from harness_core import landings, radar
+
+    topic(repo, "prefix", "unrelated", "prefix")
+    accept(repo, capsys, "prefix")
+    shared = topic(repo, "a", "common", "first")
+    complete = topic(repo, "a", "common", "second", shared)
+    before = accept(repo, capsys, "a")
+    topic(repo, "b", "own", "third", shared)
+    accept(repo, capsys, "b")
+    published = before["release"]["repo"]
+    assert published != complete
+    if squashed:
+        git(repo, "merge", "--squash", published)
+        git(repo, "commit", "-qm", "squash")
+        with radar.open_db(paths.resolve(), repo, write=True) as db:
+            landings.publish(
+                db,
+                "repo",
+                [landings.Published(published, git(repo, "rev-parse", "HEAD"))],
+            )
+    else:
+        git(repo, "merge", "--ff-only", published)
+    git(repo, "update-ref", LINE, "HEAD")
+    result = ask(repo, capsys, "refresh")
+    assert [m["unit"] for m in result["members"]] == ["b"]
+    assert not result["members"][0]["blocked"]
+    for line in ("testing", "release"):
+        assert git(repo, "show", result[line]["repo"] + ":common") == "second"
+        assert git(repo, "show", result[line]["repo"] + ":own") == "third"
+
+
+def test_a_superseded_end_is_an_id_even_after_git_drops_the_object(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core.candidate_store import Store
+
+    old = topic(repo, "a", "file", "before")
+    accept(repo, capsys, "a")
+    topic(repo, "a", "file", "after")
+    accept(repo, capsys, "a", "--again")
+    git(repo, "reflog", "expire", "--expire=now", "--all")
+    git(repo, "prune")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(repo, "cat-file", "-e", old)
+    topic(repo, "b", "next", "ok")
+    accept(repo, capsys, "b")
+    _, record = Store(paths.resolve(), repo, {"repo": repo}).read()
+    assert record and old in record.members[0].ends["repo"]
+
+
+def test_an_uncovered_commit_stops_the_switch_and_names_the_line(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from harness_core import candidate
+    from harness_core.candidate_store import Source
+
+    feature = topic(repo, "a", "feature", "feature")
+    topic(repo, "a", "fix", "fix", feature)
+
+    def skip(source: Source, owners: dict[str, str]) -> Source:
+        return replace(source, cut=1)
+
+    monkeypatch.setattr(candidate, "_replay_range", skip)
+    rejected = accept(repo, capsys, "a", ok=False)
+    assert rejected["code"] == "candidate_incomplete"
+    assert feature in rejected["message"] and "testing" in rejected["message"]
+    assert not git(repo, "for-each-ref", "refs/harness/candidates")
+
+
+def test_one_ancestry_walk_for_one_and_a_hundred_different_sources(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from harness_core import parity
+    from harness_core.candidate_store import Store
+
+    first = topic(repo, "one", "a", "feature")
+    accept(repo, capsys, "one")
+    store = Store(paths.resolve(), repo, {"repo": repo})
+    read = parity.read
+    walks = 0
+
+    def counted(path: Path, *args: str, **kwargs: Any) -> bytes:
+        nonlocal walks
+        if args[:1] == ("rev-list",):
+            walks += 1
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(parity, "read", counted)
+    ask(repo, capsys, "hold", "one", "--reason", "review")
+    assert walks == 1
+    raw, record = store.read()
+    assert record
+    # Make the other 99 linked commits in one Git invocation.
+    git(
+        repo,
+        "fast-import",
+        "--quiet",
+        data="".join(
+            f"commit refs/heads/u{i:03}\nmark :{i + 1}\ncommitter Writer <writer@example.test> 1700000000 +0000\ndata 3\n{i:03}\nfrom {first if i == 0 else f':{i}'}\n\n"
+            for i in range(99)
+        ),
+    )
+    ids = git(
+        repo, "for-each-ref", "--format=%(objectname)", "refs/heads/u*"
+    ).splitlines()
+    assert len(set(ids + [first])) == 100
+    held = record.members[0]
+    members = [held] + [
+        replace(
+            held,
+            unit=f"u{i}",
+            sources={
+                "repo": replace(
+                    held.sources["repo"],
+                    parent=first if i == 0 else ids[i - 1],
+                    tip=tip,
+                    commits=[tip],
+                    testing=tip,
+                    files=[],
+                )
+            },
+            ends={"repo": [tip]},
+        )
+        for i, tip in enumerate(ids)
+    ]
+    store.swap(raw, replace(record, generation="e" * 32, members=members))
+    walks = 0
+    assert (
+        len(ask(repo, capsys, "hold", "one", "--reason", "second review")["members"])
+        == 100
+    )
+    assert walks == 1
