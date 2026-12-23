@@ -20,9 +20,12 @@ def judge(text: str, expected: Collection[str] | None = None) -> dict[str, Any]:
             rows.append(json.loads(line))
         except ValueError:
             break  # It was ended in the middle of a line.
-    found = {name for said, name in rows if said == "found"}
+    named = Counter(name for said, name in rows if said == "found")
+    found = set(named)
     ends = Counter(name for said, name in rows if said in ENDS)
     wrong = [("not collected", name) for said, name in rows if said == "not collected"]
+    # Two tests of one name could stand in for each other.
+    wrong += [("found more than once", name) for name, n in named.items() if n > 1]
     wrong += [("no result", name) for name in found - ends.keys()]
     wrong += [("more than one result", name) for name, n in ends.items() if n > 1]
     wrong += [("result of an unknown test", name) for name in ends.keys() - found]

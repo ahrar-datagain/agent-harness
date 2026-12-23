@@ -112,6 +112,13 @@ def test_what_the_caller_expects_is_compared_both_ways() -> None:
     ]
 
 
+def test_two_tests_of_one_name_are_never_taken_for_one() -> None:
+    """One of them has passed and the other has said nothing. Only the number found shows it."""
+    text = lines(("found", "a"), ("found", "a"), ("passed", "a"), ("over", ""))
+    assert results.judge(text)["wrong"] == [("found more than once", "a")]
+    assert results.judge(text, ["a"])["wrong"] == [("found more than once", "a")]
+
+
 def test_double_and_unknown_results_and_half_a_line() -> None:
     text = lines(("found", "a"), ("passed", "a"), ("failed", "a"), ("passed", "x"))
     assert results.judge(text + '["over", "')["wrong"] == [
