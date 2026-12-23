@@ -6,7 +6,7 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -28,7 +28,16 @@ type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
 
 
-type Doubt = Literal["published", "newer", "gone", "unpublished", "local", "handed in"]
+type Doubt = Literal[
+    "published",
+    "newer",
+    "gone",
+    "unpublished",
+    "local",
+    "handed in",
+    "not named",
+    "not pushed",
+]
 
 
 class WorkElsewhere(NamedTuple):
@@ -37,7 +46,9 @@ class WorkElsewhere(NamedTuple):
     The close goes through and certifies nothing: the work is published, or the item was
     opened again and the line has newer changes of its files, or nobody can say any more
     what it was, or something is not published and can be the item's (local where there is
-    no remote to publish it to), or nothing shows that the last hand-in was the same.
+    no remote to publish it to), or nothing shows that the last hand-in was the same. Or
+    it is a submodule's own commit that nobody else gets: the line of the repository above
+    does not name it, or no remote branch has it.
     `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
     them, and `commit` where the work is in none. A folder and the files are not named,
     because this is stored.
@@ -229,6 +240,93 @@ def _grouped(
             full.relative_to(owner).as_posix()
         )
     return grouped
+
+
+class Unshared(NamedTuple):
+    """A commit of a submodule that others do not get with the line of the repository above."""
+
+    key: str
+    # Its folder below the repository that is landed.
+    path: str
+    commit: str
+    # What the line names for it. Empty where the line has no such submodule. Where it is
+    # this very commit, no remote branch of the submodule is known to have it.
+    named: str
+    # The line of the submodule itself, where that has the commit.
+    own_line: str
+
+
+def _unshared(
+    ws: Path,
+    name: str,
+    files: Sequence[str],
+    judged: str,
+    line: str,
+    given: Mapping[str, str],
+    folders: Sequence[str],
+) -> Iterator[Unshared]:
+    """What a submodule is judged by is published where the line of the one above names it, or a later one.
+
+    To push it to some branch is not enough, because the root goes on naming another one.
+    And a commit that nobody pushed cannot be checked out elsewhere, whoever names it.
+    `folders` are checkouts of the repository above. Each has a store of its own for every
+    submodule, so one can know what the others do not. No remote is asked.
+    """
+    from harness_core import land
+
+    above = owners(ws, files, {name: judged}).get(name)
+    if above is None:
+        # This folder has no checkout of the repository.
+        return
+    top = above.repo
+
+    def has(path: str, head: str, commit: str) -> bool:
+        for folder in folders:
+            try:
+                if not parity.read(
+                    Path(folder, path), "rev-list", "-1", commit, "^" + head, "--"
+                ):
+                    return True
+            except HarnessError:
+                # One of the two is not in this store.
+                continue
+        return False
+
+    def own_line(part: Part, path: str, commit: str) -> str:
+        setting = parity.line_override(parity.policy(ws), part.repo.name)
+        for folder in folders:
+            try:
+                refs, _ = parity.ref_inventory(Path(folder, path))
+            except HarnessError:
+                continue
+            line, _ = parity.resolve_line(refs, {}, "", setting)
+            if line in refs and has(path, refs[line], commit):
+                return line
+        return ""
+
+    def ask(part: Part) -> Iterator[Unshared]:
+        path = part.repo.relative_to(top).as_posix()
+        commit = given.get(part.key, part.commit)
+        if commit != part.commit:
+            # Somebody named a commit of the submodule itself.
+            published = owners(ws, files, {name: line})[name].parts
+            there = next((p for p in published if p.key == part.key), None)
+            if there is None or not has(path, there.commit, commit):
+                named = there.commit if there else ""
+                yield Unshared(
+                    part.key, path, commit, named, own_line(part, path, commit)
+                )
+                return
+            part = there
+        if part.commit and land.unpushed(
+            [Path(folder) for folder in folders], {path: part.commit}
+        ):
+            yield Unshared(part.key, path, part.commit, part.commit, "")
+        for inner in part.parts:
+            yield from ask(inner)
+
+    for part in above.parts:
+        yield from ask(part)
 
 
 type StartHeads = dict[str, list[str]]
@@ -997,7 +1095,8 @@ def _member_issues(
     fixed: str,
     starts: Sequence[str],
     there: Sequence[str],
-    selected: str,
+    files: Sequence[str],
+    given: Mapping[str, str],
     named: bool,
     saved_tree: str | None,
     again: bool,
@@ -1021,6 +1120,7 @@ def _member_issues(
     label = repo["line"] or (
         "this commit" if repo["line_source"] == "no_remote" else "the unpublished line"
     )
+    selected = given.get(name, "")
     judged = selected or fixed or current.commit
     retry = parity.topic_retry(snap["workspace"])
     told: list[Row] = []
@@ -1241,6 +1341,39 @@ def _member_issues(
             judged,
             current.branch,
         )
+
+    if owner and owner.parts:
+        folders = dict.fromkeys(
+            [here, str(root), *(s["checkout"] for s in sources[:1])]
+        )
+        ws = Path(snap["workspace"])
+        for sub in _unshared(ws, name, files, judged, target, given, [*folders]):
+            why = "not pushed" if sub.named == sub.commit else "not named"
+            if why == "not pushed":
+                fetch = shlex.join(["git", "-C", str(Path(here, sub.path)), "fetch"])
+                how = (
+                    " No remote branch of it that is known here has that commit, so nobody"
+                    f" else can check {name} out. Have the lead push it. Where somebody"
+                    f" pushed it from another folder, `{fetch}` makes that known here."
+                )
+            else:
+                how = f" {label} has no such submodule."
+                if sub.named:
+                    how = (
+                        f" {label} names {sub.named} for it, which does not have that."
+                    )
+                if sub.own_line:
+                    how += f" It is on {sub.own_line} there, so only {name} is behind."
+                elif line:
+                    how += " Have the lead publish it in the submodule first."
+                then = "Have the lead publish" if line else "Make"
+                how += (
+                    f" {then} a commit of {name} that names it, and close by that one:"
+                    f" `{close_at()}`."
+                )
+            said = f"{about} The submodule {sub.key!r} counts by {sub.commit}.{how}"
+            report("parity_work_elsewhere", said, warn=True, paths=[sub.key])
+            elsewhere.append(WorkElsewhere(sub.key, why, sub.commit, sub.own_line))
 
     if named and (why := not_as_handed_in()):
         tell(why, "handed in", "", next((s["branch"] for s in sources), ""))
@@ -1544,7 +1677,8 @@ def close_projection(
                 held.get(name),
                 sources,
                 history.get(name, landings.Records()),
-                selected=given.get(name, ""),
+                files=files,
+                given=given,
                 named=name in named,
                 fixed=fixed.get(name, ""),
                 starts=(starts or {}).get(name, ()),

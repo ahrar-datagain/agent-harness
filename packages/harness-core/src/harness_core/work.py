@@ -7833,6 +7833,19 @@ def _not_shown_to_be_in(
             " what is judged here.",
         ),
         (
+            "not named",
+            "commit it in the repository above, have that published, then close by that"
+            f" commit: `{call.by_commit()}`.",
+            "work_elsewhere: {at} is not landed. The repository above names another commit"
+            " for that submodule.",
+        ),
+        (
+            "not pushed",
+            f"have it pushed there, then close again: `{call.command()}`.",
+            "work_elsewhere: {at} is on no remote branch that is known here, so nobody"
+            " else gets it.",
+        ),
+        (
             "gone",
             together,
             "source_gone: the item was also worked on in {at}, gone since. Nobody can say"

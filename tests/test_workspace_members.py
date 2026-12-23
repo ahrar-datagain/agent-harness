@@ -603,6 +603,8 @@ def nested(root: Path) -> tuple[Path, Path]:
     # Whoever checks it out anew has to find it.
     git(root.parent / "source", "pull", "-q", "--ff-only", str(comp), "HEAD")
     git(root, "commit", "-qm", "next", "comp")
+    git(comp / "inner", "config", "user.email", "user@example.org")
+    git(comp / "inner", "config", "user.name", "Writer")
     return comp, comp / "inner"
 
 
@@ -905,6 +907,115 @@ def test_a_commit_of_the_submodule_itself_counts_until_the_one_above_is_named(
     assert judged() == new
 
 
+@pytest.mark.parametrize(
+    ("close_by", "pushed", "named"),
+    [
+        ("mine", ["landed"], True),  # 1: on no remote branch of the submodule
+        ("root", [], True),  # 2: the published root names one that nobody else can get
+        (
+            "mine",
+            ["landed", "mine"],
+            True,
+        ),  # 3: pushed, and the published root names another
+        ("root", ["landed"], False),
+        ("landed", ["landed"], False),
+        ("older", ["landed"], False),  # it is in what the published root names
+    ],
+)
+def test_a_commit_of_a_submodule_that_is_not_published_is_named(
+    cfg: paths.HarnessPaths, root: Path, close_by: str, pushed: list[str], named: bool
+) -> None:
+    wid, new = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+    comp = root / "comp"
+    older = git(comp, "rev-parse", "HEAD")
+    git(root, "submodule", "update", "-q", "--init", "--", "comp")
+    mine = commit(comp, "a.py", "A = 77")
+    git(comp, "checkout", "-q", new)
+    shas = {"mine": mine, "landed": new, "older": older}
+    for one in pushed:
+        git(comp, "update-ref", f"refs/remotes/origin/{one}", shas[one])
+    shas["root"] = git(root, "rev-parse", "HEAD")
+    closed = work.land_work(
+        cfg,
+        root,
+        ACTOR,
+        work_id=wid,
+        landed_sha=shas[close_by],
+        landed_repo="root" if close_by == "root" else "comp",
+    )
+    assert closed["ok"] and not closed["certified"], closed["reasons"]
+    lacks = closed["decision"]["certification"]["reasons"]
+    said = [why for why in lacks if why.startswith("work_elsewhere")]
+    assert len(said) == named, lacks
+    judged = new if close_by == "root" else shas[close_by]
+    assert all("comp" in why and judged[:12] in why for why in said)
+
+
+def test_each_sentence_about_a_submodule_leads_on(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """Push it, have the root name it, and close by that commit."""
+    wid, new = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+    comp, task = root / "comp", root.parent / "task/comp"
+
+    def said(sha: str, repo: str) -> str:
+        closed = work.land_work(
+            cfg, root, ACTOR, work_id=wid, landed_sha=sha, landed_repo=repo
+        )
+        assert closed["ok"], closed["reasons"]
+        about = [
+            w for w in closed["decision"]["parity"]["warnings"] if "comp" in w["paths"]
+        ]
+        return " ".join(w["message"] for w in about if "work_elsewhere" in w["code"])
+
+    head = git(root, "rev-parse", "HEAD")
+    git(comp, "update-ref", LINE, "HEAD")
+    nobody = said(head, "root")
+    assert f"counts by {new}. No remote branch" in nobody
+    assert f"`git -C {comp} fetch`" in nobody
+    # Whoever pushed it did that in the task folder. That one knows, and the root does not.
+    git(task, "update-ref", LINE, new)
+    assert not said(head, "root")
+    git(root, "submodule", "update", "-q", "--init", "--", "comp")
+    later = commit(comp, "a.py", "A = 77")
+    assert "Have the lead publish it in the submodule first." in said(later, "comp")
+    git(comp, "update-ref", LINE, later)
+    behind = said(later, "comp")
+    assert f"{LINE} names {new} for it, which does not have that." in behind
+    assert f"It is on {LINE} there, so only root is behind." in behind
+    git(root, "commit", "-qm", "next", "comp")
+    git(root, "update-ref", LINE, "HEAD")
+    assert f"--sha <commit> --workspace={root} --repo=root`" in behind
+    assert not said(git(root, "rev-parse", "HEAD"), "root")
+    # The commit that was given before is in what the root names now.
+    assert not said(later, "comp")
+
+
+def test_a_submodule_in_a_submodule_that_nobody_pushed_is_named_too(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    comp, inner = nested(root)
+    git(root, "remote", "add", "origin", str(root.parent / "never"))
+    git(root, "update-ref", LINE, "HEAD")
+    wid = work.start_work(
+        cfg, root, ACTOR, title="Deep", offline=True, raw_files=["comp/inner/a.py"]
+    )["item"]["id"]
+    new = commit(inner, "a.py", "A = 2")
+    git(comp, "commit", "-qm", "next", "inner")
+    git(comp, "update-ref", LINE, "HEAD")
+    git(root, "commit", "-qm", "next", "comp")
+    git(root, "update-ref", LINE, "HEAD")
+    for pushed in False, True:
+        if pushed:
+            git(inner, "update-ref", LINE, new)
+        closed = work.done_work(cfg, root, ACTOR, work_id=wid)
+        assert closed["ok"], closed["reasons"]
+        lacks = closed["decision"]["certification"]["reasons"]
+        named = [why for why in lacks if why.startswith("work_elsewhere")]
+        assert len(named) == (not pushed), lacks
+        assert all(f"comp/inner at commit {new[:12]}" in why for why in named)
+
+
 def test_an_older_submodule_in_the_root_is_not_closed_for_the_work_that_was_landed(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
@@ -1017,6 +1128,10 @@ def test_a_close_says_that_a_submodule_only_stands_behind_and_how_it_catches_up(
     landed = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
     assert landed["applied"], landed
     git(root, "update-ref", LINE, "HEAD")
+    for name in {"comp", changed}:
+        # Pushed as well, or the close would say so.
+        source = git(task / name, "rev-parse", "HEAD")
+        git(root / name, "update-ref", LINE, source)
     head = git(root, "rev-parse", "HEAD")
 
     def refused() -> str:

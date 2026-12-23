@@ -109,6 +109,13 @@ of its own in it. A rejection of it holds such an item too, until an independent
 submodule passes. Nothing else has to be proved there. This holds for the submodules directly in the
 workspace's own repository. One inside another submodule counts by the commit that its parent names.
 
+**A commit of a submodule is published once the line of the repository above names it**, or a later one that
+has it. A remote branch of the submodule has to have it too, or nobody else can check that repository out.
+Where one of the two is missing, the close goes through, names the commit and certifies nothing. A commit
+that was only pushed to a branch of the submodule is not landed: the repository above goes on naming another
+one. The close says whether the submodule's own line has it, because then only the repository above is
+behind. No remote is asked. A push from another folder is known here after a `git fetch` in the submodule.
+
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item
 without a contract is handed in without that decision, unless a flag asks for it: a rejection that

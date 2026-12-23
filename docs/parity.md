@@ -358,7 +358,8 @@ command that asks the submodule's remote. A commit that came this way is on no b
 until the submodule stands there. An ordinary `git gc` keeps such a commit for two weeks.
 The commit still has to be pushed in the submodule's own repository, or nobody but this
 machine can check the root out. The landing warns where no remote branch that is known
-here holds it. It asks no remote for that.
+here holds it. It asks no remote for that. A close names such a commit too, and
+[certifies nothing](work-close.md) until it is pushed.
 A source checkout whose submodules were initialised stays after the landing: commits
 can be in those submodules alone, and Git does not remove such a checkout by itself.
 The landing says so and prints no command for it.

@@ -1549,17 +1549,17 @@ def _lacking(
     return found
 
 
-def _unpushed(repo: Path, links: dict[str, str], source: Path | None) -> dict[str, str]:
+def unpushed(folders: Sequence[Path], links: Mapping[str, str]) -> dict[str, str]:
     """The commits of submodules that no remote branch holds, as far as is known here.
 
-    It asks no remote. A push from one checkout is not known in the other one, so either
-    can answer. An unknown is no reason to say anything.
+    It asks no remote. A push from one checkout is not known in the others, so any of
+    these folders can answer. An unknown is no reason to say anything.
     """
     asked = ["for-each-ref", "--count=1", "--format=%(refname)"]
     found: dict[str, str] = {}
     for path, commit in links.items():
-        for at in (source / path if source else None, repo / path):
-            if at is None or not os.path.lexists(at / ".git"):
+        for at in (folder / path for folder in folders):
+            if not os.path.lexists(at / ".git"):
                 continue
             try:
                 holds = _run_git(at, [*asked, "--contains", commit, "refs/remotes"])
@@ -2949,7 +2949,8 @@ def land_branch(
             else f"{commit} not in the root's checkout of it, and not in the source."
             f" After the landing, {update} asks its remote for it."
         )
-    for path, oid in _unpushed(repo, comes.links, cleanup_wt or source_wt).items():
+    folders = [*filter(None, [cleanup_wt or source_wt]), repo]
+    for path, oid in unpushed(folders, comes.links).items():
         warnings.append(
             f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
             " known here. Push it before the root, or nobody else can check the root out."
