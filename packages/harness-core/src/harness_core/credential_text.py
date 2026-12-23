@@ -245,8 +245,13 @@ _NUMBERISH: Final = re.compile(
 )
 
 
-_DESCRIBED: Final = re.compile(r"(?i)case[ \t-](?:in)?sensitive\b")
-"""What is said of a password, although its first word is no ordinary one."""
+_DESCRIBED: Final = re.compile(
+    r"(?i)(?:case[ \t-](?:in)?sensitive"
+    r"|(?:utf-?(?:8|16|32)|unicode|ascii|base-?64|hex|md5|sha-?\d{1,3}|bcrypt|argon2(?:id?)?)(?:[ \t-](?:encoded|hashed))?)"
+    r"(?=[.,;:?!)]{0,2}(?:\s|\Z))"
+)
+"""What is said of a password, although its first word is no ordinary one. With anything directly behind it, it can be
+the beginning of one."""
 _ADDRESS: Final = re.compile(
     r"[\w.+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}(?:[A-Za-z]{2,24}|\d{1,3})"
 )
@@ -343,6 +348,7 @@ def _near(text: str, low: str) -> Iterator[Found]:
                 and _looks_random(value)
                 and not _ADDRESS.fullmatch(value)
                 and not _VERSION.fullmatch(value)
+                and not _DESCRIBED.match(text, word.start())
             ):
                 end = _end(text, word.start(), value, word.end())
                 yield Found(word.start(), end, "possible password", True)
@@ -367,12 +373,17 @@ _TAIL: Final = re.compile(r"[\\\"'`*_“”‘’)\],;. \t\r]{0,20}(?:\n|\Z)")
 
 # --- codes -------------------------------------------------------------------------------------------------------------
 
+_GROUPS: Final = r"(?:\d{3}[ -]\d{3}(?: \d{3})?|\d{4} \d{4}|\d\d(?: \d\d){2,3})(?! ?\d)"
+"""A code as it is written to be read aloud. Only a sign or "is" makes one of it: "code 200 404" is something else."""
+_GROUPED: Final = re.compile(_GROUPS)
 _CODE: Final = re.compile(
     r"(?i)(?<!\w)(?:pin|otp|code)\b(?:[ \t]+(?:number|for[ \t][^\n.!?:=\d]{1,30}?))?"
-    rf"[ \t]{{0,3}}(?:(?:is|was|hai|ist|[:=]){_BELOW})?[ \t]{{0,3}}[\"'`*]{{0,3}}(?P<v>\d{{4,8}})(?!(?:[^\W\d]|[.,/-])*+\d)"
+    rf"[ \t]{{0,3}}(?:(?P<is>is|was|hai|ist|[:=]){_BELOW})?[ \t]{{0,3}}[\"'`*]{{0,3}}"
+    rf"(?P<v>(?(is){_GROUPS}|(?!))|\d{{4,8}}(?!\d))(?!(?:[^\W\d]|[.,/-])*+\d)"
 )
 _CODE_BEFORE: Final = re.compile(
-    r"(?i)(?<![\w.,/#-])(?P<v>\d{4,8})[ \t]{1,3}is[ \t]{1,3}(?:the|your|my|our)[ \t]{1,3}(?:[\w-]{1,40}[ \t]{1,3})?\Z"
+    rf"(?i)(?<![\w.,/#-])(?P<v>\d{{4,8}}|{_GROUPS})"
+    r"[ \t]{1,3}is[ \t]{1,3}(?:the|your|my|our)[ \t]{1,3}(?:[\w-]{1,40}[ \t]{1,3})?\Z"
 )
 _A_CODE: Final = re.compile(r"(?i)(?:pin|otp|code)\b")
 # "exit code 1234", "error code 10060", "zip code 90210" and the like are not secrets.
@@ -471,7 +482,7 @@ def _beside(text: str, low: str) -> Iterator[Found]:
             short = _short(low, stem, at)
             secret = _varied if short else _password if stem in _PASSWORDS else _dense
             start = m.start("v")
-            end = _value(text, start, secret)
+            end = 0 if _DESCRIBED.match(text, start) else _value(text, start, secret)
             if "\n" in text[at:start] and not _alone(text, start, end):
                 continue
             if end:
@@ -528,6 +539,8 @@ def _cell(
     while first < last and text[first] in " \t\"'`*":
         first += 1
     end = _value(text, first, secret)
+    if secret is _digits and (m := _GROUPED.match(text, first, last)):
+        end = m.end()
     if end and not text[end:last].strip(" \t\"'`*"):
         yield Found(first, end, "possible secret", True)
 

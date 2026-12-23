@@ -261,6 +261,7 @@ def test_a_value_below_its_name_or_in_its_row_is_a_secret(text: str) -> None:
         "PIN:\n4829",
         "Your pin is\n\n**4829**\nand no other",
         "| PIN | 4829 |",
+        "| PIN | 4829 1355 |",
         "| Gate | PIN |\n|---|---|\n| north | 4829 |",
     ],
 )
@@ -305,6 +306,15 @@ def test_a_password_of_several_words_goes_whole(words: str, marks: str) -> None:
         "Code:\n4829 lines",
         "| code | 4829 |",
         "| key | value |\n|---|---|\n| region | north-2026a |",
+        "The password is UTF-8 encoded.",
+        "the password is Unicode, not ASCII",
+        "password is base64-encoded before it is sent",
+        "the password is argon2id hashed (see below)",
+        "the code 200 404 pages",
+        "the code is 482 913 555 777",
+        "code: 200 of 482 913 beds",
+        "exit code: 100 200",
+        "the code is 12 of 482 lines",
     ],
 )
 def test_addresses_versions_and_descriptions_stay(text: str) -> None:
@@ -437,6 +447,27 @@ def test_places_agree_where_a_letter_grows_in_small_letters() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("before", "code", "after"),
+    [
+        ("the code is ", "482 913", ""),
+        ("Your login code: ", "482-913", " and no other"),
+        ("PIN = ", "4829 1355", "."),
+        ("the otp is **", "48 29 13", "**"),
+        ("code: ", "482 913 555", "\n"),
+        ("Code:\n", "482 913", "\nThen go on."),
+        ("", "482 913", " is your login code"),
+    ],
+)
+def test_a_code_in_groups_goes(before: str, code: str, after: str) -> None:
+    assert clean(before + code + after) == f"{before}[code removed]{after}"
+
+
+@pytest.mark.parametrize("value", ["unicode!x9", "UTF-8tulip", "hex#4829", "ascii-Q7"])
+def test_a_password_that_begins_like_a_description_goes(value: str) -> None:
+    assert value not in clean(f"the password is {value} for now")
+
+
 # --- the rule as a whole -----------------------------------------------------------------------------------------------
 
 _SAID = [
@@ -447,6 +478,7 @@ _SAID = [
     "login " + "x7" * 28 + " a1b2c3d4e5",
     f"api_key={VALUE}",
     "the code is 482913",
+    "the code is 482 913",
     "482913 is the login code",
     "use " + "gh" + "p_" + "".join(_R.choices(string.ascii_letters, k=35)) + "7",
     f"| token | {VALUE} |",
