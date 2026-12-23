@@ -12,7 +12,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import time
 from importlib.metadata import version
 from pathlib import Path
 
@@ -21,22 +20,19 @@ import pytest
 import harness_cli
 from harness_cli import skills as authoring
 from harness_core import files, skills
-from harness_core.skills import install as placing
-from harness_core.skills import move, ownership, swap
+from harness_core.skills import move, ownership
 
 from . import test_release_placements as shared
 from .test_onboarding import agent
 from .test_release_placements import (
     CLAUDE,
-    CLOSE,
     GO_ON,
     MOVE,
     REV_A,
     REV_B,
-    UNDO,
-    WHERE,
     WRITERS,
     doctor,
+    dying,
     folders,
     from_checkout,
     manage,
@@ -54,12 +50,25 @@ from .test_release_placements import (
 # The scratch home with its checkout: the same fixture those tests use.
 home = shared.home
 
-OPEN = "moved to the installed release and not closed yet."
-CLOSE_OR_UNDO = f"Close it with {CLOSE} or go back with {UNDO}."
+SETTLED = "moved to the installed release. Agents read"
 
 
-def since(path: Path) -> str:
-    return time.strftime("%Y-%m-%d %H:%M %z", time.localtime(path.stat().st_mtime))
+def put_back(
+    capsys: pytest.CaptureFixture[str], home: Path, *only: str
+) -> list[tuple[str, str]]:
+    """Go back by hand as the page says, for all on the list that ever stood somewhere, and say what that was."""
+    out = run(capsys, "skills", "inventory", "--kept", "--json")[1]
+    stood = [
+        item
+        for item in json.loads(out)["objects"]
+        if item["why"] != "prepared" and (not only or item["skill"] in only)
+    ]
+    for item in stood:
+        kept = Path(item["place"]).expanduser()
+        live = Path(os.path.expandvars(item["stood"]))
+        live.rename(home / f"aside-{kept.name}")
+        kept.rename(live)
+    return sorted((item["skill"], item["why"]) for item in stood)
 
 
 def receipts(
@@ -81,7 +90,7 @@ def test_move_needs_an_installed_release_with_a_usable_bundle(
     from_checkout(capsys)
     watched = (home / ".claude", *state_folders()[:2])
     before = surface(*watched)
-    for flags in ([], ["--dry-run"], ["--undo"], ["--close"]):
+    for flags in ([], ["--dry-run"]):
         code, out, err = run(capsys, "skills", "move", *flags)
         assert (code, out) == (3, "")
         assert (
@@ -103,9 +112,7 @@ UNCHOSEN = (
 )
 
 
-@pytest.mark.parametrize(
-    "flags", [[], ["--undo"], ["--close"], ["--skill", "second"], ["--json"]]
-)
+@pytest.mark.parametrize("flags", [[], ["--skill", "second"], ["--json"]])
 def test_a_move_that_writes_is_refused_until_it_is_told_where(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
 ) -> None:
@@ -136,7 +143,7 @@ def test_all_takes_every_discovered_folder_and_cannot_be_given_with_a_folder(
     before = surface(home)
 
     # Both at once says two different things. Nothing is done.
-    for extra in ([], ["--undo"], ["--close"], ["--dry-run"]):
+    for extra in ([], ["--dry-run"]):
         code, out, err = run(
             capsys, "skills", "move", "--all", "--home", f"x={homes['claude']}", *extra
         )
@@ -154,14 +161,12 @@ def test_all_takes_every_discovered_folder_and_cannot_be_given_with_a_folder(
     assert surface(home) == before
 
     code, out, err = run(capsys, "skills", "move", "--accept-links", "--all")
-    assert (code, err) == (0, "") and out.count("Not closed yet.") == 4
+    assert (code, err) == (0, "") and out.count(SETTLED) == 4
     for folder in (homes["claude"], homes["codex"]):
         assert os.readlink(folder / "second") == str(store_root(pin) / "skills/second")
-    code, out, _ = run(capsys, "skills", "move", "--undo", "--all")
-    assert code == 0 and out.count("put back as it was.") == 4
-    assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
-    code, out, _ = run(capsys, "skills", "move", "--close", "--all")
-    assert code == 0 and out.count("closed. Its way back has ended.") == 4
+    # Typed twice it finds nothing more to do.
+    code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
+    assert (code, out) == (0, "No placement to move.\n")
 
 
 def test_a_run_for_one_folder_leaves_every_other_folder_and_its_records_as_they_were(
@@ -197,18 +202,14 @@ def test_a_run_for_one_folder_leaves_every_other_folder_and_its_records_as_they_
     named_before = surface(named)
 
     only = ["--home", f"claude={named}"]
-    for flags, changed in (
-        (["--accept-links"], True),
-        (["--undo"], False),
-        (["--accept-links"], True),
-        (["--close"], True),
-    ):
-        code, out, err = run(capsys, "skills", "move", *flags, *only)
+    for changed in (True, False):
+        code, out, err = run(capsys, "skills", "move", "--accept-links", *only)
         # Byte for byte and inode for inode.
-        assert surface(*kept) == before, flags
-        assert (code, err) == (0, ""), (flags, out)
+        assert surface(*kept) == before
+        assert (code, err) == (0, ""), out
         assert "Codex" not in out and "Antigravity" not in out
-        assert (surface(named) != named_before) == changed, flags
+        assert (surface(named) != named_before) == changed
+        named_before = surface(named)
     # Only the named folder's placements have a record from a release.
     made = {path.name for path in state_folders()[1].iterdir() if path.is_dir()}
     assert made == {receipts(named, name)[1].key for name in ("example", "second")}
@@ -244,13 +245,14 @@ def test_a_preview_says_what_each_placement_would_get_and_changes_nothing(
     )
     document = json.loads(out)
     assert code == 0 and document["schema"] == "agent-harness/skill-move/1"
-    assert (document["direction"], document["dry_run"]) == ("move", True)
-    assert {step["action"] for step in document["steps"]} == {"would_move"}
-    assert document["open"] == {"count": 0, "oldest": None}
+    assert document["dry_run"] is True
+    assert {(step["action"], step["kept"]) for step in document["steps"]} == {
+        ("would_move", None)
+    }
     assert surface(home / ".claude", home / ".gemini", *state_folders()[:2]) == before
 
 
-def test_one_placement_is_moved_shown_everywhere_and_then_closed(
+def test_a_moved_placement_is_in_order_everywhere_and_holds_nobody_up(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -258,93 +260,39 @@ def test_one_placement_is_moved_shown_everywhere_and_then_closed(
     agent(home, "claude")
     from_checkout(capsys)
     pin = release(tmp_path, REV_A, "Text of the checkout, edited after the release.")
-    agent(home, "codex")
-    homes = folders(home)
-    link = homes["claude"] / "second"
-    old, new = receipts(homes["claude"], "second")
+    folder = folders(home)["claude"]
+    link = folder / "second"
+    old, new = receipts(folder, "second")
+    recorded = surface(old.private)
+    only = ("--accept-links", "--home", f"claude={folder}", "--skill", "second")
 
-    code, out, err = run(
-        capsys,
-        "skills",
-        "move",
-        "--accept-links",
-        "--home",
-        f"claude={homes['claude']}",
-        "--skill",
-        "second",
-    )
-    assert (code, err) == (0, "")
-    assert "claude / second  moved to the installed release. Not closed yet." in out
-    assert "example" not in out
-    assert out.splitlines()[-2:] == [
-        f"1 placement is in a move that is not closed, the oldest since {since(new.receipt)}.",
-        "Look at the agent, then close with "
-        + CLOSE.replace("claude-code", "claude")
-        + " or go back with "
-        + UNDO.replace("claude-code", "claude")
-        + ".",
+    code, out, err = run(capsys, "skills", "move", *only)
+    assert (code, err) == (0, "") and "example" not in out
+    kept = json.loads(run(capsys, "skills", "inventory", "--kept", "--json")[1])
+    (item,) = kept["objects"]
+    assert out.splitlines() == [
+        "claude / second  moved to the installed release. Agents read the same files. "
+        f"Kept, not deleted: {item['place']}.",
+        "Look at the agent. What was replaced stays kept: see harness skills inventory --kept.",
     ]
     assert os.readlink(link) == str(store_root(pin) / "skills/second")
+    assert surface(old.private) == recorded and new.read({}) is not None
 
-    code, rows = doctor(capsys)
-    assert code == 3
+    # Nothing is open. The next repair works on in the same folder.
+    _, rows = doctor(capsys)
     moved = row(rows, "Claude Code / second")
-    assert (moved["state"], moved["next"]) == ("you", CLOSE_OR_UNDO)
-    assert moved["message"] == f"Claude Code / second  {OPEN}"
-    (summary,) = [item for item in rows if item["code"] == "skills.move_open"]
-    assert summary["state"] == "you" and summary["message"] == (
-        f"1 skill placement is in a move that is not closed, the oldest since {since(new.receipt)}."
+    assert (moved["state"], moved["message"]) == (
+        "ok",
+        "Claude Code / second comes from the installed release.",
     )
-    assert summary["next"] == (
-        f"Close with {MOVE} --close or go back with {MOVE} --undo. {WHERE}"
-    )
-    # The summary comes before the placements it counts.
-    assert rows.index(summary) < rows.index(moved)
-    code, out, _ = run(capsys, "skills", "inventory")
-    assert code == 0
-    assert (
-        f"1 placement is in a move that is not closed, the oldest since {since(new.receipt)} "
-        "(the time of its record)."
-    ) in out
-    (line,) = [
-        text
-        for text in out.splitlines()
-        if text.startswith("  second") and "release" in text
-    ]
-    assert "moved, not closed" in line
-
-    # While it is open nothing else writes to that agent's folder, not even a missing placement.
-    (homes["claude"] / "example").unlink()
-    before = surface(homes["claude"], old.private, new.private)
-    for writer in WRITERS:
-        code, out, _ = run(capsys, *writer)
-        assert code == 3
-        if writer == ["skills", "install"]:
-            assert (
-                f"Claude Code / second  {OPEN} {CLOSE_OR_UNDO} [skill_move_open]" in out
-            )
-            assert "Claude Code / example  left as it is. Another placement" in out
-        assert surface(homes["claude"], old.private, new.private) == before
-    # Another agent's folder is not held up by it.
-    assert os.readlink(homes["codex"] / "second") == str(
-        store_root(pin) / "skills/second"
-    )
-
-    code, out, err = run(capsys, "skills", "move", "--all", "--close")
-    assert (code, err) == (0, "")
-    assert "Claude Code / second  closed. Its way back has ended." in out
-    assert "is in a move that is not closed" not in out
-    assert old.read({}) is None and new.read({}) is not None
+    (folder / "example").unlink()
     run(capsys, "doctor", "--fix")
+    assert os.readlink(folder / "example") == str(store_root(pin) / "skills/example")
     code, rows = doctor(capsys)
-    assert not [item for item in rows if item["code"] == "skills.move_open"]
-    assert {item["state"] for item in rows} == {"ok"} and code == 0
-    assert row(rows, "Claude Code / second")["message"] == (
-        "Claude Code / second comes from the installed release."
-    )
+    assert code == 0 and {item["state"] for item in rows} == {"ok"}
 
 
-def test_the_way_back_puts_every_object_back_as_it_was(
+def test_every_object_can_be_put_back_as_it_was(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -355,52 +303,23 @@ def test_the_way_back_puts_every_object_back_as_it_was(
     from_checkout(capsys)
     release(tmp_path, REV_A)
     homes = folders(home)
-    old_records = state_folders()[0]
-    before = surface(homes["claude"], homes["antigravity"], old_records)
+    count = 4 if sys.platform == "linux" else 2
+    watched = (homes["claude"], homes["antigravity"], state_folders()[0])
+    before = surface(*watched)
     _, rows_before = doctor(capsys)
 
     code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
-    assert code == 0 and out.count("Not closed yet.") == (
-        4 if sys.platform == "linux" else 2
-    )
-    assert surface(homes["claude"], homes["antigravity"], old_records) != before
-
-    code, out, err = run(capsys, "skills", "move", "--all", "--undo")
-    assert (code, err) == (0, "")
-    assert out.count("put back as it was.") == (4 if sys.platform == "linux" else 2)
+    assert code == 0 and surface(*watched) != before
+    assert out.count("Kept, not deleted: ") == len(put_back(capsys, home)) == count
     # Inode for inode: the same links and the same folders, and the same checkout records.
-    assert surface(homes["claude"], homes["antigravity"], old_records) == before
+    assert surface(*watched) == before
     assert doctor(capsys)[1] == rows_before
-    assert not ownership.records(state_folders()[1])
-    code, out, _ = run(capsys, "skills", "move", "--all", "--undo")
-    assert code == 0 and out.strip() == "No placement to put back."
-
-
-def test_a_move_is_undone_or_closed_also_when_the_installed_release_has_no_bundle(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    agent(home, "claude")
-    from_checkout(capsys)
-    pin = release(tmp_path, REV_A)
-    folder = folders(home)["claude"]
-    before = surface(folder / "example")
-    assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
-    # A newer release is installed and its bundle was never published.
-    manage(REV_B)
-
-    code, out, err = run(capsys, "skills", "move", "--accept-links", "--all")
-    assert (code, out) == (3, "") and "carries no skill bundle." in err
-    # Going back needs no bundle at all.
-    code, out, _ = run(
-        capsys, "skills", "move", "--all", "--undo", "--skill", "example"
-    )
-    assert code == 0 and "Claude Code / example  put back as it was." in out
-    assert surface(folder / "example") == before
-    # Closing uses the bundle the placement's record names, which is still there.
-    code, out, _ = run(capsys, "skills", "move", "--all", "--close")
-    assert code == 0 and "Claude Code / second  closed. Its way back has ended." in out
-    assert os.readlink(folder / "second") == str(store_root(pin) / "skills/second")
-    assert receipts(folder, "second")[0].read({}) is None
+    # No repair undoes that.
+    code, _ = doctor(capsys, "doctor", "--fix")
+    assert code == 3 and surface(*watched) == before
+    # And everything can be moved again.
+    code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
+    assert code == 0 and out.count(SETTLED) == count
 
 
 def test_what_no_record_names_is_left_with_the_command_that_settles_it(
@@ -425,14 +344,11 @@ def test_what_no_record_names_is_left_with_the_command_that_settles_it(
     # The option for links does not reach it, and neither does a repair.
     code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
     assert code == 3
-    assert (
-        "Claude Code / example  moved to the installed release. Not closed yet." in out
-    )
+    assert f"Claude Code / example  {SETTLED}" in out
     assert (
         "Claude Code / second  left as it is. No installation record proves it is the harness's own. "
         f"{settles} [skill_move_unproven]"
     ) in out
-    assert run(capsys, "skills", "move", "--all", "--close")[0] == 0
     for writer in WRITERS:
         assert run(capsys, *writer)[0] == 3
     left = row(doctor(capsys)[1], "Claude Code / second")
@@ -444,19 +360,18 @@ def test_what_no_record_names_is_left_with_the_command_that_settles_it(
     code, out, _ = run(capsys, *argv, "--dry-run")
     assert code == 0 and surface(folder / "second") == before
     assert (
-        "claude-code / second  would move to the installed release. A folder stands there. "
-        "Against the installed release: other text in SKILL.md; only there: notes.md. "
-        "It is kept whole, also after the move is closed."
+        "claude-code / second  would move to the installed release. "
+        "Agents read other text: it holds more entries than the release [skill_tree_entries]. "
+        "A folder stands there. Compare $HOME/.claude/skills/second with "
     ) in out
     code, out, _ = run(capsys, *argv)
-    assert code == 0 and "Not closed yet. A folder stood there. Against" in out
+    assert code == 0 and "A folder stood there. Compare " in out
     assert os.readlink(folder / "second") == str(store_root(pin) / "skills/second")
-    code, out, _ = run(capsys, "skills", "move", "--all", "--undo")
-    assert code == 0 and surface(folder / "second") == before
+    assert put_back(capsys, home, "second") == [("second", "take")]
+    assert surface(folder / "second") == before
 
-    assert run(capsys, *argv)[0] == 0
-    code, out, _ = run(capsys, "skills", "move", "--all", "--close")
-    (kept,) = re.findall(r"The folder that stood there is kept in (\S+)\.\n", out)
+    code, out, _ = run(capsys, *argv)
+    (kept,) = re.findall(r"Kept, not deleted: (\S+)\.\n", out)
     place = Path(kept).expanduser()
     assert (place / "notes.md").read_text() == "more of my own\n"
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
@@ -481,9 +396,6 @@ def test_a_take_without_one_folder_and_one_skill_is_refused(
     before = surface(home)
     code, out, err = run(capsys, "skills", "move", "--take", *flags)
     assert (code, out) == (3, "") and "[skill_take_unchosen]" in err
-    # Together with the way back or its end it says two things at once.
-    for other in ("--undo", "--close"):
-        assert run(capsys, "skills", "move", "--take", other, *flags)[0] == 2
     assert surface(home) == before
 
 
@@ -543,10 +455,6 @@ def test_the_command_a_line_gives_can_be_pasted_as_it_is(
     assert len(given) == (2 if sys.platform == "linux" else 1)
     for argv in given:
         assert run(capsys, *argv)[0] == 0, argv
-    # Now each is open, and the lines say how to close it.
-    for argv in {tuple(typed(text)) for text in nexts()}:
-        assert "--close" in argv
-        assert run(capsys, *argv)[0] == 0, argv
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
@@ -557,17 +465,18 @@ def test_a_folder_the_shell_could_misread_or_a_private_word_is_left_for_the_read
         return text.replace("somebody", "<redacted>")
 
     def told(folder: Path, provider: str = "Claude Code") -> str:
-        return authoring._ways(skills.Home(provider, folder), screened)["close"]  # pyright: ignore[reportPrivateUsage]
+        return authoring._ways(skills.Home(provider, folder), screened)["copy"]  # pyright: ignore[reportPrivateUsage]
 
-    assert told(home / ".claude/skills") == CLOSE
-    assert told(home / "with space/skills") == CLOSE.replace(".claude", "with space")
+    copy = f"{MOVE} {CLAUDE}"
+    assert told(home / ".claude/skills") == copy
+    assert told(home / "with space/skills") == copy.replace(".claude", "with space")
     for folder in (
         home / "a$b/skills",
         home / 'a"b/skills',
         home / "a`b/skills",
         Path("/elsewhere/skills"),
     ):
-        assert told(folder) == f"{MOVE} --close --home PROVIDER=DIR"
+        assert told(folder) == f"{MOVE} --home PROVIDER=DIR"
     # A word that is shown nowhere else is not shown in the command either.
     assert told(home / "somebody/skills").endswith("--home PROVIDER=DIR")
     assert told(home / ".claude/skills", "somebody").endswith("--home PROVIDER=DIR")
@@ -582,7 +491,7 @@ def test_an_agents_folder_that_cannot_be_read_is_not_a_folder_with_nothing_in_it
     folder = folders(home)["claude"]
     folder.chmod(0o000)
     try:
-        for flags in (["--dry-run"], [], ["--undo"], ["--close"]):
+        for flags in (["--dry-run"], []):
             code, out, _ = run(
                 capsys, "skills", "move", "--accept-links", "--all", *flags
             )
@@ -618,7 +527,6 @@ def test_placements_that_were_moved_follow_the_next_release_without_a_word(
     release(tmp_path, REV_A)
     homes = folders(home)
     assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
-    assert run(capsys, "skills", "move", "--close", "--all")[0] == 0
     assert all(item["state"] == "ok" for item in doctor(capsys)[1])
     # No record of a link can prove that it is the same link, and none is asked to.
     listed = json.loads(run(capsys, "skills", "inventory", "--json")[1])["placements"]
@@ -693,8 +601,7 @@ def test_a_placement_keeps_its_kind_whatever_the_home_option_says(
     folder = folders(home)["antigravity"]
     # The option names a folder and no kind. A copy must stay a copy for this agent.
     code, out, _ = run(capsys, "skills", "move", "--home", f"x={folder}")
-    assert code == 0 and out.count("Not closed yet.") == 2
-    assert run(capsys, "skills", "move", "--close", "--home", f"x={folder}")[0] == 0
+    assert code == 0 and out.count(SETTLED) == 2
     for name in ("example", "second"):
         assert (folder / name).is_dir() and not (folder / name).is_symlink()
         assert (folder / name / "SKILL.md").read_bytes() == (
@@ -709,24 +616,25 @@ def test_a_placement_keeps_its_kind_whatever_the_home_option_says(
     assert (folder / "second").is_dir() and not (folder / "second").is_symlink()
 
 
-def test_a_close_names_the_record_that_it_cannot_read(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("which", ["checkout", "release"])
+def test_a_move_names_the_record_that_it_cannot_read(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], which: str
 ) -> None:
     agent(home, "claude")
     from_checkout(capsys)
     release(tmp_path, REV_A)
     only = ("--all", "--skill", "second")
-    assert run(capsys, "skills", "move", "--accept-links", *only)[0] == 0
-    document = json.loads(run(capsys, "skills", "inventory", "--json")[1])
-    assert document["open_moves"]["count"] == 1 and "bundles" not in document
-
-    _, new = receipts(folders(home)["claude"], "second")
-    new.receipt.write_text("{")
-    code, out, _ = run(capsys, "skills", "move", "--all", "--close")
+    old, new = receipts(folders(home)["claude"], "second")
+    if which == "release":
+        assert run(capsys, "skills", "move", "--accept-links", *only)[0] == 0
+    damaged = new if which == "release" else old
+    damaged.receipt.write_text("{")
+    code, out, _ = run(capsys, "skills", "move", "--accept-links", *only)
+    records = "skills-release" if which == "release" else "skills"
     assert code == 3
     assert (
         "Claude Code / second  left alone. Cannot read the installation record "
-        f"~/.local/state/agent-harness/skills-release/{new.key}/receipt.json. "
+        f"~/.local/state/agent-harness/{records}/{new.key}/receipt.json. "
         "Delete that file and run harness doctor for the next step. [skill_receipt_invalid]"
     ) in out
 
@@ -834,25 +742,27 @@ def test_while_a_move_runs_reads_return_and_writers_give_up_having_written_nothi
     assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
 
 
+def killed_move(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, *, after: bool
+) -> None:
+    """A move of everything that dies at its first exchange, before it or right after it."""
+    with monkeypatch.context() as patch:
+        dying(patch, after=after)
+        code = harness_cli.main(["skills", "move", "--accept-links", "--all"])
+        assert code not in (0, 3)
+    capsys.readouterr()
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason="Needs a copy home as well as a link home."
 )
-@pytest.mark.parametrize(
-    "stop",
-    [
-        "before_exchange",
-        "open",
-        "going_back",
-        "back_but_for_the_record",
-        "closed_but_for_the_record",
-    ],
-)
+@pytest.mark.parametrize("at", ["before_the_exchange", "after_the_exchange", "moved"])
 def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    stop: str,
+    at: str,
 ) -> None:
     launcher = real_launcher()
     if launcher is None:
@@ -863,31 +773,10 @@ def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
     agent(home, "agy")
     from_checkout(capsys)
     release(tmp_path, REV_A)
-
-    def stopped(*args: object, **kwargs: object) -> None:
-        raise OSError(5, "stopped")
-
-    if stop == "before_exchange":
-        with monkeypatch.context() as patch:
-            patch.setattr(placing, "publish", stopped)
-            assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 1
-    else:
+    if at == "moved":
         assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
-    if stop in ("going_back", "back_but_for_the_record"):
-        real = swap.exchange_back
-
-        def back(stage: Path, dest: Path) -> None:
-            if stop == "back_but_for_the_record":
-                real(stage, dest)
-            raise OSError(5, "stopped")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(swap, "exchange_back", back)
-            assert run(capsys, "skills", "move", "--all", "--undo")[0] == 1
-    if stop == "closed_but_for_the_record":
-        with monkeypatch.context() as patch:
-            patch.setattr(ownership.Destination, "forget", stopped)
-            assert run(capsys, "skills", "move", "--all", "--close")[0] == 1
+    else:
+        killed_move(capsys, monkeypatch, after=at == "after_the_exchange")
 
     # The older build knows no scratch launcher: under this home it sees a plain machine.
     (home / ".local/bin/harness").unlink()
@@ -906,7 +795,7 @@ def test_the_installed_older_build_changes_nothing_at_any_stop_of_a_move(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Runs the installed build.")
-def test_a_link_the_older_build_points_elsewhere_while_its_move_is_stopped_is_left(
+def test_a_link_the_older_build_points_elsewhere_after_a_stopped_move_is_judged_afresh(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -921,13 +810,7 @@ def test_a_link_the_older_build_points_elsewhere_while_its_move_is_stopped_is_le
     agent(home, "claude")
     from_checkout(capsys)
     release(tmp_path, REV_A)
-
-    def stopped(*args: object, **kwargs: object) -> None:
-        raise OSError(5, "stopped")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(placing, "publish", stopped)
-        assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 1
+    killed_move(capsys, monkeypatch, after=False)
 
     scratch_launcher = home / ".local/bin/harness"
     leads = os.readlink(scratch_launcher)
@@ -940,16 +823,17 @@ def test_a_link_the_older_build_points_elsewhere_while_its_move_is_stopped_is_le
     placed = {link.name: os.readlink(link) for link in folder.iterdir()}
     assert {Path(text).parents[1] for text in placed.values()} == {tmp_path / "other"}
 
-    # The move finds another link than the one it had prepared for, and touches nothing.
+    # A repair ends what was begun and leaves the link: its checkout's record names it.
     before = surface(folder)
-    code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
-    assert code == 3 and out.count("[skill_move_conflict]") == len(placed), out
-    code, out, _ = run(capsys, "skills", "move", "--undo", "--all")
-    assert code == 0 and out.count("its move is given up.") == len(placed), out
+    run(capsys, "doctor", "--fix")
     assert surface(folder) == before
-    # Then it is a checkout link like any other, and the move takes it.
-    assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
-    assert run(capsys, "skills", "move", "--undo", "--all")[0] == 0
+    code, out, _ = run(capsys, "skills", "move", "--accept-links", "--all")
+    assert code == 0 and out.count(SETTLED) == len(placed)
+    # What the stopped run had prepared is listed too, and as what it is: it never stood in the folder.
+    listed = run(capsys, "skills", "inventory", "--kept")[1]
+    assert listed.count("prepared by a command that was interrupted") == 1
+    assert listed.count("It was meant for ") == 1
+    assert put_back(capsys, home) == [(name, "move") for name in sorted(placed)]
     assert surface(folder) == before
 
 
@@ -964,10 +848,10 @@ def edited_checkout(tmp_path: Path) -> None:
 
 @needs_copy
 @pytest.mark.parametrize("build", ["installed", "same_code"])
-def test_an_older_build_never_replaces_an_open_copy_that_equalled_the_release(
+def test_an_older_build_never_replaces_a_moved_copy_that_equalled_the_release(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], build: str
 ) -> None:
-    """It reads only the checkout's records. While a move is open none of them may name what stands there."""
+    """It reads only the checkout's records. After a move none of them may name what stands there."""
     launcher = real_launcher()
     if build == "installed":
         if launcher is None:
@@ -997,13 +881,12 @@ def test_an_older_build_never_replaces_an_open_copy_that_equalled_the_release(
             run(capsys, *argv)
     assert surface(folder) == before
     scratch.symlink_to(leads)
-    code, out, _ = run(capsys, "skills", "move", "--undo", *only)
-    assert code == 0 and "put back as it was." in out
+    assert put_back(capsys, home) == [("example", "move")]
     assert live.stat().st_ino == first
 
 
 @needs_copy
-def test_a_take_that_was_undone_stays_a_persons_own_through_the_next_release(
+def test_a_folder_that_was_put_back_stays_a_persons_own_through_the_next_release(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Also where the folder held exactly the release's files, so that nothing seemed to change."""
@@ -1018,72 +901,15 @@ def test_a_take_that_was_undone_stays_a_persons_own_through_the_next_release(
     for more in (["--dry-run"], []):
         code, out, _ = run(capsys, "skills", "move", "--take", *only, *more)
         assert code == 3 and "[skill_folder_closed]" in out
-        assert 'chmod u+w "$HOME/.gemini/config/skills/second"' in out
+        assert "Give that folder write permission yourself." in out
     live.chmod(0o755)
     code, out, _ = run(capsys, "skills", "move", "--take", *only, "--dry-run")
-    assert code == 0 and "It holds exactly the installed release's files." in out
-    assert "It is kept whole, also after the move is closed." in out
+    assert code == 0 and "Agents read the same files. A folder stands there." in out
     assert run(capsys, "skills", "move", "--take", *only)[0] == 0
-    code, out, _ = run(capsys, "skills", "move", "--undo", *only)
-    assert code == 0 and "put back as it was." in out
+    assert put_back(capsys, home) == [("second", "take")]
     assert live.stat().st_ino == first
-    assert receipts(folder, "second")[1].read({}) is None
 
     release(tmp_path, REV_B, "Text of the next release.")
     code, rows = doctor(capsys, "doctor", "--fix")
     assert code == 3 and row(rows, "Antigravity / second")["state"] == "you"
     assert live.stat().st_ino == first and (live / "SKILL.md").read_text() == text
-
-
-@pytest.mark.parametrize("text", ["absolute", "relative"])
-@pytest.mark.parametrize("gone", ["skill", "entry", "checkout"])
-def test_an_undo_never_puts_a_link_to_nothing_in_the_place_of_a_readable_skill(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], gone: str, text: str
-) -> None:
-    """A removed worktree, or a branch without the skill, must not take it away from an agent that reads the release."""
-    agent(home, "claude")
-    folder = folders(home)["claude"]
-    link, only = folder / "second", ("--home", f"claude={folder}", "--skill", "second")
-    checkout = home / "checkout"
-    shutil.copytree(tmp_path / "checkout", checkout)
-    if text == "relative":
-        # A person's own link: its text counts from the folder it stands in.
-        folder.mkdir(parents=True)
-        link.symlink_to("../../checkout/skills/second")
-    else:
-        link.parent.mkdir(parents=True)
-        link.symlink_to(checkout / "skills/second")
-    release(tmp_path, REV_A)
-    assert run(capsys, "skills", "move", "--take", *only)[0] == 0
-    first = os.readlink(link)
-
-    lost = {
-        "skill": checkout / "skills/second",
-        "entry": checkout / "skills/second/SKILL.md",
-        "checkout": checkout,
-    }[gone]
-    aside = home / "aside"
-    lost.rename(aside)
-    before = surface(folder, *state_folders()[:2])
-    for more in (["--dry-run"], []):
-        code, out, _ = run(capsys, "skills", "move", "--undo", *only, *more)
-        assert code == 3 and "[skill_undo_unreadable]" in out
-        assert "$HOME/checkout/skills/second/SKILL.md is gone" in out or (
-            text == "relative" and "checkout/skills/second/SKILL.md is gone" in out
-        )
-        assert "--undo" in out and "--close" in out
-        assert surface(folder, *state_folders()[:2]) == before
-        assert "Text of the installed release." in (link / "SKILL.md").read_text()
-    code, out, _ = run(capsys, "skills", "move", "--undo", *only, "--json")
-    (step,) = json.loads(out)["steps"]
-    assert code == 3 and step["lost"].endswith("checkout/skills/second/SKILL.md")
-
-    # The first of the two steps the line names.
-    aside.rename(lost)
-    assert run(capsys, "skills", "move", "--undo", *only)[0] == 0
-    assert os.readlink(link) != first and (link / "SKILL.md").is_file()
-    # And the other one.
-    assert run(capsys, "skills", "move", "--take", *only)[0] == 0
-    lost.rename(aside)
-    assert run(capsys, "skills", "move", "--close", *only)[0] == 0
-    assert "Text of the installed release." in (link / "SKILL.md").read_text()

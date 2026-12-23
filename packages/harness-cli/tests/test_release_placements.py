@@ -29,8 +29,7 @@ import harness_cli
 from harness_cli import skills as authoring
 from harness_cli.discovery import discover
 from harness_core import files, paths, skills
-from harness_core.skills import bundle, ownership, swap
-from harness_core.skills import install as placing
+from harness_core.skills import bundle, ownership, placing, swap
 
 from .test_onboarding import agent, program
 from .test_skills_inventory import watched
@@ -41,11 +40,9 @@ needs_copy = pytest.mark.skipif(
 )
 REV_A, REV_B = "a" * 40, "b" * 40
 MOVE = "harness skills move"
-WHERE = "Add --home PROVIDER=DIR for one folder or --all for every folder."
 # The forms of the move as a line about one of Claude Code's placements gives them.
 CLAUDE = '--home "claude-code=$HOME/.claude/skills"'
 GO_ON = f"{MOVE} --accept-links {CLAUDE}"
-UNDO, CLOSE = f"{MOVE} --undo {CLAUDE}", f"{MOVE} --close {CLAUDE}"
 WRITERS = [["skills", "install"], ["onboard"], ["doctor", "--fix"]]
 
 
@@ -122,6 +119,32 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     tree_at(root, "Text of the checkout, edited after the release.")
     monkeypatch.chdir(root)
     return base
+
+
+class Killed(BaseException):
+    """The process ends here, and no handler gets to say anything."""
+
+
+def dying(patch: pytest.MonkeyPatch, *, after: bool = False, number: int = 1) -> None:
+    """The process is gone at its exchange of this number, just before it or just after it.
+
+    A command answers any end of its own with an exit code, and that is neither 0 nor 3.
+    """
+    made = 0
+
+    def publish(*args: Any) -> None:
+        nonlocal made
+        made += 1
+        if made < number or after:
+            swap.publish(*args)
+        if made == number:
+            raise Killed
+
+    def nothing(*args: object) -> None:
+        """What is gone takes nothing back."""
+
+    patch.setattr(placing, "publish", publish)
+    patch.setattr(placing, "_withdraw", nothing)
 
 
 def folders(home: Path) -> dict[str, Path]:
@@ -447,58 +470,39 @@ def test_a_move_that_stopped_half_way_blocks_every_write_in_that_home(
     agent(home, "codex")
     homes = folders(home)
     old_records, new_records, _ = state_folders()
-    # What the move leaves when it stops before its exchange: an unfinished receipt
+    # What a move leaves when it stops before its exchange: an unfinished receipt
     # in the release folder that names the checkout link as the object to replace.
     target = homes["claude"].resolve() / "second"
     new = ownership.Destination(target, new_records, target, None, "link")
-
-    def stopped_early(*args: object, **kwargs: object) -> None:
-        raise OSError(5, "stopped before the exchange")
+    first = target.lstat().st_ino
 
     with monkeypatch.context() as patch:
-        patch.setattr(placing, "publish", stopped_early)
-        assert (
-            run(
-                capsys, "skills", "move", "--accept-links", "--all", "--skill", "second"
-            )[0]
-            == 1
+        dying(patch)
+        code = harness_cli.main(
+            ["skills", "move", "--accept-links", "--all", "--skill", "second"]
         )
+        assert code not in (0, 3)
+    capsys.readouterr()
     held = new.read({})
     assert held is not None and held.pending is not None
     # A placement that needs work in the same home.
     (homes["claude"] / "example").unlink()
-    before = surface(homes["claude"], old_records, new.private)
+    recorded = surface(old_records)
 
-    code, rows = doctor(capsys)
-    stopped = row(rows, "Claude Code / second")
-    assert (code, stopped["state"]) == (3, "you")
-    assert stopped["message"] == (
-        "Claude Code / second  left as it is. Its move to the installed release "
-        "stopped before the exchange."
+    stopped = row(doctor(capsys)[1], "Claude Code / second")
+    assert stopped["state"] == "fix", stopped
+    assert run(capsys, *writer)[0] == 3
+    # It ends what was begun, by what is there: the checkout's link, and nothing exchanged.
+    assert target.lstat().st_ino == first and surface(old_records) == recorded
+    assert new.read({}) is None
+    left_line = row(doctor(capsys)[1], "Claude Code / second")
+    assert (left_line["state"], left_line["next"]) == (
+        "you",
+        f"Move it to the installed release with {GO_ON}.",
     )
-    assert stopped["next"] == (f"Go on with {GO_ON} or go back with {UNDO}.")
-    assert (
-        "is in a move that is not closed"
-        in row(rows, "Claude Code / example")["message"]
-    )
-    # One row above the placements counts what is not closed.
-    (count,) = [item for item in rows if item["code"] == "skills.move_open"]
-    assert count["message"].startswith(
-        "1 skill placement is in a move that is not closed, the oldest since "
-    )
-
-    code, out, _ = run(capsys, *writer)
-    assert code == 3
-    if writer == ["skills", "install"]:
-        assert f"Go on with {GO_ON} or go back with {UNDO}. [skill_move_stopped]" in out
-    # Nothing in that home or about it changed: the exchange was not finished.
-    assert surface(homes["claude"], old_records, new.private) == before
-    assert (homes["claude"] / "second").resolve() == Path.cwd() / "skills/second"
-    assert not os.path.lexists(homes["claude"] / "example")
-    # Another home is not held up by it.
-    assert os.readlink(homes["codex"] / "second") == str(
-        store_root(pin) / "skills/second"
-    )
+    # Its neighbour and another home are not held up by it.
+    for link in (homes["claude"] / "example", homes["codex"] / "second"):
+        assert os.readlink(link) == str(store_root(pin) / "skills" / link.name)
 
 
 @needs_copy
@@ -663,10 +667,6 @@ def test_homes_on_different_earlier_releases_each_follow_to_the_installed_one(
 THREE = ("example", "second", "third")
 
 
-class Killed(BaseException):
-    """The process ends here, and no handler gets to say anything."""
-
-
 def dropped_and_shipped_again(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -686,7 +686,6 @@ def moved_under_two_releases(
     assert run(capsys, *move, "--skill", "example")[0] == 0
     release(tmp_path, REV_B, "Second.")
     assert run(capsys, *move)[0] == 0
-    assert run(capsys, "skills", "move", "--close", "--all")[0] == 0
 
 
 def stopped_between_two_placements(
@@ -701,17 +700,8 @@ def stopped_between_two_placements(
 
 def stop_at_exchange(number: int) -> None:
     """A repair that is stopped right before its exchange of this number."""
-    real, made = getattr(placing, "publish"), 0
-
-    def publish(*args: Any) -> None:
-        nonlocal made
-        made += 1
-        if made == number:
-            raise Killed
-        real(*args)
-
-    with mock.patch.object(placing, "publish", publish):
-        # The command answers any end of its own with an exit code.
+    with pytest.MonkeyPatch.context() as patch:
+        dying(patch, number=number)
         assert harness_cli.main(["skills", "install"]) not in (0, 3)
 
 
@@ -756,13 +746,12 @@ def left(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     return line
 
 
-def take_and_close(line: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
-    """Do what the line says as a person would: paste its last command, look, close."""
+def take(line: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    """Do what the line says as a person would: paste its last command."""
     command = line["next"].rpartition("run ")[2].rstrip(".")
     assert command.startswith("harness skills move --take ")
     argv = [os.path.expandvars(word) for word in shlex.split(command)[1:]]
     assert run(capsys, *argv)[0] == 0
-    assert run(capsys, "skills", "move", "--close", "--all")[0] == 0
 
 
 @pytest.mark.parametrize("next_release", [False, True])
@@ -774,8 +763,8 @@ def test_the_line_for_an_interrupted_placement_that_was_replaced_settles_it(
     assert run(capsys, "skills", "install")[0] == 0
     release(tmp_path, REV_B, "Second.")
     link = folders(home)["claude"] / "example"
-    # Stopped right after its exchange: what it displaced is still kept.
-    with mock.patch.object(placing, "_retain", side_effect=Killed):
+    # Stopped right after its exchange.
+    with mock.patch.object(placing, "settle", side_effect=Killed):
         assert harness_cli.main(["skills", "install"]) not in (0, 3)
     capsys.readouterr()
     link.unlink()
@@ -795,12 +784,12 @@ def test_the_line_for_an_interrupted_placement_that_was_replaced_settles_it(
     line = left(capsys)
     assert "A folder stands there that no record proves" in line["message"]
     assert (link / "SKILL.md").read_text() == "my own\n"
-    take_and_close(line, capsys)
+    take(line, capsys)
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
 @pytest.mark.parametrize("next_release", [False, True])
-def test_the_line_for_an_interrupted_placement_whose_kept_object_changed_settles_it(
+def test_the_line_for_an_interrupted_placement_whose_record_was_changed_settles_it(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], next_release: bool
 ) -> None:
     agent(home, "claude")
@@ -809,11 +798,16 @@ def test_the_line_for_an_interrupted_placement_whose_kept_object_changed_settles
     release(tmp_path, REV_B, "Second.")
     stop_at_exchange(1)
     capsys.readouterr()
-    (stage,) = state_folders()[1].glob("*/staging/*")
-    stage.unlink()
-    stage.write_text("not what was kept")
     if next_release:
         release(tmp_path, "c" * 40, "Third.")
+    # Edited by hand, so that nothing can be told from it.
+    (record,) = [
+        path
+        for path in state_folders()[1].glob("*/receipt.json")
+        if json.loads(path.read_text())["pending"]
+    ]
+    broken = json.loads(record.read_text())
+    record.write_text(json.dumps({**broken, "generation": 1}))
     line = left(capsys)
     found = re.fullmatch(
         r"Delete ~/(\S+/receipt\.json) and run harness doctor for the next step\.",
@@ -821,7 +815,7 @@ def test_the_line_for_an_interrupted_placement_whose_kept_object_changed_settles
     )
     assert found is not None
     (home / found[1]).unlink()
-    take_and_close(left(capsys), capsys)
+    take(left(capsys), capsys)
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
@@ -839,13 +833,9 @@ def test_the_line_for_a_copy_without_write_permission_settles_it(
     assert "Its folder has no write permission" in line["message"]
     assert "First." in (copy / "SKILL.md").read_text()
     assert stat.S_IMODE(copy.stat().st_mode) == 0o555
-    # Letter for letter, as a shell reads it.
-    command = re.fullmatch(
-        r"Run (chmod u\+w .+) and then the same command again\.", line["next"]
+    assert line["next"] == (
+        "Give that folder write permission yourself. Then run the same command again."
     )
-    assert command is not None
-    program, mode, place = shlex.split(command[1])
-    assert (program, mode, Path(os.path.expandvars(place))) == ("chmod", "u+w", copy)
     copy.chmod(0o755)
     assert {item["state"] for item in doctor(capsys, "doctor", "--fix")[1]} == {"ok"}
     assert "Second." in (copy / "SKILL.md").read_text()
@@ -980,12 +970,8 @@ def test_an_interrupted_placement_from_the_release_is_finished(
     agent(home, "claude")
     pin = release(tmp_path, REV_A)
 
-    def stopped(*args: object, **kwargs: object) -> None:
-        raise OSError(5, "stopped before the exchange")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(placing, "publish", stopped)
-        assert run(capsys, "skills", "install")[0] == 3
+    stop_at_exchange(2)
+    capsys.readouterr()
     link = folders(home)["claude"] / "second"
     assert not os.path.lexists(link)
     before = surface(home / ".claude", state_folders()[1])
@@ -1277,7 +1263,7 @@ def test_an_interrupted_placement_that_was_replaced_is_reason_enough_for_a_repai
     release(tmp_path, REV_A, names=names)
     assert run(capsys, "skills", "install")[0] == 0
     release(tmp_path, REV_B, "Text of the next release.", names=names)
-    real: Callable[..., Any] = getattr(placing, "_retain")
+    real = placing.settle
 
     def stopped(dest: ownership.Destination, *args: Any) -> Any:
         if dest.path.name == "second":
@@ -1285,7 +1271,7 @@ def test_an_interrupted_placement_that_was_replaced_is_reason_enough_for_a_repai
         return real(dest, *args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(placing, "_retain", stopped)
+        patch.setattr(placing, "settle", stopped)
         run(capsys, "skills", "install")
     link = folders(home)["claude"] / "second"
     link.unlink()
@@ -1301,5 +1287,5 @@ def test_an_interrupted_placement_that_was_replaced_is_reason_enough_for_a_repai
     line = left(capsys)
     assert "interrupted" not in line["message"] and "--take" in line["next"]
     assert (link / "SKILL.md").read_text() == "mine"
-    take_and_close(line, capsys)
+    take(line, capsys)
     assert "Text of the next release." in (link / "SKILL.md").read_text()

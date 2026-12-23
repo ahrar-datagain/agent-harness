@@ -1,0 +1,260 @@
+"""What was taken out of an agent's folder and is kept, and the list that says where each thing lies.
+
+An exchange puts one object into a place and what stood there into the place
+the first one came from. The list has one small file for each object that is put
+aside. It is written before the exchange, so a stop never loses the way to it.
+An entry counts only while the object at its place is the one it names. One
+that is damaged is named and stops nothing but its own use.
+
+Nobody but a person removes a kept object, and the list only grows. The place is
+asked as well as the list: what lies there and is named by no entry that fits is
+unresolved, and every command that shows what is kept says so.
+"""
+
+import json
+import os
+from collections.abc import Collection, Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal, cast, get_args
+
+from harness_core import clock, files, fs
+from harness_core.errors import HarnessError
+
+from . import ownership, tree
+from .manifest import DIGEST
+from .ownership import Destination, Identity, identify
+
+SCHEMA = "agent-harness/skill-kept/1"
+# Below a placement's own folder of records: what is kept, and the list of it.
+AREA, LIST = "backups", "kept"
+# On the agent's own volume, where the records are on another one.
+BESIDE = ".harness-"
+
+# move, take, repair   what put the release's skill in its place
+# prepared             a command stopped before it had placed this. No agent read it
+# unexpected           it came into the place in the moment before an exchange
+type Why = Literal["move", "take", "repair", "prepared", "unexpected"]
+
+
+@dataclass(frozen=True)
+class Entry:
+    # Where it stood in the agent's folder, and where it is kept.
+    path: Path
+    place: Path
+    object: Identity
+    # What tells it from an equal object made later. None: the volume gives no such proof.
+    proof: str | None
+    why: Why
+    at: str
+    file: Path
+
+    def document(self) -> dict[str, files.JSON]:
+        return {
+            "schema": SCHEMA,
+            "path": str(self.path),
+            "place": str(self.place),
+            "object": asdict(self.object),
+            "proof": self.proof,
+            "why": self.why,
+            "at": self.at,
+        }
+
+    def names(self, path: Path, found: Identity | None) -> bool:
+        """True if what was found at ``path`` is the very object this entry is about."""
+        return found == self.object and (
+            self.proof is None or proof(path, self.object) == self.proof
+        )
+
+
+def area(dest: Destination, *, cross: bool) -> Path:
+    """Where the objects of one placement are kept: always on its own volume, so each stays the same object."""
+    if cross:
+        return dest.path.parent.parent / (BESIDE + dest.key)
+    return dest.private / AREA
+
+
+def proof(path: Path, obj: Identity) -> str | None:
+    """What only this object has, where its volume was seen to give every new one another."""
+    if obj.mode == "copy":
+        return obj.copy_id
+    return ownership.copy_generation(path) if obj.mode == "link" else None
+
+
+def add(
+    dest: Destination,
+    place: Path,
+    at: Path,
+    obj: Identity,
+    why: Why,
+    timer: clock.Clock,
+) -> Entry:
+    """Say that ``obj``, which is at ``at`` now, is kept in ``place``. ``place`` is on the volume that is asked for a proof."""
+    folder = dest.private / LIST
+    files.ensure_private_dir(folder)
+    sync(dest.private)
+    sure = obj.mode != "link" or ownership.stable_identity(place.parent, "link")
+    entry = Entry(
+        dest.path,
+        place,
+        obj,
+        proof(at, obj) if sure else None,
+        why,
+        clock.utc_stamp(clock.read_ns(clock=timer)),
+        folder / f"{clock.filename_stamp(clock=timer)}.json",
+    )
+    if os.path.lexists(entry.file):
+        raise HarnessError("skill_stage_occupied")
+    # Every sign of a path and of a link's text is written, also one that is no text.
+    text = json.dumps(entry.document(), indent=2, sort_keys=True)
+    files.atomic_write(entry.file, (text + "\n").encode())
+    return entry
+
+
+def strike(entry: Entry) -> None:
+    """Take back an entry whose exchange was never made."""
+    with tree.directory(entry.file.parent, owned=True) as fd:
+        folder = fs.SafeDir(entry.file.parent, fd)
+        info = folder.info(entry.file.name)
+        if info is not None:
+            folder.remove_file(entry.file.name, info)
+            os.fsync(fd)
+
+
+def sync(path: Path) -> None:
+    with tree.directory(path) as fd:
+        os.fsync(fd)
+
+
+def _parse(file: Path) -> Entry:
+    try:
+        data = cast(dict[str, Any], files.read_state(file))
+        entry = Entry(
+            Path(data["path"]),
+            Path(data["place"]),
+            Identity(**data["object"]),
+            data["proof"],
+            data["why"],
+            data["at"],
+            file,
+        )
+        clock.parse_utc_stamp(entry.at)
+        if (
+            entry.why not in get_args(Why.__value__)
+            or not (entry.path.is_absolute() and entry.place.is_absolute())
+            or entry.document() != data
+        ):
+            raise ValueError
+    except OSError, ValueError, KeyError, TypeError, RecursionError, HarnessError:
+        raise HarnessError("skill_kept_invalid") from None
+    return entry
+
+
+def _listed(folder: Path) -> list[str]:
+    """The names in a folder that nobody else can write in. A folder that is not there holds none."""
+    try:
+        with tree.directory(folder, owned=True) as fd:
+            return sorted(os.listdir(fd))
+    except FileNotFoundError:
+        return []
+
+
+def entries(private: Path) -> tuple[list[Entry], list[Path]]:
+    """The list of one placement, oldest first, and the files in it that are no entry."""
+    good: list[Entry] = []
+    damaged: list[Path] = []
+    for name in _listed(private / LIST):
+        if name.startswith("."):
+            continue  # What a stopped write left beside the file it was for.
+        file = private / LIST / name
+        try:
+            good.append(_parse(file))
+        except HarnessError:
+            damaged.append(file)
+    return good, damaged
+
+
+def fitting(listed: Iterable[Entry], place: Path) -> Entry | None:
+    """The newest entry that names what lies in ``place`` now."""
+    about = [entry for entry in listed if entry.place == place]
+    if not about:
+        return None
+    found = identify(place)
+    return next((entry for entry in reversed(about) if entry.names(place, found)), None)
+
+
+@dataclass
+class Kept:
+    """All that is kept, asked of the list and of the places themselves."""
+
+    entries: list[Entry] = field(default_factory=list[Entry])
+    # Files of the list that cannot be read as an entry.
+    damaged: list[Path] = field(default_factory=list[Path])
+    # What lies in a place for kept objects and is named by no entry that fits,
+    # or came there though nobody had meant to put it aside.
+    unresolved: list[Path] = field(default_factory=list[Path])
+    # Folders that could not be looked into, so that nobody can say what they hold.
+    unread: list[Path] = field(default_factory=list[Path])
+
+    @property
+    def clear(self) -> bool:
+        return not (self.damaged or self.unresolved or self.unread)
+
+
+def look(states: Collection[Path], homes: Collection[Path]) -> Kept:
+    """Everything kept for the placements recorded in ``states`` and beside the agents' folders ``homes``. Reads only.
+
+    What an interrupted installation still holds is not among it: its record
+    names that, and the next repair ends it.
+    """
+    result = Kept()
+    # Every folder with kept objects and the key of its placement.
+    places: dict[Path, str] = {}
+    busy: set[tuple[str, str]] = set()
+    for state in states:
+        try:
+            keys = [key for key in _listed(state) if DIGEST.fullmatch(key)]
+            for key, record in ownership.records(state).items():
+                if record.pending:
+                    busy.add((key, record.pending.stage))
+        except OSError, HarnessError:
+            result.unread.append(state)
+            continue
+        for key in keys:
+            places[state / key / AREA] = key
+            try:
+                good, damaged = entries(state / key)
+            except OSError, HarnessError:
+                result.unread.append(state / key / LIST)
+                continue
+            result.entries += good
+            result.damaged += damaged
+    known: dict[Path, list[Entry]] = {}
+    for entry in result.entries:
+        known.setdefault(entry.place, []).append(entry)
+    # An agent's folder can be gone by now, and what was beside it still there.
+    beside = {place.parent for place in known if place.parent.name.startswith(BESIDE)}
+    for parent in {home.parent for home in homes}:
+        try:
+            beside.update(
+                parent / name for name in os.listdir(parent) if name.startswith(BESIDE)
+            )
+        except FileNotFoundError:
+            continue
+        except OSError:
+            result.unread.append(parent)
+    for folder in beside:
+        key = folder.name.removeprefix(BESIDE)
+        if DIGEST.fullmatch(key):
+            places[folder] = key
+    for folder, key in sorted(places.items()):
+        try:
+            for name in _listed(folder):
+                if (key, name) in busy or name == "quarantine":
+                    continue
+                entry = fitting(known.get(folder / name, ()), folder / name)
+                if entry is None or entry.why == "unexpected":
+                    result.unresolved.append(folder / name)
+        except OSError, HarnessError:
+            result.unread.append(folder)
+    return result

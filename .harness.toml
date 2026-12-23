@@ -196,18 +196,34 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/skills/install.py" = [
   "packages/harness-core/tests/skills/test_presence.py", "packages/harness-core/tests/skills/test_stage_cleanup.py",
-  "packages/harness-core/tests/skills/test_checkout.py", "packages/harness-core/tests/skills/test_workers.py",
+  "packages/harness-core/tests/skills/test_checkout.py", "packages/harness-core/tests/skills/test_kept.py",
   "packages/harness-core/tests/skills/test_bundle.py",
-  "packages/harness-core/tests/skills/test_move.py", "packages/harness-core/tests/skills/test_move_stops.py",
-  "packages/harness-core/tests/skills/test_followed_releases.py",
+  "packages/harness-core/tests/skills/test_move.py", "packages/harness-core/tests/skills/test_followed_releases.py",
   "packages/harness-cli/tests/test_skills_kept.py",
   "packages/harness-cli/tests/test_closed_bundle.py",
 ]
+"packages/harness-core/src/harness_core/skills/kept.py" = [
+  "packages/harness-cli/tests/test_skills_move.py",
+  "packages/harness-core/tests/skills/test_kept.py", "packages/harness-core/tests/skills/test_presence.py",
+  "packages/harness-core/tests/skills/test_followed_releases.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
+]
+"packages/harness-core/src/harness_core/skills/placing.py" = [
+  "packages/harness-core/tests/skills/test_move.py",
+  "packages/harness-core/tests/skills/test_move_stops.py",
+  "packages/harness-core/tests/skills/test_workers.py",
+  "packages/harness-cli/tests/test_release_placements.py",
+  "packages/harness-core/tests/skills/test_kept.py", "packages/harness-core/tests/skills/test_presence.py",
+  "packages/harness-core/tests/skills/test_followed_releases.py",
+  "packages/harness-cli/tests/test_skills_kept.py",
+]
 "packages/harness-core/src/harness_core/skills/ownership.py" = [
+  "packages/harness-core/tests/skills/test_kept.py",
   "packages/harness-core/tests/skills/test_presence.py", "packages/harness-core/tests/skills/test_stage_cleanup.py",
   "packages/harness-core/tests/skills/test_checkout.py", "packages/harness-core/tests/skills/test_placements.py",
 ]
 "packages/harness-core/src/harness_core/skills/presence.py" = [
+  "packages/harness-core/tests/skills/test_kept.py",
   "packages/harness-core/tests/skills/test_presence.py", "packages/harness-core/tests/skills/test_checkout.py",
   "packages/harness-core/tests/skills/test_inventory.py", "packages/harness-core/tests/skills/test_bundle.py",
   "packages/harness-core/tests/checks/test_intake_matrix.py",

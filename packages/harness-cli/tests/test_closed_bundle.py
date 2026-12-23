@@ -22,7 +22,6 @@ from .test_release_placements import (
     from_checkout,
     needs_copy,
     release,
-    row,
     run,
     state_folders,
     store_root,
@@ -200,27 +199,3 @@ def test_nothing_is_linked_to_a_bundle_that_stays_open(
     assert code == 1
     assert "The write permission could not be taken" in out + err
     assert surface(home / ".claude", home / ".agents", *state_folders()[:1]) == before
-
-
-def test_a_move_can_be_taken_back_whatever_became_of_the_bundle(
-    home: Path,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An undo links to nothing in the bundle, so it asks nothing of it."""
-    agent(home, "claude")
-    from_checkout(capsys)
-    pin = release(tmp_path, REV_A)
-    assert run(capsys, "skills", "move", "--accept-links", "--all")[0] == 0
-    root = reopened(pin)
-
-    def refused(_: Path) -> bool:
-        raise AssertionError("nobody asked for this")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(bundle, "close", refused)
-        code, out, _ = run(capsys, "skills", "move", "--undo", "--all")
-    assert code == 0 and authoring.SHUT not in out and open_places(root)
-    _, rows = doctor(capsys)
-    assert "It links into a checkout" in row(rows, "Claude Code / second")["message"]

@@ -228,7 +228,7 @@ def test_link_upgrade_without_exchange(
 ) -> None:
     import errno
 
-    from harness_core.skills import install, swap
+    from harness_core.skills import placing, swap
 
     pin = hashlib.sha256((shipped / "skills/manifest.json").read_bytes()).hexdigest()
     new_root = tmp_path / "next"
@@ -260,8 +260,12 @@ def test_link_upgrade_without_exchange(
         def stop(*_: object) -> None:
             raise OSError("interrupted before publication")
 
+        def gone(*_: object) -> None:
+            """A process that is gone takes nothing back."""
+
         with monkeypatch.context() as changes:
-            changes.setattr(install, "publish", stop)
+            changes.setattr(placing, "publish", stop)
+            changes.setattr(placing, "_withdraw", gone)
             assert repair(new_root, home) == 3
 
     rename = getattr(swap, "_rename")

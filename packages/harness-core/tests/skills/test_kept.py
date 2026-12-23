@@ -1,0 +1,387 @@
+"""What an exchange took out of an agent's folder: where it lies, what the list says, and what nobody listed."""
+
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_core import files, skills
+from harness_core.clock import SYSTEM
+from harness_core.skills import install, kept, ownership, placing, swap
+from harness_core.skills.kept import Entry
+
+from .test_followed_releases import KINDS, Folder, Mode
+from .test_move import world
+from .test_move_stops import read
+from .test_placements import World, needs_copy, surface
+
+__all__ = ["world"]
+
+
+def about(folder: Folder, name: str = "example") -> tuple[list[Entry], list[Path]]:
+    return kept.entries(folder.dest(name).private)
+
+
+def look(folder: Folder) -> kept.Kept:
+    """What the listing, restore and doctor ask. Asking changes nothing."""
+    before = surface(folder.world.base)
+    found = kept.look([folder.records], [folder.home.skills_dir])
+    assert surface(folder.world.base) == before
+    return found
+
+
+def example(report: skills.Report) -> skills.Row:
+    (row,) = [row for row in report.rows if row.skill == 0]
+    return row
+
+
+def identity(path: Path) -> ownership.Identity:
+    found = ownership.identify(path)
+    assert found is not None
+    return found
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_what_a_repair_replaces_is_kept_and_listed(world: World, kind: Mode) -> None:
+    folder = Folder(world, kind)
+    folder.start()
+    live = folder.home.skills_dir / "example"
+    first = identity(live)
+    assert about(folder) == ([], [])
+    assert folder.install(2).ok and folder.holds("example", 2)
+    ((entry,), damaged) = about(folder)
+    assert not damaged and entry.why == "repair"
+    assert entry.path == live and entry.object == first == identity(entry.place)
+    # A folder and a link are each told from an equal one made later.
+    assert entry.proof and entry.names(entry.place, identity(entry.place))
+    assert look(folder).clear and len(look(folder).entries) == 2
+    # A repair that finds nothing to do writes nothing.
+    before = surface(folder.records)
+    assert folder.install(2).ok
+    assert surface(folder.records) == before
+
+
+def test_an_equal_link_made_later_is_not_the_kept_one(world: World) -> None:
+    """The same text, owner, volume and inode number. Only the file handle differs."""
+    folder = Folder(world, "link")
+    folder.start()
+    assert folder.install(2).ok
+    ((entry,), _) = about(folder)
+    text = os.readlink(entry.place)
+    for _ in range(50):
+        entry.place.unlink()
+        entry.place.symlink_to(text)
+        if identity(entry.place) == entry.object:
+            break
+    else:
+        pytest.skip("This volume gave each new link another inode.")
+    assert not entry.names(entry.place, identity(entry.place))
+    assert look(folder).unresolved == [entry.place]
+
+
+def test_a_volume_that_gives_no_proof_for_a_link_is_said_in_the_entry(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = Folder(world, "link")
+    folder.start()
+    real = ownership.stable_identity
+
+    def links_unproven(scratch: Path, mode: str = "copy") -> bool | None:
+        return False if mode == "link" else real(scratch, mode)
+
+    monkeypatch.setattr(ownership, "stable_identity", links_unproven)
+    assert folder.install(2).ok
+    ((entry,), _) = about(folder)
+    assert entry.proof is None and look(folder).clear
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("kind", KINDS)
+def test_somebody_else_in_the_place_before_the_exchange_is_kept_and_stays_unresolved(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode, stop: bool
+) -> None:
+    """The release's skill is in place then, and nothing is exchanged a second time."""
+    folder = Folder(world, kind)
+    folder.start()
+    live, aside = folder.home.skills_dir / "example", world.base / "aside"
+    first = identity(live)
+    done: list[int] = []
+
+    def late(stage: Path, path: Path, new: str, old: str | None) -> None:
+        if path != live or done:
+            swap.publish(stage, path, new, old)
+            return
+        live.rename(aside)
+        live.mkdir()
+        (live / "SKILL.md").write_text("Theirs.")
+        done.append(live.stat().st_ino)
+        swap.publish(stage, path, new, old)
+        if stop:
+            raise OSError(5, "stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", late)
+        report = folder.install(2)
+    assert not report.ok and folder.holds("example", 2)
+    if stop:
+        assert example(report).reason == "skill_io_error"
+        report = folder.install(2)
+        assert not report.ok and folder.holds("example", 2)
+    row = example(report)
+    assert row.reason == "skill_kept_unexpected"
+    (place,) = row.backups
+    assert place.stat().st_ino == done[0]
+    # The entry written for the one that was meant names nothing there.
+    listed = about(folder)[0]
+    assert [entry.why for entry in listed] == ["repair", "unexpected"]
+    assert listed[0].object == first == identity(aside)
+    assert not listed[0].names(place, identity(place))
+    # The placement is in order again, and that object is still shown, by every later look.
+    for number in (2, 3):
+        assert folder.install(number).ok and folder.settled(number)
+        assert look(folder).unresolved == [place]
+    assert (place / "SKILL.md").read_text() == "Theirs."
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_prepared_object_that_was_swapped_is_never_the_harness_own(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
+) -> None:
+    """What was put in its private place just before the exchange stands in public now. No record names it."""
+    folder = Folder(world, kind)
+    folder.start()
+    live = folder.home.skills_dir / "example"
+    first = identity(live)
+
+    def late(stage: Path, path: Path, new: str, old: str | None) -> None:
+        if path == live:
+            stage.rename(world.base / "aside")
+            stage.mkdir()
+            (stage / "SKILL.md").write_text("Theirs.")
+        swap.publish(stage, path, new, old)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", late)
+        report = folder.install(2)
+    assert example(report).reason == "skill_identity_changed"
+    ((entry,), _) = about(folder)
+    assert identity(entry.place) == first and look(folder).clear
+    # No repair touches it, for this release or the next.
+    for number in (2, 3):
+        assert example(folder.install(number)).state == "foreign"
+        assert read(live) == {"SKILL.md": b"Theirs."}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_what_a_stopped_command_had_prepared_is_kept_and_never_placed(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
+) -> None:
+    folder = Folder(world, kind)
+    folder.start()
+    live = folder.home.skills_dir / "example"
+    first = identity(live)
+    prepared: list[Path] = []
+
+    class Killed(BaseException):
+        pass
+
+    def killed(stage: Path, path: Path, new: str, old: str | None) -> None:
+        prepared.append(stage)
+        raise Killed
+
+    def nothing(*_: object) -> None:
+        """A process that is gone takes nothing back."""
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", killed)
+        patch.setattr(placing, "_withdraw", nothing)
+        with pytest.raises(Killed):
+            folder.install(2)
+    (stage,) = prepared
+    held = identity(stage)
+    # While its record names it, it is not something nobody knows about.
+    assert identity(live) == first and look(folder).clear
+    assert folder.install(3).ok and folder.settled(3)
+    listed = {entry.why: entry for entry in about(folder)[0]}
+    # The exchange it was for was never made, so nothing says that it was.
+    assert listed.keys() == {"prepared", "repair"}
+    assert listed["prepared"].place == stage and identity(stage) == held
+    assert identity(listed["repair"].place) == first
+    assert look(folder).clear
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_run_that_fails_deletes_only_what_it_built_itself(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
+) -> None:
+    folder = Folder(world, kind)
+    folder.start()
+    live = folder.home.skills_dir / "example"
+    first, record = identity(live), folder.dest("example").read({})
+
+    def refused(*_: object) -> None:
+        raise OSError(28, "no space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", refused)
+        assert example(folder.install(2)).reason == "skill_io_error"
+    assert identity(live) == first and folder.dest("example").read({}) == record
+    assert about(folder) == ([], [])
+    assert not list((folder.dest("example").private / "backups").iterdir())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_run_builds_only_in_what_it_has_just_made_itself(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Mode
+) -> None:
+    """Somebody's folder or link that is there instead is not taken for its own, not written in and not deleted."""
+    folder = Folder(world, kind)
+    folder.start()
+    live = folder.home.skills_dir / "example"
+    first, record = identity(live), folder.dest("example").read({})
+    real: Any = getattr(placing, "_look")
+    swapped: list[Path] = []
+
+    def swapped_first(path: Path) -> ownership.Identity | None:
+        if path.is_relative_to(folder.dest("example").private):
+            path.rename(world.base / "built")
+            if kind == "copy":
+                path.mkdir()
+                (path / "SKILL.md").write_text("precious")
+                (path / "notes.txt").write_text("precious")
+            else:
+                path.symlink_to("somewhere/precious")
+            swapped.append(path)
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "_look", swapped_first)
+        assert example(folder.install(2)).reason == "skill_stage_occupied"
+    (stage,) = swapped
+    if kind == "copy":
+        assert read(stage) == {"SKILL.md": b"precious", "notes.txt": b"precious"}
+    else:
+        assert os.readlink(stage) == "somewhere/precious"
+    assert identity(live) == first and folder.dest("example").read({}) == record
+    assert look(folder).unresolved == [stage]
+
+
+@needs_copy
+def test_a_run_that_fails_leaves_what_somebody_put_in_the_place_of_its_own(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equal text or an equal name proves nothing. Only the very folder that was built may go."""
+    folder = Folder(world, "copy")
+    folder.start()
+    private = folder.dest("example").private
+    write, swapped = files.atomic_write, list[Path]()
+
+    def fail(path: Path, data: bytes, **how: Any) -> bool:
+        if "backups" not in Path(path).parts or not path.is_relative_to(private):
+            return write(path, data, **how)
+        (stage,) = (private / "backups").iterdir()
+        stage.rename(world.base / "built")
+        shutil.copytree(world.base / "built", stage)
+        (stage / "mine.txt").write_text("precious")
+        swapped.append(stage)
+        raise OSError(28, "no space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "atomic_write", fail)
+        assert example(folder.install(2)).reason == "skill_io_error"
+    (stage,) = swapped
+    # The next run says that something is there which nobody meant to put there, and then goes on.
+    row = example(folder.install(2))
+    assert (row.reason, row.backups) == ("skill_kept_unexpected", (stage,))
+    assert folder.install(2).ok and folder.settled(2)
+    assert (stage / "mine.txt").read_text() == "precious"
+    assert look(folder).unresolved == [stage]
+
+
+@needs_copy
+def test_a_damaged_entry_harms_only_itself(world: World) -> None:
+    folder = Folder(world, "copy")
+    folder.start()
+    assert folder.install(2).ok and folder.install(3).ok
+    ((older, newer), _) = about(folder)
+    text = older.file.read_text()
+    for damage in (
+        "",
+        "{",
+        "[]",
+        text.replace('"repair"', '"other"'),
+        "9" * 5000,
+        "[" * 9000,
+    ):
+        older.file.write_text(damage)
+        assert about(folder) == ([newer], [older.file]), damage[:20]
+        found = look(folder)
+        assert (found.damaged, found.unresolved) == ([older.file], [older.place])
+        # It gives nobody a permission and takes none away.
+        assert folder.install(3).ok
+    older.file.unlink()
+    found = look(folder)
+    assert not found.damaged and found.unresolved == [older.place]
+
+
+@needs_copy
+def test_the_place_itself_is_asked_and_not_only_the_list(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the harness's own volume and beside the agent's folder, for a release and for a checkout."""
+    folder = Folder(world, "copy")
+    folder.start()
+    private = folder.dest("example").private
+    beside = folder.home.skills_dir.parent / f".harness-{folder.dest('example').key}"
+    other = folder.home.skills_dir.parent / ".harness-other"
+    for place in (private / "backups/mine", beside / "mine", other / "mine"):
+        place.mkdir(parents=True)
+    assert look(folder).unresolved == [beside / "mine", private / "backups/mine"]
+    shutil.rmtree(beside)
+    shutil.rmtree(private / "backups/mine")
+
+    def another(_: ownership.Destination) -> bool:
+        return True
+
+    monkeypatch.setattr(install, "cross_volume", another)
+    assert folder.install(2).ok
+    ((entry,), _) = about(folder)
+    assert entry.place.parent == beside and look(folder).clear
+    # Found also where the agent's folder is not one that was asked about.
+    entry.file.write_text(entry.file.read_text().replace('"proof"', '"proved"'))
+    assert look(folder).unresolved == [entry.place]
+    assert kept.look([folder.records], []).damaged == [entry.file]
+
+
+@needs_copy
+def test_a_place_that_cannot_be_read_never_counts_as_empty(world: World) -> None:
+    if not os.geteuid():
+        pytest.skip("Root reads everything.")
+    folder = Folder(world, "copy")
+    folder.start()
+    assert folder.install(2).ok
+    private = folder.dest("example").private
+    for name in ("backups", "kept"):
+        (private / name).chmod(0)
+        try:
+            found = kept.look([folder.records], [folder.home.skills_dir])
+            assert found.unread == [private / name] and not found.clear
+        finally:
+            (private / name).chmod(0o700)
+    assert look(folder).clear
+
+
+def test_an_entry_says_every_sign_of_a_path_and_of_a_links_text(tmp_path: Path) -> None:
+    odd = os.fsdecode(b'caf\xe9\n"x"')
+    path = tmp_path / odd
+    path.symlink_to(odd)
+    dest = ownership.Destination(path, tmp_path / "state", path, None, "link")
+    files.ensure_private_dir(dest.private / "backups", base=dest.state)
+    place = dest.private / "backups" / "one"
+    made = kept.add(dest, place, path, identity(path), "take", SYSTEM)
+    assert kept.entries(dest.private) == ([made], [])
+    made.file.unlink()
+    kept.strike(made)
+    assert kept.entries(dest.private) == ([], [])

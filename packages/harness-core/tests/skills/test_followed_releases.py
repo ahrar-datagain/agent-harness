@@ -105,6 +105,9 @@ def stops(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, in
     That is a record written, a name exchanged or moved, and an object removed.
     What lies between two of them leaves the same state as a stop at the later one.
     """
+    # Once before: what is asked once per process is not counted.
+    folder.start()
+    assert folder.install(2).ok
     folder.start()
     calls = Calls()
     with watching(monkeypatch, calls):

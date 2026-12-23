@@ -1,4 +1,4 @@
-"""A move, an undo and a close stopped at every system call they make, and an agent reading meanwhile."""
+"""A move stopped at every system call it makes, and an agent reading meanwhile."""
 
 import errno
 import inspect
@@ -16,9 +16,18 @@ from typing import Any, Literal
 import pytest
 
 from harness_core.errors import HarnessError
-from harness_core.skills import move, placements, swap
+from harness_core.skills import move, ownership, swap
 
-from .test_move import copies_from_checkout, listed, pair, run, stands, world
+from .test_move import (
+    aside,
+    from_checkout,
+    pair,
+    records,
+    repaired,
+    run,
+    stands,
+    world,
+)
 from .test_placements import World, needs_copy
 
 __all__ = ["world"]
@@ -80,7 +89,7 @@ class Calls:
             )
             if "/harness_core/" in code.co_filename
         ]
-        if any(name == "act" for _, _, name in lines):
+        if any(name == "one" for _, _, name in lines):
             self.places.setdefault((this[0], *lines[:2]), this)
 
 
@@ -113,7 +122,7 @@ def read(link: Path) -> dict[str, bytes]:
 
 
 class Trial:
-    """One placement from a checkout whose text differs from the release's, and the way to each start of a run."""
+    """One placement from a checkout whose text differs from the release's, and the way back to its start."""
 
     def __init__(self, world: World, kind: Mode) -> None:
         self.world = world
@@ -121,57 +130,36 @@ class Trial:
         for path in ("SKILL.md", "references/note.md"):
             text = world.checkout / "skills/example" / path
             text.write_text(text.read_text() + "\nEdited in the checkout.\n")
-        self.place()
         self.link = self.home.skills_dir / "example"
         self.old = read(world.checkout / "skills/example")
         self.new = read(world.root / "skills/example")
         assert self.old.keys() == self.new.keys() and self.old != self.new
 
-    def place(self) -> None:
-        if self.home.mode == "link":
-            self.world.from_checkout(self.home)
-        else:
-            copies_from_checkout(self.world, self.home)
+    def start(self) -> int:
+        """Placed from the checkout, with nothing left of any run before. Returns which object that is."""
+        for folder in (self.home.skills_dir, self.world.state, records(self.world)):
+            shutil.rmtree(folder, ignore_errors=True)
+        from_checkout(self.world, self.home)
+        assert read(self.link) == self.old
+        return self.link.lstat().st_ino
 
-    def go(self, direction: move.Direction) -> move.Outcome:
-        return run(self.world, self.home, direction=direction, names={"example"})
-
-    def phase(self) -> placements.Phase:
-        """Where the placement stands, as the listing says."""
-        (row,) = [
-            row
-            for row in listed(self.world, self.home).placements
-            if row.skill == "example"
-        ]
-        return row.move
+    def go(self) -> move.Outcome:
+        return run(self.world, self.home, names={"example"})
 
     def whole(self) -> bool:
         """An agent finds the skill, and every file of it is of one version."""
         return read(self.link) in (self.old, self.new)
 
-    def start(self, direction: move.Direction) -> None:
-        """Bring the placement to where this direction starts, with nothing left of any run before."""
-        old, new = pair(self.world, self.home, "example")
-        if self.phase() == "open":
-            assert self.go("undo").ok
-        elif old.read({}) is None:
-            # Closed. Placed again from the checkout, as if nothing had been moved.
-            if self.link.is_symlink():
-                self.link.unlink()
-            else:
-                shutil.rmtree(self.link)
-            self.place()
-        shutil.rmtree(new.state, ignore_errors=True)
-        if direction != "move":
-            assert self.go("move").ok
-        assert self.phase() == ("none" if direction == "move" else "open")
-
-
-ENDS: dict[move.Direction, tuple[str, str]] = {
-    "move": ("open", "new"),
-    "undo": ("none", "old"),
-    "close": ("none", "new"),
-}
+    def named(self, first: int) -> bool:
+        """The object that stood there first still does, or an entry of the list says where it is."""
+        if self.link.lstat().st_ino == first:
+            return True
+        found = aside(self.world, self.home)
+        return any(
+            entry.object.ino == first
+            and entry.names(entry.place, ownership.identify(entry.place))
+            for entry in found.entries
+        )
 
 
 @contextmanager
@@ -195,42 +183,40 @@ def readers(link: Path) -> Generator[Callable[[], None]]:
 def sweep(
     trial: Trial,
     monkeypatch: pytest.MonkeyPatch,
-    direction: move.Direction,
     how: How,
     points: list[Call],
-    then: move.Direction,
+    then: Literal["move", "repair"],
 ) -> None:
-    """Stop one run at each of these calls in turn. Each time the skill is whole and the next run ends the matter."""
+    """Stop one move at each of these calls in turn. Each time the skill is whole and the first object is there."""
     for at in points:
-        trial.start(direction)
+        first = trial.start()
         link = trial.link
-        before = link.lstat().st_ino
-        started = trial.phase()
-        unreached = False
         calls = Calls(at, how)
         with readers(link) as enter:
             enter()
             with watching(monkeypatch, calls):
                 try:
-                    trial.go(direction)
+                    trial.go()
                 except Died:
                     assert how == "dies"
                 except HarnessError, OSError:
                     # The command says in one line that no placement was reached. Then that is so.
-                    assert how == "fails"
-                    unreached = True
+                    assert how == "fails" and link.lstat().st_ino == first
             assert calls.seen[at[0]] >= at[1], at
-            assert trial.whole(), at
-            assert not unreached or trial.phase() == started, at
+            assert trial.whole() and trial.named(first), at
             enter()
-            ended = trial.go(then)
-        assert ended.ok, (at, ended.steps)
-        phase, text = ENDS[then]
-        assert trial.phase() == phase, at
-        assert read(link) == getattr(trial, text), at
-        if direction == "move" and then == "undo":
-            # The very object that was there.
-            assert link.lstat().st_ino == before, at
+            stopped = link.lstat().st_ino
+            if then == "move":
+                assert trial.go().ok, at
+                assert read(link) == trial.new, at
+            else:
+                # It ends what was begun and makes no exchange of its own for it.
+                repaired(trial.world, trial.home, trial.world.reference)
+                assert link.lstat().st_ino == stopped, at
+            enter()
+        assert trial.named(first), at
+        held = pair(trial.world, trial.home, "example")[1].read({})
+        assert held is None or held.pending is None, at
 
 
 def unwaited(fd: int) -> None:
@@ -238,24 +224,17 @@ def unwaited(fd: int) -> None:
 
 
 KINDS = ["link", pytest.param("copy", marks=needs_copy)]
-RUNS: list[tuple[move.Direction, move.Direction]] = [
-    ("move", "move"),
-    ("move", "undo"),
-    ("undo", "undo"),
-    ("close", "close"),
-]
 
 
+@pytest.mark.parametrize("then", ["move", "repair"])
 @pytest.mark.parametrize("how", ["fails", "dies"])
-@pytest.mark.parametrize(("direction", "then"), RUNS)
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_run_stopped_at_any_call_leaves_a_whole_skill_and_the_next_run_ends_it(
+def test_a_move_stopped_at_any_call_loses_nothing_and_the_next_run_ends_it(
     world: World,
     monkeypatch: pytest.MonkeyPatch,
     kind: Mode,
-    direction: move.Direction,
-    then: move.Direction,
     how: How,
+    then: Literal["move", "repair"],
 ) -> None:
     """Each call that changes something is one that fails, and one the process dies at.
 
@@ -265,22 +244,26 @@ def test_a_run_stopped_at_any_call_leaves_a_whole_skill_and_the_next_run_ends_it
     """
     monkeypatch.setattr(os, "fsync", unwaited)
     trial = Trial(world, kind)
-    trial.start(direction)
+    # How a volume tells its objects apart is asked once per process, in as many tries as it
+    # takes. So before the calls are counted, or the same call had another number next time.
+    trial.start()
+    assert trial.go().ok
+    trial.start()
     calls = Calls()
     with watching(monkeypatch, calls):
-        assert trial.go(direction).ok
+        assert trial.go().ok
     points = [
         (name, number)
         for name in (*CHANGES, "create", "exchange")
         for number in range(1, calls.seen[name] + 1)
     ]
     # Every record written is among them, and the one call that changes what an agent finds.
-    assert calls.seen["replace"] and (calls.seen["exchange"] or direction == "close")
-    if how == "fails" and then == direction:
+    assert calls.seen["replace"] and calls.seen["exchange"]
+    if how == "fails" and then == "move":
         points += [at for at in calls.places.values() if at not in points]
-    sweep(trial, monkeypatch, direction, how, points, then)
+    sweep(trial, monkeypatch, how, points, then)
     # Its neighbour was in none of these runs.
-    assert stands(world, trial.home, "second")[0] == "none"
+    assert stands(world, trial.home, "second")[1] == "none"
 
 
 READER = """
@@ -303,6 +286,7 @@ def test_an_agent_that_reads_all_the_time_never_finds_the_skill_missing(
     world: World, tmp_path: Path, kind: Mode
 ) -> None:
     trial = Trial(world, kind)
+    trial.start()
     stop = tmp_path / "stop"
     with subprocess.Popen(
         [sys.executable, "-I", "-c", READER, str(trial.link), str(stop)],
@@ -314,10 +298,11 @@ def test_an_agent_that_reads_all_the_time_never_finds_the_skill_missing(
             assert agent.stdout is not None
             assert agent.stdout.readline() == "reading\n"
             for _ in range(12):
-                assert trial.go("move").ok
-                assert trial.go("undo").ok
-            assert trial.go("move").ok
-            assert trial.go("close").ok
+                (step,) = trial.go().steps
+                assert step.kept is not None
+                # The other way is an exchange as well here. By hand there is a moment between two moves.
+                swap.publish(step.kept, trial.link, kind, kind)
+            assert trial.go().ok
         finally:
             stop.touch()
         out, err = agent.communicate(timeout=30)

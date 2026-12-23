@@ -460,7 +460,6 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
             "release_id": None,
             "pins_reference": None,
         },
-        "move": {"phase": "none", "since": None},
     }
 
     # A link's text is in the document letter for letter, its place shown the way a path is.
