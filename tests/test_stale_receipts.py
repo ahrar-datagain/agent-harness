@@ -440,6 +440,38 @@ def test_a_store_from_before_a_run_kept_each_tree_is_read_as_it_is(
     assert _cancelled_by(cfg, group, ran) == "older"
 
 
+@pytest.mark.parametrize("planned", [True, False], ids=["its_plan", "no_plan"])
+def test_a_failure_an_older_build_recorded_for_two_repositories_cancels_a_run_of_one(
+    cfg: paths.HarnessPaths, group: Path, planned: bool
+) -> None:
+    _with_web(group)
+    both = ["api/a.txt", "web/b.txt"]
+    ran = _run(cfg, group, tests=False)
+    trees = receipts.compute_tree_fingerprint(group, both).repo_trees
+
+    def fails(targets: list[str], trees: dict[str, str]) -> str:
+        """As that build left it: one name for both, and their trees in the plan alone."""
+        failed = _run(cfg, group, ok=False, tests=False, targets=targets)
+        members = [{"owner": m, "repo": m, "tree": tree} for m, tree in trees.items()]
+        plan = json.dumps({"version": 1, "members": members}) if planned else None
+        with receipts.open_db(cfg, group, write=True) as db:
+            db.execute(
+                "UPDATE receipts SET trees_json=NULL, proof_plan_json=? WHERE receipt_id=?",
+                (plan, failed["receipt_id"]),
+            )
+        return failed["receipt_id"]
+
+    fails(["api/other.py", "web/b.txt"], trees)
+    assert _cancelled_by(cfg, group, ran) == ""
+    # On which tree it failed is known from the plan. Without one it can be this one.
+    moved = fails(both, {**trees, "api": "0" * 40})
+    assert _cancelled_by(cfg, group, ran) == ("" if planned else moved)
+    failed = fails(both, trees)
+    assert _cancelled_by(cfg, group, ran) == failed
+    # A newer run is not held by it.
+    assert _cancelled_by(cfg, group, _run(cfg, group, tests=False)) == ""
+
+
 @pytest.mark.parametrize("damaged", ["", "not json", '{"a": 1}', "[" * 100_000])
 def test_a_failure_whose_paths_cannot_be_read_cancels_every_run_before_it_on_that_tree(
     cfg: paths.HarnessPaths, group: Path, damaged: str

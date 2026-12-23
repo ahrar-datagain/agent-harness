@@ -1775,8 +1775,22 @@ def _stored(row: sqlite3.Row, column: str, kind: type[Any]) -> Any:
 
 
 def _trees_of(row: sqlite3.Row) -> dict[str, str]:
-    """The tree of each repository a run was given files of, and the one name for all of them."""
-    return {row["repo"]: row["tree_sha"], **(_stored(row, "trees_json", dict) or {})}
+    """The tree of each repository a run was given files of, and the one name for all of them.
+
+    An older build kept those of several repositories in the plan of the run alone.
+    """
+    trees = _stored(row, "trees_json", dict)
+    if trees is None:
+        plan: dict[str, Any] = _stored(row, "proof_plan_json", dict) or {}
+        members: Any = plan.get("members")
+        read = cast("list[Any]", members if isinstance(members, list) else [])
+        kept = [cast("dict[str, Any]", one) for one in read if isinstance(one, dict)]
+        trees = {
+            str(one["repo"]): str(one["tree"])
+            for one in kept
+            if {"repo", "tree"} <= one.keys()
+        }
+    return {row["repo"]: row["tree_sha"], **trees}
 
 
 def _failed_later(
@@ -1789,7 +1803,9 @@ def _failed_later(
     A folder is every file under it. From then on the earlier run is no proof, whatever
     was recorded after the failure: only a newer run can be. "Before" is the order the
     store recorded the runs in, never the clock. A failure whose paths cannot be read
-    can have been given any of them, so it cancels every earlier run on its tree.
+    can have been given any of them, so it cancels every earlier run on its tree. One of
+    several repositories whose trees an older build did not keep can have been on any
+    tree, so it cancels every earlier run that shares a path with it.
 
     `rows` are whole rows with their `rowid` as `n`. One statement, however many runs,
     failures or files there are.
@@ -1798,6 +1814,8 @@ def _failed_later(
         return {}
     # A store that no build with this column has written to is read as it is.
     trees = "f.trees_json" if "trees_json" in rows[0].keys() else "NULL"
+    plans = "f.proof_plan_json" if "proof_plan_json" in rows[0].keys() else "NULL"
+    older = f"({trees} IS NULL AND instr(f.repo, ',') > 0)"
     ours: list[tuple[int, str, dict[str, str], list[str]]] = [
         (r["n"], r["receipt_id"], _trees_of(r), _stored(r, "targets_json", list) or [])
         for r in rows
@@ -1805,10 +1823,12 @@ def _failed_later(
     asked = {pair for _, _, held, _ in ours for pair in held.items()}
     failures = conn.execute(
         f"""SELECT f.rowid AS n, f.receipt_id, f.repo, f.tree_sha, f.targets_json,
-                   {trees} AS trees_json
+                   {trees} AS trees_json,
+                   CASE WHEN {older} THEN {plans} END AS proof_plan_json
               FROM receipts f
              WHERE f.ok=0 AND f.rowid > ?
-               AND (f.tree_sha IN (SELECT value FROM json_each(?)) OR {trees} IS NOT NULL)
+               AND (f.tree_sha IN (SELECT value FROM json_each(?))
+                    OR {trees} IS NOT NULL OR {older})
              ORDER BY f.rowid""",
         (min(n for n, *_ in ours), json.dumps(sorted({tree for _, tree in asked}))),
     )
@@ -1823,11 +1843,21 @@ def _failed_later(
         """Our paths that are this one, lie under it, or are a folder above it."""
         return [*named.intersection((path, *_above(path))), *below.get(path, ())]
 
+    @functools.cache
+    def one_repository(name: str) -> bool:
+        """Whether this is the name of one repository. A comma in it does not say."""
+        repos = radar.discover_repos(workspace)
+        return name in {canonical_repo_key(repo, workspace) for repo in repos}
+
     # The newest failure at each of our paths, by the tree it failed on.
     newest: dict[tuple[str, str, str], tuple[int, str]] = {}
     for failed in failures:
         said = (int(failed["n"]), str(failed["receipt_id"]))
-        pairs = asked & _trees_of(failed).items()
+        held = _trees_of(failed)
+        unknown = "," in failed["repo"] and len(held) == 1
+        pairs = asked & held.items()
+        if unknown and not one_repository(failed["repo"]):
+            pairs = asked
         if not pairs:
             continue
         paths_given = _stored(failed, "targets_json", list)
