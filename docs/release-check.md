@@ -41,16 +41,17 @@ Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.
 
-Push the checked commit to a temporary branch and open a pull request
-against `main`. CI runs every check on that exact commit. Wait until all four
-required checks appear and report success on that commit, including
-`lock, lint, format, types, tests`, `Mapped Node tests (22)`,
-`Mapped Node tests (24)` and `Mapped Node tests (26)`.
-For a retry, choose **Re-run all jobs** so every worker gets a plan from
-the same attempt as its results.
-Then fast-forward `main` to the same commit and delete the branch.
-The push to `main` then reuses the pull request's result instead of running
-the suite again. Install only that verified commit.
+Then run the full set of checks on that exact commit on one of our own machines.
+[The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
+skills, every test, the browser journeys and the mapped Node tests with Node 22,
+24 and 26. The tests named with `--require-pass` have to pass, a skip isn't enough.
+GitHub starts none of this by itself. The workflow is only there to be started
+by hand, and that uses paid minutes, so ask the owner first.
+
+A run that stopped early, or that reports fewer tests than it collected, is no
+result. After a fix, run the full set again on the new commit.
+When all of it is green, fast-forward `main` to the same commit.
+Install only that verified commit.
 
 ## Publish the release's skills
 

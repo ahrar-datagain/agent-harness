@@ -66,8 +66,7 @@ git switch -c example-change
 
 Git should say it switched to the new branch. Edit the relevant package
 under `packages/` and include tests for success and failure. From the top
-folder, run the five checks used by continuous integration (CI), plus the
-skill check. CI runs automatically on each pull request.
+folder, run the checks below. Nothing runs by itself on a pull request.
 
 ```sh
 uv lock --check
@@ -83,13 +82,14 @@ The lock check verifies the dependency versions. The sync step installs
 them. The remaining commands check skills, code quality, formatting and
 types, then run the tests. Expect no errors, no files needing formatting
 and no failed tests. Stop at the first failure, fix it and rerun the checks.
-The [workflow](.github/workflows/ci.yml) runs on Linux.
+The [workflow](.github/workflows/ci.yml) lists the full set, for Linux. A maintainer
+runs that set on our own machines before a change goes to `main`.
 
 ## Open a pull request
 
 **Never push directly to `main`.** Every change goes through a pull request.
 A pull request asks a maintainer to review and merge your branch into
-`main`. It needs a green CI check and approval from one maintainer.
+`main`. It needs green checks and approval from one maintainer.
 
 For a code change, replace the example paths, message and branch
 below with your own. For a skill, use the [worked commands](docs/adding-a-skill.md#submit-the-change).

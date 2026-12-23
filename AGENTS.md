@@ -91,5 +91,5 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Push the gated commit to a temporary branch and open a pull request against `main`. When its checks are green, fast-forward `main` to that exact commit and delete the branch. Install only from that commit.
+5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it.
 6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
