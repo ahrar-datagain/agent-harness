@@ -4673,10 +4673,11 @@ def test_a_close_does_nothing_when_its_item_changed_while_it_was_judged(
     monkeypatch.setattr(work, moment, then_somebody_changes_it)
     before = item()
     code, said = close()
+    options = f" --sha={_head(group)}" if command == "land" else ""
     assert code == 1 and said.strip() == (
         f"Another command changed {wid} while this one was judging it, so nothing was"
         " closed, sent or released. Run the same command again: `harness work"
-        f" {command} {wid}`, with the options it had."
+        f" {command} {wid}{options}`."
     )
     after = item()
     assert after["version"] > before["version"] and not work.is_closed(after)

@@ -6589,12 +6589,17 @@ class _Checkout:
         self._others: dict[tuple[str, ...], list[str]] = {}
         self._members: dict[tuple[str, ...], dict[str, Path]] = {}
 
-    def lacks(self, files: Sequence[str], subject: CloseSubject) -> str:
+    def lacks(self, subject: CloseSubject) -> str:
         """Each commit a landing named that is not checked out, for the line that asks for a new run.
 
         A run sees what is checked out. Where Git does not say what that is, it is named.
         """
-        here = receipts.touched_repos(self._ws, files) if subject.landed else {}
+        if not subject.landed:
+            return ""
+        here = {
+            receipts.canonical_repo_key(repo, self._ws): repo
+            for repo in radar.discover_repos(self._ws)
+        }
         apart: list[str] = []
         for member in sorted(here.keys() & set(subject.landed)):
             commit = subject.commits[member]
@@ -7455,7 +7460,7 @@ def evaluate_completion_decision(
     wt_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
     vis_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
     checkout = _Checkout(ws)
-    at = checkout.lacks(files, subject)
+    at = checkout.lacks(subject)
     machine_verified = 0
     by_hand: list[str] = []
 
