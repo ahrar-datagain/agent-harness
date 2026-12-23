@@ -4224,7 +4224,10 @@ async function extractDomSummary(page, selectors, textChecks) {
       page.on('popup', (p) => { if (p && typeof p.close === 'function') p.close().catch(() => {}); });
     }
 
-    function observeDeployment(field, raw) {
+    // Where the settings name an address for the revision, that one alone says it. What a
+    // page says beside it fills in nothing and lengthens nothing. It can only disagree.
+    function observeDeployment(field, raw, onPage = false) {
+      const only = onPage && Boolean(cfg.version_url);
       if (raw === undefined || raw === null) return;
       if (typeof raw !== 'string' || !raw.trim()) {
         deploymentMeta.probe_error = 'invalid_field';
@@ -4239,7 +4242,7 @@ async function extractDomSummary(page, selectors, textChecks) {
         }
         if (prior && (prior.toLowerCase().startsWith(value.toLowerCase()) ||
                       value.toLowerCase().startsWith(prior.toLowerCase()))) {
-          if (value.length > prior.length) deploymentMeta[field] = value;
+          if (value.length > prior.length && !only) deploymentMeta[field] = value;
           return;
         }
       }
@@ -4247,6 +4250,7 @@ async function extractDomSummary(page, selectors, textChecks) {
         deploymentMeta.probe_error = 'conflicting_observations';
         return;
       }
+      if (!prior && only) return;
       deploymentMeta[field] = value;
     }
     if (cfg.version_url) {
@@ -4292,10 +4296,10 @@ async function extractDomSummary(page, selectors, textChecks) {
 
       try {
         const headers = resp.headers();
-        observeDeployment('deployed_frontend_sha', headers['x-frontend-revision']);
-        observeDeployment('deployed_frontend_sha', headers['x-app-revision']);
-        observeDeployment('deployed_backend_sha', headers['x-backend-revision']);
-        observeDeployment('deployment_id', headers['x-deployment-id']);
+        observeDeployment('deployed_frontend_sha', headers['x-frontend-revision'], true);
+        observeDeployment('deployed_frontend_sha', headers['x-app-revision'], true);
+        observeDeployment('deployed_backend_sha', headers['x-backend-revision'], true);
+        observeDeployment('deployment_id', headers['x-deployment-id'], true);
       } catch (_) {
         deploymentMeta.probe_error = 'header_read_failed';
       }

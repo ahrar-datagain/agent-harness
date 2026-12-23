@@ -15,6 +15,13 @@ from harness_core.errors import HarnessError
 
 APP_SHA = "a" * 40
 API_SHA = "b" * 40
+# What each address that can be named for the revision answers.
+VERSIONS = {
+    "/version": {"backend_sha": API_SHA},
+    "/both": {"frontend_sha": APP_SHA, "backend_sha": API_SHA},
+    "/short": {"frontend_sha": APP_SHA[:7], "backend_sha": API_SHA},
+    "/newer": {"frontend_sha": "c" * 40, "backend_sha": API_SHA},
+}
 
 
 @pytest.fixture
@@ -36,9 +43,9 @@ def origins() -> Iterator[tuple[str, str, list[str]]]:
                 self.end_headers()
                 return
             self.send_response(200)
-            if self.path == "/version":
+            if self.path in VERSIONS:
                 self.send_header("Content-Type", "application/json")
-                raw = json.dumps({"backend_sha": API_SHA}).encode()
+                raw = json.dumps(VERSIONS[self.path]).encode()
             elif self.path.endswith(".js"):
                 self.send_header("Content-Type", "application/javascript")
                 self.send_header("x-backend-revision", API_SHA)
@@ -113,7 +120,7 @@ def test_configured_absolute_version_url(
 ) -> None:
     app, api, _ = origins
     version = api if separate_api else app
-    policy = f'[ui]\nbase_url="{app}"\nversion_url="{version}/version"\n'
+    policy = f'[ui]\nbase_url="{app}"\nversion_url="{version}/both"\n'
     if separate_api:
         policy += f'allowed_origins=["{api}"]\n'
     (tmp_path / ".harness.toml").write_text(policy)
@@ -121,6 +128,32 @@ def test_configured_absolute_version_url(
     assert result["ok"], result["receipt"]["assertions"]
     assert result["receipt"]["deployed_frontend_sha"] == APP_SHA
     assert result["receipt"]["deployed_backend_sha"] == API_SHA
+
+
+@pytest.mark.parametrize(
+    ("named", "frontend"), [("version", ""), ("short", APP_SHA[:7]), ("newer", None)]
+)
+def test_where_an_address_is_named_the_page_can_only_disagree(
+    tmp_path: Path,
+    origins: tuple[str, str, list[str]],
+    named: str,
+    frontend: str | None,
+) -> None:
+    app, _, _ = origins
+    (tmp_path / ".harness.toml").write_text(
+        f'[ui]\nbase_url="{app}"\nversion_url="{app}/{named}"\n'
+    )
+    # The page says the whole revision of the frontend in a header each time.
+    result = _capture(tmp_path)
+    receipt = result["receipt"]
+    if frontend is None:
+        assert not result["ok"]
+        assert "conflicting_observations" in receipt["assertions"][-1]["reason"]
+        return
+    assert result["ok"], receipt["assertions"]
+    assert receipt["deployed_frontend_sha"] == frontend
+    assert receipt["deployed_backend_sha"] == API_SHA
+    assert receipt["deployment_id"] == ""
 
 
 def test_unlisted_version_cannot_grant_itself_trust(

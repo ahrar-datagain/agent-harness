@@ -133,7 +133,7 @@ certified a workspace needs five things:
 | It needs | The line when it is missing |
 | --- | --- |
 | `[ui].base_url` set to the application's address, and the walkthrough captured there | `deployment_base_missing`, `deployment_base_mismatch` |
-| the revision read where the settings say: at `[ui].version_url`, or on the pages themselves where that is not set. A walkthrough keeps the address, because two deployments can share the application's address and differ in this one alone. A walkthrough an older build recorded does not say it and has to be captured again | `deployment_source_mismatch`, `deployment_source_unnamed`, `deployment_source_unrecorded` |
+| the revision read where the settings say: at `[ui].version_url`, or on the pages themselves where that is not set. Where it is set it has to report every service: a page beside it can only disagree. A walkthrough keeps the address, because two deployments can share the application's address and differ in this one alone. A walkthrough an older build recorded does not say it and has to be captured again | `deployment_source_mismatch`, `deployment_source_unnamed`, `deployment_source_unrecorded` |
 | each service mapped to its repository: `[ui].frontend_repo`, `[ui].backend_repo` | `deployment_repo_mapping_required` |
 | the walkthrough run against a deployment of the commit being closed, one that reports the full ID of the commit it runs | `deployment_revision_missing`, `deployment_revision_mismatch`, `deployment_revision_short` |
 | a commit that names the tree: nothing uncommitted in the repository, and a walkthrough recorded for the files of one repository | `<repository> has uncommitted changes`, `<repository> has no commit`, `deployment_commit_missing` |
@@ -233,13 +233,12 @@ There are two levels, and every check uses the same one read of the item to deci
 
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
   owner, whoever wrote a contract for it, asked for `harness work verify` (also where the run came
-  from the cache), recorded proof for it, made a run it rests on, or handed it in. **Whoever only ran the
-  checks has none**: `harness verify --work <ID> --no-cache` is there for a reviewer to see for
-  themselves. A hand-in and a landing look at such a run and record nobody for it, and `harness work
-  verify` attaches the item's own run before somebody else's, where both count. Only a thread
-  without a hand can waive a criterion or approve a weaker
-  contract. A waiver keeps every ID its approver was known by, and stops counting once one of them
-  has a hand in the item. Whether that is so could not be told of an ID that cannot be read, so nobody
+  from the cache), recorded proof for it, made a run it rests on, or handed it in. **Whoever only ran
+  the checks has none**: a reviewer can run `harness verify --work <ID> --no-cache` to see for
+  themselves. A hand-in and a landing look at such a run and record nobody for it, and
+  `harness work verify` attaches the item's own run before somebody else's where both count. Only a
+  thread without a hand can waive a criterion or approve a weaker contract. A waiver keeps every ID
+  its approver was known by, and stops counting once one of them has a hand in the item. Whether that is so could not be told of an ID that cannot be read, so nobody
   with such an ID asks for a review (`work_caller_unidentified`) or passes one
   (`review_caller_unidentified`). A rejection is taken from anybody.
 - **An independent judge of the item.** No hand in it, and its model family is known and is not the

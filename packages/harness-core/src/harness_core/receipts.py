@@ -6161,6 +6161,11 @@ def deployment_matches(
     `only` asks about these repositories: what is missing for another one is not said.
     """
     matches: dict[str, dict[str, Any]] = {}
+    where = (
+        f"{addresses}.version_url has to report it: beside that address no page counts."
+        if record.get("version_url")
+        else f"For a separate API, list its trusted origin in {addresses}.allowed_origins."
+    )
     if not expected_repo_commits or record["repo"] not in expected_repo_commits:
         return {}, [
             f"deployment_commit_missing: no commit names the tree of {record['repo']}"
@@ -6181,9 +6186,7 @@ def deployment_matches(
                 "deployment_repo_mapping_required: set frontend_repo and backend_repo for the affected services."
             ]
         if not revisions:
-            return {}, [
-                f"deployment_revision_missing: no revision observed. For a separate API, list its trusted origin in {addresses}.allowed_origins."
-            ]
+            return {}, [f"deployment_revision_missing: no revision observed. {where}"]
         roles = {role: record["repo"] for role, value in observed.items() if value}
     errors: list[str] = []
     for repo, commit in expected_repo_commits.items():
@@ -6207,7 +6210,7 @@ def deployment_matches(
             obs = observed[role]
             if not obs:
                 errors.append(
-                    f"deployment_revision_missing: no observed {role} revision for {repo}. For a separate API, list its trusted origin in {addresses}.allowed_origins."
+                    f"deployment_revision_missing: no observed {role} revision for {repo}. {where}"
                 )
             elif len(obs) > len(commit) or not sha_matches(obs, commit):
                 errors.append(
