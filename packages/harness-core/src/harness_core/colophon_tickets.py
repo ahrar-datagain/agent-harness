@@ -120,10 +120,11 @@ def ticket_reason(
 
 def _screened(text: str, ruleset: leak.Ruleset | None, hide: Sequence[str]) -> str:
     """`ticket_reason` before its cut: the answer cleaned and screened, as long as the screen read it."""
+    text = _ANSI_RE.sub("", text)  # First: a colour code can stand inside a value.
     for value in hide:
         if value:
             text = re.sub(re.escape(value), "(not shown)", text, flags=re.IGNORECASE)
-    flat = "".join(ch if ch.isprintable() else " " for ch in _ANSI_RE.sub("", text))
+    flat = "".join(ch if ch.isprintable() else " " for ch in text)
     cleaned = " ".join(flat.split())[:_REASON_SCAN_CHARS]
     if cleaned[:6].lower() == "error:":
         cleaned = cleaned[6:].strip()

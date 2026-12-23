@@ -9,8 +9,11 @@ harness ui publish FOLDER --subject bill-automation-walk
 ```
 
 It prints the link, the version and the files that may be deleted. **It deletes nothing itself.** The exit code is 0
-when the walk is finished and 3 when it is not. `--json` gives the same as data. `harness ui status --receipt
-walk-SUBJECT` shows the last result again, and an item points to it with
+when the walk is finished and 3 when it is not. `--json` gives the same as data.
+
+`harness ui status --receipt walk-SUBJECT` shows the last result again and when it was proven. It does not repeat which
+files may be deleted, because they can have changed since. For a list that holds now, run the same command again: it
+sends nothing when nothing changed. An item points to a walk with
 `harness work prove ITEM --ac CODE --manual --note "walk-SUBJECT"`.
 
 ## One address per subject
@@ -35,9 +38,9 @@ harness ui publish FOLDER --subject bill-automation-stakeholders \
   --every-picture-looked-at-by "NAME"
 ```
 
-The statement is recorded, and no option can be shortened. The command never changes the access of an address that
-exists. The team's walk and the stakeholders' walk of one subject are therefore two subjects, and neither can be
-published into the other.
+The statement is recorded, and no option can be shortened. The command never opens an address wider than it is. The
+team's walk and the stakeholders' walk of one subject are therefore two subjects, and neither can be published into the
+other.
 
 **Know this before the first unlisted walk.** Colophon keeps every version for good, and an older version opens for
 whoever can open the address now. A picture that you take out later stays in the older version. Single versions cannot
@@ -45,7 +48,12 @@ be removed, only the whole site.
 
 **Private names.** On a walk that anyone can open, every name on this machine's private list is refused, also where the
 workspace allows such names in its files. Only the names that `--pictures-show-data-of` says may stand in the text. On
-a walk of the team the workspace's own setting counts, and the command says when it did not check names.
+a walk of the team the workspace's own setting counts, and the command says when it did not check names. The subject is
+checked like the title: it is part of the address, which anybody sees who gets the link. A name counts too when a line
+break or a tag stands in it.
+
+The list is `~/.config/agent-harness/leak-denylist.txt` ([what stands in
+it](protect-a-repository.md#choose-private-names)). On a machine without it, no open walk goes out.
 
 **The command cannot see what a picture shows, or hear what is said in a recording.** It also does not read what a
 recording's file says about itself, such as the place of a phone. If a page goes to stakeholders, say on the page who
@@ -63,9 +71,12 @@ that the page arrived as it was sent. The command refuses such a page.
      picture, a recording or a link, over other pages too. A file that nobody gets to is refused, because it may be a
      leftover.
    - A page holds all it shows. No scripts, forms or frames, nothing loaded from another address, nothing from
-     `localhost` or `file:`. A plain link to another page is fine.
-   - The text files, the file names and what a picture says about itself pass the leak rules. A picture that says where
-     it was taken, or that holds a second picture, never goes out. `mogrify -strip FILE` takes that out of the picture.
+     `file:`, and no link to an address that only this machine or its network knows. A plain link to another page is
+     fine.
+   - The text files, the file names, the title and the subject pass the leak rules.
+   - A picture holds its pixels, their colours, its size and time, and nothing else. Words, a place, or a second picture
+     that an editor or a phone put into the file keep it here. `mogrify -strip FILE` takes them out. A screenshot from
+     Chrome has none of them.
    - No file is over 100 MB, no walk over 1 GB or 2,000 files.
 
    The command works on a private copy, so a file that changes meanwhile does not go out unchecked.
@@ -81,17 +92,19 @@ the address has an end date, nothing is listed, because Colophon deletes the sit
 
 ## When it stops
 
-`NOT SENT` means that nothing left. `NOT FINISHED` means that the walk may be at Colophon, or may still arrive, and is
-not proven: delete nothing. In both cases run the same command again. It looks first and sends only when the live
-version is not this folder, so a run that was cut off costs no second publish and no second site.
+`NOT SENT` means that nothing left in this run. If an earlier run was not finished, the command says so. `NOT FINISHED`
+means that the walk may be at Colophon, or may still arrive, and is not proven: delete nothing. In both cases run the
+same command again. It looks first and sends only when the live version is not this folder, so a run that was cut off
+costs no second publish and no second site.
 
 If Colophon holds a version back, the command says so and which version is live. It does not send again: somebody has
-to let that version through at Colophon.
+to let that version through at Colophon. A version that Colophon rejected never goes live, so only a changed walk is
+sent after it.
 
-Ctrl-C and `kill` end the upload and remove the private copy. After `kill -9`, or when the machine stops, the copy
-stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is published again, and an upload that was
-already running may still finish. `harness gc` names such copies, and `harness gc --fix --scratch` removes those older
-than 14 days.
+Ctrl-C, `kill` and a closed terminal end the upload and remove the private copy. After `kill -9`, or when the machine
+stops, the copy stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is published again, and an
+upload that was already running may still finish. `harness gc` names such copies, and `harness gc --fix --scratch`
+removes those older than 14 days.
 
 ## The key
 

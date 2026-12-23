@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import html
+import ipaddress
 import os
 import posixpath
 import re
 import shlex
 import struct
-import zlib
-from collections.abc import Generator, Iterable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -45,12 +44,20 @@ _CSS: Final = re.compile(
 )
 _LOADS: Final = "url src image image-set -webkit-image-set cross-fade".split()
 _MAIL: Final = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+")
+ONE_LINE: Final = ", read as one line"
+# What captions hold beside their words: times, numbers and tags.
+_CUES: Final = re.compile(r"^.*-->.*$|^\d+$|<[^<>]*>", re.M)
 _JPEG_MARK: Final = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
-_PIXELS: Final = (
-    *(b"IHDR", b"PLTE", b"IDAT", b"iCCP", b"fcTL", b"fdAT"),
-    *(b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"),
+# What a picture is made of: its pixels, their colours, its size and time. Any other block can hold words, a
+# place or a second picture. `mogrify -strip` leaves these alone and takes out the rest.
+_PNG: Final = (
+    "IHDR PLTE IDAT IEND tRNS gAMA cHRM sRGB iCCP cICP sBIT bKGD pHYs tIME".split()
 )
-_SECOND: Final = b"a second picture"
+_WEBP: Final = ("VP8 ", "VP8L", "VP8X", "ALPH", "ICCP")
+_JPEG: Final = (*range(0xFFC0, 0xFFD0), 0xFFDA, 0xFFDB, 0xFFDD)
+_JPEG_COLOURS: Final = re.compile(
+    rb"\xff(\xe0JFIF\0.{9}|\xe2ICC_PROFILE\0.*|\xeeAdobe.{7})", re.S
+)
 # What Colophon writes into every page it stores: link previews, and its counter (`page_as_sent`).
 _PREVIEWS: Final = re.compile(
     rb'(<meta (property="og:(title|description|type|image|image:(width|height|alt))"'
@@ -70,14 +77,23 @@ class Stop(HarnessError):
 class Walk:
     """The private copy of a checked folder.
 
-    ``files`` has the size and SHA-256 of each, ``words`` what a reader can find beyond the text files as
-    they stand: a page with its character references resolved, and what a picture says about itself.
+    ``files`` has the size and SHA-256 of each. ``words`` has what a reader sees of a text that its lines do
+    not show: character references resolved, and the text `ONE_LINE`, without its line breaks and tags.
     """
 
     copy: Path
     title: str
     files: dict[str, tuple[int, str]]
     words: dict[str, str]
+
+
+def _is_near(host: str) -> bool:
+    """Whether only this machine or its own network knows a host."""
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        near = (".localhost", ".local", ".internal", ".lan")
+        return bool(host) and ("." not in host or host.endswith(near))
 
 
 class _Page(HTMLParser):
@@ -154,8 +170,11 @@ class _Page(HTMLParser):
         if not parts.scheme and not parts.netloc:
             self.names.extend([parts.path] if parts.path else [])
             return
-        here = host.endswith("localhost") or host in ("127.0.0.1", "0.0.0.0", "::1")
-        if is_link and not here and parts.scheme in ("", "http", "https", "tel"):
+        if (
+            is_link
+            and not _is_near(host)
+            and parts.scheme in ("", "http", "https", "tel")
+        ):
             return
         if is_link and parts.scheme == "mailto":
             self.mail = text
@@ -167,91 +186,46 @@ class _Page(HTMLParser):
         )
 
 
-def _packed(data: bytes) -> bytes:
-    unpack = zlib.decompressobj()
-    text = unpack.decompress(data, MIB)
-    if unpack.unconsumed_tail:
-        raise ValueError("more text than a picture has")
-    return text
-
-
-def _blocks(data: bytes) -> Generator[bytes]:
-    """The parts of a picture's file that are not its pixels, unpacked."""
+def _beside(data: bytes) -> str:
+    """The first thing in a picture's file that is not the picture one sees, or an empty string."""
     if data[:1] == b"\xff":
         at = 2
         while data[at : at + 2] != b"\xff\xd9":
             mark, size = struct.unpack_from(">HH", data, at)
-            if mark < 0xFFC0:
-                raise ValueError("no picture")
-            if 0xFFE0 <= mark <= 0xFFEF or mark == 0xFFFE:
-                yield data[at + 4 : at + 2 + size]
+            block = data[at : at + 2] + data[at + 4 : at + 2 + size]
+            if mark not in _JPEG and not _JPEG_COLOURS.fullmatch(block):
+                return f"{mark:X}"
             at += 2 + size
             if mark == 0xFFDA:  # Pixels, up to the next mark.
                 if (following := _JPEG_MARK.search(data, at)) is None:
                     raise ValueError("cut off")
                 at = following.start()
-        yield from _behind(data, at + 2)
-        return
-    png = data[:1] == b"\x89"
-    at, name = 8 if png else 12, b""
-    while name != b"IEND" and (png or at < len(data)):
-        if png:
-            size, name = struct.unpack_from(">I4s", data, at)
-        else:
-            name, size = struct.unpack_from("<4sI", data, at)
-        block = data[at + 8 : at + 8 + size]
-        at += 8 + size + (4 if png else size % 2)
-        if name in (b"zTXt", b"iTXt"):
-            key, _, rest = block.partition(b"\0")
-            if name == b"zTXt" or rest[:1] == b"\1":
-                text = rest[1:] if name == b"zTXt" else rest[2:].split(b"\0", 2)[2]
-                block = key + b"\0" + _packed(text)
-        if name not in _PIXELS:
-            yield block
-    yield from _behind(data, at)
+        at += 2
+    else:
+        png, name = data[:1] == b"\x89", ""
+        at, end = (8, 0) if png else (12, 8 + struct.unpack_from("<I", data, 4)[0])
+        while name != "IEND" if png else at < end:
+            size, kind = struct.unpack_from(">I4s" if png else "<4sI", data, at)
+            if not png:
+                size, kind = kind, size
+            if (name := kind.decode("latin-1")) not in (_PNG if png else _WEBP):
+                return ascii(name)[1:-1]
+            at += 8 + size + (4 if png else size % 2)
+        if not png and at != end:
+            raise ValueError("cut off")
+    if at > len(data):
+        raise ValueError("cut off")
+    return "something behind its end" if at < len(data) else ""
 
 
-def _behind(data: bytes, end: int) -> Generator[bytes]:
-    """What stands behind the end of a picture: what an editor cut off, or a recording of a phone."""
-    if data[end : end + MIB].strip(b"\0\r\n"):
-        yield _SECOND
-
-
-def _about(block: bytes) -> str:
-    """What a block says that never goes out: where a picture was taken, or a second picture inside it."""
-    exif = block.removeprefix(b"Exif\0\0")
-    tags: Iterable[int] = ()
-    second = block is _SECOND
-    if (order := {b"II*\0": "<", b"MM\0*": ">"}.get(exif[:4])) is not None:
-        at = struct.unpack_from(f"{order}I", exif, 4)[0]
-        count = struct.unpack_from(f"{order}H", exif, at)[0]
-        entries = exif[at + 2 : at + 2 + 12 * count]
-        tags = [tag for tag, *_ in struct.iter_unpack(f"{order}HHII", entries)]
-        second = bool(exif[at + 2 + 12 * count :][:4].strip(b"\0"))
-    if b"Raw profile type" in block:
-        raise ValueError("a block written in hex")
-    if 0x8825 in tags or b"GPSLatitude" in block:
-        return "says where it was taken (GPS)"
-    return "holds more than the picture one sees" if second else ""
-
-
-def way_out(name: str) -> str:
-    return f"Take that out: mogrify -strip {shlex.quote(name)}"
-
-
-def _picture(path: Path) -> tuple[str, str]:
-    """What a picture says about itself in words, and why that keeps it here."""
-    words: list[str] = []
+def _picture(name: str, data: bytes) -> str:
+    """Why a picture does not go out, or an empty string."""
     try:
-        for block in _blocks(path.read_bytes()):
-            if why := _about(block):
-                return "", why
-            # Text of two bytes a character reads as plain text without its zeros.
-            for zero in (b"\n", b""):
-                words.append(block.replace(b"\0", zero).decode("utf-8", "replace"))
-    except struct.error, zlib.error, ValueError, IndexError:
-        return "", "is damaged, or holds something that cannot be read"
-    return re.sub(r"[^ -~\xa0-\ud7ff\ue000-\ufffc]+", "\n", "\n".join(words)), ""
+        beside = _beside(data)
+    except struct.error, ValueError:
+        return "is damaged or cut off. Save it again."
+    way_out = f"Take that out: mogrify -strip {shlex.quote(name)}"
+    return beside and f"holds more than the picture one sees ({beside}). {way_out}"
 
 
 def _unfit(path: Path, name: str) -> str:
@@ -321,14 +295,13 @@ def take(folder: Path, copy: Path, everyone: bool) -> Walk:
         if total > MAX_WALK:
             raise Stop("The folder grew over 1 GB while it was copied.")
         if not why and media.suffix(name) in PICTURES:
-            walk.words[name], why = _picture(copy / name)
-            why = why and f"{why}. {way_out(name)}"
+            why = _picture(name, (copy / name).read_bytes())
         if why:
             wrong.append(f"{name}: {why}")
     pages = {
         name: _read(walk, name, everyone)
         for name in names
-        if media.suffix(name) in ("html", "css")
+        if media.suffix(name) in TEXTS
     }
     for name, page in pages.items():
         wrong += [f"{name}: {why}" for why in dict.fromkeys(page.wrong)]
@@ -349,15 +322,20 @@ def take(folder: Path, copy: Path, everyone: bool) -> Walk:
 
 
 def _read(walk: Walk, name: str, everyone: bool) -> _Page:
-    """Read one page or style sheet: which files of the walk it shows, and what is wrong with it."""
+    """Read one text file: which files of the walk it shows, and what is wrong with it."""
     data = (walk.copy / name).read_bytes()
     page, text = _Page(), data.decode("utf-8", "replace")
+    seen = [text]
     if media.suffix(name) == "css":
         page.css(text)
+    elif media.suffix(name) == "vtt":
+        seen = [_CUES.sub("", text)]
     else:
         page.feed(text)
         page.close()
         walk.words[name] = html.unescape(text)
+        # Two words may stand in one with a tag between them, or in two cells beside each other.
+        seen = [walk.words[name], "".join(page.said), " ".join(page.said)]
         if re.search(rb"data-colophon|/colophon\.js", data, re.I):
             page.wrong.append("was saved from Colophon. Take Colophon's tags out.")
         elif _head(data) is None:
@@ -367,6 +345,7 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
                 "shows an e-mail address. What stands before Colophon rewrites these on an open page, "
                 "so nobody could say that the page arrived. Take it out."
             )
+    walk.words[name + ONE_LINE] = "\n".join(" ".join(one.split()) for one in seen)
     for named in page.names:
         file = posixpath.normpath(
             posixpath.join(posixpath.dirname(name), unquote(named))

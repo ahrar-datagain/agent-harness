@@ -70,23 +70,18 @@ def jpg(*blocks: tuple[int, bytes], end: bytes = b"") -> bytes:
     return b"\xff\xd8" + b"".join(marks) + scan + end
 
 
-def webp(*blocks: tuple[bytes, bytes]) -> bytes:
+def webp(*blocks: tuple[bytes, bytes], end: bytes = b"") -> bytes:
     data = b"".join(
         name + struct.pack("<I", len(d)) + d + b"\0" * (len(d) % 2)
         for name, d in ((b"VP8 ", b"pixels"), *blocks)
     )
-    return b"RIFF" + struct.pack("<I", len(data) + 4) + b"WEBP" + data
-
-
-def exif(order: str, *tags: int, then: int = 0) -> bytes:
-    """A block of a camera: its fields, and where a second small picture starts."""
-    entries = b"".join(struct.pack(f"{order}HHII", tag, 2, 1, 0) for tag in tags)
-    head = struct.pack(f"{order}2sHI", b"II" if order == "<" else b"MM", 42, 8)
-    count, more = struct.pack(f"{order}H", len(tags)), struct.pack(f"{order}I", then)
-    return head + count + entries + more
+    return b"RIFF" + struct.pack("<I", len(data) + 4) + b"WEBP" + data + end
 
 
 PNG = png()
+COLOURS = [b"sRGB", b"gAMA", b"cHRM", b"iCCP", b"pHYs", b"tIME", b"bKGD", b"sBIT"]
+ADOBE = b"Adobe\0\x64\0\0\0\0\1"
+JFIF = b"JFIF\0\1\2\0\0\1\0\1\0\0"
 MP4 = b"\0\0\0\x20ftypisom" + bytes(60)
 WEBM = b"\x1aE\xdf\xa3" + b"\x42\x82\x84webm" + bytes(60)
 PAGE = (
@@ -149,6 +144,7 @@ class Colophon(http.server.ThreadingHTTPServer):
         self.at: Callable[[str], None] = lambda moment: None
         self.answer: dict[str, Any] = {}
         self.status = "active"
+        self.unnamed = "unlisted"
         self.door: dict[str, Any] = {}
         self.busy = 0
         self.replies: dict[str, tuple[int, bytes]] = {}
@@ -163,7 +159,7 @@ class Colophon(http.server.ThreadingHTTPServer):
             {
                 "id": str(uuid.uuid4()),
                 "slug": slug,
-                "visibility": access or "unlisted",
+                "visibility": access or self.unnamed,
                 "url": f"{self.address}/{slug}/",
                 "versions": [],
                 "live_version_id": None,
@@ -377,6 +373,9 @@ def here(
     monkeypatch.setenv("COLOPHON_TOKEN", "colo_test_of_the_shell")
     monkeypatch.setattr(walks.Service, "pause", _no_wait)
     keep(KEY.encode())
+    listed = paths.resolve().leak_denylist
+    listed.parent.mkdir(parents=True, exist_ok=True)
+    listed.write_text("WillowMeadow\n")
     yield Here(tmp_path, colophon, capfd)
     colophon.shutdown()
     colophon.server_close()
@@ -413,17 +412,33 @@ def test_every_file_comes_back_before_one_may_be_deleted(here: Here) -> None:
     ):
         assert part in said
     assert all(f"  {here.folder / name}\n" in said for name in before)
-    shown = harness_cli.main(
-        [
-            "ui",
-            "status",
-            "--workspace",
-            str(here.workspace),
-            "--receipt",
-            "walk-walk-garden",
-        ]
-    )
-    assert shown == 0 and here.capfd.readouterr().out == said
+
+
+def _status(here: Here) -> str:
+    at = ["--workspace", str(here.workspace), "--receipt", "walk-walk-garden"]
+    assert harness_cli.main(["ui", "status", *at]) == 0
+    return here.capfd.readouterr().out
+
+
+def test_the_status_never_repeats_an_old_list_of_what_may_be_deleted(
+    here: Here,
+) -> None:
+    code, said = here.run()
+    (here.folder / "02 garden.png").write_bytes(png(9))
+    (here.folder / "walk.mp4").unlink()
+    shown = _status(here)
+    assert code == 0 and "May be deleted here: 6 of 6" in said
+    assert "May be deleted" not in shown and str(here.folder) not in shown
+    for part in (
+        "Sent: version 1, ",
+        "Read back: 6 of 6",
+        "Link: http",
+        f"Proven on {datetime.now().astimezone():%m/%d/%Y} ",
+        "The same command compares all files anew and lists what may be deleted here now.",
+    ):
+        assert part in shown
+    record = receipts.latest_walk(paths.resolve(), here.workspace, "walk-garden")
+    assert record and str(here.folder) not in json.dumps(record)
 
 
 def test_the_same_folder_is_never_sent_twice(here: Here) -> None:
@@ -518,7 +533,9 @@ def test_a_run_killed_anywhere_is_finished_by_the_same_command(
 
 
 @pytest.mark.parametrize("moment", MOMENTS)
-@pytest.mark.parametrize("sign", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize(
+    "sign", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT]
+)
 def test_a_run_that_is_told_to_stop_ends_its_upload_and_clears_its_copy(
     here: Here, moment: str, sign: signal.Signals
 ) -> None:
@@ -531,6 +548,20 @@ def test_a_run_that_is_told_to_stop_ends_its_upload_and_clears_its_copy(
     if moment in MOMENTS[:2]:
         time.sleep(0.3)
         assert not here.colophon.sites
+
+
+def test_a_run_that_was_told_to_ignore_a_closed_terminal_goes_on(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # As `nohup` starts it.
+    here.colophon.at = lambda now: (
+        os.kill(os.getpid(), signal.SIGHUP) if now.startswith("after") else None
+    )
+    try:
+        assert here.run()[0] == 0
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)
 
 
 def _copies() -> list[str]:
@@ -665,12 +696,6 @@ def _many_files(folder: Path) -> None:
 
 
 SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
-PACKED = zlib.compress(SECRET.encode())
-LEAK, LEAK_JPG = (f"{one}: its own data holds a secret" for one in ("a.png", "a.jpg"))
-GPS = "a.jpg: says where it was taken (GPS). Take that out: mogrify -strip a.jpg"
-MORE = "a.jpg: holds more than the picture one sees. Take that out"
-
-
 _LEFTOVER = _both(
     _write("old.png", PNG),
     _write("old.html", b"<head></head><a href='old.html'>x</a><img src='old.png'>"),
@@ -765,35 +790,57 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
     (_body("<p style='background:src(\"//a.example/b\")'>"), "from a.example"),
     (_body("<img srcset='02%20garden.png\n1x,\tb.png 2x'>"), "names b.png, which is"),
     (_style("p{background:url( 'b.png' )}"), "walk.css: names b.png, which is not in"),
-    # What a picture says about itself.
-    (_as_picture("png", png(0, _chunk(b"tEXt", b"by\0" + SECRET.encode()))), LEAK),
-    (_as_picture("png", png(0, _chunk(b"zTXt", b"by\0\0" + PACKED))), LEAK),
-    (_as_picture("png", png(0, _chunk(b"iTXt", b"by\0\1\0en\0\0" + PACKED))), LEAK),
-    (_as_picture("jpg", jpg((0xFFFE, SECRET.encode()))), LEAK_JPG),
-    (_as_picture("jpg", jpg((0xFFE1, SECRET.encode("utf-16-le")))), LEAK_JPG),
-    (
-        _as_picture("webp", webp((b"XMP ", SECRET.encode()))),
-        "a.webp: its own data holds a secret or a private name (token.aws). Take that",
+    # A picture goes out with its pixels, their colours, its size and time, and nothing else.
+    *(
+        (
+            _as_picture(kind, data),
+            f"a.{kind}: holds more than the picture one sees ({of})",
+        )
+        for kind, data, of in (
+            ("png", png(0, _chunk(b"tEXt", b"by\0" + SECRET.encode())), "tEXt"),
+            ("png", png(0, _chunk(b"zTXt", b"by\0\0x")), "zTXt"),
+            ("png", png(0, _chunk(b"iTXt", b"by\0\1\0en\0\0x")), "iTXt"),
+            ("png", png(0, _chunk(b"eXIf", b"II*\0")), "eXIf"),
+            ("png", png(0, _chunk(b"prVt", PNG)), "prVt"),
+            ("png", png(0, _chunk(b"fdAT", b"another picture")), "fdAT"),
+            ("png", png(0, _chunk(b"\x1b[2J", b"")), "\\x1b[2J"),
+            ("png", png(end=PNG), "something behind its end"),
+            ("png", png(end=bytes(1 << 20) + PNG), "something behind its end"),
+            ("jpg", jpg((0xFFFE, SECRET.encode())), "FFFE"),
+            ("jpg", jpg((0xFFE1, b"Exif\0\0II*\0")), "FFE1"),
+            ("jpg", jpg((0xFFED, b"Photoshop 3.0\x008BIM\x04\x0c")), "FFED"),
+            ("jpg", jpg((0xFFE0, JFIF[:-2] + b"\1\1RGB")), "FFE0"),
+            ("jpg", jpg((0xFFE0, b"JFXX\0\x10" + jpg())), "FFE0"),
+            ("jpg", jpg((0xFFE2, b"MPF\0" + jpg())), "FFE2"),
+            ("jpg", b"\xff\xd8\xff" + jpg((0xFFE1, b"Exif\0\0"))[2:], "FFFF"),
+            ("jpg", jpg(end=MP4), "something behind its end"),
+            ("jpg", jpg(end=bytes(1 << 20) + MP4), "something behind its end"),
+            ("webp", webp((b"XMP ", b"x")), "XMP "),
+            ("webp", webp((b"EXIF", b"II*\0")), "EXIF"),
+            ("webp", webp((b"ANMF", b"another picture")), "ANMF"),
+            ("webp", webp(end=PNG), "something behind its end"),
+        )
     ),
-    (_as_picture("png", png(0, _chunk(b"eXIf", exif("<", 0x8825)))), "a.png: says wh"),
-    (_as_picture("jpg", jpg((0xFFE1, b"Exif\0\0" + exif(">", 271, 0x8825)))), GPS),
-    (_as_picture("jpg", jpg((0xFFE1, b"<x exif:GPSLatitude='1'/>"))), GPS),
-    (_as_picture("webp", webp((b"EXIF", exif("<", 0x8825)))), "a.webp: says where it"),
-    (_as_picture("jpg", jpg((0xFFE1, b"Exif\0\0" + exif("<", 271, then=26)))), MORE),
-    (_as_picture("jpg", jpg(end=MP4)), MORE),
-    (_as_picture("png", png(end=PNG)), "a.png: holds more than the picture one sees"),
-    (_as_picture("png", PNG[:-20]), "a.png: is damaged, or holds something"),
-    (_as_picture("jpg", jpg()[:-3]), "a.jpg: is damaged, or holds something"),
     (
-        _as_picture(
-            "png", png(0, _chunk(b"zTXt", b"a\0\0" + zlib.compress(bytes(9**7))))
-        ),
-        "a.png: is damaged, or holds something that cannot be read",
+        _as_picture("jpg", jpg((0xFFFE, b"x"))),
+        "(FFFE). Take that out: mogrify -strip a.jpg",
     ),
-    (
-        _as_picture("png", png(0, _chunk(b"tEXt", b"Raw profile type exif\0" + b"41"))),
-        "a.png: is damaged, or holds something that cannot be read",
+    *(
+        (_as_picture(kind, data), f"a.{kind}: is damaged or cut off. Save it again.")
+        for kind, data in (
+            ("png", PNG[:-20]),
+            ("png", PNG[:-2]),
+            ("jpg", jpg()[:-3]),
+            ("webp", webp()[:-3]),
+            ("webp", webp().replace(b"VP8 \6", b"VP8 \7")),
+        )
     ),
+    # A link that only this machine or its network can open.
+    (_body("<a href='http://nucleus:3000/a'>x</a>"), "links to nucleus. A"),
+    (_body("<a href='http://192.0.2.7:3000/'>x</a>"), "links to 192.0.2.7"),
+    (_body("<a href='http://[::1]:3000/'>x</a>"), "links to ::1"),
+    (_body("<a href='https://qa.internal/x'>x</a>"), "links to qa.internal"),
+    (_body("<a href='http://box.lan/x'>x</a>"), "links to box.lan"),
 ]
 
 
@@ -832,9 +879,15 @@ def test_nothing_leaves_a_folder_that_is_not_a_clean_walk(
         _body("<img srcset='02%20garden.png\n2x,\n  pictures/01_garden_1440.png\t3x'>"),
         _body("<img srcset='02%20garden.png, pictures/01_garden_1440.png 2x,'>"),
         _style("/* url(old.png) */ p{background:url('02%20garden.png')}"),
-        _as_picture("png", png(0, _chunk(b"tEXt", b"Software\0gnome-screenshot"))),
-        _as_picture("jpg", jpg((0xFFE0, b"JFIF\0"), (0xFFE1, b"Exif\0\0" + exif("<")))),
-        _as_picture("webp", webp((b"EXIF", exif(">", 271, 272)))),
+        _as_picture("png", png(0, *(_chunk(k, b"x") for k in COLOURS))),
+        _as_picture(
+            "jpg", jpg((0xFFE0, JFIF), (0xFFE2, b"ICC_PROFILE\0x"), (0xFFEE, ADOBE))
+        ),
+        _as_picture("jpg", jpg()[:-2] + jpg((0xFFC4, b"x"))[2:]),  # Pixels in two runs.
+        _as_picture("webp", webp((b"ICCP", b"x"), (b"ALPH", b"x"))),
+        _body(
+            "<a href='https://lan.example/'>x</a> <a href='https://a.example.internal.org/'>x</a>"
+        ),
     ],
 )
 def test_an_honest_walk_goes_out(here: Here, change: Callable[[Path], object]) -> None:
@@ -1125,7 +1178,9 @@ def test_a_publish_that_takes_too_long_may_still_arrive(
     monkeypatch.setattr(colophon_tickets, "publish_folder", late)
     code, said = here.run()
     assert (
-        code == 3 and "NOT FINISHED. Colophon said: error code=colophon_timeout" in said
+        code == 3
+        and "NOT FINISHED. The program colophon failed: error code=colophon_timeout"
+        in said
     )
 
 
@@ -1355,16 +1410,14 @@ def _names(here: Here, *names: str, allow: bool) -> None:
     (here.workspace / ".harness.toml").write_text(policy)
 
 
-@pytest.mark.parametrize("where", ["index.html", "walk.css", "a.png", "entity"])
+@pytest.mark.parametrize("where", ["index.html", "walk.css", "entity"])
 def test_what_a_workspace_allows_never_counts_for_an_open_walk(
     here: Here, where: str
 ) -> None:
     _names(here, "AcornGardens", allow=True)
-    named = b"by\0AcornGardens"
     {
         "index.html": _body("AcornGardens"),
         "walk.css": _style("/* AcornGardens */"),
-        "a.png": _as_picture("png", png(0, _chunk(b"tEXt", named))),
         "entity": _body("Acorn&#71;ardens"),
     }[where](here.folder)
     code, said = here.run(*OPEN)
@@ -1387,6 +1440,154 @@ def test_an_open_walk_may_name_those_whose_data_it_shows_and_nobody_else(
     code, said = here.run(*said_so)
     assert code == 3 and "(denylist:L2)" in said and "(denylist:L1)" not in said
     assert here.run(subject="private-walk")[0] == 3
+
+
+@pytest.mark.parametrize("subject", ["acorngardens-start", "for-acorn-gardens"])
+def test_a_private_name_in_the_address_stops_a_walk(here: Here, subject: str) -> None:
+    _names(here, "AcornGardens", allow=False)
+    for given in ((), OPEN):
+        code, said = here.run(*given, subject=subject)
+        assert code == 3 and "NOT SENT. The subject holds a secret or a private" in said
+        assert (
+            "It is part of the address, which anybody sees who gets the link." in said
+        )
+        assert not here.colophon.calls
+    assert here.run(*OPEN[:2], "AcornGardens", *OPEN[3:], subject=subject)[0] == 0
+
+
+def test_without_a_list_of_names_no_open_walk_leaves_this_machine(here: Here) -> None:
+    paths.resolve().leak_denylist.unlink()
+    code, said = here.run(*OPEN)
+    assert code == 3 and "NOT SENT. This machine has no list of private names" in said
+    assert str(paths.resolve().leak_denylist) in said and not here.colophon.calls
+    code, said = here.run()
+    assert code == 0 and "No secret in the text." in said and "or private" not in said
+    assert "Private names: not checked, this machine has no list." in said
+
+
+VTT = "WEBVTT\n\n1\n00:00.000 --> 00:02.000\nThis is Acorn\n\n2\n00:02.000 --> 00:04.000\n"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _body("<p>Acorn\n   Gardens pays</p>"),
+        _body("<p><b>Acorn</b> Gardens</p>"),
+        _body("<p>Acorn<b>Gardens</b></p>"),
+        _body("<p>Acorn&#10;<!-- x -->Gardens</p>"),
+        _body("<img src='02%20garden.png' alt='Acorn\nGardens'>"),
+        _page("An invented walk", "Acorn\nGardens"),
+        _style("p::after{content:'Acorn'\n'Gardens'}\n/* Acorn\n   Gardens */"),
+        _both(_write("a.vtt", f"{VTT}Gardens".encode()), _body("<track src='a.vtt'>")),
+        _both(
+            _write("a.vtt", b"WEBVTT\n\n<i>Acorn</i>\nGardens"),
+            _body("<track src='a.vtt'>"),
+        ),
+    ],
+)
+def test_a_name_that_a_reader_sees_whole_is_found_in_pieces(
+    here: Here, change: Callable[[Path], object]
+) -> None:
+    _names(here, "Acorn Gardens", allow=False)
+    change(here.folder)
+    code, said = here.run(*OPEN)
+    assert code == 3 and "a secret or a private name (denylist:L1)" in said
+    assert not here.colophon.calls
+
+
+def test_a_name_found_whole_is_said_once_with_its_line(here: Here) -> None:
+    _names(here, "AcornGardens", allow=False)
+    _body("AcornGardens")(here.folder)
+    code, said = here.run(*OPEN)
+    assert code == 3 and said.count("denylist:L1") == 1
+    assert "index.html line 12: a secret or a private name (denylist:L1)." in said
+
+
+def test_naming_one_client_never_lets_a_whole_pattern_through(here: Here) -> None:
+    _names(here, r"re:Acorn\w+", "BirchFarm", allow=False)
+    _body("AcornBakery pays AcornGardens and BirchFarm")(here.folder)
+    code, said = here.run(*OPEN[:2], "AcornGardens, BirchFarm", *OPEN[3:])
+    assert code == 3 and "(denylist:L1)" in said and "(denylist:L2)" not in said
+    assert "L1 is a pattern. --pictures-show-data-of allows plain names only." in said
+
+
+def test_an_open_walk_opens_no_page_that_the_team_made_meanwhile(here: Here) -> None:
+    def team(now: str) -> None:
+        if now.startswith("before"):
+            here.colophon.store("walk-garden", "Team", "private", {"a.css": b""})
+
+    here.colophon.at = team
+    code, said = here.run(*OPEN)
+    assert code == 3 and "NOT FINISHED. Somebody made this address anew" in said
+    assert here.colophon.sites["walk-garden"]["visibility"] == "private"
+
+
+def test_an_access_that_is_not_what_was_asked_for_stops_before_anything_is_read(
+    here: Here,
+) -> None:
+    here.colophon.unnamed = "private"  # This workspace shares nothing with everyone.
+    code, said = here.run(*OPEN)
+    assert (
+        code == 3 and "NOT FINISHED. This address is private now, and this walk" in said
+    )
+    assert "limits who its pages can be shared with" in said and "Read back" not in said
+    assert not any("/files" in path for _, path, _ in here.colophon.calls)
+
+
+def test_a_version_colophon_rejects_is_not_sent_again_until_the_walk_changes(
+    here: Here,
+) -> None:
+    here.run()
+    (here.folder / "walk.css").write_bytes(b"p{}")
+    here.colophon.status = "failed"
+    for start in ("NOT FINISHED", "NOT SENT"):
+        code, said = here.run()
+        assert code == 3 and len(here.colophon.ran) == 2
+        assert f"{start}. Colophon has rejected version 2 for good. Live is ver" in said
+    here.colophon.status = "active"
+    (here.folder / "walk.css").write_bytes(b"b{}")
+    code, said = here.run()
+    assert code == 0 and "Sent: version 3" in said
+
+
+def test_nothing_says_that_nothing_left_after_a_run_that_was_cut_off(
+    here: Here,
+) -> None:
+    here.colophon.replies = {"/files": (500, b"")}
+    assert "NOT FINISHED" in here.run(*OPEN)[1]
+    here.colophon.replies = {}
+    (here.folder / "oops.png").write_bytes(PNG)
+    code, said = here.run(*OPEN)
+    assert code == 3 and "NOT SENT. oops.png" in said
+    assert "An earlier run was not finished, so the walk can be at Colophon all" in said
+    (here.folder / "oops.png").unlink()
+    assert here.run(*OPEN)[0] == 0
+    (here.folder / "oops.png").write_bytes(PNG)
+    assert "An earlier run" not in here.run(*OPEN)[1]
+
+
+def test_a_program_that_cannot_start_has_not_said_anything(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(here.folder / "walk.css"))
+    code, said = here.run()
+    assert code == 3 and "Colophon said" not in said
+    assert "NOT SENT. The program colophon failed: error code=colophon_exec" in said
+
+
+def test_an_own_first_send_that_is_held_is_told_from_a_foreign_page(here: Here) -> None:
+    _cut_off(here, here.local())
+    here.colophon.status = "held"
+    here.colophon.store("walk-garden", "An invented walk", "private", here.local())
+    code, said = here.run()
+    assert (
+        code == 3 and "If that is your own first send, somebody has to let it" in said
+    )
+
+
+def test_the_key_is_hidden_with_a_colour_code_in_it() -> None:
+    said = f"error: no such key {KEY[:9]}\x1b[31m{KEY[9:]}"
+    assert KEY not in colophon_tickets.ticket_reason(said, hide=(KEY,))
 
 
 def test_an_open_page_shows_no_address_that_is_rewritten_on_its_way(here: Here) -> None:

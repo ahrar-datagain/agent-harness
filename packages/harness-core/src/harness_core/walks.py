@@ -44,6 +44,7 @@ from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.scan import regular_reader
 from harness_core.walk_folder import (
     MIB,
+    ONE_LINE,
     PICTURES,
     RECORDINGS,
     TEXTS,
@@ -51,7 +52,6 @@ from harness_core.walk_folder import (
     Walk,
     page_as_sent,
     take,
-    way_out,
 )
 
 KEY: Final = "colophon-walks"
@@ -328,17 +328,25 @@ def _number(site: Mapping[str, Any], version: str) -> int:
 
 @contextmanager
 def _ended_like_ctrl_c() -> Generator[None]:
-    """Let SIGTERM stop a run as Ctrl-C does: the upload ends and the private copy goes, once."""
+    """Let whatever else ends a run stop it as Ctrl-C does: the upload ends and the private copy goes, once."""
 
     def end(number: int, frame: object) -> None:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for one in before:
+            signal.signal(one, signal.SIG_IGN)
         raise KeyboardInterrupt
 
-    before = signal.signal(signal.SIGTERM, end)
+    before = {
+        one: signal.getsignal(one)
+        for one in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+        if signal.getsignal(one) != signal.SIG_IGN  # `nohup` wants a run to go on.
+    }
+    for one in before:
+        signal.signal(one, end)
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, before)
+        for one, was in before.items():
+            signal.signal(one, was)
 
 
 def publish(call: Call) -> dict[str, Any]:
@@ -351,7 +359,9 @@ def publish(call: Call) -> dict[str, Any]:
         call.say(line)
 
     said: tuple[str, ...] = ()
+    last: dict[str, Any] | None = None
     try:
+        last = receipts.latest_walk(call.config, call.workspace, subject)
         if wrong := _wrong_words(call):
             raise Stop(wrong)
         base = call.config.ensure_state_dir(call.config.state / "walks")
@@ -362,7 +372,7 @@ def publish(call: Call) -> dict[str, Any]:
             try:
                 call.config.ensure_state_dir(area)
                 walk = take(call.folder, area / "site", call.everyone)
-                _run(call, walk, result, say)
+                _run(call, walk, last, result, say)
             finally:
                 fs.owned_tree(area, root=base)
     except Stop as stop:
@@ -384,6 +394,10 @@ def publish(call: Call) -> dict[str, Any]:
         if sent:
             whom = "anyone with the link" if call.everyone else "the workspace"
             say(f"It may be at Colophon already, or still arrive, open for {whom}.")
+        elif last and last.get("state") != "proven":
+            say(
+                "An earlier run was not finished, so the walk can be at Colophon all the same."
+            )
         say("Delete nothing here. After a cut or a fault, run the same command again.")
     return result
 
@@ -391,31 +405,53 @@ def publish(call: Call) -> dict[str, Any]:
 def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
     """Stop at a secret or a private name in anything that can be read as text, and say what was not read."""
     scan = WorkspaceScan(call.config)
+    listed = bool(scan.private.literals() or scan.private.regexes())
+    if call.everyone and not listed:
+        raise Stop(
+            f"This machine has no list of private names ({call.config.leak_denylist}), and an open walk "
+            "needs it. The owner keeps it: copy it from a machine that has it."
+        )
     # What a workspace allows among its members never counts for a page that anyone can open. There, only
     # the names of those whose data the pictures show may stand, and somebody said those out loud.
     allows = not call.everyone and workspace_policy.allow_private_names(call.workspace)
     rules = scan.ruleset(call.workspace) if allows else leak.Ruleset.local(scan.private)
-    told = leak.scan_text(rules, call.whose).hits
-    named = {hit.pattern_id for hit in told if hit.is_denylist}
+    told = {
+        hit.pattern_id
+        for hit in leak.scan_text(rules, call.whose).hits
+        if hit.is_denylist
+    }
+    # One name lets that name through. A pattern of the list would let every other name of it through too.
+    named = told & {f"denylist:L{line}" for line, _ in scan.private.literals()}
     texts = [name for name in walk.files if media.suffix(name) in TEXTS]
     hits = list(leak.scan_tree(rules, walk.copy, paths=texts).hits)
     names = "\n".join([walk.title, *walk.files])
-    for name, text in {"title and names": names, **walk.words}.items():
+    parts = {"title and names": names, "The subject": call.subject, **walk.words}
+    for name, text in parts.items():
         hits += leak.scan_text(rules, text, path=name).hits
-    found = {
-        f"{hit.path}: its own data holds a secret or a private name ({hit.pattern_id}). {way_out(hit.path)}"
-        if media.suffix(hit.path) in PICTURES
-        else f"{hit.path} line {hit.line}: a secret or a private name ({hit.pattern_id})."
-        for hit in hits
-        if hit.pattern_id not in named
-    }
+    whole = {(hit.path + ONE_LINE, hit.pattern_id) for hit in hits}
+    found: set[str] = set()
+    for hit in hits:
+        what = f"a secret or a private name ({hit.pattern_id})."
+        if hit.pattern_id in told - named:
+            line = hit.pattern_id.partition(":")[2]
+            what += f" {line} is a pattern. --pictures-show-data-of allows plain names only."
+        if hit.pattern_id in named or (hit.path, hit.pattern_id) in whole:
+            continue
+        if hit.path == "The subject":
+            what = f"The subject holds {what} It is part of the address, which anybody sees who gets the link."
+        elif hit.path.endswith(ONE_LINE):
+            what = f"{hit.path}: {what}"
+        else:
+            what = f"{hit.path} line {hit.line}: {what}"
+        found.add(what)
     if found:
         raise Stop(*sorted(found))
     size = sum(size for size, _ in walk.files.values())
     amount = f"Checked: {len(walk.files)} files, {size / 1e6:.1f} MB."
-    if allows:
+    if allows or not listed:
+        why = "this workspace allows them" if allows else "this machine has no list"
         say(f"{amount} No secret in the text.")
-        say("Private names: not checked, this workspace allows them.")
+        say(f"Private names: not checked, {why}.")
     else:
         say(f"{amount} No secret or private name in the text.")
     if any(hit.pattern_id in named for hit in hits):
@@ -439,12 +475,15 @@ def _is_ours(
 
 
 def _run(
-    call: Call, walk: Walk, result: dict[str, Any], say: Callable[[str], None]
+    call: Call,
+    walk: Walk,
+    last: Mapping[str, Any] | None,
+    result: dict[str, Any],
+    say: Callable[[str], None],
 ) -> None:
     rules = _screen(call, walk, say)
     service = Service(call.config)
     place = service.json("whoami")["tenant"]
-    last = receipts.latest_walk(call.config, call.workspace, call.subject)
     if last and last["workspace"] != place["id"]:
         raise Stop(
             f"The last version of this walk is in another workspace than {place['subdomain']}, "
@@ -459,14 +498,19 @@ def _run(
             raise Stop(
                 f"This address exists, and nothing shows that this project published it: {site['name']}, "
                 f"{site['visibility']}, {len(site['versions'])} versions, the newest {newest['status']}. "
-                "Take another subject."
+                + (
+                    "If that is your own first send, somebody has to let it through at Colophon first."
+                    if last and newest["status"] in ("held", "draft")
+                    else "Take another subject."
+                )
             )
         if site["visibility"] != access:
             raise Stop(
                 f"This address is {site['visibility']} and stays so, with all its earlier versions. "
                 f"This walk would be {access}: give it a subject of its own."
             )
-        _stop_if_held(site)
+        sent = {name: tuple(file) for name, file in last["files"].items()}
+        _stop_if_held(site, is_changed=sent != walk.files)
         if site["live_version_id"]:
             now = service.live(site, walk.files)
     say(
@@ -508,7 +552,7 @@ def _run(
         if site is None:
             result["state"] = "not_sent"
             receipts.forget_walk(call.config, call.workspace, row)
-            raise Stop(f"Colophon said: {said}")
+            raise Stop(said)
         # An address that somebody made meanwhile is recognised next time only by what is in it.
         is_same = site["id"] == before["id"] if before else len(site["versions"]) == 1
         record["site_id"] = site["id"] if is_same else ""
@@ -517,6 +561,12 @@ def _run(
             raise Stop(
                 "Somebody made this address anew while the walk was sent. The walk may now be a version "
                 "of a page of theirs. Have this address checked now."
+            )
+        if site["visibility"] != access:
+            raise Stop(
+                f"This address is {site['visibility']} now, and this walk is {access}. Either this workspace "
+                "limits who its pages can be shared with, or somebody changed the address meanwhile. Have it "
+                "checked now."
             )
         _stop_if_held(site)
         now = service.live(site, walk.files)
@@ -539,7 +589,8 @@ def _run(
     say(f"Signed out: {tried} {'open' if call.everyone else 'refused'}.")
     ends = site["expires_at"]
     free = [] if ends else _still_same(call.folder, walk.files)
-    told = [f"Link: {site['url']}"]
+    link = f"Link: {site['url']}"
+    told = [link]
     if ends:
         told.append(f"May be deleted here: nothing, the address ends {_day(ends)}.")
     else:
@@ -548,27 +599,34 @@ def _run(
     told.append(
         f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}"
     )
-    # Kept before it is said: what may be deleted has a record, or is not said at all.
-    lines = [*result["lines"], *told]
+    # Kept before it is said. The list of files is not kept: it is true now, and not when it is read again.
+    proven = f"Proven on {_day(datetime.now().astimezone().isoformat())}."
+    again = "The same command compares all files anew and lists what may be deleted here now."
+    lines = [*result["lines"], link, f"{proven} {again}"]
     record |= {"state": "proven", "link": site["url"], "version": number}
-    record |= {"version_id": now.version, "deletable": free, "lines": lines}
+    record |= {"version_id": now.version, "lines": lines}
     receipts.save_walk(call.config, call.workspace, call.subject, record, row=row)
     for line in told:
         say(line)
-    result |= {name: record[name] for name in ("state", "link", "version", "deletable")}
+    result |= {"deletable": free}
+    result |= {name: record[name] for name in ("state", "link", "version")}
 
 
-def _stop_if_held(site: Mapping[str, Any]) -> None:
-    """A version that Colophon holds back is not live, and sending it again would only add another."""
+def _stop_if_held(site: Mapping[str, Any], is_changed: bool = False) -> None:
+    """Stop where the newest version is not live and sending the same again would only add another."""
     versions = site["versions"]
-    if not versions or versions[0]["status"] not in ("held", "draft"):
-        return
+    status = versions[0]["status"] if versions else ""
     live = site["live_version_id"]
-    raise Stop(
-        f"Colophon holds version {len(versions)} back ({versions[0]['status']}). Live is "
-        f"{f'version {_number(site, live)}' if live else 'nothing'}. Somebody has to let it through at "
-        "Colophon first. Sending it again does not help."
-    )
+    lives = f"Live is {f'version {_number(site, live)}' if live else 'nothing'}."
+    if status in ("held", "draft"):
+        raise Stop(
+            f"Colophon holds version {len(versions)} back ({status}). {lives} Somebody has to let it through "
+            "at Colophon first. Sending it again does not help."
+        )
+    if status == "failed" and not is_changed:
+        raise Stop(
+            f"Colophon has rejected version {len(versions)} for good. {lives} Only a changed walk can go out."
+        )
 
 
 def _send(
@@ -581,8 +639,9 @@ def _send(
     """One publish, then the site as it really is, whatever the program answered. No site: it was refused."""
     before = site["versions"][0]["id"] if site and site["versions"] else None
     # A private walk always names its access: were the site deleted since we looked, Colophon would make a
-    # new one that anyone with the link can open. An open one is named only when it is new.
-    access = "private" if not call.everyone else "" if site else "unlisted"
+    # new one that anyone with the link can open. An open one never does. A new site is open without that,
+    # and a page that the team made at this address meanwhile must not be opened.
+    access = "" if call.everyone else "private"
     try:
         done = colophon_tickets.publish_folder(
             walk.copy,
@@ -594,16 +653,18 @@ def _send(
         )
         answer = done.stderr or done.stdout
         said = colophon_tickets.ticket_reason(answer, rules, hide=(service.key,))
+        said = f"Colophon said: {said}"
         errors = re.findall(r"^error: (.+)", done.stderr, re.M)
         refused = bool(done.returncode and errors and not _UNSURE.match(errors[-1]))
     except HarnessError as error:
-        said, refused = render(error), error.code != "colophon_timeout"
+        said = f"The program colophon failed: {render(error)}"
+        refused = error.code != "colophon_timeout"
     after = service.site(call.subject)
     if after and after["versions"] and after["versions"][0]["id"] != before:
         return after, said
     if refused:
         return None, said
-    raise Stop(f"Colophon said: {said}. It does not have the walk so far.")
+    raise Stop(f"{said}. Colophon does not have the walk so far.")
 
 
 def _still_same(folder: Path, sent: Files) -> list[str]:
