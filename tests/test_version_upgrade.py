@@ -6,7 +6,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -697,11 +696,12 @@ def test_a_list_that_cannot_be_used_stops_only_the_noticing(
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
     host.lists(A, B, C, **change)
-    # What is known goes on being judged, by the last list that could be read.
-    assert [c[1:] for c in version_trials.advance(host.catalog()).changes] == [
-        PASSED[0][1::-1] + ("trial",)
-    ]
-    assert C not in state().versions
+    # What is known goes on being judged, by the last list that could be read. One that is
+    # only old can be read.
+    old = "checkedAt" in change
+    new = [("listed", C, "")] if old else []
+    found = version_trials.advance(host.catalog()).changes
+    assert [(c.what, c.model, c.why) for c in found] == PASSED + new
     # Whoever shows all of them says what is wrong, and so does the doctor.
     shown = cli(capsys, "versions")["lines"][0]
     assert says in shown["list"] and "In T3, open Settings" in shown["list"]
@@ -710,7 +710,8 @@ def test_a_list_that_cannot_be_used_stops_only_the_noticing(
     assert "Until then no new version is noticed." in check.message
     host.lists(A, B, C)
     assert host.model() == B
-    assert [c.model for c in version_trials.advance(host.catalog()).changes] == [C]
+    found = version_trials.advance(host.catalog()).changes
+    assert [c.model for c in found] == ([] if old else [C])
 
 
 def test_every_version_that_was_seen_has_a_trial_of_its_own(
@@ -1152,8 +1153,6 @@ def test_the_session_start_looks_by_itself(
     bare.add(A, hours=-1)
     (began,) = _brief(tmp_path)
     assert "there are runs from before" in began and host.gives() == (A, "passed")
-    host.say("release", "sky-astra") if state().choice else None
-    host.now += timedelta(minutes=1)
     at(host, 0.1, A, B)
     # The session start itself notices, and that is the first sight.
     _, line = _brief(tmp_path)
@@ -1516,8 +1515,25 @@ def test_a_disk_that_is_mounted_read_only(
     assert _passed(tmp_path)
 
 
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """How long whoever opens one of the two stores lets others keep it waiting, at most.
+
+    Not measured by the time that it took: on a busy machine that says nothing."""
+    connect, longest = sqlite3.connect, dict[str, float]()
+
+    def opened(name: Any, *args: Any, **more: Any) -> sqlite3.Connection:
+        for store in ("selection.sqlite3", "versions.sqlite3"):
+            if store in str(name):
+                longest[store] = max(longest.get(store, 0), more.get("timeout", 5))
+        return connect(name, *args, **more)
+
+    monkeypatch.setattr(sqlite3, "connect", opened)
+    return longest
+
+
 def test_a_session_start_waits_for_no_sync(
-    host: Host, ledger: Ledger, tmp_path: Path
+    host: Host, ledger: Ledger, tmp_path: Path, waits: dict[str, float]
 ) -> None:
     """A sync is writing the runs. The look reads them as they were before it."""
     ledger.add(B, hours=1, clean=True)
@@ -1525,24 +1541,24 @@ def test_a_session_start_waits_for_no_sync(
     with closing(sqlite3.connect(selection.db_path(), isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
         other.execute("UPDATE runs SET rounds=1")
-        start = time.monotonic()
+        waits.clear()
         assert _passed(tmp_path)
-        assert time.monotonic() - start < 1.5
+        assert waits == {"selection.sqlite3": 0, "versions.sqlite3": 0}
         other.execute("ROLLBACK")
     assert host.model() == B
 
 
 def test_a_session_start_waits_for_nobody_at_all(
-    host: Host, ledger: Ledger, tmp_path: Path
+    host: Host, ledger: Ledger, tmp_path: Path, waits: dict[str, float]
 ) -> None:
     """Also when the other one keeps even readers out, or writes the versions now."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
 
     def meanwhile() -> str:
-        start = time.monotonic()
+        waits.clear()
         (line,) = _brief(tmp_path)
-        assert time.monotonic() - start < 1.5
+        assert waits.pop("versions.sqlite3") == 0 and not any(waits.values())
         return line
 
     with closing(sqlite3.connect(selection.db_path(), isolation_level=None)) as other:

@@ -201,6 +201,7 @@ def test_a_line_with_every_version_left_cannot_be_quieted(
     (line,) = said(host)
     assert "A person left every version of sky-astra that T3 lists" in line
     assert "noted" not in line
+    assert cli(capsys, "noted", "", rc=1)["error"] == "version_news_none"
     pasted(capsys, line, "use")
     assert host.model() == A and said(host) == []
 

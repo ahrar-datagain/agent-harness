@@ -100,7 +100,7 @@ def note(look: Look, marks: Collection[str]) -> list[str]:
         look.record = record
         shown = [(news.key, news.model, news.mark) for news in _news(look)]
         for key, line in look.lines():
-            if this := version_trials.lasting(key, line, look):
+            if (this := version_trials.lasting(key, line, look)) and this.mark:
                 shown.append((key, this.model, this.mark))
         noted = {of[:2]: of[2] for of in shown if of[2] in marks}
         if not noted:

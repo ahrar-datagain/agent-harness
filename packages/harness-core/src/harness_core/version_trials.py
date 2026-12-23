@@ -256,9 +256,9 @@ def _add_for_texts(look: Look, db: sqlite3.Connection) -> None:
         if not look.of(key, m).clean
     ]
     version_evidence.unmarked(db, look.evidence, waits)
-    if now - look.record.began < WEEK:
+    if now - (began := look.record.began or now) < WEEK:
         before = "SELECT EXISTS(SELECT 1 FROM runs WHERE completed_at<?)"
-        look.older = bool(db.execute(before, (look.record.began,)).fetchone()[0])
+        look.older = bool(db.execute(before, (began,)).fetchone()[0])
 
 
 def view(snapshot: Catalog, *, failed: str | None = None, wait: float = 2) -> Look:
@@ -489,8 +489,7 @@ class Lasting(NamedTuple):
     model: str
     text: str
     ways: list[tuple[str, str]]
-    since: float
-    mark: str
+    mark: str  # empty if nobody can take it away
 
 
 def mark(key: Key, model: str, what: str, since: float) -> str:
@@ -507,7 +506,7 @@ def lasting(key: Key, line: Line, look: Look) -> Lasting | None:
     if model is None and names:
         text = f"A person left every version of {key[1]} that T3 lists, so none is given out."
         ways = [(f"To use {m}", look.command(key, "use", m)) for m in sorted(names)]
-        return Lasting(key, key[1], text, ways, 0, "")
+        return Lasting(key, key[1], text, ways, "")
     if model and (failed := line.versions.get(model, Version()).failed):
         chose = f"the {choice.by} chose it" if choice and why == "chosen" else ""
         other = "every other version that T3 lists failed too or was left"
@@ -524,12 +523,12 @@ def lasting(key: Key, line: Line, look: Look) -> Lasting | None:
             ("To try it anew", look.command(key, "allow", model)),
         ]
         named = mark(key, model, "failed", failed.at)
-        return Lasting(key, model, text, ways, failed.at, named)
+        return Lasting(key, model, text, ways, named)
     if choice and listed is not None and choice.model not in names:
         now = f"{model} is used until it is back" if model else "It lists no other one"
         text = f"T3 does not list {choice.model}, which the {choice.by} chose. {now}."
         named = mark(key, choice.model, "missing", choice.at)
-        return Lasting(key, choice.model, text, [release], choice.at, named)
+        return Lasting(key, choice.model, text, [release], named)
     return None
 
 
@@ -542,8 +541,9 @@ def _overdue(stopped: Mapping[str, Any]) -> bool:
 def waiting(look: Look) -> list[str]:
     """What a session start says about what holds now: what is wrong, and what is on trial."""
     said = look.record.notes()
-    if look.older and not any(line.words for line in look.record.lines.values()):
-        day = f"{datetime.fromtimestamp(look.record.began, UTC):%d %B}".lstrip("0")
+    began, lines = look.record.began, look.record.lines.values()
+    if look.older and began and not any(line.words for line in lines):
+        day = f"{datetime.fromtimestamp(began, UTC):%d %B}".lstrip("0")
         said.append(
             f"The record of the model versions on this machine began on {day}, and there are runs from before. If there was a record before, what people decided in it is gone. Tell your user."
         )
