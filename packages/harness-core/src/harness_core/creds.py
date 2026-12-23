@@ -514,19 +514,14 @@ def delete(
     return {"deleted": bool(removed_backend), "name": name}
 
 
-def exec_with_credential(
-    conf: paths.HarnessPaths,
-    name: str,
-    command: list[str],
-    *,
-    env_var: str | None = None,
-    file_env: str = "HARNESS_CRED_FILE",
-    timeout: float = 120.0,
-    timer: clock.Clock | None = None,
-) -> int:
-    """Materialize one active Harness credential into an ephemeral 0600 file or env var for a single command."""
+def reveal(
+    conf: paths.HarnessPaths, name: str, *, timer: clock.Clock | None = None
+) -> bytes:
+    """The value of one active credential, for code of ours that sends it itself.
+
+    No command prints it. Whoever calls this keeps it out of arguments, output, records and errors.
+    """
     _valid_name(name)
-    _require(bool(command), "command")
     prune_expired(conf, timer=timer)
     now = _now_s(timer)
     items = _normalize_index(files.read_state(_index_path(conf)))
@@ -545,7 +540,23 @@ def exec_with_credential(
         return {"v": 1, "items": cast(files.JSON, cur)}
 
     files.update_state(_index_path(conf), touch)
+    return secret
 
+
+def exec_with_credential(
+    conf: paths.HarnessPaths,
+    name: str,
+    command: list[str],
+    *,
+    env_var: str | None = None,
+    file_env: str = "HARNESS_CRED_FILE",
+    timeout: float = 120.0,
+    timer: clock.Clock | None = None,
+) -> int:
+    """Materialize one active Harness credential into an ephemeral 0600 file or env var for a single command."""
+    _valid_name(name)
+    _require(bool(command), "command")
+    secret = reveal(conf, name, timer=timer)
     env = dict(os.environ)
     tmp_file: Path | None = None
     try:

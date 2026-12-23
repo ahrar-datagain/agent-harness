@@ -1,7 +1,7 @@
 # Put a finished walk on Colophon
 
-One command takes the folder of a finished walk, publishes it as one page, reads every file back and says which
-files may be deleted here.
+One command takes the folder of a finished walk, publishes it as one page, reads every file back and says which files
+may be deleted here.
 
 ```
 harness ui publish FOLDER --subject bill-automation-walk --check     # show everything, send nothing
@@ -10,16 +10,18 @@ harness ui publish FOLDER --subject bill-automation-walk
 
 It prints the link, the version and the files that may be deleted. **It deletes nothing itself.** The exit code is 0
 when the walk is finished and 3 when it is not. `--json` gives the same as data. `harness ui status --receipt
-walk-SUBJECT` shows the last result again, and an item points to it with `harness work prove ITEM --ac CODE --manual
---note "walk-SUBJECT"`.
+walk-SUBJECT` shows the last result again, and an item points to it with
+`harness work prove ITEM --ac CODE --manual --note "walk-SUBJECT"`.
 
 ## One address per subject
 
-The subject is the last part of the address and never changes. A new walk of the same subject is a new version with
-its own date, so a subject with a date in it is refused. Before anything is sent, the command lists what changes
-against the live version.
+The subject is the last part of the address and never changes. A new walk of the same subject is a new version with its
+own date, so a subject with a date in it is refused. Before anything is sent, the command lists what changes against
+the live version.
 
-An address that this project did not publish from this machine is left alone, whatever is there.
+An address that this project did not publish from this machine is left alone, whatever is there. After a first send
+that was cut off, the address counts as ours only if it has exactly one version and all of its content is what was
+sent.
 
 ## Who can open it
 
@@ -33,45 +35,70 @@ harness ui publish FOLDER --subject bill-automation-stakeholders \
   --every-picture-looked-at-by "NAME"
 ```
 
-The statement is recorded. The command never changes the access of an address that exists. The team's walk and the
-stakeholders' walk of one subject are therefore two subjects, and neither can be published into the other.
+The statement is recorded, and no option can be shortened. The command never changes the access of an address that
+exists. The team's walk and the stakeholders' walk of one subject are therefore two subjects, and neither can be
+published into the other.
 
 **Know this before the first unlisted walk.** Colophon keeps every version for good, and an older version opens for
 whoever can open the address now. A picture that you take out later stays in the older version. Single versions cannot
 be removed, only the whole site.
 
-**The command cannot see what a picture shows.** It checks names, kinds and text. If a page goes to stakeholders, say
-on the page who looked at its pictures.
+**Private names.** On a walk that anyone can open, every name on this machine's private list is refused, also where the
+workspace allows such names in its files. Only the names that `--pictures-show-data-of` says may stand in the text. On
+a walk of the team the workspace's own setting counts, and the command says when it did not check names.
+
+**The command cannot see what a picture shows, or hear what is said in a recording.** It also does not read what a
+recording's file says about itself, such as the place of a phone. If a page goes to stakeholders, say on the page who
+looked at its pictures.
+
+**No e-mail address on an open page.** Cloudflare stands before Colophon and rewrites them there, so nobody could say
+that the page arrived as it was sent. The command refuses such a page.
 
 ## What it checks
 
-1. **Before anything leaves.** The folder has an `index.html`, and every file that a page names is there. It holds only
-   html, css, png, jpg, webp, mp4, webm and vtt, and the content fits the ending. No links, no names that start with a
-   dot. The text files and all file names pass the leak rules of the workspace. No file is over 100 MB, no walk over
-   1 GB or 2,000 files. One finding is enough: nothing is sent. The command works on a private copy, so a file that
-   changes meanwhile does not go out unchecked.
+1. **Before anything leaves.** One finding is enough: nothing is sent, and the message names the file.
+   - The folder has an `index.html`, and it holds only html, css, png, jpg, webp, mp4, webm and vtt. The content fits
+     the ending. No links in the file system, no names that start with a dot.
+   - Every file that a page names is there, and **every file in the folder is named by a page**, as a picture, a
+     recording or a link. A file that no page names is refused, because it may be a leftover.
+   - A page holds all it shows. No scripts, forms or frames, nothing loaded from another address, nothing from
+     `localhost` or `file:`. A plain link to another page is fine.
+   - The text files, the file names and what a picture says about itself pass the leak rules. A picture that says where
+     it was taken, or that holds a second picture, never goes out. `mogrify -strip FILE` takes that out of the picture.
+   - No file is over 100 MB, no walk over 1 GB or 2,000 files.
+
+   The command works on a private copy, so a file that changes meanwhile does not go out unchecked.
 2. **After sending.** Every file is read back and compared by size and SHA-256. Colophon writes its own tags into every
    page, a visit counter and link previews. Only these, in their exact form and place, are overlooked.
 3. **From outside.** Without signing in, it opens the page, one picture and one recording. A private walk must refuse
-   them. An unlisted walk must open, show the picture and the recording unchanged, and tell search engines to stay
-   away.
+   them. An unlisted walk must open, show all three unchanged, and tell search engines to stay away. On an open page
+   the one script that Cloudflare adds before the end is overlooked too.
+4. **Once more.** The address must still have the access, the version and the end date it should have.
 
-Only then is the walk finished. A file here is listed as deletable only if it still has the bytes that came back. If the
-address has an end date, nothing is listed, because Colophon deletes the site 30 days after it.
+Only then is the walk finished. A file here is listed as deletable only if it still has the bytes that came back. If
+the address has an end date, nothing is listed, because Colophon deletes the site 30 days after it.
 
 ## When it stops
 
-`NOT SENT` means that nothing left. `NOT FINISHED` means that something arrived and is not proven: delete nothing. In
-both cases run the same command again. It looks first and sends only when the live version is not this folder, so a run
-that was cut off costs no second publish and no second site.
+`NOT SENT` means that nothing left. `NOT FINISHED` means that the walk may be at Colophon, or may still arrive, and is
+not proven: delete nothing. In both cases run the same command again. It looks first and sends only when the live
+version is not this folder, so a run that was cut off costs no second publish and no second site.
 
-A run that was killed leaves its private copy in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is
-published again. `harness gc` names such copies, and `harness gc --fix --scratch` removes those older than 14 days.
+If Colophon holds a version back, the command says so and which version is live. It does not send again: somebody has
+to let that version through at Colophon.
+
+Ctrl-C and `kill` end the upload and remove the private copy. After `kill -9`, or when the machine stops, the copy
+stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is published again, and an upload that was
+already running may still finish. `harness gc` names such copies, and `harness gc --fix --scratch` removes those older
+than 14 days.
 
 ## The key
 
 The sign-in of the `colophon` program cannot read a picture back. The command uses a key of its own from the harness
 vault, named `colophon-walks`. The owner of the workspace makes it once; without it, the command prints the line to
 type. The key can publish, change access and delete any site of its workspace. The command only sends GET requests and
-runs `colophon publish`. It takes the key out of its environment at the start and gives it to that program alone.
+runs `colophon publish`, and gives the key to that program alone. It asks for the key last, after the folder, the
+subject and the statement were found good. A `COLOPHON_TOKEN` of the shell is ignored, since it can belong to another
+workspace. A walk also stays in the workspace of its last version: with the key of another one, nothing is sent.
+
 The vault forgets a key after 90 days without use. At Colophon it stays valid until it is revoked under **API keys**.

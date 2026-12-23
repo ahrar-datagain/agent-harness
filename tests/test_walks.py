@@ -8,18 +8,27 @@ signed-out request with its gate.
 from __future__ import annotations
 
 import base64
+import contextlib
+import errno
+import hashlib
 import http.server
 import json
 import os
 import re
+import select
 import shutil
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
+import time
 import uuid
+import zlib
 from collections.abc import Callable, Generator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -27,17 +36,64 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 
 import harness_cli
-from harness_core import creds, files, gc, paths, receipts, walks
+from harness_core import (
+    colophon_tickets,
+    creds,
+    files,
+    gc,
+    paths,
+    receipts,
+    walk_folder,
+    walks,
+)
+from harness_core.errors import HarnessError
 
 KEY = "colo_test_" + "k" * 24
-PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452") + bytes(40)
+
+
+def _chunk(name: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(name + data)
+    return struct.pack(">I", len(data)) + name + data + struct.pack(">I", crc)
+
+
+def png(shade: int = 0, *more: bytes, end: bytes = b"") -> bytes:
+    """A real picture of one pixel, with more blocks before its end or something behind it."""
+    head = _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+    pixel = _chunk(b"IDAT", zlib.compress(bytes([0, shade])))
+    blocks = [b"\x89PNG\r\n\x1a\n", head, *more, pixel, _chunk(b"IEND", b""), end]
+    return b"".join(blocks)
+
+
+def jpg(*blocks: tuple[int, bytes], end: bytes = b"") -> bytes:
+    marks = [struct.pack(">HH", m, len(d) + 2) + d for m, d in blocks]
+    scan = b"\xff\xda\x00\x03\x01pixels\xff\x00pixels\xff\xd9"
+    return b"\xff\xd8" + b"".join(marks) + scan + end
+
+
+def webp(*blocks: tuple[bytes, bytes]) -> bytes:
+    data = b"".join(
+        name + struct.pack("<I", len(d)) + d + b"\0" * (len(d) % 2)
+        for name, d in ((b"VP8 ", b"pixels"), *blocks)
+    )
+    return b"RIFF" + struct.pack("<I", len(data) + 4) + b"WEBP" + data
+
+
+def exif(order: str, *tags: int, then: int = 0) -> bytes:
+    """A block of a camera: its fields, and where a second small picture starts."""
+    entries = b"".join(struct.pack(f"{order}HHII", tag, 2, 1, 0) for tag in tags)
+    head = struct.pack(f"{order}2sHI", b"II" if order == "<" else b"MM", 42, 8)
+    count, more = struct.pack(f"{order}H", len(tags)), struct.pack(f"{order}I", then)
+    return head + count + entries + more
+
+
+PNG = png()
 MP4 = b"\0\0\0\x20ftypisom" + bytes(60)
 WEBM = b"\x1aE\xdf\xa3" + b"\x42\x82\x84webm" + bytes(60)
 PAGE = (
     '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>An invented walk</title>\n'
     '<link rel="stylesheet" href="walk.css">\n</head>\n<body>\n<img src="pictures/01_garden_1440.png">\n'
     '<img src="./02%20garden.png"><a href="https://example.com/">out</a>\n'
-    '<video src="walk.mp4"></video>\n</body>\n</html>\n'
+    '<video src="walk.mp4"></video><a href="walk.webm">the other form</a>\n</body>\n</html>\n'
 )
 PROGRAM = """#!{python}
 import base64, json, os, sys, urllib.request
@@ -47,7 +103,7 @@ def post(path, data):
     with urllib.request.urlopen(urllib.request.Request(url, json.dumps(data).encode())) as answer:
         return json.load(answer)
 above = Path(f"/proc/{{os.getppid()}}/cmdline")
-post("/ran", {{"args": sys.argv[1:], "key": os.environ.get("COLOPHON_TOKEN"), "tmp": os.environ["TMPDIR"],
+post("/ran", {{"args": sys.argv[1:], "key": os.environ.get("COLOPHON_TOKEN"), "tmp": os.environ["TMPDIR"], "pid": os.getpid(),
               "above": above.read_bytes().decode() if above.exists() else ""}})
 folder = Path(sys.argv[2])
 sent = {{p.relative_to(folder).as_posix(): base64.b64encode(p.read_bytes()).decode()
@@ -72,6 +128,16 @@ def dressed(page: bytes, site: str) -> bytes:
     return page[:top] + previews + page[top:end] + counter + page[end:]
 
 
+def cloudflare() -> bytes:
+    """What stands in front of Colophon writes this into every open page, new each time (shortened)."""
+    ray = uuid.uuid4().hex[:16]
+    return (
+        "<script>(function(){function c(){var b=a.contentDocument;if(b){var d=b.createElement('script');"
+        f"d.innerHTML=\"window.__CF$cv$params={{r:'{ray}',t:'MTc5ODAwOTM1Nw=='}};"
+        f"var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray={ray}';\"}}}}}})();</script>"
+    ).encode()
+
+
 class Colophon(http.server.ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
@@ -85,6 +151,11 @@ class Colophon(http.server.ThreadingHTTPServer):
         self.status = "active"
         self.door: dict[str, Any] = {}
         self.busy = 0
+        self.replies: dict[str, tuple[int, bytes]] = {}
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exception(), ConnectionError):  # Its caller was killed.
+            super().handle_error(request, client_address)
 
     def store(self, slug: str, name: str, access: str, sent: dict[str, bytes]) -> None:
         site = self.sites.setdefault(
@@ -108,7 +179,7 @@ class Colophon(http.server.ThreadingHTTPServer):
         made = {
             "id": version,
             "status": self.status,
-            "created_at": "2026-12-23T06:00:00.000Z",
+            "created_at": datetime.now(UTC).isoformat(),
         }
         site["versions"].insert(0, made)
         if self.status == "active":
@@ -147,7 +218,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != "/publish":
             return self.other()
         colophon.at("before the publish is stored")
-        flags = dict(zip(data["args"][::2], data["args"][1::2], strict=True))
+        if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(
+            1, socket.MSG_PEEK
+        ):
+            return None  # Whoever was sending is gone, so nothing arrived whole.
+        args = [
+            part
+            for arg in data["args"]
+            for part in (arg.split("=", 1) if arg.startswith("--name=") else [arg])
+        ]
+        flags = dict(zip(args[::2], args[1::2], strict=True))
         if not colophon.answer.get("refused"):
             sent = {
                 name: base64.b64decode(text) for name, text in data["files"].items()
@@ -166,6 +246,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         colophon.at(f"GET {path}")
         if not path.startswith("/api/v1/"):
             return self.reader(path)
+        for end, (status, body) in colophon.replies.items():
+            if path.endswith(end):
+                return self.reply(status, body)
         if colophon.busy:
             colophon.busy -= 1
             return self.reply(429, b"{}", Retry_After="0")
@@ -182,7 +265,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json(
                 {"sites": everything[start : start + 1], "next_cursor": more}
             )
-        site = next(one for one in everything if one["id"] == parts[1])
+        site = next((one for one in everything if one["id"] == parts[1]), None)
+        if site is None:
+            return self.reply(404, b"{}")
         if len(parts) == 2:
             return self.json(site)
         if site["live_version_id"] is None:
@@ -203,14 +288,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         site = self.server.sites[slug]
         if self.server.door:
             return self.reply(**self.server.door)
-        if site["visibility"] == "private":
+        if site["visibility"] != "unlisted":
             return self.reply(302, b"", Location="https://app.example/gate?next=x")
         data = self.server.live(slug)[name or "index.html"]
         if not name:
-            # What stands in front of Colophon adds a script of its own to an open page, new every time.
-            data = data.replace(
-                b"</body>", f"<script>{uuid.uuid4()}</script></body>".encode()
-            )
+            data = data.replace(b"</body>", cloudflare() + b"</body>")
         self.reply(200, data, X_Robots_Tag="noindex, nofollow")
 
 
@@ -218,7 +300,7 @@ class Here:
     """One project, one walk folder and the stand-ins, and the command run against them."""
 
     def __init__(self, root: Path, colophon: Colophon, capfd: Any) -> None:
-        self.colophon, self.capfd, self.key = colophon, capfd, KEY
+        self.colophon, self.capfd = colophon, capfd
         self.workspace, self.folder = root / "project", root / "walk"
         self.workspace.mkdir()
         subprocess.run(["git", "init", "-q", str(self.workspace)], check=True)
@@ -226,8 +308,8 @@ class Here:
         for name, data in {
             "index.html": PAGE.encode(),
             "walk.css": b"img{max-width:100%}\n",
-            "02 garden.png": PNG + b"2",
-            "pictures/01_garden_1440.png": PNG + b"1",
+            "02 garden.png": png(2),
+            "pictures/01_garden_1440.png": png(1),
             "walk.mp4": MP4,
             "walk.webm": WEBM,
         }.items():
@@ -238,7 +320,6 @@ class Here:
         return ["ui", "publish", str(self.folder), *at, "--subject", subject, *more]
 
     def run(self, *more: str, subject: str = "walk-garden") -> tuple[int, str]:
-        os.environ["COLOPHON_TOKEN"] = self.key
         code = harness_cli.main(self.command(*more, subject=subject))
         said = self.capfd.readouterr()
         return code, said.out + said.err
@@ -267,8 +348,18 @@ OPEN = (
 )
 
 
-def _no_wait(seconds: float) -> None:
+def _no_wait(service: walks.Service, seconds: float) -> None:
     pass
+
+
+def keep(secret: bytes) -> None:
+    creds.put(
+        *(paths.resolve(), walks.KEY),
+        scope="colophon",
+        label="x",
+        secret_bytes=secret,
+        backend="openssl-sealed",
+    )
 
 
 @pytest.fixture
@@ -282,8 +373,10 @@ def here(
     program.chmod(program.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(program))
     monkeypatch.setenv("COLOPHON_API", colophon.address)
-    monkeypatch.setenv("COLOPHON_TOKEN", KEY)
-    monkeypatch.setattr("time.sleep", _no_wait)
+    # One of another workspace, left in the shell. The key of a walk is the one in the vault.
+    monkeypatch.setenv("COLOPHON_TOKEN", "colo_test_of_the_shell")
+    monkeypatch.setattr(walks.Service, "pause", _no_wait)
+    keep(KEY.encode())
     yield Here(tmp_path, colophon, capfd)
     colophon.shutdown()
     colophon.server_close()
@@ -297,8 +390,9 @@ def here(
         assert not key or re.fullmatch(allowed, path), path
     for ran in colophon.ran:
         assert ran["args"][0] == "publish"
-        assert set(ran["args"][2::2]) <= {"--slug", "--name", "--visibility"}
-        assert KEY not in "".join(ran["args"]) + ran["above"]
+        flags = {arg.partition("=")[0] for arg in ran["args"][2:] if arg[:2] == "--"}
+        assert flags <= {"--slug", "--name", "--visibility"}
+        assert KEY not in "".join(ran["args"]) + ran["above"] and ran["key"] == KEY
 
 
 def test_every_file_comes_back_before_one_may_be_deleted(here: Here) -> None:
@@ -309,8 +403,9 @@ def test_every_file_comes_back_before_one_may_be_deleted(here: Here) -> None:
     assert here.colophon.sites["walk-garden"]["visibility"] == "private"
     assert here.colophon.sites["walk-garden"]["name"] == "An invented walk"
     for part in (
-        "Not checked: what the pictures show.",
-        "Sent: version 1, 12/23/2026",
+        "No secret or private name in the text.",
+        "Not checked: what pictures and recordings show, what is said in them",
+        "Sent: version 1, ",
         "Read back: 6 of 6 files are there, unchanged.",
         "Signed out: index.html, 02 garden.png, walk.mp4 refused.",
         "May be deleted here: 6 of 6 files",
@@ -343,49 +438,75 @@ def test_a_new_walk_is_a_new_version_and_shows_what_changes(here: Here) -> None:
     here.colophon.store("another", "Another", "private", {})
     here.run()
     (here.folder / "walk.webm").unlink()
+    _page("walk.webm", "03.png")(here.folder)
     (here.folder / "walk.css").write_bytes(b"img{max-width:98.%}\n")
     (here.folder / "03.png").write_bytes(PNG)
     code, said = here.run("--check")
     assert code == 0 and len(here.colophon.ran) == 1
-    assert "Changes against version 1: 1 added, 1 changed, 1 removed" in said
-    assert "  + 03.png\n  ~ walk.css\n  - walk.webm\n" in said
+    assert "Changes against version 1: 1 added, 2 changed, 1 removed" in said
+    assert "  + 03.png\n  ~ index.html\n  ~ walk.css\n  - walk.webm\n" in said
     code, said = here.run()
     assert code == 0 and "Sent: version 2" in said and here.arrived()
     assert here.colophon.sites["walk-garden"]["visibility"] == "private"
 
 
-@pytest.mark.parametrize(
-    "moment",
-    [
-        "GET /api/v1/whoami",
-        "before the publish is stored",
-        "after the publish is stored",
-        "/files/walk.css",
-        "GET /walk-garden/walk.mp4",
-    ],
-)
-def test_a_run_killed_anywhere_is_finished_by_the_same_command(
-    here: Here, moment: str
-) -> None:
+def _alive(pid: int) -> bool:
+    try:
+        return (
+            Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+        )
+    except FileNotFoundError, ProcessLookupError:
+        return False
+
+
+def _stopped(here: Here, moment: str, stop: Callable[[int], None]) -> tuple[int, str]:
+    """Run the command as a person does, and stop it when the service sees ``moment``."""
     started: list[subprocess.Popen[str]] = []
     ready = threading.Event()
 
-    def kill(now: str) -> None:
-        if now.endswith(moment) and started and started[0].poll() is None:
-            ready.wait(5)
-            os.killpg(started[0].pid, signal.SIGKILL)
+    def act(now: str) -> None:
+        if now.endswith(moment) and ready.wait(5) and started[0].poll() is None:
+            stop(started[0].pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                started[0].wait(20)
 
-    here.colophon.at = kill
+    here.colophon.at = act
     command = [sys.executable, "-m", "harness_cli", *here.command()]
     started.append(
         subprocess.Popen(
-            command, stdout=subprocess.PIPE, text=True, start_new_session=True
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
         )
     )
     ready.set()
     said = started[0].communicate(timeout=60)[0]
-    assert started[0].returncode == -signal.SIGKILL and "May be deleted" not in said
     here.colophon.at = lambda now: None
+    # A killed group is gone in a moment. That nothing arrived is checked by what the service stored.
+    until = time.monotonic() + 5
+    while any(_alive(ran["pid"]) for ran in here.colophon.ran):
+        assert time.monotonic() < until
+        time.sleep(0.05)
+    return started[0].returncode, said
+
+
+MOMENTS = [
+    "GET /api/v1/whoami",
+    "before the publish is stored",
+    "after the publish is stored",
+    "/files/walk.css",
+    "GET /walk-garden/walk.mp4",
+]
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+def test_a_run_killed_anywhere_is_finished_by_the_same_command(
+    here: Here, moment: str
+) -> None:
+    code, said = _stopped(here, moment, lambda pid: os.killpg(pid, signal.SIGKILL))
+    assert code == -signal.SIGKILL and "May be deleted" not in said
     sent = len(here.colophon.sites)
     code, said = here.run()
     assert code == 0, said
@@ -393,22 +514,103 @@ def test_a_run_killed_anywhere_is_finished_by_the_same_command(
     assert len(here.colophon.sites["walk-garden"]["versions"]) == 1
     assert len(here.colophon.ran) == (1 if sent else 1 + (moment[:6] == "before"))
     assert "May be deleted here: 6 of 6" in said
-    assert [one.name for one in _state().iterdir() if one.is_dir()] == []
+    assert _copies() == []
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+@pytest.mark.parametrize("sign", [signal.SIGTERM, signal.SIGINT])
+def test_a_run_that_is_told_to_stop_ends_its_upload_and_clears_its_copy(
+    here: Here, moment: str, sign: signal.Signals
+) -> None:
+    # To this one process, as `timeout` and a task manager do it, not to all that it started.
+    code, said = _stopped(here, moment, lambda pid: os.kill(pid, sign))
+    assert code == 3 and "It was stopped." in said and _copies() == []
+    assert "May be deleted" not in said and "Traceback" not in said
+    left = "NOT SENT" if moment == MOMENTS[0] else "NOT FINISHED"
+    assert f"{left}. It was stopped." in said
+    if moment in MOMENTS[:2]:
+        time.sleep(0.3)
+        assert not here.colophon.sites
+
+
+def _copies() -> list[str]:
+    return [one.name for one in _state().iterdir() if one.is_dir()]
 
 
 def _state() -> Path:
     return paths.resolve().state / "walks"
 
 
+def _cut_off(here: Here, sent: dict[str, bytes], workspace: str = "w1") -> None:
+    """The record a first send leaves when it is killed before the site's id is known."""
+    record = {
+        "site_id": "",
+        "workspace": workspace,
+        "files": {n: (len(d), hashlib.sha256(d).hexdigest()) for n, d in sent.items()},
+    }
+    receipts.save_walk(paths.resolve(), here.workspace, "walk-garden", record)
+
+
 def test_a_first_send_that_was_cut_off_is_recognised_after_the_folder_changed(
     here: Here,
 ) -> None:
-    record = {"site_id": "", "files": dict.fromkeys(here.local(), (0, ""))}
-    receipts.save_walk(paths.resolve(), here.workspace, "walk-garden", record)
+    _cut_off(here, here.local())
     here.colophon.store("walk-garden", "An invented walk", "private", here.local())
     (here.folder / "walk.css").write_bytes(b"p{}")
     code, said = here.run()
     assert code == 0 and "Sent: version 2" in said and here.arrived()
+
+
+@pytest.mark.parametrize("versions", [1, 3])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_site_of_somebody_else_with_the_same_names_is_never_taken_for_ours(
+    here: Here, versions: int, held: bool
+) -> None:
+    ours = here.local()
+    _cut_off(here, ours)
+    if held:
+        here.colophon.status = "held"
+    theirs = ours if held or versions == 3 else ours | {"walk.css": b"b{}"}
+    for _ in range(versions):
+        here.colophon.store("walk-garden", "Theirs", "private", theirs)
+    code, said = here.run()
+    assert code == 3 and not here.colophon.ran
+    assert "nothing shows that this project published it: Theirs, private" in said
+    assert f"{versions} versions, the newest {here.colophon.status}." in said
+
+
+def test_a_refused_first_send_leaves_no_record_that_could_claim_a_site(
+    here: Here,
+) -> None:
+    here.colophon.answer = {"exit": 1, "err": "error: too many", "refused": True}
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. Colophon said: too many" in said
+    here.colophon.answer = {}
+    assert not receipts.latest_walk(paths.resolve(), here.workspace, "walk-garden")
+    here.colophon.store("walk-garden", "Theirs", "private", here.local())
+    assert here.run()[0] == 3 and not here.colophon.ran[1:]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_site_made_anew_under_us_stops_the_run_and_is_not_adopted(
+    here: Here, known: bool
+) -> None:
+    if known:
+        here.run()
+    (here.folder / "walk.css").write_bytes(b"p{}")
+
+    def swap(now: str) -> None:
+        if now.startswith("before"):
+            here.colophon.sites.clear()
+            here.colophon.store("walk-garden", "Theirs", "private", {"a.css": b""})
+
+    here.colophon.at = swap
+    code, said = here.run()
+    assert code == 3 and "NOT FINISHED. Somebody made this address anew" in said
+    here.colophon.at = lambda now: None
+    code, said = here.run()
+    assert code == 3 and "nothing shows that this project published it" in said
+    assert len(here.colophon.ran) == 1 + known
 
 
 def _write(name: str, data: bytes) -> Callable[[Path], object]:
@@ -431,6 +633,26 @@ def _grow(path: Path) -> None:
     os.truncate(path, 131 * 1024**2)
 
 
+def _both(*acts: Callable[[Path], object]) -> Callable[[Path], object]:
+    def change(folder: Path) -> None:
+        for act in acts:
+            act(folder)
+
+    return change
+
+
+def _body(more: str) -> Callable[[Path], object]:
+    return _page("</body>", more + "</body>")
+
+
+def _style(text: str) -> Callable[[Path], object]:
+    return _write("walk.css", text.encode())
+
+
+def _as_picture(kind: str, data: bytes) -> Callable[[Path], object]:
+    return _both(_write(f"a.{kind}", data), _body(f'<img src="a.{kind}">'))
+
+
 def _big_recordings(folder: Path) -> None:
     for one in range(11):
         with (folder / f"{one}.webm").open("wb") as file:
@@ -443,6 +665,10 @@ def _many_files(folder: Path) -> None:
 
 
 SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
+PACKED = zlib.compress(SECRET.encode())
+LEAK, LEAK_JPG = (f"{one}: its own data holds a secret" for one in ("a.png", "a.jpg"))
+GPS = "a.jpg: says where it was taken (GPS). Take that out: mogrify -strip a.jpg"
+MORE = "a.jpg: holds more than the picture one sees. Take that out"
 
 
 UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
@@ -458,8 +684,12 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
         "cookies.png: what is inside is not",
     ),
     (_write("db.css", b"SQLite format 3\0"), "db.css: what is inside is not css"),
-    (_write("a.css", SECRET.encode()), "a.css line 1: a secret or a private name"),
-    (_write(f"{SECRET}.png", PNG), "a secret or a private name"),
+    (_style(SECRET), "walk.css line 1: a secret or a private name"),
+    (
+        _both(_write(f"{SECRET}.png", PNG), _body(f'<img src="{SECRET}.png">')),
+        "title and names line 3: a secret or a private name",
+    ),
+    (_body(f"&#65;{SECRET[1:]}"), "index.html line 12: a secret or a private name"),
     (_on("a.png", lambda path: path.symlink_to("/etc/hosts")), "a.png: is a link"),
     (_on("more", lambda path: path.symlink_to("/etc")), "more: is a link"),
     (_on("a.png", os.mkfifo), "a.png: this kind never goes out"),
@@ -474,9 +704,68 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
         ),
         "index.html: was saved from Colophon",
     ),
-    (_on("walk.mp4", _grow), "walk.mp4: has 131 MB"),
+    (_on("walk.mp4", _grow), "walk.mp4: has more than 100 MB"),
     (_big_recordings, "The limit is 2,000 files and 1 GB a walk"),
     (_many_files, "2006 files with 0 MB are too much"),
+    (_on("walk.css", lambda path: path.chmod(0)), "walk.css: cannot be read"),
+    # What no page shows is a leftover until somebody says otherwise.
+    (_write("oops.png", PNG), "oops.png: no page names this file. Show it"),
+    (_body("<!-- <img src='walk.css'> --><img data-src='a.png' src='b.png'>"), "b.png"),
+    # A page that runs, sends or loads something.
+    (_body("<script>1</script>"), "index.html: holds <script>, which never"),
+    (_body("<form action='/x'></form>"), "holds <form>"),
+    (_page("<title>", "<base href='https://a.example/'><title>"), "holds <base>"),
+    (_body("<iframe src='walk.css'></iframe>"), "holds <iframe>"),
+    (_body("<object data='walk.css'></object>"), "holds <object>"),
+    (_body("<embed src='walk.css'>"), "holds <embed>"),
+    (_body("<p onclick='go()'>x</p>"), "runs a script (onclick)"),
+    (
+        _page("<title>", "<meta http-equiv=Refresh content='0;url=x'><title>"),
+        "calls an",
+    ),
+    (_body("<a href='javascript:go()'>x</a>"), "links to javascript:"),
+    (_body("<a href='http://localhost:3000/a'>x</a>"), "links to localhost"),
+    (_body("<a href='file:///tmp/a.png'>x</a>"), "links to file:"),
+    (_body("<img src='http://localhost:3000/a.png'>"), "something from localhost"),
+    (_body("<img src='//cdn.example/a.png?key=1'>"), "something from cdn.example. A"),
+    (_body("<img srcset='walk.css 1x, https://a.example/b.png 2x'>"), "from a.example"),
+    (_body("<video poster='data:image/png;base64,AA=='></video>"), "from data:"),
+    (_body("<p style='background:url(https://a.example/b.png)'>"), "from a.example"),
+    (_body("<style>p{background:url(b.png)}</style>"), "index.html: names b.png"),
+    (
+        _style('@import "https://fonts.example/a.css";'),
+        "walk.css: loads something from",
+    ),
+    (_style("p{background:url( 'b.png' )}"), "walk.css: names b.png, which is not in"),
+    # What a picture says about itself.
+    (_as_picture("png", png(0, _chunk(b"tEXt", b"by\0" + SECRET.encode()))), LEAK),
+    (_as_picture("png", png(0, _chunk(b"zTXt", b"by\0\0" + PACKED))), LEAK),
+    (_as_picture("png", png(0, _chunk(b"iTXt", b"by\0\1\0en\0\0" + PACKED))), LEAK),
+    (_as_picture("jpg", jpg((0xFFFE, SECRET.encode()))), LEAK_JPG),
+    (_as_picture("jpg", jpg((0xFFE1, SECRET.encode("utf-16-le")))), LEAK_JPG),
+    (
+        _as_picture("webp", webp((b"XMP ", SECRET.encode()))),
+        "a.webp: its own data holds a secret or a private name (token.aws). Take that",
+    ),
+    (_as_picture("png", png(0, _chunk(b"eXIf", exif("<", 0x8825)))), "a.png: says wh"),
+    (_as_picture("jpg", jpg((0xFFE1, b"Exif\0\0" + exif(">", 271, 0x8825)))), GPS),
+    (_as_picture("jpg", jpg((0xFFE1, b"<x exif:GPSLatitude='1'/>"))), GPS),
+    (_as_picture("webp", webp((b"EXIF", exif("<", 0x8825)))), "a.webp: says where it"),
+    (_as_picture("jpg", jpg((0xFFE1, b"Exif\0\0" + exif("<", 271, then=26)))), MORE),
+    (_as_picture("jpg", jpg(end=MP4)), MORE),
+    (_as_picture("png", png(end=PNG)), "a.png: holds more than the picture one sees"),
+    (_as_picture("png", PNG[:-20]), "a.png: is damaged, or holds something"),
+    (_as_picture("jpg", jpg()[:-3]), "a.jpg: is damaged, or holds something"),
+    (
+        _as_picture(
+            "png", png(0, _chunk(b"zTXt", b"a\0\0" + zlib.compress(bytes(9**7))))
+        ),
+        "a.png: is damaged, or holds something that cannot be read",
+    ),
+    (
+        _as_picture("png", png(0, _chunk(b"tEXt", b"Raw profile type exif\0" + b"41"))),
+        "a.png: is damaged, or holds something that cannot be read",
+    ),
 ]
 
 
@@ -488,13 +777,43 @@ def test_nothing_leaves_a_folder_that_is_not_a_clean_walk(
     code, said = here.run()
     assert code == 3 and "NOT SENT. " in said and says in said
     assert not here.colophon.calls and not here.colophon.ran
-    assert SECRET not in said
+    assert SECRET not in said and _copies() == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _body("<code>&lt;img src=&quot;other.png&quot;&gt;</code>"),
+        _body("<!-- <img src='old.png'> <script></script> -->"),
+        _body("<img data-src='lazy.png' src='02 garden.png'>"),
+        _body("<a href='#top'>up</a> <a href='?a=1'>x</a> <a href='walk.css#a'>x</a>"),
+        _body("<a href='https://a.example/b?c'>x</a> <a href='tel:1'>x</a>"),
+        _body("<a href='mailto:a@example.com'>a@example.com</a>"),
+        _both(
+            _write(
+                "more/index.html",
+                re.sub('(src|href)="(?!h)', r'\1="../', PAGE).encode(),
+            ),
+            _body("<a href='more/'>more</a>"),
+        ),
+        _style("FORM { display: block; }"),
+        _style("/* url(old.png) */ p{background:url('02%20garden.png')}"),
+        _as_picture("png", png(0, _chunk(b"tEXt", b"Software\0gnome-screenshot"))),
+        _as_picture("jpg", jpg((0xFFE0, b"JFIF\0"), (0xFFE1, b"Exif\0\0" + exif("<")))),
+        _as_picture("webp", webp((b"EXIF", exif(">", 271, 272)))),
+    ],
+)
+def test_an_honest_walk_goes_out(here: Here, change: Callable[[Path], object]) -> None:
+    change(here.folder)
+    code, said = here.run()
+    assert code == 0, said
 
 
 @pytest.mark.parametrize(
     "subject",
     [
         *("walk-1126", "walk-2026-12-23", "walk-20261223", "walk-12-23", "walk-23-dec"),
+        *("walk-23122026", "walk-261223", "walk-202612", "march-2", "sept-2026-walk"),
         *(
             "walk-dec23",
             "2026-walk",
@@ -513,7 +832,19 @@ def test_an_address_holds_no_date_and_nothing_colophon_would_change(
 
 
 @pytest.mark.parametrize(
-    "subject", ["form1120", "walk-v2", "mayor-walk", "step-1-to-3x"]
+    "subject",
+    [
+        *(
+            "form1120",
+            "walk-v2",
+            "mayor-walk",
+            "step-1-to-3x",
+            "decision-1",
+            "form-1040",
+        ),
+        *("decimal-2-places", "markdown-2", "market-1", "separate-2", "mayor-1"),
+        *("phase-1-2", "sync-24-7", "case-987654", "maybe-3", "novel-4"),
+    ],
 )
 def test_a_number_that_is_no_date_is_fine(subject: str) -> None:
     assert not walks._DATE.search(subject)  # pyright: ignore[reportPrivateUsage]
@@ -523,9 +854,9 @@ def test_a_number_that_is_no_date_is_fine(subject: str) -> None:
     ("name", "stored"),
     [
         ("walk.css", b"img{max-width:10.%}\n"),
-        ("02 garden.png", PNG),
+        ("02 garden.png", png(3)),
         ("walk.webm", None),
-        ("index.html", PAGE.encode()),
+        ("index.html", PAGE.encode() + b" "),
     ],
 )
 def test_one_byte_that_did_not_come_back_leaves_everything_here(
@@ -558,7 +889,7 @@ CARD = b'<meta property="og:title" content="An invented walk" data-colophon-card
     [
         (GOOD, True),
         (PAGE.encode().replace(b"</head>", COUNTER + b"</head>"), True),
-        (PAGE.encode(), False),
+        (PAGE.encode(), True),
         (GOOD.replace(b"</h", b"</H", 1), False),
         (GOOD.replace(SITE.encode(), SITE[::-1].encode()), False),
         (GOOD.replace(b"summary_large_image", b"summary<img>"), False),
@@ -575,13 +906,14 @@ CARD = b'<meta property="og:title" content="An invented walk" data-colophon-card
 def test_only_colophons_own_tags_in_their_own_places_are_overlooked(
     theirs: bytes, same: bool
 ) -> None:
-    assert walks.unchanged_page(PAGE.encode(), theirs, SITE) is same
+    assert (walk_folder.page_as_sent(theirs, SITE) == PAGE.encode()) is same
 
 
-def test_a_tag_of_ours_is_never_taken_for_one_of_colophons() -> None:
-    ours = PAGE.encode().replace(b'"utf-8">', b'"utf-8">' + CARD)
-    assert not walks.unchanged_page(ours, GOOD, SITE)
-    assert not walks.unchanged_page(GOOD, GOOD, SITE)
+def test_the_previews_of_a_page_without_a_charset_are_overlooked_too() -> None:
+    ours = PAGE.encode().replace(b'<meta charset="utf-8">\n', b"")
+    odd = CARD.replace(b"An invented walk", b"a charset=x")
+    theirs = ours.replace(b"<head>", b"<head>" + CARD + odd)
+    assert walk_folder.page_as_sent(theirs, SITE) == ours
 
 
 def test_a_door_that_is_open_is_said_and_nothing_is_finished(here: Here) -> None:
@@ -619,7 +951,7 @@ GATE = "https://app.example/gate"
         (
             OPEN,
             {"status": 200, "body": b"Just a moment", "X_Robots_Tag": "noindex"},
-            "index.html is not the page of this walk.",
+            "index.html is not the file that was sent.",
         ),
     ],
 )
@@ -638,16 +970,14 @@ def test_a_walk_for_stakeholders_opens_for_everyone_and_says_who_looked(
     code, said = here.run(*OPEN)
     assert code == 0, said
     assert here.colophon.sites["walk-garden"]["visibility"] == "unlisted"
-    assert "cannot be taken back singly" in said and "Not checked: what the pic" in said
+    assert "cannot be taken back singly" in said and "Not checked: what pictu" in said
     assert "Signed out: index.html, 02 garden.png, walk.mp4 open." in said
     assert (
         "data of: nobody, all invented. Every one looked at by: the gardener." in said
     )
     record = receipts.latest_walk(paths.resolve(), here.workspace, "walk-garden")
-    assert record and record["statement"] == {
-        "pictures_show_data_of": "nobody, all invented",
-        "every_picture_looked_at_by": "the gardener",
-    }
+    assert record and record["pictures_show_data_of"] == "nobody, all invented"
+    assert record["looked_at_by"] == "the gardener"
 
 
 @pytest.mark.parametrize("given", [OPEN[:1], OPEN[:3], (*OPEN[:4], " ")])
@@ -674,7 +1004,11 @@ def test_the_walk_of_the_team_and_the_one_of_stakeholders_never_mix(
 def test_an_address_of_somebody_else_is_left_alone(here: Here) -> None:
     here.colophon.store("walk-garden", "Somebody's page", "private", {"a.css": b""})
     code, said = here.run()
-    assert code == 3 and "has not published it: Somebody's page, private" in said
+    assert (
+        code == 3
+        and "nothing shows that this project published it: Somebody's page, private"
+        in said
+    )
     assert not here.colophon.ran
 
 
@@ -688,17 +1022,27 @@ def test_a_site_deleted_while_we_look_does_not_come_back_open(here: Here) -> Non
 
     here.colophon.at = delete
     code, said = here.run()
-    assert code == 0 and "Sent: version 1" in said, said
+    assert code == 3 and "Somebody made this address anew" in said
     assert here.colophon.sites["walk-garden"]["visibility"] == "private"
+    here.colophon.at = lambda now: None
+    code, said = here.run()  # It is ours: one version, and all of it is what was sent.
+    assert code == 0 and "Already there: version 1" in said, said
 
 
-def test_a_version_colophon_holds_back_is_not_finished(here: Here) -> None:
+def test_a_version_colophon_holds_back_is_not_finished_and_not_sent_again(
+    here: Here,
+) -> None:
+    here.run()
+    (here.folder / "walk.css").write_bytes(b"p{}")
     here.colophon.status = "held"
     here.colophon.answer = {"out": "held for review — flagged"}
-    code, said = here.run()
-    assert (
-        code == 3 and "NOT FINISHED. Colophon holds the new version back (held)" in said
-    )
+    for start in ("NOT FINISHED", "NOT SENT"):
+        code, said = here.run()
+        assert code == 3 and "May be deleted" not in said
+        assert (
+            f"{start}. Colophon holds version 2 back (held). Live is version 1." in said
+        )
+    assert len(here.colophon.ran) == 2
 
 
 def test_what_counts_is_what_is_there_not_what_the_program_said(here: Here) -> None:
@@ -712,6 +1056,43 @@ def test_a_refused_publish_says_why(here: Here) -> None:
     here.colophon.answer = said_so
     code, said = here.run()
     assert code == 3 and "NOT SENT. Colophon said: 20 publishes a minute" in said
+    assert "arrive" not in said
+
+
+@pytest.mark.parametrize(
+    "err",
+    ["error: could not reach https://a — x", "error: 502", "error: publish failed", ""],
+)
+def test_after_an_unclear_answer_nobody_is_told_that_nothing_left(
+    here: Here, err: str
+) -> None:
+    ours = here.local()
+    here.colophon.answer = {"exit": 1, "err": err, "refused": True}
+    code, said = here.run(*OPEN)
+    assert (
+        code == 3 and "NOT FINISHED. Colophon said: " in said and "NOT SENT" not in said
+    )
+    assert "still arrive, open for anyone with the link" in said
+    # It arrives late, and the same command knows it.
+    here.colophon.answer = {}
+    here.colophon.store("walk-garden", "An invented walk", "unlisted", ours)
+    code, said = here.run(*OPEN)
+    assert (
+        code == 0 and "Already there: version 1" in said and not here.colophon.ran[1:]
+    )
+
+
+def test_a_publish_that_takes_too_long_may_still_arrive(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def late(*args: object, **more: object) -> None:
+        raise HarnessError("colophon_timeout")
+
+    monkeypatch.setattr(colophon_tickets, "publish_folder", late)
+    code, said = here.run()
+    assert (
+        code == 3 and "NOT FINISHED. Colophon said: error code=colophon_timeout" in said
+    )
 
 
 def test_two_runs_of_one_walk_do_not_meet(here: Here) -> None:
@@ -777,31 +1158,337 @@ def test_an_address_with_an_end_date_frees_nothing(here: Here) -> None:
 
 
 def test_a_busy_service_is_waited_for(here: Here) -> None:
-    here.colophon.busy = 3
+    here.colophon.busy = 25
     assert here.run()[0] == 0
 
 
-@pytest.mark.parametrize("key", ["", "wrong"])
-def test_without_a_working_key_nothing_leaves(here: Here, key: str) -> None:
-    here.key = key
-    code, said = here.run()
-    assert code == 3 and "colophon create-token --name harness-walks" in said
-    assert ("Colophon answers 401 to the key" in said) == bool(key)
-    assert "2>/dev/null" in said and not here.colophon.ran
-
-
-def test_the_key_comes_from_the_vault_and_stays_in_one_process(
-    here: Here, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("status", "pauses"), [(429, 30), (503, 4)])
+def test_a_service_that_never_answers_is_given_up_without_a_last_wait(
+    here: Here, monkeypatch: pytest.MonkeyPatch, status: int, pauses: int
 ) -> None:
-    monkeypatch.delenv("COLOPHON_TOKEN")
+    waited: list[float] = []
+
+    def pause(service: walks.Service, seconds: float) -> None:
+        waited.append(seconds)
+
+    monkeypatch.setattr(walks.Service, "pause", pause)
+    here.colophon.replies = {"/whoami": (status, b"")}
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. Colophon does not answer." in said
+    assert len(waited) == pauses and not here.colophon.ran
+    assert len(here.colophon.calls) == len(waited) + 1
+
+
+@pytest.mark.parametrize(
+    ("end", "answer", "says"),
+    [
+        ("/whoami", (404, b"{}"), "NOT SENT. Something here or at Colophon is not as"),
+        ("/whoami", (200, b"<html>"), "NOT SENT. Something here or at Colophon is not"),
+        ("/whoami", (400, b"{}"), "NOT SENT. Colophon answers 400 to whoami."),
+        ("/sites", (200, b"[]"), "NOT SENT. Something here or at Colophon is not as"),
+    ],
+)
+def test_an_answer_in_a_form_that_is_new_to_us_ends_in_a_sentence(
+    here: Here, end: str, answer: tuple[int, bytes], says: str
+) -> None:
+    here.colophon.replies = {end: answer}
+    code, said = here.run()
+    assert code == 3 and says in said and "Delete nothing here." in said
+
+
+def test_a_site_that_goes_away_while_it_is_read_is_not_finished(here: Here) -> None:
+    def drop(now: str) -> None:
+        if now.startswith("after"):
+            here.colophon.sites.clear()
+
+    here.colophon.at = drop
+    code, said = here.run()
+    assert code == 3 and "NOT FINISHED. " in said and "May be deleted" not in said
+
+
+@pytest.mark.parametrize("secret", [None, b"\n", b"two words", b"\xff\xfe"])
+def test_without_a_usable_key_nothing_leaves_and_nothing_is_asked(
+    here: Here, secret: bytes | None
+) -> None:
+    creds.delete(paths.resolve(), walks.KEY)
+    if secret:
+        keep(secret)
+    code, said = here.run("--json")
+    lines = json.loads(said)["lines"]
+    assert code == 3 and not here.colophon.calls and _copies() == []
+    assert any(
+        "NOT SENT. There is no key to read a walk back with." in x for x in lines
+    )
+    assert (
+        "colophon create-token --name harness-walks" in said and "2>/dev/null" in said
+    )
+
+
+def test_a_key_that_is_kept_elsewhere_is_no_key(here: Here) -> None:
+    creds.delete(paths.resolve(), walks.KEY)
+    creds.put(*(paths.resolve(), walks.KEY), scope="c", label="x", ref="op://a/b/c")
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. There is no key" in said
+
+
+def test_a_key_that_no_longer_holds_is_said(here: Here) -> None:
+    keep(b"old")
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. Colophon answers 401 to the key" in said
+    here.colophon.ran.clear()
+
+
+def test_the_key_goes_to_the_program_and_is_kept_and_shown_nowhere(here: Here) -> None:
+    here.colophon.answer = {"exit": 1, "err": f"error: no such key {KEY}"}
+    here.colophon.answer["refused"] = True
+    code, said = here.run("--json")
+    assert code == 3 and "no such key (not shown)" in said and KEY not in said
     config = paths.resolve()
-    creds.put(config, walks.KEY, scope="colophon", label="x", secret_bytes=KEY.encode())
-    assert harness_cli.main(here.command()) == 0
-    said = here.capfd.readouterr()
-    assert "Read back: 6 of 6" in said.out and here.arrived()
-    assert here.colophon.ran[0]["key"] == KEY
     assert Path(here.colophon.ran[0]["tmp"]).is_relative_to(config.state)
     kept = b"".join(
         one.read_bytes() for one in config.state.rglob("*") if one.is_file()
     )
-    assert KEY not in said.out + said.err and KEY.encode() not in kept
+    assert KEY.encode() not in kept
+    users = {
+        one.name
+        for one in Path(creds.__file__).parents[2].rglob("*.py")
+        if re.search(r"creds\.reveal|import reveal", one.read_text())
+    }
+    assert users == {"walks.py"}
+
+
+def test_the_key_is_asked_for_last_of_all(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(*args: object) -> bytes:
+        raise AssertionError("the key was asked for")
+
+    monkeypatch.setattr(creds, "reveal", never)
+    assert "holds a date" in here.run(subject="walk-1126")[1]
+    assert "Say whose data" in here.run(*OPEN[:1])[1]
+    monkeypatch.setenv("COLOPHON_API", "https://elsewhere.example")
+    assert "colophon_address_refused" in here.run()[1]
+    _style(SECRET)(here.folder)
+    assert "a secret or a private name" in here.run()[1]
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", "")
+    assert "The program colophon, which sends a walk, is not inst" in here.run()[1]
+    assert not here.colophon.calls
+
+
+@pytest.mark.parametrize(
+    ("address", "installed", "used"),
+    [
+        ("http://127.0.0.1:81", False, "http://127.0.0.1:81"),
+        ("http://127.0.0.1:81", True, None),
+        ("https://127.0.0.1:81", False, None),
+        ("http://127.0.0.1:81" + "@a.example", False, None),
+        ("http://localhost:81", False, None),
+        ("https://a.example", False, None),
+        ("", True, "https://api.usercontent.colophon.fyi"),
+        ("https://api.usercontent.colophon.fyi/", True, None),
+    ],
+)
+def test_the_key_goes_to_colophon_or_to_a_stand_in_of_a_checkout(
+    monkeypatch: pytest.MonkeyPatch, address: str, installed: bool, used: str | None
+) -> None:
+    monkeypatch.setenv("COLOPHON_API", address)
+    monkeypatch.setattr(colophon_tickets, "_is_installed_release", lambda: installed)
+    if address.endswith("fyi/"):
+        used = address[:-1]
+    if used:
+        assert colophon_tickets.service_address() == used
+    else:
+        with pytest.raises(HarnessError, match="colophon_address_refused"):
+            colophon_tickets.service_address()
+
+
+def test_a_key_of_another_workspace_moves_no_walk(here: Here) -> None:
+    here.run()
+    moved = {"tenant": {"id": "w2", "subdomain": "orchard"}}
+    here.colophon.replies = {"/whoami": (200, json.dumps(moved).encode())}
+    (here.folder / "walk.css").write_bytes(b"p{}")
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. The last version of this walk is in another" in said
+    assert len(here.colophon.ran) == 1
+
+
+def _names(here: Here, *names: str, allow: bool) -> None:
+    listed = paths.resolve().leak_denylist
+    listed.parent.mkdir(parents=True, exist_ok=True)
+    listed.write_text("\n".join(names) + "\n")
+    mode = "allow" if allow else "block"
+    policy = f'[leak]\nprivate_names = "{mode}"\n'
+    (here.workspace / ".harness.toml").write_text(policy)
+
+
+@pytest.mark.parametrize("where", ["index.html", "walk.css", "a.png", "entity"])
+def test_what_a_workspace_allows_never_counts_for_an_open_walk(
+    here: Here, where: str
+) -> None:
+    _names(here, "AcornGardens", allow=True)
+    named = b"by\0AcornGardens"
+    {
+        "index.html": _body("AcornGardens"),
+        "walk.css": _style("/* AcornGardens */"),
+        "a.png": _as_picture("png", png(0, _chunk(b"tEXt", named))),
+        "entity": _body("Acorn&#71;ardens"),
+    }[where](here.folder)
+    code, said = here.run(*OPEN)
+    assert code == 3 and "a secret or a private name (denylist:L1)" in said
+    assert not here.colophon.calls and "AcornGardens" not in said
+    code, said = here.run()
+    assert code == 0 and "No secret in the text." in said and "or private" not in said
+    assert "Private names: not checked, this workspace allows them." in said
+
+
+def test_an_open_walk_may_name_those_whose_data_it_shows_and_nobody_else(
+    here: Here,
+) -> None:
+    _names(here, "AcornGardens", "BirchFarm", allow=False)
+    _body("AcornGardens")(here.folder)
+    said_so = [*OPEN[:2], "AcornGardens, invented", *OPEN[3:]]
+    code, said = here.run(*said_so)
+    assert code == 0 and "Private names: only those that --pictures-show-data" in said
+    _body("AcornGardens BirchFarm")(here.folder)
+    code, said = here.run(*said_so)
+    assert code == 3 and "(denylist:L2)" in said and "(denylist:L1)" not in said
+    assert here.run(subject="private-walk")[0] == 3
+
+
+def test_an_open_page_shows_no_address_that_is_rewritten_on_its_way(here: Here) -> None:
+    for more in ("write to a@example.com", "<a href='mailto:a@example.com'>x</a>"):
+        _body(more)(here.folder)
+        code, said = here.run(*OPEN)
+        assert code == 3 and "index.html: shows an e-mail address." in said
+    _body("<img src='02%20garden.png' alt='a@2x.png'>")(here.folder)
+    assert here.run(*OPEN)[0] == 0
+
+
+@pytest.mark.parametrize("access", ["restricted", "password", "unlisted"])
+@pytest.mark.parametrize("moment", ["after the publish is stored", "/walk.mp4"])
+def test_an_address_that_is_opened_wider_meanwhile_is_never_called_private(
+    here: Here, access: str, moment: str
+) -> None:
+    def widen(now: str) -> None:
+        if now.endswith(moment) and "walk-garden" in here.colophon.sites:
+            here.colophon.sites["walk-garden"]["visibility"] = access
+
+    here.colophon.at = widen
+    code, said = here.run()
+    assert code == 3 and "NOT FINISHED. " in said and "May be deleted" not in said
+    assert "Have this address checked now." in said and "Link:" not in said
+
+
+def test_a_version_or_an_end_that_comes_meanwhile_frees_nothing(here: Here) -> None:
+    site: dict[str, Any] = {}
+
+    def end(now: str) -> None:
+        if now == "GET /walk-garden/walk.mp4":
+            here.colophon.sites["walk-garden"].update(site)
+
+    here.run()
+    here.colophon.at = end
+    site["expires_at"] = "2027-01-06T00:00:00.000Z"
+    code, said = here.run()
+    assert code == 0 and "May be deleted here: nothing, the address ends 01/0" in said
+    site["live_version_id"] = str(uuid.uuid4())
+    code, said = here.run()
+    assert code == 3 and "NOT FINISHED. This address was changed in the meant" in said
+
+
+@pytest.mark.parametrize("other", ["an older version", "a script of somebody else"])
+def test_the_open_door_shows_this_very_version(here: Here, other: str) -> None:
+    here.run(*OPEN)
+    site = here.colophon.sites["walk-garden"]["id"]
+    page = dressed(PAGE.encode(), site)
+    if other == "an older version":
+        _body("<p>new</p>")(here.folder)
+    else:
+        page = page.replace(b"</body>", b"<script>(function(){})();</script></body>")
+    here.colophon.door = {"status": 200, "body": page, "X_Robots_Tag": "noindex"}
+    code, said = here.run(*OPEN)
+    assert code == 3 and "Signed out, index.html is not the file that was sent" in said
+
+
+def test_the_door_is_never_tried_twice_at_the_same_address(here: Here) -> None:
+    for _ in range(2):
+        here.run(*OPEN)
+    asked = [path for _, path, key in here.colophon.calls if not key]
+    assert len(asked) == 6 == len(set(asked))
+
+
+def test_the_statement_is_needed_from_code_too_and_no_flag_is_cut_short(
+    here: Here,
+) -> None:
+    asked = (paths.resolve(), here.workspace, here.folder, "walk-garden")
+    for whose, who in (("", ""), ("x", ""), ("", "x"), (" ", "x")):
+        call = walks.Call(*asked, everyone=True, whose=whose, who=who)
+        assert walks.publish(call)["state"] == "not_sent"
+    assert walks.publish(walks.Call(*asked, whose="x"))["state"] == "not_sent"
+    code, said = here.run("--anyone", "--pictures", "x", "--every", "y")
+    assert code == 2 and "unrecognized arguments: --anyone --pictures" in said
+    assert not here.colophon.calls
+
+
+@pytest.mark.parametrize(
+    ("title", "name"), [("  ", "walk-garden"), ("--check a &amp; b", "--check a & b")]
+)
+def test_a_walk_is_called_as_its_page_is(here: Here, title: str, name: str) -> None:
+    _page("An invented walk", title)(here.folder)
+    assert here.run()[0] == 0
+    assert here.colophon.sites["walk-garden"]["name"] == name
+
+
+def test_a_full_disk_ends_in_a_sentence_and_calls_nothing_deletable(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*args: object, **more: object) -> None:
+        raise OSError(errno.ENOSPC, "x")
+
+    real = receipts.save_walk
+
+    def full_at_last(*args: Any, **more: Any) -> int:
+        if args[3]["state"] == "proven":
+            full()
+        return real(*args, **more)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receipts, "save_walk", full_at_last)
+        code, said = here.run()
+        assert code == 3 and "NOT FINISHED. " in said and "ENOSPC" in said
+        assert "May be deleted" not in said
+    monkeypatch.setattr(walk_folder, "_copy", full)
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. " in said and "ENOSPC" in said and _copies() == []
+
+
+@pytest.mark.parametrize("what", ["a pipe", "a longer file"])
+def test_a_file_that_turns_into_something_else_is_not_waited_for(
+    here: Here, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    real = walk_folder._copy  # pyright: ignore[reportPrivateUsage]
+
+    def turn(source: Path, target: Path) -> object:
+        if source.name == "walk.mp4" and what == "a pipe":
+            source.unlink()
+            os.mkfifo(source)
+        elif source.name == "walk.mp4":
+            _grow(source)
+        return real(source, target)
+
+    monkeypatch.setattr(walk_folder, "_copy", turn)
+    code, said = here.run()
+    assert code == 3 and "NOT SENT. " in said and not here.colophon.calls
+    assert ("class=OSError" if what == "a pipe" else "more than 100 MB") in said
+
+
+def test_what_became_a_link_meanwhile_is_not_ours_to_call_deletable(here: Here) -> None:
+    def swap(now: str) -> None:
+        if now.startswith("after"):
+            (here.folder / "pictures").rename(here.folder.parent / "elsewhere")
+            (here.folder / "pictures").symlink_to(here.folder.parent / "elsewhere")
+
+    here.colophon.at = swap
+    code, said = here.run()
+    assert code == 0 and "May be deleted here: 5 of 6" in said
+    assert "01_garden_1440.png" not in said

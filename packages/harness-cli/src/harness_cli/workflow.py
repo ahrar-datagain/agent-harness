@@ -3664,6 +3664,7 @@ def run_ui(argv: Sequence[str]) -> int:
     pub_p = sub.add_parser(
         "publish",
         parents=[sub_common],
+        allow_abbrev=False,
         help="Put a finished walk on Colophon, read every file back and say which may be deleted here.",
     )
     pub_p.add_argument("folder", type=Path, help="The walk: an index.html and files.")
@@ -3793,8 +3794,9 @@ def run_ui(argv: Sequence[str]) -> int:
     rwt_p.add_argument("--summary", default="")
 
     opts = cli.parse_args(list(argv))
-    # Out of the environment before anything else is started: only `colophon publish` gets it back.
-    key = os.environ.pop("COLOPHON_TOKEN", "") if opts.action == "publish" else ""
+    if opts.action == "publish":
+        # The key of a walk comes from the vault. One of the shell's could belong to another workspace.
+        os.environ.pop("COLOPHON_TOKEN", None)
     config = paths.resolve()
     ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
     workspace_policy.validate(ws, purpose="environment")
@@ -4040,18 +4042,11 @@ def run_ui(argv: Sequence[str]) -> int:
         return 0 if opts.verdict == "pass" else 3
 
     if action == "publish":
-        if not key:
-            return walks.with_key(config, ["ui", *argv])
-        said_by = {
-            "pictures_show_data_of": opts.pictures_show_data_of,
-            "every_picture_looked_at_by": opts.every_picture_looked_at_by,
-        }
-        if any(said_by.values()) and not opts.everyone:
-            cli.error("these two belong to --anyone-with-the-link-can-open-it")
         sent = walks.publish(
             walks.Call(
-                *(config, ws, opts.folder, opts.subject, key, opts.check),
-                statement=said_by if opts.everyone else None,
+                *(config, ws, opts.folder, opts.subject, opts.check, opts.everyone),
+                whose=opts.pictures_show_data_of,
+                who=opts.every_picture_looked_at_by,
                 say=list[str]().append if as_json else partial(print, flush=True),
             )
         )

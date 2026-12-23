@@ -569,7 +569,7 @@ def scan_json_text(rs: Ruleset, document: str, *, path: str = "fields") -> ScanR
     return scan_fields(rs, value, path=path)
 
 
-def _regular_reader(path: str, flags: int) -> int:
+def regular_reader(path: str, flags: int) -> int:
     """Opener shared by the tree and archive scanners. Validate what we opened."""
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
@@ -602,7 +602,7 @@ def _file(sc: Scanner, root: Path, rel: str, sink: Sink) -> None:
         sink.add("", 0, 0, "scan.not_regular")
         return
     try:
-        with open(full, "rb", opener=_regular_reader) as handle:
+        with open(full, "rb", opener=regular_reader) as handle:
             first = read_upto(handle.read, SEGMENT_BYTES)
             if sc.evidence is not None:
                 kind = sc.object_content(sink, first, handle.read, substring=True)
@@ -698,7 +698,7 @@ def scan_archive(
         kind = sc.content(sink, "", first, read, substring=True, run=None)
     else:
         try:
-            with open(source, "rb", opener=_regular_reader) as handle:
+            with open(source, "rb", opener=regular_reader) as handle:
                 first = read_upto(handle.read, SEGMENT_BYTES)
                 if archive_kind(first) is not None:
                     handle.seek(0)
