@@ -176,6 +176,16 @@ which item it is for, so it does not act on another open item of the same caller
 - The lines of a close are for the item as that close leaves it: closed where it passed, or where
   `--unverified-close` closed it anyway, and as it was where it was refused. An unverified close says
   what was not verified.
+- A line that says to close the item, or to close it again, repeats the close that was asked for: the
+  same action, commit and repository, `--transition`, `--env`, the `--expected-` and `--require-`
+  options, `--keep-resources` and `--allow-cross-thread`. A shorter command would ask for another close:
+  it could release claims the first one kept, or ask for no evaluator. A `--note` or `--reason` that was
+  given is named without its text (`--note ...`). A close by a commit that is still to be made leaves the
+  expected revisions open (`--expected-frontend-sha <revision>`).
+- A close by commit judges that commit, whatever is checked out. A new run sees only what is checked
+  out, so the line for one names the commit to have there first.
+- Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where
+  it takes that option. Without it the command would be refused.
 
 ## Who is independent of an item
 

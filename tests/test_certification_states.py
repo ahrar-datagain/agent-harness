@@ -1104,8 +1104,8 @@ def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
     landed = _head(group)
     walk = shlex.join(["harness", "ui", "walkthrough", "--work", wid, *here])
     close = shlex.join(
-        ["harness", "work", "land", wid, "--sha", landed, "--repo=api", *here]
-        + ["--allow-cross-thread"]
+        ["harness", "work", "land", wid, f"--sha={landed}", "--repo=api"]
+        + ["--allow-cross-thread", f"--workspace={group}"]
     )
     assert landed != line and said[:4] == [
         f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api.",
@@ -3311,7 +3311,7 @@ def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_w
         "deployment_not_shown: api has uncommitted changes, so no commit names the tree"
         " being closed. Commit the item's own files, run the walkthrough against a"
         " deployment of that commit, and close by it: `harness work land"
-        f" {wid} --sha <commit>`."
+        f" {wid} --sha <commit> --require-walkthrough`."
     )
     # Where the settings require a deployment, the same checkout is refused.
     _deployed_in_stage(group)
@@ -3978,7 +3978,7 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
         assert "push origin" in lines[3]
         _git(group / "api", "update-ref", "refs/remotes/origin/main", landed)
     else:
-        assert typed[:5] == ["harness", "work", "land", wid, "--sha"]
+        assert typed[:5] == ["harness", "work", "land", wid, f"--sha={landed}"]
     assert harness_cli.main(typed[1:]) == 0, capsys.readouterr()
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
     assert item["status"] == "landed"
@@ -4378,7 +4378,7 @@ def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(
     unknown = refused("--repo", "docs")
     assert "This folder has no repository docs. It has api, web." in unknown
     # A repository named does not make a branch's name an ID.
-    words[words.index("--sha") + 1] = "main"
+    words[words.index(f"--sha={landed}")] = "--sha=main"
     assert f"`--sha {landed}` (api)" in refused("--repo", "api")
     # The command as it was printed.
     assert harness_cli.main(shlex.split(close)[1:]) == 0, capsys.readouterr()
@@ -5165,7 +5165,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     assert said.out.strip() == (
         "No repository this item touches (docs) has exactly one commit with this ID."
         " Name a commit of one of them by its full ID. The item can also be closed as it lies:"
-        f" `harness work done {other}`."
+        f" `harness work done {other} --keep-resources`."
     )
     assert harness_cli.main(["work", "land", pair, "--sha", commit, *here]) == 1
     said = capsys.readouterr()
@@ -5173,12 +5173,14 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     unclear_said = (
         "More than one of this item's repositories has this commit (api, docs), and"
         " nothing says in which one it landed. Name it: `--repo=api` or `--repo=docs`."
-        f" The item can also be closed as it lies: `harness work done {pair}`."
+        " The item can also be closed as it lies:"
+        f" `harness work done {pair} --keep-resources`."
     )
     assert said.out.strip() == unclear_said
     # Asked for as data, everything the command prints for a reader of it is one object.
     # A value that only looks like the option does not turn it on.
     typed = ["work", "land", pair, "--sha", commit, "--note=--json", *here]
+    unclear_said = unclear_said.replace("--keep", "--note ... --keep")
     assert harness_cli.main(typed) == 1
     assert capsys.readouterr().out.strip() == unclear_said
     assert harness_cli.main([*typed, "--json"]) == 1
@@ -6688,7 +6690,8 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     # The criteria are named in the order the contract keeps them, by their codes.
     assert "--criterion='AC 2' --criterion=AC-1 --receipt" in line
     # The last command closes it again, and what the line was about is then gone.
-    assert f", then `harness work done {wid}` once that is committed" in line
+    again = f"harness work done {wid} --keep-resources"
+    assert f", then `{again}` once that is committed" in line
     me.follow(line, wid, **UNDER)
     said = me.types(0, "work", "done", wid, "--keep-resources")
     assert not [line for line in said if "proof_surroundings_local" in line]
@@ -6741,7 +6744,7 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     me.prove(wid, me.ran(["a.txt"]))
     said = me.types(0, "work", "done", wid, "--keep-resources")
     line = _one(said, "  - files_not_tested")
-    assert line.endswith(f", then `harness work done {wid}`.")
+    assert line.endswith(f", then `harness work done {wid} --keep-resources`.")
     me.follow(line, wid)
     said = me.types(0, "work", "done", wid, "--keep-resources")
     assert not [line for line in said if "files_not_tested" in line]
@@ -6795,8 +6798,8 @@ def _follow_what_is_said_about_a_run_under_other_criteria(me: _Person) -> None:
 def _follow_what_is_said_of_a_change_while_a_close_is_judged(me: _Person) -> None:
     """Another command attaches a run between the decision and the closing write."""
     for command, options in (
-        ("done", []),
-        ("land", ["--sha", _git(me.ws, "rev-parse", "HEAD")]),
+        ("done", {}),
+        ("land", {"--sha": _git(me.ws, "rev-parse", "HEAD")}),
     ):
         wid = me.item(["a.txt"])
         run = me.ran(["a.txt"])
@@ -6812,15 +6815,16 @@ def _follow_what_is_said_of_a_change_while_a_close_is_judged(me: _Person) -> Non
 
         with me.patch.context() as meanwhile:
             meanwhile.setattr(work, "evaluate_completion_decision", then_it_changes)
-            typed = ["work", command, wid, *options, "--keep-resources"]
+            typed = ["work", command, wid, "--keep-resources"]
+            typed += [f"{name}={value}" for name, value in options.items()]
             line = _one(me.types(1, *typed), "Another command changed")
         item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
         assert not work.is_closed(item)
-        # The line says to give the options again that the command had.
+        given = "".join(f" {name}={value}" for name, value in options.items())
         assert line.endswith(
-            f"`harness work {command} {wid}`, with the options it had."
+            f" `harness work {command} {wid}{given} --keep-resources`."
         )
-        me.follow(line.replace(f"{wid}`", shlex.join([wid, *options]) + "`"), wid)
+        me.follow(line, wid)
         item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
         assert work.is_closed(item)
 
@@ -7092,6 +7096,70 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     assert unread == []
 
 
+@pytest.mark.parametrize("command", ["done", "land"])
+def test_a_close_that_is_named_again_is_the_one_that_was_asked_for(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """Its commit, environment and evaluator, and what it kept. One dropped is another close."""
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    wid = me.item(TARGET, criteria=[{**TESTED[0], "code": "AC 1"}])
+    note = group / "api/note.txt"
+    note.write_text("theirs\n")
+    run = me.ran(TARGET)
+    note.unlink()
+    me.prove(wid, run, ["AC 1"])
+    commit, now = _head(group), int(time.time())
+    _evaluated(cfg, group, _walked(cfg, group, wid, commit, now), now)
+    held = radar.active_claims(cfg, group)[0]
+    given = ["--keep-resources", "--require-evaluator", "--env=test"]
+    if command == "land":
+        # The repository has moved on since that commit, in the item's own file.
+        given.insert(0, f"--sha={commit}")
+        (group / "api/a.txt").write_text("later")
+        _git(group / "api", "commit", "-qam", "later")
+    said = me.types(0, "work", command, wid, *given)
+    assert "[VERIFIED, not certified: proof_surroundings_local]" in said[0]
+    line = _one(said, "  - proof_surroundings_local:")
+    assert f"`harness work {command} {wid} {' '.join(given)}` once" in line
+    there = f" with api at {commit[:12]} checked out, then `harness work prove"
+    assert (there in line) == (command == "land")
+    _git(group / "api", "checkout", "-q", commit)
+    me.follow(line, wid)
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert work.is_closed(item) and item["certified_cached"]
+    assert held and radar.active_claims(cfg, group)[0] == held
+
+
+def test_who_acts_on_anothers_item_is_told_commands_that_say_so_again(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    by_a_person = {"code": "AC-1", "text": "Read by a person", "proof_class": "manual"}
+    wid = me.item(TARGET, criteria=[by_a_person])
+    run = me.ran(TARGET)
+    me.prove(wid, run)
+    _as_the_installed_build_ran_it(cfg, group, run)
+    close = ["work", "done", wid, "--keep-resources"]
+    own = _one(me.types(3, *close), "  - AC-1:", "recorded before runs said")
+    assert "--allow-cross-thread" not in own
+    monkeypatch.setenv("T3CODE_THREAD_ID", LEAD.thread_id)
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    close.append("--allow-cross-thread")
+    line = _one(me.types(3, *close), "  - AC-1:", "recorded before runs said")
+    assert line.replace(f"{wid} --allow-cross-thread", wid) == own
+    assert line.count("--allow-cross-thread") == 2
+    me.follow(line, wid)
+    me.types(0, *close)
+
+
 def test_a_close_that_rests_on_a_walkthrough_is_certified_only_where_it_shows_the_deployment(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -7240,6 +7308,7 @@ def test_a_walkthrough_recorded_for_one_repository_can_show_the_deployment_of_tw
 
 def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     api, web, docs = "a" * 40, "b" * 40, "c" * 40
+    asked = work.Close("done", "DEMO-1")
 
     def lines(
         record: dict[str, str], commits: dict[str, str], **roles: str
@@ -7252,7 +7321,7 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
             lacking,
             record["repo"],
             work.CloseSubject("all", "t", trees, commits),
-            "DEMO-1",
+            asked,
         )
         assert all(line.startswith("deployment_not_shown: ") for line in said)
         return [line.removeprefix("deployment_not_shown: ") for line in said]
@@ -7281,14 +7350,14 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     ]
     # A repository no commit names, and a folder that is no repository at all.
     part = work.CloseSubject("api,web", "t", {"api": "t1", "web": "t2"}, {"api": api})
-    assert work.deployment_not_shown([], "api", part, "DEMO-1") == [
+    assert work.deployment_not_shown([], "api", part, asked) == [
         "deployment_not_shown: web has uncommitted changes, so no commit names the tree"
         " being closed. Commit the item's own files, run the walkthrough against a"
         " deployment of that commit, and close by it: `harness work land DEMO-1 --sha"
         " <commit>`.",
     ]
     bare = work.CloseSubject("plain", "t")
-    assert work.deployment_not_shown([], "", bare, "DEMO-1") == [
+    assert work.deployment_not_shown([], "", bare, asked) == [
         "deployment_not_shown: plain has no commit, because it is no git repository or"
         " an empty one. Only a commit can be shown deployed.",
     ]

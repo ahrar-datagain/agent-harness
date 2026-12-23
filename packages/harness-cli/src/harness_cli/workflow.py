@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import shlex
 import sqlite3
@@ -987,16 +988,16 @@ def _close_after_apply(
         "expected_backend_sha": opts.expected_backend_sha,
         "expected_deployment_id": opts.expected_deployment_id,
     }
-    typed = ["harness", "work", "land", opts.work_id, "--sha", report["landed_sha"]]
-    # Another repository of the item can have the same commit.
-    # One word: the name of a repository can start with a dash.
-    typed += [f"--repo={report['repo']}", "--workspace", str(ws)]
-    typed += ["--allow-cross-thread"]
-    for name, value in asked.items():
-        if value:
-            option = "env" if name == "expected_environment" else name.replace("_", "-")
-            typed += [f"--{option}", *([value] if isinstance(value, str) else [])]
-    close = shlex.join(typed)
+    close = work.Close(
+        "land",
+        opts.work_id,
+        landed_sha=report["landed_sha"],
+        # Another repository of the item can have the same commit.
+        landed_repo=report["repo"],
+        allow_cross_thread=True,
+        workspace=str(ws),
+        **asked,
+    ).command()
 
     def not_closed(code: str, why: Sequence[str], then: str) -> dict[str, Any]:
         first, *more = why
@@ -1723,30 +1724,11 @@ def _close_there(
     out there. Every option that was given goes along.
     """
     sha = str(getattr(opts, "landed_sha", "")) or main.get("commit", "")
-    given = {
-        "sha": sha,
-        "repo": getattr(opts, "landed_repo", None),
-        "transition": opts.transition,
-        "note": opts.note,
-        "keep-resources": opts.keep_resources,
-        "require-proof": opts.require_proof,
-        "require-walkthrough": opts.require_walkthrough,
-        "require-evaluator": opts.require_evaluator,
-        "env": opts.expected_environment,
-        "expected-frontend-sha": opts.expected_frontend_sha,
-        "expected-backend-sha": opts.expected_backend_sha,
-        "expected-deployment-id": opts.expected_deployment_id,
-        "unverified-close": opts.unverified_close,
-        "reason": opts.unverified_reason,
-        "allow-cross-thread": opts.allow_cross_thread,
-    }
-    typed = ["harness", "work", "land" if sha else action, work_id]
-    typed += [
-        f"--{name}" if value is True else f"--{name}={value}"
-        for name, value in given.items()
-        if value
-    ]
-    return shlex.join([*typed, "--workspace", main["path"]])
+    options = {field.name for field in dataclasses.fields(work.Close)}
+    typed: dict[str, Any] = {k: v for k, v in vars(opts).items() if k in options}
+    typed |= {"landed_sha": sha, "work_id": work_id, "workspace": main["path"]}
+    typed["action"] = "land" if sha else action
+    return work.Close(**typed).command()
 
 
 def _refusal_object(code: str, hint: str, **commands: object) -> str:
