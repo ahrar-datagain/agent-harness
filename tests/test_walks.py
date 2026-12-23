@@ -191,11 +191,19 @@ class Colophon(http.server.ThreadingHTTPServer):
             path: dressed(data, site["id"]) if path.endswith(".html") else data
             for path, data in sent.items()
         }
-        made = {
+        made: dict[str, Any] = {
             "id": version,
             "status": self.status,
             "created_at": self.now().isoformat(),
+            "changes": None,
         }
+        if site["versions"]:
+            now, old = self.stored[version], self.stored[site["versions"][0]["id"]]
+            made["changes"] = {
+                "added": len(now.keys() - old.keys()),
+                "removed": len(old.keys() - now.keys()),
+                "changed": sum(now[one] != old[one] for one in now.keys() & old.keys()),
+            }
         site["versions"].insert(0, made)
         if self.status == "active":
             site["live_version_id"] = version
@@ -723,9 +731,12 @@ def test_a_site_of_somebody_else_with_the_same_names_is_never_taken_for_ours(
     _cut_off(here, ours)
     if held:
         here.colophon.status = "held"
-    theirs = ours if held or versions == 3 else ours | {"walk.css": b"b{}"}
-    for _ in range(versions):
+    theirs = ours if held else ours | {"walk.css": b"b{}"}
+    for _ in range(versions - 1):
         here.colophon.store("walk-garden", "Theirs", "private", theirs)
+    if versions > 1:
+        theirs = ours  # Ours came last, onto a page that is theirs.
+    here.colophon.store("walk-garden", "Theirs", "private", theirs)
     code, said = here.run()
     assert code == 3 and not here.colophon.ran
     assert "nothing shows that this project published it: Theirs, private" in said
@@ -1028,10 +1039,22 @@ def test_no_two_files_get_the_same_name_and_none_that_another_one_has(
     assert re.findall(r"Call it (\S+),", said) == ["a-b-3.png", "a-b-4.png"]
 
 
-def test_a_page_names_a_file_as_it_is_called(here: Here) -> None:
-    _page("./02-garden.png", "./02%2Dgarden.png")(here.folder)
+def test_names_that_differ_in_large_letters_only_are_one_name_on_a_mac(
+    here: Here,
+) -> None:
+    for name in ("Photo 1.png", "photo+1.png", "PHOTO-1-2.png", "_media /a.png"):
+        _write(name, PNG)(here.folder)
+    said = here.run()[1]
+    assert re.findall(r"Call it (\S+),", said) == [
+        *("Photo-1.png", "_media-2", "photo-1-3.png")
+    ]
+
+
+@pytest.mark.parametrize("named", ["./02%2Dgarden.png", ".//02-garden.png"])
+def test_a_page_names_a_file_as_it_is_called(here: Here, named: str) -> None:
+    _page("./02-garden.png", named)(here.folder)
     code, said = here.run()
-    assert code == 3 and "names ./02%2Dgarden.png, which is not in" in said
+    assert code == 3 and f"names {named}, which is not in" in said
 
 
 def test_the_line_that_mends_a_picture_works_from_where_one_stands(here: Here) -> None:
@@ -1281,32 +1304,52 @@ def test_an_address_of_somebody_else_is_left_alone(here: Here) -> None:
         code == 3
         and "nothing shows that this project published it: Somebody's page, private"
         in said
-        and "delete the site" not in said
     )
     assert not here.colophon.ran
 
 
-def test_an_upload_that_arrives_late_leaves_a_way_back_to_this_subject(
-    here: Here,
-) -> None:
-    here.colophon.answer = {"refused": True, "exit": 1, "err": "could not reach it"}
-    assert here.run()[0] == 3
-    here.colophon.answer = {}
+def test_an_upload_that_arrives_late_is_recognised_by_the_next_run(here: Here) -> None:
+    _cut_off(here, here.local())
 
     def arrive(now: str) -> None:
         if now.startswith("before") and not here.colophon.sites:
             here.colophon.store("walk-garden", "", "private", here.local())
 
     here.colophon.at = arrive
-    way = "delete the site at Colophon and run the same command again."
-    for why in ("Somebody made this address anew", "This address exists, and nothing"):
-        code, said = here.run()
-        assert code == 3 and why in said and way in said
-        assert "May be deleted" not in said
-    here.colophon.at = lambda now: None
-    del here.colophon.sites["walk-garden"]
     code, said = here.run()
-    assert code == 0 and here.arrived(), said
+    assert code == 3 and "Somebody made this address anew while the walk" in said
+    assert "May be deleted" not in said
+    code, said = here.run()
+    assert code == 0 and "Already there: version 2" in said and here.arrived(), said
+    assert len(here.colophon.sites["walk-garden"]["versions"]) == 2
+
+
+@pytest.mark.parametrize("state", ["first run", "another site", "refused"])
+def test_nobody_is_told_to_delete_a_page_that_can_be_somebody_elses(
+    there: Here, state: str
+) -> None:
+    def team(now: str) -> None:
+        if now == "before the publish is stored" or not now:
+            theirs = {"index.html": PAGE.encode(), "a.css": b""}
+            there.colophon.store("walk-garden", "Team", "private", theirs)
+
+    if state == "first run":
+        there.colophon.at = team
+        way = "of a page of theirs. Have this address checked now.\n"
+    else:
+        if state == "refused":
+            there.colophon.answer = {"exit": 1, "err": "error: no", "refused": True}
+        there.run()
+        there.colophon.answer = {}
+        there.colophon.sites.pop("walk-garden", None)
+        team("")
+        way = "the newest active. Take another subject.\n"
+    for _ in range(2):
+        code, said = there.run()
+        assert code == 3 and way in said, said
+        assert "delete the site" not in said and "May be deleted" not in said
+        there.colophon.at = lambda now: None
+        way = "the newest active. Take another subject.\n"
 
 
 def test_a_site_deleted_while_we_look_does_not_come_back_open(here: Here) -> None:

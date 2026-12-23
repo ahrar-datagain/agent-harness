@@ -14,7 +14,7 @@ when the walk is finished and 3 when it is not. `--json` gives the same as data.
 `harness ui status --receipt walk-SUBJECT` shows the last result again and when it was proven. It does not repeat which
 files may be deleted, because they can have changed since. For a list that holds now, run the same command again: it
 sends nothing when nothing changed. An item points to a walk with
-`harness work prove ITEM --ac CODE --manual --note "walk-SUBJECT"`.
+`harness work prove ITEM --ac CODE --manual --note "walk-SUBJECT"`. That is for `manual` criteria only.
 
 ## One address per subject
 
@@ -23,8 +23,9 @@ own date, so a subject with a date in it is refused. Before anything is sent, th
 the live version.
 
 An address that this project did not publish from this machine is left alone, whatever is there. After a first send
-that was cut off, the address counts as ours only if it has exactly one version and all of its content is what was
-sent.
+that was cut off, the address counts as ours only if all of its content is what was sent, and every version there holds
+the same. There can be two: an upload that was cut off can still arrive while the next run is sending. That run stops,
+and the one after it finishes the walk.
 
 ## Who can open it
 
@@ -156,7 +157,8 @@ number, can be deleted at Colophon. After that nobody can open the recording the
      `node_modules`, `__pycache__`, `_v` or `_media`.
    - **Names of files and folders have only the letters a to z, large or small, digits and `. _ -`.** A browser asks for
      `a b.png` as `a%20b.png`, and Colophon looks for a file of exactly that name. The file would arrive and never show.
-     For any other name the command proposes one that no file here has yet. Change it on the page too.
+     For any other name the command proposes one that no file here has yet. Change it on the page too. A page names a
+     file exactly as it is called.
    - Every file that a page names is there, and **every file in the folder can be reached from `index.html`**, as a
      picture, a recording or a link, over other pages too. A file that nobody gets to is refused, because it may be a
      leftover.
@@ -192,10 +194,6 @@ costs no second publish and no second site.
 If Colophon holds a version back, the command says so and which version is live. It does not send again: somebody has
 to let that version through at Colophon. A version that Colophon rejected never goes live, so only a changed walk is
 sent after it.
-
-An upload that was cut off can still arrive while the next run is sending. Then the address holds the walk twice, and
-the command does not take it for ours any more. Somebody looks at its versions. If each of them is this walk, they
-delete the site at Colophon and run the same command again.
 
 Ctrl-C, `kill` and a closed terminal end the upload and remove the private copy. After `kill -9`, or when the machine
 stops, the copy stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is published again, and an

@@ -39,6 +39,8 @@ _TOO_BIG: Final = "has more than 100 MB. Cut it into parts or encode it smaller.
 # A browser asks for any other sign in a code of its own, such as %20 for a space. Colophon looks for a file by
 # what the browser sent, so such a file would arrive and never show.
 _NAME: Final = re.compile(r"[A-Za-z0-9._-]+")
+# Colophon's program leaves some of these out without a word, and its server never shows others.
+_NOT_THESE: Final = ("node_modules", "__pycache__", "_v", "_media")
 _NEVER: Final = "script form base iframe frame object embed applet".split()
 _ADDRESSES: Final = "src href poster background xlink:href".split()
 # What a style sheet is read by: a string, a bare url(...), the start and end of a function, and @import.
@@ -248,28 +250,29 @@ def _picture(path: Path, data: bytes) -> str:
     return beside and f"holds more than the picture one sees ({beside}). {way_out}"
 
 
-def _other_name(path: Path, given: set[Path]) -> str:
-    """A name like this one that may go out. No file has it yet, and it was not ``given`` to another one."""
+def _other_name(path: Path, taken: set[str]) -> str:
+    """A name like this one that may go out and is not ``taken``: by a file here, or by an earlier proposal.
+
+    Those are in small letters, since `Photo.png` and `photo.png` are the same file on a Mac.
+    """
     end = "" if path.is_dir() else path.suffix
     # An accent stands behind its letter here, and goes.
     signs = unicodedata.normalize("NFKD", path.name.removesuffix(end))
     words = "".join(sign for sign in signs if not unicodedata.combining(sign))
     stem = re.sub(r"[^A-Za-z0-9._]+", "-", words).strip("-.") or "file"
     other, number = path.with_name(stem + end), 1
-    while other in given or other.exists():
+    while str(other).lower() in taken or other.name in _NOT_THESE:
         number += 1
         other = path.with_name(f"{stem}-{number}{end}")
-    given.add(other)
+    taken.add(str(other).lower())
     return other.name
 
 
-def _unfit(path: Path, name: str, given: set[Path]) -> str:
+def _unfit(path: Path, name: str, taken: set[str]) -> str:
     """Why this entry of the folder does not go out, or an empty string."""
     if path.is_symlink():
         return "is a link. Put the file itself there."
-    # Colophon's program leaves some of these out without a word, and its server never shows others.
-    never = ("node_modules", "__pycache__", "_v", "_media")
-    if any(part.startswith(".") or part in never for part in name.split("/")):
+    if any(part.startswith(".") or part in _NOT_THESE for part in name.split("/")):
         return "a file or folder of this name never goes out."
     is_folder = path.is_dir()
     if not is_folder and not (path.is_file() and media.suffix(name) in KINDS):
@@ -279,7 +282,7 @@ def _unfit(path: Path, name: str, given: set[Path]) -> str:
     if not _NAME.fullmatch(path.name):
         return (
             "would not show on the page under this name. A name has only the letters a to z, digits and . _ - "
-            f"in it. Call it {_other_name(path, given)}, also where a page names it."
+            f"in it. Call it {_other_name(path, taken)}, also where a page names it."
         )
     return "" if is_folder or path.stat().st_size <= MAX_FILE else _TOO_BIG
 
@@ -309,10 +312,11 @@ def take(
     """Copy a folder that may go out, or stop with everything that is wrong with it."""
     names: list[str] = []
     wrong: list[str] = []
-    given: set[Path] = set()
-    for path in sorted(folder.rglob("*")):
+    paths = sorted(folder.rglob("*"))
+    taken = {str(path).lower() for path in paths}
+    for path in paths:
         name = path.relative_to(folder).as_posix()
-        if why := _unfit(path, name, given):
+        if why := _unfit(path, name, taken):
             wrong.append(f"{name if name.isprintable() else ascii(name)}: {why}")
         elif path.is_file():
             names.append(name)
@@ -394,7 +398,9 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
     walk.words[name + ONE_LINE] = "\n".join(" ".join(one.split()) for one in seen)
     for named in page.names:
         file = posixpath.normpath(posixpath.join(posixpath.dirname(name), named))
-        found = {file, posixpath.normpath(f"{file}/index.html")} & walk.files.keys()
+        # A browser asks for `a//b.png` as it stands, and no file is called that.
+        there = set[str]() if "//" in named else walk.files.keys()
+        found = {file, posixpath.normpath(f"{file}/index.html")} & there
         page.shown |= found
         if not found:
             page.wrong.append(f"names {named}, which is not in the folder.")

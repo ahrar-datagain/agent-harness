@@ -81,11 +81,6 @@ _UNSURE: Final = re.compile(
     r"\d{3}\b|could not |publish failed|no answer|the answer|.*may have been added",
     re.I,
 )
-# An upload goes on for a while after `kill -9`, and can land while the next run is sending.
-_ARRIVED_LATE: Final = (
-    "But if every version there is this walk of yours, an earlier run was cut off and arrived late: "
-    "delete the site at Colophon and run the same command again."
-)
 # What Cloudflare puts into every open page, new each time: one script, right before the end of the page.
 _CLOUDFLARE: Final = re.compile(
     rb"<script>\(function\(\)\{[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/"
@@ -557,7 +552,12 @@ def _is_ours(
     """Whether this project published the site: by its id, or by the content of a send that was cut off."""
     if last["site_id"]:
         return last["site_id"] == site["id"]
-    if len(site["versions"]) != 1 or not site["live_version_id"]:
+    # An upload that was cut off can still arrive beside the next one. Then there are several versions, and
+    # Colophon says of each what it changed against the one before: nothing.
+    changes = [one["changes"] for one in site["versions"][:-1]]
+    if any(one["added"] or one["removed"] or one["changed"] for one in changes):
+        return False
+    if not site["live_version_id"]:
         return False
     return not any(service.live(site, last["files"])[1:])
 
@@ -583,8 +583,6 @@ def _our_site(
         way = "Take another subject."
         if last and newest["status"] in ("held", "draft"):
             way = "If that is your own first send, somebody has to let it through at Colophon first."
-        elif last:
-            way = f"Take another subject. {_ARRIVED_LATE}"
         raise Stop(
             f"This address exists, and nothing shows that this project published it: {site['name']}, "
             f"{site['visibility']}, {len(site['versions'])} versions, the newest {newest['status']}. {way}"
@@ -740,7 +738,7 @@ def _run(
             if not is_same:
                 raise Stop(
                     "Somebody made this address anew while the walk was sent. The walk may now be a version "
-                    f"of a page of theirs. Have this address checked now. {_ARRIVED_LATE}"
+                    "of a page of theirs. Have this address checked now."
                 )
             if site["visibility"] != access:
                 raise Stop(
