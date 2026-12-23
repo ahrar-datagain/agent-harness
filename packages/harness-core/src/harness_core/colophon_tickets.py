@@ -546,13 +546,8 @@ def _scope(exe: str, workspace: object, person: object) -> str:
     except OSError:
         return ""
     program = (str(path), stamp.st_dev, stamp.st_ino, stamp.st_mtime_ns)
-    scope = (
-        workspace,
-        person,
-        program,
-        os.getenv("COLOPHON_API"),
-        os.getenv("COLOPHON_AGENT"),
-    )
+    api, agent = os.getenv("COLOPHON_API"), os.getenv("COLOPHON_AGENT")
+    scope = (workspace, person, program, api, agent)
     return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
 
 
@@ -957,6 +952,32 @@ def view_issue(
     return cast(dict[str, Any], raw) if isinstance(raw, dict) else None
 
 
+def other_change(ticket: str, version: int, move: str, binary: str) -> bool:
+    """Only the very next version can disprove a move bound to this version."""
+    reply = _run_colophon(
+        ["issue", "history", ticket, "--json", "--limit", "200"], binary=binary
+    )
+    try:
+        history: list[dict[str, Any]] = json.loads(reply.stdout)
+        row = next(r for r in history if r["version"] == version + 1)
+        if reply.returncode:
+            return False
+        if row["kind"] == "transitioned":
+            moved = row["changes"]["transition"]["to"]
+            return isinstance(moved, str) and bool(moved) and moved != move
+        return row["kind"] in {
+            "commented",
+            "updated",
+            "comment_deleted",
+            "comment_edited",
+            "ranked",
+            "watched",
+            "unwatched",
+        }
+    except ValueError, KeyError, TypeError, StopIteration:
+        return False
+
+
 def _parse_json_or_key(text: str) -> dict[str, Any]:
     stripped = text.strip()
     if stripped.startswith("{"):
@@ -1072,33 +1093,42 @@ def _write_answer(
 ) -> dict[str, Any]:
     if proc.returncode:
         error = _refused(f"colophon_{verb}_failed", proc, ruleset, hide=(idem, text))
-        # Exit 1 also covers transport failures. Only positive refusals
-        # can undo a close. Unknown replies leave the request pending.
-        if idem and not re.match(
-            rf"{re.escape(key)} (?:cannot take |changed since you read it)|"
-            r"your role in \S+ (?:\(\w+\) )?does not allow |"
-            r"(?:(?:the|that) )?(?:move|status|transition|comments?) (?:is|are) (?:not allowed|not open|closed)\b",
-            error.reason,
-            re.I,
+        # The CLI shares exit 1 across service refusals and lost answers.
+        why = error.reason.lower()
+        if idem and (
+            proc.returncode != 1
+            or not why
+            or key_was_reused(why)
+            or re.search(
+                r"^could not (reach|confirm)|^the server did not confirm|^(429|5\d\d)$|\bbusy\b|still running|in progress|timed? out|connection (reset|lost|refused)|^fetch failed|^no answer",
+                why,
+            )
         ):
             raise HarnessError("colophon_answer_unknown")
+        if idem:
+            try:
+                issue = view_issue(key, binary=proc.args[0])
+            except TicketCallError:
+                raise HarnessError("colophon_answer_unknown") from None
+            if not issue:
+                raise HarnessError("colophon_answer_unknown")
+            if any(
+                c.get("body") == text
+                for c in issue.get("comments", {}).get("items", [])
+            ):
+                return {"ok": True, "key": key}
         raise error
     try:
         result: Any = json.loads(proc.stdout)
     except ValueError:
         raise HarnessError("colophon_answer_unknown") from None
-    if not isinstance(result, dict):
-        raise HarnessError("colophon_answer_unknown")
-    reply = cast(dict[str, Any], result)
-    matched = reply.get("key") == key and (
-        reply.get("ok") is True or reply.get("version")
+    reply = cast(dict[str, Any], result if isinstance(result, dict) else {})
+    confirmed = reply.get("key") == key and (
+        reply.get("ok") is True or type(reply.get("version")) is int
     )
-    if (
-        reply.get("error")
-        or reply.get("ok") is False
-        or reply.get("key", key) != key
-        or not (matched or verb == "comment" and reply.get("id"))
-    ):
+    if not confirmed and not (verb == "comment" and reply.get("id")):
+        raise HarnessError("colophon_answer_unknown")
+    if reply.get("error") or reply.get("ok") is False or reply.get("key", key) != key:
         raise HarnessError("colophon_answer_unknown")
     return {"ok": True, "key": key, **reply}
 

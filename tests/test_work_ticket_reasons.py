@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sqlite3
 import stat
 import subprocess
@@ -66,6 +67,24 @@ STATE.write_text(json.dumps(db), encoding="utf-8")
 def save():
     STATE.write_text(json.dumps(db), encoding="utf-8")
 
+if name=="mcp --workspace":
+    for line in sys.stdin:
+        request=json.loads(line)
+        if "id" not in request:
+            continue
+        result={{}}
+        if request["method"]=="tools/call":
+            params=request["params"]
+            if params["name"]=="whoami":
+                result={{"workspace":{{"id":"ws-uuid-1"}}}}
+            else:
+                assert params["name"]=="list_issue_comments"
+                cursor=params["arguments"]["cursor"]
+                result=db["pages"][cursor]
+                db["calls"].append(cursor)
+                save()
+        print(json.dumps({{"id":request["id"],"result":{{"structuredContent":result}}}}),flush=True)
+    sys.exit(0)
 if db["signed_out"]:
     sys.stderr.write("error: " + db["signed_out"] + "\\n")
     sys.exit(1)
@@ -81,10 +100,17 @@ if db.get("remember") and name in ("issue move", "issue comment"):
         assert request == seen[idem]
     else:
         issue = db["issues"][key]
+        body = request[1].strip()
         if name == "issue move":
+            body = args[args.index("--comment")+1]
+            if int(args[args.index("--if-version")+1]) != issue["version"]:
+                sys.stderr.write("error: " + key + " changed since you read it (version changed)")
+                sys.exit(1)
             assert args[3] == issue["transitions"][0]["id"]
-            assert int(args[args.index("--if-version")+1]) == issue["version"]
             issue.update(status="done", transitions=[])
+        page = issue.setdefault("comments", {{"items": [], "total": 0, "next": None}})
+        page["items"].insert(0, {{"body":body, "created_at":"1970-01-01T00:16:40Z"}})
+        page["total"] += 1
         seen[idem] = request
         issue["version"] += 1
         save()
@@ -105,6 +131,8 @@ elif name == "project list":
 elif name == "issue list":
     proj = args[args.index("--project") + 1] if "--project" in args else ""
     print(json.dumps([v for v in db["issues"].values() if not proj or v["project"] == proj]))
+elif name == "issue history":
+    print(json.dumps(db.get("history", [])))
 elif name == "issue view":
     issue = db["issues"].get(args[2])
     if not issue:
@@ -118,6 +146,7 @@ elif name == "issue create":
     db["issues"][key] = {{
         "key": key, "project": proj, "summary": args[args.index("--summary") + 1],
         "status": "in_progress", "status_category": "in_progress", "version": 1,
+        "comments": {{"items": [], "total": 0, "next": None}},
         "transitions": [{{"id": "done", "name": "Done", "to": "done", "to_category": "done"}}],
     }}
     save()
@@ -1113,6 +1142,10 @@ def test_ticket_answer_unprovable_replay_stays_local(
     cfg, ws, actor, binary, state = env
     _answer_item(env)
     work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done", now=1000)
+    # No positive evidence. A missing history row cannot disprove the first request.
+    issues = _state(state)["issues"]
+    issues["DEMO-1"]["comments"] = {"items": [], "total": 0, "next": None}
+    _set(state, issues=issues)
     if change == "person":
         _set(state, person="another")
     if change == "program":
@@ -1124,8 +1157,8 @@ def test_ticket_answer_unprovable_replay_stays_local(
     clock = {"expiry": 90000, "clock": 800}.get(change, 1002)
     result = work.sync_work(cfg, ws, actor, refresh_remote=False, now=clock)
     assert not result["ok"] and "DEMO-1" in str(result) and "finish-id" in str(result)
-    assert not any(
-        c.startswith("issue ") for c in _state(state)["calls"][len(previous) :]
+    assert not {"issue move", "issue comment"}.intersection(
+        _state(state)["calls"][len(previous) :]
     )
     item = work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"]
     assert item["status"] == ("in_progress" if change == "reopened" else "done")
@@ -1350,10 +1383,12 @@ def test_ticket_answer_another_persons_move_is_no_confirmation(env: AnswerEnv) -
     assert "DEMO-1" in notice and "finish-id" in notice and "closed here" in notice
     assert "refused" in notice and "harness work sync" in notice
     before = _state(state)["calls"].count("issue move")
-    expired = work.sync_work(cfg, ws, actor, refresh_remote=False, now=44200)
-    assert not expired["ok"] and "Check the ticket history" in str(expired)
+    _set(state, lost=False, refuse={})
+    # The version refusal proves the old request did nothing. Only our note remains.
+    settled = work.sync_work(cfg, ws, actor, refresh_remote=False, now=44200)
+    assert settled["ok"] and settled["synced_items"] == 1
     assert before == 2 == _state(state)["calls"].count("issue move")
-    assert not _state(state).get("answers")
+    assert _state(state)["calls"].count("issue comment") == 1
 
 
 def test_ticket_answer_sync_wins_the_race_to_acknowledge(
@@ -1376,7 +1411,7 @@ def test_ticket_answer_sync_wins_the_race_to_acknowledge(
     assert not work.read_summary(cfg, ws)
 
 
-def test_ticket_answer_earlier_offline_close_can_still_send_in_order(
+def test_ticket_answer_second_close_supersedes_unsent_offline_close(
     env: AnswerEnv,
 ) -> None:
     cfg, ws, actor, _, state = env
@@ -1388,8 +1423,322 @@ def test_ticket_answer_earlier_offline_close_can_still_send_in_order(
     assert work.sync_work(cfg, ws, actor, refresh_remote=False)["ok"]
     assert work.sync_work(cfg, ws, actor, refresh_remote=False)["ok"]
     assert not work.read_summary(cfg, ws)
-    assert [c for c in _state(state)["calls"] if c.startswith("issue ")][-3:] == [
-        "issue comment",
-        "issue view",
-        "issue move",
+    assert _state(state)["calls"].count("issue move") == 1
+    assert "issue comment" not in _state(state)["calls"]
+    with work.open_db(cfg, ws) as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM work_events WHERE kind='ticket_superseded'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def _sync(env: AnswerEnv, now: int = 1960) -> dict[str, Any]:
+    cfg, ws, actor, _, _ = env
+    return work.sync_work(cfg, ws, actor, refresh_remote=False, now=now)
+
+
+def _closed(env: AnswerEnv) -> dict[str, Any]:
+    cfg, ws, actor, _, _ = env
+    return work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done", now=1000)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Done: a verdict comment is needed",
+        "a Task needs priority",
+        "DEMO-1 was deleted; ask an admin",
+        "No issue DEMO-1 that you can see.",
+        "DEMO is archived; an admin can restore it",
+        "this workspace's plan does not include tickets",
+    ],
+)
+def test_recovery_refusal_shows_the_services_sentence(
+    env: AnswerEnv, reason: str
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    _set(state, refuse={"issue move": reason})
+    with pytest.raises(colophon_tickets.TicketCallError) as caught:
+        _closed(env)
+    assert caught.value.reason == reason
+    assert (
+        work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"]["status"]
+        == "in_progress"
+    )
+    assert radar.active_claims(cfg, ws)[0]
+
+
+def test_recovery_already_there_posts_only_the_comment(env: AnswerEnv) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    issues = _state(state)["issues"]
+    issues["DEMO-1"].update(status="done", transitions=[])
+    _set(state, issues=issues)
+    result = _closed(env)
+    assert result["comment_posted"] and not result["transitioned_to"]
+    saved = _state(state)
+    assert "issue move" not in saved["calls"]
+    text = saved["issues"]["DEMO-1"]["comments"]["items"][0]["body"]
+    assert re.search(r"\bRef [a-f0-9]{12}\b", text)
+    assert next(iter(saved["answers"])) not in text
+
+
+def test_recovery_version_refusal_permits_a_fresh_move(env: AnswerEnv) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _set(state, refuse={"issue move": "could not reach the service"})
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    issues["DEMO-1"].update(version=9)
+    _set(state, issues=issues, refuse={})
+    first = _sync(env, 1001)
+    assert not first["ok"] and "changed since" in str(first)
+    # An explicit stale refusal is sufficient even with no comments in the new view.
+    del issues["DEMO-1"]["comments"]
+    _set(state, issues=issues)
+    assert _sync(env, 1002)["ok"]
+    assert len(_state(state)["answers"]) == 1
+    assert _state(state)["issues"]["DEMO-1"]["version"] == 10
+
+
+def test_recovery_deleted_comment_and_deliberate_reopen_stay_open(
+    env: AnswerEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, _, _, state = env
+    _answer_item(env)
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    assert issues["DEMO-1"]["version"] == 9
+    issues["DEMO-1"].update(
+        version=11,
+        status="in_progress",
+        transitions=[dict(id="finish-id", to="done")],
+        comments={"items": [], "total": 0, "next": None},
+    )
+    history = [
+        {
+            "version": 11,
+            "kind": "transitioned",
+            "changes": {"transition": {"to": "reopen"}},
+        },
+        {"version": 10, "kind": "comment_deleted", "changes": {"comment": {"id": "c"}}},
+        {
+            "version": 9,
+            "kind": "transitioned",
+            "changes": {"transition": {"to": "finish-id"}, "comment": {"id": "c"}},
+        },
     ]
+    _set(state, person="other", issues=issues, history=history)
+    assert not _sync(env, 1001)["ok"]
+    assert "issue history" not in _state(state)["calls"]
+    blocked = _sync(env)
+    assert not blocked["ok"] and "in_progress" in str(blocked)
+    saved = _state(state)
+    assert (
+        saved["calls"].count("issue history") == 1
+        and saved["calls"].count("issue move") == 1
+    )
+    assert saved["issues"]["DEMO-1"]["status"] == "in_progress"
+    notice = (work.read_summary(cfg, ws) or {})["waiting_tickets"][0]
+    found = re.search(r"--settle ([a-f0-9]{12})", notice)
+    assert found and found.group(1) in str(blocked)
+    _set(state, signed_out="unavailable")
+    calls = _state(state)["calls"]
+    command = [
+        "work",
+        "--workspace",
+        str(ws),
+        "sync",
+        "--settle",
+        found.group(1),
+        "--note",
+        "Checked the reopen",
+        "--json",
+    ]
+    assert harness_cli.main(command) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+    assert _state(state)["calls"] == calls
+    assert not work.read_summary(cfg, ws)
+    with work.open_db(cfg, ws) as db:
+        event = dict(
+            db.execute("SELECT * FROM work_events ORDER BY id DESC LIMIT 1").fetchone()
+        )
+        assert "Checked the reopen" in str(event) and "thread-reasons-1" in str(event)
+
+
+@pytest.mark.parametrize(
+    "change", ["same", "other_change", "history_missing", "found", "comment_deleted"]
+)
+def test_recovery_other_sender_after_sixteen_minutes(
+    env: AnswerEnv, change: str
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env, lost=change in ("found", "comment_deleted"))
+    if change not in ("found", "comment_deleted"):
+        _set(state, refuse={"issue move": "could not reach service"})
+    if change == "comment_deleted":
+        work.done_work(cfg, ws, actor, work_id="DEMO-1", now=1000)
+    else:
+        _closed(env)
+    issues = _state(state)["issues"]
+    if change in ("other_change", "history_missing"):
+        issues["DEMO-1"].update(version=9)
+    if change == "comment_deleted":
+        issues["DEMO-1"].update(
+            version=10, comments={"items": [], "total": 0, "next": None}
+        )
+    _set(
+        state,
+        issues=issues,
+        person="other",
+        refuse={},
+        lost=False,
+        history=[
+            {"version": 9, "kind": "commented", "changes": {"comment": {"id": "other"}}}
+        ]
+        if change == "other_change"
+        else [],
+    )
+    if change != "found":
+        assert not _sync(env, 1001)["ok"]
+        assert not _state(state)["calls"].count("issue history")
+    result = _sync(env)
+    assert result["ok"] is (change != "history_missing")
+    saved = _state(state)
+    assert len(saved.get("answers", {})) == (
+        0 if change == "history_missing" else 2 if change == "comment_deleted" else 1
+    )
+    assert saved["calls"].count("issue history") == int(
+        change in ("other_change", "history_missing")
+    )
+    if change == "found":
+        assert saved["calls"].count("issue move") == 1
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_recovery_older_land_uses_exact_text(env: AnswerEnv, found: bool) -> None:
+    cfg, ws, _, _, state = env
+    _answer_item(env, lost=False)
+    issues = _state(state)["issues"]
+    issues["DEMO-1"]["comments"].update(
+        items=[{"body": "old close" if found else "old close for another item"}],
+        total=1,
+    )
+    _set(state, issues=issues)
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET status='done',pending_sync_json=?,synced=0",
+            (
+                json.dumps(
+                    [
+                        {
+                            "op": "land",
+                            "op_id": "older",
+                            "transition": "done",
+                            "body": "old close",
+                            "ts": 1000,
+                        }
+                    ]
+                ),
+            ),
+        )
+    assert _sync(env)["ok"]
+    assert _state(state)["calls"].count("issue move") == int(not found)
+    assert not work.read_summary(cfg, ws)
+
+
+def test_recovery_no_ticket_no_session_reminder(env: AnswerEnv) -> None:
+    cfg, ws, actor, _, _ = env
+    item = work.start_work(cfg, ws, actor, title="Local", offline=True)["item"]
+    work.done_work(cfg, ws, actor, work_id=item["id"])
+    assert not work.read_summary(cfg, ws)
+    assert not work.status_work(cfg, ws, actor, include_remote=False)["waiting_tickets"]
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_recovery_reopen_then_close_does_not_send_the_old_move(
+    env: AnswerEnv, lost: bool
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    if not lost:
+        _set(state, signed_out="unavailable")
+    _closed(env)
+    _set(state, signed_out="", lost=False)
+    work.start_work(cfg, ws, actor, ticket_key="DEMO-1", offline=True, now=1001)
+    work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done", now=1002)
+    assert _sync(env)["ok"]
+    assert _sync(env, 1961)["ok"]
+    assert not work.read_summary(cfg, ws)
+    calls = _state(state)["calls"]
+    assert calls.count("issue move") == 1 and calls.count("issue comment") == int(lost)
+    if not lost:
+        with work.open_db(cfg, ws) as db:
+            assert db.execute(
+                "SELECT 1 FROM work_events WHERE kind LIKE '%superseded%'"
+            ).fetchone()
+
+
+def test_recovery_cli_pages_only_until_first_attempt(
+    env: AnswerEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, _, _, state = env
+    cfg.home.mkdir(exist_ok=True)  # The stdio client starts in the caller's home.
+    _answer_item(env)
+    _closed(env)
+    issues = _state(state)["issues"]
+    page = issues["DEMO-1"]["comments"]
+    saved = page["items"][0]
+    page.update(
+        items=[{"body": "a more recent comment", "created_at": "1970-01-02T00:00:00Z"}]
+        * 10,
+        total=13,
+        next="older",
+    )
+    _set(
+        state,
+        person="other",
+        issues=issues,
+        pages={
+            "older": {"comments": [saved], "next": "too-far"},
+            "too-far": {"comments": [], "next": None},
+        },
+    )
+    assert harness_cli.main(["work", "sync", "--workspace", str(ws), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["synced_items"] == 1
+    assert not work.read_summary(cfg, ws)
+    calls = _state(state)["calls"]
+    assert calls.count("older") == 1 and "too-far" not in calls
+    assert calls.count("issue move") == 1 and "issue history" not in calls
+
+
+def test_recovery_settle_is_local_owned_and_exact(env: AnswerEnv) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    _closed(env)
+    with work.open_db(cfg, ws, write=True) as db:
+        ops = json.loads(
+            db.execute("SELECT pending_sync_json FROM work_items").fetchone()[0]
+        )
+        ref = ops[0]["ref"]
+        ops.append({"op": "comment", "body": "other"})
+        db.execute("UPDATE work_items SET pending_sync_json=?", (json.dumps(ops),))
+    before = _state(state)["calls"]
+    for owner, key, note in [
+        (radar.Actor("someone", "codex", True), ref, "checked"),
+        (actor, ref, ""),
+        (actor, "missing", "x"),
+        (actor, ref, FAKE_SECRET),
+    ]:
+        with pytest.raises(HarnessError):
+            work.sync_work(cfg, ws, owner, settle=key, note=note)
+    assert work.sync_work(cfg, ws, actor, settle=ref, note="checked")["ok"]
+    assert _state(state)["calls"] == before
+    with work.open_db(cfg, ws) as db:
+        row = db.execute("SELECT pending_sync_json,synced FROM work_items").fetchone()
+        assert json.loads(row[0]) == ops[1:] and not row[1]
+    with pytest.raises(HarnessError):
+        work.sync_work(cfg, ws, actor, settle=ref, note="again")

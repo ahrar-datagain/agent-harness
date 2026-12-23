@@ -212,10 +212,23 @@ Colophon and that `harness work sync` settles it under the same key.
 ### What the key guarantees, and for how long
 
 A close can be complete here while its move or comment is waiting for the ticket service.
+Each new close comment includes a short reference such as `Ref 3f9a2c7b1d04`.
 Run `harness work sync` with the same account and program. For up to 12 hours it can
-repeat the original request, including the version read before a move. After that, or
-if the original sender cannot be confirmed, inspect the ticket's history and comment
-before deciding what to do. Another person's move to Done cannot confirm this request.
+repeat the original request, including the version read before a move.
+
+When that replay is unavailable, sync looks for the exact comment. After 15 minutes
+without a match, it can send a fresh request if the original ticket version still holds.
+For a changed ticket it needs the service's stale-version refusal or history showing a
+different change at the very next version. A deliberate reopen stays open when that
+evidence is missing. A comment without a move can appear twice if someone deleted
+the first comment or the original request arrived very late.
+
+If delivery remains uncertain, inspect the ticket and its history. The item owner can
+run `harness work sync --settle 3f9a2c7b1d04 --note "Checked the reopen"` using the
+reference shown for that operation. This records who decided, when and why, and stops
+further retries of just that operation. It sends nothing and cannot recall an in-flight call.
+Run `harness work sync` again for any remaining work.
+
 An older build such as `6731eaba` can report `OK (synced=0, refreshed=0)` while leaving
 the new close and everything behind it on that item for a newer build to continue.
 

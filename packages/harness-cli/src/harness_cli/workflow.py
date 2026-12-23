@@ -9,7 +9,8 @@ import json
 import shlex
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -1917,6 +1918,28 @@ def _say_closed_item(res: Mapping[str, Any]) -> None:
         print(f"  {res['closed_item']}")
 
 
+def _older_comments(
+    status: colophon_tickets.ColophonStatus, ticket: str, cursor: str
+) -> Iterator[dict[str, Any]]:
+    from harness_guardd import mcp, ticket_reader
+    from harness_tickets.contract import Problem
+
+    try:
+        policy = dict(
+            tenant=status.workspace_subdomain, **mcp.selected(Path(status.binary))
+        )
+        with mcp.process(paths.resolve(), policy) as child:
+            reader = ticket_reader.StdioReader(child, time.monotonic() + 12)
+            if reader.who()["workspace"]["id"] != status.workspace_id:
+                raise HarnessError("colophon_workspace_mismatch")
+            while cursor:
+                page = reader.page("comments", ticket, cursor)
+                yield from page["comments"]
+                cursor = page["next"]
+    except Problem, KeyError, ValueError, OSError, TypeError:
+        raise HarnessError("work_ticket_check_history") from None
+
+
 def _run_work(
     scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
 ) -> int:
@@ -2307,11 +2330,18 @@ def _run_work(
     done_p.add_argument("--reason", dest="unverified_reason", default="")
     done_p.add_argument("--allow-cross-thread", action="store_true")
 
-    sub.add_parser(
+    sync = sub.add_parser(
         "sync",
         parents=[sub_common],
         help="Flush offline-queued Colophon items/comments and refresh remote ticket statuses.",
     )
+
+    sync.add_argument(
+        "--settle",
+        metavar="REF",
+        help="Stop retrying one checked close without sending it.",
+    )
+    sync.add_argument("--note", help="Record why that close needs no more retries.")
 
     cfg_p = sub.add_parser(
         "config",
@@ -3038,10 +3068,19 @@ def _run_work(
 
     if action == "sync":
         res = work.sync_work(
-            config, ws, actor, project_key=project_key, ruleset=ruleset
+            config,
+            ws,
+            actor,
+            project_key=project_key,
+            ruleset=ruleset,
+            older=_older_comments,
+            settle=opts.settle,
+            note=opts.note,
         )
         if as_json:
             print(json.dumps(res, indent=2))
+        elif res.get("settled"):
+            print(f"Stopped retries for {res['settled']}. Nothing sent.")
         else:
             if not res.get("connected"):
                 print(f"work sync: OFFLINE ({res.get('reason')})")
