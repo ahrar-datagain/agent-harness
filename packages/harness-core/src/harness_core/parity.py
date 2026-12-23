@@ -887,18 +887,44 @@ def _scan(
         )
         override = line_override(settings, name)
         line, source = resolve_line(refs, upstreams, branch, override)
+        if override and line not in refs:
+            issue(
+                "config_invalid",
+                "harness doctor --workspace " + shlex.quote(str(ws)),
+                message="parity.repos." + name
+                if name in settings["repos"]
+                else "parity.line",
+            )
+        # An item waiting for deployment has a destination of its own.
+        # Pin the recheck to it too, even if the root now follows another line.
+        recorded: object = unit.item.get("landed_on", {}) if unit and unit.item else {}
+        if not isinstance(recorded, dict):
+            raise HarnessError("parity_line_missing")
+        if name in recorded:
+            saved = cast(Row, recorded)[name]
+            if (
+                not isinstance(saved, str)
+                or not saved.startswith(REMOTE)
+                or "/" not in saved.removeprefix(REMOTE)
+            ):
+                raise HarnessError("parity_line_missing")
+            line = override = saved
+            source = "landed_on"
         base = refs.get(line or "")
         result.update(line=line, line_source=source, line_oid=base)
         if not base or not line:
-            if override:
+            if source == "landed_on" and line:
+                remote, _, target = line.removeprefix(REMOTE).partition("/")
+                fetch = ["git", "-C", str(repo), "fetch", remote]
+                renamed = shlex.join([*fetch, f"<new-name>:{line}"])
                 issue(
-                    "config_invalid",
-                    "harness doctor --workspace " + shlex.quote(str(ws)),
-                    message="parity.repos." + name
-                    if name in settings["repos"]
-                    else "parity.line",
+                    "line_missing",
+                    shlex.join([*fetch, f"refs/heads/{target}:{line}"]),
+                    message=f"The recorded landing line {line} is missing locally."
+                    f" If the branch was renamed, fetch its new name with `{renamed}`."
+                    " Otherwise fetch the recorded branch.",
                 )
-            else:
+            elif not override:
                 remotes = read(repo, "remote").splitlines()
                 result["line_source"] = "line_unpublished" if remotes else "no_remote"
                 result["local_branches_absent_remote"] = sum(

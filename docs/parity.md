@@ -118,6 +118,16 @@ This records an unverified close.
 
 ## Deployment lines
 
+When an item waits for deployment, it remembers the remote line it landed on
+in each repository. The close checks that line even if someone changes branches,
+detaches HEAD or sets a different default in `[parity.repos]`. If the cached ref
+is missing, run the fetch command in the refusal. If the branch was renamed on
+the server, use the alternative command with its new name, for example
+`git -C api fetch origin release:refs/remotes/origin/stage`. This restores the
+old local tracking ref only. Close the item right away because the next
+`git fetch --prune` can remove that ref again. Set the new name in
+`[parity.repos]` for future landings.
+
 A deployment profile applies only to its named repositories. Explicit entries
 in `[land.environments.test.repos]` replace the role list from
 `[ui].frontend_repo` and `[ui].backend_repo`. A value of `[]` explicitly

@@ -302,6 +302,70 @@ def test_a_missing_unsubmitted_source_is_not_the_root(
     assert saved(config, root) == before
 
 
+def test_a_recorded_line_survives_a_switch_and_never_falls_back(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    import shlex
+
+    root = init(tmp_path / "shared repo")
+    # Use this local fixture as the fetch source too. No server or network.
+    git(root, "remote", "add", "origin", str(root))
+    stage = "refs/remotes/origin/stage"
+    git(root, "update-ref", stage, "HEAD")
+    git(root, "branch", "--set-upstream-to=origin/stage", "main")
+    settings = root / ".harness.toml"
+    settings.write_text(
+        '[land.environments.stage]\nbase_url = "https://app.example.org"\n'
+        'require_deployed_on = ["origin/stage"]\n'
+    )
+    wid = start(config, root, "item")
+    tip = change(root, "applied")
+    work.await_deployment(
+        config, root, WRITER, work_id=wid, landed_sha=tip, environment="stage"
+    )
+    assert work.get_contract_spec(config, root, WRITER, work_id=wid)["item"][
+        "landed_on"
+    ] == {root.name: stage}
+
+    # The checkout now follows another line, which already has the commit.
+    git(root, "update-ref", LINE, tip)
+    git(root, "branch", "--set-upstream-to=origin/main", "main")
+    settings.write_text('[parity.repos]\n"shared repo" = "origin/main"\n')
+
+    def close():
+        return work.land_work(
+            config, root, WRITER, work_id=wid, landed_sha=tip, on_screen=True
+        )
+
+    before = saved(config, root)
+    refused = close()
+    assert not refused["ok"], refused["status"]
+    assert stage in str(refused["reasons"]) and "HEAD:refs/heads/stage" in str(
+        refused["reasons"]
+    )
+    git(root, "checkout", "-q", "--detach")
+    git(root, "update-ref", "-d", stage)
+    missing = close()
+    assert not missing["ok"] and saved(config, root) == before
+    (issue,) = missing["decision"]["parity"]["issues"]
+    assert issue["code"] == "parity_line_missing" and stage in issue["message"]
+    assert shlex.split(issue["next_command"]) == [
+        "git",
+        "-C",
+        str(root),
+        "fetch",
+        "origin",
+        f"refs/heads/stage:{stage}",
+    ]
+    command = next(part for part in issue["message"].split("`") if "<new-name>" in part)
+    git(root, "branch", "release", tip)
+    words = shlex.split(command.replace("<new-name>", "release"))
+    assert words == ["git", "-C", str(root), "fetch", "origin", f"release:{stage}"]
+    git(root, *words[1:])
+    assert git(root, "rev-parse", stage).decode().strip() == tip
+    assert close()["ok"]
+
+
 def test_a_topic_created_in_the_root_is_still_the_source(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:

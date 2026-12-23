@@ -438,7 +438,9 @@ def close_projection(
         history = landings.read(db, sorted(keys)) if db is not None else {}
     for repo in snap["repos"]:
         name = repo["repo"]
-        if repo.get("line_source") == "no_remote":
+        if repo.get("line_source") == "no_remote" or any(
+            issue["code"] == "parity_line_missing" for issue in repo["issues"]
+        ):
             continue
         sources = scope.get(name, [])
         if not sources and (
