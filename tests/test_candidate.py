@@ -1928,17 +1928,16 @@ def test_one_ancestry_walk_for_one_and_a_hundred_different_sources(
     accept(repo, capsys, "one")
     store = Store(paths.resolve(), repo, {"repo": repo})
     read = parity.read
-    walks = 0
+    walks: list[str] = []
 
     def counted(path: Path, *args: str, **kwargs: Any) -> bytes:
-        nonlocal walks
         if args[:1] == ("rev-list",):
-            walks += 1
+            walks.append("inputs" if "--parents" in args else "both outputs")
         return read(path, *args, **kwargs)
 
     monkeypatch.setattr(parity, "read", counted)
     ask(repo, capsys, "hold", "one", "--reason", "review")
-    assert walks == 1
+    assert walks == ["inputs", "both outputs"]
     raw, record = store.read()
     assert record
     # Make the other 99 linked commits in one Git invocation.
@@ -1975,12 +1974,12 @@ def test_one_ancestry_walk_for_one_and_a_hundred_different_sources(
         for i, tip in enumerate(ids)
     ]
     store.swap(raw, replace(record, generation="e" * 32, members=members))
-    walks = 0
+    walks.clear()
     assert (
         len(ask(repo, capsys, "hold", "one", "--reason", "second review")["members"])
         == 100
     )
-    assert walks == 1
+    assert walks == ["inputs", "both outputs"]
 
 
 def test_seeded_candidate_walk(
@@ -2548,3 +2547,36 @@ def test_status_is_local_and_retries_a_change_between_row_and_refs(
     shown = ask(repo, capsys, "status")
     assert switched and shown["generation"] == "e" * 32
     assert [m["unit"] for m in shown["members"]] == ["t"]
+
+
+@pytest.mark.parametrize("line", ["testing", "release"])
+def test_a_substituted_output_commit_cannot_claim_the_submitted_changes(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    line: str,
+) -> None:
+    from harness_core import land
+
+    base = git(repo, "rev-parse", "main")
+    topic(repo, "held", "held", "review")
+    accept(repo, capsys, "held")
+    previous = ask(repo, capsys, "hold", "held", "--reason", "review")
+    source = topic(repo, "t", "feature", "needed")
+    # Preserve the expected parent so even a perfectly linked but wrong tree fails.
+    wrong = topic(
+        repo, "wrong", "wrong", "unexpected", "held" if line == "testing" else "main"
+    )
+    prepare = land.prepare
+
+    def substitute(root: Path, comes: land.Incoming) -> tuple[str, str]:
+        result = prepare(root, comes)
+        if comes.source == source and ((comes.target == base) == (line == "release")):
+            return wrong, result[1]
+        return result
+
+    monkeypatch.setattr(land, "prepare", substitute)
+    refused = accept(repo, capsys, "t", ok=False)
+    assert refused["code"] == "candidate_incomplete"
+    assert source in refused["message"] and line in refused["message"]
+    assert ask(repo, capsys, "status") == previous

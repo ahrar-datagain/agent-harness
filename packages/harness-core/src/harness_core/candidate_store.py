@@ -19,6 +19,15 @@ type Row = dict[str, Any]
 
 
 @dataclass(frozen=True)
+class Replay:
+    """Evidence produced by land.plan and the optional migration rewrite."""
+
+    trees: dict[str, str] = field(default_factory=dict[str, str])
+    there: list[str] = field(default_factory=list[str])
+    migration: str = ""
+
+
+@dataclass(frozen=True)
 class Source:
     parent: str
     tip: str
@@ -29,8 +38,12 @@ class Source:
     origin: str = ""
     # parent and commits are the whole submitted range. Only cut varies by assembly.
     cut: int = 0
-    # Source IDs whose changes were already present when replayed on Build on.
-    there: list[str] = field(default_factory=list[str])
+    on_testing: Replay = field(default_factory=Replay)
+    on_release: Replay = field(default_factory=Replay)
+
+    @property
+    def there(self) -> list[str]:
+        return self.on_testing.there
 
     @property
     def boundary(self) -> str:
@@ -93,7 +106,11 @@ def _strings(value: object) -> bool:
 def _decode(data: Row) -> Candidate:
     members: list[Member] = []
     for raw in data["members"]:
-        sources = {k: Source(**s) for k, s in raw["sources"].items()}
+        sources: dict[str, Source] = {}
+        for key, source in raw["sources"].items():
+            for side in ("on_testing", "on_release"):
+                source[side] = Replay(**source[side])
+            sources[key] = Source(**source)
         raw["sources"] = sources
         member = Member(**raw)
         if not (
@@ -124,10 +141,19 @@ def _decode(data: Row) -> Candidate:
                 or s.tip not in member.ends[key]
                 or not _strings(s.files)
                 or not _strings(s.commits)
-                or not _strings(s.there)
-                or not set(s.there).issubset(s.own)
             ):
                 raise ValueError
+            for plan in (s.on_testing, s.on_release):
+                if not _strings(plan.there) or not set(plan.there).isdisjoint(
+                    plan.trees
+                ):
+                    raise ValueError
+                if not (set(plan.there) | plan.trees.keys()) <= set(s.own):
+                    raise ValueError
+                for tree in plan.trees.values():
+                    oid(tree)
+                if plan.migration:
+                    oid(plan.migration)
             for value in (
                 s.parent,
                 s.testing,

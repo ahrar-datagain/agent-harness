@@ -23,7 +23,7 @@ from harness_core import (
     work,
     workspace_policy,
 )
-from harness_core.candidate_store import Candidate, Member, Row, Source, Store
+from harness_core.candidate_store import Candidate, Member, Replay, Row, Source, Store
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, oid
 from harness_core.leak.repository import lines as git_lines
@@ -243,11 +243,21 @@ def _piece(
         # A rebase can copy an earlier change under a different commit ID.
         # This replay would bring back work omitted between the two lines.
         raise HarnessError("candidate_held_copy")
-    tip = land.prepare(repo, comes)[0] if comes.fresh else target
+    tip, tree = land.prepare(repo, comes) if comes.fresh else (target, "")
+    proof = Replay(
+        dict(comes.steps or ()),
+        comes.there,
+        tree if comes.migrations["rechain_needed"] else "",
+    )
     if release:
-        return replace(source, release=tip)
+        return replace(source, release=tip, on_release=proof)
     return replace(
-        source, files=comes.files, testing=tip, release=tip, there=comes.there
+        source,
+        files=comes.files,
+        testing=tip,
+        release=tip,
+        on_testing=proof,
+        on_release=proof,
     )
 
 
@@ -426,7 +436,8 @@ def _assemble(
                     break
         if blocked:
             prepared = {
-                k: replace(s, testing=testing[k], there=[]) for k, s in prepared.items()
+                k: replace(s, testing=testing[k], on_testing=Replay())
+                for k, s in prepared.items()
             }
         else:
             needs = next(
@@ -442,7 +453,9 @@ def _assemble(
             for key, source in prepared.items():
                 before, _, out = known.get((member.unit, key), (source, "", ""))
                 if testing[key] == release[key]:
-                    source = replace(source, release=source.testing)
+                    source = replace(
+                        source, release=source.testing, on_release=source.on_testing
+                    )
                 elif (
                     out == release[key]
                     and before.release != out
@@ -450,7 +463,9 @@ def _assemble(
                     and before.boundary == source.boundary
                     and before.there == source.there
                 ):
-                    source = replace(source, release=before.release)
+                    source = replace(
+                        source, release=before.release, on_release=before.on_release
+                    )
                 else:
                     try:
                         source = _piece(
@@ -511,7 +526,9 @@ def _assemble(
         exposed: dict[str, list[str]] = {}
         for key, source in prepared.items():
             if needs or member.hold or blocked:
-                source = prepared[key] = replace(source, release=release[key])
+                source = prepared[key] = replace(
+                    source, release=release[key], on_release=Replay()
+                )
             shown = {source.tip, *member.ends.get(key, ())}
             if source.testing != testing[key]:
                 shown.add(source.testing)
@@ -536,22 +553,78 @@ def _assemble(
             )
         )
     result = replace(proposed, members=built)
-    _check_lines(result, graphs)
+    _check_lines(result, graphs, repos)
     return result
 
 
-def _check_lines(record: Candidate, graphs: dict[str, Graph]) -> None:
-    """Every skipped ID must be covered independently on each line."""
+def _check_lines(
+    record: Candidate, graphs: dict[str, Graph], repos: dict[str, Path]
+) -> None:
+    """Check both physical histories against the replay steps before publishing any refs."""
+    testing, release = record.tips(), record.tips(release=True)
+    outputs: dict[str, dict[str, tuple[str, str]]] = {}
+    for key, base in record.base.items():
+        data = git_lines([testing[key], release[key], "^" + base])
+        raw = parity.read(
+            repos[key],
+            "rev-list",
+            "--stdin",
+            "--no-commit-header",
+            "--format=%H %T %P",
+            data=data,
+        )
+        outputs[key] = {}
+        for row in raw.decode("ascii").splitlines():
+            fields = row.split()
+            if len(fields) != 3:
+                raise work.LocalRefusal(
+                    "candidate_incomplete",
+                    f"Cannot verify the output history in {key}. Check the published line.",
+                )
+            commit, tree, parent = fields
+            outputs[key][commit] = (tree, parent)
+
     for line in ("testing", "release"):
         supplied = {k: set(record.published.get(k, ())) for k in record.base}
+        prior = record.base.copy()
         for m in record.members:
-            if (
-                m.blocked
-                or m.adds_nothing
-                or (line == "release" and (m.hold or m.needs))
-            ):
-                continue
             for key, source in m.sources.items():
+                tip, proof = (
+                    (source.testing, source.on_testing)
+                    if line == "testing"
+                    else (source.release, source.on_release)
+                )
+                before, prior[key] = prior[key], tip
+                missing = work.LocalRefusal(
+                    "candidate_incomplete",
+                    f"Cannot verify {m.unit} at {source.tip} on {line} in {key}. Nothing was changed. Check its source.",
+                )
+                if m.blocked or (line == "release" and (m.hold or m.needs)):
+                    if tip != before:
+                        raise missing
+                    continue
+                # Consume the exact chain backwards. A re-chain adds one final commit.
+                actual = outputs[key]
+                if proof.migration:
+                    tree, tip = actual.get(tip, ("", ""))
+                    if tree != proof.migration:
+                        raise missing
+                unchanged = set(proof.there)
+                for commit in reversed(source.own):
+                    if (
+                        commit in unchanged
+                        or commit in supplied[key]
+                        and commit not in proof.trees
+                    ):
+                        continue
+                    tree, parent = actual.get(tip, ("", ""))
+                    if not parent or (
+                        tip != commit and proof.trees.get(commit) != tree
+                    ):
+                        raise missing
+                    tip = parent
+                if tip != before:
+                    raise missing
                 supplied[key].update(source.own)
                 commit = source.tip
                 while commit != source.parent:
@@ -561,7 +634,7 @@ def _check_lines(record: Candidate, graphs: dict[str, Graph]) -> None:
                             f"{m.unit} is missing {commit} on {line} in {key}. Nothing was changed. Check its source.",
                         )
                     if commit not in graphs[key]:
-                        break  # The remaining ancestry is already on the published line.
+                        break
                     (commit,) = graphs[key][commit]
 
 

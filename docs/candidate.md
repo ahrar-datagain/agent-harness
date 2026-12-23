@@ -76,6 +76,9 @@ harness candidate withdraw mapping
   `--workspace` folder for the group. The command still resolves that
   member’s `HEAD` in your checkout. The member cannot open a second list.
   One conflict in a new source stops acceptance for the whole workspace.
+* Before saving, the harness reads both resulting Git histories together.
+  It checks the parents and trees against each planned replay, including
+  migration rewrites. A missing or unexpected step stops the update.
 * Use the exact release IDs as the heads for the full check and subsequent
   authorized push. Where Build on and Release differ, a pass on Build on
   cannot approve Release. Never replay a checked result to publish it.
