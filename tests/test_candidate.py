@@ -290,20 +290,14 @@ def test_recover_before_and_after_the_pointer_swap(
     topic(repo, "two", "b", "second")
     save = Store.save
 
-    def stop_after_write(
-        store: Store,
-        expected: str,
-        current: Candidate | None,
-        discard: Candidate | None,
-    ) -> str:
-        value = save(store, expected, current, discard)
-        if current and len(current.members) == stop:
-            raise OSError("interrupted")
-        return value
+    def stop_at_switch(store: Store, expected: str, current: Candidate) -> None:
+        if stop == 2:
+            save(store, expected, current)
+        raise OSError("interrupted")
 
     for stop in (1, 2):
         with monkeypatch.context() as patch:
-            patch.setattr(Store, "save", stop_after_write)
+            patch.setattr(Store, "save", stop_at_switch)
             ask(
                 repo,
                 capsys,
@@ -315,9 +309,10 @@ def test_recover_before_and_after_the_pointer_swap(
                 "two",
                 ok=False,
             )
-        assert ask(repo, capsys, "status", ok=False)["code"] == "candidate_interrupted"
+        visible = ask(repo, capsys, "status")
+        assert len(visible["members"]) == stop
         recovered = ask(repo, capsys, "refresh")
-        assert len(recovered["members"]) == stop
+        assert recovered == visible
         if stop == 1:
             assert recovered == before
         refs = git(
@@ -331,13 +326,12 @@ def test_recover_before_and_after_the_pointer_swap(
 def test_lock_stale_generation_and_corrupt_record_fail_closed(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from harness_core import candidate_store, radar
+    from harness_core import candidate_store
 
     cfg = paths.resolve()
     topic(repo, "one", "a", "initial")
     store = candidate_store.Store(cfg, repo, {"repo": repo})
-    actor = radar.current_actor()
-    with store.writing(actor):
+    with store.writing():
         busy = ask(
             repo,
             capsys,
@@ -490,7 +484,7 @@ def test_store_reads_one_and_a_thousand_members_in_the_same_two_queries(
     accept(repo, capsys, "one")
     cfg = paths.resolve()
     store = Store(cfg, repo, {"repo": repo})
-    raw, current, _ = store.read()
+    raw, current = store.read()
     assert current
     connect = sqlite3.connect
     queries: list[str] = []
@@ -504,14 +498,292 @@ def test_store_reads_one_and_a_thousand_members_in_the_same_two_queries(
         queries.clear()
         with monkeypatch.context() as patch:
             patch.setattr(sqlite3, "connect", traced)
-            _, row, _ = store.read()
+            _, row = store.read()
         assert row and len(row.members) == size
         return queries.count("SELECT")
 
     assert count(1) == 2
     many = [replace(current.members[0], unit=f"member{i}") for i in range(1000)]
-    store.save(raw, replace(current, members=many), None)
+    store.save(raw, replace(current, members=many))
     assert count(1000) == 2
     with work.open_db(cfg, repo, write=True) as db:
-        db.execute("""UPDATE candidate SET value='{"version":2}'""")
+        db.execute("""UPDATE candidate SET value='{"version":999}'""")
     assert ask(repo, capsys, "status", ok=False)["code"] == "candidate_version_unknown"
+
+
+def test_a_fix_brought_in_by_a_child_belongs_to_the_earlier_unit(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = topic(repo, "a", "first", "one")
+    accept(repo, capsys, "a")
+    fix = topic(repo, "a", "fix", "two", first)
+    child = topic(repo, "b", "child", "three", fix)
+    accept(repo, capsys, "b")
+    accept(repo, capsys, "a", "--again")
+    held = ask(repo, capsys, "hold", "a", "--reason", "review H")
+    assert git(repo, "ls-tree", "--name-only", held["release"]["repo"]) == "child"
+    a, b = held["members"]
+    assert a["sources"]["repo"]["commits"] == [first, fix]
+    assert b["sources"]["repo"]["commits"] == [child]
+    assert b["sources"]["repo"]["parent"] == fix
+    assert ask(repo, capsys, "include", "a")["release"] == held["testing"]
+
+
+def test_first_clash_can_be_published_or_an_earlier_member(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def content(*positions: int) -> str:
+        return "".join(
+            f"{i} {'edited' if i in positions else 'original'}\n" for i in range(50)
+        )
+
+    initial = topic(repo, "initial", "f", content())
+    git(repo, "merge", "--ff-only", initial)
+    git(repo, "update-ref", LINE, initial)
+    topic(repo, "a", "f", content(5))
+    topic(repo, "b", "f", content(40).replace("40 edited", "40 other"))
+    accept(repo, capsys, "a")
+    moved = topic(repo, "remote", "f", content(40))
+    git(repo, "merge", "--ff-only", moved)
+    git(repo, "update-ref", LINE, moved)
+    ask(repo, capsys, "refresh")
+    assert ask(repo, capsys, "preview", "b", "--source", "b", ok=False)["units"] == [
+        f"base {moved[:12]}",
+        "b",
+    ]
+    topic(repo, "c", "f", content(17), initial)
+    accept(repo, capsys, "c")
+    topic(repo, "d", "f", content(17).replace("17 edited", "17 other"), initial)
+    assert ask(repo, capsys, "preview", "d", "--source", "d", ok=False)["units"] == [
+        "c",
+        "d",
+    ]
+
+
+def test_holding_also_holds_dependants_then_restores_only_those_without_a_hold(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = topic(repo, "a", "common", "a")
+    accept(repo, capsys, "a")
+    topic(repo, "b", "common", "b", a)
+    accept(repo, capsys, "b")
+    topic(repo, "independent", "other", "independent", a)
+    accept(repo, capsys, "independent")
+    before = ask(repo, capsys, "status")
+    held = ask(repo, capsys, "hold", "a", "--reason", "review H")
+    assert held["testing"] == before["testing"]
+    assert held["members"][1]["hold"] == "needs a"
+    assert git(repo, "ls-tree", "--name-only", held["release"]["repo"]) == "other"
+    assert ask(repo, capsys, "include", "a")["release"] == before["testing"]
+    ask(repo, capsys, "hold", "a", "--reason", "review H")
+    ask(repo, capsys, "hold", "b", "--reason", "own review")
+    assert ask(repo, capsys, "include", "a")["members"][1]["hold"] == "own review"
+
+
+def test_withdraw_preserves_and_retries_blocked_members(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = topic(repo, "a", "common", "a")
+    accept(repo, capsys, "a")
+    b = topic(repo, "b", "common", "b", a)
+    accept(repo, capsys, "b")
+    topic(repo, "c", "common", "c", b)
+    accept(repo, capsys, "c")
+    removed = ask(repo, capsys, "withdraw", "a")
+    assert [m["unit"] for m in removed["members"]] == ["b", "c"]
+    assert removed["members"][0]["hold"] == "needs a, which was withdrawn"
+    assert removed["members"][1]["hold"]
+    assert removed["release"] == removed["testing"] == removed["base"]
+    git(repo, "merge", "--ff-only", a)
+    git(repo, "update-ref", LINE, a)
+    restored = ask(repo, capsys, "refresh")
+    assert not any(m["hold"] for m in restored["members"])
+    assert git(repo, "show", restored["release"]["repo"] + ":common") == "c"
+
+
+def test_a_merge_is_refused_even_on_a_fast_forward(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    topic(repo, "one", "a", "a")
+    topic(repo, "two", "b", "b")
+    git(repo, "switch", "two")
+    git(repo, "merge", "--no-ff", "-m", "merge", "one")
+    git(repo, "switch", "main")
+    detail = ask(
+        repo,
+        capsys,
+        "accept",
+        "merged",
+        "--owner",
+        "writer",
+        "--source",
+        "two",
+        ok=False,
+    )
+    assert (
+        "git rebase" in detail["message"]
+        and git(repo, "rev-parse", "HEAD") in detail["message"]
+    )
+
+
+def test_a_dead_candidate_writer_releases_the_lock(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    topic(repo, "a", "a", "a")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os,sys
+from pathlib import Path
+from harness_core import paths
+from harness_core.candidate_store import Store
+root=Path(sys.argv[1])
+with Store(paths.resolve(),root,{"repo":root}).writing():
+    os._exit(17)
+""",
+            str(repo),
+        ],
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 17
+    assert accept(repo, capsys, "a")["members"][0]["unit"] == "a"
+
+
+def test_only_involved_siblings_are_consulted(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    group = repo.parent / "group"
+    group.mkdir()
+    api = repository(group / "api")
+    topic(api, "one", "a", "a")
+    notes = repository(group / "notes")
+    git(notes, "remote", "remove", "origin")
+    assert ask(group, capsys, "status")["base"] == {}
+    current = ask(
+        group, capsys, "accept", "one", "--source", "api=one", "--owner", "writer"
+    )
+    assert set(current["base"]) == {"api"}
+    web = repository(group / "web")
+    topic(web, "two", "b", "b")
+    assert ask(group, capsys, "status") == current
+    both = ask(
+        group, capsys, "accept", "two", "--source", "web=two", "--owner", "writer"
+    )
+    assert set(both["release"]) == {"api", "web"}
+    single = ask(group, capsys, "withdraw", "one")
+    assert set(single["release"]) == {"web"}
+    assert not git(api, "for-each-ref", "refs/harness/candidates")
+    git(api, "remote", "remove", "origin")
+    assert ask(group, capsys, "refresh") == single
+
+
+def test_accept_lists_commits_and_names_who_brought_a_commit(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = topic(repo, "one", "a", "a")
+    second = topic(repo, "two", "b", "b", first)
+    assert (
+        harness_cli.main(
+            [
+                "candidate",
+                "accept",
+                "child",
+                "--owner",
+                "writer",
+                "--source",
+                "two",
+                "--workspace",
+                str(repo),
+            ]
+        )
+        == 0
+    )
+    text = capsys.readouterr().out
+    assert first in text and second in text
+    detail = ask(
+        repo, capsys, "accept", "parent", "--owner", "lead", "--source", "one", ok=False
+    )
+    assert "child" in detail["message"]
+
+
+def test_a_patch_published_under_another_id_is_explicitly_empty(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = topic(repo, "one", "a", "a")
+    accept(repo, capsys, "one")
+    (repo / "a").write_text("a")
+    git(repo, "add", "--", "a")
+    git(repo, "commit", "-qm", "same content with a different message")
+    assert git(repo, "rev-parse", "HEAD") != source
+    git(repo, "update-ref", LINE, "HEAD")
+    result = ask(repo, capsys, "refresh")
+    assert result["members"][0]["adds_nothing"]
+    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+    assert "adds nothing" in capsys.readouterr().out
+
+
+def test_unknown_units_and_changed_generations_explain_the_remedy(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for args in (
+        ["withdraw", "absent"],
+        ["hold", "x", "--reason", "pending", "--expect", "stale"],
+    ):
+        refused = ask(repo, capsys, *args, ok=False)
+        assert "harness candidate status" in refused["message"]
+
+
+def test_a_source_already_taken_is_named(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = topic(repo, "one", "a", "a")
+    topic(repo, "two", "b", "b", first)
+    accept(repo, capsys, "two")
+    detail = ask(
+        repo, capsys, "accept", "parent", "--owner", "lead", "--source", "one", ok=False
+    )
+    assert "two" in detail["message"]
+
+
+def test_a_second_hold_cannot_take_credit_for_the_first_dependency(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = topic(repo, "a", "common", "a")
+    accept(repo, capsys, "a")
+    topic(repo, "d", "other", "d")
+    accept(repo, capsys, "d")
+    topic(repo, "b", "common", "b", a)
+    accept(repo, capsys, "b")
+    ask(repo, capsys, "hold", "a", "--reason", "H")
+    both = ask(repo, capsys, "hold", "d", "--reason", "D")
+    assert both["members"][2]["hold"] == "needs a"
+    restored = ask(repo, capsys, "include", "a")
+    assert not restored["members"][2]["hold"]
+    assert git(repo, "show", restored["release"]["repo"] + ":common") == "b"
+
+
+def test_a_migration_that_needs_the_held_parent_stays_in_testing(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = repo / "alembic" / "versions"
+    folder.mkdir(parents=True)
+    (folder / "one.py").write_text("revision='001'\ndown_revision=None\n")
+    git(repo, "add", "--", "alembic/versions/one.py")
+    git(repo, "commit", "-qm", "root")
+    git(repo, "update-ref", LINE, "HEAD")
+    a = topic(
+        repo, "a", "alembic/versions/a.py", "revision='002'\ndown_revision='001'\n"
+    )
+    accept(repo, capsys, "a")
+    topic(
+        repo, "b", "alembic/versions/b.py", "revision='003'\ndown_revision='002'\n", a
+    )
+    current = accept(repo, capsys, "b")
+    held = ask(repo, capsys, "hold", "a", "--reason", "review")
+    assert held["testing"] == current["testing"] and held["release"] == held["base"]
+    assert held["members"][1]["hold"] == "needs a"

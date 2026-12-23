@@ -1,4 +1,4 @@
-"""One work-store row owns the current combination and any refs still to retire."""
+"""One work-store row points to the exact objects kept for the current combination."""
 
 from __future__ import annotations
 
@@ -8,14 +8,12 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from secrets import token_hex
 from typing import Any, cast
 
-from harness_core import locks, parity, paths, radar, work
+from harness_core import files, parity, paths, radar, work
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import oid
 
-_KEY = "candidate"
 type Row = dict[str, Any]
 
 
@@ -37,6 +35,9 @@ class Member:
     hold: str = ""
     held_by: str = ""
     rechain: bool = False
+    needs: str = ""
+    blocked: bool = False
+    adds_nothing: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ class Candidate:
     def tips(self, *, release: bool = False) -> dict[str, str]:
         result = self.base.copy()
         for member in self.members:
-            if not (release and member.hold):
+            if not (release and (member.hold or member.needs)):
                 for key, source in member.sources.items():
                     result[key] = source.release if release else source.testing
         return result
@@ -83,13 +84,15 @@ def _decode(data: Row) -> Candidate:
             and sources
             and sources.keys() <= data["base"].keys()
             and type(member.rechain) is bool
+            and type(member.needs) is str
+            and type(member.blocked) is bool
+            and type(member.adds_nothing) is bool
             and bool(member.hold.strip()) == bool(member.held_by.strip())
         ):
             raise ValueError
         for s in sources.values():
             if (
-                not s.commits
-                or s.commits[-1] != s.tip
+                (s.commits[-1] if s.commits else s.parent) != s.tip
                 or not _strings(s.files)
                 or not _strings(s.commits)
             ):
@@ -101,7 +104,7 @@ def _decode(data: Row) -> Candidate:
     candidate = Candidate(**data)
     if (
         not re.fullmatch("[0-9a-f]{32}", candidate.generation)
-        or not candidate.base
+        or (candidate.members and not candidate.base)
         or any(
             not name.startswith("refs/remotes/") for name in candidate.lines.values()
         )
@@ -121,59 +124,47 @@ class Store:
     repos: dict[str, Path]
 
     @contextmanager
-    def writing(self, actor: radar.Actor) -> Generator[None]:
-        # A concurrent command in the very same thread must not renew this lock.
-        owner = radar.Actor(f"{actor.thread_id}/{token_hex(8)}", actor.provider, False)
-        result = locks.acquire_lock(self.config, self.workspace, owner, _KEY)
-        if not result["ok"]:
-            holder = result["holder"]["owner_thread"]
-            raise work.LocalRefusal(
-                "candidate_busy", f"Candidate in use by {holder}. Retry later."
-            )
+    def writing(self) -> Generator[None]:
+        path = work.db_path(self.config, self.workspace).with_suffix(".candidate.lock")
+        files.ensure_private_dir(path.parent, base=self.config.state)
         try:
-            yield
-        finally:
-            locks.release_lock(self.config, self.workspace, owner, _KEY)
+            with files.exclusive_lock(path):
+                yield
+        except HarnessError as exc:
+            if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
+                raise
+            raise work.LocalRefusal(
+                "candidate_busy",
+                "Another lead is updating the candidate. Retry shortly.",
+            ) from None
 
-    def read(self) -> tuple[str, Candidate | None, Candidate | None]:
+    def read(self) -> tuple[str, Candidate | None]:
         with work.open_db(self.config, self.workspace) as db:
             if db is None:
-                return "", None, None
+                return "", None
             if not db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='candidate'"
             ).fetchone():
-                return "", None, None
+                return "", None
             row = db.execute("SELECT value FROM candidate WHERE id=1").fetchone()
         if row is None:
-            return "", None, None
+            return "", None
         try:
             raw = str(row[0])
             data: Row = json.loads(raw)
-            if type(data["version"]) is not int or data["version"] != 1:
+            if type(data["version"]) is not int or data["version"] not in (1, 2):
                 raise HarnessError("candidate_version_unknown")
-            current = _decode(data["current"]) if data["current"] is not None else None
-            discard = _decode(data["discard"]) if data["discard"] is not None else None
-            if not current and not discard:
+            # An interrupted first write by v1 may have only a pending generation.
+            if data["current"] is None:
+                if data["version"] == 1 and data.get("discard"):
+                    return raw, None
                 raise ValueError
-            if discard and current and discard.generation == current.generation:
-                raise ValueError
-            for record in (current, discard):
-                if record and record.base.keys() != self.repos.keys():
-                    raise HarnessError("candidate_repositories_changed")
-            return raw, current, discard
+            return raw, _decode(data["current"])
         except ValueError, KeyError, TypeError, AttributeError, IndexError:
             raise HarnessError("candidate_corrupt") from None
 
-    def save(
-        self, expected: str, current: Candidate | None, discard: Candidate | None
-    ) -> str:
-        value = json.dumps(
-            {
-                "version": 1,
-                "current": asdict(current) if current else None,
-                "discard": asdict(discard) if discard else None,
-            }
-        )
+    def save(self, expected: str, current: Candidate) -> None:
+        value = json.dumps({"version": 2, "current": asdict(current)})
         with work.open_db(self.config, self.workspace, write=True) as db:
             if expected:
                 changed = db.execute(
@@ -189,31 +180,44 @@ class Store:
                 )
             if changed.rowcount != 1:
                 raise HarnessError("candidate_changed")
-        return value
 
     def refs(self, record: Candidate, action: str) -> None:
-        """One atomic Git transaction per repository. Never delete an unexpected ref."""
-        prefix = f"refs/harness/candidates/{radar.workspace_id(self.workspace)}/{record.generation}/"
+        """Only retire well-formed refs of this workspace, with their expected OIDs."""
+        namespace = f"refs/harness/candidates/{radar.workspace_id(self.workspace)}/"
+        prefix = namespace + record.generation + "/"
         for key, repo in self.repos.items():
-            wanted = {prefix + value: value for value in record.roots(key)}
-            listed = parity.read(
-                repo,
-                "for-each-ref",
-                "--format=%(refname) %(objectname) %(symref)",
-                prefix,
+            if key not in record.base:
+                if action != "prune" or not (repo / ".git" / namespace).is_dir():
+                    continue
+            wanted = (
+                {prefix + value: value for value in record.roots(key)}
+                if key in record.base
+                else {}
             )
-            present: dict[str, str] = {}
-            for row in listed.decode("ascii").splitlines():
-                ref, value, sym = row.split(" ", 2)
-                if sym or wanted.get(ref) != value:
-                    raise HarnessError("candidate_ref_changed")
-                present[ref] = value
-            if action == "check":
-                if wanted != present:
+            edits: list[str] = []
+            if action == "create":
+                edits = [f"create {ref} {value}\n" for ref, value in wanted.items()]
+            else:
+                listed = parity.read(
+                    repo,
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname) %(symref)",
+                    namespace if action == "prune" else prefix,
+                )
+                for row in listed.decode("ascii").splitlines():
+                    ref, value, sym = row.split(" ", 2)
+                    if sym or not re.fullmatch(
+                        namespace + "[0-9a-f]{32}/" + oid(value), ref
+                    ):
+                        raise HarnessError("candidate_ref_changed")
+                    if ref.startswith(prefix):
+                        if wanted.pop(ref, None) != value:
+                            raise HarnessError("candidate_ref_changed")
+                    else:
+                        edits.append(f"delete {ref} {value}\n")
+                if wanted:
                     raise HarnessError("candidate_ref_missing")
-                continue
-            targets = wanted if action == "create" else present
-            if targets:
+            if edits:
                 parity.read(
                     repo,
                     "-c",
@@ -221,23 +225,15 @@ class Store:
                     "update-ref",
                     "--no-deref",
                     "--stdin",
-                    data="".join(
-                        f"{action} {name} {value}\n" for name, value in targets.items()
-                    ).encode("ascii"),
+                    data="".join(edits).encode("ascii"),
                 )
 
-    def recover(
-        self, expected: str, current: Candidate | None, discard: Candidate
-    ) -> str:
-        self.refs(discard, "delete")
-        return self.save(expected, current, None)
-
-    def swap(self, expected: str, current: Candidate | None, new: Candidate) -> None:
-        # A crash on either side of the pointer swap leaves the inactive generation
-        # named in the same row. The next writer drops just those refs, even if a
-        # previous process died between two sibling repositories.
-        intent = self.save(expected, current, new)
-        self.refs(new, "create")
-        saved = self.save(intent, new, current)
-        if current:
-            self.recover(saved, new, current)
+    def swap(self, expected: str, new: Candidate) -> None:
+        # The row alone selects the live generation. A killed writer can leave
+        # only inactive refs which the next refresh prunes on either side of save.
+        with self.writing():
+            if self.read()[0] != expected:
+                raise HarnessError("candidate_changed")
+            self.refs(new, "create")
+            self.save(expected, new)
+            self.refs(new, "prune")

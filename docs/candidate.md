@@ -14,8 +14,9 @@ generation and a separate **Release** commit. A held unit stays in Build on.
 Run `harness candidate preview tax --source HEAD` to try your committed tip.
 Uncommitted edits stay outside the preview. It uses disposable Git objects.
 The preview IDs can disappear immediately. Use status for a retained tip.
-A conflict names the files and contributing units. Resolve it on your branch,
-commit and retry. There is no conflict editor in the candidate record.
+A conflict names the files and the first place on the line where it occurs,
+including the published base. Resolve it on your branch, commit and retry.
+Rebase onto Build on when the line moves. Acceptance refuses merge commits. There is no conflict editor in the candidate record.
 
 ## For the lead
 
@@ -38,15 +39,21 @@ harness candidate withdraw mapping
   command with `--again` and `--expect GENERATION`. The replacement keeps the
   unit's place and its hold. A source may be a branch, ref or commit ID. A
   source that needs migration re-chaining requires `--rechain-migrations`.
-* A hold excludes the unit from release. Include lifts it. Withdraw removes
-  any position from both lines. Each rebuild starts from the original parent
-  of the first commit that belongs to a unit. A later branch cannot import its
-  withdrawn parent simply because its author built on that parent.
+* Acceptance lists the commits taken in. Each belongs to the earliest unit in
+  the accepted order that supplies it, also after a fix round. If a change
+  arrives on the published line under a different ID, status says when the
+  member adds nothing. Withdraw it after checking the published result.
+* A hold keeps the unit on Build on and excludes it from Release. Units that
+  cannot replay without it get a “needs” hold. Include retries them and keeps
+  any independent hold. Withdrawal removes only the named member. A dependent
+  that cannot replay stays listed with its sources pinned, off both lines.
+  Refresh retries it against the current base. A corrected hand-in can also
+  free it. Holds apply across every repository of the unit.
 * Every command accepts `--workspace DIR` and `--json`. In a folder of
   sibling repositories, name each participating source explicitly. For
   example, `harness candidate accept tax --owner writer-a --source api=tax --source web=tax`.
-  Unchanged siblings keep their pinned commits. One conflict stops the update
-  for the whole workspace.
+  Only participating repositories are checked. An empty group asks no remote.
+  One conflict in a new source stops acceptance for the whole workspace.
 * Use the exact release IDs as the heads for the full check and subsequent
   authorized push. Where Build on and Release differ, a pass on Build on
   cannot approve Release. Never replay a checked result to publish it.
@@ -66,14 +73,13 @@ newer record. An unsuccessful edit leaves the previous membership in effect.
 Check status before relying on a hold.
 
 The canonical workspace work database owns one candidate row. Private refs
-under `refs/harness/candidates/` retain its objects. A writer records the next
-generation there before creating its refs. After the pointer switches, it
-retires the preceding generation. If interrupted, the next modifying command
-reconciles the inactive refs against their expected IDs. Run refresh if
-status reports an interrupted update. A live lock names its holder. Retry
-after release or expiry. A mismatched ref or unreadable record needs
-inspection and is never silently replaced. Never delete a writer's branch
-or worktree to repair a candidate.
+under `refs/harness/candidates/` retain its objects. The writer creates the
+new refs, switches the row conditionally and retires other generations. The
+lock ends with the process. After interruption, status reads the last valid
+row and refresh removes inactive refs by expected ID. A mismatched ref or
+unreadable record requires inspection. Never delete a writer's branch or
+worktree to repair a candidate.
+
 ## Attach the results of a trial
 
 A check request records the intended commits. It never pushes, opens a pull

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import shlex
-from collections.abc import Callable, Generator, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import Generator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from secrets import token_hex
@@ -46,6 +46,7 @@ def _published(
     lines: dict[str, str] = {}
     bases: dict[str, str] = {}
     for key, repo in repos.items():
+        parity.checked_checkout(repo)
         refs, upstreams = parity.ref_inventory(repo)
         branch = parity.read(repo, "symbolic-ref", "-q", "HEAD", missing=True)
         line, _ = parity.resolve_line(
@@ -108,6 +109,7 @@ def _resolve(repos: dict[str, Path], sources: Sequence[str]) -> dict[str, str]:
             raise work.LocalRefusal(
                 "candidate_source", "Name each repository once with --source REPO=REF."
             )
+        parity.checked_checkout(repos[name])
         tip = (
             receipts.git_commit_by_id if OID.fullmatch(ref) else receipts.git_commit_id
         )(repos[name], ref)
@@ -119,32 +121,98 @@ def _resolve(repos: dict[str, Path], sources: Sequence[str]) -> dict[str, str]:
     return resolved
 
 
+def _conflict(
+    repo: Path,
+    key: str,
+    member: Member,
+    previous: list[Member],
+    published: str,
+    plan: land.Incoming,
+    *,
+    release: bool,
+) -> Clash:
+    """Compare the clashing change against every prefix in a single Git call."""
+    line = [(f"base {published[:12]}", published)]
+    for m in previous:
+        if key in m.sources:
+            s = m.sources[key]
+            tip = s.testing
+            if tip != line[-1][1]:
+                line.append((m.unit, tip))
+    commit = plan.clashing or plan.source
+    data = "".join(f"{plan.base} -- {tip} {commit}\n" for _, tip in line)
+    raw = parity.read(
+        repo,
+        "merge-tree",
+        "--stdin",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        data=data.encode("ascii"),
+    )
+    try:
+        replies = merge_preview.parse_previews(raw, len(line))
+    except ValueError:
+        raise HarnessError("land_merge_unreadable") from None
+    if release:
+        # The test line accepts this source. Which omitted change made
+        # the conflict disappear? Another unrelated hold is not the reason.
+        held = {m.unit for m in previous if m.hold or m.needs}
+        for index in range(len(line) - 1, 0, -1):
+            name = line[index][0]
+            if name in held and replies[index - 1].conflicts and replies[index].tree:
+                return Clash(key, [name, member.unit], plan)
+        return Clash(
+            key,
+            [
+                next(
+                    m.unit
+                    for m in reversed(previous)
+                    if m.unit in held and key in m.sources
+                ),
+                member.unit,
+            ],
+            plan,
+        )
+    for (name, _), reply in zip(line, replies, strict=True):
+        if reply.conflicts:
+            return Clash(
+                key, [name, member.unit], replace(plan, conflicts=list(reply.conflicts))
+            )
+    raise HarnessError("land_merge_unreadable")
+
+
 def _piece(
     repo: Path,
     key: str,
     target: str,
     member: Member,
+    source: Source,
     previous: list[Member],
+    published: str,
     *,
     release: bool,
-    base: str,
 ) -> Source:
-    source = member.sources[key]
     try:
-        comes = land.plan(repo, target, source.tip, base=base)
+        comes = land.plan(repo, target, source.tip, base=source.parent)
     except land.Refused as exc:
+        if exc.code == "invalid_base":
+            raise work.LocalRefusal(
+                exc.code,
+                f"{member.unit} no longer follows its pinned parent in {key}. Run `git rebase {target}` on the writer's branch and hand in again.",
+            ) from None
         raise work.LocalRefusal(
             exc.code, f"{key} · {member.unit} · {exc.said}"
         ) from None
+    if not comes.linear:
+        raise work.LocalRefusal(
+            "candidate_not_linear",
+            f"{member.unit} has a merge commit in {key}. In the writer's checkout run "
+            f"`git rebase {target}` to use the Build on commit and hand in again.",
+        )
     if comes.conflicts or comes.clashing:
-        owners = [
-            m.unit
-            for m in previous
-            if key in m.sources
-            and not (release and m.hold)
-            and set(comes.conflicts).intersection(m.sources[key].files)
-        ]
-        raise Clash(key, [*(owners or [f"base {target[:12]}"]), member.unit], comes)
+        raise _conflict(repo, key, member, previous, published, comes, release=release)
     if comes.error:
         raise HarnessError("candidate_merge_failed")
     if comes.migrations["rechain_needed"] and not member.rechain:
@@ -152,22 +220,18 @@ def _piece(
             "candidate_rechain_required",
             f"{key} · {member.unit} needs --rechain-migrations or a corrected source.",
         )
-    if not comes.fresh:
-        if not source.commits:
-            raise work.LocalRefusal(
-                "candidate_no_change", f"No new commits for {member.unit} in {key}."
-            )
-        tip = target
-    else:
-        tip, _ = land.prepare(repo, comes)
+    if not comes.fresh and not source.commits and source.parent != source.tip:
+        raise work.LocalRefusal(
+            "candidate_no_change", f"No new commits for {member.unit} in {key}."
+        )
+    tip = land.prepare(repo, comes)[0] if comes.fresh else target
     if release:
         return replace(source, release=tip)
-    # Already-applied leading commits belong to the prefix, not to this unit.
     commits = [c for c, _ in comes.commits]
     if not source.commits and comes.base in commits:
         commits = commits[commits.index(comes.base) + 1 :]
     return Source(
-        base if source.commits else comes.base,
+        source.parent if source.commits or source.parent == source.tip else comes.base,
         source.tip,
         source.commits or commits,
         comes.files,
@@ -176,8 +240,36 @@ def _piece(
     )
 
 
-def _assemble(repos: dict[str, Path], old: Candidate, proposed: Candidate) -> Candidate:
-    """Reuse a prefix only while the actual input and target IDs still match."""
+def _owned(source: Source, owners: dict[str, str]) -> Source:
+    """Only the earliest unit in acceptance order can own a shared prefix."""
+    if not source.commits and source.tip in owners and not source.testing:
+        raise work.LocalRefusal(
+            "candidate_no_change", f"These commits came in with {owners[source.tip]}."
+        )
+    index = 0
+    while index < len(source.commits) and source.commits[index] in owners:
+        index += 1
+    if index:
+        return replace(
+            source, parent=source.commits[index - 1], commits=source.commits[index:]
+        )
+    return source
+
+
+def _dependency(exc: HarnessError) -> bool:
+    # Only a replay refusal can imply a dependency. Missing objects, timeouts
+    # and failed Git calls must stop the write.
+    return isinstance(exc, Clash) or exc.code in {
+        "candidate_rechain_required",
+        "land_non_linear_migrations",
+        "invalid_base",
+    }
+
+
+def _assemble(
+    repos: dict[str, Path], old: Candidate, proposed: Candidate, withdrawn: str = ""
+) -> Candidate:
+    """Keep the original IDs of unchanged prefixes. Move a whole unit or none of it."""
     testing, release = proposed.base.copy(), proposed.base.copy()
     prior_test, prior_release = old.base.copy(), old.base.copy()
     known: dict[tuple[str, str], tuple[Source, str, str]] = {}
@@ -186,41 +278,103 @@ def _assemble(repos: dict[str, Path], old: Candidate, proposed: Candidate) -> Ca
             known[m.unit, key] = (s, prior_test[key], prior_release[key])
             prior_test[key], prior_release[key] = s.testing, s.release
     built: list[Member] = []
+    owners: dict[str, dict[str, str]] = {k: {} for k in repos}
     for member in proposed.members:
         prepared: dict[str, Source] = {}
-        for key, source in member.sources.items():
-            repo = repos[key]
-            before, onto, out = known.get((member.unit, key), (source, "", ""))
-            same = source == before and bool(source.parent)
-            if not same or onto != testing[key]:
-                source = _piece(
-                    repo,
-                    key,
-                    testing[key],
-                    member,
-                    built,
-                    release=False,
-                    base=source.parent,
-                )
-            if member.hold:
-                source = replace(source, release=release[key])
-            elif testing[key] == release[key]:
-                source = replace(source, release=source.testing)
-            elif not same or out != release[key] or before.release == out:
-                source = _piece(
-                    repo,
-                    key,
-                    release[key],
-                    replace(member, sources={key: source}),
-                    built,
-                    release=True,
-                    base=source.parent,
-                )
-            else:
-                source = replace(source, release=before.release)
+        needs = ""
+        blocked = False
+        for key, original in member.sources.items():
+            source = _owned(original, owners[key])
+            before, onto, _ = known.get((member.unit, key), (source, "", ""))
+            if source != before or testing[key] != onto or member.blocked:
+                try:
+                    source = _piece(
+                        repos[key],
+                        key,
+                        testing[key],
+                        member,
+                        source,
+                        built,
+                        proposed.base[key],
+                        release=False,
+                    )
+                except HarnessError as exc:
+                    if (
+                        not _dependency(exc)
+                        or not (withdrawn or member.blocked)
+                        or not original.testing
+                    ):
+                        raise
+                    needs = member.needs if member.blocked else withdrawn
+                    blocked = True
+                    break
+            prepared[key] = _owned(source, owners[key])
+
+        if blocked:
+            prepared = {
+                key: replace(_owned(s, owners[key]), testing=testing[key])
+                for key, s in member.sources.items()
+            }
+        elif not member.hold:
+            for key, source in prepared.items():
+                before, _, out = known.get((member.unit, key), (source, "", ""))
+                if testing[key] == release[key]:
+                    source = replace(source, release=source.testing)
+                elif (
+                    out == release[key]
+                    and before.release != out
+                    and before.tip == source.tip
+                    and before.parent == source.parent
+                ):
+                    source = replace(source, release=before.release)
+                else:
+                    try:
+                        source = _piece(
+                            repos[key],
+                            key,
+                            release[key],
+                            member,
+                            source,
+                            built,
+                            proposed.base[key],
+                            release=True,
+                        )
+                    except HarnessError as exc:
+                        if not _dependency(exc):
+                            raise
+                        if isinstance(exc, Clash):
+                            needs = exc.report["units"][0]
+                        else:
+                            needs = next(
+                                (
+                                    m.unit
+                                    for m in reversed(built)
+                                    if (m.hold or m.needs) and key in m.sources
+                                ),
+                                "",
+                            )
+                            if not needs:
+                                raise
+                        break
+                prepared[key] = source
+
+        empty = not blocked and all(
+            s.testing == testing[k] for k, s in prepared.items()
+        )
+        for key, source in prepared.items():
+            if needs or member.hold:
+                source = prepared[key] = replace(source, release=release[key])
             testing[key], release[key] = source.testing, source.release
-            prepared[key] = source
-        built.append(replace(member, sources=prepared))
+            owners[key].update(dict.fromkeys(source.commits, member.unit))
+        built.append(
+            replace(
+                member,
+                sources=prepared,
+                needs=needs,
+                blocked=blocked,
+                adds_nothing=empty,
+            )
+        )
     return replace(proposed, members=built)
 
 
@@ -236,7 +390,7 @@ def _remaining(
         commits = {
             m.sources[key].release
             for m in old.members
-            if key in m.sources and not m.hold
+            if key in m.sources and not (m.hold or m.needs or m.adds_nothing)
         }
         reached[key] = parity.reached(repo, bases[key], commits | {old.base[key]})
         if lines[key] != old.lines[key] or old.base[key] not in reached[key]:
@@ -244,7 +398,10 @@ def _remaining(
     return [
         m
         for m in old.members
-        if m.hold or any(s.release not in reached[key] for key, s in m.sources.items())
+        if m.hold
+        or m.needs
+        or m.adds_nothing
+        or any(s.release not in reached[key] for key, s in m.sources.items())
     ]
 
 
@@ -302,7 +459,14 @@ def _members(
                     present = parity.reached(repos[key], item.tip, {previous.parent})
                     if previous.parent in present:
                         sources[key] = replace(item, parent=previous.parent)
-            members[pos] = replace(found, owner=named, sources=sources, rechain=rechain)
+            members[pos] = replace(
+                found,
+                owner=named,
+                sources=sources,
+                rechain=rechain,
+                needs="",
+                blocked=False,
+            )
         else:
             members.append(Member(unit, named, sources, rechain=rechain))
     elif action != "refresh":
@@ -320,6 +484,14 @@ def _members(
 
 
 def _answer(record: Candidate, *, preview: bool = False) -> Row:
+    units = {m.unit for m in record.members}
+
+    def reason(m: Member) -> str:
+        if not m.needs:
+            return m.hold
+        suffix = "" if m.needs in units else ", which was withdrawn"
+        return m.hold or f"needs {m.needs}{suffix}"
+
     return {
         "ok": True,
         "generation": record.generation,
@@ -333,7 +505,10 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
             {
                 "unit": m.unit,
                 "owner": m.owner,
-                "hold": m.hold,
+                "hold": reason(m),
+                "needs": m.needs,
+                "blocked": m.blocked,
+                "adds_nothing": m.adds_nothing,
                 "held_by": m.held_by,
                 "rechain": m.rechain,
                 "sources": {
@@ -349,8 +524,8 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
 def locate(
     config: paths.HarnessPaths, workspace: Path
 ) -> tuple[Store, dict[str, Path]]:
-    here = parity.checked_workspace(workspace)
-    ws = parity.checked_workspace(radar.canonical_workspace(here))
+    here = parity.checked_workspace(workspace, children=False)
+    ws = parity.checked_workspace(radar.canonical_workspace(here), children=False)
     workspace_policy.validate(ws)
     roots = parity.members(ws)
     repos = {receipts.canonical_repo_key(repo, ws): repo for repo in roots}
@@ -386,80 +561,102 @@ def run(
     again: bool = False,
     rechain: bool = False,
     expected: str = "",
-    before_replace: Callable[[str], None] | None = None,
 ) -> Row:
     store, local = locate(config, workspace)
-    ws, repos = store.workspace, store.repos
+    ws = store.workspace
     writing = action not in ("status", "preview", "check")
-    with store.writing(actor) if writing else nullcontext():
-        raw, current, discard = store.read()
-        if discard:
-            if not writing:
-                raise work.LocalRefusal(
-                    "candidate_interrupted",
-                    "Run harness candidate refresh to reconcile interrupted ref updates.",
-                )
-            raw = store.recover(raw, current, discard)
-        lines, bases = _published(ws, repos)
-        old = current or Candidate("", lines, bases, [])
-        if current:
-            store.refs(current, "check")
-        if expected and expected != old.generation:
-            raise HarnessError("candidate_changed")
-        moved = lines != old.lines or bases != old.base
-        if (
-            moved
-            and action != "refresh"
-            and (not expected or action in ("status", "check"))
-        ):
-            raise work.LocalRefusal(
-                "candidate_base_moved",
-                "The published line moved. Run harness candidate refresh. "
-                f"If it conflicts, correct the source and retry with --expect {old.generation}.",
-            )
+    raw, current = store.read()
+    tips = _resolve(local, sources)
+    existing = current.members if current else []
+    enrolled = {key for m in existing for key in m.sources}
+    single = len(store.repos) == 1 and ws in store.repos.values()
+    keys = set(store.repos) if single else enrolled | tips.keys()
+    if not keys <= store.repos.keys():
+        raise HarnessError("candidate_repositories_changed")
+    repos = {k: store.repos[k] for k in sorted(keys)}
+    lines, bases = _published(ws, repos)
+    old = current or Candidate("", lines, bases, [])
+    if current:
+        store.refs(current, "check")
+    if expected and expected != old.generation:
+        raise HarnessError("candidate_changed")
+    moved = any(lines[k] != old.lines[k] or bases[k] != old.base[k] for k in enrolled)
+    if (
+        moved
+        and action != "refresh"
+        and (not expected or action in ("status", "check"))
+    ):
+        raise work.LocalRefusal(
+            "candidate_base_moved",
+            "The published line moved. Run harness candidate refresh. "
+            f"If it conflicts, correct the source and retry with --expect {old.generation}.",
+        )
+    if action in ("status", "check"):
+        visible = replace(old, lines=lines, base=bases)
+        answer = _answer(visible)
         if action == "check":
-            return candidate_results.begin(store, _answer(old), unit)
-        if action == "status":
-            answer = _answer(old)
-            if checks := candidate_results.status(store, answer):
+            if not bases:
+                raise work.LocalRefusal(
+                    "candidate_empty",
+                    "Accept a source before requesting a sibling check.",
+                )
+            return candidate_results.begin(store, answer, unit)
+        if checks := candidate_results.status(store, answer):
+            if store.read()[0] != raw:
+                raise HarnessError("candidate_changed")
+            answer["checks"] = checks
+            for label, results in checks.items():
+                answer[label + "_state"] = candidate_results.overall(
+                    results, answer[label]
+                )
+        return answer
+
+    if moved:
+        existing = _remaining({k: repos[k] for k in enrolled}, old, lines, bases)
+    members = _members(
+        repos,
+        replace(old, members=existing),
+        action,
+        unit,
+        owner,
+        tips,
+        reason,
+        again,
+        rechain,
+        actor,
+    )
+    active = set(repos) if single else {k for m in members for k in m.sources}
+    proposed = Candidate(
+        token_hex(16),
+        {k: lines[k] for k in sorted(active)},
+        {k: bases[k] for k in sorted(active)},
+        members,
+    )
+    if (
+        members == old.members
+        and proposed.base == old.base
+        and not (action == "refresh" and any(m.needs for m in members))
+    ):
+        if writing:
+            with store.writing():
                 if store.read()[0] != raw:
                     raise HarnessError("candidate_changed")
-                answer["checks"] = checks
-                for label, results in checks.items():
-                    answer[label + "_state"] = candidate_results.overall(
-                        results, answer[label]
-                    )
-            return answer
-        # A writer must be able to fix a conflict caused by the new base. Require
-        # the previous generation explicitly before combining a change and refresh.
-        active = (
-            replace(old, members=_remaining(repos, old, lines, bases)) if moved else old
+                store.refs(old, "prune")
+        return _answer(old, preview=not writing)
+    with ExitStack() as stack:
+        targets: dict[str, Path] = {}
+        for key in proposed.base:
+            repo = repos[key]
+            if merge_preview.GitControls(repo).external_driver:
+                raise HarnessError("candidate_external_merge_driver")
+            targets[key] = repo if writing else stack.enter_context(_preview(repo))
+        prepared = _assemble(
+            targets, old, proposed, unit if action == "withdraw" else ""
         )
-        tips = _resolve(local, sources)
-        members = _members(
-            repos, active, action, unit, owner, tips, reason, again, rechain, actor
-        )
-        if members == old.members and bases == old.base:
-            return _answer(old, preview=not writing)
-        proposed = Candidate(token_hex(16), lines, bases, members)
-        with ExitStack() as stack:
-            targets: dict[str, Path] = {}
-            for key, repo in repos.items():
-                controls = merge_preview.GitControls(repo)
-                if controls.external_driver:
-                    raise HarnessError("candidate_external_merge_driver")
-                targets[key] = repo if writing else stack.enter_context(_preview(repo))
-            prepared = _assemble(targets, old, proposed)
-        if again and before_replace:
-            prior = next(m for m in old.members if m.unit == unit)
-            prior_tips = {k: s.tip for k, s in prior.sources.items()}
-            before_replace(
-                f"Replacing {unit} · {prior.owner} {prior_tips} → {owner} {tips}"
-            )
-        if _published(ws, repos) != (lines, bases) or _resolve(local, sources) != tips:
-            raise HarnessError("candidate_inputs_changed")
-        if writing:
-            store.swap(raw, current, prepared)
-        elif store.read()[0] != raw:
-            raise HarnessError("candidate_changed")
-        return _answer(prepared, preview=not writing)
+    if _published(ws, repos) != (lines, bases) or _resolve(local, sources) != tips:
+        raise HarnessError("candidate_inputs_changed")
+    if writing:
+        store.swap(raw, prepared)
+    elif store.read()[0] != raw:
+        raise HarnessError("candidate_changed")
+    return _answer(prepared, preview=not writing)

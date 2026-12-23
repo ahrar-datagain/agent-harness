@@ -4,7 +4,6 @@ import argparse
 import json
 import sqlite3
 import subprocess
-import sys
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -100,8 +99,18 @@ def _render(result: dict[str, Any]) -> str:
         lines.append(f"  {label} {result['testing'][key]}")
         lines.append(f"  Release  {result['release'][key]}")
     for m in result["members"]:
-        status = f"held by {m['held_by']} · {m['hold']}" if m["hold"] else "included"
+        status = "included"
+        if m["hold"]:
+            by = f" by {m['held_by']}" if m["held_by"] else ""
+            status = f"held{by} · {m['hold']}"
+        if m["adds_nothing"]:
+            status = (
+                f"adds nothing · withdraw with harness candidate withdraw {m['unit']}"
+            )
         lines.append(f"{m['unit']} · {m['owner']} · {status}")
+        if result.get("accepted") == m["unit"]:
+            for name, source in m["sources"].items():
+                lines.append(f"  {name} · " + " ".join(source["commits"]))
     for label, group in checks.items():
         if label == "testing" and result["release"] == result["testing"]:
             continue
@@ -112,7 +121,7 @@ def _render(result: dict[str, Any]) -> str:
 
 
 def _workspace(config: paths.HarnessPaths) -> Path:
-    """A host can store many independent linked checkouts in the same folder."""
+    """Without team enrollment the shared resolver groups neighbouring host worktrees."""
     here = Path.cwd()
     root = next((p for p in (here, *here.parents) if (p / ".git").exists()), None)
     if root is not None:
@@ -124,6 +133,27 @@ def _workspace(config: paths.HarnessPaths) -> Path:
         ).is_file():
             return root
     return radar.resolve_workspace(config=config)
+
+
+def _remedy(code: str) -> str:
+    if code.startswith("candidate_github"):
+        return "GitHub could not confirm the checks. Retry the run and attempt."
+    reasons = {
+        "candidate_unknown_unit": "That unit is not on the line.",
+        "candidate_changed": "Another writer changed this candidate.",
+        "candidate_inputs_changed": "The source or published line moved during preparation.",
+        "candidate_invalid_action": "Supply a non-empty reason for a hold.",
+        "candidate_repository_ambiguous": "Name the workspace with --workspace.",
+        "candidate_repositories_changed": "A repository used by this candidate is missing.",
+        "candidate_corrupt": "The stored candidate cannot be read. Inspect its work database.",
+        "candidate_version_unknown": "Use the harness version that wrote the candidate.",
+        "candidate_base_rewritten": "The published line was rewritten. Inspect its history.",
+        "land_non_linear_migrations": "Resolve the competing migration heads on the writer's branch.",
+    }
+    return (
+        reasons.get(code, "Could not verify the candidate inputs.")
+        + " Run harness candidate status before retrying."
+    )
 
 
 def run(argv: Sequence[str]) -> int:
@@ -210,15 +240,16 @@ def run(argv: Sequence[str]) -> int:
                     again=getattr(opts, "again", False),
                     rechain=getattr(opts, "rechain_migrations", False),
                     expected=getattr(opts, "expect", None) or "",
-                    before_replace=lambda message: print(
-                        message, file=sys.stderr, flush=True
-                    ),
                 )
+                if opts.action == "accept" and not opts.json:
+                    result["accepted"] = opts.unit
     except HarnessError as exc:
         result = {
             "ok": False,
             "code": exc.code,
-            "message": exc.said if isinstance(exc, work.LocalRefusal) else exc.code,
+            "message": exc.said
+            if isinstance(exc, work.LocalRefusal)
+            else _remedy(exc.code),
         }
         if isinstance(exc, candidate.Clash):
             result.update(exc.report)

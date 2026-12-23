@@ -619,6 +619,18 @@ def test_one_green_sibling_cannot_approve_the_vector(
             ],
             ["remote", "add", "origin", str(folder)],
             ["update-ref", "refs/remotes/origin/main", "HEAD"],
+            ["switch", "-qc", "unit"],
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "unit",
+                "--allow-empty",
+            ],
+            ["switch", "-q", "main"],
         ):
             subprocess.run(
                 ["git", "-C", str(folder), *args],
@@ -626,6 +638,18 @@ def test_one_green_sibling_cannot_approve_the_vector(
                 check=True,
                 timeout=10,
             )
+    ask(
+        group,
+        capsys,
+        "accept",
+        "both",
+        "--owner",
+        "writer",
+        "--source",
+        "api=unit",
+        "--source",
+        "web=unit",
+    )
     req = ask(group, capsys, "check", "release")
     trial = GitHub(req["tips"]["api"])
 
