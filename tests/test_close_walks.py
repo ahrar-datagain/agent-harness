@@ -66,8 +66,8 @@ class Day:
         # What was there when the item was started: the commits, and how many marks.
         self.starts: list[str] = []
         self.before = 0
-        # What was published by then, and again by each time it was opened again.
-        self.then = ""
+        # What was published by then. Once it was opened again, what was then and there.
+        self.then: list[str] = []
         # Where the harness was told of the item: folder and branch.
         self.known: set[tuple[Path, str]] = set()
         # The last hand-in: where from, its commit where nothing was uncommitted, and what
@@ -286,7 +286,7 @@ class Day:
             return False
         self._begin(folder := self.folders[name])
         self.starts = [self.head(folder), self.head(self.root)]
-        self.before, self.then = self.marks, self.line
+        self.before, self.then = self.marks, [self.line]
         return True
 
     def _begin(self, folder: Path) -> None:
@@ -303,8 +303,9 @@ class Day:
         if self.closed:
             # What was said of it before is of a time that is over.
             self.closed, self.handed, self.meant = False, None, ""
-            # Without a start there is nothing to compare with, and that stays so.
-            self.then = self.line if self.starts else ""
+            self.then = [self.head(folder), self.head(self.root)]
+            # Nobody wrote down where 6731eaba started it. Then the line says nothing either.
+            self.then += [self.line] if self.starts else []
 
     def again(self, name: str, by: str = "") -> bool:
         """Somebody goes on with it, and opens it again where it is closed."""
@@ -327,7 +328,7 @@ class Day:
                     "UPDATE work_events SET meta_json=json_remove(meta_json, '$.opened_again')"
                 )
                 db.execute(
-                    "UPDATE work_events SET meta_json=json_remove(meta_json, '$.lines')"
+                    "UPDATE work_events SET meta_json=json_remove(meta_json, '$.lines', '$.heads')"
                     " WHERE id=(SELECT max(id) FROM work_events WHERE kind='start')"
                 )
         return True
@@ -380,7 +381,7 @@ class Day:
         with radar.open_db(self.config, self.root, write=True) as db:
             db.execute("DROP TABLE IF EXISTS landed")
         self.starts, self.handed, self.meant, self.became = [], None, "", {}
-        self.then = ""
+        self.then = []
         return True
 
     def submit(self, name: str) -> bool:
@@ -514,7 +515,7 @@ class Day:
 
     def _untouched(self, commit: str) -> bool:
         """Whether this commit has the item's file as it was when the item was started."""
-        there = [*self.starts, *filter(None, [self.then])]
+        there = [*self.starts, *self.then]
         own, *before = map(self._own, self.slots(commit, *there))
         return own in before or any(self.has(start, commit) for start in there)
 

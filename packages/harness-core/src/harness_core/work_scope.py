@@ -57,13 +57,15 @@ class Said(NamedTuple):
     is given none, and asks what was asked then.
     `again` says that the item was closed before. So what landed for it can be of that time,
     and so can the commits in its binding where an older version opened it again (`older`):
-    that one left them there.
+    that one left them there. `there` has the commits that were checked out when it was
+    opened again, by repository. What they have is not the work of this round.
     """
 
     handed_in: Mapping[str, str] = {}
     named: Mapping[str, str] = {}
     again: bool = False
     older: bool = False
+    there: Mapping[str, Sequence[str]] = {}
 
 
 NOTHING_SAID = Said()
@@ -652,14 +654,17 @@ class _Comparisons:
         targets: set[str],
         tips: set[str],
         starts: Sequence[str],
+        there: Sequence[str],
     ) -> None:
         self.repo, self.files = repo, files
         self.trees: dict[str, str] = {}
-        asked = {*tips, *targets, *starts} - {""}
+        asked = {*tips, *targets, *starts, *there} - {""}
         parity.reached(repo, next(iter(targets)), asked, trees=self.trees)
         if not targets <= self.trees.keys():
             raise HarnessError("parity_scan_failed")
         self.starts = [start for start in starts if start in self.trees]
+        # Work of an earlier round that nobody published still counts since the start.
+        self.there = [*self.starts, *(c for c in there if c in self.trees)]
         self.history = _History(repo, set(self.trees))
         self.bases: dict[tuple[str, str, bool], tuple[str, ...]] = {}
         begun = self.history.bases(self.starts)
@@ -732,10 +737,13 @@ class _Comparisons:
         return not any(_matches(self.files, name) for name in names)
 
     def before_the_work(self, commit: str) -> bool:
-        """Whether it has the item's files as they were at the start, or is older."""
+        """Whether it has the item's files as they were at the start, or is older.
+
+        For an item that was opened again, also as they were then.
+        """
         return any(
             self.history.holds(start, commit) or self.same(start, commit)
-            for start in self.starts
+            for start in dict.fromkeys(self.there)
         )
 
 
@@ -745,6 +753,7 @@ def check_submission(
     item: Mapping[str, Any],
     flags: Sequence[str],
     starts: StartHeads,
+    said: Said,
 ) -> Scope:
     """Check the offering folders. Keep their branches for comparison after land-check."""
     checked: Scope = {}
@@ -789,7 +798,8 @@ def check_submission(
             set(part.paths),
             {offer.commit, line},
             {pin, *(p.commit for p in places)},
-            starts.get(key, []),
+            starts.get(key, ()),
+            said.there.get(key, ()),
         )
         # Its own folder and branch can replace it: that is what an amended fix does.
         if (
@@ -902,6 +912,7 @@ def _member_issues(
     *,
     fixed: str,
     starts: Sequence[str],
+    there: Sequence[str],
     selected: str,
     named: bool,
     saved_tree: str | None,
@@ -975,6 +986,7 @@ def _member_issues(
         {judged, target},
         {judged, fixed, *(p.commit for p in places if p.commit.strip("0"))},
         starts,
+        there,
     )
     if named and saved_tree == checks.trees[judged] and fixed not in checks.trees:
         # This is what was handed in, and Git has that commit no more.
@@ -1398,6 +1410,7 @@ def close_projection(
                 named=name in named,
                 fixed=fixed.get(name, ""),
                 starts=(starts or {}).get(name, ()),
+                there=said.there.get(name, ()),
                 elsewhere=elsewhere,
                 saved_tree=said.handed_in.get(name),
                 can_publish=can_publish and repo["line_source"] != "approved",
