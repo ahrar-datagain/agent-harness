@@ -409,6 +409,8 @@ def nested(root: Path) -> tuple[Path, Path]:
     comp = below(root, "new submodule")
     git(comp, "submodule", "add", "-q", str(inner), "inner")
     git(comp, "commit", "-qm", "inner")
+    # Whoever checks it out anew has to find it.
+    git(root.parent / "source", "pull", "-q", "--ff-only", str(comp), "HEAD")
     git(root, "commit", "-qm", "next", "comp")
     return comp, comp / "inner"
 
@@ -550,6 +552,153 @@ def test_a_close_sees_what_changed_in_a_submodule_for_the_item_and_no_more(
     git(root, "commit", "-qm", "next", "comp")
     # The root names it now, and its line does not.
     assert list(codes()) == ["parity_ahead"]
+
+
+def task_with_submodules(root: Path) -> Path:
+    """A linked checkout keeps its own stores for the submodules in it."""
+    task = root.parent / "task"
+    git(root, "worktree", "add", "-qb", "topic", str(task))
+    git(task, "submodule", "update", "-q", "--init", "--recursive")
+    for at in (task / "comp", task / "comp/inner"):
+        if at.exists():
+            git(at, "config", "user.email", "user@example.org")
+            git(at, "config", "user.name", "Writer")
+    return task
+
+
+def test_a_landing_brings_the_commit_of_a_submodule_and_waits_until_it_stands_there(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    comp = below(root, "new submodule")
+    old = git(comp, "rev-parse", "HEAD")
+    task = task_with_submodules(root)
+    new = commit(task / "comp", "a.py", "A = 2")
+    commit(task, "a.py", "A = 3")
+    git(task, "commit", "-qm", "next", "comp")
+    item = work.start_work(
+        cfg, root, ACTOR, title="Both", offline=True, raw_files=["a.py", "comp/a.py"]
+    )["item"]["id"]
+    refs = git(comp, "for-each-ref")
+    monkeypatch.chdir(root)
+
+    def types(status: int, *words: str) -> str:
+        capsys.readouterr()
+        typed = ["land", "topic", *words, "--workspace", str(root)]
+        assert harness_cli.main(typed) == status, capsys.readouterr()
+        return capsys.readouterr().out
+
+    def has() -> bool:
+        return not subprocess.run(
+            ["git", "-C", str(comp), "cat-file", "-e", new], timeout=20, check=False
+        ).returncode
+
+    alone = (
+        f"  [warning] Commit {new[:12]} of the submodule 'comp' is in"
+        f" '{task / 'comp'}' alone. The landing brings it into the root's checkout of"
+        " the submodule before the root moves.\n"
+    )
+    assert alone in types(0) and not has()
+    apply = ["--apply", "--keep", "--work", item]
+    first = types(3, *apply)
+    assert first.startswith("APPLIED") and alone in first and has()
+    # Objects came, and nothing else: no branch and no file.
+    assert git(comp, "rev-parse", "HEAD") == old and git(comp, "for-each-ref") == refs
+    # It asks no remote: nobody but this machine has the commit yet.
+    update = f"git -C {root} submodule update --no-fetch --recursive -- comp"
+    for _ in range(2):
+        # Its item is judged by what the root names. That does not stand there yet.
+        again = types(3, *apply)
+        assert again.startswith("ALREADY APPLIED") and f"Run `{update}`." in again
+        spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
+        assert spec["item"]["status"] == "in_progress"
+    subprocess.run(shlex.split(update), check=True, capture_output=True, timeout=20)
+    assert git(comp, "rev-parse", "HEAD") == new
+    assert types(0, *apply).startswith("ALREADY APPLIED")
+    spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
+    assert spec["item"]["status"] == "landed"
+
+
+@pytest.mark.parametrize("item", [False, True], ids=["no item", "an item"])
+def test_a_landing_that_cannot_bring_the_commit_of_a_submodule_does_not_begin(
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch, item: bool
+) -> None:
+    comp = below(root, "new submodule")
+    task = task_with_submodules(root)
+    new = commit(task / "comp", "a.py", "A = 2")
+    git(task, "commit", "-qm", "next", "comp")
+    head = git(root, "rev-parse", "HEAD")
+    run = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def fails(repo: Path, args: list[str], **more: Any) -> Any:
+        if args[0] == "fetch":
+            said = "error: unable to write file: No space left on device\n"
+            return subprocess.CompletedProcess(args, 128, "", said)
+        return run(repo, args, **more)
+
+    monkeypatch.setattr(land, "_run_git", fails)
+    files = ["a.py", "comp/a.py"]
+    wid = (
+        work.start_work(cfg, root, ACTOR, title="W", offline=True, raw_files=files)[
+            "item"
+        ]["id"]
+        if item
+        else ""
+    )
+    asked = land.land_branch(cfg, root, ACTOR, "topic", apply=True, work_id=wid)
+    assert (asked["verdict"], asked["applied"]) == ("BLOCKED", False), asked
+    way = f"git -C {comp} fetch {task / 'comp'} {new}"
+    assert asked["apply_error"] == (
+        f"Commit {new[:12]} of the submodule 'comp' is in '{task / 'comp'}' alone, and"
+        " Git could not bring it into the root's checkout of it: unable to write file:"
+        " No space left on device. Nothing was changed."
+        f" Run `{way}`, then the same landing again."
+    )
+    assert git(root, "rev-parse", "HEAD") == head
+    monkeypatch.undo()
+    subprocess.run(shlex.split(way), check=True, capture_output=True, timeout=20)
+    report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+    assert report["applied"] and not [w for w in report["warnings"] if new[:12] in w]
+
+
+@pytest.mark.parametrize("where", ["neither", "root does not use it", "one below"])
+def test_a_commit_of_a_submodule_that_the_landing_cannot_or_need_not_bring(
+    cfg: paths.HarnessPaths, root: Path, where: str
+) -> None:
+    comp, inner = nested(root)
+    task = task_with_submodules(root)
+    if where == "neither":
+        new = "1" * 40
+        git(task, "update-index", "--cacheinfo", f"160000,{new},comp")
+        git(task, "commit", "-qm", "next")
+    else:
+        new = commit(task / "comp/inner", "a.py", "A = 2")
+        git(task / "comp", "commit", "-qm", "next", "inner")
+        git(task, "commit", "-qm", "next", "comp")
+    if where == "root does not use it":
+        git(root, "submodule", "deinit", "-q", "-f", "comp")
+    report = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
+    assert report["applied"], report
+    said = [w for w in report["warnings"] if "of the submodule" in w]
+    if where == "neither":
+        update = f"git -C {root} submodule update --init --recursive -- comp"
+        assert said == [
+            f"Commit {new[:12]} of the submodule 'comp' is not in the root's checkout of"
+            f" it, and not in the source. After the landing, `{update}` asks its remote"
+            " for it."
+        ]
+    elif where == "one below":
+        # Both the commit that the root names and the one that this one names.
+        assert len(said) == 2 and "'comp/inner'" in said[1]
+        assert git(inner, "cat-file", "-t", new) == "commit"
+        assert "update --no-fetch --recursive -- comp`" in report["apply_error"]
+        git(root, "submodule", "update", "-q", "--no-fetch", "--recursive")
+        assert git(inner, "rev-parse", "HEAD") == new
+        assert not git(root, "status", "--porcelain")
+    else:
+        assert said == [] and report["ok"] and not (comp / ".git").exists()
 
 
 def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(

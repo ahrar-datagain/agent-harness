@@ -265,7 +265,20 @@ is locked and cannot be removed. The commit is on the root all the same, so the
 landing says `APPLIED`, its verdict is `APPLIED_INCOMPLETE`, it names the first
 thing that is left with the way on, and exits 3.
 A landing moves the pointer of a submodule and leaves the submodule's files as
-they are. It prints the `git submodule update` command that brings them along.
+they are. It prints the `git submodule update` command that brings them along, and is
+finished once they stand there, on the first run as on every later one. With `--work`
+the item waits for that too.
+
+A linked checkout keeps a store of its own for each submodule. What was committed in it
+there is in no other checkout, and the root would name a commit that nobody else has. So
+a landing brings that commit into the root's checkout of the submodule before the root
+moves: its content alone, no branch and no file. The preview says that it will. If that
+fails, the root does not move, and the refusal has the command that does it by hand.
+Where neither the root nor the source has the commit, the landing says so and gives the
+command that asks the submodule's remote. A commit that came this way is on no branch
+until the submodule stands there. An ordinary `git gc` keeps such a commit for two weeks.
+The commit still has to be pushed in the submodule's own repository, or nobody but this
+machine can check the root out.
 A source checkout whose submodules were initialised stays after the landing: commits
 can be in those submodules alone, and Git does not remove such a checkout by itself.
 The landing prints the command that does.

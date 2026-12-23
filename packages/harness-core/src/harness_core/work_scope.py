@@ -300,7 +300,6 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
     }
 
 
-# harness: commands-about item
 def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     """Whether a submodule is changed for this item, and not only by somebody else's edit.
 
@@ -319,6 +318,7 @@ def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     return False
 
 
+# harness: commands-about item
 def _member_issues(
     snap: Row,
     repo: Row,

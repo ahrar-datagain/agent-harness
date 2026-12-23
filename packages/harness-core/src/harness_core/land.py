@@ -56,26 +56,26 @@ from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
 
-def _git_env() -> dict[str, str]:
+def _git_env(protocol: str = "") -> dict[str, str]:
     """A question to Git asks nobody else: it fetches nothing, and no person."""
     return {
         **os.environ,
         "GIT_NO_LAZY_FETCH": "1",
-        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_ALLOW_PROTOCOL": protocol,
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_NO_REPLACE_OBJECTS": "1",
     }
 
 
 def _run_git(
-    repo: Path, args: list[str], *, timeout: int = 15
+    repo: Path, args: list[str], *, timeout: int = 15, protocol: str = ""
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
         errors="surrogateescape",
-        env=_git_env(),
+        env=_git_env(protocol),
         timeout=timeout,
         check=False,
     )
@@ -680,9 +680,21 @@ class Incoming:
     # The checks ask about both, so a receipt of all it ever changed counts.
     changes: list[str]
     files: list[str]
+    # The submodules that the target names another commit for then, each with that commit.
+    links: dict[str, str]
     migrations: dict[str, Any]
     # The earlier landing that this source goes on from.
     landed: landings.Landing | None = None
+
+
+def _links(listed: str) -> dict[str, str]:
+    """Each path of a raw diff, with the commit that it names where a submodule is there now."""
+    fields = listed.split("\0")[:-1]
+    found: dict[str, str] = {}
+    for about, path in zip(fields[::2], fields[1::2], strict=True):
+        _, mode, _, oid, _ = about.split()
+        found[path] = oid if mode == "160000" else ""
+    return found
 
 
 def plan(
@@ -749,11 +761,15 @@ def plan(
         )
     files_p = _run_git(
         repo,
-        ["diff", "--no-renames", "--name-only", "-z", f"{fork}..{source}", "--"],
+        [
+            *("diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z"),
+            *(fork, source, "--"),
+        ],
     )
     if files_p.returncode:
         raise _unreadable(repo)
-    files = [f for f in files_p.stdout.split("\x00") if f]
+    arrives = _links(files_p.stdout)
+    files = list(arrives)
 
     # What a replay leaves out: commits that are on the target already. Up to the last
     # landing of this source its record says so. The target can have changed the same lines
@@ -791,22 +807,23 @@ def plan(
                 if commit not in left_out:
                     break
                 since = commit
-    changes = files if fresh else []
+    if not fresh:
+        arrives = {}
+    changes = list(arrives)
     if fresh and tree and target != fork:
-        changes = [
-            os.fsdecode(name)
-            for name in parity.read(
-                repo,
-                *("diff-tree", "-r", "--no-renames", "--name-only", "-z"),
-                *(target, tree),
-            ).split(b"\0")
-            if name
-        ]
+        raw = parity.read(
+            repo,
+            *("diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z"),
+            *(target, tree),
+        )
+        arrives = _links(os.fsdecode(raw))
+        changes = list(arrives)
         # A source that took back what was landed changes the target and not its own fork.
         files = sorted({*files, *changes})
     return Incoming(
         *(target, source, fork, since, int(behind_p.stdout), linear, commits, there),
         *(fresh, steps, tree, conflicts, clashing, error, changes, files),
+        {path: commit for path, commit in arrives.items() if commit},
         _inspect_range_migrations(repo, since, source, target),
         last,
     )
@@ -1298,12 +1315,7 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
     modules = sorted(folders.keys() & {os.fsdecode(p) for p in landed.split(b"\0")})
     codes = {folder: changed.pop(folders[folder])[0] for folder in modules}
     if moved := [folder for folder in modules if codes[folder] == " M"]:
-        update = ["git", "-C", str(repo), "submodule", "update", "--recursive", "--"]
-        said.append(
-            f"The commit names another version of the submodule {_named(moved)}, and a"
-            " landing leaves its files as they are."
-            f" Run `{shlex.join([*update, *moved])}`."
-        )
+        said.append(_update(repo, moved))
     if kept := [folder for folder in modules if codes[folder] == "??"]:
         said.append(
             f"The commit removes the submodule {_named(kept)}, and Git keeps its folder."
@@ -1315,6 +1327,99 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
             " meanwhile. Inspect with checkout-audit."
         )
     return said
+
+
+def _update(repo: Path, paths: list[str]) -> str:
+    named = parity.submodules(repo, paths)
+    # Git asks the remote for a commit that is on no branch, even where it is here.
+    here = all(named.values()) and not _lacking(repo, named, None)
+    how = ("--no-fetch", "--recursive") if here else ("--recursive",)
+    update = _in(repo, "submodule", "update", *how, "--", *paths)
+    return (
+        f"The commit names another version of the submodule {_named(paths)}, and a"
+        f" landing leaves its files as they are. Run {update}."
+    )
+
+
+def _stale(repo: Path, landing: landings.Landing) -> str:
+    """The submodules that a landing moved and that do not stand where the root names them."""
+    if not (repo / ".gitmodules").is_file():
+        return ""
+    raw = ("--no-renames", "--no-abbrev", "--raw", "-z")
+    onto = landing.onto or landing.commit + "^"
+    moved = parity.read(repo, "diff-tree", "-r", *raw, onto, landing.commit, "--")
+    links = [path for path, oid in _links(os.fsdecode(moved)).items() if oid]
+    if not links:
+        return ""
+    # An edit in a submodule is somebody's own. One that is not checked out is not used.
+    differs = ("--literal-pathspecs", "diff-files", "--ignore-submodules=dirty")
+    old = _links(os.fsdecode(parity.read(repo, *differs, *raw[1:], "--", *links)))
+    return _update(repo, sorted(old)) if old else ""
+
+
+class Lacking(NamedTuple):
+    """A commit of a submodule that the root is about to name and does not have."""
+
+    path: str
+    commit: str
+    # The root's checkout of the submodule, and the one it is in. None: nobody here has it.
+    here: Path
+    source: Path | None
+
+
+def _has(checkout: Path, commit: str) -> bool:
+    # Without its own `.git` Git would answer for the repository above.
+    asked = ["cat-file", "-e", commit + "^{commit}"]
+    return (
+        os.path.lexists(checkout / ".git") and not _run_git(checkout, asked).returncode
+    )
+
+
+def _lacking(
+    repo: Path, links: dict[str, str], source: Path | None, above: str = ""
+) -> list[Lacking]:
+    """What a task has committed in a submodule can be in its own checkout alone.
+
+    A linked checkout keeps a store of its own for each submodule. So the root would name
+    a commit that nobody else has.
+    """
+    found: list[Lacking] = []
+    for path, commit in links.items():
+        here, there = repo / path, source / path if source else None
+        at = next((x for x in (here, there) if x and _has(x, commit)), None)
+        if at and not os.path.lexists(here / ".git"):
+            # The root does not use it. The source stays for the commits that are in it.
+            continue
+        if at != here:
+            found.append(Lacking(above + path, commit, here, at))
+        if at and (at / ".gitmodules").is_file():
+            tree = os.fsdecode(parity.read(at, "ls-tree", "-r", "-z", commit))
+            inner = {
+                name: about.split()[2]
+                for about, _, name in (x.partition("\t") for x in tree.split("\0"))
+                if about.startswith("160000 ")
+            }
+            found += _lacking(here, inner, there, f"{above}{path}/")
+    return found
+
+
+def _bring(lacking: Lacking) -> str:
+    """Fetch a commit into the root's checkout of a submodule: objects, no branch and no file."""
+    fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
+    fetch += ["--no-auto-maintenance", "--recurse-submodules=no"]
+    fetch += [str(lacking.source), lacking.commit]
+    done = _run_git(lacking.here, fetch, timeout=60, protocol="file")
+    if done.returncode == 0 and _has(lacking.here, lacking.commit):
+        return ""
+    told = re.search(r"^(?:error|fatal): (.+?)\.?$", done.stderr, re.MULTILINE)
+    reason = f": {told[1][:500]}" if told else ""
+    way = _in(lacking.here, "fetch", str(lacking.source), lacking.commit)
+    return (
+        f"Commit {lacking.commit[:12]} of the submodule {lacking.path!r} is in"
+        f" {str(lacking.source)!r} alone, and Git could not bring it into the root's"
+        f" checkout of it{reason}. Nothing was changed. Run {way}, then the same landing"
+        " again."
+    )
 
 
 def _left_behind(repo: Path, tip: str, before: Edits) -> str:
@@ -1936,6 +2041,9 @@ def _finish(
         source = next(
             (b for b in state["branches"] if b["branch"] == landing.branch), None
         )
+        if again:
+            # The first run has looked at the whole root by now.
+            left = _stale(repo, landing)
         if left := left or _changed_refs(state):
             if cleanup and source:
                 left += (
@@ -2465,6 +2573,18 @@ def land_branch(
             "The record of earlier landings here cannot be read, so it is left out."
             " The next landing writes a new one."
         )
+    lacking = _lacking(repo, comes.links, cleanup_wt or source_wt)
+    for one in lacking:
+        commit = f"Commit {one.commit[:12]} of the submodule {one.path!r} is"
+        top = next(p for p in comes.links if f"{one.path}/".startswith(p + "/"))
+        update = _in(repo, "submodule", "update", "--init", "--recursive", "--", top)
+        warnings.append(
+            f"{commit} in {str(one.source)!r} alone. The landing brings it into the"
+            " root's checkout of the submodule before the root moves."
+            if one.source
+            else f"{commit} not in the root's checkout of it, and not in the source."
+            f" After the landing, {update} asks its remote for it."
+        )
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
     if unowned:
@@ -2731,6 +2851,9 @@ def land_branch(
                         warnings.append(_unrecorded(source_label))
                 else:
                     original_edits = _peer_edits(repo)
+                    for one in lacking:
+                        if one.source and (error := _bring(one)):
+                            return _result(state, "BLOCKED", error)
                     candidate, candidate_tree = prepare(repo, comes)
                     if cleanup and cleanup_wt:
                         parity.checked_checkout(cleanup_wt, main=repo)

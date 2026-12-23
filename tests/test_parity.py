@@ -1688,6 +1688,10 @@ def _once_moved(happens: Callable[[], object], *, seconds: int = 60) -> Generato
 def _again(cfg: paths.HarnessPaths, repo: Path) -> None:
     """A second try applies nothing, and finishes what the first one left."""
     head = git(repo, "rev-parse", "HEAD")
+    if (repo / ".gitmodules").exists() and git(repo, "diff-files", "--raw"):
+        waits = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+        assert not waits["ok"] and "submodule update" in waits["apply_error"], waits
+        git(repo, "submodule", "update", "-q", "--recursive")
     again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
     assert again["verdict"] == "ALREADY_APPLIED" and again["ok"], again
     assert not again["applied"] and git(repo, "rev-parse", "HEAD") == head
@@ -1698,7 +1702,7 @@ def _again(cfg: paths.HarnessPaths, repo: Path) -> None:
 BESIDE = {
     "a submodule moves": "The commit names another version of the submodule"
     " 'libs/comp', and a landing leaves its files as they are."
-    " Run `git -C {repo} submodule update --recursive -- libs/comp`.",
+    " Run `git -C {repo} submodule update --no-fetch --recursive -- libs/comp`.",
     "a submodule goes": "The commit removes the submodule 'libs/comp', and Git keeps"
     " its folder. Delete the folder when nothing in it is needed.",
     "a submodule is edited": "A Git hook or somebody else changed 'libs/comp' in the"
