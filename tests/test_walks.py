@@ -1050,6 +1050,55 @@ def test_names_that_differ_in_large_letters_only_are_one_name_on_a_mac(
     ]
 
 
+def _steps(folder: Path, link: str, back: str) -> None:
+    """A second page in a folder of its own, with a picture beside it."""
+    page = f"<head></head><img src='a.png'><a href='{back}'>back</a>"
+    _write("steps/index.html", page.encode())(folder)
+    _write("steps/a.png", PNG)(folder)
+    _body(f"<a href='{link}'>steps</a>")(folder)
+
+
+@pytest.mark.parametrize(
+    ("link", "back"),
+    [
+        *(("steps/", ".."), ("steps/#a", "../"), ("./steps/?a=1", "../index.html")),
+        *(("steps/index.html", "."), ("steps/.", "./"), (".", "../steps/")),
+        *(("./", "../steps/.."),),
+    ],
+)
+def test_a_link_to_a_folder_that_a_browser_follows_goes_out(
+    here: Here, link: str, back: str
+) -> None:
+    _steps(here.folder, link, back)
+    if link in (".", "./"):
+        _body(f"<a href='{link}'>top</a> <a href='steps/'>steps</a>")(here.folder)
+    code, said = here.run("--check")
+    assert code == 0, said
+
+
+@pytest.mark.parametrize(
+    ("link", "back", "says"),
+    [
+        ("steps", "../", "index.html: names steps, which is a folder. Write steps/"),
+        ("./steps#a", "../", "index.html: names ./steps, which is a folder. Write"),
+        ("steps/", "../steps", "steps/index.html: names ../steps, which is a folder"),
+        ("steps/index.html/", "..", "names steps/index.html/, which is not in the"),
+        ("steps/", "../..", "steps/index.html: names ../.., which is not in the"),
+        ("..", "../", "index.html: names .., which is not in the folder"),
+    ],
+)
+def test_a_link_to_a_folder_needs_the_slash_at_its_end(
+    here: Here, link: str, back: str, says: str
+) -> None:
+    """Without it Colophon shows the page all the same, and the browser looks for its pictures one folder up."""
+    _steps(here.folder, link, back)
+    code, said = here.run()
+    assert code == 3 and says in said, said
+    if "which is a folder" in says:
+        assert said.count("NOT SENT") == 1  # Its page and picture are no leftovers.
+    assert not here.colophon.ran
+
+
 @pytest.mark.parametrize("named", ["./02%2Dgarden.png", ".//02-garden.png"])
 def test_a_page_names_a_file_as_it_is_called(here: Here, named: str) -> None:
     _page("./02-garden.png", named)(here.folder)
@@ -1817,6 +1866,18 @@ def test_nothing_says_that_nothing_left_after_a_run_that_was_cut_off(
     assert here.run(*OPEN)[0] == 0
     (here.folder / "oops.png").write_bytes(PNG)
     assert "An earlier run" not in here.run(*OPEN)[1]
+
+
+def test_after_a_refused_send_nothing_says_that_the_walk_can_be_there(
+    there: Here,
+) -> None:
+    there.colophon.answer = {"exit": 1, "err": "error: too many", "refused": True}
+    assert "Colophon said: too many" in there.run()[1]
+    assert there.colophon.bucket and "walk-garden" not in there.colophon.sites
+    (there.folder / "oops.png").write_bytes(PNG)
+    code, said = there.run()
+    assert code == 3 and "NOT SENT. oops.png" in said
+    assert "An earlier run" not in said and "Delete nothing here." in said
 
 
 def test_a_program_that_cannot_start_has_not_said_anything(

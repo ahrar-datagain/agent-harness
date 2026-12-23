@@ -400,10 +400,18 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
         file = posixpath.normpath(posixpath.join(posixpath.dirname(name), named))
         # A browser asks for `a//b.png` as it stands, and no file is called that.
         there = set[str]() if "//" in named else walk.files.keys()
-        found = {file, posixpath.normpath(f"{file}/index.html")} & there
-        page.shown |= found
-        if not found:
-            page.wrong.append(f"names {named}, which is not in the folder.")
+        start = posixpath.normpath(f"{file}/index.html")
+        page.shown |= {file, start} & there
+        # Colophon answers `steps` with the page of that folder, but only after `steps/` does a browser look into
+        # the folder for what that page shows. `.` and `..` get their slash from the browser.
+        is_folder = named.rpartition("/")[2] in ("", ".", "..")
+        if (start if is_folder else file) in there:
+            continue
+        page.wrong.append(
+            f"names {named}, which is a folder. Write {named}/ with a slash at its end, or its page shows no pictures."
+            if start in there
+            else f"names {named}, which is not in the folder."
+        )
     return page
 
 

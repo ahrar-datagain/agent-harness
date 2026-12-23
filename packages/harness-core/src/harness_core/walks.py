@@ -473,7 +473,7 @@ def publish(call: Call) -> dict[str, Any]:
             say(
                 f"It may be at Colophon already, or still arrive. It was meant for {whom}."
             )
-        elif last and last.get("state") != "proven":
+        elif last and last.get("state") != "proven" and last.get("files"):
             say(
                 "An earlier run was not finished, so the walk can be at Colophon all the same."
             )

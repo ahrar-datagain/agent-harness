@@ -158,7 +158,7 @@ number, can be deleted at Colophon. After that nobody can open the recording the
    - **Names of files and folders have only the letters a to z, large or small, digits and `. _ -`.** A browser asks for
      `a b.png` as `a%20b.png`, and Colophon looks for a file of exactly that name. The file would arrive and never show.
      For any other name the command proposes one that no file here has yet. Change it on the page too. A page names a
-     file exactly as it is called.
+     file exactly as it is called, and a folder with a slash at its end (`steps/`).
    - Every file that a page names is there, and **every file in the folder can be reached from `index.html`**, as a
      picture, a recording or a link, over other pages too. A file that nobody gets to is refused, because it may be a
      leftover.
