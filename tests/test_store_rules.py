@@ -181,6 +181,29 @@ def test_an_older_version_closes_no_item_where_a_deployment_is_required(
     _older_close(cfg, ws, wid)
 
 
+@pytest.mark.parametrize("asked", ["a close", "a hand-in"])
+def test_an_older_version_does_not_close_what_was_refused_here(
+    cfg: paths.HarnessPaths, ws: Path, asked: str
+) -> None:
+    (ws / ".harness.toml").write_text(REQUIRED)
+    wid = _started(cfg, ws)
+    if asked == "a close":
+        refused = work.done_work(cfg, ws, WRITER, work_id=wid)
+        assert "deployment_unproven" in " ".join(refused["reasons"])
+    else:
+        refused = work.submit_work(
+            cfg, ws, WRITER, work_id=wid, publish_comment=False, require_proof=True
+        )
+    assert not refused["ok"]
+    with pytest.raises(sqlite3.IntegrityError, match="a deployment is required"):
+        _older_close(cfg, ws, wid)
+    # Settings that ask for none any more take the mark away with the next answer.
+    (ws / ".harness.toml").write_text("")
+    again = work.done_work(cfg, ws, WRITER, work_id=wid, require_proof=True)
+    assert not again["ok"]
+    _older_close(cfg, ws, wid)
+
+
 def test_an_older_version_closes_as_before_where_nothing_is_required(
     cfg: paths.HarnessPaths, ws: Path
 ) -> None:

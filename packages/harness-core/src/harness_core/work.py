@@ -559,6 +559,19 @@ def _mark_required(conn: sqlite3.Connection, required: bool) -> None:
         conn.execute("DELETE FROM meta WHERE key=?", (_DEPLOYMENT_REQUIRED,))
 
 
+def _keep_required(config: paths.HarnessPaths, workspace: Path, required: bool) -> None:
+    """The same before the answer: what is refused here an older version would close.
+
+    A refusal needs no right to write. It is given all the same where there is none.
+    """
+    try:
+        with open_db(config, workspace, write=True) as conn:
+            _mark_required(conn, required)
+    except (HarnessError, OSError, sqlite3.Error) as exc:
+        if not _may_not_write(exc):
+            raise
+
+
 def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
     if conn is None:
         return {}
@@ -3636,6 +3649,9 @@ def submit_work(
     _refuse_gone(ws, item)
 
     settings_warning = _settings_warning(ws, item, ts)
+    required = ui_proof.deployments_required(ws, purpose="inspect")
+    if required:
+        _keep_required(config, ws, True)
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
     # Reject author-supplied review flags loudly instead of silently ignoring or self-certifying!
     if reviewer_provider.strip() or reviewer_model.strip():
@@ -3705,7 +3721,6 @@ def submit_work(
         if commit := subject.commits.get(member):
             for source in sources:
                 source["commit"] = commit
-    required = ui_proof.deployments_required(ws, purpose="inspect")
     pending = deployment_pending(
         ui_proof.deployments_asked(
             ws,
@@ -4491,6 +4506,8 @@ def land_work(
             without_certification(decision, ["parity_not_enforced"])
     if not decision["ok"]:
         if not unverified_close or mandatory:
+            required = ui_proof.deployments_required(ws, purpose="land")
+            _keep_required(config, ws, required)
             telemetry.record(
                 config,
                 ws,

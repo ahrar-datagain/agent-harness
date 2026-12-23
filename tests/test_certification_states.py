@@ -5418,19 +5418,18 @@ def test_a_hand_in_is_written_only_for_the_item_it_was_judged_as(
             cfg, group, WRITER, title="Bare", offline=True, raw_files=TARGET
         )["item"]["id"]
     _checked(cfg, group, wid)
-    asked = ui_proof.deployments_required
-    changed: list[bool] = []
+    read = work.close_subject
 
-    def then_it_grows(*given: Any, **named: Any) -> bool:
-        if not changed:
-            changed.append(True)
-            work.verify_work(cfg, group, WRITER, work_id=wid, raw_paths=["api/a"])
-        return asked(*given, **named)
+    def then_it_grows(*given: Any, **named: Any) -> work.CloseSubject:
+        found = read(*given, **named)
+        monkeypatch.setattr(work, "close_subject", read)
+        work.verify_work(cfg, group, WRITER, work_id=wid, raw_paths=["api/a"])
+        return found
 
     def item() -> dict[str, Any]:
         return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
 
-    monkeypatch.setattr(ui_proof, "deployments_required", then_it_grows)
+    monkeypatch.setattr(work, "close_subject", then_it_grows)
     with pytest.raises(work.LocalRefusal) as refused:
         work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)
     assert refused.value.code == "work_item_changed"

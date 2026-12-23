@@ -382,11 +382,12 @@ decision, the store itself holds every program to a rule, whatever its version:
   the store numbers verdicts from every version as they arrive and preserves the rejection a surviving
   pass must answer, even if an older version removes the picture or closes without checking that order.
 - **Where the settings require a deployment, an item is closed as done or landed only by a version that
-  asks for it.** The first hand-in, landing or close of this version marks the workspace. An older
-  version's `harness work done` then ends with `error code=internal_error class=IntegrityError` and the
-  item stays open. It writes last, so by then it has sent its ticket call and released the claims: the
-  ticket can say Done while the item is open. Close the item with this version once the deployment is
-  shown. A close it writes as unverified goes through, and so does everything else it does.
+  asks for it.** The first hand-in or close of this version marks the workspace, also one that is
+  refused, and so does a landing that leaves its item waiting. An older version's `harness work done`
+  then ends with `error code=internal_error class=IntegrityError` and the item stays open. It writes
+  last, so by then it has sent its ticket call and released the claims: the ticket can say Done while
+  the item is open. Close the item with this version once the deployment is shown. A close it writes as
+  unverified goes through, and so does everything else it does.
 
 The rules are put in by the first write of this version, in the same step as the store's new columns.
 After going back to an older version they stay, and it keeps working under them. To take them out,
