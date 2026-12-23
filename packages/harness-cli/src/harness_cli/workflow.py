@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -27,6 +29,7 @@ from harness_core import (
     tasks,
     telemetry,
     ui_proof,
+    walks,
     watchdog,
     work,
     workspace_policy,
@@ -3265,6 +3268,27 @@ def run_ui(argv: Sequence[str]) -> int:
         help="Optional expected viewport WIDTHxHEIGHT (defaults to the PNG's actual dimensions).",
     )
 
+    pub_p = sub.add_parser(
+        "publish",
+        parents=[sub_common],
+        help="Put a finished walk on Colophon, read every file back and say which may be deleted here.",
+    )
+    pub_p.add_argument("folder", type=Path, help="The walk: an index.html and files.")
+    pub_p.add_argument(
+        "--subject", required=True, help="Its address for good, without a date."
+    )
+    pub_p.add_argument(
+        "--check", action="store_true", help="Show what would go out. Send nothing."
+    )
+    pub_p.add_argument(
+        "--anyone-with-the-link-can-open-it",
+        dest="everyone",
+        action="store_true",
+        help="For stakeholders. Needs the next two, and an address of its own.",
+    )
+    pub_p.add_argument("--pictures-show-data-of", default="", metavar="WHOM")
+    pub_p.add_argument("--every-picture-looked-at-by", default="", metavar="WHOM")
+
     st_p = sub.add_parser(
         "status",
         parents=[sub_common],
@@ -3272,7 +3296,9 @@ def run_ui(argv: Sequence[str]) -> int:
     )
     st_p.add_argument("--tree-sha", default="", help="Specific git tree SHA.")
     st_p.add_argument(
-        "--receipt", default="", help="Specific receipt ID (vis-... or wt-...)."
+        "--receipt",
+        default="",
+        help="Specific receipt ID (vis-..., wt-... or walk-...).",
     )
     st_p.add_argument(
         "--walkthrough",
@@ -3374,6 +3400,8 @@ def run_ui(argv: Sequence[str]) -> int:
     rwt_p.add_argument("--summary", default="")
 
     opts = cli.parse_args(list(argv))
+    # Out of the environment before anything else is started: only `colophon publish` gets it back.
+    key = os.environ.pop("COLOPHON_TOKEN", "") if opts.action == "publish" else ""
     config = paths.resolve()
     ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
     workspace_policy.validate(ws, purpose="environment")
@@ -3618,8 +3646,37 @@ def run_ui(argv: Sequence[str]) -> int:
             print(ui_proof.format_visual_receipt_text(updated))
         return 0 if opts.verdict == "pass" else 3
 
+    if action == "publish":
+        if not key:
+            return walks.with_key(config, ["ui", *argv])
+        said_by = {
+            "pictures_show_data_of": opts.pictures_show_data_of,
+            "every_picture_looked_at_by": opts.every_picture_looked_at_by,
+        }
+        if any(said_by.values()) and not opts.everyone:
+            cli.error("these two belong to --anyone-with-the-link-can-open-it")
+        sent = walks.publish(
+            walks.Call(
+                *(config, ws, opts.folder, opts.subject, key, opts.check),
+                statement=said_by if opts.everyone else None,
+                say=list[str]().append if as_json else partial(print, flush=True),
+            )
+        )
+        if as_json:
+            print(json.dumps(sent, indent=2))
+        return 0 if sent["state"] in ("proven", "checked") else 3
+
     # status
     rcpt_arg = str(getattr(opts, "receipt", "") or "")
+    if rcpt_arg.startswith("walk-"):
+        walk = receipts.latest_walk(config, ws, rcpt_arg.removeprefix("walk-"))
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "receipt": walk}, indent=2))
+        elif walk is None:
+            print("No such walk was published from this project.")
+        else:
+            print("\n".join(walk.get("lines", ["NOT FINISHED. Run it again."])))
+        return 0
     if getattr(opts, "walkthrough", False) or rcpt_arg.startswith("wt-"):
         wrec = receipts.latest_walkthrough_receipt(
             config,

@@ -262,6 +262,14 @@ CREATE INDEX IF NOT EXISTS visual_rejected
   ON visual_receipts(repo, tree_sha, created_at) WHERE review_verdict='fail';
 CREATE INDEX IF NOT EXISTS walkthrough_receipts_time
   ON walkthrough_receipts(created_at);
+
+CREATE TABLE IF NOT EXISTS walks(
+  id INTEGER PRIMARY KEY,
+  subject TEXT NOT NULL,
+  walk_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS walks_subject ON walks(subject, id DESC);
 """
 
 
@@ -5688,6 +5696,40 @@ def deployment_shown(
         *errors,
     ]
     return matches, reasons
+
+
+def save_walk(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    subject: str,
+    walk: Mapping[str, Any],
+    *,
+    row: int | None = None,
+) -> int:
+    """Record one walk sent to Colophon, before it is sent, and again in the same ``row`` once proven."""
+    with open_db(config, workspace, write=True) as conn:
+        return conn.execute(
+            "INSERT INTO walks VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE"
+            " SET walk_json = excluded.walk_json, updated_at = excluded.updated_at"
+            " RETURNING id",
+            (row, subject, json.dumps(walk), int(time.time())),
+        ).fetchone()[0]
+
+
+def latest_walk(
+    config: paths.HarnessPaths, workspace: Path, subject: str
+) -> dict[str, Any] | None:
+    with open_db(config, workspace) as conn:
+        if conn is None:
+            return None
+        try:
+            row = conn.execute(
+                "SELECT walk_json FROM walks WHERE subject = ? ORDER BY id DESC LIMIT 1",
+                (subject,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None  # A store from before walks were recorded.
+        return json.loads(row["walk_json"]) if row else None
 
 
 def latest_walkthrough_receipt(
