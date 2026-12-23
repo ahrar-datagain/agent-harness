@@ -1226,11 +1226,19 @@ def _unproven(row: placements.Placement) -> str:
 # Nothing the harness can do where this agent's folder is. A record belongs to one
 # place and to the objects in it, so what is moved to another volume by hand is
 # nobody's there. A new folder needs no old record.
+_OTHER_VOLUME = (
+    "the agent's whole skills folder aside. Make an empty one on another volume, such as that of your "
+    "home folder, and link to it from the old place. Copy only your own skills into it, then run harness "
+    "doctor --fix. It places the installed release's skills there."
+)
 _ELSEWHERE = (
     "left alone. This volume cannot exchange folders and links safely.",
-    "Put the agent's whole skills folder aside. Make an empty one on another volume, such as that of your "
-    "home folder, and link to it from the old place. Copy only your own skills into it, then run harness "
-    "doctor --fix. It places the installed release's skills there.",
+    f"Put {_OTHER_VOLUME}",
+)
+# Not proven holds for one run: others can take every freed number while the volume is asked.
+_AGAIN = (
+    "Run the same command again. Other programs that make files there at the same moment can cause this. "
+    "If it says so every time, the volume cannot do it. Only then"
 )
 _UNREAD_HOME = (
     "left alone. This agent's skills folder could not be read, so nothing is written there.",
@@ -1238,7 +1246,10 @@ _UNREAD_HOME = (
 )
 _NOT_HERE = {
     "skill_identity_probe_failed": _ELSEWHERE,
-    "skill_identity_unproven": _ELSEWHERE,
+    "skill_identity_unproven": (
+        "left alone. This run could not prove that the volume tells a new folder from an old one.",
+        f"{_AGAIN} put {_OTHER_VOLUME}",
+    ),
     "skill_identity_unsupported": _ELSEWHERE,
     "skill_link_upgrade_unsupported": _ELSEWHERE,
     "skill_quarantine_unsupported": _ELSEWHERE,
@@ -2410,10 +2421,12 @@ def run(argv: Sequence[str]) -> int:
                         "Darwin copy mode is unsupported. Use links where supported.",
                         file=sys.stderr,
                     )
-                if row.reason in (
-                    "skill_identity_unsupported",
-                    "skill_identity_unproven",
-                ):
+                if row.reason == "skill_identity_unproven":
+                    print(
+                        f"{_AGAIN} use another volume. Preserve any existing copy.",
+                        file=sys.stderr,
+                    )
+                if row.reason == "skill_identity_unsupported":
                     print(
                         "Copy mode needs a stable identity. Preserve any existing copy and use a supported volume.",
                         file=sys.stderr,

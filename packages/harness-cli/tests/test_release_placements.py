@@ -896,6 +896,57 @@ def test_a_placement_of_a_skill_the_release_dropped_is_reported_and_kept(
     assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
 
 
+@needs_copy
+@pytest.mark.parametrize("command", ["install", "doctor", "move"])
+def test_a_volume_that_was_not_proven_in_one_run_is_asked_again_before_a_folder_is_moved(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    """Other programs can take every freed number while the volume is asked. The next run asks again."""
+    agent(home, "agy")
+    if command == "move":
+        from_checkout(capsys)
+    release(tmp_path, REV_A)
+    folder = folders(home)["antigravity"]
+    before = surface(folder)
+    argv = {
+        "install": ("skills", "install"),
+        "doctor": ("doctor", "--fix"),
+        "move": ("skills", "move", "--accept-links", "--all"),
+    }[command]
+
+    def answered(answer: bool | None) -> str:
+        """What a new run says on a volume that gives this answer. It changes nothing."""
+
+        def probe(_: Path, mode: str) -> bool | None:
+            return answer
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ownership, "_PROVEN", {})
+            patch.setattr(ownership, "_probe_generation", probe)
+            code, out, _ = run(capsys, *argv)
+        assert code == (1 if command == "move" else 3) and surface(folder) == before
+        return out
+
+    again, aside = "Run the same command again", "the agent's whole skills folder aside"
+    out = answered(False)
+    # First what costs nothing. The other volume is only for one that says so every time.
+    assert (
+        0 < out.index(again) < out.index("If it says so every time") < out.index(aside)
+    )
+    assert "cannot exchange" not in out
+    # One that has no such numbers at all is no better the next time.
+    out = answered(None)
+    assert again not in out and f"Put {aside}" in out
+
+    monkeypatch.setattr(ownership, "_PROVEN", {})
+    assert run(capsys, *argv)[0] in (0, 3)
+    assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
+
+
 def test_a_machine_with_an_installed_release_needs_no_checkout_for_its_skills(
     home: Path,
     tmp_path: Path,
