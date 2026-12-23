@@ -6225,9 +6225,11 @@ def test_the_approver_of_a_stored_waiver_is_read_as_a_caller_is(
         reason="Not here",
         now=1001,
     )
-    # The way an older build wrote it: the ID as it was given.
+    # The way an older build wrote it: the ID as it was given, and no list of IDs.
     with work.open_db(cfg, group, write=True) as db:
-        db.execute("UPDATE proof_waivers SET approved_by=?", (stored,))
+        db.execute(
+            "UPDATE proof_waivers SET approved_by=?, approver_ids_json=NULL", (stored,)
+        )
     decided = _decide(cfg, group, wid, 1002)
     assert decided["ok"] == counts, decided["reasons"]
     assert bool(decided["waivers_not_counted"]) == (not counts)

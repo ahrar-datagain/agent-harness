@@ -1798,11 +1798,12 @@ def test_a_waiver_approved_by_a_hand_in_the_item_is_not_counted(
     )
     assert _decided(cfg, tmp_path, lead, wid)["ok"]
     # The row as an earlier build let it through: the prover waived its own failing
-    # proof, with or without a label typed after its thread ID.
+    # proof, with or without a label typed after its thread ID. It kept no list of IDs.
     stored = WRITER.thread_id + (f":{label}" if label else "")
     with work.open_db(cfg, tmp_path, write=True) as db:
         db.execute(
-            "UPDATE proof_waivers SET approved_by=? WHERE waiver_id=?",
+            "UPDATE proof_waivers SET approved_by=?, approver_ids_json=NULL"
+            " WHERE waiver_id=?",
             (stored, granted["waiver_id"]),
         )
     decided = _decided(cfg, tmp_path, lead, wid)
