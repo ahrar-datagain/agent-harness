@@ -36,8 +36,10 @@ def _progress(result: dict[str, Any]) -> str:
 
 def _details(result: dict[str, Any]) -> list[str]:
     lines = [f"  {result['url']} · request {result['request']}"]
-    if result["fallback"]:
-        lines.append("  No required list available. Counting all jobs.")
+    if result.get("plan_limited"):
+        lines.append("  This repository's plan has no branch rules. Counting all jobs.")
+    elif result["fallback"]:
+        lines.append("  No required checks in the branch rules. Counting all jobs.")
     for job in result["jobs"]:
         if job["result"] != "success":
             lines.append(f"  {job['name']} · {job['result']}")
@@ -220,6 +222,8 @@ def run(argv: Sequence[str]) -> int:
         }
         if isinstance(exc, candidate.Clash):
             result.update(exc.report)
+        if "http_status" in exc.detail:
+            result["http_status"] = exc.detail["http_status"]
     except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
         result = {
             "ok": False,

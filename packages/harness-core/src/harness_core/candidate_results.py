@@ -264,12 +264,13 @@ def status(store: Store, record: Row) -> Row:
         return {}
     # Revalidate the live branch rules before taking the final snapshot.
     # A newer result may arrive while GitHub answers. Keep no DB transaction open.
-    policies: dict[str, tuple[str, str]] = {}
+    policies: dict[str, tuple[str, str, bool]] = {}
     for (name,) in names:
         folder = store.repos[name]
         line = record["lines"][name]
         slug = github.repository(folder, line)
-        policies[name] = (slug, github.digest(github.required(folder, slug, line)))
+        required = github.required(folder, slug, line)
+        policies[name] = (slug, github.digest(required or []), required is None)
     with work.open_db(store.config, store.workspace) as db:
         if db is None:
             raise HarnessError("candidate_changed")
@@ -306,7 +307,8 @@ def status(store: Store, record: Row) -> Row:
     by_subject: dict[str, Row] = {}
     for subject, name, scope, raw in rows:
         result: Row = json.loads(raw)
-        if policies[name] != (result["repository"], result["policy"]):
+        slug, policy, result["plan_limited"] = policies[name]
+        if (slug, policy) != (result["repository"], result["policy"]):
             result["state"] = "stale"
         for failure in result["failures"]:
             failure["known"] = labels.get((scope, failure["id"]))

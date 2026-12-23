@@ -105,9 +105,20 @@ A changed required list makes an earlier verdict stale.
 
 GitHub's branch rules supply required check names and any application
 restrictions. Every required job must finish successfully on the same
-attempt. A skipped required check cannot count. If the list is unavailable
-or empty, all jobs count. At least one must succeed, and the rest must
-succeed or be skipped. Skips are shown. The job that reconciles the pytest
+attempt. A skipped required check cannot count. All jobs count if GitHub
+returns a complete list with no required checks or explicitly says the
+repository's plan has no branch rules. The latter requires HTTP 403, a
+message starting with `Upgrade to GitHub` and the documentation link for
+the branch rules endpoint. At least one job must succeed, and the rest must
+succeed or be skipped. Skips are shown.
+
+An unreadable rules response blocks both recording and confirming a pass.
+Prior evidence stays in history. Resolve the reported sign-in, permission,
+rate limit or network issue, then retry the same run and attempt. On a
+404 the command checks whether the checkout's account can see the repository
+before reporting a missing run, attempt or rules response.
+
+The job that reconciles the pytest
 parts already checks that each collected test reported exactly once.
 The reader uses GitHub job conclusions. It reads logs only after failure
 to identify test cases. Missing logs leave a failure red.

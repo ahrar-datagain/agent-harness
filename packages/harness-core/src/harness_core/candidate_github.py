@@ -16,7 +16,8 @@ from harness_core import credential_text, leak, parity, processes, work
 from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
-type Rules = list[tuple[str, int]]
+type Rules = list[tuple[str, int]] | None  # None only for the explicit plan refusal.
+_RULES_DOC = "https://docs.github.com/rest/repos/rules#get-rules-for-a-branch"
 
 
 def _require(ok: bool) -> None:
@@ -40,30 +41,151 @@ def repository(repo: Path, line: str) -> str:
     return match[1].lower()
 
 
+def _failure(
+    repo: Path, endpoint: str, status: int, headers: bytes, body: bytes, *, first: bool
+) -> work.LocalRefusal:
+    """Keep only the status and a diagnosis. Neither GitHub nor gh supplies display text."""
+    root = "/".join(endpoint.split("/")[:3])
+    slug = root.removeprefix("repos/")
+    rules = endpoint.startswith(root + "/rules/branches/")
+    try:
+        payload: Row = json.loads(body)
+    except ValueError:
+        payload = {}
+    if type(payload) is not dict:
+        payload = {}
+    message = str(payload.get("message", ""))
+    if (
+        status == 429
+        or status == 403
+        and (
+            re.search(
+                rb"(?im)^(?:retry-after:|x-ratelimit-remaining:\s*0\s*$)", headers
+            )
+            or "rate limit" in message.lower()
+        )
+    ):
+        code, reason = (
+            "rate_limit",
+            "GitHub rate limit reached. Retry after the limit resets.",
+        )
+    elif status == 401:
+        code, reason = "sign_in", "Sign in to GitHub for this checkout, then retry."
+    elif status == 404:
+        if endpoint == root:
+            code, reason = (
+                "access",
+                f"The GitHub account for this checkout cannot access {slug}.",
+            )
+        else:
+            # A private repository and a missing attempt can both give 404.
+            api(repo, root)
+            run = re.search(r"/runs/(\d+)/attempts/(\d+)", endpoint)
+            item = (
+                f"run {run[1]}, attempt {run[2]}"
+                if run
+                else "branch rules"
+                if rules
+                else "check suite"
+            )
+            code, reason = (
+                "missing",
+                f"Cannot read {item} in {slug}. Check the reference and permissions.",
+            )
+    elif status == 403:
+        if (
+            rules
+            and first
+            and message.startswith("Upgrade to GitHub")
+            and payload.get("documentation_url") == _RULES_DOC
+        ):
+            code, reason = "plan", "This repository's plan has no branch rules."
+        else:
+            code, reason = (
+                "forbidden",
+                f"GitHub denied permission in {slug}. Check sign-in and access policy.",
+            )
+            if rules:
+                reason += " The repository plan may also limit branch rules."
+    else:
+        code, reason = "unavailable", "GitHub is unavailable. Retry the same attempt."
+    return work.LocalRefusal(
+        "candidate_github_" + code,
+        f"{reason} (HTTP {status})",
+        detail={"http_status": status},
+    )
+
+
+def _responses(repo: Path, endpoint: str, raw: bytes, pages: bool) -> bytes:
+    """gh --include emits a separate status and header block for every page."""
+    blocks = re.split(rb"\n(?=HTTP/)", raw.replace(b"\r\n", b"\n"))
+    bodies: list[bytes] = []
+    for block in blocks:
+        headers, sep, body = block.partition(b"\n\n")
+        match = re.match(rb"HTTP/[\d.]+ (\d{3})\b", headers)
+        if not match or not sep:
+            raise HarnessError("candidate_github_invalid")
+        status = int(match[1])
+        if status != 200:
+            raise _failure(
+                repo, endpoint, status, headers, body, first=len(blocks) == 1
+            )
+        more = re.search(rb'(?im)^link:.*rel="next"', headers)
+        _require(bool(more) == (len(bodies) + 1 < len(blocks)))
+        bodies.append(body)
+    if pages:
+        return b"[" + b",".join(bodies) + b"]"
+    _require(len(bodies) == 1)
+    return bodies[0]
+
+
 def api(
     repo: Path, endpoint: str, *, pages: bool = False, output: BinaryIO | None = None
 ) -> bytes:
     args = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+    if output is None:
+        args.append("--include")
     if pages:
-        args += ["--paginate", "--slurp"]
+        args.append("--paginate")
     try:
         with subprocess.Popen(
             [*args, endpoint],
             cwd=repo,
             stdin=subprocess.DEVNULL,
             stdout=output or subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             start_new_session=True,
         ) as proc:
             try:
-                raw, _ = proc.communicate(timeout=60)
-                if proc.returncode == 0:
-                    return raw or b""
+                raw, diagnostic = proc.communicate(timeout=60)
+                if output is not None:
+                    if proc.returncode:
+                        raise HarnessError("candidate_github_unavailable")
+                    return b""
+                if raw:
+                    data = _responses(repo, endpoint, raw, pages)
+                    if proc.returncode == 0:
+                        return data
+                if b"gh auth login" in diagnostic or b"GH_TOKEN" in diagnostic:
+                    raise work.LocalRefusal(
+                        "candidate_github_sign_in",
+                        "Sign in to GitHub for this checkout, then retry.",
+                    )
             finally:
                 processes.finish_group(proc)
-    except OSError, subprocess.TimeoutExpired:
-        raise HarnessError("candidate_github_unavailable") from None
-    raise HarnessError("candidate_github_unavailable")
+    except OSError:
+        raise work.LocalRefusal(
+            "candidate_github_cli", "Could not start the GitHub CLI in this checkout."
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise work.LocalRefusal(
+            "candidate_github_timeout",
+            "GitHub request timed out. Check the network and retry.",
+        ) from None
+    raise work.LocalRefusal(
+        "candidate_github_network",
+        "GitHub request failed. Check the network and retry.",
+    )
 
 
 def _pages(repo: Path, path: str) -> list[Any]:
@@ -77,9 +199,9 @@ def required(repo: Path, slug: str, line: str) -> Rules:
     try:
         pages = _pages(repo, f"repos/{slug}/rules/branches/{quote(branch, safe='')}")
     except HarnessError as exc:
-        if exc.code != "candidate_github_unavailable":
+        if exc.code != "candidate_github_plan":
             raise
-        return []
+        return None
     checks: set[tuple[str, int]] = set()
     for page in pages:
         _require(type(page) is list)
@@ -222,7 +344,8 @@ def _read(
     started = datetime.fromisoformat(info.get("run_started_at") or info["created_at"])
     _require(started.tzinfo is not None)
     jobs = _jobs(repo, endpoint, run, attempt, tip)
-    checks = required(repo, slug, line)
+    required_checks = required(repo, slug, line)
+    checks = required_checks or []
     app = 0
     if any(ident > 0 for _, ident in checks):
         suite = json.loads(api(repo, f"{root}/check-suites/{info['check_suite_id']}"))
@@ -282,6 +405,7 @@ def _read(
         policy=digest(checks),
         checks=digest(expected),
         fallback=not checks,
+        plan_limited=required_checks is None,
     )
 
 

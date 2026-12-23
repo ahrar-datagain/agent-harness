@@ -197,6 +197,42 @@ def test_same_subject_shares_a_pass_and_drift_removes_it(
     assert result["checks"]["testing"]["repo"]["state"] == "passed"
 
 
+def test_unreadable_rules_cannot_create_or_confirm_a_pass(
+    repo: Path,
+    bench: tuple[GitHub, str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import candidate_github as github
+    from harness_core.errors import HarnessError
+
+    trial, key = bench
+    trial.required = []
+    args = ["record", key, "--github", "11", "--attempt"]
+    ask(repo, capsys, *args, "1")
+
+    def outage(
+        folder: Path, endpoint: str, *, pages: bool = False, output: Any = None
+    ) -> bytes:
+        if "/rules/" in endpoint:
+            raise HarnessError("candidate_github_unavailable")
+        return trial.api(folder, endpoint, pages=pages, output=output)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(github, "api", outage)
+        assert (
+            ask(repo, capsys, *args, "2", ok=False)["code"]
+            == "candidate_github_unavailable"
+        )
+        assert (
+            ask(repo, capsys, "status", ok=False)["code"]
+            == "candidate_github_unavailable"
+        )
+
+    assert ask(repo, capsys, "status")["checks"]["release"]["repo"]["attempt"] == 1
+    assert ask(repo, capsys, *args, "2")["state"] == "passed"
+
+
 def test_reject_mismatched_repository_tip_attempt_and_missing_page(
     repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -346,23 +382,27 @@ def test_github_program_reads_the_configured_remote_and_all_pages(
     gh = repo.parent / "gh"
     gh.write_text(
         f"#!{sys.executable}\n"
-        + """
+        + r"""
 import sys,json
 assert sys.argv[1:6]==['api','--hostname','github.com','--method','GET']
+assert '--include' in sys.argv
 path=sys.argv[-1]
 assert path.startswith('repos/org/example/')
+def page(body, headers=''):
+    print('HTTP/2.0 200 OK\n' + headers + '\r\n' + json.dumps(body))
 if '/rules/' in path:
     assert path.endswith('/rules/branches/release%2Fstable?per_page=100')
-    sys.exit(1)
+    page([])
 elif '/jobs?' in path:
-    assert sys.argv[6:8]==['--paginate','--slurp']
-    print(json.dumps([{'total_count':2,'jobs':[dict(id=i,run_id=11,head_sha='a'*40,name=name,status='completed',conclusion=state)]}
-        for i,name,state in [(3,'run','success'),(4,'conditional','skipped')]]))
+    assert '--paginate' in sys.argv
+    for i,name,state in [(3,'run','success'),(4,'conditional','skipped')]:
+        page({'total_count':2,'jobs':[dict(id=i,run_id=11,head_sha='a'*40,name=name,status='completed',conclusion=state)]},
+             'Link: <next>; rel="next"\r\n' if i == 3 else '')
 else:
     assert path.endswith('/runs/11/attempts/2')
     project={'full_name':'org/example'}
-    print(json.dumps(dict(id=11,run_attempt=2,head_sha='a'*40,status='completed',conclusion='success',workflow_id=2,run_started_at='2026-12-22T13:13:00Z',
-                         repository=project,head_repository=project)))
+    page(dict(id=11,run_attempt=2,head_sha='a'*40,status='completed',conclusion='success',workflow_id=2,run_started_at='2026-12-22T13:13:00Z',
+              repository=project,head_repository=project))
 """
     )
     gh.chmod(0o700)
@@ -378,6 +418,132 @@ else:
     assert (
         result["state"] == "passed" and result["fallback"] and len(result["jobs"]) == 2
     )
+
+
+_UPGRADE = {
+    "message": "Upgrade to GitHub Pro or make this repository public to enable this feature.",
+    "documentation_url": "https://docs.github.com/rest/repos/rules#get-rules-for-a-branch",
+    "status": "403",
+}
+
+
+def test_only_the_observed_plan_refusal_allows_fallback(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import sys
+
+    from harness_core import candidate_github as github
+
+    def slug(_repo: Path, _line: str) -> str:
+        return "org/repo"
+
+    monkeypatch.setattr(github, "repository", slug)
+    req = ask(repo, capsys, "check", "release")
+    trial = GitHub(req["tips"]["repo"])
+    get = github.api
+
+    def routed(
+        folder: Path, endpoint: str, *, pages: bool = False, output: Any = None
+    ) -> bytes:
+        if "/rules/" in endpoint:
+            return get(folder, endpoint, pages=pages)
+        return trial.api(folder, endpoint, pages=pages, output=output)
+
+    monkeypatch.setattr(github, "api", routed)
+    gh = repo.parent / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\nimport os,sys\nprint(os.environ['ANSWER'])\nsys.exit(1)\n"
+    )
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
+    args = ["record", req["request"], "--github", "11", "--attempt", "1"]
+    body = json.dumps(_UPGRADE)
+    for response in (
+        "HTTP/2.0 403 Forbidden\n\n"
+        + json.dumps({**_UPGRADE, "message": "Access denied"}),
+        "HTTP/2.0 403 Forbidden\n\n"
+        + json.dumps({**_UPGRADE, "documentation_url": "elsewhere"}),
+        "HTTP/2.0 500 Error\n\n" + body,
+        "HTTP/2.0 403 Forbidden\nX-RateLimit-Remaining: 0\r\n\r\n" + body,
+        'HTTP/2.0 200 OK\nLink: <next>; rel="next"\n\n[]\nHTTP/2.0 403 Forbidden\n\n'
+        + body,
+    ):
+        monkeypatch.setenv("ANSWER", response)
+        assert not ask(repo, capsys, *args, ok=False)["ok"]
+    monkeypatch.setenv("ANSWER", "HTTP/2.0 403 Forbidden\n\n" + body)
+    result = ask(repo, capsys, *args)
+    assert result["fallback"] and result["plan_limited"]
+    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+    assert "plan has no branch rules" in capsys.readouterr().out
+
+
+def test_github_errors_keep_only_the_status_and_a_safe_reason(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import os
+    import sys
+
+    from harness_core import candidate_github as github
+
+    def slug(_repo: Path, _line: str) -> str:
+        return "org/repo"
+
+    monkeypatch.setattr(github, "repository", slug)
+    gh = repo.parent / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        + r"""
+import os,sys
+with open('../calls', 'a') as calls:
+    print(sys.argv[-1],file=calls)
+code=os.environ["CODE"]
+if sys.argv[-1]=='repos/org/repo' and os.environ["VISIBLE"]=='yes':
+    print('HTTP/2.0 200 OK\n\n{"full_name":"org/repo"}')
+    sys.exit(0)
+if code:
+    print('HTTP/2.0 '+code+' Error\n\n{"message":"sensitive content"}')
+print('sensitive diagnostic',file=sys.stderr)
+sys.exit(1)
+"""
+    )
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
+    req = ask(repo, capsys, "check", "release")
+    calls = repo.parent / "calls"
+    for code, visible, expected in (
+        ("404", "no", "cannot access org/repo"),
+        ("404", "yes", "run 11, attempt 2"),
+        ("401", "no", "sign in"),
+        ("403", "no", "permission"),
+        ("429", "no", "rate limit"),
+        ("503", "no", "unavailable"),
+        ("", "no", "network"),
+    ):
+        calls.write_text("")
+        monkeypatch.setenv("CODE", code)
+        monkeypatch.setenv("VISIBLE", visible)
+        answer = ask(
+            repo,
+            capsys,
+            "record",
+            req["request"],
+            "--github",
+            "11",
+            "--attempt",
+            "2",
+            ok=False,
+        )
+        assert expected in answer["message"].lower()
+        assert answer.get("http_status") == (int(code) if code else None)
+        assert "sensitive" not in json.dumps(answer)
+        assert calls.read_text().splitlines().count("repos/org/repo") == int(
+            code == "404"
+        )
 
 
 def test_a_failure_needs_no_logs_and_private_parameters_are_withheld(
