@@ -6496,6 +6496,25 @@ class _Checkout:
         self._others: dict[tuple[str, ...], list[str]] = {}
         self._members: dict[tuple[str, ...], dict[str, Path]] = {}
 
+    def lacks(self, files: Sequence[str], subject: CloseSubject) -> str:
+        """Each commit a landing named that is not checked out, for the line that asks for a new run.
+
+        A run sees what is checked out. Where Git does not say what that is, it is named.
+        """
+        here = receipts.touched_repos(self._ws, files) if subject.landed else {}
+        apart: list[str] = []
+        for member in sorted(here.keys() & set(subject.landed)):
+            commit = subject.commits[member]
+            try:
+                there = receipts.git_commit_id(here[member])
+            except HarnessError as exc:
+                if exc.code != "live_tree_resolution_failed":
+                    raise
+                there = ""
+            if commit != there:
+                apart.append(f"{member} at {commit[:12]}")
+        return " and ".join(apart)
+
     def tree(self, targets: Sequence[str]) -> str:
         """The tree a run of these paths would be for now."""
         key = tuple(targets)
@@ -7343,6 +7362,7 @@ def evaluate_completion_decision(
     wt_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
     vis_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
     checkout = _Checkout(ws)
+    at = checkout.lacks(files, subject)
     machine_verified = 0
     by_hand: list[str] = []
 
@@ -7383,10 +7403,6 @@ def evaluate_completion_decision(
     # which is put in words once it is known whether this decision closes the item.
     receipt_said: dict[str, dict[str, Any] | tuple[str, dict[str, Any]]] = {}
     run_left = _verify_command(ws, left)
-    at = " and ".join(
-        f"{member} at {subject.commits[member][:12]}"
-        for member in sorted(subject.landed)
-    )
     classes = {str(c["code"]): str(c["proof_class"]) for c in req_criteria}
     local_runs: list[str] = []
     tested: dict[str, dict[str, Any]] = {}

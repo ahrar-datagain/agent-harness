@@ -3860,13 +3860,13 @@ STILL_OPEN = {
         "ambiguous_landed_sha",
         "More than one of this item's repositories has this commit (api, docs), and"
         " nothing says in which one it landed. The item can also be closed as it lies: `harness"
-        " work done {wid}`.",
+        " work done {wid} --allow-cross-thread`.",
     ),
     "the commit is of none": (
         "invalid_landed_sha",
         "No repository this item touches (docs) has exactly one commit with this ID. Name"
         " a commit of one of them by its full ID. The item can also be closed as it lies: `harness"
-        " work done {wid}`.",
+        " work done {wid} --allow-cross-thread`.",
     ),
     "Colophon refuses a call": (
         "issue_move_failed",
@@ -5645,7 +5645,7 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         " the settings that choose its tests), so no run on the exact tree proves it."
         " To have the work certified, run `harness verify --no-cache -- api/a.txt`, then"
         f" `harness work prove {wid} --criterion=AC-1 --receipt <its receipt>`, then `harness"
-        f" work done {wid}` once that is committed or gone."
+        f" work done {wid} --keep-resources` once that is committed or gone."
     )
     # A later close has the original count, even after the files are gone.
     said = decided["verification_proof"]["AC-1"]
@@ -5729,7 +5729,7 @@ def test_somebody_elses_file_still_stops_an_attach_and_a_close_of_the_checkout(
     assert refused["reasons"] == [
         f"AC-1: verification receipt {receipt_id} was made for the checkout as it lay"
         " then: 2 other paths in api are uncommitted now. Commit your own paths, then"
-        f" close by commit: `harness work land {wid} --sha <commit>`."
+        f" close by commit: `harness work land {wid} --sha <commit> --keep-resources`."
     ]
     # The files are named where the person reads it.
     said = refused["decision"]["verification_proof"]["AC-1"]
