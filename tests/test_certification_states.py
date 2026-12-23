@@ -7802,6 +7802,42 @@ TWO = [
 ]
 
 
+def _follow_what_is_said_about_a_waiting_ticket(me: _Person) -> None:
+    from unittest.mock import Mock
+
+    # Sync is workspace-wide. The newer open item has nothing to send.
+    work.complete_pending_create(
+        me.cfg,
+        me.ws,
+        WRITER,
+        work_id=me.decoy,
+        ticket_key="DEMO-90",
+        now=int(time.time()) + 10_000,
+    )
+    for ticket in ("DEMO-91", "DEMO-92"):
+        wid = me.item(["a.txt"], ticket=ticket, criteria=[])
+        lines = me.types(0, "work", "done", wid, "--keep-resources")
+        notice = _one(lines, "waiting for the ticket service", ticket)
+        if ticket == "DEMO-91":
+            signed = colophon_tickets.ColophonStatus(True, True, True)
+            with me.patch.context() as patch:
+                patch.setattr(colophon_tickets, "whoami", Mock(return_value=signed))
+                patch.setattr(colophon_tickets, "list_projects", Mock(return_value=[]))
+                patch.setattr(colophon_tickets, "list_issues", Mock(return_value=[]))
+                posted = Mock()
+                patch.setattr(colophon_tickets, "comment_issue", posted)
+                me.follow(notice, wid)
+                assert posted.call_count == 1 and posted.call_args.args[0] == ticket
+        else:
+            # Settlement is an alternative to delivery. Follow it on a separate close.
+            settle = notice[notice.index("harness work sync --settle") :].removesuffix(
+                "."
+            )
+            me.follow(f"`{settle}`", wid)
+        item = work.get_contract_spec(me.cfg, me.ws, WRITER, work_id=wid)["item"]
+        assert work.is_closed(item) and not item["pending_sync"]
+
+
 def _follow_what_is_said_about_a_run(me: _Person) -> None:
     """Lines about a run that no longer counts, cannot be attached or never certifies."""
     note = me.ws / "somebody-elses.txt"
@@ -8290,6 +8326,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     alone, twins = tmp_path / "alone", tmp_path / "twins"
     _own_workspace(alone)
     me = _Person(cfg, alone, monkeypatch, capsys, followed)
+    _follow_what_is_said_about_a_waiting_ticket(me)
     _follow_what_is_said_about_a_run(me)
     _follow_what_is_said_about_a_run_under_other_criteria(me)
     _follow_what_is_said_of_a_change_while_a_close_is_judged(me)
