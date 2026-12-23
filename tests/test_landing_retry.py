@@ -2248,7 +2248,7 @@ def test_a_list_without_enough_time_finishes_the_newest_landings_first(
     with (
         patch.object(merge_preview, "compare", slow),
         patch.object(landed_sources, "_FIRST", 2),
-        patch.object(landed_sources.time, "monotonic", lambda: now[0]),
+        patch("harness_core.landed_sources.time.monotonic", lambda: now[0]),
     ):
         rows = {row["branch"]: row for row in listed(cfg, root)}
     # The third newest passes as a whole. There is no time for its first commit any more.
