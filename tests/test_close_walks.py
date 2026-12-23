@@ -74,9 +74,9 @@ class Day:
         # the item's file had in it.
         self.handed: tuple[Path, str, str] | None = None
         self.offered: Slots = {}
-        # The commit that somebody named last, by a hand-in, a landing or a close, and
-        # what landings made of theirs.
-        self.meant = ""
+        # The commit of the last hand-in or landing, the one that the last close was
+        # given, and what landings made of theirs.
+        self.meant = self.given = ""
         self.became: dict[str, str] = {}
         self.opened_again = False
         self.who = WRITER
@@ -303,7 +303,8 @@ class Day:
         self.known.add((folder, self.branch(folder)))
         if self.closed:
             # What was said of it before is of a time that is over.
-            self.closed, self.handed, self.meant = False, None, ""
+            self.closed, self.handed = False, None
+            self.meant = self.given = ""
             self.then = [self.head(folder), self.head(self.root)]
             # Nobody wrote down where 6731eaba started it. Then the line says nothing either.
             self.then += [self.line] if self.starts else []
@@ -382,8 +383,8 @@ class Day:
             db.execute("UPDATE work_events SET meta_json='{}'")
         with radar.open_db(self.config, self.root, write=True) as db:
             db.execute("DROP TABLE IF EXISTS landed")
-        self.starts, self.handed, self.meant, self.became = [], None, "", {}
-        self.then = []
+        self.starts, self.handed, self.became = [], None, {}
+        self.then, self.meant, self.given = [], "", ""
         return True
 
     def submit(self, name: str) -> bool:
@@ -416,7 +417,7 @@ class Day:
         if not code:
             # It was on the line already, so this command closed the item too.
             self._closed(self.root, said, done[2])
-            self.closed, self.meant = True, done[2]
+            self.closed, self.given = True, done[2]
         return True
 
     def shut(self, name: str, which: str = "") -> bool:
@@ -429,7 +430,7 @@ class Day:
         code, said = self.run(f"harness work {way} --workspace {at}")
         if not code:
             self._closed(at, said, named)
-        self.closed, self.meant = not code, (not code and named) or self.meant
+        self.closed, self.given = not code, "" if code else named
         return self.closed
 
     def done(self, name: str) -> bool:
@@ -539,6 +540,8 @@ class Day:
     def _closed(self, here: Path, said: str, named: str) -> None:
         if "[CLOSED-UNVERIFIED]" in said:
             return
+        # The same command again means the commit that the close before it was given.
+        named = named or self.given
         lies = "" if self.edits(here) else self.head(here)
         meant = named or self.meant or lies
         if (judged := self.judged()) not in (meant, self.became.get(meant)):
@@ -638,10 +641,10 @@ class Day:
         state = self.config.state
         kept = {at: at.read_bytes() for at in state.rglob("*") if at.is_file()}
         line, heads = self.line, {at: self.head(at) for at in self.folders.values()}
-        meant = self.meant
+        given = self.given
         for _ in "first", "again":
             self._ask(command)
-        self.meant = meant
+        self.given = given
         git(self.root, "update-ref", LINE, line)
         for folder, head in heads.items():
             if self.head(folder) != head:
@@ -660,10 +663,9 @@ class Day:
         code, said = self.run(command)
         if not code:
             self._closed(here, said, named)
-            # A printed command can name a commit. The same command again means that one.
-            self.meant = named or self.meant
+            self.given = named or self.given
             return None
-        if not named and not self.holds_it(here):
+        if not (named or self.given or self.holds_it(here)):
             raise Wrong("no false stop", f"nothing of the item is left\n{said}")
         if said in seen or len(seen) > 5:
             raise Wrong("what is printed works", f"the same refusal again\n{said}")
