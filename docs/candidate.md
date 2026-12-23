@@ -39,22 +39,19 @@ harness candidate include tax
 harness candidate withdraw mapping
 ```
 
-* An identical acceptance is a no-op unless you explicitly retry a unit
-  waiting for a withdrawn parent. For a changed source, run accept again
-  without flags first. The refusal shows the previous and proposed tips and a
-  command with `--again` and `--expect GENERATION`. The replacement keeps the
-  unit's place and its hold. A source may be a branch, ref or commit ID. A
-  source that needs migration re-chaining requires `--rechain-migrations`.
-* Acceptance lists the commits taken in. It starts after the last commit that
-  belongs to another earlier unit, even if a later amendment replaced it. The
-  record remembers those IDs while the unit is active in that repository.
-  A fix can take a leading commit from a later branch, even after a rebase.
-  It names the previous owner. If that commit ever ended the later unit,
-  acceptance stops and offers a rebase. If an older record
-  cannot establish that distinction, check with both writers before changing
-  either branch. The command withholds rebase advice.
-  If a change arrives on the published line under a different ID, status says when the
-  member adds nothing. Withdraw it after checking the published result.
+* A hand-in records each repository's tip and the commit after which this
+  unit's work starts. A repeated acceptance with the same range is a no-op.
+  For a correction, run accept again without flags first. The reply shows
+  the old and proposed tips and a command with `--again` and
+  `--expect GENERATION`. The replacement keeps the unit's place and hold,
+  with the retry exception below. A source may be a branch, ref or commit
+  ID. Migration re-chaining requires `--rechain-migrations`.
+* A branch based on another unit’s end starts after that end. The candidate
+  remembers previously shown ends while the unit is listed. If an earlier
+  unit tries to take a later unit’s end, acceptance gives a rebase command.
+  A partial overlap stays in both submitted ranges. The first unit on a
+  line supplies it once. Accept lists what it added and what another unit
+  or a publication already supplied. A change of supplier is reported.
 * A hold keeps the unit on Build on and excludes it from Release. Units that
   cannot replay without it get a “needs” hold. Include retries them and keeps
   any independent hold. Withdrawal ends the named unit’s ownership of all
@@ -79,6 +76,21 @@ harness candidate withdraw mapping
 * Use the exact release IDs as the heads for the full check and subsequent
   authorized push. Where Build on and Release differ, a pass on Build on
   cannot approve Release. Never replay a checked result to publish it.
+
+## When two units share a commit
+
+Suppose a feature and its fix are on one branch. Another branch contains
+the same feature followed by a different change. If the second branch is
+accepted first, it supplies the feature. Holding that unit keeps the fix
+off Release too. Holding only the unit with the fix leaves the feature on
+Release with its supplier, and the reply says so. If the supplier clashes,
+is withdrawn or drops the feature, the remaining unit tries to bring its
+whole range, including the feature.
+
+If the supplier now ends exactly at the shared commit, the dependent still
+retains its whole range. To accept only what comes after that commit, use
+the same-tip replacement command printed by status. Lifting the supplier's
+hold instead restores the original contributions without another hand-in.
 
 ## When a line moves or a command stops
 
@@ -107,13 +119,11 @@ that repository. The command pins other sources by commit ID. A literal
 previous candidate available. Use a branch with commits above the published
 line. A root checkout’s `HEAD` may point to the published line itself.
 
-A fresh hand-in of a withdrawn unit goes before its waiting dependants.
-
-If the name changed, the candidate looks for a single waiting unit whose
-pinned parent commits the new source brings in across every repository.
-Only commits after the last commit owned by another unit count. A branch
-built on the waiting unit itself stays behind it. When the match succeeds,
-the reply names the returning unit, its old name and the unit that resumed.
+A returning parent goes before all units waiting for the exact commits it
+brings back, even under a different name. The pinned IDs must match across
+the repositories. Reusing the name alone frees nobody. A branch built on
+the waiting unit itself stays behind it. Each waiter keeps its own hold,
+and a clash in one does not prevent the others from returning.
 
 With no clear match, the order stays the same. Status prints one
 `accept ... --again --expect GENERATION` command for each unit still waiting
@@ -127,11 +137,13 @@ on it in a different repository. The reply lists the incoming commits and
 every unit that returned to Build on. A cycle, stale generation or failed
 replay leaves the old candidate intact. Check status again before retrying.
 
-The canonical workspace work database owns one candidate row. Version 4
-retains old commit boundaries for active units without keeping old Git objects
-alive. Reading an older row leaves it intact. The next change writes version 4,
-which older builds refuse. Use one harness version across hand-ins. Private refs
-under `refs/harness/candidates/` retain its objects. Before creating refs,
+The canonical workspace work database owns one candidate row. This build
+reads only format 1. It refuses records written by another version. The
+last exact result stays available for status and publication. If a
+published unit shared commits with a remaining unit, the candidate keeps
+evidence for the shared IDs. A squash under another ID needs a confirmed
+source mapping. Matching file contents alone do not prove publication.
+Private refs under `refs/harness/candidates/` retain the objects. Before creating refs,
 the writer checks the exact proposed bytes with the same reader as status.
 It switches the row conditionally and retires other generations. The
 lock ends with the process. After interruption, status reads the last valid
