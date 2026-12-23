@@ -463,6 +463,32 @@ def test_a_code_in_groups_goes(before: str, code: str, after: str) -> None:
     assert clean(before + code + after) == f"{before}[code removed]{after}"
 
 
+@pytest.mark.parametrize(
+    "value", ["Argon2id!", "ShA256!", "Unicode!", "UTF-8", "base64"]
+)
+@pytest.mark.parametrize(
+    "before",
+    ["password = ", "password: ", 'the password => "'],
+)
+def test_behind_a_sign_the_name_of_an_encoding_is_a_password(
+    before: str, value: str
+) -> None:
+    assert value.rstrip("!") not in clean(f"{before}{value}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the password is Argon2id!",
+        "the password is UTF-8, see below",
+        "password: case-sensitive",
+        "Password = case insensitive.",
+    ],
+)
+def test_words_that_describe_a_password_stay(text: str) -> None:
+    assert clean(text) == text
+
+
 @pytest.mark.parametrize("value", ["unicode!x9", "UTF-8tulip", "hex#4829", "ascii-Q7"])
 def test_a_password_that_begins_like_a_description_goes(value: str) -> None:
     assert value not in clean(f"the password is {value} for now")

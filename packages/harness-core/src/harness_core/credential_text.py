@@ -246,18 +246,29 @@ _NUMBERISH: Final = re.compile(
 
 
 _DESCRIBED: Final = re.compile(
-    r"(?i)(?:case[ \t-](?:in)?sensitive"
+    r"(?i)(?:(?P<case>case[ \t-](?:in)?sensitive)"
     r"|(?:utf-?(?:8|16|32)|unicode|ascii|base-?64|hex|md5|sha-?\d{1,3}|bcrypt|argon2(?:id?)?)(?:[ \t-](?:encoded|hashed))?)"
     r"(?=[.,;:?!)]{0,2}(?:\s|\Z))"
 )
 """What is said of a password, although its first word is no ordinary one. With anything directly behind it, it can be
 the beginning of one."""
+_ASSIGNED: Final = re.compile(r"(?:[:=→]|[=-]>)[\s\\\"'`*_“”‘’(\[>+-]{0,60}\Z")
 _ADDRESS: Final = re.compile(
     r"[\w.+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}(?:[A-Za-z]{2,24}|\d{1,3})"
 )
 _VERSION: Final = re.compile(r"(?i)[a-z]{2,20}[-_/]?v?\d{1,4}(?:\.\d{1,5}){1,3}")
 """An address and "Python3.15" have the signs and digits of a password. Beside a sign-in word they are what they look
 like. "password: name@place" is a password all the same."""
+
+
+def _described(text: str, start: int) -> bool:
+    """Whether the words at ``start`` only describe a password. Behind a sign the name of an encoding is the password:
+    "the password is UTF-8 encoded" says how it is stored, "password = UTF-8!" says what it is."""
+    m = _DESCRIBED.match(text, start)
+    return m is not None and (
+        m["case"] is not None
+        or _ASSIGNED.search(text, max(0, start - 64), start) is None
+    )
 
 
 def _telling(value: str) -> bool:
@@ -317,7 +328,7 @@ def _stated(text: str, low: str) -> Iterator[Found]:
                 yield Found(start, done, "password", True)
             continue
         value = _clip(m["v"])
-        if not _telling(value) or _DESCRIBED.match(text, start):
+        if not _telling(value) or _described(text, start):
             continue
         done = _end(text, start, value, m.end("v"))
         yield Found(start, done, "password", True)
@@ -482,7 +493,7 @@ def _beside(text: str, low: str) -> Iterator[Found]:
             short = _short(low, stem, at)
             secret = _varied if short else _password if stem in _PASSWORDS else _dense
             start = m.start("v")
-            end = 0 if _DESCRIBED.match(text, start) else _value(text, start, secret)
+            end = 0 if _described(text, start) else _value(text, start, secret)
             if "\n" in text[at:start] and not _alone(text, start, end):
                 continue
             if end:
