@@ -67,6 +67,7 @@ class _Board:
     issues: list[Row] = field(default_factory=list[Row])
     work_ids: set[str] = field(default_factory=set[str])
     work_read: bool = False
+    waiting: list[str] = field(default_factory=list[str])
     line_checkouts: dict[tuple[str, str], set[str]] = field(
         default_factory=dict[tuple[str, str], set[str]]
     )
@@ -102,6 +103,7 @@ class _Board:
             repos=self.repos,
             units=[u.row for u in self.units],
             work_count=len(self.work_ids) if self.work_read else None,
+            waiting_tickets=self.waiting,
             unknowns=self.issues,
             unknown_count=len(self.issues),
             run_sync_at=_utc(self.synced),
@@ -457,6 +459,8 @@ def _work(board: _Board, ws: Path, db: sqlite3.Connection) -> None:
     events = {r[1] for r in db.execute("PRAGMA table_info(work_events)")}
     if not {"id", "thread_id", "status"} <= cols:
         raise HarnessError("work_schema")
+    if {"pending_sync_json", "synced", "updated_at", "colophon_key"} <= cols:
+        board.waiting = work.waiting_tickets(db, 25)
     lifecycle = (
         """(SELECT kind FROM work_events e WHERE e.work_id=w.id AND
        kind IN ('verify','submit','land','done','closed_unverified') ORDER BY id DESC LIMIT 1)"""
@@ -1049,7 +1053,7 @@ def _checkout_text(row: Row) -> str:
 
 
 def render(board: Row) -> str:
-    out: list[str] = []
+    out: list[str] = list(board.get("waiting_tickets", []))
     by_repo: dict[str, list[str]] = defaultdict(list)
     for unit in board["units"]:
         row: Row = unit

@@ -375,7 +375,9 @@ def test_a_closed_item_is_put_back_as_closed_where_a_deployment_is_required(
     wid = _started(cfg, ws)
     assert work.done_work(cfg, ws, WRITER, work_id=wid)["ok"]
     with work.open_db(cfg, ws, write=True) as db:
-        db.execute("UPDATE work_items SET colophon_key='DEMO-1'")
+        db.execute(
+            "UPDATE work_items SET colophon_key='DEMO-1',pending_sync_json='[]',synced=1"
+        )
     (ws / ".harness.toml").write_text(REQUIRED)
 
     def signed_in(**_: object) -> colophon_tickets.ColophonStatus:

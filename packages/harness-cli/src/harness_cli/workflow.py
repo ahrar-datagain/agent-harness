@@ -931,6 +931,8 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         if issue["code"] in {"parity_item_unchanged", "parity_work_elsewhere"}:
             print(f"  [warning] {issue['code']}: {issue['message']}")
     _print_settings_warning(res)
+    if res.get("ticket_delivery"):
+        print(f"  {res['ticket_delivery']}")
     judged_at = res.get("decision", {}).get("judged_at", "")
     for reason in dict.fromkeys([judged_at, *lacks] if judged_at else lacks):
         print(f"  - {reason}")
@@ -3097,6 +3099,8 @@ def _run_work(
                 )
         else:
             print("  Active local work: none")
+        for notice in res.get("waiting_tickets", []):
+            print(f"  {notice}")
         for closed in res["closed_unverified"]:
             print(
                 f"  {closed['id']} [closed_unverified] {closed['updated_at']} — {closed['reason']}"
