@@ -259,8 +259,18 @@ def test_siblings_commit_together_or_neither_does(
     )
     assert failure["repo"] == "web"
     assert ask(group, capsys, "status") == result
-    # The unit still exists on web, but no longer owns any ID on api.
-    ask(group, capsys, *args[:4], "--source", "web=patch", "--again")
+    web_only = [*args[:4], "--source", "web=patch"]
+    # Omitting API deliberately keeps its accepted source, even on a retry.
+    assert ask(group, capsys, *web_only, "--again") == {**result, "kept": ["api"]}
+    assert ask(group, capsys, *web_only) == result
+    assert (
+        harness_cli.main(["candidate", *web_only, "--again", "--workspace", str(group)])
+        == 0
+    )
+    assert "kept from before: api" in capsys.readouterr().out
+    # Removing a repository requires withdrawing the whole unit first.
+    ask(group, capsys, "withdraw", "change")
+    assert ask(group, capsys, *web_only)["release"] == {"web": w}
     fresh = ask(
         group, capsys, "accept", "renamed", "--owner", "lead", "--source", "api=patch"
     )
@@ -1323,3 +1333,49 @@ def test_an_old_end_stays_an_end_when_a_later_unit_grows(
         git(repo, "ls-tree", "--name-only", after["release"]["repo"])
         == "a\nb\nmore\nown"
     )
+
+
+@pytest.mark.parametrize("published_api", [False, True])
+def test_correcting_one_repository_restores_the_whole_unit(
+    repo: Path, capsys: pytest.CaptureFixture[str], published_api: bool
+) -> None:
+    group = repo.parent / "workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    original = topic(api, "t", "a", "finished")
+    topic(web, "t", "w", "feature")
+    args = ["accept", "t", "--owner", "wt", "--source", "web=t"]
+    before = ask(group, capsys, *args, "--source", "api=t")
+    if published_api:
+        git(api, "merge", "--ff-only", original)
+        git(api, "update-ref", LINE, original)
+    # The other writer's branch may already have moved past the hand-in.
+    topic(api, "t", "unfinished", "later", original)
+    published = topic(web, "other", "w", "published")
+    git(web, "merge", "--ff-only", published)
+    git(web, "update-ref", LINE, published)
+    assert harness_cli.main(["candidate", "refresh", "--workspace", str(group)]) == 0
+    advice = _advice(capsys.readouterr().out, "git ")
+    assert advice == ["git", "rebase", published]
+    git(web, "switch", "t")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(web, *advice[1:])
+    assert git(web, "diff", "--name-only", "--diff-filter=U") == "w"
+    (web / "w").write_text("corrected")
+    git(web, "add", "--", "w")
+    git(web, "-c", "core.editor=true", "rebase", "--continue")
+    git(web, "switch", "main")
+    corrected = git(web, "rev-parse", "t")
+
+    preview = ask(group, capsys, "preview", "t", "--source", "web=t")
+    assert (
+        preview["testing"] == preview["release"] == {"api": original, "web": corrected}
+    )
+    assert ask(group, capsys, "status")["members"][0]["blocked"]
+    fixed = ask(group, capsys, *args, "--again")
+    assert fixed["kept"] == ["api"]
+    assert fixed["testing"] == fixed["release"] == {"api": original, "web": corrected}
+    assert (
+        fixed["members"][0]["sources"]["api"] == before["members"][0]["sources"]["api"]
+    )
+    assert ask(group, capsys, *args, "--again") == fixed

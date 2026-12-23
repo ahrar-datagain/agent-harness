@@ -597,7 +597,8 @@ def _members(
     again: bool,
     rechain: bool,
     actor: radar.Actor,
-) -> list[Member]:
+) -> tuple[list[Member], Row]:
+    notes: Row = {}
     members = current.members.copy()
     pos = next((i for i, m in enumerate(members) if m.unit == unit), len(members))
     found = members[pos] if pos < len(members) else None
@@ -607,8 +608,13 @@ def _members(
             raise HarnessError("candidate_input_missing")
         if found:
             old = {key: s.tip for key, s in found.sources.items()}
-            if old == tips and found.owner == named and found.rechain == rechain:
-                return members
+            # A correction changes only the named repositories. Withdrawal
+            # is the explicit way to remove part of a unit and start again.
+            if again and (kept := sorted(old.keys() - tips.keys())):
+                notes["kept"] = kept
+            updated = old | tips
+            if old == updated and found.owner == named and found.rechain == rechain:
+                return members, notes
             if not again and action == "accept":
                 command = [
                     "harness",
@@ -626,8 +632,9 @@ def _members(
                     command.append("--rechain-migrations")
                 raise work.LocalRefusal(
                     "candidate_changed_source",
-                    f"{unit} · {found.owner} {old} → {named} {tips}. To replace it run {shlex.join([*command, '--again'])}.",
+                    f"{unit} · {found.owner} {old} → {named} {updated}. To replace it run {shlex.join([*command, '--again'])}.",
                 )
+            tips = updated
         elif again:
             raise HarnessError("candidate_unknown_unit")
         if not found:
@@ -635,10 +642,16 @@ def _members(
                 (i for i, m in enumerate(members) if m.blocked and m.needs == unit),
                 len(members),
             )
-        sources = {
-            key: _start(repos[key], current, key, tip, unit, pos)
-            for key, tip in tips.items()
-        }
+        sources: dict[str, Source] = {}
+        for key, tip in tips.items():
+            source = found.sources.get(key) if found else None
+            if not source or source.tip != tip:
+                source = _start(repos[key], current, key, tip, unit, pos)
+            elif found and (found.blocked or found.rechain != rechain):
+                # Replay from the pinned parent. A sibling may already be
+                # published, and a blocked unit's stored tips omit its work.
+                source = replace(source, testing="", release="")
+            sources[key] = source
         if found:
             members[pos] = replace(
                 found,
@@ -663,7 +676,7 @@ def _members(
             members[pos] = replace(found, hold="", held_by="")
         else:
             raise HarnessError("candidate_invalid_action")
-    return members
+    return members, notes
 
 
 def _answer(record: Candidate, *, preview: bool = False) -> Row:
@@ -825,7 +838,7 @@ def run(
             store.publish(raw, pairs)
     retired = {m.unit for m in old.members} - {m.unit for m in existing}
     previous = _ownership(old, retired)
-    members = _members(
+    members, notes = _members(
         repos,
         replace(old, members=existing, base=bases, previous=previous),
         action,
@@ -855,7 +868,7 @@ def run(
                 if store.read()[0] != raw:
                     raise HarnessError("candidate_changed")
                 store.refs(old, "prune")
-        return _answer(old, preview=not writing)
+        return _answer(old, preview=not writing) | notes
     with radar.open_db(config, ws) as db:
         records = landings.read(db, sorted(active)) if db is not None else {}
     history = {key: records[key].made if key in records else [] for key in active}
@@ -879,7 +892,7 @@ def run(
         store.swap(raw, prepared)
     elif store.read()[0] != raw:
         raise HarnessError("candidate_changed")
-    answer = _answer(prepared, preview=not writing)
+    answer = _answer(prepared, preview=not writing) | notes
     if action in ("accept", "preview"):
         for member in prepared.members:
             if member.unit == unit:

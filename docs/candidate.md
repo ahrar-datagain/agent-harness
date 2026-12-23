@@ -63,9 +63,15 @@ harness candidate withdraw mapping
   replay stays listed off both lines, even if the published line moves again.
   Refresh retries it against the current base. A corrected hand-in can also
   free it. Holds apply across every repository of the unit.
-* Every command accepts `--workspace DIR` and `--json`. In a folder of
-  sibling repositories, name each participating source explicitly. For
-  example, `harness candidate accept tax --owner writer-a --source api=tax --source web=tax`.
+* Every command accepts `--workspace DIR` and `--json`. On the first hand-in,
+  name each participating repository. For example, run
+  `harness candidate accept tax --owner writer-a --source api=tax --source web=tax`.
+  To correct web alone, run
+  `harness candidate accept tax --owner writer-a --source web=tax --again`.
+  Both preview and acceptance keep the exact API commit already accepted,
+  even if its branch has moved. The reply to `--again` lists the repositories
+  kept from before (`kept` in JSON). To remove a repository, withdraw the unit
+  and accept it again with just the repositories you want to keep.
   Only participating repositories are checked. An empty group asks no remote.
   One conflict in a new source stops acceptance for the whole workspace.
 * Use the exact release IDs as the heads for the full check and subsequent
