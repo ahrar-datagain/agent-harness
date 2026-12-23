@@ -2265,6 +2265,55 @@ def test_history_cost_follows_unshared_work(
     )
 
 
+@pytest.mark.parametrize("chosen", [False, True], ids=["as it lies", "named"])
+@pytest.mark.parametrize(
+    ("judged", "newer"),
+    [
+        ("what was there at the opening", True),
+        ("an older one on the line", True),
+        ("that and another file since", True),
+        ("where nobody wrote down what was there", True),
+        ("a fix of this round", False),
+    ],
+)
+def test_only_what_is_from_before_an_opening_is_asked_for_newer_changes_on_the_line(
+    config: paths.HarnessPaths, tmp_path: Path, judged: str, newer: bool, chosen: bool
+) -> None:
+    """The item was first started on a branch of its own, and a peer has gone on with the file."""
+    from harness_core import work_scope
+
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    first = change(root, "not published")
+    git(root, "switch", "-q", "main")
+    older = change(root, "first round")
+    opened = change(root, "first round, better")
+    said = work_scope.Said(again=True, there={"repo": [opened]})
+    commit = older if "older" in judged else opened
+    if "another file" in judged:
+        commit = change(root, "other", "other")
+    elif "fix" in judged:
+        commit = change(root, "second round")
+    elif "nobody" in judged:
+        said = work_scope.Said(again=True, older=True)
+    line = change(root, "a peer's")
+    git(root, "update-ref", LINE, line)
+    git(root, "reset", "-q", "--hard", commit)
+    scope = {"repo": [{"checkout": str(root), "branch": "main", "commit": ""}]}
+    projected = work_scope.close_projection(
+        config,
+        root,
+        {"id": "ITEM-1", "files": ["item"], "scope": scope},
+        commits={"repo": commit},
+        landed={"repo"} if chosen else (),
+        starts={"repo": [first] if said.older else [first, opened]},
+        said=said,
+    )
+    assert projected["ok"], projected["issues"]
+    asked = [work_scope.WorkElsewhere("repo", "newer", line, LINE)]
+    assert projected["work_elsewhere"] == (asked if newer else [])
+
+
 @pytest.mark.parametrize("asked", ["done", "by the line", "by an older commit"])
 def test_the_cost_of_a_close_is_the_same_for_one_place_and_for_many(
     config: paths.HarnessPaths, tmp_path: Path, asked: str

@@ -6097,6 +6097,140 @@ def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_cert
     assert closed["ok"] and closed["certified"], closed["reasons"]
 
 
+def _second_round(day: _Day, *, fixed_in: Path) -> str:
+    """The first round is certified in the root, and the item is opened again. Then it is fixed."""
+    day.begins(day.root)
+    day.changes(4, "the first round")
+    day.proves(day.root)
+    assert day.closes()["certified"]
+    first = _head(day.root)
+    _git(day.task / "api", "merge", "-q", "--ff-only", first)
+    day.begins(day.root)
+    if fixed_in == day.task:
+        day.begins(day.task)
+    _write(fixed_in / "api", 4, "the fix")
+    return first
+
+
+def _tidied(day: _Day) -> None:
+    _git(day.root / "api", "worktree", "remove", "--force", str(day.task / "api"))
+    _git(day.root / "api", "branch", "-q", "-D", "topic")
+
+
+@pytest.mark.parametrize("by", ["done", "hand-in", "commit"])
+def test_a_second_round_that_is_tidied_up_is_not_certified_by_the_commit_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, by: str
+) -> None:
+    """The fix is published, its folder and its branch are gone, and the root was not updated."""
+    day = _Day(cfg, group, tmp_path / "task")
+    first = _second_round(day, fixed_in=day.task)
+    _pushed(day.task / "api")
+    fix = _git(group / "api", "rev-parse", ORIGIN)
+    _tidied(day)
+    if by == "hand-in":
+        assert work.submit_work(cfg, group, WRITER, work_id=day.wid)["ok"]
+    closed = day.closes(first if by == "commit" else "")
+    assert closed["ok"] and not closed["certified"]
+    newer = f"work_elsewhere: {ORIGIN} of api at commit {fix[:12]} has newer changes"
+    [why] = [said for said in _why(closed["decision"]) if said.startswith(newer)]
+    # A closed item takes no new run, so the way on begins with opening it.
+    assert re.findall("`([^`]*)`", why) == ["harness work start --ticket DEMO-1"]
+    [said] = [
+        w["message"]
+        for w in closed["decision"]["parity"]["warnings"]
+        if "has newer changes" in w["message"]
+    ]
+    [update] = [shlex.split(way) for way in re.findall("`([^`]*)`", said)]
+    day.begins(group)
+    assert update[:3] == ["git", "-C", str(group / "api")]
+    _git(group / "api", *update[3:])
+    day.proves(group)
+    assert work.submit_work(cfg, group, WRITER, work_id=day.wid)["ok"]
+    done = day.closes()
+    assert done["ok"] and done["certified"], done["reasons"]
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["alone", "a peer went on"])
+def test_a_second_round_in_the_root_is_certified_whoever_goes_on_with_the_file(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, later: bool
+) -> None:
+    """What was tested and reviewed is of this round. What comes after it is as good or bad as in the first."""
+    day = _Day(cfg, group, tmp_path / "task")
+    _second_round(day, fixed_in=group)
+    _pushed(group / "api")
+    day.proves(group)
+    if later:
+        _git(day.task / "api", "merge", "-q", "--ff-only", ORIGIN)
+        day.edits(4, "somebody else's")
+        _pushed(day.task / "api")
+    _tidied(day)
+    closed = day.closes()
+    assert closed["ok"] and closed["certified"], _why(closed["decision"])
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["left alone", "a peer went on"])
+def test_a_repository_that_the_second_round_does_not_touch_is_as_old_as_the_first(
+    cfg: paths.HarnessPaths, group: Path, later: bool
+) -> None:
+    """The fix is in one of the item's two repositories. Nobody says whose the newer change in the other is."""
+    _second_member(group)
+    api, web, at = group / "api", group / "web", int(time.time())
+
+    def proved() -> str:
+        wid = _proved(cfg, group, at, files=BOTH, ticket="DEMO-1")
+        _review(cfg, group, BOTH, at)
+        return wid
+
+    for repo in api, web:
+        _pushed(repo)
+    wid = proved()
+    assert work.done_work(cfg, group, WRITER, work_id=wid)["certified"]
+    work.start_work(
+        cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=BOTH
+    )
+    (api / "a.txt").write_text("the fix")
+    _git(api, "commit", "-qam", "the fix")
+    _pushed(api)
+    if later:
+        _git(web, "switch", "-q", "--detach")
+        (web / "b.txt").write_text("a peer's")
+        _git(web, "commit", "-qam", "a peer's")
+        _pushed(web)
+        _git(web, "switch", "-q", "main")
+    assert proved() == wid
+    closed = work.done_work(cfg, group, WRITER, work_id=wid)
+    assert closed["ok"] and closed["certified"] is not later, _why(closed["decision"])
+    assert not later or f"{ORIGIN} of web at commit" in _why(closed["decision"])[0]
+
+
+@pytest.mark.parametrize("round_", ["the second", "the first, given up"])
+def test_a_round_that_nobody_published_holds_the_close_where_the_line_has_more(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, round_: str
+) -> None:
+    day = _Day(cfg, group, tmp_path / "task")
+    if round_ == "the second":
+        _second_round(day, fixed_in=group)
+    else:
+        day.begins(group)
+        _write(group / "api", 4, "given up")
+        work.done_work(
+            cfg,
+            group,
+            WRITER,
+            work_id=day.wid,
+            unverified_close=True,
+            unverified_reason="not now",
+        )
+        day.begins(group)
+    day.edits(7, "a peer's")
+    _pushed(day.task / "api")
+    _tidied(day)
+    day.proves(group)
+    held = day.closes()
+    assert not held["ok"], _why(held["decision"])
+    assert "parity_item_unpublished" in "".join(held["reasons"])
+
+
 def test_work_from_behind_the_line_is_certified_once_it_joined_it(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -6244,10 +6378,8 @@ def test_newer_changes_on_the_line_count_for_an_item_that_was_opened_again(
         if w["code"] == "parity_work_elsewhere"
     ]
     assert "'a.txt'" in said
-    # Each of the two ways out leads to the fix, and nobody has tested that.
-    update, name = [shlex.split(way) for way in re.findall("`([^`]*)`", said)]
-    assert harness_cli.main([*name[1:], *here]) == 3
-    assert "is for another tree of api" in capsys.readouterr().out
+    # Once the folder has the fix, the run of the first round says nothing of it.
+    [update] = [shlex.split(way) for way in re.findall("`([^`]*)`", said)]
     assert update[:3] == ["git", "-C", str(api)]
     _git(api, *update[3:])
     assert harness_cli.main(["work", "done", wid, *here]) == 3

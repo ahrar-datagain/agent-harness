@@ -1276,19 +1276,22 @@ def _member_issues(
     if (
         again
         and line
-        and not chosen
+        # The installed version did not write down what was there when it opened it again.
+        and (not there or before_the_work(judged))
         and checks.own(newer := checks.ask(judged, line, since=True))
     ):
-        # What was proved of an earlier round can be about the very files that lie here.
+        # What was proved of an earlier round is about these very files, whoever chose them.
         what = landed_sources.named(newer.changes)
-        update = f"Bring them into {here!r}"
-        if holds(line, judged):
-            update = f"Update this folder with `{shlex.join(['git', '-C', here, 'merge', '--ff-only', label])}`"
+        way = f"Bring them into {here!r}."
+        if holds(current.commit, line):
+            way = f"Name that commit: `{close_at(line)}`."
+        elif holds(line, current.commit):
+            merge = shlex.join(["git", "-C", here, "merge", "--ff-only", label])
+            way = f"Update this folder with `{merge}`."
         report(
             "parity_work_elsewhere",
             f"{about} The item was opened again, and {label} has newer changes of its"
-            f" files at {line}: {what}.{apart(judged, line, newer)} {update}, or name"
-            f" that commit: `{close_at(line)}`.",
+            f" files at {line}: {what}.{apart(judged, line, newer)} {way}",
             warn=True,
         )
         elsewhere.append(WorkElsewhere(name, "newer", line, label))
@@ -1298,7 +1301,7 @@ def _member_issues(
             f"{judged} was published. The item's files changed again on {label}.",
             warn=True,
         )
-    elif stopped and left.error:
+    if stopped and left.error:
         report(
             "parity_base_unknown",
             f"{about}{apart(judged, line, left)} Restore the missing history and retry."

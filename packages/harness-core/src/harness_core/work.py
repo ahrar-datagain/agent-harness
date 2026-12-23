@@ -7810,7 +7810,7 @@ def _not_shown_to_be_in(
         ),
         (
             "newer",
-            together,
+            once_more,
             "work_elsewhere: {at} has newer changes of this item's files. The item was"
             " opened again, and nobody said whether they belong to it.",
         ),

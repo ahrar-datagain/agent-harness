@@ -546,12 +546,12 @@ class Day:
         meant = named or self.meant or lies
         if (judged := self.judged()) not in (meant, self.became.get(meant)):
             raise Wrong("the last word counts", f"{judged} for {meant}\n{said}")
-        nobody = self.opened_again and not (named or self.meant)
-        if nobody and self.certified(said):
-            line, there = self.slots(self.line, self.head(here))
+        old = self.opened_again and judged and self._untouched(judged)
+        if old and self.certified(said):
+            line, there = self.slots(self.line, judged)
             for at, mark in self._own(line).items():
                 if there.get(at) != mark and int(mark[1:]) > self.before:
-                    why = f"{mark} is on the line and not here\n{said}"
+                    why = f"{mark} is on the line and not in {judged}\n{said}"
                     raise Wrong("never a false certificate", why)
         left = self.left(here)
         for (mark, file), names in left.items():
