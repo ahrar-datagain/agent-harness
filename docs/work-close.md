@@ -96,12 +96,13 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
 that repository is judged by a commit: after a hand-in, and by `--sha`. Which commit the submodule has
 checked out decides nothing then. Without either, a close judges what lies in the checkout, and is refused
 while the submodule there is behind the commit named for it. `harness land` says that it is, with the
-command that updates it. If the named commit is not here, the close is refused (`submodule_commit_missing`) with the command that brings
-it. The commit of the repository above is what lands and what is deployed, so its line and its deployment
-are asked for, also where the item has no file of its own in it. A rejection of it holds such an item
-too, until an independent review that was given the submodule passes. Nothing else has to be proved
-there. This holds for the submodules directly in the workspace's own repository. One inside another
-submodule counts by the commit that its parent names.
+command that updates it. A commit of the submodule itself that was given with `--sha` counts until one of
+the repository above is given. If the named commit is not here, the close is refused
+(`submodule_commit_missing`) with the command that brings it. The commit of the repository above is what
+lands and what is deployed, so its line and its deployment are asked for, also where the item has no file
+of its own in it. A rejection of it holds such an item too, until an independent review that was given the
+submodule passes. Nothing else has to be proved there. This holds for the submodules directly in the
+workspace's own repository. One inside another submodule counts by the commit that its parent names.
 
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item

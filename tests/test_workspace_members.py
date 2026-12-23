@@ -880,6 +880,31 @@ def test_an_item_in_a_submodule_is_closed_by_the_commit_its_root_names(
     assert basis["trees"]["comp"] == git(root / "comp", "rev-parse", f"{new}^{{tree}}")
 
 
+def test_a_commit_of_the_submodule_itself_counts_until_the_one_above_is_named(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    wid, new = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+    head, old = (git(at, "rev-parse", "HEAD") for at in (root, root / "comp"))
+
+    def judged(sha: str = "", repo: str | None = None) -> str:
+        closed = work.land_work(
+            cfg, root, ACTOR, work_id=wid, landed_sha=sha, landed_repo=repo
+        )
+        assert closed["ok"], closed["reasons"]
+        with work.open_db(cfg, root) as db:
+            (meta,) = db.execute(
+                "SELECT meta_json FROM work_events WHERE work_id=? AND kind='land'"
+                " ORDER BY id DESC LIMIT 1",
+                (wid,),
+            ).fetchone()
+        return json.loads(meta)["basis"]["commits"]["comp"]
+
+    assert judged(old, "comp") == old
+    assert judged() == old
+    assert judged(head, "root") == new
+    assert judged() == new
+
+
 def test_an_older_submodule_in_the_root_is_not_closed_for_the_work_that_was_landed(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:

@@ -3621,7 +3621,8 @@ def _read_subject(
     lacking: dict[str, str] = {}
     if root in commits:
         for member, ref in named.items():
-            if member in landed:
+            # Whoever names a commit of it means that one, until the one above is named.
+            if member in landed or (member in chosen and root not in landed):
                 continue
             commit = receipts.git_commit_id(repos[member], ref)
             tree = commit and receipts.git_tree_sha_for_commit(
