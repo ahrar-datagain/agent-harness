@@ -600,6 +600,9 @@ def test_a_walk_for_stakeholders_opens_for_everyone_and_says_who_looked(
     assert here.colophon.sites["walk-garden"]["visibility"] == "unlisted"
     assert "cannot be taken back singly" in said and "Not checked: what the pic" in said
     assert "Signed out: index.html, 02 garden.png, walk.mp4 open." in said
+    assert (
+        "data of: nobody, all invented. Every one looked at by: the gardener." in said
+    )
     record = receipts.latest_walk(paths.resolve(), here.workspace, "walk-garden")
     assert record and record["statement"] == {
         "pictures_show_data_of": "nobody, all invented",
@@ -644,7 +647,8 @@ def test_a_site_deleted_while_we_look_does_not_come_back_open(here: Here) -> Non
             del here.colophon.sites["walk-garden"]
 
     here.colophon.at = delete
-    here.run()
+    code, said = here.run()
+    assert code == 0 and "Sent: version 1" in said, said
     assert here.colophon.sites["walk-garden"]["visibility"] == "private"
 
 
