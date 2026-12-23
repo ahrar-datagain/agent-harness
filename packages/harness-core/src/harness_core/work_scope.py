@@ -789,7 +789,7 @@ def check_submission(
             )
         opened = {folder for folder, own in _open(repo, root, part) if own}
         start = next(iter(check.starts), "")
-        unchanged = check.same(start, offer.commit)
+        unchanged = check.before_the_work(offer.commit)
         # What it has of its own is unpublished, or without a line newer than the start.
         if str(here) in opened or (
             check.own(check.lacks(line, offer.commit, since=True))
