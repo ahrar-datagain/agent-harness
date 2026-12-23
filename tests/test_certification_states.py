@@ -1389,7 +1389,7 @@ def test_what_a_landing_made_of_a_commit_adds_its_line_and_takes_none_away(
         _git(api, "branch", "-qf", "main", made)
     if case == "the item waits for stage":
         with work.open_db(cfg, group, write=True) as db:
-            kept = json.dumps({"api": "origin/stage"})
+            kept = json.dumps({"api": stage})
             db.execute("UPDATE work_items SET landed_on_json=?", (kept,))
     elif not here:
         _git(api, "checkout", "-q", "other")
@@ -1814,8 +1814,9 @@ def test_without_the_setting_only_publication_needs_the_line_at_close(
         _git(api, "commit", "-qam", "local")
         wid = _by_hand(cfg, group, TARGET, 1000 + len(more))
         with monkeypatch.context() as patch:
-            patch.setattr(parity, "ref_inventory", asked)
-            patch.setattr(parity, "worktrees", asked)
+            # Which lines have the commit, and what each of them asks for.
+            patch.setattr(parity, "refs_with", asked)
+            patch.setattr(ui_proof, "deployment_environment", asked)
             assert _decide(cfg, group, wid, 2000)["ok"]
             assert _decide(cfg, group, wid, 2000, closing=True)["ok"]
         # The actual close also checks publication, independently of deployment.
