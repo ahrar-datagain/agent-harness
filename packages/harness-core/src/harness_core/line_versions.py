@@ -340,7 +340,8 @@ def _copied() -> str:
             files.ensure_private_dir(copy().parent)
             # What SQLite would write to a disk, with all that stands in its log.
             files.atomic_write(copy(), db.serialize())
-    except (sqlite3.Error, OSError, HarnessError) as exc:
+    except (sqlite3.Error, OSError, HarnessError, AttributeError) as exc:
+        # The last one: Python has `serialize` only if its SQLite was built with it.
         return f"The step counts. Its copy could not be written ({_why(exc)}): {copy()}. The next step tries again."
     return ""
 

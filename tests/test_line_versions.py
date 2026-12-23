@@ -662,6 +662,33 @@ def test_a_copy_that_cannot_be_written(
     assert line_versions.copy().read_bytes() != kept
 
 
+def test_a_python_that_cannot_copy_a_store_loses_no_step(
+    tried: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python has `serialize` only if its SQLite was built with it."""
+    opened = files.open_sqlite
+
+    class Without:
+        def __init__(self, db: sqlite3.Connection):
+            self.db = db
+
+        def __getattr__(self, name: str) -> Any:
+            if name == "serialize":
+                raise AttributeError(name)
+            return getattr(self.db, name)
+
+    def without(*args: Any, **more: Any) -> Any:
+        return Without(opened(*args, **more))
+
+    monkeypatch.setattr(files, "open_sqlite", without)
+    taken = line_versions.act(
+        tried.catalog(), "back", f"north/{B}", by="owner", reason="no"
+    )
+    assert [s["step"] for s in taken.steps] == ["back"]
+    assert "The step counts" in taken.trouble and "AttributeError" in taken.trouble
+    assert state().sent_back == {B: "owner"}
+
+
 def test_no_copy_of_a_store_with_a_damaged_page_takes_the_place_of_a_whole_one(
     tried: Host,
 ) -> None:
