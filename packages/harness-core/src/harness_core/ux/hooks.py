@@ -18,7 +18,7 @@ PROMPT = re.compile(
     r"\b(?:ux|ui|front[- ]?end|usability|accessibility|user journey|user interface|screen|wireframe|redesign|usability test|bulk actions?|data grid|checkout flow|modal|dialog|dropdown|toolbar)\b",
     re.I,
 )
-INTENT = "Use workflow-ux. Name the operator, starting state and next decision. Capture a baseline, including failed attempts. Inspect the product and design guidance before editing."
+INTENT = "Use walkthrough. Name the operator, starting state and next decision. Capture a baseline, including failed attempts. Inspect the product and design guidance before editing."
 NEED = "This workspace requires a task plan for UI edits. Review the intended journey and run harness ux plan --bind --root ROOT --plan PLAN in this session."
 REVIEW = "Run the affected journey before reporting success. Include reload, denied access, mixed outcomes, effort and independent review. Use harness ux pending for the reminder."
 FAULT = "UX hook could not check this event. Check harness ux hooks status and the workspace plan."
@@ -303,7 +303,7 @@ def respond(event: str, data: Payload, state: Path, *, acp: bool = False) -> Pay
             return inbox.context(event, acp, REVIEW)
         if pending.get("plan"):
             return inbox.context(
-                event, acp, "Resume workflow-ux with the bound plan. " + REVIEW
+                event, acp, "Resume walkthrough with the bound plan. " + REVIEW
             )
     if event == "PreInvocation" and slot and pending.get("notify"):
         due = False

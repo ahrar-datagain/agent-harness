@@ -24,7 +24,7 @@ A mention, quotation or question about a skill grants no authority to run it.
 | Identify local work at risk before a sync | `checkout-audit` |
 | Draft a document for a client or colleague | `stakeholder-brief` |
 | Learn from past sessions | `session-retro` |
-| Record a full workflow or inspect split-second video defects | `video-walkthrough` |
+| Change how people complete a task on screen, record a workflow or inspect split-second video defects | `walkthrough` |
 | Direct request to run a council on a target | `council` |
 
 ## Check the next decision

@@ -6,7 +6,7 @@
 >
 > Follows the 2026 OpenAI / Anthropic / Theo progressive-disclosure pattern:
 > keep universal invariants to ~65 sharp lines (~4.5 KB vs. 16.6 KB), let skills
-> (`centaur`, `scale-architect`, `colophon`, `video-walkthrough`) carry domain checklists,
+> (`centaur`, `scale-architect`, `colophon`, `walkthrough`) carry domain checklists,
 > and let mechanical tools (`harness verify-changed`, `harness land-check`, `harness radar`,
 > `harness sensors`) enforce recurring rules automatically.
 
@@ -27,7 +27,7 @@
 
 ## Engineering
 
-- **Use installed skills on demand** instead of duplicating them here: `centaur` (before planning/editing/reporting/reviewing), `scale-architect` (data/cache/job/capacity changes), `colophon` (authorized uploads to `cloud-ahrar`, default `unlisted`), `video-walkthrough` (host Playwright/Chrome default; SmartPay always host, Drive `Smartpay Updates/Walks`).
+- **Use installed skills on demand** instead of duplicating them here: `centaur` (before planning/editing/reporting/reviewing), `scale-architect` (data/cache/job/capacity changes), `colophon` (authorized uploads to `cloud-ahrar`, default `unlisted`. A walk is private unless the owner names its audience), `walkthrough` (host Playwright/Chrome default; SmartPay always host, Drive `Smartpay Updates/Walks`).
 - **Complete behavior, no silent scoping:** Cover error paths, edge cases, concurrency, and production scale. Unbounded work scales (async job, streaming, pagination, batching); hard limits require threat, measured sizing, config, loud 413/422/429 rejection, tests, and 80% alarm. Never defer scope via code comment.
 - **Reuse, never rebuild:** Extend existing components/helpers/endpoints; variants are states, not second implementations. Minimal diffs, boring over clever.
 - **Configurability before customization:** Model customer/org/role/jurisdiction/time variation as validated, DB-backed settings applied through shared code — no customer-specific branches (`arch.hardcoded_customer_branch`).

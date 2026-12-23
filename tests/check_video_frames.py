@@ -11,7 +11,7 @@ from typing import Any
 av: Any = import_module("av")
 np: Any = import_module("numpy")
 cv: Any = import_module("cv2")
-tool = runpy.run_path("skills/video-walkthrough/scripts/frame_scan.py")
+tool = runpy.run_path("skills/walkthrough/scripts/frame_scan.py")
 
 
 def encode(

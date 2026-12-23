@@ -1,0 +1,4 @@
+# Codex shows the model only the names of skills. Without this the old name would be
+# picked before the new one. An instruction that names it with $ still opens it.
+policy:
+  allow_implicit_invocation: false

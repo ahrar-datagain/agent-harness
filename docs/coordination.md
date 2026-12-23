@@ -150,7 +150,7 @@ receipt cannot prove that a test ran.
 Use `harness team requirements WORKFLOW` for the precise JSON fields.
 Journey scores include active time and waiting in milliseconds, actions,
 repeated entries and backtracks before and after the change. Label synthetic
-results explicitly. Use the [operator evidence workflow](../skills/workflow-ux/SKILL.md)
+results explicitly. Use the [operator evidence workflow](../skills/walkthrough/SKILL.md)
 when the repository requires independent evidence.
 
 ### Disagreement, interruption and recovery

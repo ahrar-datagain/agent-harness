@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { beginTask, report, sha256 } from "./ux.mjs";
 
 const { chromium } = createRequire(import.meta.url)(process.env.UX_PLAYWRIGHT || "playwright-core");
-const plan = readFileSync(new URL("../../skills/workflow-ux/references/example/plan.json", import.meta.url));
+const plan = readFileSync(new URL("../../skills/walkthrough/references/example/plan.json", import.meta.url));
 
 test("an ambiguous group fails before any write, a named group recovers and survives reload", { timeout: 50000 }, async t => {
   const b = await chromium.launch({channel: "chrome", headless: true});

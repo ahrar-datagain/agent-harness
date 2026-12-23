@@ -1,6 +1,6 @@
 # Measure a user journey
 
-Use [Workflow UX](../skills/workflow-ux/SKILL.md) when a change affects a
+Use [Walkthrough](../skills/walkthrough/SKILL.md) when a change affects a
 decision, the steps to complete work, or an established interaction.
 Project data and rules belong with the project. This repository supplies
 the checks, a browser helper, a synthetic example and a review process.
@@ -13,10 +13,10 @@ another repository. An application is unnecessary for the example.
 
 ```sh
 H=.venv/bin/harness
-P=skills/workflow-ux/references/example/plan.json
+P=skills/walkthrough/references/example/plan.json
 "$H" ux plan --plan "$P"
 "$H" ux inspect --plan "$P" --brief --case 1
-"$H" ux inventory --root path/to/frontend --patterns skills/workflow-ux/references/example/patterns.json
+"$H" ux inventory --root path/to/frontend --patterns skills/walkthrough/references/example/patterns.json
 ```
 
 With local Chrome, Node 22+ and npm installed, run the browser calibration.
@@ -36,7 +36,7 @@ Its results cannot pass release verification.
 
 ## Define the task
 
-[The example](../skills/workflow-ux/references/example/plan.json) is a
+[The example](../skills/walkthrough/references/example/plan.json) is a
 complete JSON plan. Record one role and one sample per case. Add a new
 case ID for each additional role, attempt, viewport or input shape. Make
 an explicit case for the most consequential failure. Keep the approved
@@ -64,7 +64,7 @@ rules and who verified them in the private project record.
   counts or milliseconds. Use an empty limits list while measuring an
   unfamiliar task. The example's numbers have no effect on other plans.
 
-The [pattern catalog](../skills/workflow-ux/references/example/patterns.json)
+The [pattern catalog](../skills/walkthrough/references/example/patterns.json)
 classifies each component name as approved, specialized, legacy or deprecated.
 The inventory counts files in plan order, including a file once per matching
 pattern. One file can contain multiple signals. Use `--include-scripts` for
@@ -152,7 +152,7 @@ a time saving. Inspect each case and the number of failed attempts.
 Generate the private review template only after the evaluator attempted the
 task. It starts with no reviewer and no evidence. An independent reviewer
 records their verified actor ID, a distinct artifact digest for each case,
-whether the evaluator saw only the goal, and the six [review dimensions](../skills/workflow-ux/references/review.md).
+whether the evaluator saw only the goal, and the six [review dimensions](../skills/walkthrough/references/review-person.md).
 Use `pass`, `change` or `unseen`. The reviewer must be separate from the
 author and the measured operator. Record the concrete observation and requested
 change in the private artifact. Each unobserved dimension stays open.

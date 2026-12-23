@@ -1,5 +1,11 @@
 # One choice for the whole recording session
 
+The card is for a recording only. Reviews, measurements, deliveries and
+ordinary browser tests ask nothing and stay on the host. Only an explicit Yes
+within 60 seconds selects Claude for Chrome on the personal browser. Keep the
+decision across recordings, model switches and compaction. Honor revocation
+immediately.
+
 Use isolated Chrome on the agent host by default. If the user or project
 already chose host only, run `host` and skip the card. Otherwise only the
 lead asks, once per conversation. On T3 with Codex use
@@ -44,7 +50,7 @@ selection. Unverified state always means host.
 
 ## Apply the result
 
-- **use_host** — use the [isolated Playwright procedure](../capture.md).
+- **use_host** — use the [isolated Playwright procedure](../record.md).
   Skip all extension discovery and calls, including
   `list_connected_browsers`. Host-installed Chrome is a local executable.
   Do not attach to an existing personal or shared profile.

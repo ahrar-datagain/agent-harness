@@ -11,7 +11,7 @@ import harness_cli
 
 EXAMPLE = (
     Path(__file__).resolve().parents[3]
-    / "skills/workflow-ux/references/example/plan.json"
+    / "skills/walkthrough/references/example/plan.json"
 )
 
 
