@@ -8,7 +8,10 @@ was killed on the way leaves everything that a later try needs.
 
 What a row says of the content counts while the root holds its commit, and Git says
 whether it does. For its item it counts only as applied: another item's landing can have
-made the very commit that this one failed to bring.
+made the very commit that this one failed to bring. Where its commit went is a third
+question. An applied row says it. Of another one Git says it: whether the branch that was
+about to move has the commit now (`went`). So a landing that was killed right after the
+move is known by its line too, also if nobody runs it again.
 
 A row gives no right to remove anything. Only the command that applied a landing removes
 its source, by what it saw itself at its start.
@@ -22,7 +25,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Collection, Iterator, Sequence
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -37,6 +40,7 @@ KEPT = 500
 CANDIDATE_READY = False
 # The last landing alone, in the form that every older version reads and writes.
 _LAST = "last_apply:"
+_HEADS = "refs/heads/"
 
 
 @dataclass(frozen=True)
@@ -59,11 +63,16 @@ class Landing:
     identity: str = ""
     # The root was seen to hold it for this very row. Without it nobody knows.
     applied: bool = False
+    # The branch of the root that was about to move. Empty where the row does not say it.
+    root_branch: str = ""
 
     @property
     def older(self) -> bool:
-        """An older version wrote it. That its line and its item are empty says nothing."""
-        return not self.onto
+        """An older version wrote it. That its line and its item are empty says nothing.
+
+        This version finishes such a landing for an item with an applied row of its own.
+        """
+        return not self.onto and not self.applied
 
 
 @dataclass(frozen=True)
@@ -127,10 +136,12 @@ class Records:
     def for_item(self, item: str) -> Records:
         """What this item may go by: what was applied for it, then what names no item.
 
-        What an older version wrote is among the latter, and can have been for any item.
+        What an older version wrote is among the latter, and can have been for any item. An
+        attempt that is not known to have got anywhere is in neither.
         """
-        own = [x for x in self.landed if item and x.work_id == item and x.applied]
-        free = [x for x in self.landed if not x.work_id]
+        done = [x for x in self.landed if x.applied or x.older]
+        own = [x for x in done if item and x.work_id == item]
+        free = [x for x in done if not x.work_id]
         return Records([*own, *free], self.published, self.damaged)
 
     def of(self, names: Collection[str]) -> Iterator[Landing]:
@@ -174,6 +185,25 @@ def counting(
     return next((x for x in rows if x in own), rows[0])
 
 
+def went(repo: Path, commit: str, rows: Sequence[Landing]) -> list[Landing]:
+    """Those of these rows whose landing brought this commit to the line that they name.
+
+    An applied one did. Another one was only about to, and can have been refused, or killed
+    before the root moved or right after it. It counts while the branch that it was about to
+    move has the commit. Where it does, it is on that line, whoever brought it there. One
+    question to Git at most, and none where every attempt has its applied row.
+    """
+    rows = [x for x in rows if x.commit == commit]
+    open_ = [x for x in rows if not x.applied and replace(x, applied=True) not in rows]
+    asked = {_HEADS + x.root_branch for x in open_ if x.root_branch}
+    having = parity.refs_with(repo, commit, sorted(asked))
+    return [
+        x
+        for x in rows
+        if x.applied or (x in open_ and _HEADS + x.root_branch in having)
+    ]
+
+
 def _tables(db: sqlite3.Connection) -> set[str]:
     asked = "SELECT name FROM sqlite_master WHERE type='table'"
     return {str(row[0]) for row in db.execute(asked)}
@@ -213,8 +243,12 @@ def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
         except ValueError, TypeError:
             records.damaged = True
             continue
-        # This version writes the old row too.
-        if not row.older or row.commit not in records.became(row.source_oid):
+        # This version writes the old row too, once it has applied a landing. An attempt
+        # that is not known to have got there says nothing about what an older one did.
+        if not row.older or not any(
+            x.applied and (x.source_oid, x.commit) == (row.source_oid, row.commit)
+            for x in records.landed
+        ):
             records.landed.append(row)
     return found
 

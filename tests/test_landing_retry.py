@@ -5,7 +5,9 @@ became. Everything here follows from these two.
 """
 
 import json
+import os
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -34,6 +36,8 @@ from harness_core.errors import HarnessError, value_free_main
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 LINE = "refs/remotes/origin/main"
+# The version that was installed before the first one with a row for each attempt.
+OLDER = "6731eabaa555dbc283bf1e021b2e85ab1fa8883b"
 ACTOR = radar.Actor("writer", "codex", True)
 
 
@@ -1351,6 +1355,172 @@ def test_the_rows_of_the_build_in_between_are_read_with_the_others(
     assert (report["verdict"], report["landed_sha"]) == ("ALREADY_APPLIED", landed)
     assert git(root, "rev-parse", "HEAD") == head
     assert bool(taken_back(report)) is reverted
+
+
+def cut_off(
+    cfg: paths.HarnessPaths, root: Path, *, moved: bool, work_id: str = ""
+) -> None:
+    """A landing that is killed right before the root moves, or right after it."""
+    does = land._advance  # pyright: ignore[reportPrivateUsage]
+
+    def stops(*given: Any, **named: Any) -> Any:
+        if moved:
+            does(*given, **named)
+        raise Killed
+
+    with patch.object(land, "_advance", stops), pytest.raises(Killed):
+        lands(cfg, root, work_id=work_id, cleanup=False)
+
+
+def to_dev(root: Path, at: str = "HEAD") -> str:
+    """Somebody puts the root on a branch of another line."""
+    git(root, "checkout", "-qB", "dev", at)
+    git(root, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    git(root, "branch", "-q", "--set-upstream-to=origin/dev")
+    return "refs/remotes/origin/dev"
+
+
+@pytest.mark.parametrize(
+    "then", ["the printed command", "without its item", "never again"]
+)
+def test_a_landing_that_was_cut_off_is_held_to_its_line_whatever_comes_next(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str], then: str
+) -> None:
+    """The line it went to has to be deployed, and the one that has the commit later has not."""
+    settings = '[land.environments.stage]\nbase_url = "https://app.example.org"'
+    commit(root, ".harness.toml", settings + '\nrequire_deployed_on = ["origin/main"]')
+    git(root, "update-ref", LINE, "HEAD")
+    commit(task(root), "b", "feature")
+    item = an_item(cfg, root, "Held")
+    where = ["--workspace", str(root), "--json"]
+    typed = ["land", "topic", "--apply", "--keep", *where]
+    does = land._advance  # pyright: ignore[reportPrivateUsage]
+
+    def stops(*given: Any, **named: Any) -> Any:
+        does(*given, **named)
+        raise KeyboardInterrupt
+
+    with patch.object(land, "_advance", stops):
+        named = ["--work", item] if then == "without its item" else []
+        said = json.loads(types(capsys, 130, [*typed, *named]))
+    landed = git(root, "rev-parse", "HEAD")
+    assert said["applied"] and [x.applied for x in records(cfg, root).landed] == [False]
+    if then != "never again":
+        again = said["next_command"] if then == "the printed command" else typed
+        assert json.loads(types(capsys, 0, again))["landed_sha"] == landed
+    done = [x for x in records(cfg, root).landed if x.applied]
+    # What was begun for an item is not finished for it by somebody who names none.
+    assert [(x.commit, x.line, x.work_id) for x in done] == (
+        [(landed, LINE, "")] if then == "the printed command" else []
+    )
+    to_dev(root)
+    close = ["work", "land", item, "--sha", landed, "--allow-cross-thread", *where]
+    told = json.loads(types(capsys, 3, close))
+    assert any(r.startswith("deployment_unproven: repo:") for r in told["reasons"])
+    assert state_of(cfg, root, item) == "in_progress"
+    if then == "never again":
+        # Taken off that branch again, it is on the other line alone.
+        git(root, "branch", "-f", "main", f"{landed}~1")
+        types(capsys, 0, close)
+        assert state_of(cfg, root, item) == "landed"
+
+
+def test_an_attempt_that_got_nowhere_does_not_say_where_its_commit_is(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    item = an_item(cfg, root, "Elsewhere")
+    cut_off(cfg, root, moved=False, work_id=item)
+    dev = to_dev(root)
+    git(root, "merge", "-q", "--ff-only", tip)
+    assert lands(cfg, root, work_id=item, cleanup=False)["ok"]
+    done = [x for x in records(cfg, root).landed if x.applied]
+    assert [(x.commit, x.line, x.work_id) for x in done] == [(tip, dev, item)]
+
+
+def by_an_older_version(root: Path, tmp_path: Path, how: str) -> None:
+    """`topic` landed and removed by the version that was installed before this one."""
+    if how == "as it leaves it":
+        tip = git(root, "rev-parse", "topic")
+        git(root, "merge", "-q", "--ff-only", "topic")
+        git(root, "worktree", "remove", str(task(root)))
+        git(root, "branch", "-qD", "topic")
+        names = sorted(["topic", "refs/heads/topic", str(task(root))])
+        with radar.open_db(paths.resolve(), root, write=True) as db:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('last_apply:repo',?)",
+                (json.dumps(["topic", tip, tip, names]),),
+            )
+        return
+    here, build = Path(__file__).parents[1], tmp_path / "older"
+    there = ["git", "-C", str(here), "rev-parse", "-q", "--verify", OLDER + "^{commit}"]
+    if subprocess.run(there, capture_output=True, timeout=20, check=False).returncode:
+        pytest.skip("this copy has no history, so the older version is not in it")
+    if not build.exists():
+        build.mkdir()
+        packed = tmp_path / "older.tar"
+        git(here, "archive", "-o", str(packed), OLDER, "packages")
+        shutil.unpack_archive(packed, build, filter="data")
+    found = os.pathsep.join(str(x) for x in sorted(build.glob("packages/*/src")))
+    typed = ["land", "topic", "--apply", "--workspace", str(root)]
+    done = subprocess.run(
+        [sys.executable, "-m", "harness_cli", *typed],
+        env={**os.environ, "PYTHONPATH": found},
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert not done.returncode, done.stdout + done.stderr
+    assert not git(root, "branch", "--list", "topic")
+
+
+@pytest.mark.parametrize("how", ["as it leaves it", "the real one"])
+@pytest.mark.parametrize("first", ["the attempt", "the older version"])
+def test_an_attempt_that_was_cut_off_hides_no_landing_of_an_older_version(
+    cfg: paths.HarnessPaths, root: Path, tmp_path: Path, first: str, how: str
+) -> None:
+    """The root was level with the source, so both name the very same commit."""
+    tip, before = commit(task(root), "b", "feature"), git(root, "rev-parse", "HEAD")
+    if first == "the attempt":
+        cut_off(cfg, root, moved=False)
+        by_an_older_version(root, tmp_path, how)
+    else:
+        by_an_older_version(root, tmp_path, how)
+        # Somebody takes it away. The next attempt gets nowhere, and it is put back.
+        git(root, "reset", "-q", "--hard", before)
+        git(root, "worktree", "add", "-qb", "topic", str(task(root)), tip)
+        cut_off(cfg, root, moved=False)
+        git(root, "merge", "-q", "--ff-only", tip)
+        git(root, "worktree", "remove", str(task(root)))
+        git(root, "branch", "-qD", "topic")
+
+    def seen() -> list[tuple[str, str]]:
+        # For the close of any item. An attempt alone is nothing for it.
+        found = records(cfg, root).for_item("LOCAL-any").landed
+        return [(x.source_oid, x.commit) for x in found if x.older]
+
+    assert git(root, "rev-parse", "HEAD") == tip and seen() == [(tip, tip)]
+    # The next landing tells older versions of itself in the same place.
+    git(root, "worktree", "add", "-qb", "other", str(task(root)))
+    commit(task(root), "c", "next")
+    assert lands(cfg, root, "other")["ok"] and seen() == [(tip, tip)]
+    assert lands(cfg, root)["verdict"] == "ALREADY_APPLIED"
+
+
+def test_two_items_finish_the_landing_of_an_older_version_and_both_keep_it(
+    cfg: paths.HarnessPaths, root: Path, tmp_path: Path
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    by_an_older_version(root, tmp_path, "as it leaves it")
+    items = [an_item(cfg, root, title) for title in ("One", "Two")]
+    for item in items:
+        assert lands(cfg, root, work_id=item)["verdict"] == "ALREADY_APPLIED"
+    known = records(cfg, root)
+    for item in items:
+        own = [x for x in known.for_item(item).landed if x.work_id == item]
+        assert [(x.commit, x.line, x.applied) for x in own] == [(tip, LINE, True)]
 
 
 def test_an_attempt_that_never_got_there_does_not_hide_what_an_older_version_did(

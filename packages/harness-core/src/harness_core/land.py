@@ -2223,7 +2223,7 @@ def _finish(
     warnings: list[str],
     *,
     things: Mapping[str, gc.Thing],
-    applied: landings.Landing | None,
+    applied: Sequence[landings.Landing],
     here: Path,
     edits: Edits,
     remark: str = "",
@@ -2233,8 +2233,8 @@ def _finish(
 
     The first run and every later one do this. Only the first one removes the source:
     `things` is what it saw of it at its start, and is empty for a later one. The root is
-    read again before that. `applied` is the row to write once it holds the landing, and
-    `remark` is what the move itself had to say.
+    read again before that. `applied` are the attempts to write down as applied once it
+    holds the landing, and `remark` is what the move itself had to say.
     """
     report: dict[str, Any] | None = None
     unit = parity.UnitRefs(
@@ -2249,9 +2249,10 @@ def _finish(
         holds, head = _root_holds(repo, landing.commit)
         if not holds:
             return Finished(holds, state, None, _left_it(repo, landing.commit, head))
-        if applied:
+        if seen := _where_it_is(repo, state, landing.commit, applied):
             with radar.open_db(config, ws, write=True) as db:
-                landings.remember(db, repo_key, applied, newest=not again)
+                for row in seen:
+                    landings.remember(db, repo_key, row, newest=not again)
         # Its migrations are on the root, whatever is left to do.
         locks.close_migration_slots(
             config,
@@ -2295,6 +2296,26 @@ def _finish(
             " Inspect with checkout-audit."
         )
     return Finished(holds, state, report, left)
+
+
+def _where_it_is(
+    repo: Path,
+    state: dict[str, Any],
+    commit: str,
+    attempts: Sequence[landings.Landing],
+) -> list[landings.Landing]:
+    """These attempts as applied, each with the line that its commit really went to.
+
+    The root was just seen to hold it. An attempt names the line that it was made for. It
+    can have been refused there, or the root was put on another branch before the move. If
+    so, the commit is on the line that the root follows now, and the latest one says that.
+    """
+    now = {"line": state["line"] or "", "root_branch": state["branch"] or ""}
+    got = [x for x in attempts if x.root_branch and x.root_branch == state["branch"]]
+    got += [x for x in landings.went(repo, commit, attempts) if x not in got]
+    return [replace(x, applied=True) for x in got] or [
+        replace(x, applied=True, **now) for x in attempts[:1]
+    ]
 
 
 def _left_it(
@@ -2356,16 +2377,18 @@ def _again(
     )
     back = _taken_back(repo, head, rows, seen or landing.onto or landing.commit)
     warnings = [back] if back else []
+    # Whoever lands it without an item finishes what was begun without one.
     own = [
         x
         for x in records.landed
         if (x.source_oid, x.commit, x.work_id) == (tip, landing.commit, item)
+        and not x.older
     ]
-    applied: landings.Landing | None = None
-    if item and not any(x.applied for x in own):
-        # Its own attempt knows its line. Otherwise it is the one that the root follows now.
-        new = replace(landing, work_id=item, line=state["line"] or "")
-        applied = replace(own[0] if own else new, applied=True)
+    applied = [] if any(x.applied for x in own) else own
+    if item and not own:
+        # It was landed for somebody else. For this item it is on the line of the root now.
+        line, branch = state["line"] or "", state["branch"] or ""
+        applied = [replace(landing, work_id=item, line=line, root_branch=branch)]
     done = _finish(
         *(config, ws, actor, repo, repo_key, into, state, landing, warnings),
         things={},
@@ -3163,6 +3186,7 @@ def land_branch(
                         branch=branch,
                         checkout=str(cleanup_wt or ""),
                         identity=identity,
+                        root_branch=state["branch"] or "",
                     )
                     _write_down(config, ws, repo_key, landing, records, state)
                     holds, remark = _advance(
@@ -3223,7 +3247,7 @@ def land_branch(
         done = _finish(
             *(config, ws, actor, repo, repo_key, into_ref, state, landing, warnings),
             things=things,
-            applied=replace(landing, applied=True),
+            applied=[landing],
             here=workspace,
             edits=original_edits,
             remark=remark,

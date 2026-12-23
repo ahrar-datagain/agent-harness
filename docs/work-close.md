@@ -122,8 +122,10 @@ among them:
 
 - the line it is about to be landed on,
 - the lines a landing put it on, whoever landed it. A landing writes that down, because the root can have
-  another branch checked out later. One that is not known to have moved the root says nothing: it was
-  refused, or it was killed at that moment. Then the same landing once more settles it,
+  another branch checked out later. One that was killed before it could write that down counts while the
+  branch that it was about to move has the commit. One that never got there says nothing. If that branch
+  was deleted or set back since, nothing tells the two apart any more, and the points below are what is
+  left. The same landing once more, right after it was cut off, settles it for good,
 - what the root's branch follows, while that branch has the commit,
 - the remote lines that have it, as this checkout last saw them.
 

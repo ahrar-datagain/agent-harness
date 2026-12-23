@@ -1269,8 +1269,9 @@ def _landing_row(
     *,
     applied: bool = True,
     source: str = "",
+    root_branch: str = "",
 ) -> None:
-    """What a landing of this commit writes down. Not applied: it was refused or killed before the root moved."""
+    """What a landing of this commit writes down. Not applied: it was refused, or killed before it could say more."""
     with radar.open_db(cfg, group, write=True) as db:
         landings.remember(
             db,
@@ -1283,6 +1284,7 @@ def _landing_row(
                 line=line,
                 work_id=wid,
                 applied=applied,
+                root_branch=root_branch,
             ),
         )
 
@@ -1293,7 +1295,9 @@ def _landing_row(
         ("dev was tried, and stage has it", True),
         ("landed on dev, and since then on stage", True),
         ("landed on dev, and pushed to stage by hand", True),
+        ("landed on stage, and was killed before it wrote that down", True),
         ("stage was tried, and only dev has it", False),
+        ("stage was tried, and its branch never got it", False),
         ("landed on dev, and the root is on no branch", False),
         ("landed on dev, and the root has another branch without it", False),
     ],
@@ -1324,6 +1328,12 @@ def test_a_commit_is_held_to_every_line_that_really_has_it(
         _landing_row(cfg, group, commit, stage)
     elif case == "landed on dev, and pushed to stage by hand":
         _landing_row(cfg, group, commit, dev, wid)
+    elif case == "landed on stage, and was killed before it wrote that down":
+        without(stage)
+        _landing_row(cfg, group, commit, stage, applied=False, root_branch="other")
+    elif case == "stage was tried, and its branch never got it":
+        without(stage, "other")
+        _landing_row(cfg, group, commit, stage, applied=False, root_branch="other")
     elif case == "stage was tried, and only dev has it":
         without(stage)
         _landing_row(cfg, group, commit, stage, applied=False)

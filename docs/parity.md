@@ -358,8 +358,10 @@ Once the root was seen to hold the result, the same facts are written again as a
 row is changed, and none takes the place of another. What a row says of the content counts
 while the root holds the result, so an attempt that was refused or killed before the move
 is followed by an ordinary landing. For its item a row counts only as applied, because
-somebody else's landing can bring the very commit that this one failed to bring. A
-repository keeps its 500 latest rows. An older one stays while its item is open, or while
+somebody else's landing can bring the very commit that this one failed to bring. Which
+line the commit went to is a third question: an applied row says it, and for another one
+Git says whether the branch that was about to move has the commit. A later try writes the
+line down where the commit really is. A repository keeps its 500 latest rows. An older one stays while its item is open, or while
 its branch or its checkout is still there. A branch whose tip is on the root without a
 record stays, and the landing says so.
 

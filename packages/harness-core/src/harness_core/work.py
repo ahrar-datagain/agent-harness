@@ -3297,21 +3297,29 @@ def _landed_lines(
     """The lines that landings really put each of these commits on, those for this item first, then the latest first.
 
     Which line that was cannot be read later: somebody can have another branch checked
-    out by then, at the same commit. A landing that is not known to have moved the root
-    says nothing. A repository is left out where no landing says anything.
+    out by then, at the same commit. A landing that was killed on the way counts while the
+    branch that it was about to move has the commit, and says nothing where it has not. A
+    repository is left out where no landing says anything.
     """
     if not commits:
         return {}
     with radar.open_db(config, radar.canonical_workspace(ws)) as db:
         history = landings.read(db, sorted(commits)) if db is not None else {}
+    repos = {receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)}
     lines: dict[str, list[str]] = {}
     for member, records in history.items():
-        went = [
-            r
-            for r in records.known
-            if r.commit == commits[member]
-            and r.line
-            and (isinstance(r, landings.Published) or r.applied)
+        commit = commits[member]
+        rows = [r for r in records.landed if r.line]
+        try:
+            landed = landings.went(repos.get(member, ws / member), commit, rows)
+        except HarnessError as exc:
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": member, "reason": "git_did_not_answer"},
+            ) from exc
+        went: list[landings.Landing | landings.Published] = [
+            *landed,
+            *(p for p in records.published if p.commit == commit and p.line),
         ]
         went.sort(key=lambda r: getattr(r, "work_id", "") != item["id"])
         if went:
