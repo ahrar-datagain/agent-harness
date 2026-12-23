@@ -3243,12 +3243,11 @@ def _landed_lines(
     item: Mapping[str, Any],
     commits: Mapping[str, str],
 ) -> dict[str, list[str]]:
-    """The lines each of these commits was landed on for this item, as the landings wrote them down, the latest first.
+    """The lines that landings really put each of these commits on, those for this item first, then the latest first.
 
     Which line that was cannot be read later: somebody can have another branch checked
-    out by then, at the same commit. Where only a landing of somebody else says it, theirs
-    are given with an empty name at the end: it says where the commit went, and not that
-    the item went nowhere else. A repository is left out where no landing says anything.
+    out by then, at the same commit. A landing that is not known to have moved the root
+    says nothing. A repository is left out where no landing says anything.
     """
     if not commits:
         return {}
@@ -3256,33 +3255,35 @@ def _landed_lines(
         history = landings.read(db, sorted(commits)) if db is not None else {}
     lines: dict[str, list[str]] = {}
     for member, records in history.items():
-        rows = [r for r in records.known if r.commit == commits[member] and r.line]
-        own = [
+        went = [
             r
-            for r in rows
-            if isinstance(r, landings.Landing) and r.work_id == str(item.get("id", ""))
+            for r in records.known
+            if r.commit == commits[member]
+            and r.line
+            and (isinstance(r, landings.Published) or r.applied)
         ]
-        named = [
-            parity.REMOTE + r.line.removeprefix(parity.REMOTE) for r in own or rows
-        ]
-        if named:
-            lines[member] = list(dict.fromkeys([*named, *([] if own else [""])]))
+        went.sort(key=lambda r: getattr(r, "work_id", "") != item["id"])
+        if went:
+            lines[member] = list(
+                dict.fromkeys(
+                    parity.REMOTE + r.line.removeprefix(parity.REMOTE) for r in went
+                )
+            )
     return lines
 
 
 def _lines_to_ask(
     subject: CloseSubject, item: Mapping[str, Any], lands_on: Mapping[str, str]
 ) -> dict[str, list[str]]:
-    """Which lines each repository of the item is held to.
+    """The lines that are known for each repository of the item: where its commit is about to go, and where it went.
 
-    Those that its own landings of the very commit went to. Else the one it is about to
-    go to, else the one the item kept, which can be of an earlier commit. What somebody
-    else's landing says comes last, beside what the root follows (the empty name).
+    The one the item kept while it waited can be of an earlier commit. It counts where
+    nothing is known of this one.
     """
-    lines = {member: list(named) for member, named in subject.lines.items()}
-    for member, line in {**item["landed_on"], **lands_on}.items():
-        if "" in lines.get(member, [""]):
-            lines[member] = [line]
+    lines = {member: [line] for member, line in item["landed_on"].items()}
+    lines |= {member: list(named) for member, named in subject.lines.items()}
+    for member, line in lands_on.items():
+        lines[member] = [line, *subject.lines.get(member, ())]
     return lines
 
 
@@ -4053,7 +4054,11 @@ def await_deployment(
     # followed no line then. The root is asked for those.
     lines = _landed_lines(config, ws, item, {landed_repo: landed_sha})
     asked = ui_proof.deployments_asked(
-        ws, [landed_repo], purpose="inspect", landed_on=lines
+        ws,
+        [landed_repo],
+        purpose="inspect",
+        landed_on=lines,
+        commits={landed_repo: landed_sha},
     )
     landed_on = item["landed_on"] | asked.lines
     with open_db(config, ws, write=True) as conn:
@@ -7835,7 +7840,7 @@ def evaluate_completion_decision(
     purpose = "land" if closing else "inspect"
     lines = _lines_to_ask(subject, item, lands_on or {})
     told = ui_proof.deployments_asked(
-        ws, subject.trees, purpose=purpose, landed_on=lines
+        ws, subject.trees, purpose=purpose, landed_on=lines, commits=subject.commits
     )
     asked = told.environments
     if handing_in is None:

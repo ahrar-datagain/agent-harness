@@ -430,6 +430,20 @@ def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> by
     )
 
 
+def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
+    """Which of these refs have this commit, in one read. A ref that is not here has nothing."""
+    asked = [ref for ref in refs if ref]
+    if not asked:
+        # Without a name Git would answer for every ref there is.
+        return []
+    said = read(
+        repo, "for-each-ref", "--format=%(refname)", f"--contains={oid(commit)}", *asked
+    )
+    # A name is also taken for the folder of longer ones.
+    having = set(os.fsdecode(said).splitlines())
+    return [ref for ref in asked if ref in having]
+
+
 def reached(
     repo: Path,
     head: str,

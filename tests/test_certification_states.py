@@ -1222,14 +1222,7 @@ def test_somebody_elses_landing_of_the_same_commit_does_not_say_where_an_item_we
     commit, now = _head(group), int(time.time())
 
     def lands(line: str, wid: str) -> None:
-        with radar.open_db(cfg, group, write=True) as db:
-            landings.remember(
-                db,
-                "api",
-                landings.Landing(
-                    "feat", commit, commit, ["feat"], line=line, work_id=wid
-                ),
-            )
+        _landing_row(cfg, group, commit, line, wid)
 
     def still_asked(wid: str) -> None:
         for decided in (
@@ -1255,7 +1248,7 @@ def test_somebody_elses_landing_of_the_same_commit_does_not_say_where_an_item_we
     )
     lands(dev, "LOCAL-another")
     still_asked(wid)
-    # Of an item with no landing of its own the root is asked beside that other landing.
+    # The root has the commit, on a branch that follows stage.
     bare = work.start_work(
         cfg, group, WRITER, title="Bare", offline=True, raw_files=TARGET
     )["item"]["id"]
@@ -1265,6 +1258,95 @@ def test_somebody_elses_landing_of_the_same_commit_does_not_say_where_an_item_we
         group, ["api"], purpose="inspect", landed_on={"api": [dev, stage]}
     )
     assert asked.lines == {"api": stage} and asked.environments == {"api": "stage"}
+
+
+def _landing_row(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    commit: str,
+    line: str,
+    wid: str = "",
+    *,
+    applied: bool = True,
+    source: str = "",
+) -> None:
+    """What a landing of this commit writes down. Not applied: it was refused or killed before the root moved."""
+    with radar.open_db(cfg, group, write=True) as db:
+        landings.remember(
+            db,
+            "api",
+            landings.Landing(
+                "feat",
+                commit,
+                source or commit,
+                ["feat"],
+                line=line,
+                work_id=wid,
+                applied=applied,
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    "case, required",
+    [
+        ("dev was tried, and stage has it", True),
+        ("landed on dev, and since then on stage", True),
+        ("landed on dev, and pushed to stage by hand", True),
+        ("stage was tried, and only dev has it", False),
+        ("landed on dev, and the root is on no branch", False),
+        ("landed on dev, and the root has another branch without it", False),
+    ],
+)
+def test_a_commit_is_held_to_every_line_that_really_has_it(
+    cfg: paths.HarnessPaths, group: Path, case: str, required: bool
+) -> None:
+    api = group / "api"
+    dev, stage = _follows(api, "main", "dev"), _follows(api, "other", "stage")
+    asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+    _settings(group, asks + 'require_deployed_on = ["origin/stage"]\n')
+    wid = _item_of(cfg, group, TARGET)
+    commit = _head(group)
+    # A branch that never had the item's commit, for the line that does not have it.
+    empty = _git(api, "commit-tree", "HEAD^{tree}", "-m", "without it")
+
+    def without(line: str, branch: str = "") -> None:
+        _git(api, "update-ref", line, empty)
+        if branch:
+            _git(api, "branch", "-qf", branch, empty)
+
+    if case == "dev was tried, and stage has it":
+        without(dev)
+        _landing_row(cfg, group, commit, dev, applied=False)
+    elif case == "landed on dev, and since then on stage":
+        without(stage)
+        _landing_row(cfg, group, commit, dev, wid, source=empty)
+        _landing_row(cfg, group, commit, stage)
+    elif case == "landed on dev, and pushed to stage by hand":
+        _landing_row(cfg, group, commit, dev, wid)
+    elif case == "stage was tried, and only dev has it":
+        without(stage)
+        _landing_row(cfg, group, commit, stage, applied=False)
+    else:
+        without(stage, "other")
+        _landing_row(cfg, group, commit, dev, wid)
+        end = ["--detach"] if "no branch" in case else ["other"]
+        _git(api, "checkout", "-q", *end)
+    _checked(cfg, group, wid)
+    decided = _decide(cfg, group, wid, int(time.time()), landed={"api": commit})
+    lines = [r for r in decided["reasons"] if "deployment" in r]
+    assert [r.split(":")[0] for r in lines] == ["deployment_unproven"] * required
+    # The landing that is about to happen counts as well, and says so before it does.
+    before = _decide(
+        cfg,
+        group,
+        wid,
+        int(time.time()),
+        landed={"api": commit},
+        lands_on={"api": stage},
+        before_deployment=True,
+    )
+    assert "deployment_pending" in json.dumps(before["certification"]["reasons"])
 
 
 def test_only_the_repository_that_was_landed_in_waits_for_its_deployment(

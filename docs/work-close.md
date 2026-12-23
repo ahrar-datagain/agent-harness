@@ -100,13 +100,20 @@ repository closes once a walkthrough shows the commit being closed running in th
 the environment's own `base_url`. That holds for an item that changes only a document, and for one
 that has not landed yet.
 
-Which line a repository lands on can depend on the branch its root checkout is on. A landing therefore
-writes down which commit went to which line before it moves the root. Every close of that commit in
-that repository asks about that line, whatever the root has checked out later, and also where the
-landing was cut short. A landing made for the item itself comes first, then the line the item kept while
-it waited. Somebody else's landing of the same commit counts only beside what the root follows. A commit
-that went to several lines is held to the one that has to be deployed. Where nothing was written down
-(an older build landed it, or nobody has), the root's branch says it. Where that follows no line either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
+**A commit is held to every line that really has it**, so to one that has to be deployed as soon as it is
+among them:
+
+- the line it is about to be landed on,
+- the lines a landing put it on, whoever landed it. A landing writes that down, because the root can have
+  another branch checked out later. One that is not known to have moved the root says nothing: it was
+  refused, or it was killed at that moment. Then the same landing once more settles it,
+- what the root's branch follows, while that branch has the commit,
+- the remote lines that have it, as this checkout last saw them.
+
+Where more than one of them has to be deployed, the first in this order is asked for, and the item's own
+landing before somebody else's. Where none is known (nobody has landed it, or an older build has), it is
+the line the item kept while it waited, else what the root's branch follows. Where that follows none
+either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
 
 | Step | What happens |
 | --- | --- |

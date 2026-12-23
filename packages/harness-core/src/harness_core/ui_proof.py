@@ -563,14 +563,15 @@ def deployments_asked(
     *,
     purpose: workspace_policy.Purpose,
     landed_on: Mapping[str, Sequence[str]] | None = None,
+    commits: Mapping[str, str] | None = None,
 ) -> DeploymentsAsked:
     """What the settings say about deploying each of these repositories.
 
-    The line is the one a landing uses, which can depend on what the root checkout has
-    checked out. `landed_on` names the lines a repository was landed on, and is what
-    counts for that one from then on. An empty name among them stands for the line a
-    landing would use now. One that went to several is held to the line that has to be
-    deployed. Without such settings nothing is looked for.
+    A commit is held to every line that really has it, and so to the first of them that
+    has to be deployed: those of `landed_on`, which somebody wrote down, what the root
+    follows while the branch it is on has the commit, and the remote lines that have it.
+    Where none is known it is the line a landing would use now, which can depend on what
+    the root has checked out. Without such settings nothing is looked for.
     """
     ws = workspace.resolve()
     profiles = workspace_policy.landing_profiles(ws, purpose=purpose).values()
@@ -588,13 +589,22 @@ def deployments_asked(
             if any(p.repos.get(root.name) == () for p in profiles):
                 asked.environments[key] = ""
             continue
-        lines = list((landed_on or {}).get(key, [""]))
-        if "" in lines:
-            refs, upstreams = parity.ref_inventory(root)
-            checked_out = parity.worktrees(root)[0].get("branch", "")
+        lines = list((landed_on or {}).get(key, ()))
+        refs, upstreams = parity.ref_inventory(root)
+        checked_out = parity.worktrees(root)[0].get("branch", "")
+        commit = (commits or {}).get(key, "")
+        having = (
+            parity.refs_with(
+                root, commit, [checked_out, *(parity.REMOTE + line for line in named)]
+            )
+            if commit
+            else []
+        )
+        if not lines or checked_out in having:
             override = parity.line_override(parity.policy(ws), root.name)
             now, _ = parity.resolve_line(refs, upstreams, checked_out, override)
-            lines = [line or now or "" for line in lines]
+            lines.append(now or "")
+        lines.extend(ref for ref in having if ref != checked_out)
         for line in filter(None, lines):
             found = deployment_environment(ws, root.name, line, purpose=purpose)
             if found:
