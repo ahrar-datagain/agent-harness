@@ -960,6 +960,9 @@ def ticket_time(value: str) -> float:
     return at.timestamp()
 
 
+HISTORY_UNAVAILABLE: Final = "ticket history could not be read"
+
+
 def late_move_obstacle(
     ticket: str,
     binary: str,
@@ -972,7 +975,7 @@ def late_move_obstacle(
     Require every version back to the original request, or the close time if
     unversioned. The CLI exposes only the newest page, with no next cursor.
     """
-    unknown = "ticket history is incomplete or unreadable"
+    unknown = "ticket history is incomplete or invalid"
     if type(live) is not int or live < 1 or live < previous:
         return unknown
     # Version 1 is creation. Its initial status is not a transition.
@@ -983,7 +986,7 @@ def late_move_obstacle(
             ["issue", "history", ticket, "--json", "--limit", "200"], binary=binary
         )
         if reply.returncode:
-            return unknown
+            return HISTORY_UNAVAILABLE
         history: list[dict[str, Any]] = json.loads(reply.stdout)
         for row in history:
             if type(row["version"]) is not int or row["version"] != live:
@@ -1010,7 +1013,9 @@ def late_move_obstacle(
             live -= 1
             if live == max(previous, 1):
                 return ""
-    except HarnessError, ValueError, KeyError, TypeError, OverflowError, OSError:
+    except HarnessError, OSError:
+        return HISTORY_UNAVAILABLE
+    except ValueError, KeyError, TypeError, OverflowError:
         return unknown
     return unknown
 

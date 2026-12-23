@@ -1159,6 +1159,13 @@ def test_ticket_answer_unprovable_replay_stays_local(
     # No positive evidence. A missing history row cannot disprove the first request.
     issues = _state(state)["issues"]
     issues["DEMO-1"]["comments"] = {"items": [], "total": 0, "next": None}
+    if change == "expiry":
+        # A fresh move would be needed. History cannot account for this later version.
+        issues["DEMO-1"].update(
+            status="in_progress",
+            version=11,
+            transitions=[dict(id="finish-id", to="done")],
+        )
     _set(state, issues=issues)
     if change == "person":
         _set(state, person="another")
@@ -1672,7 +1679,7 @@ def test_recovery_older_land_uses_exact_text(env: AnswerEnv, found: bool) -> Non
 def test_recovery_no_ticket_no_session_reminder(env: AnswerEnv) -> None:
     cfg, ws, actor, _, _ = env
     item = work.start_work(cfg, ws, actor, title="Local", offline=True)["item"]
-    work.done_work(cfg, ws, actor, work_id=item["id"])
+    assert not work.done_work(cfg, ws, actor, work_id=item["id"])["ticket_delivery"]
     assert not work.read_summary(cfg, ws)
     assert not work.status_work(cfg, ws, actor, include_remote=False)["waiting_tickets"]
 
@@ -2126,3 +2133,153 @@ def test_status_policy_u16_decision_batch_does_not_move_the_ticket(
     assert result["ok"] is not gap
     assert _state(state)["calls"].count("issue history") == 1
     assert _state(state)["calls"].count("issue move") == 1 + int(not gap)
+
+
+@pytest.mark.parametrize("case", ["u21", "u17", "expired"])
+def test_followup_done_only_replaces_the_missing_comment(
+    env: AnswerEnv, case: str
+) -> None:
+    cfg, ws, _, _, state = env
+    _answer_item(env, lost=case != "u21")
+    if case == "u21":
+        _set(state, refuse={"issue move": "could not reach the service"})
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    ticket = issues["DEMO-1"]
+    history = [_transition(9, "in_progress", "done")]
+    if case != "u21":
+        # Our move arrived at v9, then its comment was deleted at v10.
+        assert ticket["status"] == "done" and len(ticket["comments"]["items"]) == 1
+        ticket.update(version=10, comments=dict(items=[], total=0, next=None))
+        history.insert(0, dict(version=10, kind="comment_deleted"))
+    else:
+        # The request never arrived. A person moved the ticket to Done instead.
+        assert not _state(state).get("answers")
+        ticket.update(status="done", status_category="done", version=9, transitions=[])
+    _set(state, issues=issues, history=history, refuse={}, lost=False)
+    if case != "expired":
+        _set(state, person="other")
+        assert not _sync(env, 1001)["ok"]
+        assert "issue comment" not in _state(state)["calls"]
+    now = 44200 if case == "expired" else 1960
+    result = _sync(env, now)
+    assert result["ok"] and result["synced_items"] == 1 and "by hand" not in str(result)
+    assert _sync(env, now + 1)["synced_items"] == 0 and not work.read_summary(cfg, ws)
+    saved = _state(state)
+    assert saved["calls"].count("issue move") == 1
+    assert saved["calls"].count("issue comment") == 1
+    assert "issue history" not in saved["calls"]
+    assert len(saved["issues"]["DEMO-1"]["comments"]["items"]) == 1
+
+
+@pytest.mark.parametrize(
+    "status, version", [("cancelled", 9), (None, 9), ("done", 7), ("done", None)]
+)
+def test_followup_an_unclear_answer_does_not_prove_the_saved_destination(
+    env: AnswerEnv, status: str | None, version: int | None
+) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _set(state, refuse={"issue move": "could not reach the service"})
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    issues["DEMO-1"].update(
+        status=status, status_category="done", transitions=[], version=version
+    )
+    _set(state, issues=issues, refuse={}, person="other")
+    result = _sync(env)
+    assert not result["ok"] and "--settle" in str(result)
+    assert _state(state)["calls"].count("issue move") == 1
+    assert "issue comment" not in _state(state)["calls"]
+
+
+@pytest.mark.parametrize("gap", [True, False])
+def test_followup_u22_original_sender_does_not_inherit_the_last_instruction(
+    env: AnswerEnv, gap: bool
+) -> None:
+    cfg, ws, _, _, state = env
+    _answer_item(env, lost=False)
+    _set(state, refuse={"issue move": "could not reach the service"})
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    issues["DEMO-1"]["version"] = 9
+    _set(
+        state,
+        issues=issues,
+        person="other",
+        history=[],
+        refuse={} if gap else {"issue history": "could not reach the service"},
+    )
+    blocked = _sync(env)
+    assert not blocked["ok"]
+    if gap:
+        assert "by hand" in str(blocked)
+    _set(state, person="p-1", refuse={}, history=[dict(version=9, kind="commented")])
+    result = _sync(env, 1961)
+    assert not result["ok"] and "changed since" in str(result)
+    notice = (work.read_summary(cfg, ws) or {})["waiting_tickets"][0]
+    assert "by hand" not in str(result) and "by hand" not in notice
+    assert "Run harness work sync." in notice and "refused" in notice
+    assert _sync(env, 1962)["ok"]
+    assert not work.read_summary(cfg, ws)
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_followup_u18_failed_history_read_only_asks_for_retry(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch, timeout: bool
+) -> None:
+    cfg, ws, _, _, state = env
+    _answer_item(env, lost=False)
+    _set(state, signed_out="unavailable")
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    issues["DEMO-1"]["version"] = 9
+    history = [
+        dict(version=9, kind="commented", at="1970-01-01T00:16:42Z"),
+        *_state(state)["history"],
+    ]
+    _set(
+        state,
+        issues=issues,
+        history=history,
+        signed_out="",
+        refuse={"issue history": "could not reach the service"},
+    )
+    run = colophon_tickets._run_colophon  # pyright: ignore[reportPrivateUsage]
+
+    def limited(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["issue", "history"]:
+            raise HarnessError("colophon_timeout")
+        return run(args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if timeout:
+            patch.setattr(colophon_tickets, "_run_colophon", limited)
+        first = _sync(env)
+    assert not first["ok"] and "issue move" not in _state(state)["calls"]
+    notice = (work.read_summary(cfg, ws) or {})["waiting_tickets"][0]
+    assert "by hand" not in str(first) and "by hand" not in notice
+    assert "history" in notice and "Run harness work sync." in notice
+    _set(state, refuse={})
+    assert _sync(env, 1961)["ok"]
+    assert _state(state)["calls"].count("issue move") == 1
+
+
+def test_followup_u25_offline_close_prints_the_same_notice_as_the_brief(
+    env: AnswerEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _, state = env
+    work.start_work(cfg, ws, actor, title="Online", project_key="DEMO")
+    _set(state, signed_out="unavailable")
+    wid = work.start_work(
+        cfg, ws, actor, title="Offline", offline=True, project_key="DEMO"
+    )["item"]["id"]
+    assert harness_cli.main(["work", "done", wid, "--workspace", str(ws)]) == 0
+    printed = capsys.readouterr().out
+    notice = (work.read_summary(cfg, ws) or {})["waiting_tickets"][0]
+    assert wid in notice and "waiting for the ticket service" in notice
+    assert notice in printed
+    assert (
+        notice
+        in work.status_work(cfg, ws, actor, include_remote=False)["waiting_tickets"]
+    )

@@ -4554,6 +4554,8 @@ def _freeze(
     older: MoreComments | None = None,
 ) -> str:
     """Decide before reserving. Only a genuinely new request changes its key."""
+    op.pop("needs_decision", None)
+    op.pop("state", None)
     old = op["op"] == "land"
     first = op.get("attempted_at", op.get("ts", ts) if old else None)
     if current is False and (first is None or op.get("stale")):
@@ -4574,15 +4576,15 @@ def _freeze(
         op["last_at"] = ts
         return "send"
     # A request fixed as a comment never becomes a move.
-    target = op.get("transition", "")
+    target = op.get("transition") or ""
     if target:
-        target = op.get("target", target)
+        target = op.get("target") or target
     issue = (
         colophon_tickets.view_issue(ticket, binary=binary or None)
         if target or first is not None
         else {}
     )
-    if issue is None:
+    if issue is None or issue.get("key", ticket) != ticket:
         raise HarnessError("work_ticket_unreadable")
     if first is not None and not op.get("stale"):
         op["state"] = (
@@ -4614,7 +4616,16 @@ def _freeze(
         if ts - op.get("last_at", first) < 900:
             raise HarnessError("work_ticket_check_history")
     move, version, destination = _match_transition(issue, target)
-    if target and target.lower() in (issue.get("status"), issue.get("status_category")):
+    # A resolved destination is more specific than a category such as "done".
+    # Once there, only the missing comment remains, even after a lost reply.
+    previous = op.get("version") or 0
+    present, wanted = issue.get("status"), op.get("destination")
+    there = (
+        present == wanted
+        if wanted
+        else target.lower() in (present, issue.get("status_category"))
+    )
+    if target and present and there and version and version > previous:
         move = None
     elif target and current is not False and (not move or not version):
         op.update(
@@ -4622,9 +4633,8 @@ def _freeze(
             state=f"move unavailable, nothing sent, ticket now {issue.get('status', 'unknown')}",
         )
         raise HarnessError("work_transition_not_found")
-    previous = op.get("version") or 0
     attempted = op["transition"] if previous and not op.get("stale") else ""
-    if current is not None and (move or attempted):
+    if current is not None and (move or (attempted and current is False)):
         reason = (
             "destination changed or unknown"
             if move
@@ -4638,7 +4648,7 @@ def _freeze(
             )
         )
         if reason:
-            op["needs_decision"] = True
+            op["needs_decision"] = reason != colophon_tickets.HISTORY_UNAVAILABLE
             op["state"] = (
                 f"waiting, {reason}, ticket now {issue.get('status', 'unknown')}"
             )
@@ -4648,7 +4658,6 @@ def _freeze(
     if first is not None:
         _mark_close(op)
     op.pop("state", None)
-    op.pop("needs_decision", None)
     op.pop("stale", None)
     op.update(
         ticket=ticket,
@@ -5239,8 +5248,8 @@ def land_work(
         "comment_posted": comment_posted,
         "transitioned_to": transitioned_to,
         "queued_sync": not comment_posted,
-        "ticket_delivery": _waiting(op, owner=owner_thread)
-        if item["colophon_key"] and not comment_posted
+        "ticket_delivery": _waiting(op, item["id"], owner_thread)
+        if (item["colophon_key"] or expected_col_ws) and not comment_posted
         else "",
         "released": released,
         "ticket_warnings": ticket_warnings,
@@ -5580,9 +5589,9 @@ def sync_work(
                 if kind in ("land", "land_v2"):
                     if code == "work_transition_not_found":
                         code = f"transition_not_found:{op['transition']}"
-                    if op.get("state") and op.get("op_id"):
+                    if op.get("op_id"):
                         failures[op_id] = dict(
-                            state=op["state"],
+                            state=op.get("state", ""),
                             needs_decision=bool(op.get("needs_decision")),
                         )
                     hints = [_waiting(op, ckey, item["thread_id"])]
