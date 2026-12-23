@@ -516,10 +516,10 @@ effort = "xhigh"
 "skills/scale-architect/scripts/evidence_check.py" = ["tests/test_scale_architect.py"]
 "skills/scale-architect/scripts/workload_analysis.py" = ["tests/test_scale_architect.py"]
 "skills/session-retro/scripts/report.py" = ["tests/test_session_retro.py"]
-"skills/video-walkthrough/scripts/browser_choice.py" = ["tests/test_video_walkthrough.py"]
-"skills/video-walkthrough/scripts/delivery.py" = ["tests/test_video_walkthrough.py"]
-"skills/video-walkthrough/scripts/frame_scan.py" = ["tests/test_video_walkthrough.py"]
-"skills/video-walkthrough/scripts/record.py" = ["tests/test_video_walkthrough.py"]
+"skills/walkthrough/scripts/browser_choice.py" = ["tests/test_video_walkthrough.py"]
+"skills/walkthrough/scripts/delivery.py" = ["tests/test_video_walkthrough.py"]
+"skills/walkthrough/scripts/frame_scan.py" = ["tests/test_video_walkthrough.py"]
+"skills/walkthrough/scripts/record.py" = ["tests/test_video_walkthrough.py"]
 "packages/harness-core/src/harness_core/version_trials.py" = [
   "tests/test_version_upgrade.py",
   "tests/test_version_news.py",
