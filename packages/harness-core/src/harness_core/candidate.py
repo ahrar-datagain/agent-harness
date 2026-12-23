@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from harness_core import (
     candidate_results,
     land,
+    landings,
     merge_preview,
     parity,
     paths,
@@ -191,11 +192,12 @@ def _piece(
     source: Source,
     previous: list[Member],
     published: str,
+    landed: Sequence[landings.Landing | landings.Published],
     *,
     release: bool,
 ) -> Source:
     try:
-        comes = land.plan(repo, target, source.tip, base=source.parent)
+        comes = land.plan(repo, target, source.tip, base=source.parent, landed=landed)
     except land.Refused as exc:
         if exc.code == "invalid_base":
             raise work.LocalRefusal(
@@ -267,7 +269,11 @@ def _dependency(exc: HarnessError) -> bool:
 
 
 def _assemble(
-    repos: dict[str, Path], old: Candidate, proposed: Candidate, withdrawn: str = ""
+    repos: dict[str, Path],
+    old: Candidate,
+    proposed: Candidate,
+    history: dict[str, list[landings.Landing | landings.Published]],
+    withdrawn: str = "",
 ) -> Candidate:
     """Keep the original IDs of unchanged prefixes. Move a whole unit or none of it."""
     testing, release = proposed.base.copy(), proposed.base.copy()
@@ -296,6 +302,7 @@ def _assemble(
                         source,
                         built,
                         proposed.base[key],
+                        history[key],
                         release=False,
                     )
                 except HarnessError as exc:
@@ -337,6 +344,7 @@ def _assemble(
                             source,
                             built,
                             proposed.base[key],
+                            history[key],
                             release=True,
                         )
                     except HarnessError as exc:
@@ -383,7 +391,7 @@ def _remaining(
     old: Candidate,
     lines: dict[str, str],
     bases: dict[str, str],
-) -> list[Member]:
+) -> tuple[list[Member], dict[str, list[landings.Published]]]:
     """Only retire a member when its actual release commit is published in every sibling."""
     reached: dict[str, set[str]] = {}
     for key, repo in repos.items():
@@ -395,6 +403,20 @@ def _remaining(
         reached[key] = parity.reached(repo, bases[key], commits | {old.base[key]})
         if lines[key] != old.lines[key] or old.base[key] not in reached[key]:
             raise HarnessError("candidate_base_rewritten")
+    # Walk the *old* release, even if a later commit edited the same files.
+    # An unchanged OID is still evidence. An unchanged prefix adds nothing.
+    onto = old.base.copy()
+    pairs: dict[str, list[landings.Published]] = {}
+    for member in old.members:
+        if member.hold or member.needs or member.adds_nothing:
+            continue
+        for key, source in member.sources.items():
+            commit = source.release
+            if commit != onto[key] and commit in reached[key]:
+                pairs.setdefault(key, []).append(
+                    landings.Published(source.tip, commit, onto[key], lines[key])
+                )
+            onto[key] = commit
     return [
         m
         for m in old.members
@@ -402,7 +424,7 @@ def _remaining(
         or m.needs
         or m.adds_nothing
         or any(s.release not in reached[key] for key, s in m.sources.items())
-    ]
+    ], pairs
 
 
 def _members(
@@ -611,8 +633,9 @@ def run(
                 )
         return answer
 
+    pairs: dict[str, list[landings.Published]] = {}
     if moved:
-        existing = _remaining({k: repos[k] for k in enrolled}, old, lines, bases)
+        existing, pairs = _remaining({k: repos[k] for k in enrolled}, old, lines, bases)
     members = _members(
         repos,
         replace(old, members=existing),
@@ -643,6 +666,12 @@ def run(
                     raise HarnessError("candidate_changed")
                 store.refs(old, "prune")
         return _answer(old, preview=not writing)
+    with radar.open_db(config, ws) as db:
+        records = landings.read(db, sorted(active)) if db is not None else {}
+    history = {key: records[key].known if key in records else [] for key in active}
+    for key, rows in pairs.items():
+        if key in history:
+            history[key].extend(rows)
     with ExitStack() as stack:
         targets: dict[str, Path] = {}
         for key in proposed.base:
@@ -651,12 +680,12 @@ def run(
                 raise HarnessError("candidate_external_merge_driver")
             targets[key] = repo if writing else stack.enter_context(_preview(repo))
         prepared = _assemble(
-            targets, old, proposed, unit if action == "withdraw" else ""
+            targets, old, proposed, history, unit if action == "withdraw" else ""
         )
     if _published(ws, repos) != (lines, bases) or _resolve(local, sources) != tips:
         raise HarnessError("candidate_inputs_changed")
     if writing:
-        store.swap(raw, prepared)
+        store.swap(raw, prepared, pairs)
     elif store.read()[0] != raw:
         raise HarnessError("candidate_changed")
     return _answer(prepared, preview=not writing)

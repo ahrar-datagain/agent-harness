@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import files, parity, paths, radar, work
+from harness_core import files, landings, parity, paths, radar, work
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import oid
 
@@ -228,12 +228,21 @@ class Store:
                     data="".join(edits).encode("ascii"),
                 )
 
-    def swap(self, expected: str, new: Candidate) -> None:
+    def swap(
+        self, expected: str, new: Candidate, pairs: dict[str, list[landings.Published]]
+    ) -> None:
         # The row alone selects the live generation. A killed writer can leave
         # only inactive refs which the next refresh prunes on either side of save.
         with self.writing():
             if self.read()[0] != expected:
                 raise HarnessError("candidate_changed")
             self.refs(new, "create")
+            # Record verified publications before retiring the only candidate
+            # that knows the source IDs. A retry of the same pairs is harmless.
+            if pairs:
+                with radar.open_db(self.config, self.workspace, write=True) as db:
+                    for key, entries in pairs.items():
+                        # harness: allow-loop-io one batch per repository, including all its units in order
+                        landings.publish(db, key, entries)
             self.save(expected, new)
             self.refs(new, "prune")

@@ -787,3 +787,68 @@ def test_a_migration_that_needs_the_held_parent_stays_in_testing(
     held = ask(repo, capsys, "hold", "a", "--reason", "review")
     assert held["testing"] == current["testing"] and held["release"] == held["base"]
     assert held["members"][1]["hold"] == "needs a"
+
+
+def test_refresh_records_the_published_pairs_once_even_after_a_later_edit(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import landings, radar
+    from harness_core.candidate_store import Store
+
+    def evidence() -> landings.Records:
+        with radar.open_db(paths.resolve(), repo) as db:
+            if db is None:
+                return landings.Records()
+            return landings.read(db, ["repo"])["repo"]
+
+    root = git(repo, "rev-parse", "main")
+    first = topic(repo, "first", "a", "a")
+    accept(repo, capsys, "first")
+    held = topic(repo, "held", "h", "h")
+    accept(repo, capsys, "held")
+    ask(repo, capsys, "hold", "held", "--reason", "review")
+    second = topic(repo, "second", "b", "b")
+    result = accept(repo, capsys, "second")
+    tip = result["release"]["repo"]
+    assert tip not in (second, result["testing"]["repo"])
+    assert not evidence().published
+    git(repo, "merge", "--ff-only", tip)
+    (repo / "b").write_text("changed after publication")
+    git(repo, "commit", "-qam", "later")
+    git(repo, "update-ref", LINE, "main")
+    batches: list[int] = []
+    publish = landings.publish
+
+    def counted(db: Any, key: str, entries: list[landings.Published]) -> None:
+        batches.append(len(entries))
+        publish(db, key, entries)
+
+    monkeypatch.setattr(landings, "publish", counted)
+
+    def stop(*args: object) -> None:
+        raise OSError("after evidence, before switching the work row")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "save", stop)
+        ask(repo, capsys, "refresh", ok=False)
+    assert evidence().became(second) == [tip]
+    assert [m["unit"] for m in ask(repo, capsys, "refresh")["members"]] == ["held"]
+    ask(repo, capsys, "refresh")
+    records = evidence()
+    assert batches == [2, 2]
+    assert records.published == [
+        landings.Published(second, tip, first, LINE),
+        landings.Published(first, first, root, LINE),
+    ]
+    assert not records.rows and not records.became(held)
+    assert git(repo, "rev-parse", "second") == second
+    # A continuation of the old source must not restore the earlier version of b.
+    topic(repo, "continued", "c", "new", second)
+    ready = accept(repo, capsys, "continued")
+    assert (
+        git(repo, "show", ready["release"]["repo"] + ":b")
+        == "changed after publication"
+    )
+    assert git(repo, "rev-list", "--count", "main.." + ready["release"]["repo"]) == "1"
