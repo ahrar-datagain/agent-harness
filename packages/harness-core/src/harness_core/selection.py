@@ -88,12 +88,17 @@ _ADDED = ("attempt", "answered", "version", "clean_of", "broke", "broke_of")
 # The version that a run is about: the one it was asked for, if that alone answered, or if
 # T3 holds a failure and shows that nobody did. Else nothing. One addition to a name is
 # known: Antigravity puts the effort of the run at its end, in all 774 answered runs of
-# December 2026. T3's list has no say, because it changes and the run does not.
-_VERSION = """CASE WHEN i.answered IN ('[]',json_array(lower(i.configured_model)))
-  OR i.instance IN (SELECT value FROM json_each(?1))
-    AND i.answered=json_array(lower(i.configured_model||'-'||i.effort))
-  THEN lower(i.configured_model) END"""
-# It is settled when the run is read in. Reading an unchanged run again changes nothing.
+# December 2026. If T3 lists a model that is called so itself, either of the two can have
+# answered. Then the version is an empty text, for good.
+_LONGER = "lower(i.configured_model||'-'||i.effort)"
+_VERSION = f"""CASE WHEN i.answered IN ('[]',json_array(lower(i.configured_model)))
+  THEN lower(i.configured_model)
+  WHEN i.answered=json_array({_LONGER}) AND i.instance IN (SELECT key FROM json_each(?1))
+  THEN CASE WHEN EXISTS(SELECT 1 FROM json_each(?1) k,json_each(k.value) own
+      WHERE k.key=i.instance AND own.value={_LONGER})
+    THEN '' ELSE lower(i.configured_model) END END"""
+# It is settled when the run is read in. Reading an unchanged run again changes nothing,
+# whatever T3 lists then.
 _SETTLED = """CASE WHEN (runs.answered,runs.configured_model,runs.effort)
     IS (excluded.answered,excluded.configured_model,excluded.effort)
   THEN coalesce(runs.version,excluded.version) ELSE excluded.version END"""

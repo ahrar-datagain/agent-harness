@@ -1670,14 +1670,20 @@ def test_only_exactly_this_version_is_evidence_for_it(
 def test_the_one_addition_to_a_name_that_is_known(
     host: Host, store: Path, answered: str, made: list[str], listed: bool
 ) -> None:
-    """The run itself says it. Whether T3 lists such a model, then or later, does not matter."""
+    """The run itself says it, unless T3 lists a model that is called so. Then nobody can tell.
+
+    That is settled when the run is read in. What T3 lists later does not matter."""
     more = [answered] if listed else []
     _trial(host, store, A, B, *more, driver="antigravity")
     _t3_run(store, "child-1", B, answered, [answered], hours=2)
     selection.drain()
     selection.handback("child-1", clean=True, kind="writer")
+    host.lists(A, B, *([] if listed else [answered]), driver="antigravity")
+    with selection.store(write=True) as db:
+        db.execute("UPDATE state SET stop_rules='older'")  # so all are read again
+    selection.drain()
     host.lists(A, B, driver="antigravity")
-    assert _taken(host) == made
+    assert _taken(host) == ([] if listed else made)
 
 
 def test_who_answered_is_settled_when_the_run_is_read_in(

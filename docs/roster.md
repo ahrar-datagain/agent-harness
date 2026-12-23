@@ -134,10 +134,10 @@ and one that appears later gets a trial beside it.
 
 A run is evidence for a version only if it was asked for exactly that version,
 and T3 lists who answered and names nobody else. Names are compared as T3 gives
-them. One addition is known: Antigravity puts the effort of the run at the end. That
+them. One addition is known: Antigravity puts the effort of the run at the end. If T3
+lists a model that is called so itself, nobody can tell which of the two answered. That
 is settled when the run is read in and kept with it, so what T3 lists later changes
-nothing. Every
-other run counts for nothing and stops nothing: one that another model had a part
+nothing. Every other run counts for nothing and stops nothing: one that another model had a part
 in, one that was asked for by another name, one that T3 shows otherwise than it
 was recorded, or one with a time in the future.
 

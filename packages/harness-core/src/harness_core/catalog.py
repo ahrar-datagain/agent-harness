@@ -908,10 +908,16 @@ class Catalog:
         raise HarnessError(result["code"])
 
     @cached_property
-    def effort_adders(self) -> list[str]:
-        """The instances that answer under a name with the effort of the run at its end."""
+    def effort_adders(self) -> dict[str, list[str]]:
+        """The instances that answer under a name with the effort of the run at its end.
+
+        With the models of each whose own name ends in one. Nobody can tell those apart."""
         known = {**self.instances, "antigravity": "antigravity"}
-        return sorted(key for key, driver in known.items() if driver == "antigravity")
+        adders = sorted(k for k, driver in known.items() if driver == "antigravity")
+        return {
+            key: [n for n in self._get(key).by_slug if n.rpartition("-")[2] in _TIERS]
+            for key in adders
+        }
 
     def usage_limits(self, instance: str) -> Report | None:
         """Return the projected windows for this same command's snapshot."""

@@ -121,7 +121,8 @@ _DID = f"""{_GIVEN} SELECT t.instance,t.model,
       WHERE {_OF} AND {_counts("t.allowed")} ORDER BY r.completed_at DESC LIMIT 1),
     {_hand_in(1)},{_hand_in(0)},
     EXISTS(SELECT 1 FROM runs r INDEXED BY versions
-      WHERE {_ASKED} AND r.version IS NULL AND r.status='completed' AND {_counts("t.since")}),
+      WHERE {_ASKED} AND coalesce(r.version,'')='' AND r.status='completed'
+        AND {_counts("t.since")}),
     EXISTS(SELECT 1 FROM runs r INDEXED BY versions
       WHERE {_OF} AND r.status='completed' AND {_counts("t.allowed")})
   FROM t"""
