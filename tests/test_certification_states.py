@@ -1811,8 +1811,9 @@ def test_without_the_setting_only_publication_needs_the_line_at_close(
         api = group / "api"
         _pushed(api)
         (api / "a.txt").write_text(f"change {len(more)}")
-        _git(api, "commit", "-qam", "local")
         wid = _by_hand(cfg, group, TARGET, 1000 + len(more))
+        # Since the start of the item, so this is certainly its work.
+        _git(api, "commit", "-qam", "local")
         with monkeypatch.context() as patch:
             # Which lines have the commit, and what each of them asks for.
             patch.setattr(parity, "refs_with", asked)
@@ -1826,6 +1827,28 @@ def test_without_the_setting_only_publication_needs_the_line_at_close(
         assert issue["code"] == "parity_ahead" and issue["repo"] == "api"
         _pushed(api)
         assert work.done_work(cfg, group, WRITER, work_id=wid, now=2002)["ok"]
+
+
+def test_a_commit_from_before_the_start_is_named_and_does_not_hold_the_close(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    """It can be somebody else's, so nobody is stopped. Nobody said so, so nothing is certified."""
+    api = group / "api"
+    _pushed(api)
+    (api / "a.txt").write_text("from before")
+    _git(api, "commit", "-qam", "local")
+    wid = _by_hand(cfg, group, TARGET, 1000)
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, now=2000)
+    assert closed["ok"] and not closed["certified"]
+    said = closed["decision"]["parity"]["warnings"]
+    (named,) = [w for w in said if w["code"] == "parity_work_elsewhere"]
+    assert named["repo"] == "api" and "'a.txt'" in named["message"]
+    (lacks,) = [w for w in _why(closed["decision"]) if w.startswith("work_elsewhere")]
+    assert f"not published are in main of api at commit {_head(group)[:12]}" in lacks
+    # Once it is published, that is no reason any more.
+    _pushed(api)
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, now=2001)
+    assert closed["ok"] and "work_elsewhere" not in "".join(_why(closed["decision"]))
 
 
 def test_the_environment_is_a_known_name_and_one_value(
@@ -8453,19 +8476,29 @@ def test_a_close_that_is_named_again_is_the_one_that_was_asked_for(
     _evaluated(cfg, group, _walked(cfg, group, wid, commit, now), now)
     held = radar.active_claims(cfg, group)[0]
     given = ["--keep-resources", "--require-evaluator", "--env=test"]
+    lacks = ["proof_surroundings_local"]
     if command == "land":
-        # The repository has moved on since that commit, in the item's own file.
+        # The repository has moved on since that commit, in the item's own file. That is
+        # not published yet, which is a second reason beside the run.
+        _pushed(group / "api")
         given.insert(0, f"--sha={commit}")
+        lacks.insert(0, "work_elsewhere")
         (group / "api/a.txt").write_text("later")
         _git(group / "api", "commit", "-qam", "later")
     said = me.types(0, "work", command, wid, *given)
-    assert "[VERIFIED, not certified: proof_surroundings_local]" in said[0]
-    line = _one(said, "  - proof_surroundings_local:")
-    assert f"`harness work {command} {wid} {' '.join(given)}` once" in line
+    # The first line has room for one reason. Each has its own line below, and its close.
+    assert f"[VERIFIED, not certified: {lacks[0]}]" in said[0]
+    lines = [line for line in said if line.startswith("  - ")]
+    assert [line[4:].split(":")[0] for line in lines] == lacks
+    again = f"`harness work {command} {wid} {' '.join(given)}`"
+    assert all(again in line for line in lines), lines
     there = f" with api at {commit[:12]} checked out, then `harness work prove"
-    assert (there in line) == (command == "land")
+    assert (there in lines[-1]) == (command == "land")
+    if command == "land":
+        _pushed(group / "api")
+        me.follow(lines[0], wid)
     _git(group / "api", "checkout", "-q", commit)
-    me.follow(line, wid)
+    me.follow(lines[-1], wid)
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
     assert work.is_closed(item) and item["certified_cached"]
     assert held and radar.active_claims(cfg, group)[0] == held
