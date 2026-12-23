@@ -22,6 +22,7 @@ from harness_core import (
     gc,
     land,
     landings,
+    locks,
     parity,
     paths,
     radar,
@@ -129,11 +130,16 @@ def test_a_root_with_another_repository_below_it_is_landed_in(
         assert not report["ok"] and said == (
             f"Applied locally. The source is still here: {str(task)!r} has submodules"
             " with stores of their own, and Git removes no such checkout by itself. Push"
-            f" the commits that are only there, then run `{remove} {task}`. Then run the"
-            " same landing again."
+            f" the commits that are only there, then run `{remove} {task}`. Run the same"
+            " landing again to finish it. That removes nothing more. If nobody uses it,"
+            f" `{gc.removal(root, 'topic', git(root, 'rev-parse', 'topic'), str(task))}`"
+            " removes it, with the files that Git ignores in there."
         )
         subprocess.run(shlex.split(said.split("`")[1]), check=True, timeout=20)
         report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+        (left,) = report["warnings"]
+        assert left.startswith("Still here: the branch 'topic'.")
+        subprocess.run(shlex.split(left.split("`")[1]), check=True, timeout=20)
     assert report["ok"] and not task.exists(), report
     assert not git(root, "branch", "--list", "topic")
     # Its source is gone, and the same landing still knows where it was.
@@ -354,7 +360,7 @@ def test_a_child_with_the_name_of_its_root_is_told_apart_everywhere(
     assert not git(twins[meant], "branch", "--list", "topic")
     with radar.open_db(cfg, root) as db:
         found = landings.read(db, ["root", "./root"])
-    assert {name for name, records in found.items() if records.rows} == {key}
+    assert {name for name, records in found.items() if records.landed} == {key}
     assert types(0, f"--repo={meant}").startswith("ALREADY APPLIED")
     assert types(0, f"--repo={other}").startswith("APPLIED")
 
@@ -895,18 +901,29 @@ def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(
     assert not git(ws / "api", "branch", "--list", "t3/topic")
 
 
-@pytest.mark.parametrize("then", ["free", "busy", "made again", "line missing"])
-def test_a_second_try_still_looks_after_what_was_kept_in_the_task_folder(
-    cfg: paths.HarnessPaths, tmp_path: Path, then: str
-) -> None:
+def _task_folder(
+    cfg: paths.HarnessPaths, tmp_path: Path, web: str
+) -> tuple[Path, Path]:
+    """A workspace with two repositories, and one task folder with a checkout of each.
+
+    In `api` the branch `t3/topic` has a commit. In `web` the branch is `web`, and clean.
+    """
     ws = group(tmp_path / "group", "api", "web")
     folder = cfg.home / ".t3/worktrees/project/t3-one"
     folder.mkdir(parents=True)
-    for name in ("api", "web"):
+    for name, branch in (("api", "t3/topic"), ("web", web)):
         git(ws / name, "remote", "add", "origin", str(tmp_path / "offline"))
         git(ws / name, "update-ref", LINE, "HEAD")
-        git(ws / name, "worktree", "add", "-qb", "t3/topic", str(folder / name))
+        git(ws / name, "worktree", "add", "-qb", branch, str(folder / name))
     commit(folder / "api", "topic.py", "X = 1")
+    return ws, folder
+
+
+@pytest.mark.parametrize("then", ["free", "busy", "made again"])
+def test_a_later_try_names_the_task_folder_and_leaves_what_is_in_it(
+    cfg: paths.HarnessPaths, tmp_path: Path, then: str
+) -> None:
+    ws, folder = _task_folder(cfg, tmp_path, "t3/topic")
     web = folder / "web"
     lock = Path(git(web, "rev-parse", "--absolute-git-dir")) / "index.lock"
     lock.touch()
@@ -918,7 +935,8 @@ def test_a_second_try_still_looks_after_what_was_kept_in_the_task_folder(
     assert first["applied"] and not first["ok"]
     assert first["apply_error"] == (
         f"Applied locally. The task folder '{folder}' is still here: '{web}' has a Git"
-        " operation in progress. Then run the same landing again."
+        " operation in progress. Run the same landing again to finish it. That removes"
+        " nothing more. Review it with checkout-audit."
     )
     assert not (folder / "api").exists() and web.is_dir()
     if then != "busy":
@@ -926,24 +944,43 @@ def test_a_second_try_still_looks_after_what_was_kept_in_the_task_folder(
     if then == "made again":
         git(ws / "web", "worktree", "remove", str(web))
         git(ws / "web", "worktree", "add", "-q", str(web), "t3/topic")
-    if then == "line missing":
-        (ws / ".harness.toml").write_text('[parity.repos]\nweb = "origin/absent"\n')
     for _ in range(2):
         again = lands()
-        assert again["verdict"] == "ALREADY_APPLIED", again
-        if then == "free":
-            assert again["ok"] and not folder.exists()
-            assert not git(ws / "web", "branch", "--list", "t3/topic")
-            continue
-        # It is there, so each try says so, and only a busy one is left to wait for.
+        assert again["verdict"] == "ALREADY_APPLIED" and again["ok"], again
+        assert again["warnings"] == [
+            f"Still here: the task folder '{folder}'. Review it with checkout-audit."
+        ]
         assert web.is_dir() and git(ws / "web", "branch", "--list", "t3/topic")
-        assert again["ok"] == (then != "busy"), again
-        said = [*again["warnings"], again["apply_error"]]
-        assert [x for x in said if str(folder) in x], again
-        if then == "busy":
-            assert again["apply_error"] == first["apply_error"].removeprefix(
-                "Applied locally. "
-            )
+
+
+@pytest.mark.parametrize("when", ["while it lands", "after it", "after --keep"])
+def test_a_checkout_that_moves_to_the_landed_name_in_another_repository_stays(
+    cfg: paths.HarnessPaths, tmp_path: Path, when: str
+) -> None:
+    ws, folder = _task_folder(cfg, tmp_path, "peer-old")
+    does = locks.close_migration_slots
+
+    def lands(**asked: Any) -> dict[str, Any]:
+        source = str(folder)
+        return land.land_branch(
+            cfg, ws, ACTOR, source, repo_rel="api", apply=True, **asked
+        )
+
+    def switches(*given: Any, **named: Any) -> Any:
+        # The checkout is the same one, so its registration says nothing.
+        if when == "while it lands":
+            git(folder / "web", "switch", "-qc", "t3/topic")
+        return does(*given, **named)
+
+    with patch.object(locks, "close_migration_slots", switches):
+        assert lands(cleanup=when != "after --keep")["applied"]
+    if when != "while it lands":
+        git(folder / "web", "switch", "-qc", "t3/topic")
+    for _ in range(2):
+        assert (folder / "web").is_dir()
+        assert git(ws / "web", "branch", "--list", "t3/topic", "peer-old")
+        assert lands()["verdict"] == "ALREADY_APPLIED"
+    assert git(folder / "web", "branch", "--show-current") == "t3/topic"
 
 
 def test_a_landing_asks_git_no_more_beside_fifty_repositories(

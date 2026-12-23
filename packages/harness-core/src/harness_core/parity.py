@@ -187,12 +187,25 @@ def store(repo: Path) -> Path:
     return Path(os.fsdecode(read(repo, *asked)).removesuffix("\n"))
 
 
+def branch_log(repo: Path, branch: str) -> str:
+    """The log of a branch as a file, to see within one command if anybody touched it.
+
+    A branch that is moved, renamed or made again has another one. Empty where Git keeps
+    none. Clean-ups of Git write it anew too, so it is nothing to store.
+    """
+    try:
+        at = (store(repo) / "logs/refs/heads" / branch).lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return ""
+    return f"{at.st_ino}-{at.st_size}-{at.st_mtime_ns}-{at.st_ctime_ns}"
+
+
 def branch_identity(repo: Path, branch: str) -> str:
-    """Names this branch, and none that is made under its name later.
+    """Tells a branch from one that is made under its name later, as far as Git knows.
 
     The first line of its log says from what, by whom and in which second it was made.
-    The log goes with the branch. Empty where Git keeps none, or has shortened it to
-    nothing: then nobody can tell two branches of one name apart.
+    Two that were made in one second look the same, so it is no reason to remove one.
+    Empty where Git keeps no log, or has shortened it to nothing.
     """
     try:
         with (store(repo) / "logs/refs/heads" / branch).open("rb") as log:

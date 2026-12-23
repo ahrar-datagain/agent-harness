@@ -866,7 +866,7 @@ def test_refresh_records_the_published_pairs_once_even_after_a_later_edit(
         landings.Published(second, tip, first, LINE),
         landings.Published(first, first, root, LINE),
     ]
-    assert not records.rows and not records.became(held)
+    assert not records.landed and not records.became(held)
     assert git(repo, "rev-parse", "second") == second
     # A continuation of the old source must not restore the earlier version of b.
     topic(repo, "continued", "c", "new", second)

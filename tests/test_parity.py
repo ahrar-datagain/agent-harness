@@ -979,9 +979,11 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
                 only_branch=name,
                 landed_branch_oid=expected,
                 landed_head_oid=head,
-                identities={
-                    str(topic): parity.registration(topic),
-                    "refs/heads/" + name: parity.branch_identity(repo, name),
+                things={
+                    str(repo): gc.Thing(
+                        *(name, tip, parity.branch_log(repo, name)),
+                        *((str(topic), parity.registration(topic))),
+                    )
                 },
             )
 
@@ -1697,7 +1699,9 @@ def _again(cfg: paths.HarnessPaths, repo: Path) -> None:
     again = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
     assert again["verdict"] == "ALREADY_APPLIED" and again["ok"], again
     assert not again["applied"] and git(repo, "rev-parse", "HEAD") == head
-    assert not git(repo, "branch", "--list", "topic")
+    # It removes nothing, and says what is still there.
+    assert git(repo, "branch", "--list", "topic")
+    assert [x for x in again["warnings"] if x.startswith("Still here: the checkout")]
 
 
 # What else can be different in the root once its commit is there, and what is said of it.
@@ -1778,7 +1782,7 @@ def test_a_landing_that_moved_the_root_is_applied_whatever_else_changed(
     assert landed != before and git(repo, "merge-base", landed, head) == landed
     assert result["apply_error"] == (
         f"Applied locally. {BESIDE[case].format(repo=repo, head=head[:12])}"
-        " The source was not cleaned up. Then run the same landing again."
+        " The source was not removed. Then run the same landing again."
     )
     assert result["verdict"] == "APPLIED_INCOMPLETE"
     assert topic.is_dir() and git(repo, "branch", "--list", "topic")

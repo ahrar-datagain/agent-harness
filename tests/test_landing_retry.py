@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,28 @@ def lands(
     return land.land_branch(cfg, root, ACTOR, source, apply=True, **asked)
 
 
+def pinned(root: Path, source: str, *words: str) -> str:
+    """The printed command for the same landing again: by commit, not by a name."""
+    more = ("--repo=.", f"--workspace={root}")
+    return shlex.join(["harness", "land", source, *words, *more])
+
+
+def still_here(root: Path, tip: str, place: Path | None = None) -> str:
+    """What a later try says of a source that is still there. It removes nothing."""
+    ref = f"git -C {root} update-ref -d refs/heads/topic {tip}"
+    if place is None:
+        return f"Still here: the branch 'topic'. If nobody uses it, `{ref}` removes it."
+    looks = (
+        f'test "$(git -C {place} rev-parse HEAD) $(git -C {place} symbolic-ref HEAD)"'
+        f" = '{tip} refs/heads/topic'"
+    )
+    return (
+        f"Still here: the checkout '{place}' and the branch 'topic'. If nobody uses it,"
+        f" `{looks} && git -C {root} worktree remove {place} && {ref}` removes it, with"
+        " the files that Git ignores in there."
+    )
+
+
 def records(cfg: paths.HarnessPaths, root: Path) -> landings.Records:
     with radar.open_db(cfg, root) as db:
         return landings.read(db, ["repo"])["repo"]
@@ -106,7 +129,7 @@ def test_the_same_command_finishes_a_landing(
     ahead: bool,
     another: bool,
 ) -> None:
-    commit(task(root), "b", "feature")
+    tip = commit(task(root), "b", "feature")
     if ahead:
         commit(root, "c", "local")
     git(root, "worktree", "lock", str(task(root)))
@@ -124,9 +147,11 @@ def test_the_same_command_finishes_a_landing(
     assert first[0] == f"APPLIED, do not re-apply: {where}"
     assert [x for x in first if x.startswith("land (repo): APPLIED_INCOMPLETE")]
     unlock = f"git -C {root} worktree unlock {task(root)}"
+    here = still_here(root, tip, task(root))
     left = (
         f"The source is still here: '{task(root)}' is locked. Unlock it with `{unlock}`."
-        " Then run the same landing again."
+        " Run the same landing again to finish it. That removes nothing more. "
+        + here[here.index("If nobody") :]
     )
     assert f"  [apply-error] Applied locally. {left}" in first
     if another:
@@ -139,16 +164,18 @@ def test_the_same_command_finishes_a_landing(
         )
         assert lands(cfg, root, "other")["ok"]
     told = subjects(root)
-    second = types(3)
+    # What it did is done. It names what is left, and leaves it to a person.
+    second = types(0)
     assert second[0] == f"ALREADY APPLIED, do not re-apply: {where}"
-    assert "land (repo): ALREADY_APPLIED" in second and f"  - {left}" in second
-    said = json.loads("\n".join(types(3, "--json")))
-    assert said["already_applied"] and not said["applied"] and not said["ok"]
-    assert said["landed_sha"] == landed and said["apply_error"] == left
-    # The command it names, run as printed, and then the same landing.
+    assert "land (repo): ALREADY_APPLIED" in second and "  - " not in "\n".join(second)
+    assert f"  [warning] {here}" in second
+    said = json.loads("\n".join(types(0, "--json")))
+    assert said["already_applied"] and not said["applied"] and said["ok"]
+    assert (said["landed_sha"], said["cleanup"]) == (landed, None)
     subprocess.run(shlex.split(unlock), check=True, capture_output=True, timeout=20)
-    third = types(0)
-    assert third[0] == second[0] and "  - " not in "\n".join(third)
+    assert types(0) == second and task(root).is_dir()
+    # The command it names, run as printed.
+    subprocess.run(["sh", "-c", here.split("`")[1]], check=True, timeout=20)
     assert not task(root).exists() and not git(root, "branch", "--list", "topic")
     # With nothing left to name the source, its record still says what it became.
     assert types(0)[0] == second[0]
@@ -169,30 +196,39 @@ KEPT = {
 
 
 @pytest.mark.parametrize("why", KEPT)
-def test_a_second_try_keeps_a_source_that_is_in_use_and_says_why(
+def test_a_first_try_keeps_a_source_that_is_in_use_and_a_later_one_never_looks(
     cfg: paths.HarnessPaths, root: Path, why: str
 ) -> None:
     (root / ".git/info/exclude").write_text("notes.txt\n")
     tip = commit(task(root), "b", "feature")
-    assert lands(cfg, root, cleanup=False)["ok"]
-    if why == "dirty":
-        (task(root) / "b").write_text("draft")
-    elif why == "claimed":
-        _claimed(cfg, root)
-    elif why == "files outside Git":
-        (task(root) / "notes.txt").write_text("mine")
-    else:
-        slot = Path(git(task(root), "rev-parse", "--absolute-git-dir"))
-        (slot / "rebase-merge").mkdir()
-    report = lands(cfg, root)
-    assert (report["verdict"], report["ok"]) == ("ALREADY_APPLIED", False)
-    assert report["apply_error"] == (
-        f"The source is still here: {KEPT[why].format(task=task(root))}"
-        " Then run the same landing again."
+    does = locks.close_migration_slots
+
+    def meanwhile(*given: Any, **named: Any) -> Any:
+        # Somebody begins to use it right after the root has moved.
+        if why == "dirty":
+            (task(root) / "b").write_text("draft")
+        elif why == "claimed":
+            _claimed(cfg, root)
+        elif why == "files outside Git":
+            (task(root) / "notes.txt").write_text("mine")
+        else:
+            slot = Path(git(task(root), "rev-parse", "--absolute-git-dir"))
+            (slot / "rebase-merge").mkdir()
+        return does(*given, **named)
+
+    with patch.object(locks, "close_migration_slots", meanwhile):
+        report = lands(cfg, root)
+    assert (report["verdict"], report["ok"]) == ("APPLIED_INCOMPLETE", False), report
+    assert report["apply_error"].startswith(
+        f"Applied locally. The source is still here: {KEPT[why].format(task=task(root))}"
+        " Run the same landing again to finish it. That removes nothing more."
     )
+    report = lands(cfg, root)
+    assert (report["verdict"], report["ok"]) == ("ALREADY_APPLIED", True), report
+    assert report["warnings"] == [still_here(root, tip, task(root))]
     assert task(root).is_dir() and git(root, "rev-parse", "topic") == tip
-    # Kept on purpose, there is nothing left to do.
-    assert lands(cfg, root, cleanup=False)["ok"]
+    # Kept on purpose, there is nothing to say.
+    assert lands(cfg, root, cleanup=False)["warnings"] == []
 
 
 @pytest.mark.parametrize("same", [True, False], ids=["same place", "elsewhere"])
@@ -210,14 +246,10 @@ def test_a_checkout_made_again_is_never_removed_as_if_it_was_landed(
     # Made again with the same name and tip: a new writer's place, before the first edit.
     place = task(root) if same else root.parent / "elsewhere"
     git(root, "worktree", "add", "-qb", "topic", str(place), first)
-    # Nothing is left of the landing. This is somebody else's, however often one asks.
     for _ in range(3):
         report = lands(cfg, root)
         assert (report["verdict"], report["ok"]) == ("ALREADY_APPLIED", True), report
-        assert report["warnings"] == [
-            f"'{place}' is not the checkout that was landed, so it and its branch"
-            " 'topic' stay. Review them with checkout-audit."
-        ]
+        assert report["warnings"] == [still_here(root, first, place)]
         assert place.is_dir() and git(root, "branch", "--list", "topic")
     second = commit(place, "c", "more")
     assert git(root, "rev-parse", "HEAD") == first
@@ -243,14 +275,11 @@ def test_a_landing_that_was_taken_back_stays_out_whatever_is_made_again(
         assert task(root).is_dir() and git(root, "branch", "--list", "topic")
 
 
-@pytest.mark.parametrize("again", [False, True], ids=["first run", "second try"])
 @pytest.mark.parametrize("at", ["after the move", "before the removal"])
 def test_what_is_put_in_the_place_of_a_source_meanwhile_is_not_removed(
-    cfg: paths.HarnessPaths, root: Path, at: str, again: bool
+    cfg: paths.HarnessPaths, root: Path, at: str
 ) -> None:
     tip = commit(task(root), "b", "feature")
-    if again:
-        assert lands(cfg, root, cleanup=False)["ok"]
     where: tuple[Any, str] = (
         (locks, "close_migration_slots")
         if at == "after the move"
@@ -270,55 +299,79 @@ def test_what_is_put_in_the_place_of_a_source_meanwhile_is_not_removed(
 
     with patch.object(*where, replaces):
         report = lands(cfg, root)
-    assert report["ok"] and made == [parity.registration(task(root))], report
+    assert made == [parity.registration(task(root))]
+    assert (report["verdict"], report["ok"]) == ("APPLIED_INCOMPLETE", False), report
+    assert (
+        f"The source is still here: '{task(root)}' is not the one that was there when"
+        " this landing began." in report["apply_error"]
+    )
     assert git(root, "rev-parse", "topic") == tip
-    assert [x for x in report["warnings"] if str(task(root)) in x], report["warnings"]
     for _ in range(2):
         assert lands(cfg, root)["ok"] and task(root).is_dir()
 
 
 @pytest.mark.parametrize("log", [True, False], ids=["with a log", "no log"])
-def test_only_the_branch_that_was_landed_is_removed(
-    cfg: paths.HarnessPaths, root: Path, log: bool
+@pytest.mark.parametrize("swapped", [True, False], ids=["made again", "the same"])
+def test_a_bare_branch_goes_only_where_its_log_says_that_it_is_the_same(
+    cfg: paths.HarnessPaths, root: Path, log: bool, swapped: bool
 ) -> None:
+    tip = commit(task(root), "b", "feature")
+    git(root, "worktree", "remove", str(task(root)))
     if not log:
         git(root, "config", "core.logAllRefUpdates", "false")
-        git(root, "worktree", "remove", str(task(root)))
         git(root, "branch", "-D", "topic")
-        git(root, "worktree", "add", "-qb", "topic", str(task(root)))
+        git(root, "branch", "topic", tip)
+    does = locks.close_migration_slots
+
+    def meanwhile(*given: Any, **named: Any) -> Any:
+        if swapped:
+            git(root, "branch", "-m", "topic", "original")
+            git(root, "branch", "topic", tip)
+        return does(*given, **named)
+
+    with patch.object(locks, "close_migration_slots", meanwhile):
+        report = lands(cfg, root)
+    goes = log and not swapped
+    assert report["applied"] and report["ok"] is goes, report
+    assert bool(git(root, "branch", "--list", "topic")) is not goes
+    why = (
+        "'topic' is not the one that was there when this landing began."
+        if log
+        else "Git keeps no log of the branch 'topic', so nobody can tell if it is the one"
+        " that was there when this landing began."
+    )
+    assert (f"The source is still here: {why}" in report["apply_error"]) is not goes
+    if not goes:
+        (said,) = lands(cfg, root)["warnings"]
+        assert said == still_here(root, tip)
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "removed"])
+def test_a_later_try_removes_no_branch_that_was_made_in_the_same_second(
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch, kept: bool
+) -> None:
     tip = commit(task(root), "b", "feature")
-    # The checkout is gone and the branch is not, as after an interruption.
-    assert lands(cfg, root, cleanup=False)["ok"]
     git(root, "worktree", "remove", str(task(root)))
-    report = lands(cfg, root)
-    assert report["verdict"] == "ALREADY_APPLIED" and report["ok"], report
-    assert bool(git(root, "branch", "--list", "topic")) is not log
-    if not log:
-        # Without a log nobody can say whether it is the same one. A person can.
-        (said,) = report["warnings"]
-        assert said.startswith("The record does not say if branch 'topic' is the one")
-        git(root, *shlex.split(said.split("`")[1])[3:])
-        assert not git(root, "branch", "--list", "topic")
-    # Made again from the landed commit, it is somebody's new branch.
+    git(root, "branch", "-D", "topic")
+    # Git writes the second and no more, so both logs are the same to the letter.
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-22T00:00:00+00:00")
     git(root, "branch", "topic", tip)
+    first = parity.branch_identity(root, "topic")
+    assert lands(cfg, root, cleanup=not kept)["ok"]
+    if kept:
+        git(root, "branch", "-D", "topic")
+    git(root, "branch", "topic", tip)
+    assert first and parity.branch_identity(root, "topic") == first
     for _ in range(2):
         report = lands(cfg, root)
         assert report["verdict"] == "ALREADY_APPLIED" and report["ok"], report
-        assert git(root, "rev-parse", "topic") == tip and len(report["warnings"]) == 1
+        assert git(root, "rev-parse", "topic") == tip
+        assert report["warnings"] == [still_here(root, tip)]
 
 
-def test_a_branch_whose_checkout_is_gone_already_is_removed_by_either_name(
+def test_new_work_on_a_branch_is_not_taken_for_what_its_folder_had_landed(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
-    for name in ("topic", str(task(root))):
-        commit(task(root), "b", name)
-        assert lands(cfg, root, cleanup=False)["ok"]
-        git(root, "worktree", "remove", str(task(root)))
-        report = lands(cfg, root, name)
-        assert report["verdict"] == "ALREADY_APPLIED" and report["ok"], report
-        assert not git(root, "branch", "--list", "topic")
-        git(root, "worktree", "add", "-qb", "topic", str(task(root)))
-    # New work on the branch is not taken for what was landed from the missing folder.
     commit(task(root), "b", "landed")
     assert lands(cfg, root, cleanup=False)["ok"]
     commit(task(root), "b", "new")
@@ -371,7 +424,10 @@ def test_a_landing_killed_around_the_move_is_neither_lost_nor_repeated(
     assert (git(root, "rev-parse", "HEAD") != before) == moved
     # The record is there either way, with a commit that Git has. It counts for nothing
     # while the root does not hold that commit.
-    planned = records(cfg, root).rows[git(root, "rev-parse", "topic")].commit
+    (attempt,) = records(cfg, root).landed
+    assert attempt.source_oid == git(root, "rev-parse", "topic")
+    assert not attempt.applied
+    planned = attempt.commit
     assert git(root, "cat-file", "-t", planned) == "commit"
     assert land.land_branch(cfg, root, ACTOR, "topic")["verdict"] == (
         "UP_TO_DATE" if moved else "READY"
@@ -379,7 +435,8 @@ def test_a_landing_killed_around_the_move_is_neither_lost_nor_repeated(
     report = lands(cfg, root)
     assert report["ok"] and report["applied"] != moved, report
     assert subjects(root) == ["a initial", "c local", "b feature"]
-    assert not task(root).exists() and not git(root, "branch", "--list", "topic")
+    # Only a run that moves the root itself knows what it may remove.
+    assert task(root).exists() is moved
 
 
 def test_a_landing_that_never_reached_the_root_does_not_hide_the_one_before(
@@ -432,10 +489,10 @@ def test_old_landings_go_unless_somebody_can_come_back_to_them(
             landings.remember(db, "repo", replace(row, **more))
     tip = commit(task(root), "b", "feature")
     assert lands(cfg, root)["ok"]
-    left = list(records(cfg, root).rows)
+    left = list(dict.fromkeys(x.source_oid for x in records(cfg, root).landed))
     # The one that was just landed, the latest before it, and what is still in use.
     assert left[0] == tip and left[-3:] == [oid(2), oid(1), oid(0)]
-    assert left[1:-3] == [oid(n) for n in range(29, 9, -1)]
+    assert left[1:-3] == [oid(n) for n in range(29, 9, -1)], left
     # A record of a commit that was never on the root changes nothing.
     assert land.land_branch(cfg, root, ACTOR, "held")["verdict"] == "READY"
 
@@ -480,7 +537,7 @@ for n in range(25):
         for one in both:
             one.kill()
             one.wait()
-    assert len(records(cfg, root).rows) == 50
+    assert len(records(cfg, root).landed) == 50
 
 
 @pytest.mark.parametrize("damage", ["{", "[1, 2, 3]", '{"topic": 4}', '"text"'])
@@ -489,56 +546,58 @@ def test_a_damaged_record_stops_no_landing(
 ) -> None:
     commit(task(root), "b", "feature")
     with radar.open_db(cfg, root, write=True) as db:
-        db.executemany(
-            "INSERT INTO meta(key,value) VALUES(?,?)",
-            [("last_apply:repo", damage), ("landed_sources:repo", damage)],
+        db.execute(
+            "INSERT INTO meta(key,value) VALUES(?,?)", ("last_apply:repo", damage)
         )
         landings.remember(db, "repo", landings.Landing("x", "a" * 40, "b" * 40, ["x"]))
-        db.execute("UPDATE landings SET row=?", (damage,))
+        db.execute("UPDATE landed SET row=?", (damage,))
     report = lands(cfg, root)
     assert report["ok"] and report["applied"], report
     assert [x for x in report["warnings"] if x.startswith("The record of earlier")]
     assert not records(cfg, root).damaged
 
 
-@pytest.mark.parametrize("fields", [3, 4, 7], ids=["oldest", "older", "each branch"])
-def test_what_older_builds_wrote_is_read_and_moves_into_the_table(
+@pytest.mark.parametrize("fields", [3, 4], ids=["oldest", "older"])
+def test_what_an_older_version_wrote_is_read_and_moves_into_the_table(
     cfg: paths.HarnessPaths, root: Path, fields: int
 ) -> None:
     tip = commit(task(root), "b", "feature")
     git(root, "merge", "-q", "--ff-only", tip)
-    registration = parity.registration(task(root))
     names = ["topic", "refs/heads/topic", str(task(root))]
-    row = ["topic", tip, tip, names, [], registration, git(root, "rev-parse", LINE)]
-    key, value = "last_apply:repo", json.dumps(row[:fields])
-    if fields == 7:
-        key, value = "landed_sources:repo", json.dumps({"topic": [row]})
+    old = json.dumps(["topic", tip, tip, names][:fields])
     with radar.open_db(cfg, root, write=True) as db:
-        db.execute("INSERT INTO meta(key,value) VALUES(?,?)", (key, value))
+        db.execute("INSERT INTO meta(key,value) VALUES('last_apply:repo',?)", (old,))
+    (row,) = records(cfg, root).landed
+    # What it did not write is not known, and stands for nothing.
+    assert row.older and (row.line, row.work_id, row.applied) == ("", "", False)
     commit(root, "c", "the root went on")
     report = lands(cfg, root)
     assert report["ok"] and report["landed_sha"] == tip, report
-    # Which checkout it was says only the newest form. The others leave it alone.
-    assert task(root).is_dir() is (fields < 7)
-    if fields < 7:
-        assert "The record does not say if" in report["warnings"][0]
-        commit(task(root), "d", "more")
-    else:
-        git(root, "worktree", "add", "-qb", "other", str(task(root)))
-        commit(task(root), "d", "more")
-    source = "topic" if fields < 7 else "other"
-    assert lands(cfg, root, source)["applied"]
-    with radar.open_db(cfg, root) as db:
-        meta = dict(
-            db.execute("SELECT key,value FROM meta WHERE key LIKE '%:repo'").fetchall()
-        )
-    assert list(meta) == ["last_apply:repo"]
-    assert tip in records(cfg, root).rows
-    # What this build writes is what the older ones look for: where the source came from,
-    # the commit while it is HEAD, the tip and the names, in this order.
-    saved = json.loads(meta["last_apply:repo"])
-    assert saved[:2] == [source, git(root, "rev-parse", "HEAD")] and len(saved) == 4
-    assert len(saved[2]) == 40 and source in saved[3]
+    assert report["warnings"] == [still_here(root, tip, task(root))]
+    commit(task(root), "d", "more")
+    does = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def refuses(repo: Path, args: list[str], **more: Any) -> Any:
+        if args[0] == "merge":
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return does(repo, args, **more)
+
+    def saved() -> list[Any]:
+        with radar.open_db(cfg, root) as db:
+            asked = "SELECT value FROM meta WHERE key='last_apply:repo'"
+            return json.loads(db.execute(asked).fetchone()[0])
+
+    # An attempt that never got there takes nothing away from the older version.
+    with patch.object(land, "_run_git", refuses):
+        assert not lands(cfg, root, cleanup=False)["applied"]
+    assert saved()[1] == tip
+    assert lands(cfg, root)["applied"]
+    assert tip in {x.source_oid for x in records(cfg, root).landed}
+    # What this version writes is what the older ones look for: where the source came
+    # from, the commit while it is HEAD, the tip and the names, in this order.
+    source, landed, oid, spelt = saved()
+    assert (source, landed) == ("topic", git(root, "rev-parse", "HEAD"))
+    assert len(oid) == 40 and source in spelt
 
 
 def test_the_empty_double_of_an_older_build_is_not_taken_for_the_landing(
@@ -559,7 +618,7 @@ def test_the_empty_double_of_an_older_build_is_not_taken_for_the_landing(
         )
     report = lands(cfg, root)
     assert report["ok"] and report["landed_sha"] == landed, report
-    assert not task(root).exists() and not git(root, "branch", "--list", "topic")
+    assert git(root, "rev-parse", "HEAD") == double
 
 
 def test_a_source_that_merged_the_root_says_what_it_brings_a_second_time(
@@ -611,7 +670,7 @@ def test_what_is_on_the_line_is_neither_shown_nor_added_again(
     else:
         with radar.open_db(cfg, root, write=True) as db:
             db.execute("DELETE FROM meta WHERE key LIKE '%:repo'")
-            db.execute("DELETE FROM landings")
+            db.execute("DELETE FROM landed")
     commit(task(root), "d", "two")
     preview = land.land_branch(cfg, root, ACTOR, "topic")
     # Without a record an empty commit cannot be known to be there. It is kept, as Git does.
@@ -726,7 +785,7 @@ def test_a_second_try_closes_the_item_after_the_push_and_leaves_a_closed_one_alo
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    commit(task(root), "b", "feature")
+    tip = commit(task(root), "b", "feature")
     item = work.start_work(
         cfg, root, ACTOR, title="Landed", offline=True, raw_files=["b"]
     )["item"]["id"]
@@ -753,7 +812,7 @@ def test_a_second_try_closes_the_item_after_the_push_and_leaves_a_closed_one_alo
         shlex.join(["git", "-C", str(root), "push", "origin", "HEAD:refs/heads/main"])
         in first[3]
     )
-    assert shlex.join(["harness", *typed]) in first[4]
+    assert pinned(root, tip, "--apply", f"--work={item}") in first[4]
     assert sum("push origin" in line for line in first) == 1
     state = work.get_contract_spec(cfg, root, ACTOR, work_id=item)["item"]
     assert {s["branch"]: s["commit"] for s in state["scope"]["repo"]}["topic"] == git(
@@ -814,7 +873,7 @@ def test_an_interrupted_landing_says_if_the_root_moved_and_can_be_finished(
     as_json: bool,
 ) -> None:
     git(root, "remote", "remove", "origin")
-    commit(task(root), "b", "feature")
+    tip = commit(task(root), "b", "feature")
     before = git(root, "rev-parse", "HEAD")
     item = work.start_work(
         cfg, root, ACTOR, title="Said", offline=True, raw_files=["b"]
@@ -834,13 +893,18 @@ def test_an_interrupted_landing_says_if_the_root_moved_and_can_be_finished(
     said = capsys.readouterr()
     head = git(root, "rev-parse", "HEAD")
     assert (head != before) is applied
-    again = shlex.join(["harness", *typed])
+    # Before it was about to move the root there is no landing that a name could lose.
+    words = ["--apply", *(["--json"] if as_json else []), f"--work={item}"]
+    again = pinned(root, tip if applied else "topic", *words)
     if as_json:
+        moves = {"root_before": before, "root_intended": tip, "root_at": head}
         assert json.loads(said.out) == {
             "ok": False,
             "code": "interrupted",
             "applied": applied,
             "landed_sha": head if applied else "",
+            "root_moved": applied,
+            **(moves if applied else {}),
             "repo": "repo",
             "work_id": item,
             "next_command": again,
@@ -848,13 +912,18 @@ def test_an_interrupted_landing_says_if_the_root_moved_and_can_be_finished(
     elif applied:
         assert said.out.splitlines() == [
             f"APPLIED, do not re-apply: commit {head} is on the root checkout of repo.",
-            f"Interrupted after that. The same command finishes it: `{again}`.",
+            "Interrupted. That was after the commit had come to the root. This command"
+            f" finishes the landing: `{again}`.",
         ]
     else:
-        assert said.out == "Interrupted. This landing has applied nothing.\n"
+        assert said.out == (
+            "Interrupted. This landing has applied nothing, and the root has not moved.\n"
+        )
+    gone = not task(root).exists()
     assert harness_cli.main(shlex.split(again)[1:]) == 0
     assert git(root, "rev-parse", "main:b") and subjects(root)[1:] == ["b feature"]
-    assert not task(root).exists()
+    # Whoever applied it removes the source. The command after that leaves it alone.
+    assert task(root).exists() is (applied and not gone)
     spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
     assert spec["item"]["status"] == "landed"
 
@@ -873,14 +942,15 @@ def test_an_interruption_is_about_what_was_landed_and_not_about_later_work(
         commit(task(root), "d", "later")
         raise KeyboardInterrupt
 
-    typed = ["land", "topic", "--apply", "--keep", "--workspace", str(root)]
-    typed += ["--json"] if as_json else []
+    # An option before the source, as well as one after it.
+    typed = ["land", "--repo", "repo", "topic", "--apply", "--keep"]
+    typed += ["--workspace", str(root), *(["--json"] if as_json else [])]
     capsys.readouterr()
     with patch.object(locks, "close_migration_slots", interrupts):
         assert value_free_main(lambda: harness_cli.main(typed)) == 130
     said = capsys.readouterr().out
     later = git(root, "rev-parse", "topic")
-    again = shlex.join(["harness", "land", tip, *typed[2:]])
+    again = pinned(root, tip, *["--apply", "--keep", "--json"][: 2 + as_json])
     told = (
         f"topic is at another commit since, {later[:12]}, which is not in this landing."
     )
@@ -891,17 +961,15 @@ def test_an_interruption_is_about_what_was_landed_and_not_about_later_work(
     else:
         assert said.splitlines() == [
             f"APPLIED, do not re-apply: commit {tip} is on the root checkout of repo.",
-            f"Interrupted after that. {told} This finishes the landing without them:"
-            f" `{again}`.",
+            "Interrupted. That was after the commit had come to the root."
+            f" {told} This finishes the landing without them: `{again}`.",
         ]
-    # Without --keep the branch stays as well: somebody works on it. So it is not done.
-    command = [word for word in shlex.split(again)[1:] if word != "--keep"]
-    assert harness_cli.main(command) == 3
-    assert f"name its own commit {tip} as the source, with --keep." in (
-        capsys.readouterr().out
-    )
-    assert harness_cli.main(shlex.split(again)[1:]) == 0
-    assert subjects(root) == ["a initial", "b feature"]
+    for words in (
+        shlex.split(again)[1:],
+        [x for x in again.split()[1:] if x != "--keep"],
+    ):
+        assert harness_cli.main(words) == 0
+        assert subjects(root) == ["a initial", "b feature"]
     assert git(root, "rev-parse", "topic") == later and task(root).is_dir()
 
 
@@ -969,15 +1037,15 @@ def test_a_second_try_finishes_nothing_once_the_root_has_left_the_landing(
     item = work.start_work(
         cfg, root, ACTOR, title="Open", offline=True, raw_files=["b"]
     )["item"]["id"]
-    does = locks.close_migration_slots
+    does = land._peer_edits  # pyright: ignore[reportPrivateUsage]
 
-    def switches(*given: Any, **named: Any) -> Any:
+    def switches(*given: Any) -> Any:
         git(root, "checkout", "-qb", "elsewhere", before)
-        return does(*given, **named)
+        return does(*given)
 
     typed = ["land", "topic", "--apply", "--work", item, "--workspace", str(root)]
     capsys.readouterr()
-    with patch.object(locks, "close_migration_slots", switches):
+    with patch.object(land, "_peer_edits", switches):
         assert harness_cli.main(typed) == 3
     assert capsys.readouterr().out == (
         f"repo BLOCKED The root was moved to {before[:12]} meanwhile, which does not"
@@ -988,7 +1056,8 @@ def test_a_second_try_finishes_nothing_once_the_root_has_left_the_landing(
     assert spec["item"]["status"] == "in_progress"
     assert task(root).exists() == (source == "there")
     git(root, "checkout", "-q", "main")
-    assert harness_cli.main(typed) == 0 and not task(root).exists()
+    assert harness_cli.main(typed) == 0
+    assert task(root).exists() == (source == "there")
 
 
 @pytest.mark.parametrize("how", ["first", "again", "again, source gone"])
@@ -1023,7 +1092,7 @@ def test_the_root_is_read_once_more_right_before_the_item_is_closed(
         f" root was moved to {before[:12]} meanwhile, which does not hold commit {tip}."
         " Look at the root with checkout-audit before you land this again."
     )
-    same = shlex.join(["harness", *typed, "--keep"])
+    same = pinned(root, tip, "--apply", "--keep", f"--work={item}")
     assert third == f"When the root holds it again, run `{same}`."
     spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
     assert spec["item"]["status"] == "in_progress"
@@ -1031,6 +1100,433 @@ def test_the_root_is_read_once_more_right_before_the_item_is_closed(
     assert harness_cli.main([*typed, "--keep"]) == 0
     spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
     assert spec["item"]["status"] == "landed"
+
+
+def types(
+    capsys: pytest.CaptureFixture[str], status: int, words: Sequence[str] | str
+) -> str:
+    """What a command prints. A printed one is run as it is printed."""
+    capsys.readouterr()
+    given = shlex.split(words)[1:] if isinstance(words, str) else words
+    assert value_free_main(lambda: harness_cli.main(list(given))) == status
+    return capsys.readouterr().out
+
+
+def an_item(cfg: paths.HarnessPaths, root: Path, title: str, *files: str) -> str:
+    started = work.start_work(
+        cfg, root, ACTOR, title=title, offline=True, raw_files=files or ["b"]
+    )
+    return str(started["item"]["id"])
+
+
+def state_of(cfg: paths.HarnessPaths, root: Path, item: str) -> str:
+    spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
+    return str(spec["item"]["status"])
+
+
+@pytest.mark.parametrize("last", ["the loser", "the winner"])
+def test_two_attempts_for_one_source_both_stay_and_the_one_on_the_root_counts(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    last: str,
+) -> None:
+    git(root, "remote", "remove", "origin")
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    item = an_item(cfg, root, "Won")
+    typed = ["land", "topic", "--apply", "--work", item, "--workspace", str(root)]
+    typed.append("--json")
+    does = land._write_down  # pyright: ignore[reportPrivateUsage]
+    said: list[str] = []
+
+    def another(*given: Any, **named: Any) -> None:
+        if said:
+            return does(*given, **named)
+        if last == "the winner":
+            does(*given, **named)
+        said.append("")
+        # A second command lands the same source in the meantime, as another commit.
+        with (
+            patch.dict("os.environ", GIT_COMMITTER_DATE="2026-12-22T00:00:00+00:00"),
+            patch.object(work, "land_work", side_effect=KeyboardInterrupt),
+        ):
+            assert value_free_main(lambda: harness_cli.main(typed)) == 130
+        said[0] = capsys.readouterr().out
+        if last == "the loser":
+            does(*given, **named)
+
+    with patch.object(land, "_write_down", another):
+        assert harness_cli.main(typed) == 3
+    landed = git(root, "rev-parse", "HEAD")
+    results = {x.commit for x in records(cfg, root).landed}
+    assert len(results) == 2 and landed in results
+    winner = json.loads(said[0])
+    assert winner["applied"] and winner["landed_sha"] == landed
+    done = json.loads(types(capsys, 0, winner["next_command"]))
+    assert done["landed_sha"] == landed and state_of(cfg, root, item) == "landed"
+    assert subjects(root) == ["a initial", "c local", "b feature"]
+
+
+@pytest.mark.parametrize("how", ["made again", "went on"])
+@pytest.mark.parametrize("then", ["finish", "land the new one"])
+def test_a_name_that_moved_on_is_refused_for_an_item_that_waits(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+    then: str,
+) -> None:
+    git(root, "remote", "remove", "origin")
+    first = commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    item = an_item(cfg, root, "Waits", "b", "d")
+    typed = ["land", "topic", "--apply", "--work", item, "--workspace", str(root)]
+    typed += ["--keep"] if how == "went on" else []
+    with patch.object(work, "land_work", side_effect=KeyboardInterrupt):
+        types(capsys, 130, typed)
+    landed = git(root, "rev-parse", "HEAD")
+    if how == "made again":
+        # Its name and its folder are free again, and somebody takes them.
+        git(root, "worktree", "add", "-qb", "topic", str(task(root)), "main")
+    second = commit(task(root), "d", "more")
+    said = types(capsys, 3, typed).splitlines()
+    assert said[0] == (
+        f"repo BLOCKED Work {item} has a landing that is not finished: commit"
+        f" {first[:12]} of topic is on the root as {landed[:12]}. 'topic' is commit"
+        f" {second[:12]} now, which is not in it. Nothing was changed."
+    )
+    words = ["--apply", *(["--keep"] if how == "went on" else []), f"--work={item}"]
+    ways = pinned(root, first, *words), pinned(root, second, *words)
+    assert said[1:] == [
+        f"To finish that landing: `{ways[0]}`.",
+        f"To land what the name is now: `{ways[1]}`.",
+    ]
+    told = json.loads(types(capsys, 3, [*typed, "--json"]))
+    assert (told["code"], told["applied"]) == ("name_moved_on", False)
+    assert (told["landed_source"], told["source_now"]) == (first, second)
+    assert git(root, "rev-parse", "HEAD") == landed and task(root).is_dir()
+    if then == "finish":
+        types(capsys, 0, ways[0])
+        assert git(root, "rev-parse", "HEAD") == landed
+    else:
+        types(capsys, 0, ways[1])
+        assert (root / "d").read_text() == "more\n"
+        # That very commit is landed now, so its name means nothing else any more.
+        assert types(capsys, 0, typed).startswith("ALREADY APPLIED")
+    assert state_of(cfg, root, item) == "landed"
+    # Neither is a run that knows what it may remove.
+    assert git(root, "rev-parse", "topic") == second and task(root).is_dir()
+
+
+@pytest.mark.parametrize("line", [LINE, "refs/remotes/origin/stage", ""])
+def test_only_a_landing_on_the_same_line_is_one_to_come_back_to(
+    cfg: paths.HarnessPaths, root: Path, line: str
+) -> None:
+    held = git(root, "rev-parse", "HEAD")
+    item = an_item(cfg, root, "Waits")
+    row = landings.Landing(
+        *("before", held, "c" * 40, ["before"], [], held, line, item),
+        applied=True,
+    )
+    with radar.open_db(cfg, root, write=True) as db:
+        landings.remember(db, "repo", row)
+    commit(task(root), "b", "feature")
+    report = lands(cfg, root, work_id=item)
+    assert (report.get("code") == "name_moved_on") is (line == LINE), report
+    # Whoever names no item, or another one, did not mean that landing.
+    assert lands(cfg, root)["applied"] is (line == LINE)
+
+
+def test_a_printed_command_works_once_git_has_dropped_the_source(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(root, "remote", "remove", "origin")
+    tip = commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    item = an_item(cfg, root, "Late")
+    typed = ["land", "topic", "--apply", "--work", item, "--workspace", str(root)]
+    with patch.object(work, "land_work", side_effect=KeyboardInterrupt):
+        said = json.loads(types(capsys, 130, [*typed, "--json"]))
+    git(root, "reflog", "expire", "--expire=now", "--all")
+    git(root, "gc", "-q", "--prune=now")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(root, "cat-file", "-e", tip)
+    done = json.loads(types(capsys, 0, said["next_command"]))
+    assert done["landed_sha"] == git(root, "rev-parse", "HEAD")
+    assert state_of(cfg, root, item) == "landed"
+
+
+def test_an_attempt_for_another_item_says_nothing_about_that_item(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    mine, theirs = (an_item(cfg, root, title) for title in ("Mine", "Theirs"))
+    does = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def refuses(repo: Path, args: list[str], **more: Any) -> Any:
+        if args[0] == "merge":
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return does(repo, args, **more)
+
+    with patch.object(land, "_run_git", refuses):
+        assert not lands(cfg, root, work_id=theirs)["applied"]
+    # The same commit gets there for somebody else.
+    assert lands(cfg, root, work_id=mine, cleanup=False)["landed_sha"] == tip
+    known = records(cfg, root)
+    assert known.became(tip) == [tip]
+    assert [x.applied for x in known.landed if x.work_id == theirs] == [False]
+    assert not known.for_item(theirs).landed
+    assert [x.commit for x in known.for_item(mine).landed] == [tip]
+    # Once it is asked for that item too, the root holds it for that one as well.
+    assert lands(cfg, root, work_id=theirs, cleanup=False)["ok"]
+    (own,) = records(cfg, root).for_item(theirs).landed
+    assert (own.commit, own.line, own.applied) == (tip, LINE, True)
+
+
+def test_results_on_two_sides_of_a_merge_are_named_and_not_chosen_from(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    fork = git(root, "rev-parse", "HEAD")
+    tree = git(root, "rev-parse", f"{tip}^{{tree}}")
+    sides = [
+        git(root, "commit-tree", tree, "-p", fork, "-m", side)
+        for side in ("one", "two")
+    ]
+    parents = [word for side in sides for word in ("-p", side)]
+    both = git(root, "commit-tree", tree, *parents, "-m", "both")
+    git(root, "merge", "-q", "--ff-only", both)
+    with radar.open_db(cfg, root, write=True) as db:
+        for side in sides:
+            row = landings.Landing("topic", side, tip, ["topic"], onto=fork)
+            landings.remember(db, "repo", replace(row, applied=True))
+    report = lands(cfg, root)
+    assert (report["code"], report["applied"]) == ("several_results", False), report
+    assert all(side[:12] in report["apply_error"] for side in sides)
+    assert git(root, "rev-parse", "HEAD") == both and task(root).is_dir()
+
+
+@pytest.mark.parametrize("order", ["alone", "before", "after"])
+@pytest.mark.parametrize("reverted", [False, True], ids=["", "taken back"])
+def test_the_rows_of_the_build_in_between_are_read_with_the_others(
+    cfg: paths.HarnessPaths, root: Path, order: str, reverted: bool
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    onto = commit(root, "c", "local")
+    landed = git(root, "commit-tree", f"{tip}^{{tree}}", "-p", onto, "-m", "b feature")
+    tree = git(root, "merge-tree", "--write-tree", onto, tip).splitlines()[0]
+    landed = git(root, "commit-tree", tree, "-p", onto, "-m", "b feature")
+    git(root, "merge", "-q", "--ff-only", landed)
+    if reverted:
+        git(root, "revert", "--no-edit", landed)
+    head = git(root, "rev-parse", "HEAD")
+    between = {
+        **{"source": "topic", "commit": landed, "source_oid": tip, "names": ["topic"]},
+        **{"revisions": [], "registration": "1-2", "onto": onto, "line": LINE},
+        **{"work_id": "LOCAL-x", "branch": "topic", "checkout": "", "identity": ""},
+        "beside": "",
+    }
+    planned = landings.Landing("topic", "d" * 40, tip, ["topic"], onto=onto)
+    with radar.open_db(cfg, root, write=True) as db:
+        if order == "before":
+            landings.remember(db, "repo", planned)
+        db.execute(
+            "CREATE TABLE landings(id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT"
+            " NULL, source_oid TEXT NOT NULL, row TEXT NOT NULL,"
+            " UNIQUE(repo, source_oid))"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO landings(repo,source_oid,row) VALUES(?,?,?)",
+            ("repo", tip, json.dumps(between)),
+        )
+        if order == "after":
+            landings.remember(db, "repo", planned)
+    found = records(cfg, root)
+    assert not found.damaged and landed in found.became(tip)
+    # It did not say if the root had moved, so nothing is known for its item.
+    assert landed not in found.for_item("LOCAL-x").became(tip)
+    report = lands(cfg, root)
+    assert (report["verdict"], report["landed_sha"]) == ("ALREADY_APPLIED", landed)
+    assert git(root, "rev-parse", "HEAD") == head
+    assert bool(taken_back(report)) is reverted
+
+
+def test_an_attempt_that_never_got_there_does_not_hide_what_an_older_version_did(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    with patch.object(land, "_advance", side_effect=Killed), pytest.raises(Killed):
+        lands(cfg, root)
+    # The older version lands the same source, removes it and leaves its one mark.
+    tree = git(root, "merge-tree", "--write-tree", "HEAD", tip).splitlines()[0]
+    landed = git(root, "commit-tree", tree, "-p", "HEAD", "-m", "by the older one")
+    git(root, "merge", "-q", "--ff-only", landed)
+    git(root, "worktree", "remove", str(task(root)))
+    git(root, "branch", "-D", "topic")
+    old = json.dumps(["topic", landed, tip, ["topic"]])
+    with radar.open_db(cfg, root, write=True) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES('last_apply:repo',?)", (old,)
+        )
+    report = lands(cfg, root)
+    assert (report["verdict"], report.get("landed_sha")) == ("ALREADY_APPLIED", landed)
+
+
+@pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
+@pytest.mark.parametrize("moved", [True, False], ids=["moved", "not moved"])
+@pytest.mark.parametrize("what", ["a source", "--ff-only"])
+def test_an_interrupted_catch_up_says_that_the_root_moved(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    what: str,
+    moved: bool,
+    as_json: bool,
+) -> None:
+    before = git(root, "rev-parse", "HEAD")
+    tip = commit(task(root), "b", "feature")
+    git(root, "update-ref", LINE, tip)
+    does = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def interrupts(repo: Path, args: list[str], **more: Any) -> Any:
+        if args[0] != "merge":
+            return does(repo, args, **more)
+        if moved:
+            does(repo, args, **more)
+        raise KeyboardInterrupt
+
+    typed = ["land", "topic" if what == "a source" else what, "--apply"]
+    typed += ["--workspace", str(root), *(["--json"] if as_json else [])]
+    with patch.object(land, "_run_git", interrupts):
+        said = types(capsys, 130, typed)
+    head = git(root, "rev-parse", "HEAD")
+    assert head == (tip if moved else before)
+    words = ["--apply", *(["--json"] if as_json else [])]
+    again = pinned(root, *([tip] if what == "a source" else [what]), *words)
+    if as_json:
+        told = json.loads(said)
+        assert (told["applied"], told["root_moved"]) == (moved, moved)
+        assert (told["root_before"], told["root_at"]) == (before, head)
+        # Nothing was made of the source, so nothing can be named for it.
+        assert (told["landed_sha"], told["next_command"]) == ("", again)
+    elif moved:
+        assert said == (
+            f"Interrupted. The root was moved from {before[:12]} to {tip[:12]}, its"
+            " cached line. Nothing else was applied. This command says what is left:"
+            f" `{again}`.\n"
+        )
+    else:
+        assert said == (
+            "Interrupted. This landing has applied nothing, and the root has not moved.\n"
+        )
+    assert "UP_TO_DATE" in types(capsys, 0, again) or not moved
+    assert git(root, "rev-parse", "HEAD") == tip and task(root).is_dir()
+
+
+def test_a_printed_command_asks_for_the_same_as_the_typed_one(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    flags = [
+        *("--rechain-migrations", "--run-tests", "--check-callers", "--require-visual"),
+        *("--require-visual-review", "--require-proof", "--require-walkthrough"),
+        *("--require-evaluator", "--apply", "--keep", "--json"),
+    ]
+    values = {
+        **{"--repo": "repo", "--into": "HEAD", "--work": "-odd", "--env": "a b"},
+        **{"--expected-frontend-sha": "f" * 40, "--expected-backend-sha": "topic"},
+        **{"--expected-deployment-id": "$(x)", "--workspace": str(root)},
+    }
+    asked: list[dict[str, Any]] = []
+
+    def begins(*given: Any, begun: Any, range_check: Any, **named: Any) -> Any:
+        asked.append({"source": given[3], **named})
+        row = landings.Landing("topic", tip, tip, ["topic"])
+        begun(land.Move(root, "repo", tip, tip, row, tip))
+        raise KeyboardInterrupt
+
+    # The options before the source and after it, in both spellings.
+    before = [f"{k}={v}" for k, v in values.items()]
+    after = [x for k, v in values.items() if v != "-odd" for x in (k, v)]
+    with patch.object(land, "land_branch", begins):
+        for typed in (
+            ["land", *before, *flags, "topic"],
+            ["land", "--work=-odd", *after, "topic", *flags],
+            ["land", *flags, "topic", *before],
+        ):
+            said = json.loads(types(capsys, 130, typed))
+            types(capsys, 130, said["next_command"])
+            first, second = asked[-2:]
+            assert (first.pop("source"), second.pop("source")) == ("topic", tip)
+            assert (first.pop("repo_rel"), second.pop("repo_rel")) == ("repo", ".")
+            assert first == second and first["work_id"] == "-odd"
+
+
+def test_gc_names_a_landed_branch_with_its_command_and_removes_none(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tip = commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    landed = git(root, "rev-parse", "HEAD")
+    git(root, "update-ref", LINE, "HEAD")
+    typed = ["gc", "--worktrees", "--branches", "--workspace", str(root)]
+    for more in ([], ["--fix"]):
+        capsys.readouterr()
+        harness_cli.main([*typed, *more, "--json"])
+        report = json.loads(capsys.readouterr().out)["worktrees_and_branches"]
+        (row,) = report["landed_branches"]
+        assert (row["branch"], row["landed_as"]) == ("topic", [landed])
+        assert not report["removed_worktrees"] and not report["deleted_branches"]
+        harness_cli.main([*typed, *more])
+        assert f"topic (landed as {landed[:12]}): `{row['command']}`" in (
+            capsys.readouterr().out
+        )
+        assert task(root).is_dir() and git(root, "rev-parse", "topic") == tip
+
+    def runs() -> bool:
+        done = subprocess.run(["sh", "-c", row["command"]], capture_output=True)
+        return not done.returncode
+
+    # Whoever works there by now stops it: on another branch, with a commit, or an edit.
+    git(task(root), "switch", "-qc", "mine")
+    assert not runs() and task(root).is_dir() and git(root, "rev-parse", "topic") == tip
+    git(task(root), "switch", "-q", "topic")
+    (task(root) / "b").write_text("draft")
+    assert not runs() and git(root, "rev-parse", "topic") == tip
+    commit(task(root), "b", "more")
+    assert not runs() and task(root).is_dir()
+    git(task(root), "reset", "-q", "--hard", tip)
+    assert runs() and not task(root).exists()
+    assert not git(root, "branch", "--list", "topic")
+
+
+def test_a_migration_number_stays_reserved_where_the_root_has_left_the_landing(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    folder = "alembic/versions"
+    before = commit(root, f"{folder}/0001.py", "revision='0001'\ndown_revision=None")
+    git(root, "update-ref", LINE, "HEAD")
+    slot = locks.allocate_migration(cfg, root, ACTOR)["revision"]
+    git(task(root), "merge", "-q", "--ff-only", "main")
+    text = f"revision='{slot}'\ndown_revision='0001'"
+    commit(task(root), f"{folder}/{slot}.py", text)
+    does = land._advance  # pyright: ignore[reportPrivateUsage]
+
+    def leaves(*given: Any, **named: Any) -> Any:
+        said = does(*given, **named)
+        git(root, "checkout", "-qb", "elsewhere", before)
+        return said
+
+    with patch.object(land, "_advance", leaves):
+        report = lands(cfg, root)
+    assert report["verdict"] == "BLOCKED" and "was moved to" in report["apply_error"]
+    assert [m["revision"] for m in locks.list_migrations(cfg, root)] == [slot]
+    git(root, "checkout", "-q", "main")
+    assert lands(cfg, root)["ok"] and not locks.list_migrations(cfg, root)
 
 
 def taken_back(report: dict[str, Any]) -> list[str]:
@@ -1187,10 +1683,10 @@ def test_what_took_a_landing_back_is_found_by_the_sentence_that_git_writes(
     back = git(root, "rev-parse", "HEAD")
     if case == "older record":
         with radar.open_db(cfg, root, write=True) as db:
-            (row,) = records(cfg, root).rows.values()
+            row = records(cfg, root).landed[0]
             assert row.onto == before
             # What an older build reads, and no row of the table.
-            db.execute("DELETE FROM landings")
+            db.execute("DELETE FROM landed")
     elif case == "seen":
         git(task(root), "rebase", "-q", "main")
     commit(task(root), "f", "more")
@@ -1266,7 +1762,10 @@ def test_published_pairs_are_kept_beside_the_landings_and_bounded(
 ) -> None:
     commit(task(root), "b", "feature")
     assert lands(cfg, root, cleanup=False)["ok"]
-    (row,) = records(cfg, root).rows.values()
+    rows = records(cfg, root).landed
+    # What was about to happen, and that it did.
+    assert [x.applied for x in rows] == [True, False]
+    row = rows[0]
 
     def pairs(*numbers: int) -> list[landings.Published]:
         return [landings.Published(f"{n:040x}", f"{n + 1:040x}") for n in numbers]
@@ -1280,10 +1779,15 @@ def test_published_pairs_are_kept_beside_the_landings_and_bounded(
         with pytest.raises(HarnessError):
             landings.publish(db, "repo", [landings.Published("HEAD", "f" * 40)])
     found = records(cfg, root)
-    assert found.rows == {row.source_oid: row}
+    assert found.landed == rows
     assert found.published == [again, *pairs(3, 2, 1)]
     assert found.became(row.source_oid) == [row.commit, "f" * 40]
     assert found.became("e" * 40) == []
+    # On another line it is another fact.
+    stage = replace(again, line="refs/remotes/origin/stage")
+    with radar.open_db(cfg, root, write=True) as db:
+        landings.publish(db, "repo", [stage])
+    assert records(cfg, root).published[:2] == [stage, again]
     monkeypatch.setattr(landings, "KEPT", 2)
     asked: list[str] = []
     counts: list[int] = []

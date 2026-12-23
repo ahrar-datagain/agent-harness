@@ -13,15 +13,16 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import sqlite3
 import stat
 import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, fs, parity, paths, radar, telemetry, watchdog
+from harness_core import files, fs, landings, parity, paths, radar, telemetry, watchdog
 from harness_core.errors import HarnessError
 from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 from harness_core.skills import tree
@@ -287,6 +288,112 @@ def _remove_task_folder(
         )
 
 
+class Thing(NamedTuple):
+    """A source in one repository, as the command saw it that is about to land it.
+
+    Only what is still exactly this may be removed for the landing. It is not stored: a
+    later command cannot know what became of the names since.
+    """
+
+    branch: str
+    tip: str
+    # `parity.branch_log`. Empty where Git keeps none.
+    log: str
+    checkout: str = ""
+    registration: str = ""
+
+
+def _changed(root: Path, item: dict[str, Any], thing: Thing | None, freed: bool) -> str:
+    """Why this branch may not go. Empty where it is the one of the source.
+
+    `freed` says that its checkout was removed for it right now. Git gives no branch that
+    is checked out to another one, so that proves it where there is no log.
+    """
+    if thing is None or thing.branch != item["branch"]:
+        return "unrecorded"
+    if thing.log:
+        same = parity.branch_log(root, thing.branch) == thing.log
+        return "" if same else "replaced"
+    return "" if freed else "unlogged"
+
+
+def removal(repo: Path, branch: str, tip: str, checkout: str) -> str:
+    """The command that removes this one branch with its checkout, for whoever is sure.
+
+    It looks again when it is run: another branch or commit by then stops it, and Git gives
+    up no edit, no lock and no branch that has moved.
+    """
+    ref = "refs/heads/" + branch
+    steps: list[str] = []
+    if checkout:
+        at = ["git", "-C", checkout]
+        head = shlex.join([*at, "rev-parse", "HEAD"])
+        name = shlex.join([*at, "symbolic-ref", "HEAD"])
+        steps.append(f'test "$({head}) $({name})" = {shlex.quote(f"{tip} {ref}")}')
+        steps.append(
+            shlex.join(["git", "-C", str(repo), "worktree", "remove", checkout])
+        )
+    steps.append(shlex.join(["git", "-C", str(repo), "update-ref", "-d", ref, tip]))
+    return " && ".join(steps)
+
+
+def _landed(
+    cfg: paths.HarnessPaths, ws: Path, snap: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The branches whose tip was landed as another commit, which the root holds.
+
+    That says what is in them, and nothing of who uses them: somebody can have checked one
+    out to read it. So each is named with its own command, and none is removed for it.
+    """
+    left = {
+        repo["repo"]: [
+            b
+            for b in repo["branches"]
+            if b["merge_kind"] != "merged"
+            and not b["protected"]
+            # The one that the root itself is on has no path of its own.
+            and (b["path"] or not b["checked_out_in_worktree"])
+        ]
+        for repo in snap["repos"]
+        if repo["head_oid"]
+    }
+    left = {name: branches for name, branches in left.items() if branches}
+    if not left:
+        return []
+    with radar.open_db(cfg, ws) as db:
+        records = landings.read(db, sorted(left)) if db is not None else {}
+    found: list[dict[str, Any]] = []
+    for repo in snap["repos"]:
+        name, root = repo["repo"], Path(repo["path"])
+        if name not in records or name not in left:
+            continue
+        became: dict[str, set[str]] = {}
+        for row in records[name].known:
+            became.setdefault(row.source_oid, set()).add(row.commit)
+        asked = [(b, became[b["oid"]]) for b in left[name] if b["oid"] in became]
+        try:
+            every = set[str]().union(*(commits for _, commits in asked))
+            held = parity.reached(root, repo["head_oid"], every)
+        except HarnessError:
+            # That is no "no", so they are named all the same.
+            held = None
+        for b, commits in asked:
+            if held is None or held & commits:
+                found.append(
+                    {
+                        "repo": name,
+                        "branch": b["branch"],
+                        "oid": b["oid"],
+                        "path": b["path"] or "",
+                        "landed_as": sorted(held & commits) if held else [],
+                        "command": removal(
+                            root, b["branch"], b["oid"], b["path"] or ""
+                        ),
+                    }
+                )
+    return found
+
+
 def _task(
     ws: Path, target: Path | None, checkout: Path | None, config: paths.HarnessPaths
 ) -> Path | None:
@@ -338,15 +445,15 @@ def cleanup_worktrees_and_branches(
     only_branch: str = "",
     landed_branch_oid: str = "",
     landed_head_oid: str = "",
-    identities: Mapping[str, str] | None = None,
+    things: Mapping[str, Thing] | None = None,
     config: paths.HarnessPaths | None = None,
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """General repairs require line ancestry. Apply can also prove one exact integrated source.
 
-    `identities` names the things of that source: the registration of each checkout by
-    its folder, and `parity.branch_identity` of the branch by its full name. What has
-    another identity right before its removal, or none here, was made by somebody else.
+    `things` says for each repository, by its folder, what that source was at the start.
+    What is not exactly that right before its removal is somebody else's, and stays. So
+    does what is not in there, in the other repositories of the task folder as well.
 
     An exact source is the business of its own repository. Another one has a part in it
     only where it has a checkout in the same task folder, and nothing that is wrong there
@@ -380,6 +487,7 @@ def cleanup_worktrees_and_branches(
         "removed_folders": [],
         "skipped_folders": [],
         "pending_siblings": [],
+        "landed_branches": [],
     }
     folders: dict[Path, tuple[Path, fs.LinkFolder]] = {}
     own = next((r for r in snap["repos"] if r["path"] == str(only_repo)), None)
@@ -394,7 +502,6 @@ def cleanup_worktrees_and_branches(
             report["stale_worktrees"] = parity.stale(snap)
         return report
     unproven: set[Path] = set()
-    known_things = identities or {}
     try:
         ws = radar.canonical_workspace(
             parity.checked_workspace(workspace, children=not exact)
@@ -416,6 +523,8 @@ def cleanup_worktrees_and_branches(
         report["issues"].append(exc.issue())
         return report
     task = _task(ws, target, only_worktree, cfg)
+    if include_branches and not exact:
+        report["landed_branches"] = _landed(cfg, ws, snap)
     for repo in snap["repos"]:
         root = Path(repo["path"])
         # General repairs need all of the workspace, and an exact one its repository.
@@ -425,6 +534,7 @@ def cleanup_worktrees_and_branches(
             continue
         wt_path = task / root.name if task else only_worktree
         landed = exact and target == root
+        thing = (things or {}).get(str(root))
         candidate_trees = [
             t
             for t in repo["worktrees"]
@@ -448,6 +558,8 @@ def cleanup_worktrees_and_branches(
                 continue
             if (
                 not candidate_trees
+                or not thing
+                or (member["branch"], member["oid"]) != (thing.branch, thing.tip)
                 or not member["safe_to_remove"]
                 or not member["clean"]
                 or parity.cleanup_contents(
@@ -600,7 +712,13 @@ def cleanup_worktrees_and_branches(
                             path,
                             missing=missing,
                             slot=(registrations or {}).get(path) if missing else None,
-                            only=known_things.get(str(path), "") if exact else None,
+                            only=(
+                                thing.registration
+                                if thing and thing.checkout == str(path)
+                                else ""
+                            )
+                            if exact
+                            else None,
                         )
                         report["removed_worktrees"].append(
                             {**wt, "removed_ignored_dirs": contents[0]}
@@ -623,6 +741,11 @@ def cleanup_worktrees_and_branches(
         occupied = {
             w.get("branch", "").removeprefix("refs/heads/")
             for w in parity.worktrees(root)
+        }
+        freed = {
+            x["branch"]
+            for x in report["removed_worktrees"]
+            if x["repo_path"] == str(root)
         }
         deletions: list[dict[str, Any]] = []
         for item in candidates:
@@ -658,12 +781,10 @@ def cleanup_worktrees_and_branches(
                         parity.checked_path(
                             root / ".git" / part / item["branch"], allow_missing=True
                         )
-                    ref = "refs/heads/" + item["branch"]
-                    known_thing = known_things.get(ref)
-                    if landed and known_thing != parity.branch_identity(
-                        root, item["branch"]
+                    if exact and (
+                        why := _changed(root, item, thing, item["branch"] in freed)
                     ):
-                        raise HarnessError("replaced" if known_thing else "unrecorded")
+                        raise HarnessError(why)
                 parity.read(root, "update-ref", "--stdin", data=os.fsencode(payload))
             except parity.UnsafeCheckout as exc:
                 report["issues"].append(exc.issue())
@@ -1016,6 +1137,18 @@ def format_gc_text(report: dict[str, Any]) -> str:
                 lines.append(
                     f"    - {b['repo']}: {b['branch']} (merged into {b['base_ref']}){active}"
                 )
+        if kept := cast(list[dict[str, Any]], wb.get("landed_branches", [])):
+            lines.append(
+                f"  Landed as another commit, and still here ({len(kept)}). Nobody can say"
+                " who uses them, so they stay. The command removes one, with the files that"
+                " Git ignores in its checkout:"
+            )
+            for b in kept:
+                known = ", ".join(x[:12] for x in b["landed_as"])
+                as_what = f"landed as {known}" if known else "Git could not say as what"
+                lines.append(
+                    f"    - {b['repo']}: {b['branch']} ({as_what}): `{b['command']}`"
+                )
         lines.extend(cleanup_details(wb))
     if report["cleaned"]:
         lines.append("  Cleaned:")
@@ -1029,7 +1162,11 @@ def format_gc_text(report: dict[str, Any]) -> str:
             locks,
             report["scratch_items"],
             report["rule_bloat"],
-            wb and (wb.get("stale_worktrees") or wb.get("merged_branches")),
+            wb
+            and any(
+                wb.get(name)
+                for name in ("stale_worktrees", "merged_branches", "landed_branches")
+            ),
             int(report["unclaimed_dirty_count"]) >= 20,
         ]
     ):

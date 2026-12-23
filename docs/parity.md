@@ -304,12 +304,19 @@ it can stand on another branch, and has to be put back before anything is landed
 The landing removes no source, closes no migration number and no item.
 The same landing, run again once HEAD is back, knows and finishes it.
 
-**To finish a landing, run the same command again.** Its first line is then
-`ALREADY APPLIED, do not re-apply`. It adds no commit and runs no gate again. It
-removes the source with the same guards as the first time, and with `--work` it
-closes the item, or says what the item still waits for. It exits 0 when nothing
-is left. An unfinished landing does not stop another one, and other landings in
-between change nothing about it, also when both the branch and its checkout are gone.
+**To finish a landing, run the printed command.** It names the source by its commit ID and
+the repository, so it means the same landing whatever became of the names since. The first
+line is then `ALREADY APPLIED, do not re-apply`. It adds no commit, runs no gate again and
+**removes nothing**. With `--work` it closes the item, or says what the item still waits
+for. It exits 0 when the landing and the item are done. What is still there of the source
+is named, with a command that removes it (see "What is removed"). An unfinished landing
+does not stop another one, and other landings in between change nothing about it.
+
+The same command can be typed with the name again while that name means the same commit or
+is gone. If the item has a landing on the root that is not finished, and the name is at
+another commit now, `--apply` refuses (`name_moved_on`) and prints two commands: one that
+finishes that landing, and one that lands the new commit for the same item. That holds for
+the same repository and the same line only.
 
 The root is read once more after the move, on the first run and on each later one. If
 somebody took it away from the landed commit meanwhile, nothing is removed and no item
@@ -324,21 +331,30 @@ the item says. Where the landing was undone on purpose, open the item again: sta
 from its ticket ([a closed work item](work-tickets.md#a-closed-work-item)), or start a
 new one where it has none.
 
-An interrupted landing (Ctrl-C) exits 130 and says first whether the root holds the
-commit. With `--json` it prints one object: `code` is `interrupted`, `applied` is
-`true`, `false` or, where nobody can tell, `null`, `landed_sha` is the commit and
-`next_command` the same landing again. It is asked about the very commit it was about to
-land. If the writer has gone on in the branch since, `later_commits` says so and
-`next_command` names the source by its commit ID, so the later work does not come along.
-A landing that was killed prints nothing. Run it again: it knows from its record.
+An interrupted command (Ctrl-C) exits 130 and says how the root stands, also when it was
+only catching up with its line. With `--json` it prints one object, `code` is
+`interrupted`. Two things are kept apart: `applied` is whether the root holds the commit
+now, `root_moved` is whether it stands somewhere else than before. Each is `true`, `false`
+or, where nobody can tell, `null`. `root_before`, `root_intended` and `root_at` are the
+commits. `landed_sha` is what the source became, and is empty when the root only caught
+up. `next_command` is the same landing again, by commit ID. If the writer has gone on in
+the branch since, `later_commits` says so, and that work does not come along. A landing
+that was killed prints nothing. Run it again: it knows from its record.
 
-**What is recorded.** Each landing writes one row before the root moves, for the source
-*commit*: which commit it becomes, its names, its item, and what may be removed for it.
-The row counts only while the root holds the result, so a landing that was refused or
-killed before the move is an ordinary landing the next time. A repository keeps its 500
-latest rows. An older one stays while its item is open, or while its branch or its
-checkout is still there. A branch whose tip is on the root without a record stays, and
-the landing says so.
+**What is recorded.** Each attempt writes one row before the root moves: which commit the
+source *commit* is about to become, where the root stood, its line, its names and its item.
+Once the root was seen to hold the result, the same facts are written again as applied. No
+row is changed, and none takes the place of another. What a row says of the content counts
+while the root holds the result, so an attempt that was refused or killed before the move
+is followed by an ordinary landing. For its item a row counts only as applied, because
+somebody else's landing can bring the very commit that this one failed to bring. A
+repository keeps its 500 latest rows. An older one stays while its item is open, or while
+its branch or its checkout is still there. A branch whose tip is on the root without a
+record stays, and the landing says so.
+
+If the root holds several results of one source, the first in its history is the landing.
+If they lie on two sides of a merge, nobody can tell, and the landing refuses and names
+them (`several_results`).
 
 Commits can reach the line in another way, combined with those of others. Whoever
 publishes them that way records the pair alone: this source commit became that commit.
@@ -347,27 +363,30 @@ commit and for no later one of the same branch, and only while Git says that the
 is on the line. Nothing is removed or finished for such a pair: a landing of that source
 says what it was published as, and leaves the branch.
 
-**What is removed** is the very branch and the very checkout that were landed. Both are
-looked at when the source is chosen and once more right before their removal. A
-checkout or a branch that somebody made since under the same name stays, the first time
-as well as on every later try, and the landing says so. Git tells two branches of one name apart by the first line of their log. Where
-it keeps no log (`core.logAllRefUpdates` is off), a later try leaves the branch alone
-and prints the command that removes it.
+**What is removed.** Only the command that moves the root removes the source, once, and
+only what is still exactly what it saw at its start: the checkout with its registration,
+its branch and its commit, and the branch with its commit and its log. The checkouts of
+other repositories in the same task folder are noted and compared in the same way. What
+was made, renamed or switched meanwhile stays, and so does a branch without a checkout
+where Git keeps no log (`core.logAllRefUpdates` is off). The landing exits 3 then, says
+why, and closes no item. The next try closes it.
 
-A branch that its writer went on in stays too, and the landing is not finished then: it
-exits 3 and closes no item, because there is work in the branch that is not on the line.
-Land the branch again to bring that in. To finish the earlier landing without it, name
-the commit that was landed instead of the branch, with `--keep`. The text gives its ID.
+A branch that its writer went on in while it was landed stays too. Land the new commits, or
+finish the landing without them by its commit ID.
 
-After a landing from a task folder the checkouts of other repositories in it can be
-left, because they are busy or have work of their own. Every later try looks at them
-again. It removes what may go now, and names what stays and why.
+No later command removes a source because it was landed: by then somebody else can work in
+what goes by its name. `harness gc --worktrees --branches` lists each branch whose very tip
+was landed as another commit, with the command that removes this one. The command looks
+again when it is run: another branch or commit by then stops it. Whether somebody uses the
+checkout, or keeps it to read, only a person knows. Sources that are on the line as they
+are, are cleaned up by `gc` as before.
 
-**Before you go back to an older version,** finish every landing that ended with
-`APPLIED_INCOMPLETE`, and every one that `radar units` shows as "landed, source kept".
-Versions before this one know a landing only while HEAD is exactly its commit. Once the
-root has moved on, they add the same change again as an empty commit. This version does
-not take that empty commit for the landing.
+**Before an older version lands here again, somebody has to look.** Versions before this one
+know a landing only while HEAD is exactly its commit. Once the root has moved on, they land
+the same source again. If its change was taken back, that brings the change back. It can
+happen by a branch, a tag or a commit ID, so no list is complete. The one of `harness gc`
+helps with looking, and an empty one is no permission. Finish what is unfinished with this
+version, and let the older one land only sources that were never landed.
 
 With `--keep`, the writer can go on in the same branch. The next landing leaves out
 what is on the target already, and says how many commits that are. `commits`,

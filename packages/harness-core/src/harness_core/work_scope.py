@@ -323,17 +323,15 @@ def _landing(
     if item.get("status") == "submitted":
         # A submission with no commit cannot revive an earlier landing.
         return None
-    own = [
-        r for r in records.rows.values() if r.work_id and r.work_id == item.get("id")
-    ]
+    own = [r for r in records.landed if r.work_id]
     if own:
-        return own[0]
+        return _applied(repo, own)
     source = sources[0]
     name = source["branch"] or source["checkout"]
-    found = [r for r in records.of([name]) if not r.work_id]
-    if len(found) != 1:
+    found = list(records.of([name]))
+    if len({r.source_oid for r in found}) != 1:
         return None
-    row = found[0]
+    row = _applied(repo, found) or found[0]
     if row.checkout and row.checkout != source["checkout"]:
         return None
     if row.branch and row.identity and row.branch == source["branch"]:
@@ -341,6 +339,13 @@ def _landing(
         if current and current != row.identity:
             return None
     return row
+
+
+def _applied(repo: Path, rows: Sequence[landings.Landing]) -> landings.Landing | None:
+    """The first of these that the root holds, or the first where it holds none."""
+    head = receipts.git_commit_id(repo)
+    held = parity.reached(repo, head, {r.commit for r in rows}) if head else set[str]()
+    return next((r for r in rows if r.commit in held), rows[0] if rows else None)
 
 
 def _fixed(
@@ -355,7 +360,11 @@ def _fixed(
     if len(pins) > 1:
         raise HarnessError("parity_scope_unknown")
     pin = next(iter(pins), "")
-    row = records.rows.get(pin) if pin else _landing(repo, sources, records, item)
+    row = (
+        _applied(repo, [r for r in records.landed if r.source_oid == pin])
+        if pin
+        else _landing(repo, sources, records, item)
+    )
     if not pin and not row:
         return None
     source = row.source_oid if row else pin
@@ -382,11 +391,7 @@ def _fixed(
     if not pin:
         return None
     own_line = next(
-        (
-            r.line
-            for r in records.rows.values()
-            if r.commit == pin and r.work_id == item.get("id")
-        ),
+        (r.line for r in records.landed if r.commit == pin and r.work_id and r.line),
         "",
     )
     return _Result(pin, own_line)
@@ -417,7 +422,11 @@ def results(
         key = receipts.canonical_repo_key(repo, root)
         if key in keys:
             fixed = _fixed(
-                repo, key, scope[key], history.get(key, landings.Records()), item
+                repo,
+                key,
+                scope[key],
+                history.get(key, landings.Records()).for_item(str(item.get("id", ""))),
+                item,
             )
             if fixed:
                 chosen[key] = fixed.commit
@@ -779,6 +788,11 @@ def close_projection(
         issues.append(_issue("parity_scope_unknown", name, files, doctor))
     with radar.open_db(config, root) as db:
         history = landings.read(db, sorted(keys)) if db is not None else {}
+    # Another item's landing says nothing about this one, not even its line.
+    history = {
+        name: records.for_item(str(item.get("id", "")))
+        for name, records in history.items()
+    }
     fixed: dict[str, _Result] = {}
     lines: dict[str, str] = dict(item.get("landed_on", {}))
     for name in scope.keys() & members.keys() & keys:

@@ -569,7 +569,7 @@ def test_a_published_pair_answers_for_that_commit_and_gives_no_right_to_remove(
         landings.publish(db, root.name, [pair])
         assert list(db.execute("SELECT key,value FROM meta ORDER BY key")) == kept
         found = landings.read(db, [root.name])[root.name]
-    assert not found.rows and found.became(comes.source) == [tip]
+    assert not found.landed and found.became(comes.source) == [tip]
     report = land.land_branch(config, root, WRITER, "topic", apply=not later)
     if later:
         # What came with the combined line is left out, and only the rest comes in.
@@ -717,7 +717,8 @@ def test_only_the_item_landed_can_use_a_record_for_a_gone_branch(
     git(root, "update-ref", LINE, result)
     item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
     row = landings.Landing(
-        "feature", result, source, ["feature"], work_id=wid, line=LINE, branch="feature"
+        *("feature", result, source, ["feature"], [], "", LINE, wid, "feature"),
+        applied=True,
     )
     with radar.open_db(config, root, write=True) as db:
         landings.remember(db, root.name, row)

@@ -19,7 +19,6 @@ from harness_core import (
     context_pack,
     evals_api,
     land,
-    landings,
     leak,
     locks,
     parity,
@@ -971,7 +970,7 @@ def _close_after_apply(
     opts: argparse.Namespace,
     report: Mapping[str, Any],
     ruleset: leak.Ruleset | None,
-    original: Sequence[str],
+    repeat: str,
 ) -> dict[str, Any]:
     """Close the item by the commit that was just applied, or say why it is still open.
 
@@ -980,7 +979,7 @@ def _close_after_apply(
     in `not_closed`: that the commit is applied, why the item is open, and the command
     that closes it (`next_command`) once that is settled. The item is read before it is
     called open: it can be closed already, before this landing or by this close, and
-    there can be none of that name.
+    there can be none of that name. `repeat` is the command for this very landing again.
     """
     asked = {
         "require_proof": opts.require_proof,
@@ -1047,7 +1046,6 @@ def _close_after_apply(
         return answer
 
     judged = cast(dict[str, Any], report["completion_decision"] or {})
-    repeat = shlex.join(["harness", "land", *original])
     if report["applied"] and judged:
         try:
             still_open = work.remember_integrated(
@@ -1207,62 +1205,99 @@ def _print_after_apply(report: Mapping[str, Any]) -> None:
         )
 
 
-def _named_by(typed: Sequence[str], source: str, instead: str) -> list[str]:
-    """The same landing with another word for its source."""
-    valued = ("--into", "--repo", "--work", "--workspace", "--env", "--expected-")
-    words = list(typed)
-    for at, word in enumerate(words):
-        option = words[at - 1] if at else ""
-        if word == source and not (
-            option.startswith("--") and any(option.startswith(v) for v in valued)
-        ):
-            words[at] = instead
-            break
-    return words
+def _landing_command(
+    ws: Path,
+    opts: argparse.Namespace,
+    source: str,
+    repo: str,
+) -> str:
+    """The same landing again, for this very commit in this very repository.
+
+    It is made of what was understood, never of the words that were typed: a name can
+    mean another commit by the time that somebody pastes it.
+    """
+    words = ["harness", "land", source] if source else ["harness", "land"]
+    # A child in a plain folder can have the name of that folder.
+    root = (ws / ".git").exists() and repo == radar.repo_key(ws, ws)
+    for option, value in (
+        ("--ff-only", opts.ff_only),
+        ("--apply", opts.apply),
+        ("--keep", not opts.cleanup),
+        ("--rechain-migrations", opts.rechain_migrations),
+        ("--run-tests", opts.run_tests),
+        ("--check-callers", opts.check_callers),
+        ("--require-visual", opts.require_visual),
+        ("--require-visual-review", opts.require_visual_review),
+        ("--require-proof", opts.require_proof),
+        ("--require-walkthrough", opts.require_walkthrough),
+        ("--require-evaluator", opts.require_evaluator),
+        ("--json", opts.json),
+    ):
+        words += [option] if value else []
+    # One word each: a value can begin with a dash.
+    for option, value in (
+        ("--into", opts.into_ref),
+        ("--work", opts.work_id),
+        ("--env", opts.expected_environment),
+        ("--expected-frontend-sha", opts.expected_frontend_sha),
+        ("--expected-backend-sha", opts.expected_backend_sha),
+        ("--expected-deployment-id", opts.expected_deployment_id),
+        ("--repo", "." if root else repo),
+        ("--workspace", str(ws)),
+    ):
+        words += [f"{option}={value}"] if value else []
+    return shlex.join(words)
 
 
 def _print_interrupted(
     ws: Path,
     opts: argparse.Namespace,
-    typed: Sequence[str],
     said: bool,
-    attempt: tuple[Path, str, landings.Landing] | None,
+    move: land.Move | None,
 ) -> None:
-    """What an interrupted landing left, and how to finish it.
+    """What an interrupted command left, and how to finish it.
 
-    `attempt` is what it was about to put on the root. Without one it had not come that
-    far. `said` is whether its first line is out.
+    `move` is what it was about to do to the root. Without one it had not come that far.
+    `said` is whether its first line is out.
     """
-    left: dict[str, Any] = {"applied": False, "landed_sha": ""}
-    source, later = opts.source, ""
-    repo = opts.repo or ws.name
-    if attempt:
-        root, repo, landing = attempt
-        left = land.interrupted(root, landing)
-        source, later = left.pop("source"), left.pop("later")
-        if not left["applied"]:
-            source, later = opts.source, ""
-    again = shlex.join(["harness", "land", *_named_by(typed, opts.source, source)])
+    left: dict[str, Any] = {"applied": False, "landed_sha": "", "root_moved": False}
+    landing = move.landing if move else None
+    later = ""
+    repo = opts.repo or radar.repo_key(ws, ws)
+    if move:
+        repo = move.key
+        left = land.interrupted(move)
+        later = left.pop("later")
+    source = (move.source if move else "") or opts.source
+    again = _landing_command(ws, opts, source, repo)
     if opts.json:
         report = {"ok": False, "code": "interrupted", **left, "repo": repo}
         report |= {"work_id": opts.work_id} if opts.work_id else {}
         report |= {"later_commits": later} if later else {}
         print(json.dumps({**report, "next_command": again}), flush=True)
         return
-    if left["applied"] and not said:
+    if landing and left["applied"] and not said:
         print(_applied({**left, "repo": repo}))
-    print(
-        f"Interrupted after that. {later} This finishes the landing without them:"
-        f" `{again}`."
-        if later
-        else f"Interrupted after that. The same command finishes it: `{again}`."
-        if left["applied"] or said
-        else "Interrupted. This landing has applied nothing."
-        if left["applied"] is False
-        else "Interrupted. Whether the commit is on the root checkout is not known."
-        f" The same command tells: `{again}`.",
-        flush=True,
-    )
+    if left["applied"] is None or left["root_moved"] is None:
+        how = "Whether the commit is on the root checkout is not known."
+        how += f" This command tells: `{again}`."
+    elif landing and left["applied"]:
+        how = "That was after the commit had come to the root."
+        how += f" {later} This finishes the landing without them:" if later else ""
+        how += "" if later else " This command finishes the landing:"
+        how += f" `{again}`."
+    elif left["root_moved"]:
+        at = f"The root was moved from {left['root_before'][:12]} to {left['root_at'][:12]}"
+        how = (
+            f"{at}, its cached line. Nothing else was applied. This command says what is"
+            f" left: `{again}`."
+            if left["applied"]
+            else f"{at} meanwhile, which does not hold what was about to be applied."
+            " Look at it with checkout-audit first."
+        )
+    else:
+        how = "This landing has applied nothing, and the root has not moved."
+    print(f"Interrupted. {how}", flush=True)
 
 
 def _print_finished(report: Mapping[str, Any]) -> None:
@@ -1435,8 +1470,16 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             cli.error(
                 "--ff-only requires --apply and accepts only --workspace, --repo and --json"
             )
-        result = land.fast_forward(config, here, repo_rel=opts.repo)
-        watchdog.command_result(config, ws, radar.current_actor(), "land", result)
+        moves: list[land.Move] = []
+        try:
+            result = land.fast_forward(
+                config, here, repo_rel=opts.repo, begun=moves.append
+            )
+            watchdog.command_result(config, ws, radar.current_actor(), "land", result)
+        except KeyboardInterrupt:
+            with contextlib.suppress(OSError):
+                _print_interrupted(ws, opts, False, moves[-1] if moves else None)
+            raise
         print(
             json.dumps(result)
             if opts.json
@@ -1448,7 +1491,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
         cli.error("--keep and --cleanup require --apply")
     actor = radar.current_actor()
-    attempts: list[tuple[Path, str, landings.Landing]] = []
+    moves: list[land.Move] = []
     # Read before anything is applied: afterwards it could only fail too late.
     ruleset = scan.ruleset(ws) if opts.apply and opts.work_id else None
     said = False
@@ -1476,13 +1519,15 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             expected_backend_sha=opts.expected_backend_sha,
             expected_deployment_id=opts.expected_deployment_id,
             range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
-            begun=lambda at, key, what: attempts.append((at, key, what)),
+            begun=moves.append,
         )
         if elsewhere := _judged_elsewhere(args_list, opts, report):
             report["reasons"].extend(elsewhere)
         if len(only := report.get("repos", [])) == 1:
-            named = ["harness", "land", f"--repo={only[0]}", *args_list]
-            report["next_command"] = shlex.join(named)
+            report["next_command"] = _landing_command(ws, opts, opts.source, only[0])
+        if (landed := report.get("landed_source")) and (now := report["source_now"]):
+            report["next_command"] = _landing_command(ws, opts, landed, report["repo"])
+            report["other_command"] = _landing_command(ws, opts, now, report["repo"])
         again = bool(report.get("already_applied"))
         if (report["applied"] or again) and not opts.json:
             # Said before anything else is tried: nothing that follows can take it back.
@@ -1497,8 +1542,10 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             and opts.work_id
             and not report.get("work_closed")
         ):
+            source = moves[-1].source if moves else opts.source
+            repeat = _landing_command(ws, opts, source, report["repo"])
             update = _close_after_apply(
-                config, ws, actor, opts, report, ruleset, args_list
+                config, ws, actor, opts, report, ruleset, repeat
             )
             report["work_update"] = update
             report["ok"] = update["ok"]
@@ -1509,8 +1556,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         if opts.apply:
             # Who read this can be gone by the same key press.
             with contextlib.suppress(OSError):
-                attempt = attempts[-1] if attempts else None
-                _print_interrupted(ws, opts, args_list, said, attempt)
+                _print_interrupted(ws, opts, said, moves[-1] if moves else None)
         raise
     report = radar_cli.typed_here(report, ws, config)
     if "source" not in report:
@@ -1526,7 +1572,10 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             _print_finished(report)
         else:
             print(f"{report['repo']} {report['verdict']} {report['apply_error']}")
-            if report.get("next_command"):
+            if report.get("other_command"):
+                print(f"To finish that landing: `{report['next_command']}`.")
+                print(f"To land what the name is now: `{report['other_command']}`.")
+            elif report.get("next_command"):
                 print(f"To land it there: `{report['next_command']}`.")
             if report["push_command"]:
                 print(report["push_command"])
