@@ -1285,7 +1285,9 @@ def test_the_inventory_opens_nothing_for_writing_and_starts_no_process(
     with watched() as attempts:
         (world.base / "proof").write_text("x")
         (world.base / "proof").rename(world.base / "moved")
-        child = os.posix_spawn(sys.executable, [sys.executable, "-c", "pass"], {})
+        child = os.posix_spawn(
+            sys.executable, [sys.executable, "-c", "pass"], os.environ
+        )
         os.waitpid(child, 0)
     assert {"open-for-writing", "os.rename", "os.posix_spawn"} <= set(attempts)
 
