@@ -569,6 +569,18 @@ class Day:
                     "never silent", f"{mark} in {file} is only in {names}\n{said}"
                 )
         held = self.slots(named)[0] if named else None
+        if self.handed and self.handed[2] and self.certified(said):
+            # Whoever hands something in says that it is the item's, whenever it was made.
+            # Known: what was made before the start, where the line has other words since.
+            by, offer = named or self.line, self.handed[2]
+            past = self.slots(*text(self.root, "rev-list", by).split())
+            got = {mark for one in past for mark in one.values()}
+            base = text(self.root, "merge-base", by, offer, missing=True)
+            now, was, own = self.slots(by, base or by, offer)
+            for at, mark in self._own(own).items():
+                if mark not in got and now.get(at) == was.get(at):
+                    why = f"{mark} was handed in and is not published\n{said}"
+                    raise Wrong("never a false certificate", why)
         if self.handed and (self.handed[2] or held == self.offered):
             # A commit of exactly what lay there at the hand-in is what was handed in.
             return
@@ -982,6 +994,14 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
     ],
+    "handed in from before the start, and never published": [
+        ("commit", "root", "item", "1"),
+        ("start", "root"),
+        ("submit", "root"),
+        ("peer", "other", "2"),
+        ("land", "root", "line"),
+        ("done", "root"),
+    ],
     "named after a squash": [
         ("start", "root"),
         ("switch", "root", "b1"),
@@ -1135,6 +1155,25 @@ ORDINARY: dict[str, tuple[list[Event], Event, list[str] | None, bool]] = {
         ("done", "root"),
         [],
         True,
+    ),
+    # The hand-in is a commit of its own, and nobody publishes that: it only has the line.
+    "squashed, the line merged into the branch, closed by the line": (
+        [*SQUASHED, ("pull", "root"), ("submit", "root")],
+        ("land", "root", "line"),
+        [],
+        True,
+    ),
+    "published before the start, closed in a folder that is behind": (
+        [
+            ("folder", "one", "b1", "line"),
+            ("commit", "one", "item", "1"),
+            ("publish", "one", "push"),
+            ("start", "root"),
+            ("verify", "one"),
+        ],
+        ("done", "root"),
+        [],
+        False,
     ),
     "a stacked branch, its base not pushed": (
         STACKED,

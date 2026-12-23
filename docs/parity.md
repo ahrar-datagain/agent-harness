@@ -167,9 +167,14 @@ merges the line into that folder, and never into the shared root. Resolve it the
 in the result. If the line had the work already, close by the line's commit with the printed
 `harness work land`: that commit can be deployed, and the merge is in no line. Otherwise have
 the lead publish the result first. A hand-in is compared in full since the start,
-with helper files, later tests, renames and deletions. The comparison uses a private object
-directory with rename detection disabled. The start counts as a base only where it shares
-history with the other side, so work inherited from a parent branch stays with that parent.
+with helper files, later tests, renames and deletions. The item's own files in it count from
+before the start too: whoever hands them in says that they are its work. Only where the line
+has changed the same lines of such older work, the close names it and goes through, because
+the work can be there. The comparison uses a private object directory with rename detection
+disabled. The start counts as a base only where it shares history with the other side, so
+work inherited from a parent branch stays with that parent. Where what is judged has the
+item's files only as they were at the start, or as an earlier close judged them, a place of
+the item is compared in full as well: the work can have been finished in it before.
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count.
 

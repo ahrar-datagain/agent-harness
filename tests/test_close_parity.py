@@ -2305,6 +2305,7 @@ def test_history_cost_follows_unshared_work(
         ("a fix of this round", False),
         ("a fix from before the opening", False),
         ("a fix from before it, by what one of two closes wrote", True),
+        ("a fix from before it, by what the last of two closes wrote", False),
         ("a fix from before it, and Git has no more what was closed", True),
     ],
 )
@@ -2323,6 +2324,9 @@ def test_only_what_is_from_before_an_opening_is_asked_for_newer_changes_on_the_l
     ended = [older] if "before" in judged else [older, opened]
     if "one of two" in judged:
         ended = [older, ""]
+    elif "last of two" in judged:
+        # M-40: the first one was closed by 6731eaba, which wrote nothing down.
+        ended = ["", older]
     elif "no more" in judged:
         ended = ["1" * 40]
     said = work_scope.Said(again=True, there={"repo": [opened]}, ended={"repo": ended})
@@ -2492,6 +2496,8 @@ def test_a_published_folder_never_inherits_a_different_commit(
             change(root, "other", "outside")
         git(root, "update-ref", LINE, "HEAD")
     if later == "revert root":
+        with pytest.raises(work.LocalRefusal, match="item_source_unclear"):
+            submit(config, root, wid)
         root_result = work.done_work(config, root, WRITER, work_id=wid)
         assert root_result["ok"] and "work_elsewhere" in str(
             root_result["decision"]["certification"]
@@ -2597,6 +2603,61 @@ def test_no_refusal_sends_anybody_into_the_root_for_a_merge(
         assert " merge " not in way and "--unverified-close" in way
     else:
         assert way.startswith(f"git -C {area} merge ")
+
+
+@pytest.mark.parametrize("by", ["done", "commit", "hand-in"])
+def test_work_from_before_the_start_counts_in_a_folder_of_the_item(
+    config: paths.HarnessPaths, tmp_path: Path, by: str
+) -> None:
+    """M-41: it was published from a task folder, and then the item was started in a root that is behind."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    behind = git(root, "rev-parse", "HEAD").decode().strip()
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    finished = change(area, "the work")
+    git(root, "update-ref", LINE, finished)
+    wid = start(config, root, "item")
+    work.verify_work(config, area, WRITER, work_id=wid, run_tests=False)
+    if by == "hand-in":
+        with pytest.raises(work.LocalRefusal, match="item_source_unclear") as wrong:
+            submit(config, root, wid)
+        assert str(area) in wrong.value.said
+        submit(config, area, wid)
+        assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    elif by == "commit":
+        named = work.land_work(
+            config, root, WRITER, work_id=wid, landed_sha=behind, landed_repo="repo"
+        )
+        assert not named["ok"] and f"--sha {finished}" in str(named["reasons"])
+    else:
+        closed = work.done_work(config, root, WRITER, work_id=wid)
+        (place,) = closed["decision"]["parity"]["work_elsewhere"]
+        assert closed["ok"] and place.why == "published" and place.commit == finished
+
+
+@pytest.mark.parametrize("by", ["done", "hand-in"])
+def test_a_fix_from_before_an_opening_does_not_make_older_work_of_a_peer_count(
+    config: paths.HarnessPaths, tmp_path: Path, by: str
+) -> None:
+    """M-39: the opening found both, the fix in its folder and a peer's newer change in the root."""
+    root, area = remote(tmp_path), tmp_path / "area"
+    git(root, "worktree", "add", "-qb", "topic", str(area))
+    wid = with_ticket(config, root)
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\n5\n"))
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    git(area, "merge", "-q", "--ff-only", LINE)
+    fix = change(area, "the fix\n2\n3\n4\n5\n")
+    git(root, "update-ref", LINE, change(root, "1\n2\n3\n4\na peer's\n"))
+    assert with_ticket(config, area) == wid
+    git(area, "switch", "-q", "--detach")
+    git(area, "merge", "-q", "--no-edit", LINE)
+    git(area, "update-ref", LINE, "HEAD")
+    git(area, "switch", "-q", "topic")
+    if by == "hand-in":
+        submit(config, area, wid)
+    closed = work.done_work(config, area, WRITER, work_id=wid)
+    decided = closed["decision"]["parity"]
+    assert closed["ok"] and decided["commits"] == {"repo": fix}
+    assert decided["work_elsewhere"] == []
 
 
 def test_changes_after_submission_are_named_but_do_not_revoke_it(
