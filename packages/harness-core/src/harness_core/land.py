@@ -536,9 +536,10 @@ def _steps(
     )
     steps: list[Step] = []
     there: list[str] = []
-    for (commit, tree), (left, clash, _) in zip(commits, merged, strict=True):
+    for (commit, tree), one in zip(commits, merged, strict=True):
+        left = one.tree
         if not left:
-            return [], [], commit, sorted(clash)
+            return [], [], commit, sorted(one.conflicts)
         # A commit that its author made empty is one they wanted, as it is for Git.
         if left == before and tree != own:
             there.append(commit)
