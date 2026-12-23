@@ -174,6 +174,11 @@ def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
     return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
 
 
+def key(path: Path) -> str:
+    """The name of the folder of records for a place in an agent's folder."""
+    return hashlib.sha256(os.fsencode(path)).hexdigest()
+
+
 @dataclass(frozen=True)
 class Pending:
     old: Identity | None
@@ -393,7 +398,7 @@ class Destination:
 
     @property
     def key(self) -> str:
-        return hashlib.sha256(os.fsencode(self.path)).hexdigest()
+        return key(self.path)
 
     @property
     def private(self) -> Path:

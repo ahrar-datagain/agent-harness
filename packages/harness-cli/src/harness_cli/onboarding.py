@@ -65,7 +65,9 @@ class Links:
     scanner: Scanner
     found: bundle.Reference | None = None
     store: bundle.Store | None = None
-    retired: list[str] = field(default_factory=list[str])
+    retired: list[tuple[str, authoring.Refusal]] = field(
+        default_factory=list[tuple[str, authoring.Refusal]]
+    )
     # True where this repair took the write permission from the release's bundle.
     shut: bool = False
 
@@ -87,8 +89,8 @@ class Links:
             names, rows, notes = report.names, report.rows, report.notes
             self.shut = report.found.closed
             self.retired = [
-                f"{self.homes[home].provider} / {self.scanner.display(name)}"
-                for home, name in report.retired
+                (f"{self.homes[home].provider} / {self.scanner.display(name)}", note)
+                for home, name, note in report.retired
             ]
         else:
             if self.root is None:
@@ -1192,19 +1194,20 @@ def inspect(
                     )
                 result.checks.append(item)
             for item in authoring.kept_issues(
-                authoring.kept_now(homes), links.scanner.display
+                authoring.kept_now(skill_homes(result.agents, absent=True)),
+                links.scanner.display,
             ):
                 result.checks.append(
                     Check("skills", "skills.kept", "you", item.what, item.fix)
                 )
-            for label in links.retired:
+            for label, note in links.retired:
                 result.checks.append(
                     Check(
                         "skills",
                         "skills.retired",
-                        "you",
-                        f"{label} is no longer part of the installed release.",
-                        authoring.RETIRED,
+                        "fix" if note.repair else "you",
+                        f"{label}  {note.what}",
+                        note.fix,
                     )
                 )
         except OSError, HarnessError:

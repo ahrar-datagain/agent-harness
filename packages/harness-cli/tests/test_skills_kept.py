@@ -4,17 +4,20 @@ An agent or an editor can write in such a folder, and can have it open, up to
 the last moment. So no check of its text made before can allow its removal.
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import harness_cli
 from harness_cli.discovery import locations, skill_homes
-from harness_core.skills import install, ownership
+from harness_core.skills import install, ownership, placing, swap
 
 from . import test_release_placements as shared
 from .test_onboarding import agent
@@ -22,6 +25,7 @@ from .test_release_placements import (
     REV_A,
     REV_B,
     doctor,
+    dying,
     folders,
     from_checkout,
     needs_copy,
@@ -57,7 +61,7 @@ def moved(
 
 def place(said: str, folder: Path) -> Path:
     """The folder a line names, found from nothing but its words."""
-    if said.endswith(" beside the agent's skills folder"):
+    if said.endswith(" beside the agent's skills folder, not beside a link to it"):
         return folder.resolve().parent / said.split(" ", 1)[0]
     # As a shell reads it.
     return Path(os.path.expandvars(os.path.expanduser(said)))
@@ -176,21 +180,22 @@ def test_what_no_entry_names_is_shown_until_a_person_removes_it(
         assert all(what in out for what in found)
         listed = json.loads(run(capsys, "skills", "inventory", "--json")[1])["kept"]
         assert {item["what"] for item in listed["issues"]} == found
-        assert listed["listed"] == len(list(entry.parent.glob("*.json"))) - damaged
+        assert listed["listed"] == len(objects(capsys)[0]["objects"]) == there
         return found
 
-    damaged = 0
+    there = 1
     assert lines() == set()
     text = entry.read_text()
     entry.write_text("{")
-    damaged = 1
+    there = 0
     (invalid, unresolved) = sorted(lines())
     assert place(invalid.split(": ")[1].rstrip("."), live.parent) == entry
     assert str(kept.name) in unresolved
     entry.write_text(text)
-    damaged = 0
+    there = 1
     assert lines() == set()
     entry.unlink()
+    there = 0
     (only,) = lines()
     assert only == unresolved
     for _ in range(2):
@@ -421,3 +426,174 @@ def test_nothing_is_kept_where_the_harness_folders_and_an_agents_skills_meet(
     assert code == 1 and why in out + err
     assert live.stat().st_ino == first and os.listdir(live.parent) == ["second"]
     assert sorted(codex.rglob("SKILL.md")) == skills_there
+
+
+def objects(capsys: pytest.CaptureFixture[str]) -> tuple[dict[str, Any], str]:
+    """What the list says to a program and to a person."""
+    code, out, _ = run(capsys, "skills", "inventory", "--kept", "--json")
+    said = run(capsys, "skills", "inventory", "--kept")
+    assert code == said[0] == 0
+    return json.loads(out), said[1]
+
+
+@pytest.mark.parametrize("how", ["linked", "configured"])
+@pytest.mark.parametrize("volume", ["same", "another"])
+def test_a_folder_outside_the_home_is_named_and_never_what_its_skills_lead_to(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    volume: str,
+) -> None:
+    """A link stands there after the take. Followed, it is the release's own bundle that all agents share."""
+    agent(home, "claude")
+    outside = tmp_path / "volume/claude/skills"
+    outside.mkdir(parents=True)
+    if how == "linked":
+        folders(home)["claude"].symlink_to(outside)
+        folder, stood = folders(home)["claude"], "$HOME/.claude/skills/second"
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(outside.parent))
+        folder, stood = outside, "second in the agent's skills folder"
+    if volume == "another":
+        elsewhere(monkeypatch)
+    release(tmp_path, REV_A)
+    (outside / "second").mkdir()
+    (outside / "second/SKILL.md").write_text("my own\n")
+    first = (outside / "second").stat().st_ino
+
+    code, out = moved(capsys, folder, "--take", "--dry-run")
+    assert code == 0 and f"Compare {stood} with $DATA/skill-releases/" in out
+    code, out = moved(capsys, folder, "--take")
+    assert code == 0 and "<path" not in out
+    (kept,) = named(out, folder)
+    assert kept.stat().st_ino == first and (outside / "second").is_symlink()
+    document, said = objects(capsys)
+    (row,) = document["objects"]
+    assert (row["provider"], row["stood"]) == ("Claude Code", stood)
+    assert place(row["place"], folder) == kept
+    assert f"Its place was {stood}." in said
+    assert "<path" not in said and "skill-releases" not in said
+
+
+@needs_copy
+def test_one_folder_that_cannot_be_read_hides_nothing_else(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not os.geteuid():
+        pytest.skip("Root reads everything.")
+    agent(home, "agy")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    folder = folders(home)["antigravity"]
+    for name in ("example", "second"):
+        (folder / name / "notes.txt").write_text("precious")
+    out = run(capsys, "doctor", "--fix")[1]
+    (line,) = [at for at in out.splitlines() if " / example" in at and "Kept" in at]
+    shut = named(line, folder)[0].parent
+    shut.chmod(0)
+    try:
+        document, said = objects(capsys)
+        assert [row["skill"] for row in document["objects"]] == ["second"]
+        (issue,) = document["issues"]
+        assert issue["reason"] == "skill_kept_unread" and issue["what"] in said
+        assert "Antigravity / second  folder, " in said
+    finally:
+        shut.chmod(0o700)
+    assert len(objects(capsys)[0]["objects"]) == 2
+
+
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_what_an_unfinished_installation_holds_is_not_offered_to_put_back(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """Put back before the installation is ended, it would be replaced once more by the next repair."""
+    if kind == "folder" and sys.platform != "linux":
+        pytest.skip("This system gives this agent links.")
+    agent(home, "agy" if kind == "folder" else "claude")
+    live = folders(home)["antigravity" if kind == "folder" else "claude"] / "second"
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    first = live.lstat().st_ino
+    release(tmp_path, REV_B, "Text of the next release.")
+    with monkeypatch.context() as patch:
+        dying(patch, after=True, number=1 if kind == "folder" else 2)
+        assert harness_cli.main(["doctor", "--fix"]) not in (0, 3)
+    capsys.readouterr()
+    assert live.lstat().st_ino != first
+
+    document, said = objects(capsys)
+    assert "second" not in {row["skill"] for row in document["objects"]}
+    assert document["unfinished"] == 1 and not document["issues"]
+    assert "Run harness doctor --fix first." in said
+    run(capsys, "doctor", "--fix")
+    document, said = objects(capsys)
+    (row,) = [row for row in document["objects"] if row["skill"] == "second"]
+    assert document["unfinished"] == 0 and "doctor --fix first" not in said
+    kept = place(row["place"], live.parent)
+    assert kept.lstat().st_ino == first
+
+
+@needs_copy
+def test_the_listing_counts_what_is_there_and_not_what_once_was(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "agy")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    folder = folders(home)["antigravity"]
+    (folder / "second/notes.txt").write_text("precious")
+    (kept,) = named(run(capsys, "doctor", "--fix")[1], folder)
+    assert "Kept, not deleted: 1 on the list." in run(capsys, "skills", "inventory")[1]
+    # The page allows it: an entry whose object is gone does no harm.
+    shutil.rmtree(kept)
+    assert "Kept, not deleted:" not in run(capsys, "skills", "inventory")[1]
+    document, said = objects(capsys)
+    assert (document["listed"], document["objects"]) == (0, []) and "0 kept." in said
+
+
+def test_doctor_looks_beside_the_folder_of_an_agent_that_is_gone(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    gone = folders(home)["codex"]
+    left = (
+        gone.parent
+        / f".harness-{hashlib.sha256(os.fsencode(gone / 'second')).hexdigest()}"
+    )
+    (left / "mine").mkdir(parents=True)
+    (issue,) = objects(capsys)[0]["issues"]
+    said = [row["message"] for row in doctor(capsys)[1] if row["code"] == "skills.kept"]
+    assert issue["reason"] == "skill_kept_unresolved" and said == [issue["what"]]
+
+
+def test_a_file_that_came_into_the_place_is_not_called_a_folder(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    live = folders(home)["claude"] / "second"
+    release(tmp_path, REV_B, "Text of the next release.")
+
+    def late(stage: Path, path: Path, new: str, old: str | None) -> None:
+        if path == live:
+            live.unlink()
+            live.write_text("a file\n")
+        swap.publish(stage, path, new, old)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", late)
+        run(capsys, "doctor", "--fix")
+    (row,) = [row for row in objects(capsys)[0]["objects"] if row["skill"] == "second"]
+    assert (row["why"], row["kind"]) == ("unexpected", "no folder and no link")
