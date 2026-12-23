@@ -218,8 +218,10 @@ def branch_identity(repo: Path, branch: str) -> str:
     return hashlib.sha256(first).hexdigest()[:32] if first else ""
 
 
-def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int]]:
-    """Where a ref stood before and after each move, and in which second, the oldest first.
+def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int, str]]:
+    """Where a ref stood before and after each move, in which second, and what Git says of it.
+
+    The oldest first.
 
     Only what Git still has in its log. The commit before the first line is all zeros while
     that line is the one that made the ref.
@@ -228,13 +230,12 @@ def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int]]:
         text = (store(repo) / "logs" / ref).read_bytes()
     except FileNotFoundError, NotADirectoryError:
         return []
-    moves: list[tuple[str, str, int]] = []
+    moves: list[tuple[str, str, int, str]] = []
     for line in text.splitlines():
+        row, _, why = line.decode(errors="replace").partition("\t")
         # The name of whoever did it can have spaces. The time and its zone are the last.
-        before, after, *_, when, _zone = (
-            line.partition(b"\t")[0].decode(errors="replace").split()
-        )
-        moves.append((before, after, int(when)))
+        before, after, *_, when, _zone = row.split()
+        moves.append((before, after, int(when), why))
     return moves
 
 

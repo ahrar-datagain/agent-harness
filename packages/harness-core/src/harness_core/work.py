@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -4013,6 +4014,7 @@ def _said(
             judged = basis.get("commits", {})
             ended = {k: (*ended.get(k, ()), judged.get(k, "")) for k in scope}
             said = said._replace(named=basis.get("named", {}))
+    said = said._replace(others=_others(conn, str(item["id"]), scope) if scope else {})
     if not handed:
         return said
     if (trees := handed.get("trees")) is None:
@@ -4021,6 +4023,47 @@ def _said(
             name: run["tree_sha"] if run.get("repo") == name else "" for name in scope
         }
     return said._replace(handed_in=trees)
+
+
+def _others(
+    conn: sqlite3.Connection, wid: str, scope: work_scope.Scope
+) -> dict[str, work_scope.Others]:
+    """What the other items have in the repositories of this one, in two reads for any number."""
+    handed: dict[str, list[str]] = {name: [] for name in scope}
+    here: dict[str, set[str]] = {name: set() for name in scope}
+    for other, raw in conn.execute(
+        "SELECT id, scope_json FROM work_items WHERE id != ? AND json_valid(scope_json)",
+        (wid,),
+    ):
+        for name, sources in json.loads(raw).items():
+            for source in sources if name in scope else ():
+                if source["commit"]:
+                    handed[name].append(source["commit"])
+                if any(
+                    source["checkout"] == mine["checkout"]
+                    or source["branch"] == mine["branch"] != ""
+                    for mine in scope[name]
+                ):
+                    here[name].add(other)
+    spans: dict[str, list[tuple[float, float]]] = {}
+    for other, kind, when in conn.execute(
+        """SELECT work_id, kind, created_at FROM work_events
+            WHERE work_id IN (SELECT value FROM json_each(?))
+              AND kind IN ('start', 'land', 'closed_unverified') ORDER BY id""",
+        (json.dumps(sorted(set[str]().union(*here.values()))),),
+    ):
+        times = spans.setdefault(other, [])
+        still = bool(times) and times[-1][1] == math.inf
+        if kind == "start" and not still:
+            times.append((when, math.inf))
+        elif kind != "start" and still:
+            times[-1] = (times[-1][0], when)
+    return {
+        name: work_scope.Others(
+            handed[name], [s for other in here[name] for s in spans.get(other, ())]
+        )
+        for name in scope
+    }
 
 
 def _last_close(conn: sqlite3.Connection, work_id: str) -> dict[str, Any]:

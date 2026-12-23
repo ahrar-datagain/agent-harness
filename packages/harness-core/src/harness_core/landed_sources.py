@@ -144,8 +144,8 @@ def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
     for ref in ("refs/heads/" + here if here else "", repo["line"]):
         if ref and (log := parity.ref_moves(root, ref)):
             # A clock that was put back makes no move an earlier one.
-            times = list(accumulate((when for _, _, when in log), max))
-            stood.append((times, [after for _, after, _ in log]))
+            times = list(accumulate((when for _, _, when, _ in log), max))
+            stood.append((times, [after for _, after, *_ in log]))
 
     def before(when: int) -> list[str]:
         return [at[n - 1] for times, at in stood if (n := bisect_left(times, when))]
@@ -155,7 +155,7 @@ def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
         log = parity.ref_moves(root, "refs/heads/" + b["branch"])
         known = log and not log[0][0].strip("0") and before(log[0][2])
         found[b["branch"]] = [
-            (after, before(when)) for _, after, when in (log if known else ())
+            (after, before(when)) for _, after, when, _ in (log if known else ())
         ]
     return found
 
