@@ -22,6 +22,8 @@ from harness_core import (
     land,
     leak,
     locks,
+    migration_map,
+    migration_view,
     parity,
     paths,
     radar,
@@ -767,11 +769,16 @@ def run_migration(argv: Sequence[str]) -> int:
     cli.add_argument("--repo", default="", help="Sub-repository name or path.")
     sub = cli.add_subparsers(dest="action")
 
-    sub.add_parser(
+    status = sub.add_parser(
         "status",
         aliases=("list",),
         parents=[sub_common],
-        help="Show active migration slot reservations.",
+        help="Show every migration on the lines, in every branch and worktree, and the next free number.",
+    )
+    status.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Forget what was kept, also the highest number seen so far, and read everything again.",
     )
 
     nxt = sub.add_parser(
@@ -878,18 +885,22 @@ def run_migration(argv: Sequence[str]) -> int:
         return 0 if res["ok"] else 3
 
     items = locks.list_migrations(config, ws, repo_rel=repo_rel)
+    maps = migration_map.of_workspace(
+        config, ws, only=repo_rel, fresh=getattr(opts, "fresh", False)
+    )
     if as_json:
-        print(json.dumps({"workspace": str(ws), "migrations": items}, indent=2))
-    elif not items:
-        print(f"migrations ({ws.name}): no active reservations")
-    else:
-        print(f"migrations ({ws.name}): {len(items)} active reservation(s)")
-        for m in items:
-            slug = f" ({m['slug']})" if m["slug"] else ""
-            print(
-                f"  * {m['repo']}: {m['revision']} <- {m['parent_revision']}{slug} "
-                f"owner={m['owner_thread']} [{m['checkout']}]"
+        print(
+            json.dumps(
+                {"workspace": str(ws), "migrations": items, "maps": maps}, indent=2
             )
+        )
+        return 0
+    here = Path.cwd() if opts.workspace is None else ws
+    for m in maps:
+        place = migration_view.place_of(m, str(here.resolve()))
+        print(migration_view.render(m, place, radar.actor_ids(actor)))
+    if not maps:
+        print(f"migrations ({ws.name}): no folder of migrations here")
     return 0
 
 

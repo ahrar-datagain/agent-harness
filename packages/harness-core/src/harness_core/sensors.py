@@ -735,16 +735,25 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
     return findings
 
 
-def parse_alembic_source(
-    text: str, filename: str = "<migration>"
-) -> tuple[str | None, tuple[str, ...]]:
-    """Extract (revision, down_revisions) from an Alembic migration file using Python AST."""
-    try:
-        tree = ast.parse(text, filename=filename)
-    except SyntaxError:
-        return None, ()
+MIGRATION_FOLDERS: Final = (("alembic", "versions"), ("migrations", "versions"))
+
+
+def migration_folder(path: str) -> str:
+    """The folder of an Alembic migration by its path, or nothing if it is no migration."""
+    folder, _, name = path.rpartition("/")
+    if not name.endswith(".py") or name == "__init__.py":
+        return ""
+    return folder if tuple(folder.split("/")[-2:]) in MIGRATION_FOLDERS else ""
+
+
+def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
+    """Revision and parents as an Alembic migration names them, and what of it cannot be read.
+
+    A parent that is computed looks like no parent otherwise, and that is another thing.
+    """
     rev: str | None = None
     downs: list[str] = []
+    unread = {"revision": "", "down_revision": ""}
     for node in tree.body:
         target_name: str | None = None
         value: ast.expr | None = None
@@ -758,26 +767,34 @@ def parse_alembic_source(
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             target_name = node.target.id
             value = node.value
-        if (
-            target_name == "revision"
-            and isinstance(value, ast.Constant)
-            and isinstance(value.value, str)
-        ):
-            rev = value.value.strip()
-        elif target_name == "down_revision" and value is not None:
+        if target_name not in unread or value is None:
+            continue
+        unread[target_name] = ""
+        if target_name == "revision":
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                s = value.value.strip()
-                if s:
-                    downs = [s]
-            elif isinstance(value, (ast.Tuple, ast.List)):
-                downs = [
-                    elt.value.strip()
-                    for elt in value.elts
-                    if isinstance(elt, ast.Constant)
-                    and isinstance(elt.value, str)
-                    and elt.value.strip()
-                ]
-    return rev, tuple(downs)
+                rev = value.value.strip()
+            else:
+                unread[target_name] = "its number is computed"
+            continue
+        parts = value.elts if isinstance(value, (ast.Tuple, ast.List)) else [value]
+        named = [p.value for p in parts if isinstance(p, ast.Constant)]
+        texts = [text.strip() for text in named if isinstance(text, str)]
+        if len(named) < len(parts):
+            unread[target_name] = "its parent is computed"
+        if texts or isinstance(value, (ast.Tuple, ast.List)):
+            downs = [text for text in texts if text]
+    return rev, tuple(downs), unread["revision"] or unread["down_revision"]
+
+
+def parse_alembic_source(
+    text: str, filename: str = "<migration>"
+) -> tuple[str | None, tuple[str, ...]]:
+    """Extract (revision, down_revisions) from an Alembic migration file using Python AST."""
+    try:
+        tree = ast.parse(text, filename=filename)
+    except SyntaxError:
+        return None, ()
+    return alembic_header(tree)[:2]
 
 
 def _git_untracked_and_origin_names(

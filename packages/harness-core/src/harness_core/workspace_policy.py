@@ -46,6 +46,7 @@ TABLES = frozenset(
         "verify",
         "memory",
         "candidate",
+        "migrations",
     }
 )
 # In doubt these have an answer of their own. Private names are checked (`allow_private_names`), the notes are given to nobody
@@ -613,6 +614,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import candidate_results
 
             candidate_results.validate(doc["candidate"])
+        if "migrations" in doc:
+            from harness_core import migration_map
+
+            migration_map.validate(doc["migrations"])
         if "memory" in doc:
             from harness_core.memory import policy as memory_policy
 
