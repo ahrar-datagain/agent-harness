@@ -1207,6 +1207,7 @@ def run(
     rechain: bool = False,
     expected: str = "",
     timeout: float = candidate_results.DEFAULT_TIMEOUT,
+    machine: str = "",
 ) -> Row:
     writing = action not in ("status", "preview", "check")
     if writing and not landings.CANDIDATE_READY:
@@ -1227,9 +1228,8 @@ def run(
     if not keys <= store.repos.keys():
         raise HarnessError("candidate_repositories_changed")
     repos = {k: store.repos[k] for k in sorted(keys)}
-    # A cached candidate remains useful during a remote outage. Check the
-    # published SHA through the same bounded branch read as classic protection.
-    if not writing and action != "preview" and current and existing:
+    # Only status can use cached publication evidence.
+    if action == "status" and current and existing:
         lines = {k: current.lines[k] for k in repos}
         bases = {k: current.base[k] for k in repos}
         moved_here = any(
@@ -1246,18 +1246,18 @@ def run(
     if (
         moved
         and action != "refresh"
-        and (not expected or action in ("status", "check"))
+        and (not expected or action in ("status", "check", "run"))
     ):
         raise work.LocalRefusal(
             "candidate_base_moved",
             "The published line moved. Run harness candidate refresh. "
             f"If it conflicts, correct the source and retry with --expect {old.generation}.",
         )
-    if action in ("status", "check"):
+    if action in ("status", "check", "run"):
         visible = replace(old, lines=lines, base=bases)
         answer = _answer(visible)
         if not existing:
-            if action == "check":
+            if action != "status":
                 raise work.LocalRefusal(
                     "candidate_empty", "Accept a source before requesting checks."
                 )
@@ -1271,14 +1271,23 @@ def run(
                 release_state="unconfirmed",
                 testing_state="unconfirmed",
             )
-        if action == "status":
-            return dict(
-                answer, release_state="unconfirmed", testing_state="unconfirmed"
+        if action == "run" and (
+            not machine or machine == "any" or unit not in ("release", "testing")
+        ):
+            raise work.LocalRefusal(
+                "candidate_invalid_machine",
+                "Name one machine with --on or use --on here.",
             )
-        answer.update(candidate_results.status(store, answer, timeout))
+        answer.update(
+            candidate_results.status(
+                store, answer, unit if action == "run" else "", machine
+            )
+        )
+        if action == "run" and _published(ws, repos) != (lines, bases):
+            raise HarnessError("candidate_inputs_changed")
         if store.read()[0] != raw:
             raise HarnessError("candidate_changed")
-        answer["ok"] = answer[unit + "_state"] == "passed"
+        answer["ok"] = action == "status" or answer[unit + "_state"] == "passed"
         return answer
 
     with radar.open_db(config, ws) as db:

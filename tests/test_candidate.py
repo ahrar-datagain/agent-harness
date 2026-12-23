@@ -63,9 +63,8 @@ def ask(
     out = cap.readouterr()
     assert code == (0 if ok else 3), out
     record: dict[str, Any] = json.loads(out.out)
-    # Compare the durable candidate only. Live check verdicts and elapsed
-    # times change independently and are exercised in test_candidate_results.
-    for field in ("checks", "github_seconds", "release_state", "testing_state"):
+    # Compare durable membership. Attempts change independently.
+    for field in ("checks", "release_state", "testing_state"):
         record.pop(field, None)
     return record
 
@@ -86,6 +85,7 @@ def test_this_release_refuses_writes_and_ignores_existing_candidate_pairs(
         ["hold", "a", "--reason", "review"],
         ["include", "a"],
         ["refresh"],
+        ["run", "release", "--on", "here"],
     ):
         assert ask(root, capsys, *args, ok=False)["code"] == "candidate_not_ready"
     assert harness_cli.main(["candidate", "refresh", "--workspace", str(root)]) == 3

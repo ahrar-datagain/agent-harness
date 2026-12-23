@@ -1,158 +1,271 @@
-"""Inspect current GitHub evidence without persisting an approval or run history."""
+"""The published line decides what counts as a complete candidate check."""
 
-import time
+import hashlib
+import json
+import re
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import cast
 
-from harness_core import candidate_github as github
-from harness_core import leak, parity, work, workspace_policy
+from harness_core import candidate_runs, parity, receipts, workspace_policy
 from harness_core.candidate_store import Row, Store
 from harness_core.errors import HarnessError
-from harness_core.leak.review import WorkspaceScan
 
 DEFAULT_TIMEOUT = 10.0
+_KEYS = set(
+    "name scope command limit_s parts on tool prepare runtimes platform_only must_pass".split()
+)
+_RUN = "outcome exit_code run started_at finished_at removed tools proof".split()
+_TESTS = "tests passed skipped failed names results runtimes skipped_names".split()
+_FULL = (["pytest"], ["python", "-m", "pytest"], ["uv", "run", "--no-sync", "pytest"])
 
 
-def validate(section: object) -> list[str]:
-    if not isinstance(section, dict):
-        raise workspace_policy.invalid(".harness.toml", "candidate", "expected_table")
-    data = cast(Row, section)
-    for key in data:
-        if key != "required_checks":
-            raise workspace_policy.invalid(
-                ".harness.toml", "candidate." + key, "unknown_key"
-            )
-    values: object = data.get("required_checks", [])
-    if not isinstance(values, list) or any(
-        not isinstance(v, str) or not v or v != v.strip() or not v.isprintable()
-        for v in cast(list[object], values)
-    ):
-        raise workspace_policy.invalid(
-            ".harness.toml", "candidate.required_checks", "expected_check_names"
+def digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _word(v: object) -> bool:
+    return isinstance(v, str) and bool(v) and v.isprintable() and v.strip() == v
+
+
+def _words(v: object) -> bool:
+    return type(v) is list and v != [] and all(map(_word, cast(list[object], v)))
+
+
+def _argv(v: list[str]) -> bool:
+    return _words(v) and not (
+        Path(v[0]).name in {"sh", "bash", "zsh", "dash"} and "-c" in v
+    )
+
+
+def _valid(s: Row) -> bool:
+    scope = s.get("scope", "command")
+    limit, count = s.get("limit_s", 2700), s.get("parts", 1)
+    ids = s.get("must_pass", [])
+    others = s.get("platform_only", {})
+    versions = s.get("runtimes", {})
+    return (
+        not s.keys() - _KEYS
+        and _word(s.get("name"))
+        and _argv(s.get("command", []))
+        and ("prepare" not in s or _argv(s["prepare"]))
+        and ("on" not in s or s["on"] == "here")
+        and (
+            "tool" not in s
+            or re.fullmatch(r"[a-z][a-z0-9_]*-[0-9]+", str(s["tool"])) is not None
         )
-    return cast(list[str], values)
+        and type(limit) is int
+        and 0 < limit <= 999999
+        and type(count) is int
+        and 0 < count <= 200
+        and scope in ("full", "selection", "required", "command")
+        and (scope != "full" or s["command"] in _FULL)
+        and (scope != "command" or not {"runtimes", "parts"}.intersection(s))
+        and type(others) is dict
+        and ("platform_only" not in s or scope == "full")
+        and all(_word(k) and _word(v) for k, v in cast(Row, others).items())
+        and ("must_pass" in s) == (scope == "required")
+        and (scope != "required" or _words(ids) and len(ids) == len(set(ids)))
+        and type(versions) is dict
+        and all(
+            _word(k) and type(v) is str and re.fullmatch(r"\d+(\.\d+)*", v)
+            for k, v in cast(Row, versions).items()
+        )
+    )
 
 
-def approved(repo: Path, base: str) -> list[str]:
-    """The settings belong to the published tree, even when a branch changes them."""
-    entry = parity.read(repo, "ls-tree", "-z", base, "--", ".harness.toml")
+def validate(section: object) -> list[Row]:
+    data = cast(Row, section)
+    if type(data) is dict and not data:
+        return []
+    if type(data) is dict and data.keys() == {"required_checks"}:
+        if _words(data["required_checks"]) or data["required_checks"] == []:
+            return []
+    if (
+        type(data) is not dict
+        or set(data) != {"steps"}
+        or not isinstance(data["steps"], list)
+    ):
+        raise workspace_policy.invalid(".harness.toml", "candidate", "expected_steps")
+    steps = cast(list[Row], data["steps"]).copy()
+    names: set[str] = set()
+    for i, step in enumerate(steps):
+        if type(step) is not dict or not _valid(step) or step["name"] in names:
+            raise workspace_policy.invalid(".harness.toml", f"candidate.steps.{i}")
+        names.add(step["name"])
+    full = [i for i, s in enumerate(steps) if s.get("scope") == "full"]
+    if len(full) != 1:
+        raise workspace_policy.invalid(
+            ".harness.toml", "candidate.steps", "expected_full"
+        )
+    ids: set[str] = {x for s in steps for x in s.get("must_pass", [])}
+    step = steps[full[0]]
+    steps[full[0]] = dict(
+        step, allow_skips=sorted(ids.union(step.get("platform_only", ())))
+    )
+    return steps
+
+
+def approved(repo: Path, commit: str) -> list[Row]:
+    entry = parity.read(repo, "ls-tree", "-z", commit, "--", ".harness.toml")
     if not entry:
         return []
     if not entry.startswith((b"100644 blob ", b"100755 blob ")):
         raise HarnessError("candidate_settings_invalid")
     doc = tomllib.loads(
-        parity.read(repo, "cat-file", "blob", base + ":.harness.toml").decode()
+        parity.read(repo, "cat-file", "blob", commit + ":.harness.toml").decode()
     )
     return validate(doc.get("candidate", {}))
 
 
-def _unconfirmed(exc: Exception, what: str) -> Row:
-    result: Row = dict(
-        state="unconfirmed", jobs=[], other=[], message=f"Could not verify {what}."
-    )
-    if isinstance(exc, work.LocalRefusal):
-        result["message"] = exc.said
-        if "http_status" in exc.detail:
-            result["http_status"] = exc.detail["http_status"]
-    return result
+def command(step: Row) -> list[str]:
+    return [*step["command"], *step.get("must_pass", [])]
 
 
-def _lookup(
-    repo: Path,
-    line: str,
-    base: str,
-    tips: dict[str, str],
-    rules: leak.Ruleset,
-    deadline: float,
-) -> Row:
-    start = time.monotonic()
-    stage = "approved .harness.toml on the published line"
-    try:
-        extra = approved(repo, base)
-        stage = "the GitHub repository and branch rules"
-        slug = github.repository(repo, line)
-        checks, details = github.required(
-            repo, slug, line, base, extra, rules, deadline
-        )
-    except (
-        HarnessError,
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        AttributeError,
-        IndexError,
-    ) as exc:
-        by_tip = {tip: _unconfirmed(exc, stage) for tip in tips.values()}
-    else:
-        by_tip = {}
-        for tip in dict.fromkeys(tips.values()):
-            try:
-                result = github.read(repo, slug, tip, checks, rules, deadline)
-                if time.monotonic() > deadline:
-                    raise work.LocalRefusal(
-                        "candidate_github_timeout",
-                        f"Timed out waiting for checks for {tip[:12]}.",
-                    )
-                by_tip[tip] = dict(result, **details)
-            except (
-                HarnessError,
-                OSError,
-                ValueError,
-                TypeError,
-                KeyError,
-                AttributeError,
-                IndexError,
-            ) as exc:
-                by_tip[tip] = _unconfirmed(
-                    exc, f"the latest GitHub checks for {tip[:12]}"
-                )
-    elapsed = round(time.monotonic() - start, 3)
-    return {
-        label: dict(by_tip[tip], elapsed_seconds=elapsed, tip=tip)
-        for label, tip in tips.items()
-    }
-
-
-def overall(checks: Row) -> str:
-    states = {item["state"] for item in checks.values()}
-    if states == {"passed"}:
-        return "passed"
-    for state in ("failed", "unconfirmed", "running"):
-        if state in states:
-            return state
-    return "incomplete"
-
-
-def status(store: Store, record: Row, timeout: float) -> Row:
-    start = time.monotonic()
-    deadline = start + timeout
-    labels = ("release", "testing")
-    results: Row = {label: {} for label in labels}
-    rules = WorkspaceScan(store.config).ruleset(store.workspace)
-    # One task per participating repository. Queuing and every page share
-    # one deadline. No database or candidate lock while awaiting GitHub.
-    with ThreadPoolExecutor() as pool:
-        tasks = {
-            key: pool.submit(
-                _lookup,
-                store.repos[key],
-                record["lines"][key],
-                base,
-                {label: record[label][key] for label in labels},
-                rules,
-                deadline,
+def _tests(step: Row, seen: Row, tools: Row) -> bool:
+    versions = seen["runtimes"]
+    for name, prefix in step.get("runtimes", {}).items():
+        actual = versions.get(name, [])
+        if len(actual) != 1 or not (actual[0] + ".").startswith(prefix + "."):
+            return False
+    if any(
+        versions.get(k.rsplit("-", 1)[0]) != [v.removeprefix("v")]
+        for k, v in tools.items()
+    ):
+        return False
+    if "parts" in step:
+        parts = seen.get("parts", [])
+        if not (
+            0 < len(parts) == seen.get("of") <= step["parts"]
+            and seen["rest"] == []
+            and sorted(p["part"] for p in parts) == list(range(1, len(parts) + 1))
+            and all(
+                p["outcome"] == "finished" and p["exit_code"] == p["failed"] == 0
+                for p in parts
             )
-            for key, base in record["base"].items()
-        }
-        for key, future in tasks.items():
-            for label, verdict in future.result().items():
-                results[label][key] = verdict
-    return dict(
-        checks=results,
-        github_seconds=round(time.monotonic() - start, 3),
-        release_state=overall(results["release"]),
-        testing_state=overall(results["testing"]),
+            and sum(p["tests"] for p in parts) == seen["tests"]
+        ):
+            return False
+    if ids := step.get("must_pass"):
+        if seen["names"] != digest(sorted(ids)) or seen["passed"] != len(ids):
+            return False
+    return (
+        seen["passed"] > 0
+        and not seen["failed"]
+        and not seen["wrong"]
+        and set(seen["skipped_names"]) <= set(step.get("allow_skips", ()))
+        and set(step.get("allow_skips", ())) <= set(seen.get("collected_names", ()))
     )
+
+
+def judge(step: Row, target: Row, machine: str, code: int, report: Row) -> Row:
+    state = "unconfirmed"
+    seen: Row = report.get("tests") or {}
+    tools = report.get("tools", {})
+    tests = step.get("scope", "command") != "command"
+    try:
+        if (
+            report["outcome"] == "finished"
+            and report["exit_code"] == code
+            and report["ended"]
+            and report["looked"]
+            and report["run"]
+            and report["machine"] == machine
+            and report["commit"] == target["commit"]
+            and report["tree"] == target["tree"]
+            and report["command"] == command(step)
+            and report.get("prepare", [])
+            == ([step["prepare"]] if "prepare" in step else [])
+            and set(tools) == ({step["tool"]} if "tool" in step else set())
+            and all(
+                v.removeprefix("v").split(".")[0] == k.rsplit("-", 1)[1]
+                for k, v in tools.items()
+            )
+            and all(side == "only in the folder" for side, _ in report["changed"])
+            and report["proof"] == ("tests" if tests else "exit_code")
+        ):
+            if code:
+                state = "failed"
+            elif not tests or _tests(step, seen, tools):
+                state = "passed"
+    except AttributeError, KeyError, TypeError, ValueError:
+        state = "unconfirmed"
+    return dict(
+        name=step["name"],
+        machine=machine,
+        tool=step.get("tool"),
+        step=digest(step),
+        state=state,
+        **{k: report.get(k) for k in _RUN},
+        tests={k: seen[k] for k in _TESTS if k in seen},
+    )
+
+
+def _state(states: list[str], complete: bool = True) -> str:
+    if "failed" in states:
+        return "failed"
+    return "passed" if complete and set(states) == {"passed"} else "unconfirmed"
+
+
+def status(store: Store, record: Row, run: str = "", machine: str = "") -> Row:
+    plans: Row = {}
+    identities: Row = {}
+    labels = ("release", "testing")
+    for label in labels:
+        if label == "testing" and record[label] == record["release"]:
+            identities[label] = identities["release"]
+            break
+        targets: Row = {}
+        for key, base in record["base"].items():
+            repo, tip = store.repos[key], record[label][key]
+            if key not in plans:
+                plans[key] = approved(repo, base)
+            plan = plans[key]
+            try:
+                changed = plan != approved(repo, tip)
+            except HarnessError, ValueError:
+                changed = True
+            tree = receipts.git_tree_sha_for_commit(repo, tip, must_answer=True)
+            if not tree:
+                raise HarnessError("candidate_changed")
+            bound = dict(base=base, commit=tip, tree=tree, plan=digest(plan))
+            targets[key] = dict(bound, plan_changed=changed)
+        identities[label] = dict(
+            version=1, line=label, generation=record["generation"], targets=targets
+        )
+    token = ""
+    if run and plans and all(plans.values()):
+        token = candidate_runs.execute(store, identities[run], plans, machine)
+    latest = candidate_runs.latest(store)
+    checks: Row = {}
+    answer: Row = dict(checks=checks)
+    for label, identity in identities.items():
+        row: Row = latest.get(identity["line"], {})
+        if row.get("identity") != identity:
+            row = {}
+        if label == run and token and row.get("attempt") != token:
+            raise HarnessError("candidate_changed")
+        group: Row = {}
+        for key, plan in plans.items():
+            jobs: list[Row] = row.get("jobs", {}).get(key, [])
+            matched = [j["step"] for j in jobs] == list(map(digest, plan))
+            complete = bool(row.get("finished_at")) and matched
+            state = _state([j["state"] for j in jobs], complete)
+            msg = "" if plan else "No plan of checks here."
+            if plan and not complete:
+                msg = "No complete attempt for this plan and commit."
+            group[key] = dict(
+                **identity["targets"][key],
+                tip=record[label][key],
+                state=state,
+                jobs=jobs,
+                attempt=row.get("attempt"),
+                message=msg,
+                platform_only=next(
+                    (s["platform_only"] for s in plan if "platform_only" in s),
+                    cast(Row, {}),
+                ),
+            )
+        checks[label] = group
+        answer[label + "_state"] = _state([r["state"] for r in group.values()])
+    return answer

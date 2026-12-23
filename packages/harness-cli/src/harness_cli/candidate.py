@@ -5,7 +5,6 @@ import json
 import math
 import sqlite3
 import subprocess
-from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -22,39 +21,28 @@ from harness_core.errors import HarnessError
 
 
 def _progress(result: dict[str, Any]) -> str:
-    if result["state"] == "passed":
-        return "green"
     if result["state"] == "unconfirmed":
-        return "results not confirmed · " + str(result["message"])
-    counts = Counter(job["result"] for job in result["jobs"])
-    passed = counts.pop("success", 0)
-    return (
-        f"{result['state']} · {passed} of {len(result['jobs'])} checks passed"
-        + "".join(f", {count} {name}" for name, count in sorted(counts.items()))
-    )
+        return "results not confirmed · " + (
+            result["message"] or "Check the attempt below."
+        )
+    return result["state"]
 
 
 def _details(result: dict[str, Any]) -> list[str]:
     lines: list[str] = []
-    if result.get("plan_limited"):
-        lines.append("  This repository's plan has no branch rules.")
-    if result.get("settings_only"):
-        names = ", ".join(job["name"] for job in result["jobs"])
+    if result["plan_changed"]:
         lines.append(
-            f"  Only .harness.toml on the published line requires checks · {names}"
+            "  The plan changes in this candidate. The published plan still applies."
         )
-    if result.get("not_checked"):
-        lines.append(
-            "  Branch rules not checked here · " + ", ".join(result["not_checked"])
-        )
+    for test, source in result["platform_only"].items():
+        lines.append(f"  {test} · {source}")
     for job in result["jobs"]:
-        if not job["runs"]:
-            lines.append(f"  {job['name']} · missing")
-        for run in job["runs"]:
-            if run["result"] != "success" or job["result"] == "success":
-                lines.append(f"  {job['name']} · {run['result']} · {run['url']}")
-    for run in result["other"]:
-        lines.append(f"  Not required · {run['name']} · {run['result']} · {run['url']}")
+        tool = f" · {job['tool']}" if job["tool"] else ""
+        lines.append(
+            f"  {job['name']} · {job['machine']}{tool} · {job['state']} · {job['outcome']}"
+        )
+        if job.get("removed") is False:
+            lines.append("  The machine has not confirmed cleanup.")
     return lines
 
 
@@ -78,9 +66,7 @@ def _render(result: dict[str, Any]) -> str:
                 job = checks[label].get(key)
                 status = _progress(job) if job else "unchecked"
                 lines.append(f"{label} {tip[:12]} · {key} · {status}")
-        lines.append(
-            f"GitHub · {result['github_seconds']:.3f}s · generation {result['generation']}"
-        )
+        lines.append(f"generation {result['generation']}")
     else:
         prefix = ""
         if not result["members"]:
@@ -189,8 +175,6 @@ def _workspace(config: paths.HarnessPaths) -> Path:
 
 
 def _remedy(code: str) -> str:
-    if code.startswith("candidate_github"):
-        return "GitHub could not confirm the checks. Retry the run and attempt."
     reasons = {
         "candidate_unknown_unit": "That unit is not on the line.",
         "candidate_changed": "Another writer changed this candidate.",
@@ -225,6 +209,7 @@ def run(argv: Sequence[str]) -> int:
         "withdraw",
         "refresh",
         "check",
+        "run",
     ):
         p = sub.add_parser(action, allow_abbrev=False)
         p.add_argument("--workspace", type=Path)
@@ -236,7 +221,9 @@ def run(argv: Sequence[str]) -> int:
                 default=candidate_results.DEFAULT_TIMEOUT,
                 metavar="SECONDS",
             )
-        if action == "check":
+        if action == "run":
+            p.add_argument("--on", required=True, metavar="MACHINE")
+        if action in ("check", "run"):
             p.add_argument("unit", choices=("testing", "release"))
         elif action not in ("status", "refresh"):
             p.add_argument("unit")
@@ -267,6 +254,7 @@ def run(argv: Sequence[str]) -> int:
                 radar.current_actor(),
                 opts.action,
                 timeout=timeout,
+                machine=getattr(opts, "on", ""),
                 unit=getattr(opts, "unit", ""),
                 owner=getattr(opts, "owner", None) or "",
                 sources=getattr(opts, "source", ()),
