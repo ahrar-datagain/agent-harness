@@ -31,7 +31,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol, get_args
+from typing import Any, Final, Literal, Protocol
 
 from harness_core import _directories, fs
 from harness_core.errors import HarnessError
@@ -48,6 +48,17 @@ type Ending = Literal[
     "not_started",
     "incomplete",
 ]
+# Whether each has an exit code, and whether somebody may have looked at what was left. `None` is either way.
+ENDINGS: Final[Mapping[str, tuple[bool | None, bool | None]]] = {
+    "finished": (True, None),
+    "incomplete": (None, None),
+    "timed_out": (False, False),
+    "cancelled": (False, False),
+    "out_of_memory": (False, False),
+    "lost": (False, False),
+    "not_started": (False, False),
+    "no_room": (False, False),
+}
 
 GIB: Final = 1 << 30
 BEAT_S: Final = 5.0
@@ -193,6 +204,14 @@ class Outcome:
     removed: bool = False
     looked: bool = False
 
+    def __post_init__(self) -> None:
+        """What `ENDINGS` does not allow is a ValueError, whoever says it. A signal is a negative exit code."""
+        if self.outcome not in ENDINGS or not -64 <= (self.exit_code or 0) <= 255:
+            raise ValueError
+        code, looked = ENDINGS[self.outcome]
+        if code not in (None, self.exit_code is not None) or looked not in (None, self.looked):  # fmt: skip
+            raise ValueError
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -204,9 +223,9 @@ class Outcome:
         def kinds(one: Outcome) -> list[str]:
             return [type(value).__name__ for value in one.to_dict().values()]
 
-        code = said.exit_code if said.exit_code is not None else 0
-        same = kinds(replace(said, exit_code=code)) == kinds(cls("lost", 0))
-        if not same or len(row) != len(said.to_dict()) or said.outcome not in get_args(Ending.__value__):  # fmt: skip
+        known = cls("finished", 0) if said.exit_code is not None else cls("lost")
+        times = 0 <= said.waited_s < math.inf and 0 <= said.ran_s < math.inf
+        if not times or kinds(said) != kinds(known) or len(row) != len(said.to_dict()):
             raise ValueError
         return said
 

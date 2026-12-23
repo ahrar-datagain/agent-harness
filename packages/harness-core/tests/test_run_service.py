@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -22,6 +22,7 @@ from harness_core.room import Ceiling, Reading, obstacle
 from harness_core.run_service import (
     GIB,
     Ask,
+    Ending,
     Outcome,
     Run,
     Size,
@@ -297,7 +298,9 @@ def test_a_job_that_was_handed_over_is_never_said_not_to_have_begun(
         return look(services, unit)
 
     monkeypatch.setattr(run_service, "find", late)
-    for text in ("{half", "[]", '{"outcome": "finished"}', None):
+    # Whole but for its status: "finished" alone does not say how.
+    row = Outcome("lost").to_dict() | {"outcome": "finished", "over": True}
+    for text in ("{half", "[]", '{"outcome": "finished"}', json.dumps(row), None):
 
         def spoil(
             started: run_service.Started,
@@ -710,6 +713,26 @@ def test_a_wish_to_stop_is_never_missed() -> None:
     assert done == [1, 2]
     stop.set()
     assert done == [1, 2]
+
+
+@real
+def test_whoever_goes_back_between_the_looks_is_seen(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody beside the steps, who is in `work` by the time that one looks beside them. One move is enough for that."""
+    look = "            alone = os.pread"
+    enter = "lambda: open(f'{self.group}/work/cgroup.procs', 'w').write('0')"
+    comes = f"self.count and subprocess.Popen(['sleep', '90'], preexec_fn={enter})"
+    (world.folder / "_room_worker.py").write_text(
+        changed(look, f"            {comes}\n{look}")
+    )
+    monkeypatch.setattr(run_service, "__file__", str(world.folder / "x.py"))
+    ran = world.folder / "ran"
+    done = world.run(["touch", str(ran)], before=(world.step(["true"], "first"),))
+    assert (done.outcome, done.reason) == ("not_started", "first_failed")
+    monkeypatch.undo()
+    assert not ran.exists()
+    clean(world)
 
 
 @real
@@ -1204,6 +1227,11 @@ GOOD = Outcome("finished", 0, "", 1.5, 2.5, "run", True, True, True).to_dict()
         GOOD | {"outcome": "passed"},
         GOOD | {"exit_code": "0"},
         GOOD | {"exit_code": False},
+        GOOD | {"exit_code": 256},
+        GOOD | {"exit_code": -65},
+        GOOD | {"ran_s": float("nan")},
+        GOOD | {"waited_s": -1.0},
+        GOOD | {"waited_s": float("inf")},
         GOOD | {"ended": 1},
         GOOD | {"reason": None},
         GOOD | {"more": 1},
@@ -1216,9 +1244,36 @@ GOOD = Outcome("finished", 0, "", 1.5, 2.5, "run", True, True, True).to_dict()
 )
 def test_only_an_exact_outcome_is_read(row: Any) -> None:
     assert Outcome.read(GOOD) == Outcome(**GOOD)
-    assert Outcome.read(GOOD | {"exit_code": None}).exit_code is None
     with pytest.raises((ValueError, TypeError)):
         Outcome.read(row)
+
+
+# For each end: with an exit code, without one, and without one but looked at. Whether there can be such an end.
+CAN = {
+    "finished": (True, False, False),
+    "incomplete": (True, True, True),
+    "timed_out": (False, True, False),
+    "cancelled": (False, True, False),
+    "out_of_memory": (False, True, False),
+    "lost": (False, True, False),
+    "not_started": (False, True, False),
+    "no_room": (False, True, False),
+}
+
+
+@pytest.mark.parametrize("how", CAN)
+def test_only_an_end_that_can_be_is_made_or_read(how: Any) -> None:
+    assert {*CAN} == {*get_args(Ending.__value__)}
+    for can, code, looked in zip(CAN[how], (0, None, None), (False, False, True), strict=True):  # fmt: skip
+        row = Outcome("lost").to_dict()
+        row |= {"outcome": how, "exit_code": code, "looked": looked}
+        if can:
+            assert Outcome(**row).to_dict() == Outcome.read(row).to_dict() == row
+            continue
+        with pytest.raises(ValueError):
+            Outcome(**row)
+        with pytest.raises(ValueError):
+            Outcome.read(row)
 
 
 def test_without_a_manager_nothing_is_started(

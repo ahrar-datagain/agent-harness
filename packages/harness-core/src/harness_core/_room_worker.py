@@ -95,24 +95,29 @@ class Steps:
         os.mkdir(group := f"{self.group}/work/step-{self.count}")
         return group
 
+    def empty(self) -> bool:
+        return b"populated 0" in os.pread(self.events, 4096, 0).splitlines()
+
     def settled(self) -> bool:
         """End what the steps have left running, and see that nobody is left.
 
-        Whoever has moved out of `work` is in the group of the run, where nobody else may be. So that one is read last.
-        Only what leaves `work` and is back in the same instant is missed.
+        Only this process starts others, and each of them enters `work` before it becomes a step. Whoever is beside it all
+        the same has moved there. So that is read next, and then `work` once more, for whoever has gone back meanwhile.
+        Only what goes out, in and out again between these reads is missed.
         """
         until = time.monotonic() + SETTLE_S
         try:
             os.write(self.kill, b"1")
-            while b"populated 0" not in os.pread(self.events, 4096, 0).splitlines():
+            while not self.empty():
                 if time.monotonic() > until:
                     return False
                 time.sleep(0.01)
             alone = os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
             below = [row.name for row in os.scandir(self.group) if row.is_dir()]
+            alone = alone and below == ["work"] and self.empty()
         except OSError:
             return False
-        return alone and below == ["work"] and time.monotonic() <= until
+        return alone and time.monotonic() <= until
 
 
 def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool]:

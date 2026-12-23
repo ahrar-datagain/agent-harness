@@ -202,6 +202,14 @@ def test_the_whole_is_as_good_as_its_worst_part(
     assert {*seen["rest"]} == open_ and seen["wrong"]
 
 
+def test_a_failed_test_lends_its_code_to_no_other_end(stage: Stage) -> None:
+    """Of a set in which one part was at its limit nobody can say that it ended with 1."""
+    stage.write(a="def test_1(): assert 0\n", b="def test_1(): pass\n")
+    stage.instead["part 2 of 2"] = Outcome("timed_out", run="x")
+    done, seen = stage.go(2)
+    assert (done.outcome, done.exit_code, seen["failed"]) == ("timed_out", None, 1)
+
+
 def test_every_ending_has_its_place_among_the_others() -> None:
     assert {*parts._FIRST} == {*get_args(Ending.__value__)}  # pyright: ignore[reportPrivateUsage]
 

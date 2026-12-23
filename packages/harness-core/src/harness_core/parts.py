@@ -18,7 +18,7 @@ from typing import Any, Final, Protocol
 
 from harness_core import fs, pytest_parts, results
 from harness_core.errors import HarnessError
-from harness_core.run_service import Outcome, elapsed
+from harness_core.run_service import ENDINGS, Outcome, elapsed
 
 MOST: Final = 200
 FIND: Final = "find"
@@ -160,6 +160,8 @@ def run(
         # Either of the two would say that nothing of it has run.
         whole = replace(whole, outcome="incomplete", reason=f"part_{whole.outcome}")
     codes = [end.exit_code for end in ends if end.exit_code]
+    if ENDINGS[whole.outcome][0] is False:
+        codes = []  # Beside such an end a code would be read as one.
     return replace(
         whole,
         exit_code=codes[0] if codes else whole.exit_code,

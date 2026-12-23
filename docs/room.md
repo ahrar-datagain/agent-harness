@@ -68,6 +68,14 @@ true only if somebody saw it.
 | `removed` | Its folder is gone. |
 | `looked` | With `--on`: what the command left was compared with the commit, to the end. |
 
+What does not fit together is no outcome, whoever says it. Then the run is `lost`:
+
+| Outcome | `exit_code` | `looked` | `ended` |
+| --- | --- | --- | --- |
+| `finished` | always there, -64 to 255. A negative one is a signal | true or false | true or false |
+| `incomplete` | there or `null` | true or false | true or false |
+| any other | always `null` | always false | true or false |
+
 ## What a machine gives
 
 The limit belongs to the machine, and no caller can raise it. **Until a machine
@@ -298,8 +306,10 @@ after a crash.
 **Whether somebody is still in there, only the kernel says.** Each run is a group
 of its own there. In it are the process that supervises the run, and one group,
 `work`, for all steps. After a step, all of `work` is ended with one write. The
-next step begins only when `work` is empty, and nobody but the supervisor is
-beside it. After the last step the service itself ends, and all that is left with
+next step begins only when `work` is empty, nobody but the supervisor is beside
+it, and `work` is empty at a second look. Only the supervisor starts processes in
+there, and each of them enters `work` before it becomes a step. So whoever is
+beside it has moved there. After the last step the service itself ends, and all that is left with
 it.
 
 A run is over when somebody was seen in its group before, and now it is empty or
@@ -363,7 +373,7 @@ does not count. With `--on`, the other machine hears nothing in the meantime. Af
   nor counted, and it could still write into the content between two steps. Only
   an account of its own for runs would prevent that. What leaves only `work` and
   stays within the run is noticed, and no further step begins. Missed is what
-  leaves `work` and is back in the same instant, on purpose.
+  leaves `work`, goes back and leaves it again between these looks, on purpose.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.
