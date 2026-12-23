@@ -319,6 +319,98 @@ def test_a_linked_worktree_has_the_rules_of_its_main_checkout(
     assert held is not None and stores.readers(held) == ()
 
 
+def _unreadable(tree: Path, main: Path) -> None:
+    (tree / ".git").chmod(0)
+
+
+def _empty(tree: Path, main: Path) -> None:
+    (tree / ".git").write_text("")
+
+
+def _something_else(tree: Path, main: Path) -> None:
+    (tree / ".git").write_text("no such line\n")
+
+
+def _link_to_nothing(tree: Path, main: Path) -> None:
+    (tree / ".git").unlink()
+    (tree / ".git").symlink_to(main / "nothing")
+
+
+def _main_moved(tree: Path, main: Path) -> None:
+    main.rename(main.with_name("elsewhere"))
+
+
+def _main_without_git(tree: Path, main: Path) -> None:
+    (main / ".git").rename(main / "git-is-gone")
+    (main / ".harness.toml").unlink()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+@pytest.mark.parametrize(
+    "broken",
+    [
+        _unreadable,
+        _empty,
+        _something_else,
+        _link_to_nothing,
+        _main_moved,
+        _main_without_git,
+    ],
+)
+def test_a_linked_worktree_that_leads_nowhere_opens_nothing(
+    home: Path, tmp_path: Path, broken: Callable[[Path, Path], None]
+) -> None:
+    """Its main checkout's rules hold for it. Where nobody finds that checkout, nobody knows the rules."""
+    main = repo(tmp_path / "away" / "closed", "claude")
+    tree = tmp_path / "work" / "app" / "x"
+    tree.mkdir(parents=True)
+    (main / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/x\n")
+    mine = repo(tmp_path / "work" / "app-x", "any")
+    folder = claude_folder(home, tree)
+    broken(tree, main)
+    # A file in the folder named after it, a session that starts in it, and another project with the same folder name.
+    held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+    for one in (held, *found(tree), *found(mine)):
+        assert one is not None and one.unclear == "unknown"
+        assert stores.readers(one) == () and not one.present
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_a_task_folder_with_a_repository_that_leads_nowhere_opens_nothing(
+    home: Path, tmp_path: Path
+) -> None:
+    """A folder of linked worktrees has the rules of the folder that their main checkouts are in."""
+    product, task = tmp_path / "work" / "product", tmp_path / "tasks" / "one"
+    main, _ = repo(product / "backend"), repo(product / "frontend")
+    (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    (task / "backend").mkdir(parents=True)
+    (main / ".git" / "worktrees" / "one").mkdir(parents=True)
+    link = task / "backend" / ".git"
+    link.write_text(f"gitdir: {main}/.git/worktrees/one\n")
+    folder = claude_folder(home, task)
+
+    def held() -> list[tuple[str, ...]]:
+        there = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+        assert there is not None
+        return [stores.readers(one) for one in (there, *found(task))]
+
+    assert set(held()) == {("claude",)}
+    link.chmod(0)
+    assert set(held()) == {()}
+
+
+def test_a_submodule_is_a_checkout_of_its_own(home: Path, tmp_path: Path) -> None:
+    outer = repo(tmp_path / "work" / "app")
+    (outer / ".git" / "modules" / "part").mkdir(parents=True)
+    part = outer / "part"
+    part.mkdir()
+    (part / ".git").write_text("gitdir: ../.git/modules/part\n")
+    claude_folder(home, part)
+    (only,) = found(part)
+    assert only.checkout == part and only.present and not only.unclear
+
+
 def test_notes_in_the_folder_of_a_linked_worktree_are_named(
     home: Path, tmp_path: Path
 ) -> None:

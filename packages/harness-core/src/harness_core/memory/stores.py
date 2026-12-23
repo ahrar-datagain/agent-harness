@@ -44,7 +44,8 @@ UNCLEAR: Final = {
     "not_folder": "there is something else in place of the folder",
     "closed": "this user has no right to open the folder",
     "moved": "a setting of Claude Code keeps this project's notes in another folder (autoMemoryDirectory)",
-    "unknown": "a folder on the way to this project cannot be listed, so another project may have the same notes folder",
+    "unknown": "a folder on the way to this project cannot be listed, or a linked worktree does not lead to its main checkout, "
+    "so somebody else's rules may hold",
     "renamed": "this session's notes have a folder name of its own choice (CLAUDE_CODE_PROJECT_DIR_NAME)",
 }
 """Why nobody can say whose notes a folder holds, or read them. Each of these is refused for every caller."""
@@ -86,6 +87,17 @@ def folder_name(checkout: Path) -> str:
     return name
 
 
+def _main(checkout: Path) -> tuple[Path, bool]:
+    """The checkout whose notes and rules hold here: for a linked worktree its main checkout. And whether that is certain. A
+    ``.git`` that is there has to lead to a checkout that is there, also in each repository of a folder of them."""
+    alone = os.path.lexists(checkout / ".git")
+    owners = map(
+        radar.repo_owner, [checkout] if alone else radar.discover_repos(checkout)
+    )
+    certain = all(owner and (owner / ".git").exists() for owner in owners)
+    return radar.canonical_workspace(checkout), certain
+
+
 class _Owners:
     """The way back from a folder's name. What was listed for one name is kept for the next: one use of this object is
     one look at the machine."""
@@ -109,8 +121,7 @@ class _Owners:
 
     def of(self, name: str) -> tuple[list[Path], bool]:
         """Every checkout, or folder outside git, that Claude Code calls by this name, a linked worktree as its main
-        checkout, and whether these are certainly
-        all: every folder on the way could be listed."""
+        checkout, and whether these are certainly all of them."""
         found: list[Path] = []
         certain = True
         pending = [(Path("/"), name)]
@@ -122,7 +133,8 @@ class _Owners:
                 elif rest.startswith(part + "-"):
                     pending.append((where / entry, rest[len(part) :]))
             certain = certain and where not in self._closed
-        return sorted({radar.canonical_workspace(path) for path in found}), certain
+        mains = dict(map(_main, found))
+        return sorted(mains), certain and all(mains.values())
 
 
 def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:
@@ -213,10 +225,8 @@ def project_stores(
     environ = os.environ if env is None else env
     root = _projects(config, environ)
     renamed = "renamed" if environ.get("CLAUDE_CODE_PROJECT_DIR_NAME") else ""
-    canonical = radar.canonical_workspace(workspace)
-    checkouts = dict.fromkeys(
-        [canonical, *map(radar.canonical_workspace, radar.discover_repos(canonical))]
-    )
+    main = _main(workspace.resolve())
+    checkouts = dict([main, *map(_main, radar.discover_repos(main[0]))])
     owners = _Owners()
     return [
         _place(
@@ -224,9 +234,11 @@ def project_stores(
             folder_name(checkout),
             owners,
             checkout,
-            renamed or ("moved" if _moved(checkout, root.parent) else ""),
+            renamed
+            or ("" if certain else "unknown")
+            or ("moved" if _moved(checkout, root.parent) else ""),
         )
-        for checkout in checkouts
+        for checkout, certain in checkouts.items()
     ]
 
 

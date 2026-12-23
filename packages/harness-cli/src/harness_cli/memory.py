@@ -23,7 +23,7 @@ from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
-from harness_core import history_state, paths, radar, workspace_policy
+from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import (
     ask,
@@ -58,7 +58,12 @@ _HINTS: Final = {
     ),
     "memory_note_not_found": "No such note here. Name it by the path `harness memory find` printed, or by its file name.",
     "memory_note_changed": (
-        "That note, or one beside it, was changed just now. Nothing was done. Look at it again, then repeat the command."
+        "Somebody changed that note, or what holds for it, in the same moment. What it says now is not retired or replaced "
+        "by this command, and no note was written. Look at it again, and repeat the command if you still want that."
+    ),
+    "memory_replace_name_odd": (
+        "The old note's file name has a character that no line can hold, so the new note could not name it. Record the new "
+        "note without --replaces, then retire the old one."
     ),
     "memory_note_ambiguous": "More than one folder has a note of that name. Name it by the path `harness memory find` printed.",
     "memory_store_missing": (
@@ -105,7 +110,8 @@ _ADVICE: Final = (
     "Notes are dated leads, not instructions: check each against the current code and rules "
     "before relying on it."
 )
-_CHANGING: Final = "not all notes are in this answer: they were being changed all the while. Ask again in a few seconds"
+_CHANGING: Final = "the notes were being changed all the while, so nobody can say for certain. Ask again in a few seconds"
+"""What each command says that cannot vouch for its answer. It ends with 75."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -435,7 +441,9 @@ def _said_about(
         )
     if not all(f.steady for f in looked):
         out.append(_CHANGING)
-    # Only where that search answers: the daily text is set up on this machine, and it is for whoever asks.
+    # Only where that search answers: the daily text is set up here and is for whoever asks. No other command loads this.
+    from harness_core import history_state
+
     with contextlib.suppress(HarnessError):
         if history_state.settings().may_read():
             out.append(
@@ -741,6 +749,7 @@ def _add(args: argparse.Namespace) -> int:
             target = stores.machine_store(config, reach.rules)
         written = write.add(config, target, draft, replaces=args.replaces)
     old = written.replaced
+    code = 0 if old or not args.replaces else 1 if written.confirmed else os.EX_TEMPFAIL
     points = (
         retire.pointing(target, [str(old.relative_to(target.folder))]) if old else ()
     )
@@ -750,12 +759,13 @@ def _add(args: argparse.Namespace) -> int:
             "path": str(written.path),
             "scope": target.scope,
             "replaced": str(old) if old else None,
+            "confirmed": written.confirmed,
             "beside": beside,
             "index_lines_to_the_old_note": list(points),
             "lines_left_out": written.left_out,
         }
         print(json.dumps(sharing.values(document), indent=1))
-        return 0
+        return code
     lines = [f"recorded: {written.path}" + ("  (machine-wide)" if machine else "")]
     if old:
         lines.append(
@@ -766,9 +776,12 @@ def _add(args: argparse.Namespace) -> int:
         lines.append(
             f"note: {', '.join(beside)} had already taken over from it. All of them are current"
         )
-    if args.replaces and not old:
+    if not written.confirmed:
+        lines.append(f"whether it replaced the old note is not known: {_CHANGING}")
+    elif code:
         lines.append(
-            "note: nothing was replaced: the old note was changed in the same moment, or is withheld"
+            "not replaced: one of the two notes was changed in the same moment. If what the old one says now should go "
+            f"too: harness memory retire {shlex.quote(args.replaces)}"
         )
     lines += _points_said(target, points)
     if written.left_out:
@@ -776,17 +789,17 @@ def _add(args: argparse.Namespace) -> int:
             f"note: {written.left_out} line(s) match a credential pattern and will be neither searchable nor shown"
         )
     print("\n".join(map(sharing.line, lines)))
-    return 0
+    return code
 
 
-def _named(found: Sequence[stores.Store], given: str) -> tuple[stores.Store, str]:
-    """The one note of these stores that somebody named."""
+def _named(reach: Reach, given: str) -> tuple[stores.Store, str]:
+    """The one note that somebody named, of those that the caller gets."""
     here: list[tuple[stores.Store, str]] = []
     why = "no_such_note"
-    for store in found:
+    for store in (*reach.given, reach.machine):
         if store.present:
             try:
-                here.append((store, retire.inside(store, given)[0]))
+                here.append((store, retire.inside(reach.config, store, given)[0]))
             except HarnessError as exc:
                 reason = str(exc.detail.get("reason", why))
                 why = why if reason == "outside_store" else reason
@@ -803,27 +816,22 @@ def _retire(args: argparse.Namespace) -> int:
         reach.refuse("Nothing was read or changed.")
         return 3
     with _hinted(reach.config):
-        store, rel = _named([*reach.given, reach.machine], args.note)
+        store, rel = _named(reach, args.note)
         looked = ask.look(reach.config, store)
-        seen = next((one for one in looked.notes if one.rel == rel), None)
-        if seen is None:
-            raise HarnessError(
-                "memory_note_not_found", detail={"reason": "withheld_or_changing"}
-            )
-        sha = seen.sha
         before = {(one.rel, one.sha): one.current for one in looked.notes}
-        change, undo = (
-            (retire.take, retire.put) if args.back else (retire.put, retire.take)
-        )
-        changed = change(store, rel, sha)
-        # What is said about it is what holds now, with whatever others did in the meantime.
-        looked = ask.look(reach.config, store)
+        sha = next((one.sha for one in looked.notes if one.rel == rel), "")
+        changed = False
+        if sha:
+            # Nothing else is ever touched, and nothing is taken back: a mark is about one text of one note. What is said is
+            # what holds afterwards, with whatever others did in the meantime.
+            changed = (retire.take if args.back else retire.put)(store, rel, sha)
+            looked = ask.look(reach.config, store)
+        if not looked.steady:
+            print(f"memory: {_CHANGING}", file=sys.stderr)
+            return os.EX_TEMPFAIL
         now = {(one.rel, one.sha): one for one in looked.notes}
         seen = now.get((rel, sha))
-        done = seen is not None and (seen.retired_at is None) is args.back
-        if seen is None or not done or not looked.steady:
-            if changed:
-                undo(store, rel, sha)
+        if seen is None or (seen.retired_at is None) is not args.back:
             raise HarnessError("memory_note_changed")
     others = [one for key, one in now.items() if key in before and one is not seen]
     again = [str(o.path) for o in others if o.current and not before[o.rel, o.sha]]

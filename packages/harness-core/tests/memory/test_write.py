@@ -339,6 +339,35 @@ def test_a_save_in_the_same_moment_stays_current_and_is_told(
     assert current(config, store) == ["new.md", *(["old.md"] * (how == "saved"))]
 
 
+def test_what_nobody_could_see_in_peace_is_not_said(
+    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody saves other notes all the while. Then nobody knows whether the old note was replaced."""
+    write.add(config, store, draft("old"))
+    real, count = folders.listing, iter(range(100))
+
+    def always_one_more(top: int) -> folders.Listing:
+        (store.folder / f"extra-{next(count)}.md").write_text("wombat\n")
+        return real(top)
+
+    monkeypatch.setattr(folders, "listing", always_one_more)
+    done = write.add(config, store, draft("new"), replaces="old")
+    assert done.path.is_file() and done.replaced is None and not done.confirmed
+
+
+@pytest.mark.parametrize("name", [b"caf\xe9 [1].md", b"foo\tbar.md", b"foo\nbar.md"])
+def test_a_name_that_no_line_can_hold_is_refused(
+    config: paths.HarnessPaths, store: stores.Store, name: bytes
+) -> None:
+    """The new note could not say which one it takes over from."""
+    with open(os.fsencode(store.folder) + b"/" + name, "wb") as handle:
+        handle.write(b"odd\n")
+    with pytest.raises(HarnessError) as caught:
+        write.add(config, store, draft("new"), replaces=os.fsdecode(name))
+    assert code_of(caught) == "memory_replace_name_odd"
+    assert not (store.folder / "new.md").exists()
+
+
 def test_who_replaces_a_note_a_second_time_hears_by_what_it_was_replaced(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:

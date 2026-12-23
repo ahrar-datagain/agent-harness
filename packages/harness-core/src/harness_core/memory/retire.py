@@ -14,8 +14,9 @@ import stat
 from collections.abc import Sequence
 from pathlib import Path
 
+from harness_core import paths
 from harness_core.errors import HarnessError
-from harness_core.memory import folders, notes, stores
+from harness_core.memory import folders, notes, sharing, stores
 
 
 def mark(rel: str, sha: str) -> str:
@@ -56,9 +57,12 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
     return True
 
 
-def inside(store: stores.Store, given: str) -> tuple[str, folders.File]:
+def inside(
+    config: paths.HarnessPaths, store: stores.Store, given: str
+) -> tuple[str, folders.File]:
     """A note named the way `find` prints it (its full path), by a path relative to the store, or by its file name with or
-    without ``.md``: its path inside the store, and the file. Refuses anything that is not a plain note there."""
+    without ``.md``: its path inside the store, and the file. Refuses anything that is not a plain note there. A note that is
+    withheld is refused like one that is not there."""
 
     def refuse(reason: str) -> HarnessError:
         return HarnessError("memory_note_not_found", detail={"reason": reason})
@@ -85,13 +89,18 @@ def inside(store: stores.Store, given: str) -> tuple[str, folders.File]:
             raise refuse("unreadable") from None
     if file is None:
         raise refuse("no_such_note")
+    if store.scope == "machine":
+        text = file.data.decode("utf-8", errors="replace")
+        note = notes.read(text, file=path.name).note
+        if not (file.whole and sharing.Screen(config).passes(rel, file.data, note)):
+            raise refuse("no_such_note")
     return rel, file
 
 
-def stands(store: stores.Store, rel: str, sha: str) -> bool:
+def stands(config: paths.HarnessPaths, store: stores.Store, rel: str, sha: str) -> bool:
     """Whether the note still says exactly this."""
     try:
-        return inside(store, rel)[1].sha == sha
+        return inside(config, store, rel)[1].sha == sha
     except HarnessError:
         return False
 
