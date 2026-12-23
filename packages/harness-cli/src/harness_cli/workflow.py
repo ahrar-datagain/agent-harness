@@ -928,7 +928,8 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
     )
     _print_settings_warning(res)
-    for reason in lacks:
+    judged_at = res.get("decision", {}).get("judged_at", "")
+    for reason in dict.fromkeys([judged_at, *lacks] if judged_at else lacks):
         print(f"  - {reason}")
     for issue in res.get("decision", {}).get("parity", {}).get("warnings", []):
         if issue["code"] == "parity_source_retained":

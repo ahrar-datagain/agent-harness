@@ -35,6 +35,7 @@ from harness_core import (
     ui_proof,
     verify,
     work,
+    work_scope,
 )
 from harness_core.errors import HarnessError
 
@@ -873,7 +874,7 @@ def test_a_walkthrough_of_an_item_is_recorded_for_a_repository_of_that_item(
     walked = receipts.latest_walkthrough_receipt(cfg, group, work_id=wid)
     assert walked and walked["repo"] == recorded
     # That is a tree the close judges.
-    assert work.close_subject(group, {"files": files}, {}).other_tree(walked) == ""
+    assert work.close_subject(cfg, group, {"files": files}, {}).other_tree(walked) == ""
 
 
 def test_a_walkthrough_is_judged_by_the_address_it_was_captured_at(
@@ -3309,7 +3310,7 @@ def test_a_staged_change_that_the_file_no_longer_shows_is_still_uncommitted(
     file.write_text("content")
     assert _git(api, "status", "--short") == "MM a.txt"
     # The files are those of the commit and the next commit is not: no commit names it.
-    lies = work.close_subject(group, {"files": TARGET})
+    lies = work.close_subject(cfg, group, {"files": TARGET})
     assert lies.trees["api"] == receipts.git_tree_sha_for_commit(api)
     assert not lies.commits
     passed = _decide(cfg, group, wid, 1003, require_walkthrough=True)
@@ -3319,8 +3320,9 @@ def test_a_staged_change_that_the_file_no_longer_shows_is_still_uncommitted(
     refused = _decide(cfg, group, wid, 1004)
     assert "deployment_commit_missing: api has uncommitted" in refused["reasons"][0]
     # Closed by the commit that was walked, what is staged since does not matter.
-    by_commit = work.close_subject(group, {"files": TARGET}, _head(group))
-    assert _decide(cfg, group, wid, 1005, subject=by_commit)["ok"]
+    by_commit = work.close_subject(cfg, group, {"files": TARGET}, _head(group))
+    decided = _decide(cfg, group, wid, 1005, subject=by_commit)
+    assert decided["ok"], decided["reasons"]
 
 
 def test_uncommitted_changes_have_no_commit_to_show_deployed_and_the_line_says_what_to_do(
@@ -3417,22 +3419,22 @@ def test_a_landing_judges_every_repository_the_item_touches(
 
 
 def test_the_other_repository_of_an_item_is_read_and_the_named_one_is_not(
-    group: Path,
+    cfg: paths.HarnessPaths, group: Path
 ) -> None:
     _second_member(group)
     commit = _head(group)
     # Somebody's file appears in the repository the landing names. It names a commit there.
     (group / "api/note.txt").write_text("somebody else's note")
-    named = work.close_subject(group, {"files": BOTH}, {"api": commit})
+    named = work.close_subject(cfg, group, {"files": BOTH}, {"api": commit})
     assert named.commits == {"api": commit, "web": _head(group, "web")}
     assert named.trees["api"] == receipts.git_tree_sha_for_commit(group / "api", commit)
     assert named.repo == "api,web"
     # In the other repository the item is judged as it lies there: a change there counts,
     (group / "web/b.txt").write_text("changed")
-    live = work.close_subject(group, {"files": BOTH}, {"api": commit})
+    live = work.close_subject(cfg, group, {"files": BOTH}, {"api": commit})
     assert live.trees["web"] != named.trees["web"] and "web" not in live.commits
     # and a close without a landing reads both.
-    both = work.close_subject(group, {"files": BOTH})
+    both = work.close_subject(cfg, group, {"files": BOTH})
     assert both.commits == {} and both.trees["api"] != named.trees["api"]
     # Leaving nothing unread is the default, and it is what every caller had.
     assert receipts.workspace_live_repo_trees(group, BOTH) == (
@@ -3680,7 +3682,7 @@ def test_a_folder_that_is_no_repository_has_no_commit_and_the_line_says_so(
     assert kept["ok"] and _state(kept) == "verified"
     # What a run recorded there is for no tree the item could be closed at.
     fp = receipts.compute_tree_fingerprint(plain, ["a.txt"])
-    assert work.close_subject(plain, {"files": ["a.txt"]}).other_tree(
+    assert work.close_subject(cfg, plain, {"files": ["a.txt"]}).other_tree(
         {"repo": fp.repo, "tree_sha": fp.tree_sha}
     )
     # The printed way out, run as printed.
@@ -3907,13 +3909,13 @@ STILL_OPEN = {
     "the commit is of two repositories": (
         "ambiguous_landed_sha",
         "More than one of this item's repositories has this commit (api, docs), and"
-        " nothing says in which one it landed. The item can also be closed as it lies: `harness"
+        " nothing says in which one it landed. The item can also be closed without a commit: `harness"
         " work done {wid} --allow-cross-thread`.",
     ),
     "the commit is of none": (
         "invalid_landed_sha",
         "No repository this item touches (docs) has exactly one commit with this ID. Name"
-        " a commit of one of them by its full ID. The item can also be closed as it lies: `harness"
+        " a commit of one of them by its full ID. The item can also be closed without a commit: `harness"
         " work done {wid} --allow-cross-thread`.",
     ),
     "Colophon refuses a call": (
@@ -4521,6 +4523,7 @@ def test_the_close_that_a_landing_prints_works_for_a_name_with_a_dash(
     _git(group, "clone", "-q", str(dashed), "two words")
     with pytest.raises(work.LocalRefusal) as unclear:
         work.close_subject(
+            cfg,
             group,
             {"files": ["-api/a.txt", "two words/a.txt"]},
             _head(group, "-api"),
@@ -4845,6 +4848,156 @@ def test_a_hand_in_judges_what_its_folder_has_and_says_what_is_left_for_the_clos
     )
 
 
+def _handed_in(cfg: paths.HarnessPaths, group: Path, files: list[str]) -> str:
+    """An item with a run, a pass by an independent reviewer and a hand-in, all of the commits checked out."""
+    wid = _item_of(cfg, group, files)
+    _checked(cfg, group, wid)
+    assert work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=files)["ok"]
+    _review(cfg, group, files, int(time.time()))
+    return wid
+
+
+@pytest.mark.parametrize("since", ["api/a", "api/a.txt", "uncommitted"])
+def test_an_item_is_judged_as_it_was_handed_in_and_not_with_what_came_after(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    review_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    since: str,
+) -> None:
+    assert review_catalog.is_dir()
+    here = _at_the_command_line(monkeypatch, group)
+    wid = _handed_in(cfg, group, TARGET)
+    commit = _head(group)
+    trees = {"api": receipts.git_tree_sha_for_commit(group / "api", commit)}
+    assert _state(_decide(cfg, group, wid, int(time.time()))) == "certified"
+    # Somebody goes on in the same checkout.
+    named = "api/a.txt" if since == "uncommitted" else since
+    (group / named).write_text("later")
+    if since != "uncommitted":
+        _git(group / "api", "commit", "-qam", "later")
+    page = _decide(cfg, group, wid, int(time.time()))
+    assert _state(page) == "certified", page["reasons"]
+    assert page["certification"]["basis"]["trees"] == trees
+    about = f"judged_as_handed_in: this is about api at commit {commit[:12]}, which"
+    assert page["judged_at"].startswith(about)
+    assert (
+        f"hand the item in again (`harness work submit {wid}`), or"
+        in (page["judged_at"])
+    )
+    # A review of what lies here now is told which close counts it.
+    packet = consult.build_consult_packet(
+        cfg,
+        group,
+        WRITER,
+        raw_paths=TARGET,
+        author_provider="codex",
+        author_model=GPT,
+        work_id=wid,
+    )
+    said = packet["item_evaluation"]
+    assert (said["code"], said["can_count"]) == ("judged_as_handed_in", True), said
+    assert f"that one judges api at commit {commit[:12]}, which" in said["note"]
+    # The close is what the page said, and says so to whoever closes it.
+    capsys.readouterr()
+    assert harness_cli.main(["work", "done", wid, *here]) == 0, capsys.readouterr()
+    printed = capsys.readouterr().out
+    assert "[CERTIFIED]" in printed and f"  - {about}" in printed
+    # It is closed by then, and nothing is handed in for a closed item.
+    assert "harness work submit" not in printed
+    assert f"name its commit: `harness work land {wid} --sha <commit>`" in printed
+
+
+def test_a_fix_after_a_rejected_hand_in_is_judged_once_it_is_handed_in(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, wid)
+    first = _head(group)
+    assert work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)["ok"]
+    now = int(time.time())
+    _review(cfg, group, TARGET, now, verdict="fail")
+    (group / "api/a.txt").write_text("the fix")
+    _git(group / "api", "commit", "-qam", "the fix")
+    _checked(cfg, group, wid)
+    refused = _decide(cfg, group, wid, now)
+    about, *rest = refused["reasons"]
+    assert about.startswith("judged_as_handed_in: ") and first[:12] in about
+    assert any(line.startswith("evaluation_rejected: ") for line in rest)
+    # A close that names the fix is about the fix, and so is one after a new hand-in.
+    by_name = _decide(cfg, group, wid, now, landed={"api": _head(group)})
+    assert by_name["ok"] and not by_name["judged_at"], by_name["reasons"]
+    assert f"`harness work submit {wid}`" in about
+    assert work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)["ok"]
+    again = _decide(cfg, group, wid, now)
+    assert again["ok"] and not again["judged_at"], again["reasons"]
+
+
+def test_each_repository_of_an_item_is_judged_as_it_was_handed_in(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    wid = _handed_in(cfg, group, BOTH)
+    at = {member: _head(group, member) for member in ("api", "web")}
+    for name in BOTH:
+        (group / name).write_text("later")
+        _git((group / name).parent, "commit", "-qam", "later")
+    page = _decide(cfg, group, wid, int(time.time()))
+    assert page["ok"], page["reasons"]
+    both = " and ".join(f"{member} at commit {at[member][:12]}" for member in at)
+    assert both in page["judged_at"]
+    # A landing names the commit of one, and is told what the other is judged by.
+    held = _decide(
+        cfg, group, wid, int(time.time()), landed={"api": _head(group, "api")}
+    )
+    assert held["elsewhere"] == {
+        "web": "the item has to be ready there too, as it was handed in or landed at"
+        f" commit {at['web'][:12]}"
+    }
+    assert (
+        at["web"][:12] in held["judged_at"]
+        and at["api"][:12] not in (held["judged_at"])
+    )
+
+
+def test_nothing_is_decided_where_the_commit_that_was_handed_in_is_gone(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = group / "api"
+    base = _head(group)
+    (api / "a.txt").write_text("handed in")
+    _git(api, "commit", "-qam", "handed in")
+    wid, lost = _handed_in(cfg, group, TARGET), _head(group)
+    now = int(time.time())
+    with monkeypatch.context() as patch:
+
+        def unread(*_: object) -> dict[str, str]:
+            raise HarnessError("parity_scan_failed")
+
+        patch.setattr(work_scope, "results", unread)
+        assert _decide(cfg, group, wid, now)["reasons"] == [
+            "live_tree_resolution_failed: which commit this item was handed in or landed"
+            " with could not be read (parity_scan_failed). Nothing was decided. Run the"
+            " command again."
+        ]
+    _git(api, "reset", "-q", "--soft", base)
+    _git(api, "commit", "-qm", "the same, made again")
+    (api / ".git/objects" / lost[:2] / lost[2:]).unlink()
+    for decided, kept in (
+        (_decide(cfg, group, wid, now), ""),
+        (_closed_on_screen(cfg, group, wid), " --keep-resources"),
+    ):
+        assert not decided["ok"]
+        assert decided["reasons"] == [
+            f"handed_in_commit_gone: this item was handed in with commit {lost[:12]} of"
+            " api, and Git does not have it any more, so nothing was decided. Close the"
+            f" item by the commit that has the work: `harness work land {wid} --sha"
+            f" <commit>{kept}`."
+        ]
+    assert _closed_on_screen(cfg, group, wid, _head(group))["ok"]
+
+
 @pytest.mark.parametrize("what", ["a file more", "the reviewer's own hand-in"])
 def test_a_hand_in_is_judged_as_the_item_it_will_leave(
     cfg: paths.HarnessPaths, group: Path, what: str
@@ -5055,7 +5208,7 @@ def test_a_name_for_a_commit_is_refused_with_the_id_to_use(
         ways += f", or `--sha {_head(group, 'web')}` (web)"
     assert said.out.strip() == (
         "This is a name and not a commit's ID, and what a name means can change. Give"
-        f" the ID: {ways}. The item can also be closed as it lies: `harness work done {wid}`."
+        f" the ID: {ways}. The item can also be closed without a commit: `harness work done {wid}`."
     )
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
     assert item["status"] != "landed" and not item["landed_sha"]
@@ -5119,7 +5272,7 @@ def test_a_landed_commit_whose_tree_is_gone_is_refused_with_the_items_id(
     assert harness_cli.main(["work", "land", wid, "--sha", commit, *here]) == 1
     said = capsys.readouterr()
     assert "error code=invalid_landed_sha" in said.err and f"work_id={wid}" in said.err
-    assert f"closed as it lies: `harness work done {wid}`." in said.out
+    assert f"closed without a commit: `harness work done {wid}`." in said.out
 
 
 def _by_hand(cfg: paths.HarnessPaths, root: Path, files: list[str], now: int) -> str:
@@ -5236,7 +5389,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     assert "error code=invalid_landed_sha" in said.err
     assert said.out.strip() == (
         "No repository this item touches (docs) has exactly one commit with this ID."
-        " Name a commit of one of them by its full ID. The item can also be closed as it lies:"
+        " Name a commit of one of them by its full ID. The item can also be closed without a commit:"
         f" `harness work done {other} --keep-resources`."
     )
     assert harness_cli.main(["work", "land", pair, "--sha", commit, *here]) == 1
@@ -5245,7 +5398,7 @@ def test_a_commit_that_two_repositories_both_have_is_judged_in_the_items_own(
     unclear_said = (
         "More than one of this item's repositories has this commit (api, docs), and"
         " nothing says in which one it landed. Name it: `--repo=api` or `--repo=docs`."
-        " The item can also be closed as it lies:"
+        " The item can also be closed without a commit:"
         f" `harness work done {pair} --keep-resources`."
     )
     assert said.out.strip() == unclear_said

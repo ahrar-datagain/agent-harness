@@ -415,6 +415,8 @@ def build_work_context(
     elif decision is not None:
         # The close would pass. Say before it what it would lack to be certified.
         stated = cast(dict[str, Any], decision["certification"])
+        if decision["judged_at"]:
+            evidence_gaps.append(decision["judged_at"])
         evidence_gaps.extend(
             f"A close now would be verified, not certified: {r}"
             for r in cast(list[str], stated["reasons"])[:3]

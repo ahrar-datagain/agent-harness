@@ -13,6 +13,7 @@ create, which is new, asks for the owner there too. The tests below pin that sta
 from __future__ import annotations
 
 import json
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -1363,9 +1364,10 @@ def test_the_printed_command_names_the_action_that_was_parsed(
     assert harness_cli.main(["work", "--workspace", str(ws), *typed]) == 1
     said = capsys.readouterr().out
     # A word that is the value of an option is not the action, wherever it stands.
-    assert f"harness work submit {work_id} --allow-cross-thread" in said
+    here = shlex.quote(f"--workspace={ws}")
+    assert f"harness work {here} submit {work_id} --allow-cross-thread" in said
     for other in ("start", "verify", "done"):
-        assert f"harness work {other} " not in said
+        assert f" {other} {work_id}" not in said
 
 
 @pytest.mark.parametrize("as_json", [False, True], ids=["in_words", "as_json"])
@@ -1556,11 +1558,12 @@ def test_each_command_at_a_plain_terminal_has_an_id_of_its_own_and_none_is_empty
     assert owner.startswith("shell:") and owner != "shell:"
 
     # The person's next command is another process, so another id: as before, it needs the option, and
-    # is told so with the command to run.
+    # is told so with the command to run, for this workspace: they are in another folder.
     criterion = ("--ac", "AC-1|manual|The page loads")
     refused = typed("spec", work_id, *criterion)
     assert refused.returncode == 1
     assert "error code=work_item_thread_mismatch" in refused.stderr
-    assert f"harness work spec {work_id} --allow-cross-thread" in refused.stdout
+    here = shlex.quote(f"--workspace={ws}")
+    assert f"harness work {here} spec {work_id} --allow-cross-thread" in refused.stdout
     accepted = typed("spec", work_id, *criterion, "--allow-cross-thread")
     assert accepted.returncode == 0, accepted.stderr

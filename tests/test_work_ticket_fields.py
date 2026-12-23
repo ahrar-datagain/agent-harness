@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import sqlite3
 import stat
@@ -1334,7 +1335,10 @@ def test_the_command_says_how_to_complete_another_threads_item(
     # The same shape as every other action: the error line on standard error, the way on in words.
     assert blocked.err.strip().startswith("error code=work_item_thread_mismatch")
     assert "belongs to another thread" in blocked.out
-    assert f"harness work start --work {work_id} --allow-cross-thread" in blocked.out
+    here = shlex.quote(f"--workspace={ws}")
+    assert f"harness work {here} start --work {work_id} --allow-cross-thread" in (
+        blocked.out
+    )
     assert "error code=" not in blocked.out and "writer-thread-1" not in blocked.out
     assert "fields" not in _pending_ops(cfg, ws, work_id)[0]
 

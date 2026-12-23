@@ -2892,6 +2892,12 @@ def _tree_unread(error: HarnessError) -> str:
             " the commit that names its tree could not be read. Nothing was decided."
             " Run the command again."
         )
+    if error.detail.get("reason") == "hand_in_unread":
+        return (
+            "live_tree_resolution_failed: which commit this item was handed in or landed"
+            f" with could not be read ({error.detail['cause']}). Nothing was decided."
+            " Run the command again."
+        )
     return f"live_tree_resolution_failed: {error.detail}"
 
 
@@ -2899,14 +2905,18 @@ class CloseSubject(NamedTuple):
     """What one close is about: a tree for every repository the item touches.
 
     `trees` has each repository's tree. `commits` has the commit that names that tree,
-    where one does: the commit a landing names, or the commit checked out where nothing
-    is uncommitted. A repository with uncommitted changes has a tree and no commit.
+    where one does: the commit a landing names, the one the item was handed in or landed
+    with, or the commit checked out where nothing is uncommitted. A repository with
+    uncommitted changes has a tree and no commit.
     `repo` and `tree_sha` name the whole (`receipts.tree_subject`). `landed` are the
-    repositories a landing named a commit for. Where Git did not answer there is nothing
+    repositories a landing named a commit for, and `chosen` those nobody named one for
+    and that are judged as the item was handed in or landed there
+    (`work_scope.results`). Where Git did not answer there is nothing
     to judge: `unread` is the line that says so, and `repo` the repository it is about.
     There are no trees then, and `commits` has only what a landing named. The same
     holds where this folder has no checkout of some of the item's repositories, which
-    `absent` names, and where the workspace has some of them no more, which `gone` names.
+    `absent` names, where the workspace has some of them no more, which `gone` names,
+    and where Git has the commit of the `chosen` no more.
     `lies` is how the item's files lie in these trees.
     """
 
@@ -2919,6 +2929,12 @@ class CloseSubject(NamedTuple):
     absent: Collection[str] = ()
     gone: Collection[str] = ()
     lies: receipts.Lying | None = None
+    chosen: Collection[str] = ()
+
+    @property
+    def by_commit(self) -> set[str]:
+        """The repositories judged by a commit, whatever is checked out there."""
+        return {*self.landed, *self.chosen}
 
     @property
     def judged(self) -> dict[str, str]:
@@ -2945,9 +2961,14 @@ class CloseSubject(NamedTuple):
             else "the workspace does not have it any more"
             if self.gone
             else "Git did not answer there"
+            if self.unread and not self.chosen
+            else "Git has the commit it was handed in with no more"
             if self.unread
             else "a rejection stands there"
             if member in rejected
+            else "the item has to be ready there too, as it was handed in or landed"
+            f" at commit {self.commits[member][:12]}"
+            if member in self.chosen
             else "the item has to be ready there too, as it lies"
             + (
                 f" at commit {self.commits[member][:12]}"
@@ -2955,7 +2976,9 @@ class CloseSubject(NamedTuple):
                 else " with uncommitted changes"
             )
             for member in sorted(
-                set(self.absent or self.gone or self.trees or {self.repo})
+                set(
+                    self.absent or self.gone or self.trees or self.chosen or {self.repo}
+                )
                 - set(self.landed)
                 - unnamed
             )
@@ -3058,6 +3081,7 @@ def _left_for_the_close(absent: Iterable[str]) -> str:
 
 
 def close_subject(
+    config: paths.HarnessPaths,
     workspace: Path,
     item: Mapping[str, Any],
     landed: Mapping[str, str] | str = "",
@@ -3069,14 +3093,16 @@ def close_subject(
 
     `landed` names a commit for some of the item's repositories, or is one commit whose
     repository is looked for among them, or in `repo` alone. Each repository with one is judged by that
-    commit's tree, and nothing is read from its checkout. Every other repository the
-    item touches is judged as it lies there (HEAD and every uncommitted file), the way
-    `receipts.workspace_live_repo_trees` reads it.
+    commit's tree, and nothing is read from its checkout. In every other repository of
+    the item, what it was handed in or landed with there is judged the same way: work
+    that was committed since is not what is being closed. Only where nothing says which
+    commit that is, the repository is judged as it lies (HEAD and every uncommitted
+    file), the way `receipts.workspace_live_repo_trees` reads it.
 
     A folder that lacks one of them judges nothing: a rejection or a required
     deployment there would go unseen. The same holds where the whole workspace lacks
     one. `only_here` is for a hand-in, which closes nothing: it takes what this folder
-    has, and the close judges the whole item.
+    has, as it lies, and the close judges the whole item.
     """
     ws = workspace.resolve()
     files = cast(list[str], item["files"])
@@ -3107,7 +3133,8 @@ def close_subject(
     try:
         if isinstance(landed, str):
             landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
-        return _read_subject(ws, files, landed)
+        chosen = {} if only_here else _handed_in_with(config, ws, item, landed)
+        return _read_subject(ws, files, landed, chosen)
     except HarnessError as exc:
         if exc.code != "live_tree_resolution_failed":
             raise
@@ -3121,13 +3148,36 @@ def close_subject(
         )
 
 
+def _handed_in_with(
+    config: paths.HarnessPaths,
+    ws: Path,
+    item: Mapping[str, Any],
+    landed: Mapping[str, str],
+) -> dict[str, str]:
+    """The commit the item was handed in or landed with, in each repository nobody named one for."""
+    try:
+        return work_scope.results(config, ws, item, landed)
+    except HarnessError as exc:
+        # Without an answer it would be judged as it lies, which can be another state.
+        raise HarnessError(
+            "live_tree_resolution_failed",
+            detail={"reason": "hand_in_unread", "cause": exc.code},
+        ) from exc
+
+
 def _read_subject(
-    ws: Path, files: Sequence[str], landed: Mapping[str, str]
+    ws: Path,
+    files: Sequence[str],
+    landed: Mapping[str, str],
+    chosen: Mapping[str, str],
 ) -> CloseSubject:
     repos = {receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)}
     trees: dict[str, str] = {}
     commits: dict[str, str] = {}
-    for member, ref in landed.items():
+    lost: dict[str, str] = {}
+    # A folder that lacks a repository with files of the item was refused before this.
+    chosen = {member: ref for member, ref in chosen.items() if member in repos}
+    for member, ref in {**chosen, **landed}.items():
         repo = repos.get(member)
         if repo is None:
             raise HarnessError("unknown_landed_member", detail={"repository": member})
@@ -3137,12 +3187,27 @@ def _read_subject(
             if commit
             else None
         )
-        if not commit or not tree:
+        if commit and tree:
+            trees[member], commits[member] = tree, commit
+        elif member in landed:
             raise _no_such_commit(ref, [member])
-        trees[member], commits[member] = tree, commit
+        else:
+            lost[member] = ref
+    if lost:
+        return CloseSubject(
+            commits=dict(landed),
+            landed=tuple(landed),
+            unread=_hand_in_gone(lost),
+            chosen=tuple(lost),
+        )
     # In a repository that is judged by a commit, what a file is and where a link leads
     # is for that commit to say. It can lead to a repository the checkout does not name.
     lies = receipts.how_files_lie(ws, files, trees)
+    own = lies.by_repo.keys() - {""}
+    if own:
+        # Without a file of the item there, what was handed in says nothing about it.
+        for member in trees.keys() - own - landed.keys():
+            del trees[member], commits[member]
     uncommitted: set[str] = set()
     whole, whole_tree, live = receipts.workspace_live_repo_trees(
         ws,
@@ -3150,7 +3215,7 @@ def _read_subject(
         skip=trees.keys(),
         uncommitted=uncommitted,
     )
-    if own := lies.by_repo.keys() - {""}:
+    if own:
         others = live.keys() - own
         live = {member: tree for member, tree in live.items() if member in own}
         if others and live:
@@ -3167,7 +3232,23 @@ def _read_subject(
         trees.update(live)
         whole, whole_tree = receipts.tree_subject(trees)
     return CloseSubject(
-        whole, whole_tree, trees or live, commits, tuple(landed), lies=lies
+        whole,
+        whole_tree,
+        trees or live,
+        commits,
+        tuple(landed),
+        lies=lies,
+        chosen=tuple(sorted(chosen.keys() & trees.keys())),
+    )
+
+
+def _hand_in_gone(lost: Mapping[str, str]) -> str:
+    """The line for commits an item was handed in with that Git does not have any more."""
+    at = " and ".join(f"{commit[:12]} of {member}" for member, commit in lost.items())
+    return (
+        f"handed_in_commit_gone: this item was handed in with commit {at}, and Git does"
+        f" not have {'it' if len(lost) == 1 else 'them'} any more, so nothing was"
+        " decided."
     )
 
 
@@ -3504,7 +3585,7 @@ def submit_work(
     submitted = work_scope.normalized(ws, target_paths)
     binding = work_scope.bind(ws, submitted)
     all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
-    subject = close_subject(ws, {"files": all_scope_paths}, only_here=True)
+    subject = close_subject(config, ws, {"files": all_scope_paths}, only_here=True)
     # Only a committed hand-in can stand for a checkout that disappears.
     for member, sources in binding.items():
         if commit := subject.commits.get(member):
@@ -3946,8 +4027,8 @@ class Close:
             self, action="land", landed_sha=_COMMIT, landed_repo=None, **new
         ).command()
 
-    def as_it_lies(self) -> str:
-        """The same close of what lies in the checkout."""
+    def without_commit(self) -> str:
+        """The same close with no commit named: of what was handed in, or else of the checkout."""
         return dataclasses.replace(
             self, action="done", landed_sha="", landed_repo=None
         ).command()
@@ -4144,9 +4225,10 @@ def land_work(
     )
     settings_warning = _settings_warning(ws, item, ts)
     # The close is about every repository the item touches: the commit `--sha` gives the
-    # ID of in the one that has it, and each other repository as it lies there.
+    # ID of in the one that has it, and each other repository as it was handed in.
     try:
         subject = close_subject(
+            config,
             ws,
             item,
             landed_sha,
@@ -4155,7 +4237,8 @@ def land_work(
     except LocalRefusal as exc:
         raise LocalRefusal(
             exc.code,
-            f"{exc.said} The item can also be closed as it lies: `{call.as_it_lies()}`.",
+            f"{exc.said} The item can also be closed without a commit:"
+            f" `{call.without_commit()}`.",
             detail={**exc.detail, "work_id": str(item["id"])},
         ) from exc
     # What the comment and the release below name: the landed repository, else the whole.
@@ -4200,7 +4283,13 @@ def land_work(
             ws,
             item,
             now=ts,
-            commits=subject.commits,
+            # It reads what the item was handed in with itself, and takes every commit
+            # it is given without a name for the one checked out.
+            commits={
+                member: commit
+                for member, commit in subject.commits.items()
+                if member not in subject.chosen
+            },
             landed=subject.landed,
             proved=proved,
         )
@@ -6656,18 +6745,18 @@ class _Checkout:
         self._members: dict[tuple[str, ...], dict[str, Path]] = {}
 
     def lacks(self, subject: CloseSubject) -> str:
-        """Each commit a landing named that is not checked out, for the line that asks for a new run.
+        """Each commit that is judged and not checked out, for the line that asks for a new run.
 
         A run sees what is checked out. Where Git does not say what that is, it is named.
         """
-        if not subject.landed:
+        if not subject.by_commit:
             return ""
         here = {
             receipts.canonical_repo_key(repo, self._ws): repo
             for repo in radar.discover_repos(self._ws)
         }
         apart: list[str] = []
-        for member in sorted(here.keys() & set(subject.landed)):
+        for member in sorted(here.keys() & subject.by_commit):
             commit = subject.commits[member]
             try:
                 there = receipts.git_commit_id(here[member])
@@ -6714,6 +6803,38 @@ class _Checkout:
                         found.append("/".join(parts))
             self._others[key] = sorted(found)
         return self._others[key]
+
+
+# harness: commands-about item
+def _as_handed_in(
+    ws: Path,
+    subject: CloseSubject,
+    files: Sequence[str],
+    item: Mapping[str, Any],
+    call: Close,
+) -> str:
+    """That the item is judged by the commit it was handed in or landed with, where something else lies in the checkout.
+
+    Whoever changed the files since would take the decision for one about their change.
+    Empty where the same lies there, and where no such commit is judged.
+    """
+    if not subject.chosen:
+        return ""
+    here = receipts.compute_tree_fingerprint(ws, files).repo_trees
+    apart = [m for m in sorted(subject.chosen) if here.get(m) != subject.trees[m]]
+    if not apart:
+        return ""
+    at = " and ".join(f"{m} at commit {subject.commits[m][:12]}" for m in apart)
+    again = (
+        ""
+        if is_closed(item)
+        else f"hand the item in again (`harness work submit {_named(item)}`), or "
+    )
+    return (
+        f"judged_as_handed_in: this is about {at}, which the item was handed in or"
+        f" landed with, and not about what lies in this checkout. For that, {again}name"
+        f" its commit: `{call.by_commit()}`."
+    )
 
 
 def _other_tree(
@@ -7059,6 +7180,7 @@ def _undecided(
         "verification_proof": {},
         "rejected_reviews": {},
         "main_folder": {},
+        "judged_at": "",
         "reasons": list(reasons),
     }
 
@@ -7432,7 +7554,7 @@ def evaluate_completion_decision(
 
     files = cast(list[str], item.get("files") or [])
     if subject is None:
-        subject = close_subject(ws, {**item, "files": files}, landed or {})
+        subject = close_subject(config, ws, {**item, "files": files}, landed or {})
     # Not said to somebody who is closing it that way, nor of an item that is closed.
     close_it = (
         ""
@@ -7443,7 +7565,16 @@ def evaluate_completion_decision(
         undecided = _undecided(
             wid,
             gen,
-            [subject.unread + (close_it if subject.gone else "")],
+            [
+                subject.unread
+                + (close_it if subject.gone else "")
+                + (
+                    " Close the item by the commit that has the work:"
+                    f" `{call.by_commit()}`."
+                    if subject.chosen
+                    else ""
+                )
+            ],
             len(req_criteria),
             item["version"],
         )
@@ -7451,7 +7582,7 @@ def evaluate_completion_decision(
             undecided["main_folder"] = _main_folder(ws, files)
         return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
     lies = subject.lies or receipts.how_files_lie(
-        ws, files, {member: subject.trees[member] for member in subject.landed}
+        ws, files, {member: subject.trees[member] for member in subject.by_commit}
     )
     lies_in = lies.by_repo
     # The item as the lines about it find it. A refusal leaves it as it is, unless the
@@ -7960,6 +8091,10 @@ def evaluate_completion_decision(
     # Certification has three parts. Each is worked out here, each time it is stated.
     # The item as the person finds it when reading these lines.
     after = closed_item if closing and ok else left
+    judged_at = _as_handed_in(ws, subject, files, after, call)
+    if judged_at and not ok:
+        # What all the others are about, so it comes before them.
+        reasons.insert(0, judged_at)
     run_after = run_left if after is left else _verify_command(ws, after)
     missing: list[str] = []
     waived = [str(w["code"]) for w in waivers_used]
@@ -8125,6 +8260,7 @@ def evaluate_completion_decision(
             for _, v in held
         },
         "main_folder": {},
+        "judged_at": judged_at,
         "reasons": reasons,
     }
     if landed:

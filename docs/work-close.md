@@ -34,19 +34,26 @@ them.
 What a path of the item is, a file, a link, a folder or nothing any more, is said by the tree that is
 judged. For a repository judged by a commit that is the commit's tree, whatever lies in the checkout.
 
-- `harness work done` judges each of them as it lies in the checkout: its checked-out commit and
-  every uncommitted file.
+- `harness work done` judges each of them as the item was handed in there: the commit the last
+  `harness work submit` was made at, or the one that commit became when it was landed or released. What
+  was committed or edited since is not judged and does not hold the item. Without a hand-in the item's
+  own landing says which commit it is. Where neither does, or what was handed in was not all
+  committed, the repository is judged as it lies: its checked-out commit and every uncommitted file.
+  The item's page and a review that is asked for it look at the same commit. Where something else lies
+  in the checkout, `judged_as_handed_in` says so with the two ways to have that judged: hand the item
+  in again, or close by its commit. If Git does not have the commit any more, nothing is decided
+  (`handed_in_commit_gone`), and the close has to name the commit that has the work.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
-  judged as it lies. `--sha` takes a commit's ID, full or short (four characters or more), and the full
-  one is recorded. A name (a branch, a tag, `HEAD`) is refused with the ID to use: a name moves, and
+  judged as `harness work done` judges it. `--sha` takes a commit's ID, full or short (four characters
+  or more), and the full one is recorded. A name (a branch, a tag, `HEAD`) is refused with the ID to use: a name moves, and
   it can mean another commit in each repository. A branch called like the start of an ID is a name
   too, when it is shorter than that or when the ID alone fits more than one commit. A commit that no repository of the item has is refused, and so is one
   that several have, because nothing says in which it landed. `--repo <name>` names it, and the command
   that a landing prints for the close always does.
 - `harness land <source> --work <ID>` judges the item the way the close after it does: the commit it
-  lands in that repository, and every other repository of the item as it lies. What holds the item in
-  another repository therefore stops the landing before anything is applied, in the dry run too, and
+  lands in that repository, and every other repository of the item as `harness work done` does. What
+  holds the item in another repository therefore stops the landing before anything is applied, in the dry run too, and
   the line `item_judged_elsewhere` names the repository and two commands: the same landing without the
   item, and the one that shows what the item still needs. A landing without `--work` never looks at an
   item. To land an item one repository at a time, give `--work` to the last landing only.
@@ -56,9 +63,9 @@ as one of the item's parties. A pass that was not given an added file clears not
 without a contract is handed in without that decision, unless a flag asks for it: a rejection that
 stands is then named at the close, which always decides.
 
-The commit that names each of those trees is the landed commit, or the commit checked out in a
-repository with nothing uncommitted. A repository with uncommitted changes has a tree and no
-commit.
+The commit that names each of those trees is the landed commit, the one the item was handed in or
+landed with, or the commit checked out in a repository with nothing uncommitted. A repository that is
+judged as it lies with uncommitted changes has a tree and no commit.
 
 A folder that is no Git repository has no tree a change would show in. Only an entry made by hand
 proves a criterion of an item there, it still counts after the files change, and the item is
@@ -251,12 +258,14 @@ not count where the paths take in a file Git ignores, because the close does not
 the item, and none counts for an item with a file in no repository. The command names the review to ask
 for.
 
-Two passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
+Three passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
 For a closed item (`item_closed`) it is the item's next close. Where other uncommitted files lie beside
 the item's own (`other_files_uncommitted`) it is a close by commit, `harness work land <ID> --sha
-<commit>`: `harness work done` judges the checkout with those files in it. A landing names the commit of
-one repository, so where two or more of the item's repositories hold such files a pass is not counted
-until all but one are free of them (`other_files_in_several_repositories`).
+<commit>`: `harness work done` judges the checkout with those files in it. The same goes for a review of
+something else than the commit the item was handed in with (`judged_as_handed_in`). A landing names the
+commit of one repository, so where that is so in two or more of the item's repositories a pass is not
+counted until all but one agree (`other_files_in_several_repositories`,
+`handed_in_in_several_repositories`).
 
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside

@@ -1033,20 +1033,22 @@ def _said_of_a_pass(work_id: str) -> dict[str, Any]:
 
 # harness: commands-about item
 def _judged_apart(
+    config: paths.HarnessPaths,
     workspace: Path,
     item: Mapping[str, Any],
     given: Mapping[str, str],
     ask: str,
 ) -> tuple[str, str]:
-    """Why a close of the checkout will not look for this review although it covers the item. Empty where it will.
+    """Why a close that names no commit will not look for this review although it covers the item. Empty where it will.
 
     A verdict is about each repository the paths given lie in, at the tree `given` has
     for it. The close looks for one about every repository of its own subject
-    (`work.close_subject`): those the item's files lie in, with everything uncommitted
-    there. A command is named only where it leads to a pass that counts.
+    (`work.close_subject`): those the item's files lie in, as it was handed in or landed
+    there, or else with everything uncommitted. A command is named only where it leads
+    to a pass that counts.
     """
     work_id, files = str(item["id"]), cast(list[str], item["files"])
-    asked = work.close_subject(workspace, item)
+    asked = work.close_subject(config, workspace, item)
     if asked.unread:
         code = (
             "repository_not_here"
@@ -1069,6 +1071,24 @@ def _judged_apart(
             "the paths given take in files beside the item's own that the close does not"
             " judge with it: files Git ignores, or a part of what is uncommitted there."
             f" Ask for a review of the item's files alone: {ask}.",
+        )
+    if handed := [r for r in apart if r in asked.chosen]:
+        at = " and ".join(f"{r} at commit {asked.commits[r][:12]}" for r in handed)
+        if len(apart) > 1:
+            return (
+                "handed_in_in_several_repositories",
+                f"a close judges {at}, which the item was handed in or landed with, and"
+                " something else lies in this checkout. A close by commit names the"
+                f" commit of one repository only. Check {'that' if len(handed) == 1 else 'those'}"
+                f" out, then ask again: {ask}.",
+            )
+        return (
+            "judged_as_handed_in",
+            f"A pass counts as the evaluation of work item {work_id} at a close by the"
+            " commit it is about, and not at a close that names none: that one judges"
+            f" {at}, which the item was handed in or landed with. Have the item's files"
+            f" committed in {handed[0]}, then close by that commit: `harness work land"
+            f" {work_id} --sha <commit>`.",
         )
     if len(apart) > 1:
         # A landing names the commit of one repository. The others are judged as they lie.
@@ -1096,6 +1116,7 @@ _NOT_AN_EVALUATION: Final = (
 
 # harness: commands-about item
 def _counts_at_the_close(
+    config: paths.HarnessPaths,
     workspace: Path,
     said: dict[str, Any],
     item: Mapping[str, Any],
@@ -1112,9 +1133,10 @@ def _counts_at_the_close(
     counts a code review of every file of the item, recorded under an assignment about
     the tree it judges, in a workspace that asks for no walkthrough. Anything else is
     said, with its reason and a command for this item: `can_count` is true only for a
-    pass a close can count as the item is now. Two of those take a certain close, which
+    pass a close can count as the item is now. Three of those take a certain close, which
     `code` and `note` name: a closed item is closed again, and an item with other
-    uncommitted files beside its own is closed by commit. `given` has the tree of each
+    uncommitted files beside its own, or that was changed since it was handed in, is
+    closed by commit. `given` has the tree of each
     repository the review was given, where an assignment binds a verdict to it. Where
     none does it is None, and `unbound` says why.
     """
@@ -1162,8 +1184,8 @@ def _counts_at_the_close(
             f"no assignment binds a verdict to it, so its verdict is advice only. {unbound}",
         )
     else:
-        code, why = _judged_apart(workspace, item, given, ask)
-        if code == "other_files_uncommitted":
+        code, why = _judged_apart(config, workspace, item, given, ask)
+        if code in ("other_files_uncommitted", "judged_as_handed_in"):
             return {**said, "code": code, "note": why}
     if not code and closed:
         return {
@@ -2129,6 +2151,7 @@ def build_consult_packet(
     if item_evaluation is not None and judged:
         ui_policy = ui_proof.load_ui_policy(ws)
         item_evaluation = _counts_at_the_close(
+            config,
             ws,
             item_evaluation,
             judged,
