@@ -2123,9 +2123,12 @@ def _clean_up(
     source = next((b for b in after["branches"] if b["branch"] == branch), None)
     if source and source["oid"] != landing.source_oid:
         return after, report, _went_on(landing, source)
-    left = ""
+    left, unjudged = "", False
     if source or (checkout and os.path.lexists(checkout)):
         left = f"The source is still here: {_why_kept(repo, report)}"
+        # For example because somebody changes it right now. That has to be looked at
+        # first, so no command that removes it is offered.
+        unjudged = not kept
     elif kept or report["skipped_folders"]:
         # What is kept now belongs to another repository in the same task folder.
         folder = report["skipped_folders"] or [str(Path(landing.checkout).parent)]
@@ -2133,7 +2136,7 @@ def _clean_up(
         left = f"The task folder {_named(folder)} is still here{why}"
     if left:
         _, way = _left_over(config, ws, repo, after, landing)
-        way = "" if way in left else way
+        way = "" if unjudged or way in left else way
         left += " Run the same landing again to finish it. That removes nothing more."
         return after, report, f"{left} {way}".rstrip()
     if moved := _changed_refs(after):

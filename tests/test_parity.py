@@ -1247,6 +1247,12 @@ def test_cleanup_scan_names_moved_registration_once(
     assert output.count("refs/heads/topic") == 1 and str(wt) in output
     assert output.count("harness radar --check --workspace") == 1
     assert output.count("Retained") <= 1
+    # Somebody is at work in there right now, so it is not the time to remove it.
+    assert "worktree remove" not in output
+    git(repo, "worktree", "unlock", str(wt))
+    assert harness_cli.main(["land", "topic", "--workspace", str(repo), "--apply"]) == 0
+    output = capsys.readouterr().out
+    assert wt.exists() and f"worktree remove {wt} && " in output
 
 
 def test_preview_refuses_stale_inputs_without_duplicate_name(

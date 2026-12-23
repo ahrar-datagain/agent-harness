@@ -230,6 +230,7 @@ def test_without_a_name_the_root_is_meant_only_where_the_source_is_there_alone(
     before = [git(repo, "rev-parse", "HEAD") for repo in (root, comp)]
     monkeypatch.chdir(root)
     typed = ["land", "topic", "--apply", "--keep", "--workspace", str(root)]
+    named = ["--repo=comp", f"--workspace={root}"]
     capsys.readouterr()
     status = harness_cli.main(typed)
     said = capsys.readouterr().out
@@ -244,7 +245,7 @@ def test_without_a_name_the_root_is_meant_only_where_the_source_is_there_alone(
             " with `--repo=root` or `--repo=comp`.\n"
         )
     else:
-        command = shlex.join(["harness", "land", "--repo=comp", *typed[1:]])
+        command = shlex.join(["harness", *typed[:4], *named])
         assert said == (
             "root BLOCKED 'topic' is in comp, and not in root. Name it with"
             f" `--repo=comp`.\nTo land it there: `{command}`.\n"
@@ -254,7 +255,10 @@ def test_without_a_name_the_root_is_meant_only_where_the_source_is_there_alone(
     assert report["code"] == "repo_required" and not report["applied"]
     assert report["repos"] == (["root", "comp"] if where == "both" else ["comp"])
     if where == "comp":
-        assert harness_cli.main(shlex.split(report["next_command"])[1:]) == 0
+        again = ["harness", *typed[:4], "--json", *named]
+        assert shlex.split(report["next_command"]) == again
+        # As it is printed for a person.
+        assert harness_cli.main(shlex.split(said.split("`")[-2])[1:]) == 0
         assert (comp / "topic.py").exists() and not (root / "topic.py").exists()
 
 
