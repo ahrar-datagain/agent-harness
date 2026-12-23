@@ -723,16 +723,21 @@ def test_two_moves_started_together_move_each_placement_once(
 def measured(
     base: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> dict[str, dict[str, int]]:
-    """Move ``count`` recorded checkout links, and ask once more, counting the work of each run."""
-    release = base / "release"
+    """Move ``count`` recorded checkout links, ask what is kept, and follow to the next release, counting each run."""
     names = [f"skill-{number:04d}" for number in range(count)]
-    for name in names:
-        skill = release / "skills" / name
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
-    pin = seal(release)
     store = bundle.Store(base / "data/skill-releases", base / "data/skill-revisions")
-    bundle.emit(release, store, revision="a" * 40, pin=pin)
+
+    def released(letter: str) -> str:
+        for name in names:
+            skill = base / f"release-{letter}/skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(f"---\nname: {name}\n---\n{letter}\n")
+        digest = seal(base / f"release-{letter}")
+        bundle.emit(base / f"release-{letter}", store, revision=letter * 40, pin=digest)
+        return digest
+
+    pin, following = released("a"), released("b")
+    release = base / "release-a"
     reference = bundle.candidate(store.root(pin), pin)
     checkout = base / "checkout"
     shutil.copytree(release / "skills", checkout / "skills")
@@ -823,9 +828,21 @@ def measured(
         asked = kept.look([state, release_state], [home.skills_dir])
         assert asked.clear and len(asked.entries) == count
 
+    def repairing() -> None:
+        report = skills.check(
+            store.root(following),
+            [home],
+            pin=following,
+            earlier=[pin],
+            state_dir=release_state,
+            repair=True,
+        )
+        assert report.ok and {row.action for row in report.rows} == {"restored"}
+
     found: dict[str, dict[str, int]] = {}
     counting("move", moving)
     counting("look", looking)
+    counting("repair", repairing)
     return found
 
 
@@ -844,7 +861,7 @@ def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
     one, two, many = (
         measured(tmp_path / str(count), monkeypatch, count) for count in (1, 2, 1000)
     )
-    for run_of in ("move", "look"):
+    for run_of in ("move", "look", "repair"):
         first, second, thousand = one[run_of], two[run_of], many[run_of]
         for what in (
             "home_listings",
@@ -862,3 +879,4 @@ def test_the_work_per_placement_is_the_same_at_one_two_and_a_thousand(
             assert thousand[what] == fixed + 1000 * each, (run_of, what, thousand)
     # The number itself, so a change in the transaction's cost is seen here.
     assert one["move"]["files_hashed"] == 3 and one["look"]["files_hashed"] == 0
+    assert one["repair"]["files_hashed"] == 2

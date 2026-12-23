@@ -32,7 +32,7 @@ from harness_core import files
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 
-from . import bundle, ownership, placements, placing, presence, swap, tree
+from . import bundle, manifest, ownership, placements, placing, presence, swap
 from .ownership import Destination, Identity, identify
 from .placements import EQUAL, Placement, standing
 from .report import Home
@@ -154,27 +154,8 @@ class _Run:
         self.take = take
         self.write = write
         self.visit = Visit(clock=clock)
-        self.sealed = self.seal()
-
-    def seal(self) -> tuple[int, ...]:
-        """Which file the bundle's manifest is, looked at in a folder reached without a link."""
-        with tree.directory(self.root / "skills", owned=True) as fd:
-            return tree.key(os.stat("manifest.json", dir_fd=fd, follow_symlinks=False))
-
-    def still(self) -> None:
-        """Before an exchange: the proven manifest is still the very file it was.
-
-        The bundle was proven in full before this run, and each transaction
-        checks its own skill's files by digest against that proof. This adds
-        only that the manifest was not replaced meanwhile: one look at the
-        file, whatever the number of skills in the release.
-        """
-        try:
-            same = self.seal() == self.sealed
-        except OSError, HarnessError:
-            same = False
-        if not same:
-            raise HarnessError("skill_source_changed")
+        # The bundle was proven in full before this run.
+        self.seal = manifest.Seal(self.root)
 
     def refuses(
         self,
@@ -234,7 +215,7 @@ class _Run:
                 self.spec,
                 self.visit,
                 self.clock,
-                self.still,
+                self.seal.still,
                 self.discovery,
                 "take" if taken else "move",
             )

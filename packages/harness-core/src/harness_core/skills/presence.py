@@ -238,6 +238,7 @@ def _process(
     discovery: set[Path],
     repair: bool,
     checkout: bool,
+    seal: manifest.Seal | None,
 ) -> Change:
     before = Status("unverifiable")
     backups: list[Path] = []
@@ -257,7 +258,9 @@ def _process(
             issue = issues.get(dest.path.name)
 
             def verify_source() -> None:
-                if any(sources(dest.source.parents[1], spec, visit).values()):
+                if seal is not None:
+                    seal.still()
+                elif any(sources(dest.source.parents[1], spec, visit).values()):
                     raise HarnessError("skill_source_changed")
 
             if checkout:
@@ -433,7 +436,9 @@ def check(
     modes = _locations(root, homes, state, releases, agents)
     try:
         spec = manifest.load(root, pin)
-    except HarnessError:
+        # A person edits a checkout also while a run goes on. There every file is asked again.
+        seal = manifest.Seal(root) if repair and not checkout else None
+    except OSError, HarnessError:
         return Report(None, (), 0, "unverifiable")
     evidence = external(ownership)
     visit = Visit(None if repair else snapshot, clock, checkout=checkout)
@@ -488,6 +493,7 @@ def check(
                     discovery,
                     repair and (places is None or dest.path in places),
                     checkout,
+                    seal,
                 )
             change = changes[dest.path]
             # A successful retirement confirms absence, not readiness.
