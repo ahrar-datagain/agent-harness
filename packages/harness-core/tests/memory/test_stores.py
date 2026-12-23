@@ -2,7 +2,7 @@
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -340,6 +340,16 @@ def _main_moved(tree: Path, main: Path) -> None:
     main.rename(main.with_name("elsewhere"))
 
 
+def _main_with_an_empty_git(tree: Path, main: Path) -> None:
+    _main_without_git(tree, main)
+    (main / ".git").write_text("")
+
+
+def _main_that_leads_nowhere(tree: Path, main: Path) -> None:
+    _main_without_git(tree, main)
+    (main / ".git").write_text("gitdir: /nonexistent/.git/worktrees/x\n")
+
+
 def _main_without_git(tree: Path, main: Path) -> None:
     (main / ".git").rename(main / "git-is-gone")
     (main / ".harness.toml").unlink()
@@ -355,6 +365,8 @@ def _main_without_git(tree: Path, main: Path) -> None:
         _link_to_nothing,
         _main_moved,
         _main_without_git,
+        _main_with_an_empty_git,
+        _main_that_leads_nowhere,
     ],
 )
 def test_a_linked_worktree_that_leads_nowhere_opens_nothing(
@@ -374,30 +386,157 @@ def test_a_linked_worktree_that_leads_nowhere_opens_nothing(
     for one in (held, *found(tree), *found(mine)):
         assert one is not None and one.unclear == "unknown"
         assert stores.readers(one) == () and not one.present
+        # The worktree, or its main checkout where that is what leads nowhere.
+        assert one.doubt in (tree, main)
+        assert one.why.startswith(f"{one.doubt} cannot be read, or its .git does not")
+
+
+def linked(tree: Path, main: Path) -> Path:
+    """A linked worktree of ``main``, as Git makes one."""
+    known = main / ".git" / "worktrees" / tree.parent.name
+    known.mkdir(parents=True)
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {known}\n")
+    return tree
+
+
+@pytest.fixture
+def closing() -> Iterator[Callable[[Path, int], None]]:
+    """Take rights away for one test, and give them back so that its folders can be removed."""
+    closed: list[Path] = []
+
+    def close(path: Path, mode: int = 0) -> None:
+        closed.append(path)
+        path.chmod(mode)
+
+    yield close
+    for path in closed:
+        path.chmod(0o700)
+
+
+def said(home: Path, folder: Path, session: Path) -> set[tuple[str, ...]]:
+    """Who gets the notes named after ``folder``, asked for as a file and by a session in ``session``."""
+    name = home / ".claude" / "projects" / stores.folder_name(folder) / "memory"
+    there = stores.holding(paths.resolve(), home, name / "a.md")
+    assert there is not None
+    return {stores.readers(one) for one in (there, *found(session))}
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
-def test_a_task_folder_with_a_repository_that_leads_nowhere_opens_nothing(
-    home: Path, tmp_path: Path
+@pytest.mark.parametrize("how", ["git", "link", "empty", "repository", "folder"])
+def test_a_task_folder_that_cannot_be_read_whole_opens_nothing(
+    home: Path, tmp_path: Path, how: str, closing: Callable[..., None]
 ) -> None:
     """A folder of linked worktrees has the rules of the folder that their main checkouts are in."""
     product, task = tmp_path / "work" / "product", tmp_path / "tasks" / "one"
     main, _ = repo(product / "backend"), repo(product / "frontend")
     (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
-    (task / "backend").mkdir(parents=True)
-    (main / ".git" / "worktrees" / "one").mkdir(parents=True)
-    link = task / "backend" / ".git"
-    link.write_text(f"gitdir: {main}/.git/worktrees/one\n")
-    folder = claude_folder(home, task)
+    tree = linked(task / "backend", main)
+    claude_folder(home, task)
+    assert said(home, task, task) == {("claude",)}
+    if how == "git":
+        (tree / ".git").chmod(0)
+    elif how == "link":
+        _link_to_nothing(tree, main)
+    elif how == "empty":
+        _empty(tree, main)
+    else:
+        closing(tree if how == "repository" else task, 0 if how != "folder" else 0o111)
+    assert said(home, task, task) == {()}
 
-    def held() -> list[tuple[str, ...]]:
-        there = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
-        assert there is not None
-        return [stores.readers(one) for one in (there, *found(task))]
 
-    assert set(held()) == {("claude",)}
-    link.chmod(0)
-    assert set(held()) == {()}
+def test_one_repository_that_leads_on_does_not_vouch_for_the_others(
+    home: Path, tmp_path: Path
+) -> None:
+    """The folder that the good one leads to is certain by itself, and what is said about it is the more careful of the two."""
+    product = repo(tmp_path / "work" / "product")
+    main, task = repo(product / "backend"), tmp_path / "tasks" / "one"
+    linked(task / "backend", main)
+    claude_folder(home, product)
+    (only, *_) = found(task)
+    assert only.checkout == product and not only.unclear
+    (task / "frontend").mkdir()
+    (task / "frontend" / ".git").write_text("")
+    (only, *_) = found(task)
+    assert only.checkout == product and only.unclear == "unknown"
+    # The same where the task folder has the name of the folder that it leads to, whichever of the two is found first.
+    for at, name, other in (
+        ("one", "app/product", "app-product"),
+        ("two", "app-product", "app/product"),
+    ):
+        whole, task = tmp_path / at / name, tmp_path / at / other
+        linked(task / "part", repo(whole / "part"))
+        claude_folder(home, whole)
+        assert not found(whole)[0].unclear
+        (task / "more").mkdir()
+        (task / "more" / ".git").write_text("")
+        assert found(whole)[0].doubt == task / "more"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_rules_around_a_repository_do_not_end_where_something_cannot_be_read(
+    home: Path, tmp_path: Path, closing: Callable[..., None]
+) -> None:
+    """A folder of repositories is known by them. If one cannot be looked into, nobody knows whether its table holds."""
+    product, others = tmp_path / "work" / "product", tmp_path / "trees" / "one"
+    backend, frontend = repo(product / "backend"), repo(product / "frontend")
+    (product / ".harness.toml").write_text('[memory]\nproject_readers = ["claude"]\n')
+    tree = linked(others / "x", backend)
+    # What a repository says for itself does not count here, and neither does it for a folder inside.
+    (backend / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    (backend / "src").mkdir()
+    for one in (product, backend, backend / "src", tree):
+        claude_folder(home, one)
+    assert said(home, tree, backend) == said(home, backend, product) == {("claude",)}
+    assert said(home, backend / "src", backend) == {("claude",)}
+    closing(frontend)
+    assert said(home, tree, backend) == said(home, backend, product) == {()}
+    assert said(home, backend / "src", backend) == {()}
+    assert {one.doubt for one in (*found(product), *found(backend))} == {frontend}
+    frontend.chmod(0o700)
+    # A third one that leads nowhere changes nothing for the other two. They still show what the folder is.
+    (product / "third").mkdir()
+    (product / "third" / ".git").write_text("")
+    assert said(home, tree, backend) == {("claude",)}
+    assert [one.unclear for one in found(product)] == ["unknown", "", "", "unknown"]
+    (product / "third" / ".git").unlink()
+    closing(product, 0o111)
+    assert said(home, tree, backend) == {()}
+    assert [one.doubt for one in found(backend)] == [product]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_a_closed_folder_of_another_user_is_no_checkout_of_this_one(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    closing: Callable[..., None],
+) -> None:
+    """Such as the files of a database beside the repositories."""
+    product = tmp_path / "work" / "product"
+    repo(product / "backend")
+    (product / "data").mkdir()
+    claude_folder(home, product)
+    closing(product / "data")
+    assert found(product)[0].unclear == "unknown"
+
+    def is_own(entry: os.DirEntry[str]) -> bool:
+        return entry.name != "data"
+
+    monkeypatch.setattr(stores, "is_own", is_own)
+    assert not found(product)[0].unclear
+
+
+def test_a_folder_inside_a_worktree_has_the_rules_of_its_main_checkout(
+    home: Path, tmp_path: Path
+) -> None:
+    main = repo(tmp_path / "away" / "closed", "claude")
+    tree = linked(tmp_path / "trees" / "one" / "x", main)
+    (tree / "src").mkdir()
+    claude_folder(home, tree / "src")
+    assert said(home, tree / "src", tree) == {("claude",)}
+    _empty(tree, main)
+    assert said(home, tree / "src", tree) == {()}
 
 
 def test_a_submodule_is_a_checkout_of_its_own(home: Path, tmp_path: Path) -> None:

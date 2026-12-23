@@ -95,7 +95,7 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
     count = 0
     problems: list[tuple[str, str]] = [
         (
-            f"Nobody gets the notes in {store.folder}: {stores.UNCLEAR[store.unclear]}.",
+            f"Nobody gets the notes in {store.folder}: {store.why}.",
             "Run harness memory status.",
         )
         for store in unclear

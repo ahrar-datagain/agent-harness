@@ -1181,6 +1181,28 @@ def test_add_says_whether_the_old_note_was_replaced(
     assert code == 75 and said["replaced"] is None and said["confirmed"] is False
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_the_folder_that_leaves_a_doubt_is_named(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """So that a person can do something about it."""
+    around, other = world.checkout.parent, world.checkout.with_name("lib")
+    (other / ".git").mkdir(parents=True)
+    (around / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    assert run(capsys, "find", "cache")[0] == 0
+    other.chmod(0)
+    try:
+        found = run(capsys, "find", "cache")
+        added = run(capsys, *ADD, "x")
+    finally:
+        other.chmod(0o700)
+    # `find` goes on with the machine-wide notes. It does not say that there is no folder of notes: there is one.
+    assert found[0] == 1 and "no notes folder" not in found[1]
+    assert added[0] == 3 and not added[1]
+    for said in (*found[1:], added[2]):
+        assert f"{other} cannot be read, or its .git" in said
+
+
 def test_a_note_that_was_not_searched_whole_is_said(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

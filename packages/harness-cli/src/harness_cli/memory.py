@@ -147,15 +147,15 @@ class Reach:
         """What is not given, why, and what would open it."""
         kinds: dict[str, list[stores.Store]] = {}
         for store in self.withheld:
-            kinds.setdefault(store.unclear, []).append(store)
+            kinds.setdefault(store.why, []).append(store)
         out: list[tuple[str, str, str]] = []
-        for unclear, group in kinds.items():
+        for doubt, group in kinds.items():
             what = "project notes are"
             if self.given or len(kinds) > 1:
                 names = ", ".join(s.checkout.name for s in group if s.checkout)
                 what = f"the notes of {names} are"
-            if unclear:
-                why = f"nobody can say whose they are, so nobody gets them: {stores.UNCLEAR[unclear]}"
+            if doubt:
+                why = f"nobody can say whose they are, so nobody gets them: {doubt}"
                 out.append((what, why, ""))
                 continue
             readers = list(dict.fromkeys(r for s in group for r in stores.readers(s)))
@@ -421,7 +421,7 @@ def _said_about(
         )
     if answer.past and args.archived and not shown:
         out.append("current notes match: ask without --archived")
-    if args.scope != "machine" and not any(s.present for s in reach.found):
+    if args.scope != "machine" and not any(s.present or s.unclear for s in reach.found):
         out.append(
             f"no notes folder for this project (looked in {len(reach.found)} place(s))"
         )
@@ -434,7 +434,7 @@ def _said_about(
         )
     unread = [f"{f.unreadable} in {f.store.folder}" for f in looked if f.unreadable]
     if args.scope != "machine":
-        unread += [stores.UNCLEAR[s.unclear] for s in reach.withheld if s.unclear]
+        unread += [s.why for s in reach.withheld if s.unclear]
     if unread:
         out.append(
             "not all notes are in this answer. Not readable now: " + ", ".join(unread)
