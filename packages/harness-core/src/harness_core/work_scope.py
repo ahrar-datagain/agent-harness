@@ -48,12 +48,17 @@ def decode(raw: str) -> Scope:
 
 
 def normalized(workspace: Path, raw_files: Sequence[str]) -> list[str]:
+    """The files an item gets for these paths: where each leads, and every link on the way.
+
+    A link is a file of the repository its own name lies in. Without it that repository
+    would be missing from the item, and whatever stands against it would go unseen.
+    """
     names: set[str] = set()
     for raw in raw_files:
-        name = radar.normalize_claim_path(workspace, raw)
-        if name is None:
+        given = receipts.paths_given(workspace, raw)
+        if not given:
             raise HarnessError("parity_scope_unknown")
-        names.add(name)
+        names |= given
     return sorted(names)
 
 

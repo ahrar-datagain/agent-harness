@@ -2711,7 +2711,8 @@ def verify_work(
     auto_proof_attempts: list[dict[str, Any]] = []
     not_tested = ""
     if item is not None and rep.get("receipt_id"):
-        verified = work_scope.normalized(ws, rep.get("targets") or target_paths)
+        # A run names a link by the file it leads to. The item keeps the link as well.
+        verified = work_scope.normalized(ws, target_paths or rep["targets"])
         binding = work_scope.bind(ws, verified)
         with open_db(config, ws, write=True) as conn:
             assert conn is not None

@@ -7132,6 +7132,42 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     assert unread == []
 
 
+@pytest.mark.parametrize("given_by", ["start", "verify", "submit"])
+def test_an_item_that_is_given_a_link_has_the_repository_the_link_lies_in(
+    cfg: paths.HarnessPaths, group: Path, given_by: str
+) -> None:
+    _second_member(group)
+    web = group / "web"
+    (web / "ref").symlink_to("../api/a.txt")
+    _git(web, "add", "--", "ref")
+    _git(web, "commit", "-qm", "link")
+    now = int(time.time())
+    rejected = _review(cfg, group, ["web/b.txt"], now, verdict="changes_requested")
+    wid = _item_of(cfg, group, ["web/ref"] if given_by == "start" else [])
+    if given_by == "submit":
+        work.submit_work(
+            cfg,
+            group,
+            WRITER,
+            work_id=wid,
+            raw_paths=["web/ref"],
+            publish_comment=False,
+        )
+    _checked(cfg, group, wid, ["web/ref"])
+    item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+    assert item["files"] == ["api/a.txt", "web/ref"]
+    assert sorted(item["scope"]) == ["api", "web"]
+    _review(cfg, group, TARGET, now + 1)
+    # A pass of the file it leads to says nothing about the repository with the link.
+    held = _decide(cfg, group, wid, now + 2)
+    (line,) = held["reasons"]
+    assert line.startswith(
+        f"evaluation_rejected: code review {rejected['review_id']} on"
+    )
+    _review(cfg, group, item["files"], now + 3)
+    assert _decide(cfg, group, wid, now + 4)["certified_eligible"]
+
+
 @pytest.mark.parametrize("lying_there", ["a link", "a folder", "nothing", "the file"])
 def test_what_a_landed_path_is_is_for_the_commit_to_say_and_not_for_the_checkout(
     cfg: paths.HarnessPaths, group: Path, lying_there: str
