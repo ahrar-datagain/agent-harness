@@ -308,7 +308,7 @@ def test_correction_statement_count(
     assert not selection.sync(size=1001)["more"]
     monkeypatch.setattr(sqlite3, "connect", connect)
     assert set(stored("line").values()) == {"gemini-neon"}
-    assert len(calls) == 75
+    assert len(calls) == 76
 
 
 @pytest.mark.parametrize(
@@ -1111,3 +1111,104 @@ def test_a_failed_sync_is_told_wherever_the_record_is_used(
     monkeypatch.setattr(selection, "now_seconds", lambda: later + 60 * hour)
     harness_cli.main(advise)
     assert "Local evidence is 59h 59m old" in capsys.readouterr().out
+
+
+# --- T3 deletes old steps ---------------------------------------------------------------
+
+
+def _fails(host: Path, run: str, *did: str, age_days: float = 0.5) -> None:
+    """A run that T3 holds a failure of and names no model for, with these steps."""
+    add(host, run, OPUS5, None, instance="claudeAgent", age_days=age_days)
+    _set(host, run, "status='failed'")
+    _steps(host, run, "error", *did)
+
+
+def _steps(host: Path, run: str, *kinds: str) -> None:
+    with closing(sqlite3.connect(host)) as db:
+        db.executemany(
+            """INSERT INTO orchestration_v2_projection_turn_items
+              (thread_id,run_id,type,status,updated_at,ordinal,turn_item_id,payload_json)
+              VALUES(?,?,?,?,'1',1,?,'{"failure":{"class":"unknown"}}')""",
+            [
+                (run[0], run, kind, "failed" if kind == "error" else "completed", kind)
+                for kind in kinds
+            ],
+        )
+        db.commit()
+
+
+def _clean_up(host: Path) -> None:
+    """What T3 does by itself after some days. Failures stay, and so do runs and names."""
+    with closing(sqlite3.connect(host)) as db:
+        db.execute(
+            "DELETE FROM orchestration_v2_projection_turn_items WHERE type<>'error'"
+        )
+        db.commit()
+
+
+@pytest.mark.parametrize("why", ["within a day", "new rules", "older build"])
+def test_a_run_that_did_something_is_never_read_as_one_that_nobody_answered(
+    host: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Its steps are deleted between two readings, and they were all that showed it."""
+    age = 0.5 if why == "within a day" else 5
+    _fails(host, "w-1", "command_execution", "reasoning", age_days=age)
+    _fails(host, "x-1", age_days=age)
+    drain()
+    assert stored("answered") == {"w-1": None, "x-1": "[]"}
+    _clean_up(host)
+    if why == "new rules":
+        monkeypatch.setattr(t3_runs, "_READING", 99)
+    elif why == "older build":
+        # The last one that never looked whether a run did anything.
+        with closing(sqlite3.connect(selection.db_path())) as db:
+            for index in ("versions", "hand_ins", "broken"):
+                db.execute(f"DROP INDEX {index}")
+            for name in selection._ADDED:  # pyright: ignore[reportPrivateUsage]
+                db.execute(f"ALTER TABLE runs DROP COLUMN {name}")
+            db.execute("UPDATE state SET stop_rules='older'")
+            db.commit()
+    for _ in range(2):
+        drain()
+        # Of what nobody looked at while the steps were there nobody can tell.
+        nobody = (None, None) if why == "older build" else ("[]", OPUS5)
+        assert stored("answered", "version") == {"w-1": (None, None), "x-1": nobody}
+
+
+def test_what_a_later_reading_may_still_find_out(host: Path) -> None:
+    # This one was at work when it was read, and then it failed without an answer.
+    _fails(host, "a-1")
+    _set(host, "a-1", "status='running',completed_at=NULL")
+    # Of this one T3 shows a step only later.
+    _fails(host, "b-1")
+    drain()
+    assert stored("answered") == {"a-1": None, "b-1": "[]"}
+    _set(host, "a-1", f"status='failed',completed_at='{NOW.isoformat()}'")
+    _steps(host, "b-1", "assistant_message")
+    drain()
+    assert stored("answered") == {"a-1": "[]", "b-1": None}
+
+
+@pytest.mark.parametrize("attempt", ["the same", "another"])
+def test_who_answered_stays_when_t3_shows_nothing_any_more(
+    host: Path, attempt: str
+) -> None:
+    add(host, "n-1", OPUS5, OPUS5, [OPUS5], instance="claudeAgent", age_days=0.5)
+    _set(host, "n-1", "status='failed'")
+    _steps(host, "n-1", "error", "command_execution")
+    drain()
+    fields = "executed_model", "line", "answered", "version"
+    before = stored(*fields)
+    assert before == {"n-1": (OPUS5, "claude-opus", f'["{OPUS5}"]', OPUS5)}
+    _clean_up(host)
+    if attempt == "another":
+        # Who answered the one before says nothing about this one, and its steps are gone.
+        _set(host, "n-1", _put("activeAttemptId", "'later'"))
+    else:
+        with closing(sqlite3.connect(host)) as db:
+            turns = "orchestration_v2_projection_provider_turns"
+            db.execute(f"UPDATE {turns} SET payload_json='{{}}'")
+            db.commit()
+    drain()
+    nobody_knows = {"n-1": (None, None, None, None)}
+    assert stored(*fields) == (before if attempt == "the same" else nobody_knows)

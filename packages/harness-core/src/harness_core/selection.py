@@ -332,6 +332,15 @@ def _merge(
     db.execute(
         "DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)"
     )
+    # T3 deletes old steps, and those can be all that showed that a model did something. So
+    # that nobody answered counts only if the first reading after the end found it. A later
+    # one changes nothing about who answered. If that was another attempt, or a build that
+    # did not look, nobody can tell.
+    db.execute("""UPDATE incoming SET (executed_model,line,answered)=(
+          SELECT executed_model,line,answered FROM runs r
+          WHERE r.run_id=incoming.run_id AND r.attempt IS incoming.attempt)
+        WHERE answered='[]' AND EXISTS(SELECT 1 FROM runs r WHERE r.run_id=incoming.run_id
+          AND r.completed_at IS NOT NULL AND r.answered IS NOT '[]')""")
     # The end leaves the row of a run that waits again. That it had one is kept.
     db.execute(
         """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
