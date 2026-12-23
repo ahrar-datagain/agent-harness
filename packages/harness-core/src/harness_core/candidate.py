@@ -313,6 +313,13 @@ def _assemble(
         problems: dict[str, HarnessError] = {}
         for key, source in prepared.items():
             before, onto, _ = known.get((member.unit, key), (source, "", ""))
+            if before.tip == source.tip and before.parent != source.parent:
+                lost = set(before.commits).difference(source.commits, owners[key])
+                if lost:
+                    raise work.LocalRefusal(
+                        "candidate_incomplete",
+                        f"Moving the start of {member.unit} in {key} would leave {min(lost)} without a supplier. Nothing was changed.",
+                    )
             if source != before or testing[key] != onto or member.blocked:
                 try:
                     source = _piece(
@@ -739,6 +746,17 @@ def _place_retry(members: list[Member], pos: int, owners: Owners) -> None:
     members[pos : last + 1] = earlier + following
 
 
+def _start_after(member: Member, tips: dict[tuple[str, str], str]) -> dict[str, str]:
+    """The same explicit dependency that offers a new start can accept it."""
+    if member.blocked or not member.needs:
+        return {}
+    return {
+        key: s.tip
+        for key, s in member.sources.items()
+        if 0 < s.cut < len(s.commits) and tips.get((key, s.boundary)) == member.needs
+    }
+
+
 def _members(
     graphs: dict[str, Graph],
     current: Candidate,
@@ -773,14 +791,21 @@ def _members(
             if again and (kept := sorted(old.keys() - tips.keys())):
                 notes["kept"] = kept
             updated = old | tips
-            adopt = {
-                k
-                for k, s in found.sources.items()
-                if k in tips
-                and 0 < s.cut < len(s.commits)
-                and s.boundary in ends.get(k, {})
-                and (again or action == "preview")
-            }
+            if (again or action == "preview") and pinned and updated == old:
+                offered = _start_after(
+                    found,
+                    {
+                        (k, s.tip): m.unit
+                        for m in members[:pos]
+                        for k, s in m.sources.items()
+                    },
+                )
+                if (
+                    tips == offered
+                    and named == found.owner
+                    and rechain == found.rechain
+                ):
+                    adopt = set(offered)
             if (
                 not retry
                 and not adopt
@@ -819,6 +844,16 @@ def _members(
                 # Replay from the pinned parent. A sibling may already be
                 # published, and a blocked unit's stored tips omit its work.
                 source = replace(source, testing="", release="")
+            if key in adopt and found:
+                boundary = found.sources[key].boundary
+                if source.parent != boundary:
+                    raise work.LocalRefusal(
+                        "candidate_changed",
+                        "The offered start changed. Run harness candidate status.",
+                    )
+                notes.setdefault("adopted", []).append(
+                    dict(repo=key, commit=boundary, unit=found.needs)
+                )
             sources[key] = source
         if found:
             members[pos] = replace(
@@ -882,11 +917,11 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
                     else ", which was withdrawn"
                 )
             reason = reason or f"needs {m.needs}{suffix}"
-            selected = {
-                k: s.tip
-                for k, s in m.sources.items()
-                if m.blocked or (s.cut and tips.get((k, s.boundary)) == m.needs)
-            }
+            selected = (
+                {k: s.tip for k, s in m.sources.items()}
+                if m.blocked
+                else _start_after(m, tips)
+            )
             if selected and not preview:
                 retry.append(
                     _accept_command(

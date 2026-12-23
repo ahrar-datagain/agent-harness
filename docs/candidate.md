@@ -89,8 +89,11 @@ whole range, including the feature.
 
 If the supplier now ends exactly at the shared commit, the dependent still
 retains its whole range. To accept only what comes after that commit, use
-the same-tip replacement command printed by status. Lifting the supplier's
-hold instead restores the original contributions without another hand-in.
+the generation-pinned replacement command printed by status. It names
+only the affected repositories and keeps every tip unchanged. The reply
+names the sole supplier and the commit that will leave with it. An ordinary
+retry or a correction in a sibling preserves the saved start. Lifting the
+supplier's hold restores the original contributions without another hand-in.
 
 ## When a line moves or a command stops
 

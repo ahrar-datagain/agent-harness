@@ -145,6 +145,10 @@ def _render(result: dict[str, Any]) -> str:
         lines.append(
             f"Withdrawal of {ended['unit']} ended the hold by {ended['by']} · {ended['reason']}"
         )
+    for change in result.get("adopted", []):
+        lines.append(
+            f"{change['repo']} starts after {change['commit']} now. That commit comes with {change['unit']} alone and leaves with {change['unit']}."
+        )
     if "restored" in result:
         lines.append("Back on Build on · " + ", ".join(result["restored"]))
     if "resumed" in result:

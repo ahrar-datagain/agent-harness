@@ -628,9 +628,18 @@ def test_a_fix_brought_in_by_a_child_belongs_to_the_earlier_unit(
         assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
         text = capsys.readouterr().out
         assert fix in text
-        _paste_candidate(
-            repo, monkeypatch, capsys, _advice(text, "harness candidate accept ")
+        command = _advice(text, "harness candidate accept ")
+        # A plain retry at the same tip never moves the start by itself.
+        assert (
+            accept(repo, capsys, "b", "--again")["members"][1]["sources"]["repo"][
+                "start"
+            ]
+            == first
         )
+        monkeypatch.chdir(repo)
+        assert harness_cli.main(command[1:]) == 0
+        changed = capsys.readouterr().out
+        assert f"repo starts after {fix} now" in changed and "leaves with a" in changed
         again = ask(repo, capsys, "status")
         assert again["members"][1]["sources"]["repo"]["start"] == fix
         assert git(repo, "ls-tree", "--name-only", again["release"]["repo"]) == "child"
@@ -2221,3 +2230,81 @@ def test_publication_pruning_keeps_each_result_whole(
             counts.append(len(statements))
             assert result.published == rows[::-1]
     assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("from_refusal", [False, True])
+def test_a_web_correction_never_moves_the_unchanged_api_start(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    from_refusal: bool,
+) -> None:
+    group = repo.parent / "workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    shared = topic(api, "first", "feature", "first")
+    topic(api, "x", "extra", "next", shared)
+    topic(api, "t", "fix", "third", shared)
+    topic(web, "t", "web", "original")
+    x = ["accept", "x", "--owner", "x writer", "--source"]
+    ask(group, capsys, *x, "api=x")
+    args = [
+        "accept",
+        "t",
+        "--owner",
+        "t writer",
+        "--source",
+        "api=t",
+        "--source",
+        "web=t",
+    ]
+    original = ask(group, capsys, *args)
+    assert original["members"][1]["sources"]["api"]["start"] != shared
+    ask(group, capsys, *x, "api=first", "--again")
+    if from_refusal:
+        moved = topic(web, "move", "web", "competing")
+        git(web, "merge", "--ff-only", moved)
+        git(web, "update-ref", LINE, moved)
+        ask(group, capsys, "refresh")
+        # A refusal includes the other repository's pinned tip in its command.
+        topic(web, "still-clashing", "web", "still wrong", "t")
+        refused = ask(
+            group, capsys, *args[:-1], "web=still-clashing", "--again", ok=False
+        )
+        command = _advice(refused["message"], "harness candidate accept ")
+        assert f"api={git(api, 'rev-parse', 't')}" in command
+        topic(web, "fixed", "web", "fixed")
+        command[command.index("web=BRANCH")] = "web=fixed"
+        _paste_candidate(group, monkeypatch, capsys, command)
+    else:
+        topic(web, "t", "web", "fixed", "t")
+        ask(group, capsys, *args, "--again")
+    before = ask(group, capsys, "status")
+    result = ask(group, capsys, "withdraw", "x")
+    assert (
+        before["members"][1]["sources"]["api"]["start"]
+        == original["members"][1]["sources"]["api"]["start"]
+    )
+    for line in ("testing", "release"):
+        assert git(api, "ls-tree", "--name-only", result[line]["api"]) == "feature\nfix"
+
+
+def test_a_same_tip_update_cannot_orphan_an_accepted_commit(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from harness_core import candidate
+    from harness_core.candidate_store import Source
+
+    feature = topic(repo, "t", "feature", "feature")
+    topic(repo, "t", "fix", "fix", feature)
+    original = accept(repo, capsys, "t")
+
+    def move_start(source: Source, owners: dict[str, str]) -> Source:
+        return replace(source, parent=feature, commits=[source.tip])
+
+    monkeypatch.setattr(candidate, "_replay_range", move_start)
+    refused = ask(repo, capsys, "hold", "t", "--reason", "review", ok=False)
+    assert refused["code"] == "candidate_incomplete" and feature in refused["message"]
+    assert ask(repo, capsys, "status") == original
