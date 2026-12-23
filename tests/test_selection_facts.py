@@ -106,6 +106,35 @@ def test_the_last_check_of_a_run_decides(
             assert row[0] == clean
 
 
+@pytest.mark.parametrize(("own", "clean"), [([(102, 1)], 1), ([], None)])
+def test_a_check_that_goes_to_the_next_run_leaves_the_earlier_one(
+    stores: Path, own: list[tuple[int, int]], clean: int | None
+) -> None:
+    with closing(sqlite3.connect(stores)) as db:
+        db.execute("DELETE FROM receipts")
+        db.executemany(
+            "INSERT INTO receipts VALUES(?,'t',?,?)",
+            [(f"r{i}", *check) for i, check in enumerate([*own, (113, 0)])],
+        )
+        db.commit()
+
+    def checks(db: sqlite3.Connection) -> dict[str, int | None]:
+        while selection_facts.reconcile(db, size=1)["facts_more"]:
+            pass
+        return dict(db.execute("SELECT run_id,verify_clean FROM runs").fetchall())
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        _runs(db)
+        # The first run is still at work, and nobody knows of the second one yet.
+        db.execute("UPDATE runs SET completed_at=NULL WHERE run_id='one'")
+        later = db.execute("SELECT * FROM runs WHERE run_id='two'").fetchone()
+        db.execute("DELETE FROM runs WHERE run_id='two'")
+        assert checks(db) == {"one": 0, "review": None}
+        db.execute("UPDATE runs SET completed_at=110.1 WHERE run_id='one'")
+        db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)", tuple(later))
+        assert checks(db) == {"one": clean, "two": 0, "review": None}
+
+
 def test_missing_or_unreadable(stores: Path) -> None:
     stores.write_bytes(b"invalid")
     with closing(sqlite3.connect(":memory:")) as db:

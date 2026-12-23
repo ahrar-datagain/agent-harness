@@ -204,13 +204,21 @@ def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
         FROM matched m JOIN batch b USING(item) JOIN runs r USING(run_id)""",
         (json.dumps(facts),),
     )
+    # A check that was given to a run still at work goes to the next one, once that is known.
+    left = db.execute("""SELECT f.run_id FROM candidates c JOIN run_facts f USING(signal,link)
+        WHERE signal='verify' AND f.run_id<>c.run_id""").fetchall()
     db.execute("""INSERT INTO run_facts(signal,link,stamp,seq,ok,verdict,direct,run_id,attempt)
         SELECT signal,link,stamp,seq,ok,verdict,direct,run_id,attempt FROM candidates WHERE true
         ON CONFLICT(signal,link) DO UPDATE SET stamp=excluded.stamp,seq=excluded.seq,
          ok=excluded.ok,verdict=excluded.verdict,direct=excluded.direct,run_id=excluded.run_id,
          attempt=excluded.attempt
         WHERE excluded.direct>=run_facts.direct""")
-    db.execute(_SETTLE + "(SELECT run_id FROM candidates WHERE signal='verify')")
+    db.execute(
+        _SETTLE
+        + """(SELECT run_id FROM candidates WHERE signal='verify'
+          UNION SELECT value FROM json_each(?))""",
+        (json.dumps([run for (run,) in left]),),
+    )
     db.execute("DROP TABLE candidates")
 
 
