@@ -3019,9 +3019,17 @@ def _gone(ws: Path, item: Mapping[str, Any]) -> dict[str, list[str]]:
         return {}
     _, lost = work_scope.read_scope(ws, scope)
     files = cast(list[str], item["files"])
-    # A child with the name of its root is `./<name>`, and a file's path has no `./`.
+    # A child with the name of its root is `./<name>`, and a file's path has no `./`. An
+    # item can name the repository's own folder too, or one above it.
     under = {name: f"{name.removeprefix('./')}/" for name in lost}
-    there = {name: [f for f in files if f.startswith(under[name])] for name in lost}
+    there = {
+        name: [
+            f
+            for f in files
+            if f == "." or f"{f}/".startswith(at) or at.startswith(f"{f}/")
+        ]
+        for name, at in under.items()
+    }
     return {name: held for name, held in there.items() if held}
 
 

@@ -7698,17 +7698,20 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     assert unread == []
 
 
+@pytest.mark.parametrize("named", ["web/b.txt", "web"])
 def test_an_item_does_not_close_while_a_repository_of_it_is_gone(
     cfg: paths.HarnessPaths,
     group: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    named: str,
 ) -> None:
     _second_member(group)
     me = _Person(cfg, group, monkeypatch, capsys, [])
-    wid = me.item(BOTH)
-    _checked(cfg, group, wid)
+    # A repository can be named by its folder as well as by a file in it.
+    wid = me.item([*TARGET, named])
+    _checked(cfg, group, wid, TARGET if named == "web" else None)
     now = int(time.time())
     _review(cfg, group, ["web/b.txt"], now, verdict="changes_requested")
     close = ["work", "done", wid, "--keep-resources"]
@@ -7716,7 +7719,7 @@ def test_an_item_does_not_close_while_a_repository_of_it_is_gone(
     (group / "web").rename(tmp_path / "moved")
     line = _one(me.types(3, *close), "  - repository_gone:")
     assert (
-        "files in web, and the workspace does not have it any more (web: web/b.txt)"
+        f"files in web, and the workspace does not have it any more (web: {named}"
         in line
     )
     # A landing of the other repository and the page about the item say the same.
