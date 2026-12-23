@@ -39,6 +39,28 @@ class Member:
     blocked: bool = False
     adds_nothing: bool = False
     clash: str = ""
+    clash_repo: str = ""
+
+
+@dataclass(frozen=True)
+class Claim:
+    unit: str
+    # True if this ID ever ended the unit. Older records did not say.
+    end: bool | None
+
+
+type History = dict[str, dict[str, Claim]]
+
+
+def surviving(members: list[Member], previous: History) -> History:
+    """An ID belongs to one membership in one repository. A current tip is explicit."""
+    tips = {(key, m.unit): s.tip for m in members for key, s in m.sources.items()}
+    kept: History = {}
+    for key, rows in previous.items():
+        for commit, claim in rows.items():
+            if (tip := tips.get((key, claim.unit))) and commit != tip:
+                kept.setdefault(key, {})[commit] = claim
+    return kept
 
 
 @dataclass(frozen=True)
@@ -49,9 +71,7 @@ class Candidate:
     members: list[Member]
     # Superseded commits still delimit the work of writers who branched
     # before an amendment. These IDs do not keep Git objects or refs alive.
-    previous: dict[str, dict[str, str]] = field(
-        default_factory=dict[str, dict[str, str]]
-    )
+    previous: History = field(default_factory=dict[str, dict[str, Claim]])
 
     def tips(self, *, release: bool = False) -> dict[str, str]:
         result = self.base.copy()
@@ -78,7 +98,7 @@ def _strings(value: object) -> bool:
     )
 
 
-def _decode(data: Row) -> Candidate:
+def _decode(data: Row, version: int) -> Candidate:
     members: list[Member] = []
     for raw in data["members"]:
         sources = {k: Source(**s) for k, s in raw["sources"].items()}
@@ -92,6 +112,8 @@ def _decode(data: Row) -> Candidate:
             and type(member.rechain) is bool
             and type(member.needs) is str
             and type(member.clash) is str
+            and type(member.clash_repo) is str
+            and (not member.clash_repo or member.clash_repo in sources)
             and type(member.blocked) is bool
             and type(member.adds_nothing) is bool
             and bool(member.hold.strip()) == bool(member.held_by.strip())
@@ -108,7 +130,18 @@ def _decode(data: Row) -> Candidate:
                 oid(value)
         members.append(member)
     data["members"] = members
-    candidate = Candidate(**data)
+    previous: History = {}
+    for repo, entries in data.pop("previous", {}).items():
+        if not repo:
+            raise ValueError
+        for commit, value in entries.items():
+            claim = Claim(value, None) if version < 4 else Claim(**value)
+            if not claim.unit.strip() or (
+                claim.end is not None and type(claim.end) is not bool
+            ):
+                raise ValueError
+            previous.setdefault(repo, {})[oid(commit)] = claim
+    candidate = Candidate(**data, previous=surviving(members, previous))
     if (
         not re.fullmatch("[0-9a-f]{32}", candidate.generation)
         or (candidate.members and not candidate.base)
@@ -121,13 +154,6 @@ def _decode(data: Row) -> Candidate:
         raise ValueError
     for value in candidate.base.values():
         oid(value)
-    for repo, entries in candidate.previous.items():
-        if not repo:
-            raise ValueError
-        for commit, unit in entries.items():
-            oid(commit)
-            if not unit.strip():
-                raise ValueError
     return candidate
 
 
@@ -166,19 +192,19 @@ class Store:
         try:
             raw = str(row[0])
             data: Row = json.loads(raw)
-            if type(data["version"]) is not int or data["version"] not in (1, 2, 3):
+            if type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4):
                 raise HarnessError("candidate_version_unknown")
             # An interrupted first write by v1 may have only a pending generation.
             if data["current"] is None:
                 if data["version"] == 1 and data.get("discard"):
                     return raw, None
                 raise ValueError
-            return raw, _decode(data["current"])
+            return raw, _decode(data["current"], data["version"])
         except ValueError, KeyError, TypeError, AttributeError, IndexError:
             raise HarnessError("candidate_corrupt") from None
 
     def save(self, expected: str, current: Candidate) -> None:
-        value = json.dumps({"version": 3, "current": asdict(current)})
+        value = json.dumps({"version": 4, "current": asdict(current)})
         with work.open_db(self.config, self.workspace, write=True) as db:
             if expected:
                 changed = db.execute(

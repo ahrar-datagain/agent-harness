@@ -23,13 +23,30 @@ from harness_core import (
     work,
     workspace_policy,
 )
-from harness_core.candidate_store import Candidate, Member, Row, Source, Store
+from harness_core.candidate_store import (
+    Candidate,
+    Claim,
+    History,
+    Member,
+    Row,
+    Source,
+    Store,
+    surviving,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, oid
 
 
 class Clash(work.LocalRefusal):
-    def __init__(self, repo: str, units: list[str], plan: land.Incoming) -> None:
+    def __init__(
+        self,
+        repo: str,
+        units: list[str],
+        plan: land.Incoming,
+        *,
+        published: bool = False,
+    ) -> None:
+        self.published = published
         commit = plan.clashing or plan.source
         self.report = dict(repo=repo, units=units, paths=plan.conflicts, commit=commit)
         super().__init__(
@@ -176,10 +193,13 @@ def _conflict(
             ],
             plan,
         )
-    for (name, _), reply in zip(line, replies, strict=True):
+    for (name, tip), reply in zip(line, replies, strict=True):
         if reply.conflicts:
             return Clash(
-                key, [name, member.unit], replace(plan, conflicts=list(reply.conflicts))
+                key,
+                [name, member.unit],
+                replace(plan, conflicts=list(reply.conflicts)),
+                published=tip == published,
             )
     raise HarnessError("land_merge_unreadable")
 
@@ -306,7 +326,7 @@ def _assemble(
     owners: dict[str, dict[str, str]] = {k: {} for k in repos}
     for member in proposed.members:
         prepared: dict[str, Source] = {}
-        needs = clash = ""
+        needs = clash = clash_repo = ""
         blocked = False
         for key, original in member.sources.items():
             source = _owned(original, owners[key])
@@ -332,9 +352,13 @@ def _assemble(
                         or not (withdrawn or member.blocked or moved)
                     ):
                         raise
-                    if not moved and not member.clash:
-                        needs = member.needs if member.blocked else withdrawn
+                    if member.blocked and member.needs:
+                        needs = member.needs
+                    elif not moved and not member.clash:
+                        needs = withdrawn
                     elif isinstance(exc, Clash):
+                        if exc.published:
+                            clash_repo = key
                         paths_text = ", ".join(map(repr, exc.report["paths"]))
                         clash = f"{key} clashes with {exc.report['units'][0]} in {paths_text}"
                     else:
@@ -418,17 +442,21 @@ def _assemble(
                 blocked=blocked,
                 adds_nothing=empty,
                 clash=clash,
+                clash_repo=clash_repo,
             )
         )
-    # Keep one owner per ID. The current ranges themselves live on the
-    # members. The compact history retains only IDs outside those ranges.
+    # The current ranges already identify their prefixes. Preserve an old
+    # end even if the same unit has since grown past it.
     past = {
-        k: {c: u for c, u in rows.items() if c not in owners.get(k, {})}
+        k: {
+            c: claim
+            for c, claim in rows.items()
+            if c not in owners.get(k, {})
+            or (owners[k][c] == claim.unit and claim.end is not False)
+        }
         for k, rows in proposed.previous.items()
     }
-    return replace(
-        proposed, members=built, previous={k: rows for k, rows in past.items() if rows}
-    )
+    return replace(proposed, members=built, previous=surviving(built, past))
 
 
 def _remaining(
@@ -474,14 +502,14 @@ def _remaining(
     ], pairs
 
 
-def _ownership(old: Candidate, retired: set[str]) -> dict[str, dict[str, str]]:
+def _ownership(old: Candidate, retired: set[str]) -> History:
     """Remember superseded sources, including deleted work in an amended commit.
 
     A prefix reused by a blocked member is still the earlier unit's tip.
     Only name an integrated tip when this unit advanced it.
     """
     owners = {
-        k: {c: u for c, u in rows.items() if u not in retired}
+        k: {c: claim for c, claim in rows.items() if claim.unit not in retired}
         for k, rows in old.previous.items()
     }
     testing, release = old.base.copy(), old.base.copy()
@@ -489,11 +517,15 @@ def _ownership(old: Candidate, retired: set[str]) -> dict[str, dict[str, str]]:
         for key, source in member.sources.items():
             if member.unit not in retired:
                 own = owners.setdefault(key, {})
-                own.update(dict.fromkeys(source.commits, member.unit))
+                end = Claim(member.unit, True)
+                for commit in source.commits[:-1]:
+                    own.setdefault(commit, Claim(member.unit, False))
+                if source.commits:
+                    own[source.tip] = end
                 if source.testing != testing[key]:
-                    own[source.testing] = member.unit
+                    own[source.testing] = end
                 if source.release != release[key]:
-                    own[source.release] = member.unit
+                    own[source.release] = end
             testing[key], release[key] = source.testing, source.release
     return {k: rows for k, rows in owners.items() if rows}
 
@@ -509,11 +541,8 @@ def _start(
     )
     owners = current.previous.get(key, {})
     later = {
-        m.unit: m.sources[key]
-        for m in current.members[pos:]
-        if key in m.sources and m.unit != unit
+        m.unit for m in current.members[pos:] if key in m.sources and m.unit != unit
     }
-    prefixes = {c for s in later.values() for c in s.commits[:-1]}
     parent = ""
     if owners or prior:
         chain = (
@@ -524,13 +553,22 @@ def _start(
             .splitlines()
         )
         for commit in chain:
-            owner = owners.get(commit)
-            if owner in later:
-                # The leading part of a later branch can be a fix by this
-                # earlier unit. Never take its whole tip or its replay.
-                if commit in prefixes:
+            claim = owners.get(commit)
+            owner = claim.unit if claim else ""
+            if claim and owner in later:
+                if claim.end is False:
                     continue
-                onto = prior.tip if prior else current.base[key]
+                if claim.end is None:
+                    raise work.LocalRefusal(
+                        "candidate_unknown_boundary",
+                        f"The older record cannot tell whether {commit[:12]} ended {owner} in {key}. "
+                        f"Check the changes with {owner} before replacing {unit}.",
+                    )
+                onto = (
+                    prior.tip
+                    if prior and not current.members[pos].blocked
+                    else current.base[key]
+                )
                 raise work.LocalRefusal(
                     "candidate_takes_unit",
                     f"{unit} includes {owner} ({commit[:12]}), which comes after it in {key}. "
@@ -610,6 +648,7 @@ def _members(
                 needs="",
                 blocked=False,
                 clash="",
+                clash_repo="",
             )
         else:
             members.insert(pos, Member(unit, named, sources, rechain=rechain))
@@ -653,6 +692,7 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
                 "needs": m.needs,
                 "blocked": m.blocked,
                 "clash": m.clash,
+                "clash_repo": m.clash_repo,
                 "adds_nothing": m.adds_nothing,
                 "held_by": m.held_by,
                 "rechain": m.rechain,
@@ -844,10 +884,10 @@ def run(
         for member in prepared.members:
             if member.unit == unit:
                 transfers = {
-                    c: previous[k][c]
+                    c: previous[k][c].unit
                     for k, s in member.sources.items()
                     for c in s.commits
-                    if c in previous.get(k, {}) and previous[k][c] != unit
+                    if c in previous.get(k, {}) and previous[k][c].unit != unit
                 }
                 if transfers:
                     answer["reassigned"] = transfers
