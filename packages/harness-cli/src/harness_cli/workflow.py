@@ -2342,6 +2342,11 @@ def _run_work(
         help="Stop retrying one checked close without sending it.",
     )
     sync.add_argument("--note", help="Record why that close needs no more retries.")
+    sync.add_argument(
+        "--allow-cross-thread",
+        action="store_true",
+        help="Settle another thread's close and record the override.",
+    )
 
     cfg_p = sub.add_parser(
         "config",
@@ -3075,6 +3080,7 @@ def _run_work(
             ruleset=ruleset,
             older=_older_comments,
             settle=opts.settle,
+            allow_cross_thread=opts.allow_cross_thread,
             note=opts.note,
         )
         if as_json:

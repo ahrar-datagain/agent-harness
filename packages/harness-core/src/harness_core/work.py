@@ -25,7 +25,6 @@ import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -752,7 +751,10 @@ def _shown(create: Mapping[str, Any], row: sqlite3.Row | None = None) -> dict[st
         ticket = row["colophon_key"] or row["id"]
         if row["status"] not in _TERMINAL_STATUSES:
             create = {**create, "state": "earlier close"}
-        return {"op": create["op"], "ticket_delivery": _waiting(create, ticket)}
+        return {
+            "op": create["op"],
+            "ticket_delivery": _waiting(create, ticket, row["thread_id"]),
+        }
     if create.get("assignee"):
         return {**create, "assignee": ASSIGNEE_SHOWN}
     return dict(create)
@@ -1652,13 +1654,13 @@ def _refuse_closed(item: Mapping[str, Any]) -> None:
 
 def _match_transition(
     issue: dict[str, Any] | None, requested: str
-) -> tuple[str | None, int | None]:
+) -> tuple[str | None, int | None, str]:
     """Match a requested transition id/name/target-state against live issue transitions."""
     if not issue or not requested.strip():
-        return None, None
+        return None, None, ""
     want = requested.strip().lower()
     raw_ver = issue.get("version")
-    ver = int(raw_ver) if isinstance(raw_ver, int) else None
+    ver = raw_ver if type(raw_ver) is int and raw_ver > 0 else None
     transitions = cast(list[Any], issue.get("transitions") or [])
     for tr in transitions:
         if not isinstance(tr, dict):
@@ -1666,11 +1668,12 @@ def _match_transition(
         tr_dict = cast(dict[str, Any], tr)
         tid = str(tr_dict.get("id", "")).strip()
         name = str(tr_dict.get("name", "")).strip().lower()
-        to_state = str(tr_dict.get("to", "")).strip().lower()
+        destination = tr_dict.get("to")
+        to_state = destination.strip() if isinstance(destination, str) else ""
         to_cat = str(tr_dict.get("to_category", "")).strip().lower()
-        if want in (tid.lower(), name, to_state, to_cat):
-            return tid or str(tr_dict.get("name", "")), ver
-    return None, ver
+        if want in (tid.lower(), name, to_state.lower(), to_cat):
+            return tid or str(tr_dict.get("name", "")), ver, to_state
+    return None, ver, ""
 
 
 def _author_model() -> str:
@@ -4512,14 +4515,14 @@ def _rests_on(subject: CloseSubject, decision: Mapping[str, Any]) -> dict[str, A
     }
 
 
-# harness: commands-about item
-def _waiting(op: Mapping[str, Any], ticket: str = "") -> str:
+# harness: commands-about ticket
+def _waiting(op: Mapping[str, Any], ticket: str = "", owner: str = "") -> str:
     name = op.get("ticket") or ticket or "pending ticket"
     action = op.get("transition") or "comment"
     state = op.get("state") or "closed here, waiting for the ticket service"
     ref = op.get("ref") or (op.get("op_id") if op.get("op") == "land" else ticket)
     return (
-        f"{name} ({action}) · {state}. Run harness work sync. "
+        f"{name} ({action}) · owner {owner or 'unassigned'} · {state}. Run harness work sync. "
         f'After checking, stop retries with harness work sync --settle {ref or ticket} --note "reason".'
     )
 
@@ -4527,9 +4530,9 @@ def _waiting(op: Mapping[str, Any], ticket: str = "") -> str:
 def waiting_tickets(db: sqlite3.Connection, limit: int = 1) -> list[str]:
     # Unary + keeps the ordered pending index ahead of the much larger status index.
     return [
-        _waiting(json.loads(op), ticket or wid)
-        for wid, ticket, op in db.execute(
-            """SELECT w.id,w.colophon_key,j.value FROM work_items w
+        _waiting(json.loads(op), ticket or wid, owner)
+        for wid, ticket, owner, op in db.execute(
+            """SELECT w.id,w.colophon_key,w.thread_id,j.value FROM work_items w
                CROSS JOIN json_each(w.pending_sync_json) j
                WHERE w.synced=0 AND w.pending_sync_json!='[]' AND json_valid(w.pending_sync_json)
                AND (w.colophon_key!='' OR j.value->>'colophon_workspace_id'!='') AND +w.status IN ('done','landed','closed_unverified')
@@ -4563,13 +4566,13 @@ def _freeze(
     ticket: str,
     status: colophon_tickets.ColophonStatus,
     ts: int,
-    current: bool = True,
+    current: bool | None = None,
     older: MoreComments | None = None,
 ) -> str:
     """Decide before reserving. Only a genuinely new request changes its key."""
     old = op["op"] == "land"
     first = op.get("attempted_at", op.get("ts", ts) if old else None)
-    if not current and (first is None or op.get("stale")):
+    if current is False and (first is None or op.get("stale")):
         return "superseded"
     binary = status.binary
     same = (
@@ -4586,7 +4589,10 @@ def _freeze(
     ):
         op["last_at"] = ts
         return "send"
-    target = op.get("target", op.get("transition", ""))
+    # A request fixed as a comment never becomes a move.
+    target = op.get("transition", "")
+    if target:
+        target = op.get("target", target)
     issue = (
         colophon_tickets.view_issue(ticket, binary=binary or None)
         if target or first is not None
@@ -4609,35 +4615,49 @@ def _freeze(
 
         try:
             for comment in comments():
-                if comment["body"] == op["body"]:
+                if comment["body"] == op["body"] and (
+                    op.get("ref")
+                    or colophon_tickets.ticket_time(comment["created_at"]) >= first
+                ):
                     return "arrived"
                 if (
                     page.get("next")
-                    and datetime.fromisoformat(comment["created_at"]).timestamp()
-                    < first
+                    and colophon_tickets.ticket_time(comment["created_at"]) < first
                 ):
                     break
-        except TypeError, KeyError, ValueError:
+        except TypeError, KeyError, ValueError, OverflowError, OSError:
             raise HarnessError("work_ticket_check_history") from None
         if ts - op.get("last_at", first) < 900:
             raise HarnessError("work_ticket_check_history")
-        version, live = op.get("version"), issue.get("version", 0)
-        if version and live != version:
-            if (
-                not isinstance(live, int)
-                or live < version
-                or not colophon_tickets.other_change(
-                    ticket, version, op["transition"], binary
-                )
-            ):
-                raise HarnessError("work_ticket_check_history")
-        if not current:
-            return "superseded"
-    move, version = _match_transition(issue, target)
+    move, version, destination = _match_transition(issue, target)
     if target and target.lower() in (issue.get("status"), issue.get("status_category")):
         move = None
-    elif target and (not move or not version):
+    elif target and current is not False and (not move or not version):
         raise HarnessError("work_transition_not_found")
+    previous = op.get("version") or 0
+    attempted = op["transition"] if previous and not op.get("stale") else ""
+    if current is not None and (move or attempted):
+        reason = (
+            "destination changed or unknown"
+            if move
+            and (not destination or op.get("destination", destination) != destination)
+            else colophon_tickets.late_move_obstacle(
+                ticket,
+                binary,
+                destination or op.get("destination", ""),
+                version or 0,
+                previous,
+                op.get("ts", 0),
+                attempted,
+            )
+        )
+        if reason:
+            op["state"] = (
+                f"waiting, {reason}, ticket now {issue.get('status', 'unknown')}"
+            )
+            raise HarnessError("work_ticket_check_history")
+    if current is False:
+        return "superseded"
     if first is not None:
         _mark_close(op)
     op.pop("state", None)
@@ -4645,6 +4665,7 @@ def _freeze(
     op.update(
         ticket=ticket,
         target=target,
+        destination=destination,
         transition=move or "",
         version=version if move else None,
         scope=status.replay_scope,
@@ -5103,7 +5124,9 @@ def land_work(
             if prior.get("op") != "land_v2" or not is_closed(item):
                 continue
             if "attempted_at" in prior and item["status"] == final_status:
-                raise LocalRefusal("work_ticket_pending", _waiting(prior))
+                raise LocalRefusal(
+                    "work_ticket_pending", _waiting(prior, owner=item["thread_id"])
+                )
         _mark_required(conn, required)
         conn.execute(
             """UPDATE work_items
@@ -5188,7 +5211,11 @@ def land_work(
             ticket_warnings.append(_ticket_failure("close", exc, ruleset))
         except HarnessError, OSError:
             ticket_warnings.append(
-                dict(call="close", code="colophon_answer_unknown", reason=_waiting(op))
+                dict(
+                    call="close",
+                    code="colophon_answer_unknown",
+                    reason=_waiting(op, owner=item["thread_id"]),
+                )
             )
         except BaseException as exc:
             stop = exc
@@ -5246,7 +5273,7 @@ def land_work(
         "comment_posted": comment_posted,
         "transitioned_to": transitioned_to,
         "queued_sync": not comment_posted,
-        "ticket_delivery": _waiting(op)
+        "ticket_delivery": _waiting(op, owner=owner_thread)
         if item["colophon_key"] and not comment_posted
         else "",
         "released": released,
@@ -5314,6 +5341,7 @@ def _op_identity(op: dict[str, Any]) -> str:
     return _idempotency_key(json.dumps(op, sort_keys=True, separators=(",", ":")))
 
 
+# harness: commands-about ticket
 def sync_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5323,6 +5351,7 @@ def sync_work(
     limit: int = 50,
     refresh_remote: bool = True,
     settle: str | None = None,
+    allow_cross_thread: bool = False,
     note: str | None = None,
     older: MoreComments | None = None,
     ruleset: leak.Ruleset | None = None,
@@ -5333,7 +5362,7 @@ def sync_work(
     acting(config, workspace)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
-    if settle is not None or note is not None:
+    if allow_cross_thread or settle is not None or note is not None:
         ref, note = (settle or "").strip(), (note or "").strip()
         if not ref or not note or not actor.thread_id:
             raise HarnessError("work_settlement_requires_reference_and_note")
@@ -5348,9 +5377,30 @@ def sync_work(
                 LIMIT 2""",
                 (ref,),
             ).fetchall()
-            if len(rows) != 1 or not _caller_owns(db, rows[0]["id"], actor):
+            if len(rows) != 1:
                 raise HarnessError("work_close_not_unique_or_owned")
             wid = rows[0]["id"]
+            if not allow_cross_thread and not _caller_owns(db, wid, actor):
+                command = shlex.join(
+                    [
+                        "harness",
+                        "work",
+                        "sync",
+                        "--workspace",
+                        str(ws),
+                        "--settle",
+                        ref,
+                        f"--note={note}",
+                        "--allow-cross-thread",
+                    ]
+                )
+                raise LocalRefusal(
+                    "work_close_owner",
+                    f"Owner {rows[0]['thread_id'] or 'unassigned'}. To settle on their behalf, run {command}",
+                )
+            _record_other_thread(
+                db, wid, actor, "sync --settle", allow_cross_thread, ts
+            )
             _drop_op(db, wid, json.loads(rows[0]["operation"]))
             db.execute(
                 "INSERT INTO work_events(work_id,kind,summary,meta_json,created_at) VALUES(?,'ticket_settled',?,?,?)",
@@ -5432,7 +5482,7 @@ def sync_work(
 
     # Keep one acknowledgement set per item across the FIFO pass and the reserved sends.
     delivered: dict[str, tuple[str, str, set[str]]] = {}
-    closes: dict[str, dict[str, Any]] = {}
+    closes: dict[str, tuple[dict[str, Any], str]] = {}
     reservations: dict[str, list[Any]] = {}
     failures: dict[str, dict[str, Any]] = {}
     superseded: dict[str, str] = {}
@@ -5526,7 +5576,7 @@ def sync_work(
                         acked_ids.add(op_id)
                         break
                     op["close_version"] = item["judged_version"]
-                    closes[wid] = op
+                    closes[wid] = op, item["thread_id"]
                     reservations[wid] = [
                         item["version"],
                         _ops_json(pending[index:]),
@@ -5567,7 +5617,7 @@ def sync_work(
                         op["state"] = "move unavailable, nothing sent"
                     if op.get("state") and kind != "land":
                         failures[op_id] = {"state": op["state"]}
-                    hints = [_waiting(op, ckey)]
+                    hints = [_waiting(op, ckey, item["thread_id"])]
                     kind = "land"
                 fail(wid, code, op=kind, reason=failure["reason"], hints=hints)
                 break
@@ -5590,9 +5640,14 @@ def sync_work(
                     (json.dumps(reservations),),
                 )
             }
-        for wid, op in closes.items():
+        for wid, (op, owner) in closes.items():
             if wid not in reserved:
-                fail(wid, "work_item_changed", op="land", hints=[_waiting(op)])
+                fail(
+                    wid,
+                    "work_item_changed",
+                    op="land",
+                    hints=[_waiting(op, owner=owner)],
+                )
                 continue
             try:
                 _send_close(op, ruleset, colophon_bin)
@@ -5608,7 +5663,7 @@ def sync_work(
                     exc.code,
                     op="land",
                     reason=_ticket_failure("land", exc, ruleset)["reason"],
-                    hints=[_waiting(op)],
+                    hints=[_waiting(op, owner=owner)],
                 )
             else:
                 delivered[wid][2].add(op["op_id"])

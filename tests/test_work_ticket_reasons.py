@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -1073,7 +1074,13 @@ def _answer_item(env: AnswerEnv, *, lost: bool = True) -> None:
     radar.claim_paths(cfg, ws, actor, ["app.py"])
     issues = _state(state_file)["issues"]
     issues["DEMO-1"].update(version=8, transitions=[dict(id="finish-id", to="done")])
-    _set(state_file, issues=issues, remember=True, lost=lost)
+    _set(
+        state_file,
+        issues=issues,
+        remember=True,
+        lost=lost,
+        history=[dict(version=8, kind="commented", at="1970-01-01T00:00:10Z")],
+    )
 
 
 @pytest.mark.parametrize("transition", ["done", ""])
@@ -1493,10 +1500,10 @@ def test_recovery_version_refusal_permits_a_fresh_move(env: AnswerEnv) -> None:
     assert _closed(env)["queued_sync"]
     issues = _state(state)["issues"]
     issues["DEMO-1"].update(version=9)
-    _set(state, issues=issues, refuse={})
+    _set(state, issues=issues, refuse={}, history=[dict(version=9, kind="commented")])
     first = _sync(env, 1001)
     assert not first["ok"] and "changed since" in str(first)
-    # An explicit stale refusal is sufficient even with no comments in the new view.
+    # History proves the newer version was a comment. A stale refusal needs no comment lookup.
     del issues["DEMO-1"]["comments"]
     _set(state, issues=issues)
     assert _sync(env, 1002)["ok"]
@@ -1624,7 +1631,12 @@ def test_recovery_older_land_uses_exact_text(env: AnswerEnv, found: bool) -> Non
     _answer_item(env, lost=False)
     issues = _state(state)["issues"]
     issues["DEMO-1"]["comments"].update(
-        items=[{"body": "old close" if found else "old close for another item"}],
+        items=[
+            {
+                "body": "old close" if found else "old close for another item",
+                "created_at": "1970-01-01T00:16:41Z",
+            }
+        ],
         total=1,
     )
     _set(state, issues=issues)
@@ -1742,3 +1754,255 @@ def test_recovery_settle_is_local_owned_and_exact(env: AnswerEnv) -> None:
         assert json.loads(row[0]) == ops[1:] and not row[1]
     with pytest.raises(HarnessError):
         work.sync_work(cfg, ws, actor, settle=ref, note="again")
+
+
+def _transition(
+    version: int, before: str, after: str, at: str = "1970-01-01T00:16:42Z"
+) -> dict[str, Any]:
+    return dict(
+        version=version,
+        kind="transitioned",
+        at=at,
+        changes={
+            "status": {"from": before, "to": after},
+            "transition": {"to": "finish-id" if after == "done" else after},
+        },
+    )
+
+
+def _old_close(env: AnswerEnv) -> None:
+    cfg, ws, *_ = env
+    op = dict(
+        op="land", op_id="legacy-close", ts=1000, transition="done", body="same words"
+    )
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET status='done',pending_sync_json=?,synced=0",
+            (json.dumps([op]),),
+        )
+
+
+@pytest.mark.parametrize("case", ["u2", "u3", "u5", "u6"])
+def test_late_close_never_overrides_reopening(env: AnswerEnv, case: str) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    issues = _state(state)["issues"]
+    if case == "u2":
+        issues["DEMO-1"].update(status="done", status_category="done", transitions=[])
+        _set(
+            state,
+            issues=issues,
+            refuse={"issue comment": "could not reach the service"},
+        )
+    elif case == "u3":
+        _old_close(env)
+    elif case == "u5":
+        _set(state, refuse={"issue move": "could not reach the service"})
+    else:
+        _set(state, signed_out="unavailable")
+    if case != "u3":
+        assert _closed(env)["queued_sync"]
+    history = [
+        _transition(10, "done", "in_progress"),
+        _transition(9, "in_progress", "done"),
+    ]
+    if case == "u3":
+        history.insert(0, _transition(11, "done", "in_progress"))
+        history[1] = dict(version=10, kind="comment_deleted", at="1970-01-01T00:16:41Z")
+    issues["DEMO-1"].update(
+        version=history[0]["version"],
+        status="in_progress",
+        status_category="in_progress",
+        transitions=[dict(id="finish-id", to="done")],
+    )
+    _set(
+        state,
+        issues=issues,
+        history=history,
+        signed_out="",
+        refuse={},
+        person="other" if case == "u2" else "p-1",
+    )
+    if case == "u5":
+        assert "changed since" in str(_sync(env, 1003))
+    before = len(_state(state)["calls"])
+    result = _sync(env)
+    saved = _state(state)
+    assert saved["issues"]["DEMO-1"]["status"] == "in_progress"
+    assert "issue move" not in saved["calls"][before:]
+    if case == "u2":
+        assert result["ok"] and saved["calls"].count("issue comment") == 2
+        assert "issue history" not in saved["calls"]
+    else:
+        assert (
+            not result["ok"] and "--settle" in str(result) and "reopened" in str(result)
+        )
+        assert saved["calls"].count("issue history") == 1
+
+
+def test_late_close_u4_old_text_before_this_close_is_not_evidence(
+    env: AnswerEnv,
+) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _old_close(env)
+    issues = _state(state)["issues"]
+    issues["DEMO-1"]["comments"].update(
+        items=[dict(body="same words", created_at="1970-01-01T00:16:39Z")], total=1
+    )
+    _set(
+        state,
+        issues=issues,
+        history=[_transition(8, "done", "in_progress", "1970-01-01T00:16:39Z")],
+    )
+    assert _sync(env)["ok"]
+    assert _state(state)["issues"]["DEMO-1"]["status"] == "done"
+    assert _state(state)["calls"].count("issue move") == 1
+
+
+def test_late_close_u10_nonowner_gets_an_audited_command(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    _closed(env)
+    notice = (work.read_summary(cfg, ws) or {})["waiting_tickets"][0]
+    assert actor.thread_id in notice
+    match = re.search(r"--settle ([a-f0-9]{12})", notice)
+    assert match
+    monkeypatch.setenv("T3CODE_THREAD_ID", "other-thread")
+    example = shlex.split(
+        notice[notice.index("harness work sync --settle") :].removesuffix(".")
+    )
+    assert example[-2:] == ["--note", "reason"]
+    cmd = [*example[1:-1], "Reviewed by hand", "--workspace", str(ws)]
+    calls = _state(state)["calls"]
+    assert harness_cli.main(cmd) != 0
+    printed = capsys.readouterr().out
+    for part in (
+        "harness work sync",
+        actor.thread_id,
+        match.group(1),
+        "--allow-cross-thread",
+        "--note",
+        "Reviewed by hand",
+    ):
+        assert part in printed
+    with work.open_db(cfg, ws) as db:
+        assert not db.execute(
+            "SELECT id FROM work_events WHERE kind='cross_thread'"
+        ).fetchone()
+    printed_command = shlex.split(printed[printed.index("harness work sync") :])
+    assert harness_cli.main(printed_command[1:]) == 0
+    assert _state(state)["calls"] == calls
+    with work.open_db(cfg, ws) as db:
+        assert tuple(
+            db.execute("SELECT status,thread_id,synced FROM work_items").fetchone()
+        ) == ("done", actor.thread_id, 1)
+        record = json.loads(
+            db.execute(
+                "SELECT meta_json FROM work_events WHERE kind='cross_thread'"
+            ).fetchone()[0]
+        )
+        assert record == {
+            "by": "other-thread",
+            "command": "sync --settle",
+            "override": True,
+        }
+        note = db.execute(
+            "SELECT summary FROM work_events WHERE kind='ticket_settled'"
+        ).fetchone()[0]
+        assert note == "Reviewed by hand"
+
+
+@pytest.mark.parametrize(
+    "event", ["u8", "u11", "gap", "invalid", "unknown", "timeout", "truncated"]
+)
+def test_late_close_checks_the_entire_interval_once(env: AnswerEnv, event: str) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _set(state, refuse={"issue move": "could not reach the service"})
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    rows: list[dict[str, Any]] = [
+        dict(version=10, kind="linked"),
+        _transition(9, "todo", "in_progress"),
+    ]
+    if event == "u8":
+        rows[1] = dict(version=9, kind="linked")
+    elif event == "gap":
+        rows[1]["version"] = 8
+    elif event == "invalid":
+        del rows[1]["changes"]["status"]["from"]
+    elif event == "unknown":
+        rows[1]["kind"] = "unknown"
+    elif event == "truncated":
+        rows = [dict(version=version, kind="linked") for version in range(209, 9, -1)]
+    issues["DEMO-1"].update(version=rows[0]["version"])
+    _set(
+        state,
+        person="other",
+        issues=issues,
+        history=rows,
+        refuse={"issue history": "could not reach the service"}
+        if event == "timeout"
+        else {},
+    )
+    before = _state(state)["calls"].count("issue move")
+    result = _sync(env)
+    sent = event in ("u8", "u11")
+    assert result["ok"] == sent
+    assert _state(state)["calls"].count("issue move") == before + int(sent)
+    assert _state(state)["calls"].count("issue history") == 1
+    if not sent:
+        assert "--settle" in str(result) and "history" in str(result)
+
+
+@pytest.mark.parametrize("date", [None, "", "1970-01-01", "bad"])
+def test_late_close_an_undated_old_comment_proves_nothing(
+    env: AnswerEnv, date: str | None
+) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _old_close(env)
+    issues = _state(state)["issues"]
+    comment = {"body": "same words"}
+    if date is not None:
+        comment["created_at"] = date
+    issues["DEMO-1"]["comments"].update(items=[comment], total=1)
+    _set(state, issues=issues)
+    result = _sync(env)
+    assert not result["ok"] and "--settle legacy-close" in str(result)
+    assert "issue move" not in _state(state)["calls"]
+    assert not result["synced_items"]
+
+
+@pytest.mark.parametrize("event", ["changed_destination", "earlier_reopen"])
+def test_late_close_checks_the_resolved_destination(env: AnswerEnv, event: str) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _set(state, refuse={"issue move": "could not reach the service"})
+    assert _closed(env)["queued_sync"]
+    issues = _state(state)["issues"]
+    rows = [
+        dict(version=11, kind="linked"),
+        _transition(10, "done", "in_progress"),
+        _transition(9, "in_progress", "done"),
+    ]
+    if event == "changed_destination":
+        issues["DEMO-1"].update(
+            transitions=[dict(id="finish-id", to="archived", to_category="done")]
+        )
+        rows = []
+    else:
+        issues["DEMO-1"].update(version=11)
+    _set(state, person="other", issues=issues, history=rows, refuse={})
+    result = _sync(env)
+    assert not result["ok"] and "--settle" in str(result)
+    assert (
+        "destination changed" if event == "changed_destination" else "reopened"
+    ) in str(result)
+    assert _state(state)["calls"].count("issue move") == 1
+    assert _state(state)["calls"].count("issue history") == int(
+        event == "earlier_reopen"
+    )
