@@ -512,8 +512,10 @@ def run_sync_check() -> Check:
     )
 
 
-def line_versions_check() -> Check:
+def line_versions_check() -> Check | None:
     """Tell when a person has to look after the record of the model versions in use."""
+    if not line_versions.switched_on():
+        return None
     record = line_versions.load()
     code = "t3.line_versions"
     wrong = record.notes()
@@ -1424,7 +1426,8 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.append(run_sync_check())
         result.checks.append(run_names_check())
-        result.checks.append(line_versions_check())
+        if versions := line_versions_check():
+            result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )

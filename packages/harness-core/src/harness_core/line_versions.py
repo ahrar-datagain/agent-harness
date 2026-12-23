@@ -20,9 +20,9 @@ from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Final, NamedTuple
+from typing import Final, NamedTuple, cast
 
-from harness_core import files, version_files
+from harness_core import files, host, paths, version_files
 from harness_core.catalog import Catalog, Listed, model_line, version_key
 from harness_core.errors import HarnessError
 from harness_core.version_files import File, Step, common, places, sealed, words
@@ -47,6 +47,17 @@ _KINDS: Final = (
     "clear",
     "ask",
 )
+
+
+def switched_on() -> bool:
+    """Whether this machine follows model versions at all. Not unless `host.toml` says so.
+
+    Otherwise nothing is read, written or said, and a line gives what T3 lists as newest."""
+    try:
+        part = host.settings(paths.resolve()).get("model_versions")
+    except HarnessError:
+        return False
+    return isinstance(part, dict) and cast(dict[str, object], part).get("on") is True
 
 
 def now() -> datetime:
@@ -359,6 +370,8 @@ def _lines(steps: Iterable[Step]) -> dict[Key, State]:
 
 def load(*, mine: bool = False) -> Record:
     """Never raises: whoever starts work needs an answer. `mine` if we hold the lock."""
+    if not switched_on():
+        return Record()
     found = version_files.read()
     whole = [f.steps for f in found if not f.problem]
     if not whole:
@@ -426,6 +439,8 @@ class Writer:
 
 @contextmanager
 def _locked(wait: float) -> Generator[None]:
+    if not switched_on():
+        raise HarnessError("line_versions_off")
     # Asked of the folders. A file that cannot be opened has a name of its own (`load`).
     if not all(files.may_write(path.with_suffix(".lock")) for path in places()):
         raise HarnessError("line_versions_readonly")

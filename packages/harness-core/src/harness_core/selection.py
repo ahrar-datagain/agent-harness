@@ -89,7 +89,8 @@ _ADDED = ("attempt", "answered", "version", "clean_of", "broke", "broke_of")
 # T3 holds a failure and shows that nobody did. Else nothing. One addition to a name is
 # known: Antigravity puts the effort of the run at its end, in all 774 answered runs of
 # December 2026. If T3 lists a model that is called so itself, either of the two can have
-# answered. Then the version is an empty text, for good.
+# answered. Then the version is an empty text, for good. Without a list nobody knows that, and
+# it stays open until the run is read in again.
 _LONGER = "lower(i.configured_model||'-'||i.effort)"
 _VERSION = f"""CASE WHEN i.answered IN ('[]',json_array(lower(i.configured_model)))
   THEN lower(i.configured_model)

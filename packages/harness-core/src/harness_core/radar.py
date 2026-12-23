@@ -1704,8 +1704,10 @@ def _policy_warning(error: str) -> str:
 
 def _model_reminders(config: paths.HarnessPaths) -> list[str]:
     """Notice and judge new versions. Say what changed, then what waits, each once."""
-    from harness_core import catalog, version_news, version_trials
+    from harness_core import catalog, line_versions, version_news, version_trials
 
+    if not line_versions.switched_on():
+        return []
     if config.state != paths.resolve().state:
         # The record belongs to this machine's own state. A brief for another
         # one, as a test asks for, must neither read nor write it.

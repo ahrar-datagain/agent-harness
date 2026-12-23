@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import probes
 from harness_core import (
     catalog,
     line_versions,
@@ -920,6 +921,13 @@ def _changed(tmp_path: Path) -> bool:
     return line.startswith("Model version changed") and f"In use now: {B}." in line
 
 
+def doctor() -> probes.Check:
+    from harness_cli import onboarding
+
+    assert (check := onboarding.line_versions_check())
+    return check
+
+
 def _brief(tmp_path: Path) -> list[str]:
     from harness_core import radar
 
@@ -1105,24 +1113,22 @@ def test_the_session_start_says_it_once_per_version(
 def test_what_a_session_start_says_of_a_damaged_record(
     host: Host, ledger: Ledger, tmp_path: Path, capsys: Capture
 ) -> None:
-    from harness_cli import onboarding
-
     at(host, 1)
     first, second = version_files.places()
     whole = second.read_bytes()
-    assert onboarding.line_versions_check().state == "ok"
+    assert doctor().state == "ok"
     # One is enough. The session start itself completes the other one.
     second.unlink()
-    assert onboarding.line_versions_check().state == "you"
+    assert doctor().state == "you"
     (line, _) = _brief(tmp_path)
     assert str(second) in line and "It has been written anew." in line
     assert not any(str(second) in line for line in _brief(tmp_path))
-    assert second.exists() and onboarding.line_versions_check().state == "ok"
+    assert second.exists() and doctor().state == "ok"
     for path in (first, second):
         path.write_bytes(whole[:-4])
     (line,) = _brief(tmp_path)
     assert str(first) in line and str(second) in line
-    check = onboarding.line_versions_check()
+    check = doctor()
     assert check.state == "you" and line_versions.REBUILD in check.message
     assert cli(capsys, "upgrade", rc=1)["settled"] is False
     # The command that they name goes on with what they still prove. The last step is gone.
@@ -1133,8 +1139,6 @@ def test_what_a_session_start_says_of_a_damaged_record(
 
 
 def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
-    from harness_cli import onboarding
-
     assert harness_cli.main(["roster", "versions"]) == 0
     assert "No version is recorded yet" in capsys.readouterr().out
     assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["began", "start"]
@@ -1147,7 +1151,7 @@ def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
     text = capsys.readouterr().out
     assert f"north/sky-astra · {A} in use · chosen 2026-12-23 by the rule" in text
     assert f"{B} on trial for 3h 0m" in text
-    check = onboarding.line_versions_check()
+    check = doctor()
     assert check.state == "ok" and "1 new on trial" in check.message
     owner = ("--by", "owner", "--reason", "it beat the other one, use it")
     (done,) = cli(capsys, "use", f"north/{B}", *owner)["steps"]
@@ -1736,6 +1740,29 @@ def test_who_answered_is_settled_when_the_run_is_read_in(
     assert settled() is None  # read in again, at a provider that adds nothing
     host.lists(A, B, driver="antigravity")
     assert settled() == B
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_run_that_is_read_in_without_a_list_stays_open(
+    host: Host, store: Path, listed: bool
+) -> None:
+    """Nobody can look then whether T3 has a model that is called so itself."""
+    longer = B + "-xhigh"
+    _trial(host, store, A, B, driver="antigravity")
+    _t3_run(store, "child-1", B, longer, [longer], hours=2)
+    host.lists(A, B, status="error", driver="antigravity")
+    selection.drain()
+    selection.handback("child-1", clean=True, kind="writer")
+    with selection.store() as db:
+        assert db.execute("SELECT version FROM runs").fetchone()[0] is None
+    host.lists(A, B, driver="antigravity")
+    assert _taken(host) == []
+    # The next sync reads it again, and then the list says which it is.
+    host.now = NOW + timedelta(hours=25.5)
+    host.lists(A, B, *([longer] if listed else []), driver="antigravity")
+    selection.drain()
+    host.lists(A, B, driver="antigravity")
+    assert _taken(host) == ([] if listed else ["use"])
 
 
 def _rewrite(store: Path, change: str) -> None:

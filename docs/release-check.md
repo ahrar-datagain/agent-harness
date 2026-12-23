@@ -379,7 +379,8 @@ stays.
 
 ## Refresh installed hooks
 
-Directly after the switch, before anybody works on the new build, run
+On a machine that [follows model versions](roster.md#the-version-in-use): directly
+after the switch, before anybody works on the new build, run
 `harness roster upgrade`. It ends with status 0 when all our own runs were read in
 and the record of the model versions is in order. If it does not, settle what it
 names first. What worked here before that moment counts as the version a line

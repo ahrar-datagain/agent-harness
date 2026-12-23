@@ -330,8 +330,8 @@ review_by=2027-01-20
         patch.object(selection, "read_evidence", return_value={}) as evidence,
     ):
         result = run(capsys, "advise", "--kind", "writer")
-    # T3's settings, one list, and the two files with the versions in use here.
-    assert len(result["candidates"]) == size and read.call_count == 4
+    # T3's settings and one list.
+    assert len(result["candidates"]) == size and read.call_count == 2
     evidence.assert_called_once_with("writer", now=NOW)
     assert result["local_evidence"] == "available"
     assert all(c["local_evidence"] is None for c in result["candidates"])
@@ -486,7 +486,7 @@ def test_broken_advice_file_cannot_hide_inventory(
     bare = catalog.Catalog(now=NOW).roster()
     with patch.object(files, "read_bytes", wraps=files.read_bytes) as read:
         result = run(capsys)
-    assert read.call_count == len(bare["providers"]) + 3
+    assert read.call_count == len(bare["providers"]) + 1
     assert result["providers"] == bare["providers"]
     assert len(result["warnings"]) == 1
     assert "roster-facts.toml" in result["warnings"][0]

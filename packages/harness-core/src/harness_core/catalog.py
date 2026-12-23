@@ -911,12 +911,14 @@ class Catalog:
     def effort_adders(self) -> dict[str, list[str]]:
         """The instances that answer under a name with the effort of the run at its end.
 
-        With the models of each whose own name ends in one. Nobody can tell those apart."""
+        With the models of each whose own name ends in one. Nobody can tell those apart, and
+        without a list nobody knows whether there are any, so such an instance is left out."""
         known = {**self.instances, "antigravity": "antigravity"}
         adders = sorted(k for k, driver in known.items() if driver == "antigravity")
         return {
-            key: [n for n in self._get(key).by_slug if n.rpartition("-")[2] in _TIERS]
+            key: [name for name in listed if name.rpartition("-")[2] in _TIERS]
             for key in adders
+            if (listed := self._get(key).by_slug)
         }
 
     def usage_limits(self, instance: str) -> Report | None:

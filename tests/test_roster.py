@@ -487,7 +487,7 @@ def test_effort_is_never_silently_ignored(
 def test_one_snapshot_read_per_instance(
     home: Path, monkeypatch: pytest.MonkeyPatch, size: int
 ) -> None:
-    from harness_core import catalog, files, version_files
+    from harness_core import catalog, files
 
     # A skewed line and many unrelated lines must not cause another file read.
     snapshot(
@@ -511,7 +511,6 @@ def test_one_snapshot_read_per_instance(
     assert records == [
         home / "userdata/settings.json",
         home / "caches/north.json",
-        *version_files.places(),
     ]
 
 

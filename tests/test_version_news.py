@@ -27,6 +27,7 @@ from .test_version_upgrade import (
     act,
     advance,
     at,
+    doctor,
     look,
     pasted,
     synced,
@@ -201,8 +202,6 @@ def test_what_is_in_use_is_what_everybody_gets(
     host: Host, ledger: Ledger, capsys: Capture, tmp_path: Path, read_only: Any
 ) -> None:
     """T3 has dropped the new version, and no session has recorded that yet."""
-    from harness_cli import onboarding
-
     _passes(host, ledger)
     at(host, 32, A)
     shown = cli(capsys, "versions")
@@ -210,7 +209,7 @@ def test_what_is_in_use_is_what_everybody_gets(
     now = f"In use now: {A}, until T3 offers {B} again."
     assert host.model() == shown["lines"][0]["in_use"] == A
     assert says in shown["news"][0] and now in shown["news"][0]
-    assert now in onboarding.line_versions_check().message
+    assert now in doctor().message
     read_only(False)
     assert says in _brief(tmp_path) and now in _brief(tmp_path)
     read_only(True)
@@ -411,8 +410,6 @@ def _brief(tmp_path: Path) -> str:
 def test_the_session_start_and_the_commands_say_the_same(
     host: Host, ledger: Ledger, tmp_path: Path, capsys: Capture
 ) -> None:
-    from harness_cli import onboarding
-
     ledger.add(B, hours=2, clean=True)
     at(host, 25)
     # The session that takes the step is the first one to say it.
@@ -422,17 +419,17 @@ def test_the_session_start_and_the_commands_say_the_same(
     assert cli(capsys, "versions")["news"] == [line]
     assert harness_cli.main(["roster", "versions"]) == 0
     assert capsys.readouterr().out.startswith(line)
-    check = onboarding.line_versions_check()
+    check = doctor()
     assert (check.message, check.state, check.note) == (line, "you", True)
     # A file that is wrong does not hide it.
     version_files.places()[1].unlink()
-    check = onboarding.line_versions_check()
+    check = doctor()
     assert "is missing" in check.message and check.message.endswith(line)
     assert (check.next, check.note) == ("Run harness roster upgrade.", False)
     assert harness_cli.main(["roster", "noted", steps()[-1]["id"]]) == 0
     assert "No session speaks of this change any more." in capsys.readouterr().out
     assert "has been written anew" in _brief(tmp_path) and B not in _brief(tmp_path)
-    assert onboarding.line_versions_check().state == "ok"
+    assert doctor().state == "ok"
 
 
 def test_a_step_that_could_not_be_recorded_is_no_news(

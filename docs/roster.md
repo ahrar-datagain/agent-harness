@@ -41,6 +41,18 @@ as unavailable (`null` in JSON). A measured zero appears as `0/n`.
 
 ## The version in use
 
+**This is off until the lead switches it on**, with these lines in the machine's
+`host.toml`:
+
+```toml
+[model_versions]
+on = true
+```
+
+Until then nothing below holds. A line gives the newest version that T3 lists. Nothing
+is recorded or tried, no session start and no doctor speaks of it, and each of the
+commands says that it is switched off. The runs are read in all the same.
+
 A line has one recorded version in use on this machine. Whoever asks for the
 line gets that version, by whatever name: the line itself, an alias, the
 provider's `default`, or a team launch that copies the launching thread's model.
@@ -147,7 +159,7 @@ and T3 lists who answered and names nobody else. Names are compared as T3 gives
 them. One addition is known: Antigravity puts the effort of the run at the end. If T3
 lists a model that is called so itself, nobody can tell which of the two answered. That
 is settled when the run is read in and kept with it, so what T3 lists later changes
-nothing. Every other run counts for nothing and stops nothing: one that another model had a part
+nothing. While T3's list cannot be read, it stays open. Every other run counts for nothing and stops nothing: one that another model had a part
 in, one that was asked for by another name, one that T3 shows otherwise than it
 was recorded, or one with a time in the future.
 
