@@ -1921,7 +1921,7 @@ def test_a_release_link_needs_the_stores_own_folder_for_that_release(
         copied(world.root / "skills/example", older / "skills/example")
         digest = seal(older)
         bundle.emit(older, world.store, revision="b" * 40, pin=digest)
-        folder = world.store.root(digest)
+        folder = writable(world.store.root(digest))
         for inner in (folder / "skills/example/references", folder / "skills/example"):
             for file in inner.iterdir():
                 if file.is_file():
@@ -1979,7 +1979,7 @@ def test_a_link_inside_the_store_is_not_followed_to_a_skill(world: World) -> Non
     copied(world.root / "skills/example", older / "skills/example")
     digest = seal(older)
     bundle.emit(older, world.store, revision="b" * 40, pin=digest)
-    held = world.store.root(digest)
+    held = writable(world.store.root(digest))
     link(world, home, "example", held / "skills/example", known=False)
     assert facts(judged(world, home)[0])[:2] == ("release_link", "match")
     aside = world.base / "aside"

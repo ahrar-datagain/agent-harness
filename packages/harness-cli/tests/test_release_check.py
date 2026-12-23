@@ -532,6 +532,7 @@ def test_the_export_must_publish_its_skills_as_an_installation_will(
         "recorded": True,
         "skills": 1,
         "files": 1,
+        "closed": False,
     }
     published = work / "skill-releases" / pin / "skills/example/SKILL.md"
     assert published.read_bytes() == (skill / "SKILL.md").read_bytes()
