@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -43,6 +43,7 @@ class Recordings:
         walk: Walk,
         rules: leak.Ruleset,
         in_bucket: bool,
+        wait: Callable[[str], None],
     ) -> None:
         self.sent = {
             name: file
@@ -50,7 +51,7 @@ class Recordings:
             if in_bucket and media.suffix(name) in RECORDINGS
         }
         self._service, self._access, self._rules = service, access, rules
-        self._folder = walk.beside
+        self._folder, self._wait = walk.beside, wait
         # The same recording of the same walk has the same number, however often it is sent. A walk of the
         # team and one that anyone can open never share one: a recording has a single access.
         self.numbers = {
@@ -62,7 +63,7 @@ class Recordings:
             )
             for name, (_, digest) in self.sent.items()
         }
-        there = self._find(set(self.numbers.values()))
+        there = stored(service, set(self.numbers.values()))
         self.known = {
             name: there[number]
             for name, number in self.numbers.items()
@@ -76,20 +77,11 @@ class Recordings:
     def missing(self) -> list[str]:
         return [name for name in self.sent if name not in self.known]
 
-    def _find(self, numbers: set[str]) -> dict[str, dict[str, Any]]:
-        """Those of these files that are in the storage of the workspace. The list has the newest first."""
-        found: dict[str, dict[str, Any]] = {}
-        cursor: str | None = ""
-        while cursor is not None and found.keys() != numbers:
-            page = self._service.json(f"storage/files?limit=200{cursor}")
-            found |= {
-                file["id"]: file for file in page["files"] if file["id"] in numbers
-            }
-            cursor = page["next"] and f"&cursor={quote(page['next'], safe='')}"
-        return found
-
     def _connection(self) -> str:
         """The one bucket of the person signed in that takes uploads, or what has to be pressed first."""
+        self._wait(
+            "Asking Colophon for your bucket. It is slow to answer, that can take a minute or more."
+        )
         done = colophon_tickets.storage(["list"], self._service.workspace)
         said, _ = self._service.understood(done, self._rules)
         if done.returncode:
@@ -119,6 +111,7 @@ class Recordings:
         for name in self.missing:
             number, size = self.numbers[name], self.sent[name][0]
             self._under_way = name
+            self._wait(f"Sending {name}, {size / 1e6:.1f} MB, into your bucket.")
             args = ["add", str(self._folder / name), f"--visibility={self._access}"]
             args += [f"--request-id={number}", f"--to={self._to}"]
             try:
@@ -133,7 +126,7 @@ class Recordings:
                 said = f"The program colophon failed: {render(error)}"
                 refused = error.code != "colophon_timeout"
             # What counts is what is there, not what the program said.
-            if (file := self._find({number}).get(number)) is None:
+            if (file := stored(self._service, {number}).get(number)) is None:
                 way = " Another name in the folder gives the recording a new id."
                 raise (Refused if refused else Stop)(
                     f"{name}: {said}{way if 'deleted since' in said else ''}"
@@ -227,6 +220,17 @@ class Recordings:
         for number in self.numbers.values():
             before.pop(number, None)
         return {"recordings": now, "earlier_recordings": before}
+
+
+def stored(service: Service, numbers: set[str]) -> dict[str, dict[str, Any]]:
+    """Those of these files that are in the storage of the workspace. The list has the newest first."""
+    found: dict[str, dict[str, Any]] = {}
+    cursor: str | None = ""
+    while cursor is not None and found.keys() != numbers:
+        page = service.json(f"storage/files?limit=200{cursor}")
+        found |= {file["id"]: file for file in page["files"] if file["id"] in numbers}
+        cursor = page["next"] and f"&cursor={quote(page['next'], safe='')}"
+    return found
 
 
 def read_lines(text: str) -> dict[str, str]:

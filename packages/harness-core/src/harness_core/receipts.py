@@ -6444,6 +6444,25 @@ def latest_walk(
         return json.loads(row["walk_json"]) if row else None
 
 
+def walks(
+    config: paths.HarnessPaths, workspace: Path
+) -> dict[str, list[dict[str, Any]]]:
+    """Every run of this project's walks that is recorded here, by subject, the oldest first."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    with open_db(config, workspace) as conn:
+        if conn is None:
+            return found
+        try:
+            rows = conn.execute(
+                "SELECT subject, walk_json FROM walks ORDER BY id"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return found  # A store from before walks were recorded.
+        for row in rows:
+            found.setdefault(row["subject"], []).append(json.loads(row["walk_json"]))
+        return found
+
+
 def latest_walkthrough_receipt(
     config: paths.HarnessPaths,
     workspace: Path,

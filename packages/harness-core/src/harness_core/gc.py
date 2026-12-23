@@ -29,6 +29,7 @@ from harness_core import (
     parity,
     paths,
     radar,
+    receipts,
     telemetry,
     watchdog,
 )
@@ -1048,6 +1049,7 @@ def run_gc(
         "rule_bloat": rule_bloat,
         "worktrees_and_branches": wt_branch_report,
         "cleaned": cleaned,
+        "published_walks": len(receipts.walks(config, ws)),
     }
 
 
@@ -1157,6 +1159,10 @@ def format_gc_text(report: dict[str, Any]) -> str:
                     f" {how if b['command'] else b['why']}"
                 )
         lines.extend(cleanup_details(wb))
+    if walks := report.get("published_walks"):
+        lines.append(
+            f"  Walks at Colophon: {walks} published from here. Which old ones may go: harness ui publish --due"
+        )
     if report["cleaned"]:
         lines.append("  Cleaned:")
         for c in report["cleaned"]:

@@ -38,12 +38,14 @@ from harness_core import (
     leak,
     paths,
     receipts,
+    walk_due,
     workspace_policy,
 )
 from harness_core.errors import HarnessError, render
 from harness_core.leak import media
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.scan import regular_reader
+from harness_core.walk_due import day, number
 from harness_core.walk_folder import (
     MIB,
     ONE_LINE,
@@ -152,7 +154,7 @@ class Service:
     def __init__(self, config: paths.HarnessPaths) -> None:
         self._origin = colophon_tickets.service_address()
         self.key = _key(config)
-        self.workspace = ""
+        self.workspace, self.date = "", ""
         self._over = threading.Event()
 
     def pause(self, seconds: float) -> None:
@@ -209,6 +211,7 @@ class Service:
                 return {}
             if answer.status != 200:
                 raise Stop(f"Colophon answers {answer.status} to {path}.")
+            self.date = answer.getheader("Date", "")
             return json.loads(answer.read())
 
         return self.get(f"{self._origin}/api/v1/{path}", read, self.key)
@@ -349,15 +352,6 @@ class Service:
         )
 
 
-def _day(moment: str) -> str:
-    return datetime.fromisoformat(moment).astimezone().strftime("%m/%d/%Y %H:%M %Z")
-
-
-def _number(site: Mapping[str, Any], version: str) -> int:
-    ids = [one["id"] for one in reversed(site["versions"])]
-    return ids.index(version) + 1
-
-
 @contextmanager
 def _ended_like_ctrl_c() -> Generator[None]:
     """Let whatever else ends a run stop it as Ctrl-C does: the upload ends and the private copy goes, once."""
@@ -381,11 +375,52 @@ def _ended_like_ctrl_c() -> Generator[None]:
             signal.signal(one, was)
 
 
+# A full disk, a file that went away, or an answer of Colophon in a form that is new to us, beside our own.
+_FAULTS: Final = (
+    *(Stop, HarnessError, KeyboardInterrupt),
+    *(OSError, sqlite3.Error, LookupError, TypeError, ValueError),
+)
+
+
+def _reason(error: BaseException) -> tuple[str, ...]:
+    """What ended a run, in words for a person."""
+    if isinstance(error, Stop):
+        return error.lines
+    if isinstance(error, KeyboardInterrupt):
+        return ("It was stopped.",)
+    if isinstance(error, HarnessError):
+        busy = error.code == "state_lock_busy"
+        return ("Another run of this walk is going on." if busy else render(error),)
+    return (f"Something here or at Colophon is not as expected: {render(error)}",)
+
+
+def due(
+    config: paths.HarnessPaths, workspace: Path, say: Callable[[str], None] = print
+) -> dict[str, Any]:
+    """Name every version and recording of this project's walks that may go at Colophon. Only reads."""
+    result: dict[str, Any] = {"state": "not_looked", "due": []}
+    try:
+        if runs := receipts.walks(config, workspace):
+            service = Service(config)
+            service.workspace = service.json("whoami")["tenant"]["id"]
+            result["due"] = walk_due.look(service, runs)
+        else:
+            say("No walk was published from this project on this machine.")
+        result["state"] = "looked"
+        for line in walk_due.lines(result["due"]):
+            say(line)
+    except _FAULTS as error:
+        result["lines"] = _reason(error)
+        for line in result["lines"]:
+            say(f"NOT LOOKED. {line}")
+    return result
+
+
 def publish(call: Call) -> dict[str, Any]:
     """Check, send, read back, try the door. The same call goes on wherever an earlier one was cut off."""
     subject, lines = call.subject, list[str]()
-    result = {"state": "not_sent", "subject": subject, "deletable": [], "lines": lines}
-    result |= {"open_alone": []}
+    result: dict[str, Any] = {"state": "not_sent", "subject": subject, "lines": lines}
+    result |= {"deletable": [], "open_alone": []}
 
     def say(line: str) -> None:
         lines.append(line)
@@ -393,6 +428,7 @@ def publish(call: Call) -> dict[str, Any]:
 
     said: tuple[str, ...] = ()
     last: dict[str, Any] | None = None
+    service: Service | None = None
     try:
         last = receipts.latest_walk(call.config, call.workspace, subject)
         if wrong := _wrong_words(call):
@@ -410,19 +446,22 @@ def publish(call: Call) -> dict[str, Any]:
                         call.workspace
                     ),
                 )
-                _run(call, walk, last, result, say)
+                service = _run(call, walk, last, result, say)
             finally:
                 fs.owned_tree(area, root=base)
-    except Stop as stop:
-        said = stop.lines
-    except HarnessError as error:
-        busy = error.code == "state_lock_busy"
-        said = ("Another run of this walk is going on." if busy else render(error),)
-    except KeyboardInterrupt:
-        said = ("It was stopped.",)
-    except (OSError, sqlite3.Error, LookupError, TypeError, ValueError) as error:
-        # A full disk, a file that went away, or an answer of Colophon in a form that is new to us.
-        said = (f"Something here or at Colophon is not as expected: {render(error)}",)
+    except _FAULTS as error:
+        said = _reason(error)
+    if service and result["state"] == "proven":
+        # The walk is proven by now, and no fault from here on changes that.
+        try:
+            runs = receipts.walks(call.config, call.workspace)[subject]
+            found = walk_due.look(service, {subject: runs})
+            if found[0]["versions"] or found[0]["recordings"]:
+                result["due"] = found
+                for line in walk_due.lines(found):
+                    say(line)
+        except _FAULTS:
+            say("Older versions were not looked at. Later: harness ui publish --due")
     if said:
         sent = result["state"] == "not_finished"
         for line in said[:20]:
@@ -598,7 +637,7 @@ def _run(
     last: Mapping[str, Any] | None,
     result: dict[str, Any],
     say: Callable[[str], None],
-) -> None:
+) -> Service:
     rules = _screen(call, walk, say)
     service = Service(call.config)
     place = service.json("whoami")["tenant"]
@@ -608,6 +647,7 @@ def _run(
     recordings = Recordings(
         *(service, call.subject, access, walk, rules),
         in_bucket=workspace_policy.recordings_in_bucket(call.workspace),
+        wait=call.say,
     )
     pages = {
         name: file for name, file in walk.files.items() if name not in recordings.sent
@@ -643,7 +683,7 @@ def _run(
         )
     counts = [len(now.added), len(now.changed), len(now.removed)]
     old = (
-        f" against version {_number(site, now.version)}" if site and now.version else ""
+        f" against version {number(site, now.version)}" if site and now.version else ""
     )
     say("Changes{}: {} added, {} changed, {} removed".format(old, *counts))
     # Of a walk that is new here, every file is an added one. That needs no list.
@@ -653,7 +693,7 @@ def _run(
     if call.check:
         result["state"] = "checked"
         say("Nothing was sent. This was only the check.")
-        return
+        return service
 
     record: dict[str, Any] = {"state": "sending", "workspace": place["id"]}
     record |= {"files": pages, "site_id": site["id"] if site else ""}
@@ -709,8 +749,8 @@ def _run(
         if lost := [*now.added, *now.changed, *now.removed]:
             raise Stop("Not the same as here: " + ", ".join(lost[:20]))
     result["state"] = "not_finished"
-    number = _number(site, now.version)
-    say(f"{done}: version {number}, {_day(site['versions'][-number]['created_at'])}.")
+    sent_as = number(site, now.version)
+    say(f"{done}: version {sent_as}, {day(site['versions'][-sent_as]['created_at'])}.")
     say(
         f"Read back: {len(walk.files)} of {len(walk.files)} files are there, unchanged."
     )
@@ -729,7 +769,7 @@ def _run(
     told = [link]
     if ended:
         told.append(
-            f"May be deleted here: nothing, the address ends {_day(min(ended))}."
+            f"May be deleted here: nothing, the address ends {day(min(ended))}."
         )
     else:
         told.append(f"May be deleted here: {len(free)} of {len(walk.files)} files")
@@ -738,16 +778,17 @@ def _run(
         f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}"
     )
     # Kept before it is said. The list of files is not kept: it is true now, and not when it is read again.
-    proven = f"Proven on {_day(datetime.now().astimezone().isoformat())}."
+    proven = f"Proven on {day(datetime.now().astimezone().isoformat())}."
     again = "The same command compares all files anew and lists what may be deleted here now."
     lines = [*result["lines"], link, f"{proven} {again}"]
-    record |= {"state": "proven", "link": site["url"], "version": number}
+    record |= {"state": "proven", "link": site["url"], "version": sent_as}
     record |= {"version_id": now.version, "lines": lines}
     save(record, row=row)
     for line in told:
         say(line)
     result |= {"deletable": free}
     result |= {name: record[name] for name in ("state", "link", "version")}
+    return service
 
 
 def _stop_if_held(site: Mapping[str, Any], is_changed: bool = False) -> None:
@@ -755,7 +796,7 @@ def _stop_if_held(site: Mapping[str, Any], is_changed: bool = False) -> None:
     versions = site["versions"]
     status = versions[0]["status"] if versions else ""
     live = site["live_version_id"]
-    lives = f"Live is {f'version {_number(site, live)}' if live else 'nothing'}."
+    lives = f"Live is {f'version {number(site, live)}' if live else 'nothing'}."
     if status in ("held", "draft"):
         raise Stop(
             f"Colophon holds version {len(versions)} back ({status}). {lives} Somebody has to let it through "

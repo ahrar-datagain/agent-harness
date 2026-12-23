@@ -3667,9 +3667,16 @@ def run_ui(argv: Sequence[str]) -> int:
         allow_abbrev=False,
         help="Put a finished walk on Colophon, read every file back and say which may be deleted here.",
     )
-    pub_p.add_argument("folder", type=Path, help="The walk: an index.html and files.")
     pub_p.add_argument(
-        "--subject", required=True, help="Its address for good, without a date."
+        "folder", type=Path, nargs="?", help="The walk: an index.html and files."
+    )
+    pub_p.add_argument(
+        "--subject", default="", help="Its address for good, without a date."
+    )
+    pub_p.add_argument(
+        "--due",
+        action="store_true",
+        help="Alone: name what is older than 14 days and has a newer walk, of every subject. Only reads.",
     )
     pub_p.add_argument(
         "--check", action="store_true", help="Show what would go out. Send nothing."
@@ -3805,6 +3812,14 @@ def run_ui(argv: Sequence[str]) -> int:
 
     opts = cli.parse_args(list(argv))
     if opts.action == "publish":
+        given = [opts.folder, opts.subject, opts.check, opts.everyone]
+        given += [opts.pictures_show_data_of, opts.every_picture_looked_at_by]
+        if opts.due and any(given):
+            pub_p.error(
+                "--due stands alone. It looks at every subject of this project."
+            )
+        if not opts.due and not (opts.folder and opts.subject):
+            pub_p.error("a walk needs FOLDER and --subject NAME")
         # The key of a walk comes from the vault. One of the shell's could belong to another workspace.
         os.environ.pop("COLOPHON_TOKEN", None)
     config = paths.resolve()
@@ -4052,12 +4067,18 @@ def run_ui(argv: Sequence[str]) -> int:
         return 0 if opts.verdict == "pass" else 3
 
     if action == "publish":
+        say = list[str]().append if as_json else partial(print, flush=True)
+        if opts.due:
+            looked = walks.due(config, ws, say)
+            if as_json:
+                print(json.dumps(looked, indent=2))
+            return 0 if looked["state"] == "looked" else 3
         sent = walks.publish(
             walks.Call(
                 *(config, ws, opts.folder, opts.subject, opts.check, opts.everyone),
                 whose=opts.pictures_show_data_of,
                 who=opts.every_picture_looked_at_by,
-                say=list[str]().append if as_json else partial(print, flush=True),
+                say=say,
             )
         )
         if as_json:

@@ -96,8 +96,15 @@ After `kill -9` nobody can say it, but the numbers are in the record.
 next run makes a new version and shows its recordings as changed. The earlier versions still show the recordings they
 were published with, wherever these are.
 
+**On the page.** Give each recording a still picture (`<video poster="pictures/x.png" …>`) and a sentence below it: "If
+this video does not play, reload the page. If it still does not, a newer walkthrough has replaced it." On a private page
+the sign-in of a reader lasts one hour. A recording that still has to load after that stops until the page is loaded
+again. A page that anyone with the link can open has no such limit.
+
 **Know this before you use it:**
 
+- Colophon answers slowly for a bucket, and the command says so while it waits. In the first real run, 44 MB took
+  80 seconds to send and about 40 to read back.
 - Each recording takes one of the workspace's sites (1,000 on our plan), a changed recording another one.
 - Page and recordings are several sites, so each can be opened wider or closed on its own. The command checks this in
   every run, not in between.
@@ -106,6 +113,36 @@ were published with, wherever these are.
 - Colophon cannot delete in the bucket. Without its site nobody can open the file through Colophon any more, but it
   stays in the bucket until its owner removes it there.
 - If the owner presses **Disconnect here**, no recording plays any more, and connecting again does not bring them back.
+
+## Which old walks may go
+
+```sh
+harness ui publish --due
+```
+
+It looks at every subject that this project published from this machine, and names what is due at Colophon: versions and
+recordings in the bucket, each with its ID. It only reads. A finished run says the same for its own subject. Ask again
+later all the same: when a new walk goes out, the one before it is often not 14 days old yet. `harness gc` reminds you.
+
+**A version is due** when all of this is true:
+
+- Colophon published it more than 14 days ago, by Colophon's own clock.
+- It is older than the live version. So neither the live version nor one after it is ever due, also after a rollback.
+- The live version is one that was proven from here.
+
+**A recording is due** when only versions that are due, or deleted already, ever showed it. Colophon lists the files of the
+live version only, so this comes from the record on this machine. If a version stays that the record does not know, no
+recording is named, and the command says why.
+
+**The same subject is the same site at Colophon**, by its ID. No name is compared. So this is never named, and a person
+has to delete it: a page that was published by hand, a subject that got another name, a walk that was published from
+another project or machine. The walk of the team and the one of the stakeholders are two subjects. A newer one of the
+team makes none of the stakeholders due.
+
+A correction counts as a newer walk. The version with the mistake is due after 14 days too.
+
+**Deleting is for good.** Whoever removed the local files after a proven run has no other copy. Colophon has no command yet
+that deletes a single version, or a recording in the bucket.
 
 ## What it checks
 

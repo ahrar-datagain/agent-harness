@@ -28,7 +28,8 @@ import time
 import uuid
 import zlib
 from collections.abc import Callable, Generator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -43,6 +44,7 @@ from harness_core import (
     gc,
     paths,
     receipts,
+    walk_due,
     walk_folder,
     walks,
 )
@@ -160,6 +162,10 @@ class Colophon(http.server.ThreadingHTTPServer):
             {"id": "c1", "name": "Media", "yours": True, "uploading": True}
         ]
         self.adding: dict[str, Any] = {}
+        self.later = timedelta()  # How far its clock is ahead of this machine's.
+
+    def now(self) -> datetime:
+        return datetime.now(UTC) + self.later
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if not isinstance(sys.exception(), ConnectionError):  # Its caller was killed.
@@ -187,7 +193,7 @@ class Colophon(http.server.ThreadingHTTPServer):
         made = {
             "id": version,
             "status": self.status,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": self.now().isoformat(),
         }
         site["versions"].insert(0, made)
         if self.status == "active":
@@ -202,6 +208,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         pass
+
+    def date_time_string(self, timestamp: float | None = None) -> str:
+        return format_datetime(self.server.now(), usegmt=True)
 
     def reply(self, status: int, body: bytes, **headers: str) -> None:
         self.send_response(status)
@@ -281,6 +290,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     **{"version_id": site["live_version_id"], "size": len(body)},
                     **{"sha256": hashlib.sha256(body).hexdigest(), "state": "live"},
                     **{"slug": site["slug"], "url": site["url"] + path},
+                    **{"created_at": colophon.now().isoformat()},
                 },
             }
         colophon.at("after a recording is stored")
@@ -447,7 +457,10 @@ def keep(secret: bytes) -> None:
 
 @pytest.fixture
 def here(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    no_state_of_this_machine: None,  # Below, a key and a list of names go into the home folder.
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
 ) -> Generator[Here]:
     colophon = Colophon()
     threading.Thread(target=colophon.serve_forever, daemon=True).start()
@@ -583,15 +596,24 @@ def _stopped(
 
     here.colophon.at = act
     command = [sys.executable, "-m", "harness_cli", *here.command(*given)]
-    started.append(
-        subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
+    # As in a terminal. A script that starts the tests with `&` leaves these two ignored, and a child inherits that.
+    keys = {
+        one: signal.signal(one, signal.default_int_handler)
+        for one in (signal.SIGINT, signal.SIGQUIT)
+    }
+    try:
+        started.append(
+            subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                start_new_session=True,
+            )
         )
-    )
+    finally:
+        for one, was in keys.items():
+            signal.signal(one, was)
     ready.set()
     said = started[0].communicate(timeout=60)[0]
     here.colophon.at = lambda now: None
@@ -2227,3 +2249,317 @@ def test_a_wrong_setting_stops_with_its_name(here: Here) -> None:
         policy.write_text(f"[walks]\n{text}\n")
         code, said = here.run()
         assert code != 0 and says in said and not here.colophon.calls
+
+
+def test_a_slow_answer_of_the_storage_is_waited_for_and_said(
+    there: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run: Callable[..., Any] = subprocess.run
+    waited: dict[str, float] = {}
+
+    def look(args: list[str], **more: Any) -> Any:
+        if "storage" in args:
+            waited[args[args.index("storage") + 1]] = more["timeout"]
+        return run(args, **more)
+
+    monkeypatch.setattr(subprocess, "run", look)
+    code, said = there.run()
+    assert code == 0 and waited["list"] >= 300 and waited["add"] >= 300, waited
+    asked = said.index("Asking Colophon for your bucket. It is slow to answer")
+    assert asked < said.index("Sending walk.mp4, 0.0 MB, into your bucket.")
+    # It is about this moment, so whoever looks later doesn't read it.
+    assert "Asking" not in _status(there) and "Sending" not in _status(there)
+
+
+# What is due ---------------------------------------------------------------------------------------------
+
+
+def _due(here: Here, *more: str) -> tuple[int, str]:
+    code = harness_cli.main(
+        ["ui", "publish", "--due", "--workspace", str(here.workspace), *more]
+    )
+    said = here.capfd.readouterr()
+    return code, said.out + said.err
+
+
+def _named(here: Here) -> dict[str, tuple[list[int], list[str]]]:
+    """The versions and recordings that are called due, by subject."""
+    code, said = _due(here, "--json")
+    answer = json.loads(said)
+    assert code == 0 and answer["state"] == "looked"
+    for one in answer["due"]:
+        ids = [
+            v["id"] for v in reversed(here.colophon.sites[one["subject"]]["versions"])
+        ]
+        assert [ids.index(v["id"]) + 1 for v in one["versions"]] == [
+            v["number"] for v in one["versions"]
+        ]
+        assert all(r["id"] in here.colophon.bucket for r in one["recordings"])
+    return {
+        one["subject"]: (
+            [version["number"] for version in one["versions"]],
+            [recording["name"] for recording in one["recordings"]],
+        )
+        for one in answer["due"]
+    }
+
+
+def _walk(here: Here, day: float, text: str, *more: str, **how: str) -> str:
+    """Publish the walk again on this day, changed. Returns what was said."""
+    here.colophon.later = timedelta(days=day)
+    (here.folder / "walk.css").write_text(f"p{{content:'{text}'}}")
+    code, said = here.run(*more, **how)
+    assert code == 0, said
+    return said
+
+
+def test_a_version_is_due_after_14_days_if_a_newer_walk_is_live(here: Here) -> None:
+    _walk(here, 0, "one")
+    here.colophon.later = timedelta(days=400)
+    assert _named(here) == {"walk-garden": ([], [])}  # The newest is never due.
+    _walk(here, 10, "two")
+    here.colophon.later = timedelta(days=13.99)
+    assert _named(here) == {"walk-garden": ([], [])}
+    assert _due(here) == (0, "walk-garden: nothing is due.\n")
+    here.colophon.later = timedelta(days=14.01)
+    assert _named(here) == {"walk-garden": ([1], [])}
+    _walk(here, 20, "three")
+    here.colophon.later = timedelta(days=24.01)
+    before, sent = dict(here.colophon.sites), len(here.colophon.ran)
+    code, said = _due(here)
+    first, second = reversed(here.colophon.sites["walk-garden"]["versions"][1:])
+    assert code == 0 and "due at Colophon. Live is version 3." in said
+    assert said.index(f"version 1, {_on_day(first)}, {first['id']}") < said.index(
+        f"version 2, {_on_day(second)}, {second['id']}"
+    )
+    assert "Nothing was deleted." in said
+    assert here.colophon.sites == before and len(here.colophon.ran) == sent
+
+
+def _on_day(version: dict[str, str]) -> str:
+    at = datetime.fromisoformat(version["created_at"]).astimezone()
+    return at.strftime("%m/%d/%Y") + at.strftime(" %H:%M %Z")
+
+
+def test_after_a_rollback_nothing_newer_than_the_live_version_is_due(
+    here: Here,
+) -> None:
+    for number in range(4):
+        _walk(here, number, str(number))
+    site = here.colophon.sites["walk-garden"]
+    site["live_version_id"] = site["versions"][1]["id"]  # Version 3 of 4.
+    here.colophon.later = timedelta(days=40)
+    assert _named(here) == {"walk-garden": ([1, 2], [])}
+
+
+def test_nothing_is_due_beside_a_live_version_that_was_not_proven_here(
+    here: Here,
+) -> None:
+    _walk(here, 0, "one")
+    here.colophon.later = timedelta(days=20)
+    here.colophon.store("walk-garden", "x", "private", {"index.html": PAGE.encode()})
+    here.colophon.later = timedelta(days=40)
+    code, said = _due(here)
+    assert code == 0 and "walk-garden: The live version is not one that was" in said
+    assert "Nothing was deleted" not in said and "version 1" not in said
+
+
+def test_the_same_subject_is_the_same_site_and_never_the_same_name(here: Here) -> None:
+    _walk(here, 0, "one")
+    _walk(here, 1, "two")
+    # Somebody else made the address anew. Our old one is gone, and theirs is none of ours.
+    del here.colophon.sites["walk-garden"]
+    for _ in range(2):
+        here.colophon.store(
+            "walk-garden", "x", "private", {"index.html": PAGE.encode()}
+        )
+    here.colophon.later = timedelta(days=40)
+    code, said = _due(here)
+    assert code == 0 and said == (
+        "walk-garden: Its page is not in this workspace at Colophon.\n"
+    )
+
+
+def test_a_newer_walk_of_the_team_makes_none_of_the_stakeholders_due(
+    here: Here,
+) -> None:
+    _walk(here, 0, "one", *OPEN, subject="walk-for-all")
+    _walk(here, 0, "one")
+    _walk(here, 1, "two")
+    here.colophon.later = timedelta(days=40)
+    assert _named(here) == {"walk-for-all": ([], []), "walk-garden": ([1], [])}
+
+
+def test_a_recording_is_due_when_no_version_that_stays_shows_it(there: Here) -> None:
+    _walk(there, 0, "one")
+    first = _recordings(there)
+    (there.folder / "walk.mp4").write_bytes(MP4 + b"new")
+    _walk(there, 10, "two")
+    second = _recordings(there)
+    there.colophon.later = timedelta(days=13)
+    assert _named(there) == {"walk-garden": ([], [])}
+    there.colophon.later = timedelta(days=15)
+    code, said = _due(there)
+    assert code == 0 and "recording walk.mp4, " in said
+    assert first["walk.mp4"]["id"] in said and second["walk.mp4"]["id"] not in said
+    assert first["walk.webm"]["id"] not in said  # Version 2 shows the same one.
+    # Version 3 shows the first one again. It is the same recording, so it stays.
+    (there.folder / "walk.mp4").write_bytes(MP4)
+    _walk(there, 16, "three")
+    assert _recordings(there)["walk.mp4"] == first["walk.mp4"]
+    there.colophon.later = timedelta(days=17)
+    assert _named(there) == {"walk-garden": ([1], [])}
+    there.colophon.later = timedelta(days=25)
+    assert _named(there) == {"walk-garden": ([1, 2], ["walk.mp4"])}
+    # What somebody deleted already is not named again.
+    del there.colophon.bucket[second["walk.mp4"]["id"]]
+    del there.colophon.sites["walk-garden"]["versions"][1:]
+    assert _named(there) == {"walk-garden": ([], [])}
+
+
+def test_a_recording_that_a_younger_version_still_shows_is_not_due(there: Here) -> None:
+    _walk(there, 0, "one")
+    old = _recordings(there)["walk.mp4"]["id"]
+    _walk(there, 10, "two")  # The same recording, now 10 days old.
+    (there.folder / "walk.mp4").write_bytes(MP4 + b"new")
+    _walk(there, 16, "three")
+    there.colophon.later = timedelta(days=17)
+    # Version 2 stays for another week, and whoever opens it plays the old recording.
+    assert _named(there) == {"walk-garden": ([1], [])}
+    there.colophon.later = timedelta(days=25)
+    code, said = _due(there)
+    assert code == 0 and "  version 2, " in said and f"{old}" in said
+
+
+def test_a_recording_that_never_got_a_page_is_due_too_but_not_the_newest_run(
+    there: Here,
+) -> None:
+    _walk(there, 0, "one")
+    (there.folder / "walk.mp4").write_bytes(MP4 + b"lost")
+    there.colophon.answer = {"exit": 1, "err": "error: no", "refused": True}
+    assert there.run()[0] == 3
+    there.colophon.answer = {}
+    lost = _recordings(there)["walk.mp4"]["id"]
+    there.colophon.later = timedelta(days=30)
+    # The newest run may be going on right now, and its page may come any moment.
+    assert _named(there) == {"walk-garden": ([], [])}
+    (there.folder / "walk.mp4").write_bytes(MP4)
+    said = _walk(there, 31, "two")
+    assert lost in said
+    assert _named(there) == {"walk-garden": ([1], ["walk.mp4"])}
+
+
+def test_no_recording_is_due_while_a_version_that_stays_is_unknown_here(
+    there: Here,
+) -> None:
+    _walk(there, 0, "one")
+    (there.folder / "walk.mp4").write_bytes(MP4 + b"new")
+    _walk(there, 20, "two")
+    site = there.colophon.sites["walk-garden"]
+    live = site["live_version_id"]
+    there.colophon.later = timedelta(days=21)
+    there.colophon.store("walk-garden", "x", "private", {"index.html": PAGE.encode()})
+    site["live_version_id"] = live  # Sent from elsewhere, and put back since.
+    code, said = _due(there)
+    assert code == 0 and "  version 1, " in said and "  recording" not in said
+    assert "  What version 3 shows is not recorded here, so no recording is" in said
+
+
+def test_the_stored_files_are_read_once_for_all_subjects(there: Here) -> None:
+    subjects = ("walk-one", "walk-two", "walk-three")
+    for subject in subjects:
+        (there.folder / "walk.mp4").write_bytes(MP4)
+        _walk(there, 0, "one", subject=subject)
+        (there.folder / "walk.mp4").write_bytes(MP4 + b"new")
+        _walk(there, 1, "two", subject=subject)
+    there.colophon.later = timedelta(days=40)
+    before = len(there.colophon.calls)
+    assert _named(there) == {one: ([1], ["walk.mp4"]) for one in subjects}
+    asked = [path for _, path, _ in there.colophon.calls[before:]]
+    # One file a page here, and the oldest is one of those that were asked for.
+    pages = [path for path in asked if "/storage/files?" in path]
+    assert len(pages) == len(set(pages)) == len(there.colophon.bucket)
+    assert len(asked) == 1 + len(subjects) + len(pages)
+
+
+def test_a_finished_run_says_what_is_due_and_no_fault_there_undoes_it(
+    here: Here, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "due" not in _walk(here, 0, "one")
+    assert "due" not in _walk(here, 1, "two")
+    said = _walk(here, 20, "three")
+    assert "walk-garden: due at Colophon. Live is version 3.\n  version 1, " in said
+    assert "  version 2, " in said and said.index("May be deleted here") < said.index(
+        "due at Colophon"
+    )
+    for fault in (
+        walk_folder.Stop("x"),
+        KeyboardInterrupt(),
+        OSError(5, "x"),
+        KeyError("x"),
+    ):
+
+        def fail(*args: object, fault: BaseException = fault) -> None:
+            raise fault
+
+        monkeypatch.setattr(walk_due, "look", fail)
+        code, said = here.run()
+        assert code == 0 and "May be deleted here: 6 of 6" in said, said
+        assert "Older versions were not looked at. Later: harness ui publish" in said
+        assert "NOT " not in said
+
+
+def test_what_is_due_needs_a_walk_a_key_and_an_answer(here: Here) -> None:
+    assert _due(here) == (
+        0,
+        "No walk was published from this project on this machine.\n",
+    )
+    assert not here.colophon.calls
+    _walk(here, 0, "one")
+    here.colophon.replies["whoami"] = (500, b"")
+    code, said = _due(here)
+    assert code == 3 and "NOT LOOKED. Colophon does not answer." in said
+    here.colophon.replies = {"whoami": (200, b'{"tenant":{"id":"w2"}}')}
+    code, said = _due(here)
+    assert code == 0 and "Its page is not in this workspace at Colophon." in said
+    here.colophon.replies = {}
+    creds.delete(paths.resolve(), walks.KEY)
+    code, said = _due(here)
+    assert code == 3 and "NOT LOOKED. There is no key" in said
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        ["--due", "--subject", "walk-garden"],
+        ["--due", "--check"],
+        ["--due", "FOLDER"],
+        ["--due", *OPEN],
+        ["--subject", "walk-garden"],
+        ["FOLDER"],
+        [],
+    ],
+)
+def test_due_stands_alone_and_a_walk_needs_its_folder_and_subject(
+    here: Here, more: list[str]
+) -> None:
+    given = [str(here.folder) if one == "FOLDER" else one for one in more]
+    at = ["--workspace", str(here.workspace)]
+    code = harness_cli.main(["ui", "publish", *at, *given])
+    said = here.capfd.readouterr().err
+    assert code == 2 and not here.colophon.calls
+    assert ("--due stands alone" if "--due" in more else "a walk needs FOLDER") in said
+
+
+def test_gc_points_to_the_old_walks_of_a_project_that_has_some(here: Here) -> None:
+    def look() -> str:
+        config, shm = paths.resolve(), here.workspace.parent
+        return gc.format_gc_text(gc.run_gc(config, here.workspace, shm_root=shm))
+
+    assert "Walks at Colophon" not in look()
+    _walk(here, 0, "one")
+    _walk(here, 1, "two")
+    before = len(here.colophon.calls)
+    assert "  Walks at Colophon: 1 published from here. Which old ones may" in look()
+    assert "harness ui publish --due" in look()
+    assert len(here.colophon.calls) == before

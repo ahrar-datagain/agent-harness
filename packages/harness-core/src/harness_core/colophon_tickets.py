@@ -1168,11 +1168,12 @@ def publish_folder(
 
 
 def storage(
-    args: Sequence[str], workspace: str, *, timeout: int = 60
+    args: Sequence[str], workspace: str, *, timeout: int = 300
 ) -> subprocess.CompletedProcess[str]:
     """One `colophon storage` command as the person who is signed in, held to one workspace.
 
-    A connected bucket belongs to a person, so the program refuses a key for it.
+    A connected bucket belongs to a person, so the program refuses a key for it. The list of connections
+    alone was seen to take over 45 seconds.
     """
     env = {
         name: value for name, value in os.environ.items() if name != "COLOPHON_TOKEN"
