@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -38,6 +38,7 @@ class Member:
     needs: str = ""
     blocked: bool = False
     adds_nothing: bool = False
+    clash: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,11 +47,16 @@ class Candidate:
     lines: dict[str, str]
     base: dict[str, str]
     members: list[Member]
+    # Superseded commits still delimit the work of writers who branched
+    # before an amendment. These IDs do not keep Git objects or refs alive.
+    previous: dict[str, dict[str, str]] = field(
+        default_factory=dict[str, dict[str, str]]
+    )
 
     def tips(self, *, release: bool = False) -> dict[str, str]:
         result = self.base.copy()
         for member in self.members:
-            if not (release and (member.hold or member.needs)):
+            if not (release and (member.hold or member.needs or member.blocked)):
                 for key, source in member.sources.items():
                     result[key] = source.release if release else source.testing
         return result
@@ -85,6 +91,7 @@ def _decode(data: Row) -> Candidate:
             and sources.keys() <= data["base"].keys()
             and type(member.rechain) is bool
             and type(member.needs) is str
+            and type(member.clash) is str
             and type(member.blocked) is bool
             and type(member.adds_nothing) is bool
             and bool(member.hold.strip()) == bool(member.held_by.strip())
@@ -114,6 +121,13 @@ def _decode(data: Row) -> Candidate:
         raise ValueError
     for value in candidate.base.values():
         oid(value)
+    for repo, entries in candidate.previous.items():
+        if not repo:
+            raise ValueError
+        for commit, unit in entries.items():
+            oid(commit)
+            if not unit.strip():
+                raise ValueError
     return candidate
 
 
@@ -152,7 +166,7 @@ class Store:
         try:
             raw = str(row[0])
             data: Row = json.loads(raw)
-            if type(data["version"]) is not int or data["version"] not in (1, 2):
+            if type(data["version"]) is not int or data["version"] not in (1, 2, 3):
                 raise HarnessError("candidate_version_unknown")
             # An interrupted first write by v1 may have only a pending generation.
             if data["current"] is None:
@@ -164,7 +178,7 @@ class Store:
             raise HarnessError("candidate_corrupt") from None
 
     def save(self, expected: str, current: Candidate) -> None:
-        value = json.dumps({"version": 2, "current": asdict(current)})
+        value = json.dumps({"version": 3, "current": asdict(current)})
         with work.open_db(self.config, self.workspace, write=True) as db:
             if expected:
                 changed = db.execute(
@@ -228,21 +242,24 @@ class Store:
                     data="".join(edits).encode("ascii"),
                 )
 
-    def swap(
-        self, expected: str, new: Candidate, pairs: dict[str, list[landings.Published]]
+    def publish(
+        self, expected: str, pairs: dict[str, list[landings.Published]]
     ) -> None:
+        """A confirmed publication counts even if building the next line fails."""
+        with self.writing():
+            if self.read()[0] != expected:
+                raise HarnessError("candidate_changed")
+            with radar.open_db(self.config, self.workspace, write=True) as db:
+                for key, entries in pairs.items():
+                    # harness: allow-loop-io one batch per repository, including all its units in order
+                    landings.publish(db, key, entries)
+
+    def swap(self, expected: str, new: Candidate) -> None:
         # The row alone selects the live generation. A killed writer can leave
         # only inactive refs which the next refresh prunes on either side of save.
         with self.writing():
             if self.read()[0] != expected:
                 raise HarnessError("candidate_changed")
             self.refs(new, "create")
-            # Record verified publications before retiring the only candidate
-            # that knows the source IDs. A retry of the same pairs is harmless.
-            if pairs:
-                with radar.open_db(self.config, self.workspace, write=True) as db:
-                    for key, entries in pairs.items():
-                        # harness: allow-loop-io one batch per repository, including all its units in order
-                        landings.publish(db, key, entries)
             self.save(expected, new)
             self.refs(new, "prune")

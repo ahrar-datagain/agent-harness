@@ -7,16 +7,20 @@ a test. Keep the existing review, leak, test and publication gates.
 
 ## For a writer
 
-Run `harness candidate status`. Start from the exact **Build on** commit for
-your repository. Status also lists the owners, review holds and reasons, the
-generation and a separate **Release** commit. A held unit stays in Build on.
+Run `harness candidate status`. Start a **new unit** from the exact **Build on**
+commit for your repository. For a fix to a unit already accepted, append it to
+that unit’s own branch. Rebasing it onto the latest Build on tip can bring
+later units into the earlier one. Status also lists the owners, review holds,
+reasons, generation and a separate **Release** commit. An ordinary review
+hold keeps the unit on Build on.
 
 Run `harness candidate preview tax --source HEAD` to try your committed tip.
 Uncommitted edits stay outside the preview. It uses disposable Git objects.
 The preview IDs can disappear immediately. Use status for a retained tip.
 A conflict names the files and the first place on the line where it occurs,
 including the published base. Resolve it on your branch, commit and retry.
-Rebase onto Build on when the line moves. Acceptance refuses merge commits. There is no conflict editor in the candidate record.
+Before first acceptance, rebase onto Build on if the line moves. Acceptance
+refuses merge commits. There is no conflict editor in the candidate record.
 
 ## For the lead
 
@@ -39,9 +43,12 @@ harness candidate withdraw mapping
   command with `--again` and `--expect GENERATION`. The replacement keeps the
   unit's place and its hold. A source may be a branch, ref or commit ID. A
   source that needs migration re-chaining requires `--rechain-migrations`.
-* Acceptance lists the commits taken in. Each belongs to the earliest unit in
-  the accepted order that supplies it, also after a fix round. If a change
-  arrives on the published line under a different ID, status says when the
+* Acceptance lists the commits taken in. It starts after the last commit that
+  belongs to another earlier unit, even if a later amendment replaced it. The
+  record remembers those IDs without keeping old Git objects alive. A fix that
+  takes the first part of a later branch names the previous owner. Taking the
+  entire later unit is refused with a rebase command and a withdrawal option.
+  If a change arrives on the published line under a different ID, status says when the
   member adds nothing. Withdraw it after checking the published result.
 * A hold keeps the unit on Build on and excludes it from Release. Units that
   cannot replay without it get a “needs” hold. Include retries them and keeps
@@ -71,11 +78,12 @@ unchanged IDs. A later change to the same file does not erase the mapping.
 It counts while Git still finds the release commit on the line. It grants no
 permission to remove branches, clean up a checkout or finish a local landing.
 
-If refresh conflicts, use the generation shown in the moved-base diagnostic
-with `accept ... --again --expect GENERATION` after correcting the source,
-or `withdraw UNIT --expect GENERATION`. A stale generation cannot overwrite a
-newer record. An unsuccessful edit leaves the previous membership in effect.
-Check status before relying on a hold.
+Refresh records published commits first, then rebuilds the remaining units.
+Where a unit now conflicts, it stays listed with the reason and is set aside
+on both lines. Other units can still go ahead. Fix the source and run
+`accept ... --again` with the current generation. A fresh hand-in of a
+withdrawn unit goes before its waiting dependants so they can be retried.
+A stale generation cannot overwrite a newer record.
 
 The canonical workspace work database owns one candidate row. Private refs
 under `refs/harness/candidates/` retain its objects. The writer creates the
@@ -129,7 +137,9 @@ required_checks = ["tests", "lint"]
 ```
 
 The list can add checks to GitHub's rules. It cannot remove a check or change
-the required application. A proposed branch cannot approve itself by changing
+the required application. When only the published settings name checks, the
+result lists them explicitly. Pull requests, signed commits and linear history
+are admission rules. They are listed as **not checked here**. A proposed branch cannot approve itself by changing
 its settings. If neither source names a check, the result stays unconfirmed.
 
 For each required name, the latest rows from all matching check suites must

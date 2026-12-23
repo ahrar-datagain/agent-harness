@@ -445,14 +445,16 @@ def test_writer_can_repair_a_refresh_conflict_without_editing_the_record(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     topic(repo, "one", "file", "mine")
-    first = accept(repo, capsys, "one")
+    accept(repo, capsys, "one")
     moved = topic(repo, "other", "file", "theirs")
     git(repo, "merge", "--ff-only", moved)
     git(repo, "update-ref", LINE, moved)
-    trouble = ask(repo, capsys, "refresh", ok=False)
-    assert trouble["code"] == "candidate_conflict"
+    trouble = ask(repo, capsys, "refresh")
+    assert trouble["members"][0]["blocked"]
+    assert "base " in trouble["members"][0]["hold"]
+    assert trouble["release"] == trouble["testing"] == trouble["base"]
     corrected = topic(repo, "one", "file", "both")
-    ready = accept(repo, capsys, "one", "--again", "--expect", first["generation"])
+    ready = accept(repo, capsys, "one", "--again", "--expect", trouble["generation"])
     assert ready["base"]["repo"] == moved
     assert ready["release"]["repo"] == corrected
 
@@ -524,7 +526,24 @@ def test_a_fix_brought_in_by_a_child_belongs_to_the_earlier_unit(
     fix = topic(repo, "a", "fix", "two", first)
     child = topic(repo, "b", "child", "three", fix)
     accept(repo, capsys, "b")
-    accept(repo, capsys, "a", "--again")
+    assert (
+        harness_cli.main(
+            [
+                "candidate",
+                "accept",
+                "a",
+                "--source",
+                "a",
+                "--owner",
+                "writer-a",
+                "--again",
+                "--workspace",
+                str(repo),
+            ]
+        )
+        == 0
+    )
+    assert f"{fix} · until now with b" in capsys.readouterr().out
     held = ask(repo, capsys, "hold", "a", "--reason", "review H")
     assert git(repo, "ls-tree", "--name-only", held["release"]["repo"]) == "child"
     a, b = held["members"]
@@ -857,3 +876,179 @@ def test_refresh_records_the_published_pairs_once_even_after_a_later_edit(
         == "changed after publication"
     )
     assert git(repo, "rev-list", "--count", "main.." + ready["release"]["repo"]) == "1"
+
+
+@pytest.mark.parametrize("parent", ["amended", "child", "withdrawn"])
+def test_a_new_source_starts_after_its_latest_accepted_ancestor(
+    repo: Path, capsys: pytest.CaptureFixture[str], parent: str
+) -> None:
+    topic(repo, "a", "a", "a")
+    git(repo, "switch", "a")
+    (repo / "debug").write_text("only on the old branch")
+    git(repo, "add", "--", "debug")
+    git(repo, "commit", "--amend", "--no-edit")
+    old = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "main")
+    accept(repo, capsys, "a")
+    anchor = old
+    if parent != "amended":
+        anchor = topic(repo, "b", "a" if parent == "withdrawn" else "b", "b", old)
+        accept(repo, capsys, "b")
+    if parent == "withdrawn":
+        ask(repo, capsys, "withdraw", "a")
+    else:
+        topic(repo, "a", "a", "a")
+        accept(repo, capsys, "a", "--again")
+    last = topic(repo, "c", "c", "c", anchor)
+    result = accept(repo, capsys, "c")
+    if parent == "child":
+        result = ask(repo, capsys, "hold", "b", "--reason", "review")
+    files = git(repo, "ls-tree", "--name-only", result["release"]["repo"]).splitlines()
+    assert files == (["c"] if parent == "withdrawn" else ["a", "c"])
+    source = result["members"][-1]["sources"]["repo"]
+    assert source["parent"] == anchor and source["commits"] == [last]
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_an_earlier_fix_cannot_take_a_later_unit(
+    repo: Path, capsys: pytest.CaptureFixture[str], independent: bool
+) -> None:
+    first = topic(repo, "a", "a", "a")
+    accept(repo, capsys, "a")
+    topic(repo, "b", "b", "b", "main" if independent else first)
+    before = accept(repo, capsys, "b")
+    tip = before["testing"]["repo"]
+    topic(repo, "a", "again", "fix", tip)
+    result = ask(
+        repo,
+        capsys,
+        "accept",
+        "a",
+        "--again",
+        "--owner",
+        "writer-a",
+        "--source",
+        "a",
+        ok=False,
+    )
+    assert (
+        "git rebase --onto" in result["message"] and "withdraw b" in result["message"]
+    )
+    assert ask(repo, capsys, "status") == before
+    assert (
+        git(repo, "show", ask(repo, capsys, "withdraw", "a")["release"]["repo"] + ":b")
+        == "b"
+    )
+
+
+def test_an_undo_needs_the_held_change_even_if_it_replays_cleanly(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = topic(repo, "a", "debug", "debug")
+    accept(repo, capsys, "a")
+    git(repo, "switch", "-qc", "b", first)
+    git(repo, "rm", "debug")
+    git(repo, "commit", "-qm", "undo")
+    git(repo, "switch", "main")
+    accept(repo, capsys, "b")
+    topic(repo, "d", "other", "d")
+    accept(repo, capsys, "d")
+    held = ask(repo, capsys, "hold", "a", "--reason", "review")
+    git(repo, "merge", "--ff-only", held["release"]["repo"])
+    git(repo, "update-ref", LINE, "main")
+    fresh = ask(repo, capsys, "refresh")
+    assert [m["unit"] for m in fresh["members"]] == ["a", "b"]
+    assert fresh["members"][1]["hold"] == "needs a"
+    restored = ask(repo, capsys, "include", "a")
+    assert git(repo, "ls-tree", "--name-only", restored["release"]["repo"]) == "other"
+
+
+def test_refresh_writes_pairs_first_and_parks_each_independent_clash(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import land, landings, radar
+
+    published = topic(repo, "p", "p", "p")
+    accept(repo, capsys, "p")
+    for name in ("a", "b", "clean"):
+        topic(repo, name, name, "source")
+        accept(repo, capsys, name)
+    git(repo, "merge", "--ff-only", published)
+    for name in ("a", "b"):
+        (repo / name).write_text("published")
+    git(repo, "add", "--", "a", "b")
+    git(repo, "commit", "-qm", "competing work")
+    git(repo, "update-ref", LINE, "main")
+    plan = land.plan
+
+    def watch(*args: Any, **kwargs: Any) -> land.Incoming:
+        with radar.open_db(paths.resolve(), repo) as db:
+            assert db is not None
+            assert landings.read(db, ["repo"])["repo"].became(published) == [published]
+        return plan(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(land, "plan", watch)
+        fresh = ask(repo, capsys, "refresh")
+    assert [m["blocked"] for m in fresh["members"]] == [True, True, False]
+    for m in fresh["members"][:2]:
+        assert "base " in m["hold"] and repr(m["unit"]) in m["hold"]
+    assert git(repo, "show", fresh["release"]["repo"] + ":clean") == "source"
+    topic(repo, "a", "a", "corrected")
+    updated = accept(repo, capsys, "a", "--again")
+    assert [m["blocked"] for m in updated["members"]] == [False, True, False]
+    assert "base " in ask(repo, capsys, "withdraw", "a")["members"][0]["hold"]
+
+
+def test_a_failed_git_parent_check_is_not_a_dependency(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import land
+
+    topic(repo, "a", "a", "a")
+    accept(repo, capsys, "a")
+    topic(repo, "b", "b", "b")
+    before = accept(repo, capsys, "b")
+
+    def no_answer(*args: object) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(land, "_contains", no_answer)
+        result = ask(repo, capsys, "withdraw", "a", ok=False)
+    assert result["code"] in ("invalid_base", "git_unreadable")
+    assert ask(repo, capsys, "status") == before
+
+
+def test_accepting_a_withdrawn_parent_retries_its_dependants(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = topic(repo, "a", "file", "first")
+    accept(repo, capsys, "a")
+    topic(repo, "b", "file", "second", first)
+    accept(repo, capsys, "b")
+    ask(repo, capsys, "withdraw", "a")
+    topic(repo, "a", "other", "fix", first)
+    result = accept(repo, capsys, "a")
+    assert [m["unit"] for m in result["members"]] == ["a", "b"]
+    assert git(repo, "show", result["release"]["repo"] + ":file") == "second"
+
+
+def test_a_continuation_does_not_replay_the_commit_already_in_another_branch(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    topic(repo, "prefix", "other", "independent")
+    accept(repo, capsys, "prefix")
+    original = topic(repo, "a", "common", "initial")
+    topic(repo, "b", "common", "updated by b", original)
+    accept(repo, capsys, "b")
+    added = topic(repo, "a", "own", "my addition", original)
+    after = accept(repo, capsys, "a")
+    assert after["members"][-1]["sources"]["repo"]["commits"] == [added]
+    assert git(repo, "show", after["release"]["repo"] + ":common") == "updated by b"

@@ -73,7 +73,7 @@ def _lookup(
         extra = approved(repo, base)
         stage = "the GitHub repository and branch rules"
         slug = github.repository(repo, line)
-        checks, limited = github.required(
+        checks, details = github.required(
             repo, slug, line, base, extra, rules, deadline
         )
     except (
@@ -96,7 +96,7 @@ def _lookup(
                         "candidate_github_timeout",
                         f"Timed out waiting for checks for {tip[:12]}.",
                     )
-                by_tip[tip] = dict(result, plan_limited=limited)
+                by_tip[tip] = dict(result, **details)
             except (
                 HarnessError,
                 OSError,

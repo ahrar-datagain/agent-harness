@@ -38,6 +38,15 @@ def _details(result: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     if result.get("plan_limited"):
         lines.append("  This repository's plan has no branch rules.")
+    if result.get("settings_only"):
+        names = ", ".join(job["name"] for job in result["jobs"])
+        lines.append(
+            f"  Only .harness.toml on the published line requires checks · {names}"
+        )
+    if result.get("not_checked"):
+        lines.append(
+            "  Branch rules not checked here · " + ", ".join(result["not_checked"])
+        )
     for job in result["jobs"]:
         if not job["runs"]:
             lines.append(f"  {job['name']} · missing")
@@ -100,6 +109,12 @@ def _render(result: dict[str, Any]) -> str:
         if result.get("accepted") == m["unit"]:
             for name, source in m["sources"].items():
                 lines.append(f"  {name} · " + " ".join(source["commits"]))
+        if m["blocked"]:
+            lines.append(
+                "  Set aside on both lines. Correct the source and accept it again."
+            )
+    for commit, owner in result.get("reassigned", {}).items():
+        lines.append(f"  {commit} · until now with {owner}")
     for label, group in checks.items():
         if label == "testing" and result["release"] == result["testing"]:
             continue

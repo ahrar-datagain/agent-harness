@@ -103,6 +103,13 @@ def _failure(
             )
             if rules:
                 reason += " The repository plan may also limit branch rules."
+    elif (
+        status == 422
+        and "/check-runs" in endpoint
+        and message.startswith("No commit found for SHA")
+    ):
+        tip = endpoint.split("/commits/")[1][:12]
+        code, reason = "not_pushed", f"{tip} is not on GitHub yet. Push it for a trial."
     else:
         code, reason = "unavailable", "GitHub is unavailable. Retry the check."
     return work.LocalRefusal(
@@ -232,10 +239,11 @@ def required(
     additional: list[str],
     rules: leak.Ruleset,
     deadline: float,
-) -> tuple[Rules, bool]:
+) -> tuple[Rules, Row]:
     branch = quote(line.removeprefix("refs/remotes/").partition("/")[2], safe="")
     checks: Rules = {}
     limited = False
+    admission: set[str] = set()
     try:
         pages = _list(
             json.loads(
@@ -259,6 +267,12 @@ def required(
             if kind == "required_status_checks":
                 for spec in _list(rule["parameters"]["required_status_checks"]):
                     _add(checks, spec["context"], spec.get("integration_id"))
+            elif kind in (
+                "pull_request",
+                "required_linear_history",
+                "required_signatures",
+            ):
+                admission.add(kind)
             elif kind not in ("creation", "update", "deletion", "non_fast_forward"):
                 raise work.LocalRefusal(
                     "candidate_rule_unsupported",
@@ -292,6 +306,7 @@ def required(
         raise work.LocalRefusal(
             "candidate_protection_unknown", "Cannot confirm classic branch protection."
         ) from None
+    settings_only = not checks
     for name in additional:
         _add(checks, name)
     if not checks:
@@ -300,7 +315,9 @@ def required(
             ("This repository's plan has no branch rules. " if limited else "")
             + 'Nobody says which checks are required. On the published line add [candidate] with required_checks = ["NAME"] to .harness.toml.',
         )
-    return checks, limited
+    return checks, dict(
+        plan_limited=limited, settings_only=settings_only, not_checked=sorted(admission)
+    )
 
 
 def read(

@@ -335,7 +335,7 @@ RECORDED = {
         ),
     ],
 }
-RULES = [
+RULES: list[dict[str, Any]] = [
     {"type": "deletion"},
     {"type": "non_fast_forward"},
     {
@@ -606,3 +606,100 @@ def test_siblings_share_one_deadline_and_each_has_a_veto(
     assert len(limits) == 1
     assert result["checks"]["release"]["api"]["state"] == "passed"
     assert result["release_state"] == "unconfirmed"
+
+
+def test_only_published_settings_name_checks(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench.rules = []
+    (repo / ".harness.toml").write_text(
+        '[candidate]\nrequired_checks=["tests","lint"]\n'
+    )
+    git(repo, "add", "--", ".harness.toml")
+    git(repo, "commit", "-qm", "require tests")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    result = ask(repo, capsys, "refresh")
+    bench.branch["commit"]["sha"] = result["base"]["repo"]
+    tip = result["release"]["repo"]
+    bench.runs = [check("tests", tip), check("lint", tip, ident=2)]
+    cmd = ["candidate", "check", "release", "--workspace", str(repo)]
+    assert harness_cli.main(cmd) == 0
+    shown = capsys.readouterr().out
+    assert (
+        "only" in shown.lower()
+        and ".harness.toml" in shown
+        and "lint" in shown
+        and "tests" in shown
+    )
+    # The same names may be required by GitHub as well. A set comparison loses that distinction.
+    bench.branch["protection"]["required_status_checks"]["contexts"] = ["tests"]
+    assert harness_cli.main(cmd) == 0
+    assert "only" not in capsys.readouterr().out.lower()
+
+
+def test_admission_rules_are_visible_but_unknown_requirements_still_block(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = ["pull_request", "required_linear_history", "required_signatures"]
+    bench.rules.extend({"type": name} for name in names)
+    assert (
+        harness_cli.main(["candidate", "check", "release", "--workspace", str(repo)])
+        == 0
+    )
+    text = capsys.readouterr().out
+    assert "not checked here" in text.lower() and all(name in text for name in names)
+    bench.rules.append({"type": "new_requirement"})
+    assert (
+        ask(repo, capsys, "check", "release", ok=False)["release_state"]
+        == "unconfirmed"
+    )
+
+
+def test_unpushed_commit_has_its_own_diagnosis(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import sys
+    import time
+
+    from harness_core import candidate_github as github
+    from harness_core import work
+
+    gh = repo.parent / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        + r"""
+import os,json,sys
+print('HTTP/2.0 422 Unprocessable Entity\n\n'+json.dumps({'message':os.environ['ANSWER']}))
+sys.exit(1)
+"""
+    )
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
+    tip = "ad" * 20
+    endpoint = f"repos/org/example/commits/{tip}/check-runs?filter=latest"
+    monkeypatch.setenv("ANSWER", "No commit found for SHA: " + tip)
+    with pytest.raises(work.LocalRefusal) as err:
+        github.api(repo, endpoint, deadline=time.monotonic() + 10)
+    assert tip[:12] in err.value.said and "not on GitHub yet" in err.value.said
+    monkeypatch.setenv("ANSWER", "Validation failed")
+    with pytest.raises(work.LocalRefusal) as other:
+        github.api(repo, endpoint, deadline=time.monotonic() + 10)
+    assert "not on GitHub yet" not in other.value.said
+
+
+def test_repository_settings_preserve_every_required_github_name() -> None:
+    import tomllib
+
+    from harness_core import candidate_results
+
+    doc = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / ".harness.toml").read_text()
+    )
+    required = {
+        r["context"]
+        for rule in RULES
+        if rule["type"] == "required_status_checks"
+        for r in rule["parameters"]["required_status_checks"]
+    }
+    assert set(candidate_results.validate(doc.get("candidate", {}))) == required
