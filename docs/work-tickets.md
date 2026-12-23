@@ -221,13 +221,16 @@ never becomes a move.** When replay is unavailable, sync looks for the exact
 comment. For an older close without a reference, the comment must also have a
 usable date at least as recent as the close. After 15 minutes without a match,
 sync can make a fresh request if the original ticket version still holds.
+If the ticket is already at the requested destination, sync sends only the missing comment.
 
 Any status change since the close stops a late move, whoever made the change.
 That includes a pause and forward progress. A new ticket's initial status,
 comments, links and decisions do not count as moves. Sync checks up to 200
 history entries, back to the original version or, for an offline close, its
-time. A gap or unreadable entry leaves the move pending. A comment can appear
-twice if somebody deleted the first one or the original request arrived very late.
+time. A failed history read is retried on the next sync, while a gap requires a decision.
+If the local clock is ahead of the service, a move made during that time difference
+can appear to predate an offline close. A comment can appear twice if somebody
+deleted the first one or the original request arrived very late.
 
 If the ticket has moved, inspect its current status. Move it by hand and settle
 the old request, or settle that request and close the item again to ask for a
@@ -242,6 +245,8 @@ Run `harness work sync` again for any remaining work.
 
 An older build such as `6731eaba` can report `OK (synced=0, refreshed=0)` while leaving
 the new close and everything behind it on that item for a newer build to continue.
+After upgrading, run `harness work sync` only with the new build because an older
+build can still send its own queued moves over a later status change.
 
 Facts about the Colophon server, read on 2026-12-21:
 
