@@ -2480,7 +2480,11 @@ def land_branch(
                 )
         else:
             cached_receipt = receipts.lookup_fresh_receipt(
-                config, source_wt, fingerprint=fp, require_tests=False
+                config,
+                source_wt,
+                fingerprint=fp,
+                require_tests=False,
+                allow_local_steps=False,
             )
     elif run_tests and changed_files:
         # Never silently skip `--run-tests` for branch/SHA sources without a worktree!

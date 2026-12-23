@@ -1385,6 +1385,7 @@ def receipt_refusal(
     require_tests: bool,
     expected: list[Plan] | None = None,
     tree_only: bool = False,
+    local_steps: TreeFingerprint | None = None,
 ) -> str:
     """Why a passing verification receipt does not count under today's settings. Empty when it counts.
 
@@ -1402,17 +1403,22 @@ def receipt_refusal(
     from harness_core import proof_plan, verify, verify_plan
 
     plan: dict[str, Any] = rec.get("proof_plan") or {}
-    if plan.get("scope") == "unbound":
+    if plan.get("scope") == "unbound" and (tree_only or local_steps is None):
         return proof_plan.UNBOUND
     if tree_only and not verify_plan.tree_bound(rec):
         return "test_plan_changed"
-    matches = (
-        verify_plan.matches(rec["steps"], expected)
-        if expected is not None
-        else verify.matches_receipt(workspace, rec)
-    )
-    if not matches:
+    if expected is None:
+        expected = verify.receipt_plans(workspace, rec)
+    if not verify_plan.matches(rec["steps"], expected):
         return "test_plan_changed"
+    if plan.get("scope") == "unbound":
+        if (
+            expected
+            and local_steps
+            and proof_plan.local_steps_match(workspace, rec, expected, local_steps)
+        ):
+            return ""
+        return proof_plan.UNBOUND
     if plan.get("members"):
         # A file outside the run may lower the grade, but must never
         # disable the check against the currently required tests.
@@ -1430,6 +1436,7 @@ def lookup_fresh_receipt(
     *,
     fingerprint: TreeFingerprint,
     expected: list[Plan] | None = None,
+    allow_local_steps: bool = True,
     require_tests: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
@@ -1438,6 +1445,7 @@ def lookup_fresh_receipt(
 
     Always selects the latest attempt across ALL modes first (never filtering on `ok = 1` or `run_tests = 1`
     in SQL) so a newer failure — even from a `--no-tests` run — strictly invalidates any earlier passing receipt.
+    Local steps can answer what ran in this checkout. They cannot establish proof of the tree.
     """
     ts = int(time.time()) if now is None else now
     cutoff = ts - max(0, max_age_s)
@@ -1471,7 +1479,11 @@ def lookup_fresh_receipt(
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
     refused = receipt_refusal(
-        workspace, rec, require_tests=require_tests, expected=expected
+        workspace,
+        rec,
+        require_tests=require_tests,
+        expected=expected,
+        local_steps=fingerprint if allow_local_steps else None,
     )
     return None if refused else rec
 

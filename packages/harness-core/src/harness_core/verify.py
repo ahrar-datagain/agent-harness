@@ -275,13 +275,15 @@ def plan_tests(
     return plans, sorted(p for sel in selections.values() for p in sel.untested)
 
 
-def matches_receipt(ws: Path, rec: dict[str, Any]) -> bool:
-    """Check all declared commands and inputs before reusing a test receipt."""
+def receipt_plans(ws: Path, rec: dict[str, Any]) -> list[verify_plan.Plan]:
     grouped = group_by_repo(ws, rec["targets"])
     plans, _ = plan_tests(ws, grouped, verify_policy.load(ws))
-    return verify_plan.matches(
-        rec["steps"], [plan for batch in plans.values() for plan in batch]
-    )
+    return [plan for batch in plans.values() for plan in batch]
+
+
+def matches_receipt(ws: Path, rec: dict[str, Any]) -> bool:
+    """Check all declared commands and inputs before reusing a test receipt."""
+    return verify_plan.matches(rec["steps"], receipt_plans(ws, rec))
 
 
 def proof_refusals(
@@ -396,6 +398,7 @@ def verify_changed(
             fingerprint=fingerprint,
             require_tests=bool(expected),
             expected=expected if run_tests else None,
+            allow_local_steps=not whole_tree and strict_check is None,
             max_age_s=max_receipt_age_s,
         )
         if cached is not None and (

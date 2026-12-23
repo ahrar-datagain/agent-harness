@@ -175,6 +175,12 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
         if local in refs:
             return refs, local, refs[local]
     if not head:
+        # A new repository has neither a line nor a commit. A detached
+        # HEAD still has a commit, and a failed Git read is not an empty set.
+        if not raw and not parity.read(
+            repo, "show-ref", "--head", "HEAD", missing=True
+        ):
+            return refs, "HEAD", ""
         head = os.fsdecode(
             parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
         ).strip()
@@ -192,6 +198,8 @@ def _owner_settings(root: Path) -> ApprovedSettings:
         if resolved is None:
             return ApprovedSettings(root, issue="no_line")
         refs, line, revision = resolved
+        if not revision:
+            return ApprovedSettings(root, issue="unborn")
         path = (root / ".harness.toml").relative_to(repo).as_posix()
         # One redirect, only from the committed policy on that trusted line.
         original = None
@@ -619,6 +627,49 @@ def observe(
     return observations
 
 
+def _local_key(
+    ws: Path,
+    grouped: dict[Path, list[str]],
+    approvals: dict[Path, ApprovedSettings],
+    inputs: Observation,
+) -> str:
+    """Bind local steps to explicit files and the requirements checked at recording."""
+    members: Row = {}
+    for repo, approval in approvals.items():
+        files = inputs[repo]
+        if approval.issue not in ("", "unborn") or any(
+            value in (_UNREADABLE, _BATCH_FAILED) for value in files.values()
+        ):
+            return ""
+        owner = repo.relative_to(ws).as_posix()
+        # A committed line without a settings file still requires the default runner.
+        requirements = (
+            _effective_digest(approval.policy, owner, grouped[repo])
+            if approval.policy
+            else bool(approval.revision)
+        )
+        members[owner] = (files, requirements)
+    return _digest(members)
+
+
+def local_steps_match(
+    ws: Path,
+    row: Row,
+    expected: list[verify_plan.Plan],
+    fingerprint: receipts.TreeFingerprint,
+) -> bool:
+    plan = _plan(row)
+    key = plan.get("local_key")
+    if not key or plan.get("settings_gap") or plan.get("reason") != "mismatch":
+        return False
+    grouped = verify.group_by_repo(ws, row["targets"], include_missing=True)
+    plans: dict[Path, list[verify_plan.Plan]] = defaultdict(list)
+    for step in expected:
+        plans[step.repo].append(step)
+    inputs = observe(grouped, plans, fingerprint, ws)
+    return key == _local_key(ws, grouped, approved_settings(ws, list(grouped)), inputs)
+
+
 def _effective_digest(
     policy: verify_policy.VerifyPolicy, owner: str, targets: list[str]
 ) -> str:
@@ -789,14 +840,17 @@ def record(
             ):
                 unbound.add((Path(owner) / path).as_posix())
         members.append(member)
-        if not settings:
+        if settings in ("", "unborn"):
             gap = _requirement_gap(ws, member, objects, approval, choices, batches)
-            settings = approval.issue or ("different" if gap else "")
+            settings = approval.issue or ("different" if gap else settings)
     if unbound:
         return {
             "version": 1,
             "scope": "unbound",
             "reason": "mismatch",
+            "local_key": _local_key(ws, grouped, approvals, before)
+            if not gap and not reuse_error and before == after
+            else "",
             "settings_issue": settings,
             "settings_gap": gap,
             "batch_failed": batch_failed,

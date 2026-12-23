@@ -736,7 +736,7 @@ def test_git_normalized_inputs_still_detect_real_edits(
     assert changed["proof_plan"]["paths"] == [name]
 
 
-def test_verify_explains_unbound_and_never_reuses_it(
+def test_verify_explains_unbound_even_on_a_local_hit(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import harness_cli
@@ -744,10 +744,10 @@ def test_verify_explains_unbound_and_never_reuses_it(
     test = repo / "test_service.py"
     test.write_text("# uncommitted\n" + test.read_text())
     args = ["verify", "--workspace", str(repo), "service.py"]
-    for _ in range(2):
+    for cached in (False, True):
         assert harness_cli.main(args) == 0
         output = capsys.readouterr().out
-        assert "[receipt cached]" not in output
+        assert ("[receipt cached]" in output) == cached
         assert "cannot prove" in output and "test_service.py" in output
         assert "commit or revert" in output.lower()
     assert harness_cli.main([*args, "--json"]) == 0
@@ -2017,6 +2017,34 @@ def test_first_policy_on_a_branch_cannot_exclude_a_test(
     else:
         assert note["grade"] == "exact_tree"
         assert _reason(repo, row) == ""
+
+
+def test_unbound_local_hit_expires_when_the_line_requires_another_test(
+    repo: Path,
+) -> None:
+    cfg, actor = paths.resolve(), radar.current_actor()
+    path = _approved_root(repo, settings="[verify]\n")
+    task = repo.parent / "task"
+    _linked_checkout(repo, task)
+    test = task / "test_service.py"
+    test.write_text("# local edit\n" + test.read_text())
+
+    def check():
+        return verify.verify_changed(cfg, task, actor, ["service.py"])
+
+    first = check()
+    assert first["ok"] and not first["cached"]
+    again = check()
+    assert again["cached"] and again["receipt_id"] == first["receipt_id"]
+    assert _reason(task, again["receipt"]) == "proof_inputs_unbound"
+    assert receipts.receipt_refusal(task, again["receipt"], require_tests=True)
+    _commit_settings(repo, _REQUIRES_OTHER)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    path.write_text("[verify]\n")
+    changed = check()
+    assert not changed["cached"] and changed["receipt_id"] != first["receipt_id"]
+    assert "other.py" in changed["verification_proof"]["message"]
+    assert not check()["cached"]
 
 
 @pytest.mark.parametrize("old_pass", [False, True])
