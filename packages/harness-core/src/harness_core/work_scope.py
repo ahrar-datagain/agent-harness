@@ -665,6 +665,8 @@ class _Comparisons:
         self.starts = [start for start in starts if start in self.trees]
         # Work of an earlier round that nobody published still counts since the start.
         self.there = [*self.starts, *(c for c in there if c in self.trees)]
+        # The line that an item was opened again on can have the work of its first round.
+        self.before = [] if there else self.starts
         self.history = _History(repo, set(self.trees))
         self.bases: dict[tuple[str, str, bool], tuple[str, ...]] = {}
         begun = self.history.bases(self.starts)
@@ -691,6 +693,72 @@ class _Comparisons:
                 raise UnclearSource(repo.name, why, "parity_scan_failed")
             raise HarnessError("parity_scan_failed", detail={"cause": error})
         self.found = dict(zip(merges, found, strict=True))
+        self._leave_out_what_was_there()
+
+    def _leave_out_what_was_there(self) -> None:
+        """What the target has had is no difference, also where the same lines changed again after it.
+
+        Git finds a conflict there. One read of the history between them gives each file in
+        conflict before and after every commit, latest first, with the names that have it.
+        """
+        clashed = {
+            merge: one
+            for merge, one in self.found.items()
+            if one.conflicts and not one.base_conflict
+        }
+        if not clashed:
+            return
+        states: dict[str, list[tuple[int, bytes, bytes]]] = {
+            path: [] for one in clashed.values() for path in one.conflicts
+        }
+        how = ("-r", "-m", "--raw", "--no-renames", "--no-ext-diff", "-z", "--stdin")
+        raw = parity.read(
+            self.repo, "diff-tree", *how, data=lines(list(self.history.parents))
+        )
+        has, fields = 0, iter(raw.split(b"\0"))
+        for field in fields:
+            if not field.startswith(b":"):
+                has = self.history.reach.get(field.decode("ascii"), 0)
+            elif (path := os.fsdecode(next(fields))) in states:
+                mode, new_mode, blob, new_blob, _ = field[1:].split()
+                states[path].append((has, mode + blob, new_mode + new_blob))
+        for (target, other, bases), one in clashed.items():
+            left = {p for p in one.conflicts if not self._had(target, other, states[p])}
+            self.found[merge_preview.Merge(target, other, bases)] = one._replace(
+                conflicts=tuple(p for p in one.conflicts if p in left),
+                changes=tuple(
+                    p for p in one.changes if p in left or p not in one.conflicts
+                ),
+            )
+
+    def _had(
+        self, target: str, other: str, states: Sequence[tuple[int, bytes, bytes]]
+    ) -> bool:
+        """Whether the last that the target got of this file from the other is how it is there now.
+
+        If an older state came after that, it was taken back, in one or in the other. What was
+        made of the other elsewhere stands for it.
+        """
+        holds, bits = self.history.holds, self.history.bits
+        held, here = holds(target, other), bits[target]
+        for tip in [other] if held else self.history.names:
+            if not holds(tip, other):
+                continue
+            there, began = bits[tip], 0
+            if not any(holds(start, tip) for start in self.starts):
+                # What was there before the start says nothing about what was made since.
+                began = sum(bits[start] for start in set(self.before))
+            apart = began if held else here
+            own = [(a, b) for has, a, b in states if has & there and not has & apart]
+            got = [
+                b for has, _, b in states if has & here and not has & (there | began)
+            ]
+            if own:
+                seen, latest = {state for pair in own for state in pair}, own[0][1]
+                came = next((b for b in got if b in seen), latest if held else None)
+                if came == latest:
+                    return True
+        return False
 
     def ask(
         self, target: str, other: str, *, since: bool = False
@@ -1050,6 +1118,14 @@ def _member_issues(
             how = " Name that local commit."
         return how, close_at(commit)
 
+    def merge_there(place: _Folder) -> tuple[str, str]:
+        """The way on where Git cannot merge: only somebody who knows both can say what belongs there."""
+        how = (
+            f" Merge {label} in {place.checkout!r}, hand in the result and close with"
+            " `harness work done`."
+        )
+        return how, shlex.join(["git", "-C", place.checkout, "merge", target])
+
     def otherwise() -> str:
         """The way on where it is somebody else's. Never by a commit from before the work."""
         if line and not before_the_work(line):
@@ -1188,6 +1264,9 @@ def _member_issues(
             code, (how, command) = "parity_item_unpublished", advice(other)
             if left.error:
                 code, how, command = "parity_base_unknown", "", escape
+            elif later.conflicts and place.checked_out and not holds(other, target):
+                how, command = merge_there(place)
+                how += otherwise()
             elif not named and held and not before_the_work(judged):
                 how = " To close only the published commit, name it."
                 command = close_at(judged)
@@ -1219,7 +1298,16 @@ def _member_issues(
         answer = checks.ask(judged, fixed, since=True)
         if _brings(answer) or holds(fixed, judged):
             how, command = advice(fixed)
-            if answer.conflicts and escape:
+            source = [
+                p
+                for p in places
+                if p.checked_out
+                and holds(p.commit, fixed)
+                and not holds(p.commit, target)
+            ]
+            if answer.conflicts and source:
+                how, command = merge_there(source[0])
+            elif answer.conflicts and escape:
                 how = " Resolve and hand in the result, or close unverified with a reason."
                 command = escape
             message = f"{about} It does not carry the hand-in {fixed}."

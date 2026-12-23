@@ -5909,6 +5909,189 @@ def test_a_first_round_that_nobody_published_holds_the_second_one(
         )
 
 
+class _Day:
+    """An item that is worked on in a task folder. The root is on the published line."""
+
+    def __init__(self, cfg: paths.HarnessPaths, root: Path, task: Path) -> None:
+        self.cfg, self.root, self.task, self.wid = cfg, root, task, ""
+        _write(root / "api", 1, "nine lines")
+        _pushed(root / "api")
+        _git(root / "api", "worktree", "add", "-q", "-b", "topic", str(task / "api"))
+        (task / "api/.venv").symlink_to(sys.prefix, target_is_directory=True)
+
+    def begins(self, folder: Path) -> None:
+        self.wid = work.start_work(
+            self.cfg,
+            folder,
+            WRITER,
+            ticket_key="DEMO-1",
+            offline=True,
+            raw_files=TARGET,
+        )["item"]["id"]
+        work.define_contract(
+            self.cfg, folder, WRITER, work_id=self.wid, criteria=TESTED
+        )
+
+    def edits(self, line: int, said: str) -> str:
+        return _write(self.task / "api", line, said)
+
+    def changes(self, line: int, said: str) -> None:
+        """Somebody else, on the line."""
+        _write(self.root / "api", line, said)
+        _pushed(self.root / "api")
+
+    def publishes(self, tip: str, how: str = "squash") -> None:
+        api = self.root / "api"
+        if how == "copies":
+            _git(api, "cherry-pick", "--no-commit", tip)
+            _git(api, "commit", "-qm", "a copy")
+            _pushed(api)
+            return
+        _merged_at_the_forge(api, tip, *([tip] if how == "merge" else []))
+        _git(api, "merge", "-q", "--ff-only", ORIGIN)
+
+    def proves(self, folder: Path) -> None:
+        ran = work.verify_work(
+            self.cfg, folder, WRITER, work_id=self.wid, use_cache=False
+        )
+        assert ran["ok"]
+        _review(self.cfg, folder, TARGET, int(time.time()))
+
+    def hands_in(self) -> None:
+        self.proves(self.task)
+        assert work.submit_work(self.cfg, self.task, WRITER, work_id=self.wid)["ok"]
+
+    def closes(self, commit: str = "") -> dict[str, Any]:
+        if not commit:
+            return work.done_work(self.cfg, self.root, WRITER, work_id=self.wid)
+        return work.land_work(
+            self.cfg,
+            self.root,
+            WRITER,
+            work_id=self.wid,
+            landed_sha=commit,
+            landed_repo="api",
+        )
+
+
+@pytest.mark.parametrize(
+    "way, by",
+    [
+        ("squash", "done"),
+        ("squash, then another line", "done"),
+        ("squash", "hand-in"),
+        ("squash", "commit"),
+        ("merge", "done"),
+        ("merge", "commit"),
+        ("copies", "done"),
+        ("a newer branch", "done"),
+        ("a folder used before", "done"),
+        ("a second round", "done"),
+        ("a second round", "commit"),
+    ],
+)
+def test_published_work_stays_published_when_the_same_line_changes_again(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, way: str, by: str
+) -> None:
+    """Git cannot merge the two any more. The task folder and its branch are still there."""
+    day = _Day(cfg, group, tmp_path / "task")
+    if way == "a folder used before":
+        day.publishes(day.edits(0, "of another item"))
+        day.changes(0, "changed again")
+    day.begins(day.task)
+    if way == "a folder used before":
+        _git(day.task / "api", "switch", "-qc", "topic-2", ORIGIN)
+    tip = day.edits(4, "the work")
+    if way == "copies":
+        day.publishes(tip, way)
+        tip = day.edits(7, "more of it")
+    elif way == "a newer branch":
+        _git(day.task / "api", "switch", "-qc", "topic-2")
+        day.begins(day.task)
+        tip = day.edits(4, "the work, better")
+    if by == "hand-in" or (by == "commit" and way != "a second round"):
+        day.hands_in()
+    day.publishes(tip, way)
+    if way == "a second round":
+        day.proves(group)
+        assert day.closes()["certified"]
+        day.begins(group)
+    if way != "a newer branch":
+        day.changes(1 if "another" in way else 4, "changed again")
+    if by != "hand-in":
+        day.proves(group)
+    closed = day.closes(_head(group) if by == "commit" else "")
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+@pytest.mark.parametrize(
+    "way, by",
+    [
+        ("only a part", "done"),
+        ("only a part", "commit"),
+        ("taken back in the folder", "done"),
+        ("taken back on the line", "done"),
+        ("taken back on the line", "commit"),
+        ("a state from before the start", "done"),
+        ("a neighbour in the same file", "commit"),
+    ],
+)
+def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_certificate(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, way: str, by: str
+) -> None:
+    """Nothing shows that the line has had the latest state of the folder's file."""
+    day = _Day(cfg, group, tmp_path / "task")
+    api, wanted = day.task / "api", "changed again"
+    if way == "a state from before the start":
+        day.changes(4, "good")
+        day.changes(4, "bad")
+    day.begins(day.task)
+    if way == "a neighbour in the same file":
+        day.changes(7, "a neighbour's")
+    tip = day.edits(4, "good" if "before" in way else "the work")
+    if "before" in way:
+        # Within one second it would be the very commit that the line has.
+        _git(api, "commit", "-q", "--amend", "-m", "restored")
+    if way == "only a part":
+        day.publishes(tip)
+        day.edits(7, "more of it")
+    elif way == "taken back in the folder":
+        day.publishes(tip, "copies")
+        day.publishes(day.edits(4, "changed again"), "copies")
+        day.edits(4, "the work")
+        wanted = "the work"
+    elif way == "a state from before the start":
+        wanted = "good"
+    if by == "commit":
+        day.hands_in()
+    if way in ("taken back on the line", "a neighbour in the same file"):
+        day.publishes(tip, "merge" if by == "commit" and "back" in way else "squash")
+    if way == "taken back on the line":
+        day.changes(4, "4")
+    if way in ("only a part", "taken back on the line", "a neighbour in the same file"):
+        day.changes(4, "changed again")
+    line = _head(group)
+    day.proves(group)
+    held = day.closes(line if by == "commit" else "")
+    assert not held["ok"] and not held["certified"]
+    [issue] = held["decision"]["parity"]["issues"]
+    assert issue["code"] == "parity_item_unpublished"
+    assert shlex.split(issue["next_command"]) == ["git", "-C", str(api), "merge", line]
+    # Followed as it says: the merge, what belongs there, the hand-in and the close.
+    subprocess.run(["git", "-C", str(api), "merge", "-q", line], capture_output=True)
+    rows = (group / "api/a.txt").read_text().splitlines()
+    rows[4] = wanted
+    rows[7] = "more of it" if way == "only a part" else rows[7]
+    (api / "a.txt").write_text("\n".join(rows) + "\n")
+    if _git(api, "status", "--porcelain", "--untracked-files=no"):
+        _git(api, "commit", "-qam", "joined")
+    day.hands_in()
+    if (api / "a.txt").read_text() != (group / "api/a.txt").read_text():
+        _pushed(api)
+    closed = day.closes()
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
 def test_work_from_behind_the_line_is_certified_once_it_joined_it(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
