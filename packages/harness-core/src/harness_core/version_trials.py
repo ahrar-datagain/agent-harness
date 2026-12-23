@@ -360,9 +360,13 @@ def say(snapshot: Catalog, word: str, target: str, *, by: str, reason: str) -> S
         found, last, trouble = looked(record, key, model)
         line, listed = found.line(key), fresh.listed(*key)
         already = line.so_already(word, model, by)
+        code = None if already else line.refusal(listed, word, model, by)
+        if code == "not_sent_back":
+            # Unless it had failed, and this very look has just taken that back.
+            already = not record.line(key).refusal(listed, word, model, by)
+        if code and not already:
+            raise HarnessError(f"line_versions_{code}")
         if not already:
-            if code := line.refusal(listed, word, model, by):
-                raise HarnessError(f"line_versions_{code}")
             at, thread = (
                 line_versions.now().timestamp(),
                 actor.current_actor().thread_id or "",

@@ -684,6 +684,7 @@ HARM = (
     "DELETE FROM began",
     "UPDATE began SET at=-1",
     "ALTER TABLE versions DROP COLUMN noted",
+    "ALTER TABLE words DROP COLUMN thread",
     "UPDATE versions SET offered='perhaps'",
     "UPDATE versions SET place=0",
     "UPDATE versions SET begun=1e300",

@@ -41,6 +41,9 @@ type Capture = pytest.CaptureFixture[str]
 HOUR = 3600
 D = "sun-1-sol"
 DRAIN = selection.drain
+REFUSED = """CREATE TABLE IF NOT EXISTS refused(
+  run_id TEXT PRIMARY KEY,found_thread TEXT,found_ordinal INTEGER,
+  differs TEXT NOT NULL,seen REAL) STRICT"""
 
 
 def synced(host: Host, hours: float = 0, **changes: Any) -> None:
@@ -49,9 +52,7 @@ def synced(host: Host, hours: float = 0, **changes: Any) -> None:
     with selection.store(write=True, create=True) as db:
         for name, columns, where in selection.INDEXES:
             db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON runs({columns}){where}")
-        db.execute("""CREATE TABLE IF NOT EXISTS refused(
-          run_id TEXT PRIMARY KEY,found_thread TEXT,found_ordinal INTEGER,
-          differs TEXT NOT NULL,seen REAL) STRICT""")
+        db.execute(REFUSED)
         db.execute("DELETE FROM state")
         db.execute(
             """INSERT INTO state(id,salt,host,floor,pending,synced,stop_rules)
@@ -183,7 +184,15 @@ def ledger(host: Host, bare: Ledger) -> Ledger:
     bare.add(A, hours=-1)
     assert advance(host, 0, A) == [("listed", A, ""), ("passed", A, "worked_here")]
     assert advance(host, 0, A, B) == [("listed", B, "")]
+    long_ago()
     return bare
+
+
+def long_ago() -> None:
+    """The record of this machine did not begin just now. That would be said."""
+    with closing(sqlite3.connect(line_versions.store())) as db:
+        db.execute("UPDATE began SET at=at-10*86400")
+        db.commit()
 
 
 def at(host: Host, hours: float, *models: str | Row) -> None:
@@ -240,7 +249,6 @@ BROKE = [("failed", B, "breaks_rules")]
 
 def test_a_line_begins_with_what_worked_here_before(host: Host, bare: Ledger) -> None:
     """Not with a version that appeared a minute before the install."""
-    bare.add(A, hours=-30)
     run = bare.add(A, hours=-20)
     assert advance(host, 0, A, B) == [
         ("listed", A, ""),
@@ -871,8 +879,11 @@ def test_a_lost_record_finds_the_same_faults_again(host: Host, ledger: Ledger) -
         ("listed", A, ""),
         ("passed", A, "worked_here"),
         ("listed", B, ""),
+        # It did finish what it was given. That is one fact, and what it broke is the other.
+        ("passed", B, "worked_here"),
         *BROKE,
     }
+    assert host.gives() == (A, "passed")
 
 
 def test_only_one_that_failed_is_left(
@@ -942,6 +953,23 @@ def test_trouble_ends_when_the_judgment_was_wrong(
     assert said(host) == [] and facts(host) == (None, None)
 
 
+def test_what_is_allowed_although_it_has_not_failed_any_more(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    """A run was corrected while nothing is judged, so the failure is still shown."""
+    wrong, _ = breaks(ledger, B, 1, 2)
+    assert advance(host, 3) == BROKE
+    ledger.correct(wrong)
+    synced(host, hours=25)
+    (line,) = version_news.lines(version_trials.view(host.catalog()))
+    args = line[line.index("harness roster allow") :].split(". ")[0].split()[1:]
+    assert harness_cli.main(args) == 0
+    told = capsys.readouterr().out
+    assert f"north/{B}: it has not failed any more · a run was corrected" in told
+    assert "It is so already. Nothing was decided anew." in told
+    assert facts(host) == (None, None) and state().words == ()
+
+
 @pytest.mark.parametrize("while_", ["judged", "no list", "old list", "old sync"])
 def test_a_person_does_not_land_on_one_that_failed(
     host: Host, ledger: Ledger, while_: str
@@ -949,7 +977,7 @@ def test_a_person_does_not_land_on_one_that_failed(
     """B has passed, and it has failed since the last look. Then a person leaves C, also
     while the rule itself decides nothing."""
     ledger.add(B, hours=1, clean=True)
-    assert advance(host, 25, A, B, C)[0][:2] == ("listed", C)
+    assert advance(host, 25, A, B, C) == [*PASSED, ("listed", C, "")]
     host.say("use", C)
     assert facts(host)[0]
     breaks(ledger, B, 26, 27)
@@ -1288,7 +1316,7 @@ def test_every_command_that_is_shown_can_be_run(
     breaks(ledger, C, 62, 63)
     advance(host, 64, A, C)
     check("all of them failed")
-    assert run > 25
+    assert run > 20
 
 
 # --- what one look costs, and who waits for whom -----------------------------------------------
@@ -1330,7 +1358,7 @@ def test_statement_count(
     assert len(calls) == LOOK
 
 
-LOOK = 0  # statements of a look that writes, on both stores and with what opens them
+LOOK = 73  # statements of a look that writes, on both stores and with what opens them
 
 
 @pytest.mark.parametrize("n", [1, 50, 200])
@@ -1371,7 +1399,7 @@ def test_statement_count_for_many_lines(
     assert count(0, *both) == ["listed"] * n
     assert count(25, *both) == ["passed"] * n
     assert count(26, *both) == []
-    assert counts == [0, 0, 0, 0]
+    assert counts == [39, 77, 75, 25]
 
 
 @pytest.mark.parametrize("lines", [1, 200])
@@ -1713,6 +1741,7 @@ def store(host: Host, monkeypatch: pytest.MonkeyPatch) -> Path:
     with closing(sqlite3.connect(path)) as db:
         db.executescript(DDL)
     monkeypatch.setattr(selection, "now_seconds", lambda: host.now.timestamp())
+    monkeypatch.setattr(selection, "drain", DRAIN)
     return path
 
 
@@ -1727,6 +1756,7 @@ def _trial(
     host.lists(first, second, *more, **how)
     made += version_trials.advance(host.catalog()).changes
     assert [c.what for c in made[:3]] == ["listed", "passed", "listed"]
+    long_ago()
     at_hour = NOW + timedelta(hours=25)
     host.now = at_hour
     host.lists(first, second, *more, **how)

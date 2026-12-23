@@ -287,10 +287,11 @@ def _busy(exc: Exception) -> bool:
 def _read(db: sqlite3.Connection) -> Record:
     if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
         return Record(broken=f"is damaged ({found})")
-    rows = {
-        name: db.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall()
+    tables = {
+        name: db.execute(f"SELECT * FROM {name} ORDER BY 1")
         for name in ("began", "versions", "words")
     }
+    rows = {name: found.fetchall() for name, found in tables.items()}
 
     def fact(at: float | None, why: str, runs: str) -> Fact | None:
         if at is None:
@@ -306,9 +307,10 @@ def _read(db: sqlite3.Connection) -> Record:
         with closing(sqlite3.connect(":memory:")) as rules:
             rules.executescript(_SCHEMA)
             for name, given in rows.items():
-                if given:
-                    marks = ",".join("?" * len(given[0]))
-                    rules.executemany(f"INSERT INTO {name} VALUES({marks})", given)
+                values = _given(len(tables[name].description))
+                again = f"INSERT INTO {name} SELECT {values} FROM json_each(?)"
+                # harness: allow-loop-io the three tables, in memory, one statement for each
+                rules.execute(again, (json.dumps(given),))
         ((began,),) = rows["began"]
         for i, line, model, *row in rows["versions"]:
             offered, place, begun, forgiven, noted, *facts = row

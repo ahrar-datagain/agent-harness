@@ -214,8 +214,8 @@ def fallen(
     db: sqlite3.Connection, taken: Iterable[tuple[str, str, Proof]]
 ) -> set[tuple[str, str, Proof]]:
     """Which runs no longer show what they were taken for. Each is asked itself, whatever the
-    clock says. One that is gone, that waits to run again or that T3 now shows as another run
-    cannot be asked, so it says nothing."""
+    clock says. One that is gone or that waits to run again cannot be asked, so it says
+    nothing. What we hold of one that T3 now shows as another run is still what it did."""
     given = [(instance, model, *proof) for instance, model, proof in taken]
     if not given:
         return set()
@@ -223,7 +223,7 @@ def fallen(
         f"""WITH t AS MATERIALIZED (SELECT value->>0 instance,value->>1 model,value->>2 run,
           value->>3 shows FROM json_each(?))
         SELECT t.* FROM t JOIN runs r ON r.run_id=t.run WHERE r.completed_at IS NOT NULL
-          AND r.run_id NOT IN (SELECT run_id FROM refused) AND NOT coalesce({_SHOWS},0)""",
+          AND NOT coalesce({_SHOWS},0)""",
         (json.dumps(given),),
     )
     return {(instance, model, (run, shows)) for instance, model, run, shows in rows}
