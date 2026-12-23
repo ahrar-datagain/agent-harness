@@ -2111,7 +2111,7 @@ def _clean_up(
     source = next((b for b in after["branches"] if b["branch"] == branch), None)
     if source and source["oid"] != landing.source_oid:
         return after, report, _went_on(landing, source)
-    left = ""
+    left, look = "", ""
     if source or (checkout and os.path.lexists(checkout)):
         # It was kept because something was not certain, so no command removes it now.
         left = f"The source is still here: {_why_kept(repo, report)}"
@@ -2120,9 +2120,11 @@ def _clean_up(
         folder = report["skipped_folders"] or [str(Path(landing.checkout).parent)]
         why = f": {_why_kept(repo, report)}" if kept else "."
         left = f"The task folder {_named(folder)} is still here{why}"
+        # Finishing the landing leaves it here, so somebody has to look at it.
+        look = " Review it with checkout-audit."
     if left:
         left += " Run the same landing again to finish it. That removes nothing more."
-        return after, report, left
+        return after, report, left + look
     if moved := _changed_refs(after):
         return after, report, moved
     if (

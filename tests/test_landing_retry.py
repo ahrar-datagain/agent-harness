@@ -1401,11 +1401,11 @@ def test_the_rows_of_the_build_in_between_are_read_with_the_others(
     git(root, "merge", "-q", "--ff-only", landed)
     if reverted:
         git(root, "revert", "--no-edit", landed)
-    head = git(root, "rev-parse", "HEAD")
+    head, item = git(root, "rev-parse", "HEAD"), an_item(cfg, root, "Between")
     between = {
         **{"source": "topic", "commit": landed, "source_oid": tip, "names": ["topic"]},
         **{"revisions": [], "registration": "1-2", "onto": onto, "line": LINE},
-        **{"work_id": "LOCAL-x", "branch": "topic", "checkout": "", "identity": ""},
+        **{"work_id": item, "branch": "topic", "checkout": "", "identity": ""},
         "beside": "",
     }
     planned = landings.Landing("topic", "d" * 40, tip, ["topic"], onto=onto)
@@ -1424,13 +1424,17 @@ def test_the_rows_of_the_build_in_between_are_read_with_the_others(
         if order == "after":
             landings.remember(db, "repo", planned)
     found = records(cfg, root)
-    assert not found.damaged and landed in found.became(tip)
-    # It did not say if the root had moved, so nothing is known for its item.
-    assert landed not in found.for_item("LOCAL-x").became(tip)
+    assert not found.damaged and landed in {x.commit for x in found.begun}
+    # It did not say if the root had moved, so it is no landing to anybody before Git
+    # was asked. The same landing once more asks, and finishes it for its item.
+    assert not found.landed and not found.became(tip)
     report = lands(cfg, root)
     assert (report["verdict"], report["landed_sha"]) == ("ALREADY_APPLIED", landed)
     assert git(root, "rev-parse", "HEAD") == head
     assert bool(taken_back(report)) is reverted
+    assert lands(cfg, root, work_id=item)["ok"]
+    assert git(root, "rev-parse", "HEAD") == head
+    assert records(cfg, root).for_item(item).became(tip) == [landed]
 
 
 def cut_off(
@@ -1549,12 +1553,21 @@ def test_a_branch_that_was_landed_twice_is_held_to_the_line_of_what_it_became(
         commit(root, "c", n)
         assert lands(cfg, root, cleanup=False)["applied"]
     to_dev(root)
-    done = ["work", "done", item, "--allow-cross-thread", "--workspace", str(root)]
-    told = json.loads(types(capsys, 3, [*done, "--json"]))
-    (said,) = [r for r in told["reasons"] if r.startswith("deployment_unproven: repo:")]
-    assert state_of(cfg, root, item) == "in_progress"
-    # The command that it names is about the commit that runs there.
+    done = ["work", "done", item, "--allow-cross-thread", "--json", "--workspace"]
+
+    def refused(place: Path) -> str:
+        told = json.loads(types(capsys, 3, [*done, str(place)]))
+        assert state_of(cfg, root, item) == "in_progress"
+        (said,) = [
+            r for r in told["reasons"] if r.startswith("deployment_unproven: repo:")
+        ]
+        return said
+
+    # In the root the item is judged by the commit that runs there. In its own folder it
+    # is judged by the source, and then the command names the other one.
     landed = git(root, "rev-parse", "HEAD")
+    assert "made of it" not in refused(root)
+    said = refused(task(root))
     assert f"origin/main has what a landing made of it, {landed}. Close" in said
     named = said.split("`")[3]
     assert f"--sha={landed} --repo=repo" in named
