@@ -19,6 +19,35 @@ If you roll back, restore the previous policy file first, then the previous
 harness build. A linked checkout cannot supply its own policy when the
 owner has none.
 
+## When nobody can say which file holds
+
+The harness knows a folder of repositories only by its repositories. If one
+of them cannot be read and the folder's file does not hold without it, or if
+the `.git` of a linked worktree cannot be read or does not lead to a checkout
+that is there, another file would silently take over. So the harness names
+that folder and says that it is in doubt. Open, repair or remove the folder.
+Until then:
+
+- **Whatever decides or writes by a setting stops** with
+  `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
+  `land`, `consult`, `candidate`, `gc --fix`, `ui capture` and
+  `ui walkthrough`, `work verify`, `submit`, `land` and `done`. `work start`,
+  `sync` and `config` stop where they need the project key from the file.
+  With `--project` they go on.
+- **Private names are checked** as with `private_names = "block"`, and one
+  line says why. Project notes are given to nobody.
+- **What only shows something goes on** and says it: `doctor`, `brief`,
+  `radar`, `stats`, `gc`, `work status`, `work context`, `ui routes`,
+  `ui specs` and `verify --unmapped`. No hook ever stops.
+
+Repositories are read for this only where the file of the folder around is
+there and does not hold. A closed folder of another user counts as no
+repository.
+
+For whoever adds a command: `workspace_policy.location` and every function
+that reads a table refuse in doubt. Code that decides nothing and writes
+nothing runs in `workspace_policy.only_shows()`.
+
 ## Select the rules
 
 - `[work]` accepts a ticket project key in `project`. The explicit project

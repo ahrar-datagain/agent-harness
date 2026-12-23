@@ -98,6 +98,8 @@ def is_config_error(code: str) -> bool:
 
 
 def policy(ws: Path) -> Row:
+    # It says what counts as merged and what may be deleted. So whoever only shows that is refused too, and reports it.
+    workspace_policy.settled(ws)
     return validate_parity(workspace_policy.load_section(ws, "parity"))
 
 
@@ -1484,7 +1486,9 @@ def leftovers_snapshot(
                 "repo": ws.name,
                 "count": 1,
                 "paths": [],
-                "message": str(exc),
+                "message": exc.said.removesuffix(".")
+                if isinstance(exc, workspace_policy.InDoubt)
+                else str(exc),
                 "next_command": shlex.join(
                     ["harness", "doctor", "--workspace", str(ws)]
                 ),

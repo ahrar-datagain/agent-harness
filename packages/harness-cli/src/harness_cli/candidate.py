@@ -268,7 +268,7 @@ def run(argv: Sequence[str]) -> int:
             "ok": False,
             "code": exc.code,
             "message": exc.said
-            if isinstance(exc, work.LocalRefusal)
+            if isinstance(exc, (work.LocalRefusal, workspace_policy.InDoubt))
             else _remedy(exc.code),
         }
         if isinstance(exc, candidate.Clash):

@@ -38,6 +38,7 @@ from harness_core import (
     routes,
     ui_proof,
     work,
+    workspace_policy,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.review import WorkspaceScan
@@ -232,6 +233,7 @@ def cached_file_facts(
     return results
 
 
+@workspace_policy.only_shows()
 def build_work_context(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -252,12 +254,15 @@ def build_work_context(
     # 1. Resolve active work contract & approved references (read-only, zero raw prompt replay).
     contract_spec: dict[str, Any] | None = None
     decision: dict[str, Any] | None = None
+    undecided = ""
     active_item: dict[str, Any] | None = None
     try:
         contract_spec = work.get_contract_spec(
             config, ws, actor, work_id=work_id, now=ts
         )
         active_item = cast(dict[str, Any], contract_spec["item"])
+        # Whether a close would pass is a decision, also where it is only shown.
+        workspace_policy.settled(ws)
         decision = work.evaluate_completion_decision(
             config,
             ws,
@@ -266,6 +271,8 @@ def build_work_context(
             allow_cross_thread=True,
             now=ts,
         )
+    except workspace_policy.InDoubt as exc:
+        undecided = f"Nobody can say whether a close would pass. {exc.said}"
     except HarnessError, sqlite3.Error:
         contract_spec = None
         decision = None
@@ -409,6 +416,8 @@ def build_work_context(
         evidence_gaps.append(
             f"Missing passing visual proof for bare route(s): {', '.join(capture_routes[:5])}."
         )
+    if undecided:
+        evidence_gaps.append(undecided)
     if decision is not None and not decision.get("ok"):
         for r in cast(list[str], decision.get("reasons", []))[:6]:
             evidence_gaps.append(r)

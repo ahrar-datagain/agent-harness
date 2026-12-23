@@ -23,11 +23,10 @@ as the same OS user, so any of them can read the files directly.
 """
 
 import contextlib
-import errno
 import json
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, cast
@@ -96,85 +95,13 @@ def folder_name(checkout: Path) -> str:
     return name
 
 
-def is_own(entry: os.DirEntry[str]) -> bool:
-    """Whether a folder belongs to this user."""
-    return entry.stat(follow_symlinks=False).st_uid == os.geteuid()
-
-
-def _is_there(path: Path) -> bool:
-    """Whatever it is, also a link to nothing. An error where nobody can say."""
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return True
-
-
-def _repository(folder: Path) -> Path | None:
-    """The repository that a folder is, or lies in."""
-    return next((p for p in (folder, *folder.parents) if _is_there(p / ".git")), None)
-
-
-def _leads_on(repo: Path) -> None:
-    """Its ``.git`` leads to a checkout that is there."""
-    main = radar.repo_owner(repo)
-    if main is None or not (main == repo or (main / ".git").is_dir()):
-        raise FileNotFoundError(errno.ENOENT, "no checkout", str(repo / ".git"))
-
-
-def _all_lead_on(folder: Path) -> None:
-    """So does that of every repository in a plain folder. One that belongs to another user and is closed to this one is no
-    checkout of this one, such as the files of a database."""
-    with os.scandir(folder) as inside:
-        for entry in inside:
-            if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
-                try:
-                    if _is_there(Path(entry, ".git")):
-                        _leads_on(Path(entry))
-                except PermissionError:
-                    if is_own(entry):
-                        raise
-
-
-def _known_whose(folder: Path) -> None:
-    """Everything that decides whose notes and rules a folder has can be read: the ``.git`` of its repository, and in a plain
-    folder those of the repositories in it."""
-    repo = _repository(folder)
-    if repo:
-        _leads_on(repo)
-    if repo != folder:
-        _all_lead_on(folder)
-
-
-def _known_rules(main: Path) -> None:
-    """So can everything that decides which table holds. The one of the folder around holds for every repository in it, and
-    only its repositories show that it is such a folder. Where it is there and does not hold, all of them have to be read."""
-    repo = _repository(main)
-    around = repo.parents[:1] if repo else main.parents
-    holds = workspace_policy.location(main).path
-    if holds is None or holds.parent not in (repo or main).parents:
-        for folder in around:
-            if _is_there(folder / ".harness.toml"):
-                _all_lead_on(folder)
-
-
-def _doubt(known: Callable[[Path], None], folder: Path) -> Path | None:
-    """The folder at which a question could not be answered. ``None`` only after all of them were."""
-    try:
-        known(folder)
-    except OSError as exc:
-        at = Path(exc.filename or folder)
-        return at.parent if at.name in (".git", ".harness.toml") else at
-    return None
-
-
 def _mains(checkouts: Iterable[Path]) -> dict[Path, Path | None]:
     """The checkouts whose notes and rules hold for these, for a linked worktree its main checkout, each with the folder that
     leaves it in doubt. A doubt stays, whoever else leads to the same checkout."""
     out: dict[Path, Path | None] = {}
     for one in checkouts:
         main = radar.canonical_workspace(one)
-        out[main] = out.get(main) or _doubt(_known_whose, one)
+        out[main] = out.get(main) or workspace_policy.whose_doubt(one)
     return out
 
 
@@ -262,7 +189,7 @@ def _place(
     known = [checkout] if checkout else []
     known += [path for path in others if path != checkout]
     rules = [_rules(path, own=path == checkout) for path in known] or [MemoryPolicy()]
-    doubts = (doubt, doubtful, *(_doubt(_known_rules, path) for path in known))
+    doubts = (doubt, doubtful, *map(workspace_policy.doubt, known))
     doubt = next(filter(None, doubts), None)
     if doubt:
         unclear = unclear or "unknown"

@@ -78,6 +78,9 @@ def run_stats(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = None if opts.all else _resolve_ws(opts.workspace, config)
+    if ws:
+        with workspace_policy.only_shows():
+            workspace_policy.location(ws)
     summary = telemetry.summarize(config, workspace=ws, days=opts.days)
     if opts.json:
         if opts.flaky:
@@ -2400,6 +2403,7 @@ def _run_work(
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"
         )
+        workspace_policy.settled(ws)
     ruleset = (
         scan.ruleset(ws)
         if action
@@ -3117,15 +3121,16 @@ def _run_work(
         return 0 if res["ok"] else 3
 
     # status / list
-    res = work.status_work(
-        config,
-        ws,
-        actor,
-        project_key=project_key,
-        include_remote=not getattr(opts, "local_only", False),
-        limit=getattr(opts, "limit", 25),
-        ruleset=ruleset,
-    )
+    with workspace_policy.only_shows():
+        res = work.status_work(
+            config,
+            ws,
+            actor,
+            project_key=project_key,
+            include_remote=not getattr(opts, "local_only", False),
+            limit=getattr(opts, "limit", 25),
+            ruleset=ruleset,
+        )
     if as_json:
         print(json.dumps(res, indent=2))
     else:
@@ -3350,6 +3355,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     actor = radar.current_actor()
 
     workspace_policy.validate(ws)
+    workspace_policy.settled(ws)
     if opts.record_verdict:
         if not opts.reviewer_provider:
             print("Provide --reviewer-provider when using --record-verdict.")
@@ -3835,9 +3841,10 @@ def run_ui(argv: Sequence[str]) -> int:
     action = opts.action or "status"
 
     if action == "routes":
-        impact = ui_proof.analyze_ui_impact(
-            ws, opts.paths, repo_filter=repo_rel, ref=opts.ref
-        )
+        with workspace_policy.only_shows():
+            impact = ui_proof.analyze_ui_impact(
+                ws, opts.paths, repo_filter=repo_rel, ref=opts.ref
+            )
         specs_list: list[dict[str, Any]] = []
         if opts.specs:
             sp_res = ui_proof.discover_design_specs(

@@ -933,6 +933,7 @@ def locate(
     here = parity.checked_workspace(workspace, children=False)
     ws = parity.checked_workspace(radar.canonical_workspace(here), children=False)
     workspace_policy.validate(ws)
+    workspace_policy.settled(ws)
     roots = parity.members(ws)
     repos = {receipts.canonical_repo_key(repo, ws): repo for repo in roots}
     if not repos or len(repos) != len(roots):

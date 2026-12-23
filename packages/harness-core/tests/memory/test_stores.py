@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness_core import paths
+from harness_core import paths, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import policy, stores
 
@@ -523,7 +523,7 @@ def test_a_closed_folder_of_another_user_is_no_checkout_of_this_one(
     def is_own(entry: os.DirEntry[str]) -> bool:
         return entry.name != "data"
 
-    monkeypatch.setattr(stores, "is_own", is_own)
+    monkeypatch.setattr(workspace_policy, "is_own", is_own)
     assert not found(product)[0].unclear
 
 

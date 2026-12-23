@@ -1121,6 +1121,7 @@ def _route_tokens(route: str) -> set[str]:
     }
 
 
+@workspace_policy.only_shows()
 def discover_design_specs(
     workspace: Path,
     *,

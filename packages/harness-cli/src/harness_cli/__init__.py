@@ -1,5 +1,6 @@
 """The harness command-line tool. A command receives only its own arguments."""
 
+import json
 import sys
 from collections.abc import Sequence
 from importlib import import_module
@@ -154,7 +155,16 @@ def _dispatch(argv: Sequence[str]) -> int:
         from harness_core import workspace_policy
 
         with workspace_policy.command_scope():
-            result = handler(argv[1:])
+            try:
+                result = handler(argv[1:])
+            except workspace_policy.InDoubt as exc:
+                told = {"ok": False, "code": exc.code, "folder": str(exc.folder)}
+                print(
+                    json.dumps({**told, "message": exc.said})
+                    if "--json" in argv
+                    else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
+                )
+                return 3
     else:
         result = handler(argv[1:])
     if type(result) is not int:

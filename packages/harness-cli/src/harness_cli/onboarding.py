@@ -546,6 +546,7 @@ def line_versions_check() -> Check | None:
     )
 
 
+@workspace_policy.only_shows()
 def reviewer_check(workspace: Path) -> Check:
     """Show the actual configured targets without echoing arbitrary provider options."""
     from harness_core import consult
@@ -658,6 +659,7 @@ def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
     )
 
 
+@workspace_policy.only_shows()
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
     try:
@@ -1336,7 +1338,16 @@ def run(command: str, argv: Sequence[str]) -> int:
     if command == "doctor":
         try:
             warning = workspace_policy.validate(workspace_path or Path.cwd())
-            if warning:
+            if folder := workspace_policy.doubt(workspace_path or Path.cwd()):
+                policy_check = Check(
+                    "agents",
+                    "workspace.policy_in_doubt",
+                    "you",
+                    workspace_policy.InDoubt(folder).said,
+                    f"Look at {folder}.",
+                    True,
+                )
+            elif warning:
                 unknown = warning.startswith("workspace_policy_unknown_table")
                 policy_check = Check(
                     "agents",

@@ -240,6 +240,8 @@ def approved_settings(ws: Path, repos: Sequence[Path]) -> dict[Path, ApprovedSet
     """First committed policy in rank order, once per owning folder, never a mirror."""
     if not repos:
         return {}
+    if workspace_policy.doubt(ws):
+        return dict.fromkeys(repos, ApprovedSettings(issue="unknown"))
     location = workspace_policy.location(ws)
     roots = location.owners
     seen: dict[Path, ApprovedSettings] = {}

@@ -522,6 +522,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
     workspace_policy.validate(ws)
+    workspace_policy.settled(ws)
     report = radar.land_check(
         config,
         ws,
