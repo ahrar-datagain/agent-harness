@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -362,6 +363,10 @@ def test_what_the_service_did_not_get_has_not_begun(
     def gone(pipe: int, data: bytes) -> int:
         if seen and (moment == "job" or bytes(data) == b"\n"):
             world.services.stop(seen[0].unit)
+            # systemd-run holds the other end a little longer. What is written in that time is nobody's knowledge.
+            closed = select.poll()
+            closed.register(pipe, 0)
+            wait_for(lambda: bool(closed.poll(0)))
         return write(pipe, data)
 
     monkeypatch.setattr(run_service, "find", find)
