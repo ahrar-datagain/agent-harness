@@ -110,11 +110,13 @@ class Merge(NamedTuple):
     bases: tuple[str, ...] = ()
 
 
-def compare(repo: Path, merges: Sequence[Merge], workspace: Path) -> list[Preview]:
+def compare(
+    repo: Path, merges: Sequence[Merge], workspace: Path, *, timeout: float = 30
+) -> list[Preview]:
     """Merge each source and its bases in the same disposable object directory."""
     if not merges:
         return []
-    return _previews(repo, merges, workspace, 30, None, compare_entries=True)
+    return _previews(repo, merges, workspace, timeout, None, compare_entries=True)
 
 
 def _batch(

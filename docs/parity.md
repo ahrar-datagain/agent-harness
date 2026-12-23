@@ -465,6 +465,9 @@ source. Both print the command that removes it only where all of this is certain
   `/dev/shm`, so nothing is written into the repository, and without a merge driver of the
   repository. Where it has one, and on a machine without `/dev/shm` such as a Mac, there is
   no command.
+- There was time to ask. In each repository Git is asked for at most 30 seconds, about the
+  newest landings first, and about the single commits of a branch only where it passes as a
+  whole. A branch that was not reached has no command and says so. The others keep theirs.
 - The checkout has nothing but what was landed: no edit, no file that is in no commit
   apart from the build folders of `regenerable_dirs`, no submodule with a store of its
   own, no lock, no claim and no Git operation in progress.
