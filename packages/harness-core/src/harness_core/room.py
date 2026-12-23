@@ -573,7 +573,7 @@ class Room:
         with self._ticket(ask.purpose) as ticket:
             while True:
                 if stop.is_set():
-                    return nothing("cancelled", waited=elapsed(asked))
+                    return nothing("cancelled", "before_the_command", elapsed(asked))
                 with self._gate():
                     ahead = self._ahead(ticket)
                     # Whoever is behind asks the same, and may only not start. So all in line hear what is in the way.

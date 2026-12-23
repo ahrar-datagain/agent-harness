@@ -8,6 +8,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args
 
@@ -98,7 +99,7 @@ class Stage:
                 self.shown.take(json.loads(json.dumps(row)))
 
         python = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-        done = parts.run(
+        back = parts.run(
             [*python, *more],
             count,
             own=self.own,
@@ -106,7 +107,7 @@ class Stage:
             place=self.place,
             say=say,
         )
-        return done, self.shown.judge()
+        return replace(self.shown.end(), ran_s=back.ran_s), self.shown.judge()
 
 
 @pytest.fixture
@@ -275,8 +276,9 @@ def test_a_part_that_finds_other_tests_is_named() -> None:
     """Each test has one result all the same, so only what the part itself has found tells it."""
     shown = parts.Gathered()
     names = [["found", name] for name in "abc"]
-    shown.take({"parts": [["a", "b"], ["c"]], "found": lines(*names, ["over", ""])})
-    end = Outcome("finished", 0).to_dict()
+    end = Outcome("finished", 0, ended=True).to_dict()
+    text = lines(*names, ["over", ""])
+    shown.take({"parts": [["a", "b"], ["c"]], "found": text, "outcome": end})
     for number, found in ((1, ["a", "b", "c"]), (2, ["c"])):
         rows = [["found", name] for name in found]
         rows += [["passed", name] for name in shown.parts[number - 1]]
@@ -308,6 +310,25 @@ def test_a_part_that_is_refused_ends_the_set(
     }[number]
 
 
+def test_an_error_in_one_part_is_not_kept_quiet(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody has thought of it, so nobody knows what it means for the others."""
+    stage.write(a="def test_1(): pass\n", b="def test_1(): pass\n")
+    real = stage.place
+
+    def place(name: str, argv: list[str], **more: Any) -> Outcome:
+        if name == "2":
+            more["begun"]()
+            time.sleep(0.5)
+            raise RuntimeError("not thought of")
+        return real(name, argv, **more)
+
+    monkeypatch.setattr(stage, "place", place)
+    with pytest.raises(RuntimeError):
+        stage.go(2)
+
+
 def test_a_large_set_is_cut_once_and_loses_nothing() -> None:
     """As many tests as this repository has, in files of very different size."""
     size = [1 + (n * n) % 97 for n in range(200)] + [500, 440, 330]
@@ -322,3 +343,86 @@ def test_a_large_set_is_cut_once_and_loses_nothing() -> None:
         assert (homes[f"t/test_{n}.py"] == 1) == (most <= share)
     assert all(part == sorted(part, key=at.__getitem__) for part in cut)
     assert max(map(len, cut)) <= 2 * share
+
+
+def test_a_full_disk_takes_nothing_from_the_parts_before(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first part has run. So the whole is not one that never began, and it says what is open."""
+    stage.write(a="def test_1(): pass\n", b="def test_1(): pass\n")
+    write = Path.write_text
+
+    def full(path: Path, *args: Any, **more: Any) -> int:
+        if path.name == "names-2":
+            wait_until(lambda: 1 in stage.shown.ends)
+            raise OSError
+        return write(path, *args, **more)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    done, seen = stage.go(2)
+    assert (done.outcome, done.reason) == ("incomplete", "part_not_started")
+    assert done.run and (seen["passed"], len(seen["rest"])) == (1, 1)
+
+
+def wait_until(check: Callable[[], bool]) -> None:
+    until = time.monotonic() + 60
+    while not check():
+        assert time.monotonic() < until
+        time.sleep(0.01)
+
+
+def test_nothing_runs_while_somebody_of_the_search_may_be_there(stage: Stage) -> None:
+    """It runs in the same folder. So it could still change what the parts would run on."""
+    stage.write(a="def test_1(): open('ran', 'w')\n")
+    real = stage.place
+
+    def place(name: str, argv: list[str], **more: Any) -> Outcome:
+        return replace(real(name, argv, **more), ended=False)
+
+    stage.place = place
+    done, _ = stage.go(2)
+    assert (done.outcome, done.ended) == ("incomplete", False)
+    assert stage.asked == ["finding the tests"] and not (stage.repo / "ran").exists()
+
+
+FOUND = Outcome("finished", 0, run="find", ended=True)
+END = Outcome("finished", 0, run="x", ended=True, looked=True)
+LIMIT, FULL = Outcome("timed_out", run="x", ended=True), Outcome("no_room", ended=True)
+EARLY = Outcome("cancelled", reason="before_the_command", run="x", ended=True)
+
+
+@pytest.mark.parametrize(
+    ("found", "ends", "said"),
+    [
+        (FOUND, [END, END], ("finished", 0, "", True, True)),
+        (FOUND, [END, replace(END, exit_code=7)], ("finished", 7, "", True, True)),
+        (FOUND, [replace(END, ended=False), END], ("finished", 0, "", False, True)),
+        (FOUND, [END, replace(END, looked=False)], ("finished", 0, "", True, False)),
+        (replace(FOUND, ended=False), [END, END], ("finished", 0, "", False, True)),
+        # A code stands only beside an end that can have one.
+        (FOUND, [replace(END, exit_code=7), LIMIT], ("timed_out", None, "", True, False)),
+        (FOUND, [replace(END, exit_code=7), FULL], ("incomplete", 7, "part_no_room", True, False)),
+        # Fewer than planned: fine after an end that stops the rest, otherwise nobody knows of the others.
+        (FOUND, [FULL], ("no_room", None, "", True, False)),
+        (FOUND, [END], ("incomplete", None, "part_missing", False, False)),
+        (FOUND, [LIMIT], ("timed_out", None, "", False, False)),
+        (FOUND, [], ("incomplete", None, "part_missing", False, False)),
+        # It has not begun only if no part has.
+        (FOUND, [END, EARLY], ("cancelled", None, "part_cancelled", True, False)),
+        (FOUND, [EARLY], ("cancelled", None, "before_the_command", True, False)),
+    ],
+)  # fmt: skip
+def test_what_the_whole_is(
+    found: Outcome, ends: list[Outcome], said: tuple[Any, ...]
+) -> None:
+    planned = [["a"], ["b"]]
+    done = parts.Gathered(found, planned, ends=dict(enumerate(ends, 1))).end()
+    assert (done.outcome, done.exit_code, done.reason, done.ended, done.looked) == said
+    assert done.run == "find"
+
+
+def test_without_a_plan_the_search_is_the_whole() -> None:
+    limit = Outcome("timed_out", run="find")
+    assert parts.Gathered(limit).end() == limit
+    none = replace(FOUND, outcome="incomplete", reason="not_all_found")
+    assert parts.Gathered(FOUND).end() == none

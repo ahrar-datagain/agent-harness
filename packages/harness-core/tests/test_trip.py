@@ -162,6 +162,7 @@ class World:
             self.repo,
             content.tree_of(self.repo, "HEAD"),
             ["sh", "-c", f"{script} # {self.mark}"],
+            may=lambda: machine,
             stop=self.stop,
             tell=self.heard.append,
             **{**options, **more},
@@ -657,6 +658,224 @@ def test_an_answer_that_is_not_ours_is_none(
     wait_for(world.nothing_left)
 
 
+def rows(*pairs: tuple[str, str]) -> str:
+    return "".join(json.dumps(pair) + "\n" for pair in (*pairs, ("over", "")))
+
+
+FINE = Outcome("finished", 0, run="x", ended=True, looked=True).to_dict()
+OTHER = Outcome("lost", run="x", ended=True).to_dict()
+TWO = rows(("found", "a"), ("found", "b"))
+type Said = tuple[bytes, bytes] | trip.Gone | None
+
+
+def says(text: str, kind: bytes = b"s") -> Said:
+    return kind, text.encode()
+
+
+def plan(cut: Any = (["a"], ["b"]), found: str = TWO, **more: Any) -> Said:
+    said = {"parts": cut, "found": found, "outcome": FINE | {"looked": False} | more}
+    return b"p", json.dumps(said).encode()
+
+
+def part(number: Any, name: str, **more: Any) -> Said:
+    text = rows(("found", name), ("passed", name)) if "outcome" not in more else ""
+    none = list[Any]()
+    row = {"part": number, "outcome": FINE | more, "rows": text, "changed": none}
+    return b"p", json.dumps(row).encode()
+
+
+def result(how: str = "finished", reason: str = "", **more: Any) -> Said:
+    outcome = FINE if how == "finished" else OTHER | {"outcome": how}
+    text = rows(("found", "a"), ("passed", "a"))
+    end, none = outcome | {"reason": reason} | more, list[Any]()
+    said = {"outcome": end, "changed": none, "tests": text}
+    return b"r", json.dumps(said).encode()
+
+
+CONTENT, REMOVED, ODD = says("content"), (b"d", b""), says("?", b"z")
+WAITS, CLOSED, STOP = says("cores_taken"), trip.Gone("closed"), None
+A, B, PLAN = part(1, "a"), part(2, "b"), plan()
+UNKNOWN = "connection_not_understood"
+
+# Where the caller stands, what comes then, and how it ends: for one run, and for a set in two parts.
+TALKS: dict[str, tuple[int, list[Said], tuple[str, str]]] = {
+    # Connected, or waiting for room. Nothing can have run.
+    "waits": (0, [WAITS, WAITS, CONTENT, result(), REMOVED], ("finished", "")),
+    "plan before the content": (2, [PLAN], ("not_started", UNKNOWN)),
+    "part before the content": (2, [A], ("not_started", UNKNOWN)),
+    "no room": (0, [WAITS, result("no_room", "paused"), REMOVED], ("no_room", "paused")),
+    "not started": (0, [result("not_started", "x"), REMOVED], ("not_started", "x")),
+    "cancelled by nobody here": (0, [result("cancelled")], ("not_started", "connection_one_way")),
+    "passed before the content": (0, [result(), REMOVED], ("not_started", UNKNOWN)),
+    "set passed before the content": (2, [result(), REMOVED], ("not_started", UNKNOWN)),
+    "ended before the content": (0, [result("timed_out")], ("not_started", UNKNOWN)),
+    "lost before the content": (0, [result("lost")], ("not_started", UNKNOWN)),
+    "removed before the content": (0, [REMOVED], ("not_started", UNKNOWN)),
+    "closed before the content": (0, [WAITS, CLOSED], ("not_started", "connection_closed")),
+    "odd before the content": (0, [ODD], ("not_started", UNKNOWN)),
+    "stopped before the content": (0, [WAITS, STOP, CLOSED], ("cancelled", "before_the_command")),
+    # The content is there. From now on it may have run.
+    "waits after the content": (0, [CONTENT, WAITS, result(), REMOVED], ("finished", "")),
+    "content twice": (0, [CONTENT, CONTENT], ("lost", UNKNOWN)),
+    "a plan nobody asked for": (0, [CONTENT, PLAN], ("lost", UNKNOWN)),
+    "a part nobody asked for": (0, [CONTENT, A], ("lost", UNKNOWN)),
+    "never began": (0, [CONTENT, result("not_started", "x")], ("not_started", "x")),
+    "never began, by nobody here": (0, [CONTENT, result("cancelled", "before_the_command")], ("not_started", "connection_one_way")),
+    "ended by nobody here": (0, [CONTENT, result("cancelled")], ("lost", "connection_one_way")),
+    "at its limit": (0, [CONTENT, result("timed_out")], ("timed_out", "")),
+    "no code": (0, [CONTENT, result(exit_code=None)], ("lost", UNKNOWN)),
+    "no such code": (0, [CONTENT, result(exit_code=256)], ("lost", UNKNOWN)),
+    "a limit with a code": (0, [CONTENT, result("timed_out", exit_code=0)], ("lost", UNKNOWN)),
+    "not looked at": (0, [CONTENT, result(looked=False)], ("incomplete", "not_looked_at")),
+    "removed without a result": (0, [CONTENT, REMOVED], ("lost", UNKNOWN)),
+    "closed": (0, [CONTENT, CLOSED], ("lost", "connection_closed")),
+    "odd": (0, [CONTENT, ODD], ("lost", UNKNOWN)),
+    "stopped without an answer": (0, [CONTENT, STOP, CLOSED], ("cancelled", "")),
+    "stopped with an answer": (0, [CONTENT, STOP, result("cancelled"), REMOVED], ("cancelled", "")),
+    "stopped too late": (0, [CONTENT, STOP, result(), REMOVED], ("finished", "")),
+    # A set in parts. How it ended follows from them, whatever the other end thinks of it.
+    "a set": (2, [CONTENT, PLAN, A, WAITS, B, result(), REMOVED], ("finished", "")),
+    "a set in another order": (2, [CONTENT, PLAN, B, A, result(), REMOVED], ("finished", "")),
+    "a set that says it is lost": (2, [CONTENT, PLAN, A, B, result("lost")], ("finished", "")),
+    "a set that says it never began": (2, [CONTENT, PLAN, A, result("not_started")], ("incomplete", "part_missing")),
+    "no plan": (2, [CONTENT, result()], ("lost", UNKNOWN)),
+    "no plan, never began": (2, [CONTENT, result("not_started", "x")], ("not_started", "x")),
+    "no part": (2, [CONTENT, PLAN, result()], ("incomplete", "part_missing")),
+    "one part missing": (2, [CONTENT, PLAN, A, result()], ("incomplete", "part_missing")),
+    "one part without room": (2, [CONTENT, PLAN, A, part(2, "b", outcome="no_room", exit_code=None, looked=False), result()], ("incomplete", "part_no_room")),
+    "a part before its plan": (2, [CONTENT, A], ("lost", UNKNOWN)),
+    "two plans": (2, [CONTENT, PLAN, plan((["a"],), rows(("found", "a")))], ("lost", UNKNOWN)),
+    "less than was found": (2, [CONTENT, plan((["a"],))], ("lost", UNKNOWN)),
+    "one test twice": (2, [CONTENT, plan((["a"], ["b", "a"]))], ("lost", UNKNOWN)),
+    "a plan of another kind": (2, [CONTENT, plan(5)], ("lost", UNKNOWN)),
+    "an empty part": (2, [CONTENT, plan((["a"], ["b"], []))], ("lost", UNKNOWN)),
+    "a search without its end": (2, [CONTENT, plan(found=TWO.rpartition('["over')[0])], ("lost", UNKNOWN)),
+    "a search with its end in front": (2, [CONTENT, plan(found='["over", ""]\n' + TWO.rpartition('["over')[0])], ("lost", UNKNOWN)),
+    "a search that may go on": (2, [CONTENT, plan(ended=False)], ("lost", UNKNOWN)),
+    "a search that found nothing": (2, [CONTENT, plan((), rows()), result()], ("incomplete", "not_all_found")),
+    "a search at its limit": (2, [CONTENT, plan((), "", outcome="timed_out", exit_code=None), result()], ("timed_out", "")),
+    "part 0": (2, [CONTENT, PLAN, part(0, "b")], ("lost", UNKNOWN)),
+    "part 3": (2, [CONTENT, PLAN, part(3, "b")], ("lost", UNKNOWN)),
+    "a part twice": (2, [CONTENT, PLAN, A, A], ("lost", UNKNOWN)),
+    "a part without a code": (2, [CONTENT, PLAN, part(1, "a", exit_code=None)], ("lost", UNKNOWN)),
+    "a part that was not looked at": (2, [CONTENT, PLAN, part(1, "a", looked=False), B, result()], ("incomplete", "not_looked_at")),
+    "content after a part": (2, [CONTENT, PLAN, A, CONTENT], ("lost", UNKNOWN)),
+    "removed after a part": (2, [CONTENT, PLAN, A, REMOVED], ("lost", UNKNOWN)),
+    "closed after a part": (2, [CONTENT, PLAN, A, CLOSED], ("lost", "connection_closed")),
+    "stopped after a part": (2, [CONTENT, PLAN, A, STOP, CLOSED], ("cancelled", "")),
+    # The result is there, and nothing takes it back.
+    "a reason after the result": (0, [CONTENT, result(), WAITS], ("finished", "")),
+    "a part after the result": (2, [CONTENT, PLAN, A, B, result(), B], ("finished", "")),
+    "a result after the result": (0, [CONTENT, result(), result("lost")], ("finished", "")),
+    "odd after the result": (0, [CONTENT, result(), ODD], ("finished", "")),
+    "closed after the result": (0, [CONTENT, result(), CLOSED], ("finished", "")),
+    "stopped after the result": (0, [CONTENT, result(), STOP, CLOSED], ("finished", "")),
+}  # fmt: skip
+
+
+class Talk:
+    """The other end speaks our words. Whether they add up is for the caller to see."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, said: list[Said]) -> None:
+        self.left, self.stop, self.sent, self.met = [*said], Stop(), list[bytes](), 0
+
+        @contextmanager
+        def connected(*_args: object, **_more: object) -> Generator[Talk]:
+            self.met += 1
+            yield self
+
+        def packed(*_args: object) -> Iterator[bytes]:
+            return iter([b"x"])
+
+        monkeypatch.setattr(trip, "outside", lambda: None)
+        monkeypatch.setattr(trip, "_connected", connected)
+        monkeypatch.setattr(trip, "_packed", packed)
+
+    def send(self, kind: bytes, _body: bytes = b"") -> None:
+        self.sent.append(kind)
+
+    def last(self, kind: bytes, _stop: Stop) -> bool:
+        self.sent.append(kind)
+        return True
+
+    def receive(self, _within: float) -> tuple[bytes, bytes]:
+        while (now := self.left.pop(0) if self.left else CLOSED) is STOP:
+            self.stop.set()
+        if isinstance(now, trip.Gone):
+            raise now
+        assert now is not None
+        return now
+
+    def go(self, count: int, may: Callable[[], trip.Machine] | None = None) -> trip.Arrival:  # fmt: skip
+        machine = trip.Machine((), "", "", "")
+        return trip.travel(
+            machine, Path("/"), "tree", ["true"], may=may or (lambda: machine),
+            size=Size(1, 1, 0), purpose="check", limit=1, wait=1,
+            tests=True, count=count, stop=self.stop,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("name", TALKS)
+def test_the_end_follows_from_what_came_and_when(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A row of the table in `docs/room.md`. A pass that is none would be the worst of all."""
+    count, said, ends = TALKS[name]
+    talk = Talk(monkeypatch, said)
+    done = talk.go(count)
+    assert ended(done) == ends
+    assert done.outcome.removed == (said[-1] == REMOVED and ends[1] != UNKNOWN)
+    assert talk.sent.count(b"c") == 2 * (CONTENT in said)
+    if PLAN in said and A in said and B not in said:
+        assert done.tests is not None and done.tests["rest"] == ["b"]
+    if name == "stopped without an answer":
+        assert not (done.outcome.ended or done.outcome.never_began)
+
+
+def test_what_a_part_says_of_itself_stays_with_the_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for more, ends in (({"exit_code": 7}, (7, True)), ({"ended": False}, (0, False))):
+        said = [CONTENT, PLAN, part(1, "a", **more), B, result(ran_s=2.5), REMOVED]
+        done = Talk(monkeypatch, said).go(2).outcome
+        assert (done.outcome, done.exit_code, done.ended, done.ran_s) == ("finished", *ends, 2.5)  # fmt: skip
+
+
+@pytest.mark.parametrize("look", [0, 1, 2])
+@pytest.mark.parametrize("how", ["another", "refused"])
+def test_the_settings_hold_when_something_leaves(
+    monkeypatch: pytest.MonkeyPatch, look: int, how: str
+) -> None:
+    """It may have waited for hours since the first look. After the second one nothing can be taken back."""
+    talk = Talk(monkeypatch, [WAITS, CONTENT, result(), REMOVED])
+    asked = list[int]()
+
+    def may() -> trip.Machine:
+        asked.append(len(talk.sent))
+        if len(asked) == look + 1:
+            if how == "refused":
+                raise HarnessError("machine_not_for_this_checkout")
+            return trip.Machine((), "", "", "elsewhere")
+        return trip.Machine((), "", "", "")
+
+    done = talk.go(0, may)
+    changed = ("not_started", "machine_settings_changed")
+    assert ended(done) == (changed if look < 2 else ("finished", ""))
+    assert (talk.met, talk.sent.count(b"c")) == ((0, 0), (1, 0), (1, 2))[look]
+    assert done.outcome.removed == (look != 1)
+    # Before the job goes, and before the first byte of the content.
+    assert asked == [0, 1][: look + 1]
+
+
+def test_only_a_result_says_who_has_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    for kind in (b"s", b"p", b"d"):
+        Talk(monkeypatch, [(kind, b'{"obstacle": ""}')])
+        with pytest.raises(trip.Gone, match="not_understood"):
+            trip.look(trip.Machine((), "", "", ""))
+    Talk(monkeypatch, [(b"r", b'{"obstacle": ""}')])
+    assert trip.look(trip.Machine((), "", "", "")) == {"obstacle": ""}
+
+
 def test_a_shell_that_talks_first_is_not_misread(world: World) -> None:
     done = world.go("exit 0", "banner")
     assert ended(done) == ("not_started", "connection_not_understood")
@@ -715,13 +934,9 @@ def test_a_test_run_is_believed_only_when_it_is_complete(world: World) -> None:
     (world.repo / "test_a.py").write_text(suite)
     world.commit()
     pytest_run = f"{sys.executable} -m pytest -q -p no:cacheprovider"
-    names = ["test_a.py::test_1", "test_a.py::test_2"]
-    done = world.go(pytest_run, tests=True, expected=names)
+    done = world.go(pytest_run, tests=True)
     assert done.tests is not None and done.outcome.outcome == "finished"
     assert (done.tests["passed"], done.tests["wrong"], done.changed) == (2, [], ())
-    done = world.go(pytest_run, tests=True, expected=[*names, "test_a.py::test_3"])
-    assert done.tests is not None and ended(done) == ("incomplete", "tests")
-    assert done.tests["wrong"] == [("expected and not found", "test_a.py::test_3")]
     (world.repo / "break").touch()
     world.commit()
     done = world.go(pytest_run, tests=True)

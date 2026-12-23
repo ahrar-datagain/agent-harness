@@ -40,17 +40,25 @@ _ENDED = {
     "tests": "not every test has exactly one result",
     "content_changed": "the command changed files of the commit",
     "not_looked_at": "nobody could look at what it left",
+    "before_the_command": "it had not begun",
     "not_all_found": "not all tests could be found",
+    "part_missing": "not every part has said how it ended",
+    "part_cancelled": "a part had run already",
     "part_no_room": "a part got no room in the time given",
     "part_not_started": "a part could not be started",
     "connection_closed": "the connection broke",
     "connection_silent": "the other end gave no sign of life",
     "machine_not_for_this_checkout": "not for this checkout",
+    "machine_settings_changed": "host.toml has changed meanwhile, so the content was not sent",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
     "room_not_set": "that machine has no [room] yet, see `harness machines`",
     "room_run_unknown": "nobody can say what one of the runs there takes, see above",
     "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
     "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
+}
+_NOT_SET = {
+    "room_not_set": "this machine has not said what runs may take. `harness machines` shows the lines for host.toml, --set-up writes a new one",
+    "machines_not_set": "nothing goes with --on until host.toml has a [machines]. An empty one is enough for `here`",
 }
 _SAID = {
     "no_room": "not run: no room in the time given",
@@ -235,17 +243,18 @@ def run(argv: Sequence[str]) -> int:
             with suppress(HarnessError):
                 roots = (Root("checkout", str(content.top(Path.cwd()))),)
         _say(f"refused: {render(error, roots=roots)}")
-        if error.code == "room_not_set":
-            _say(
-                "this machine has not said what runs may take. `harness machines` shows the lines for host.toml, --set-up writes a new one"
-            )
+        if error.code in _NOT_SET:
+            _say(_NOT_SET[error.code])
         if said := way_out(error):
             _say(said)
         return REFUSED
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-    _report(args.report, done.to_dict() | more)
+    proof = "tests" if args.tests else "exit_code"
+    _report(args.report, done.to_dict() | more | {"proof": proof})
+    if args.on is not None and not args.tests and done.outcome == "finished":
+        _say("only its exit code says how it went. No result was checked")
     return _finish(done)
 
 
@@ -258,12 +267,13 @@ def _travel(
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
     config, repo = paths.resolve(), content.top(Path.cwd())
-    if args.on == machines_.ANY:
-        args.on, full = machines_.first_free(config, repo, size)
+    if not (unasked := args.on == machines_.ANY):
+        machine = machines_.for_checkout(config, args.on, repo)
+    else:
+        args.on, machine, full = machines_.first_free(config, repo, size)
         how = "nobody asked has room now, so it waits" if args.on in full else "goes to"
         told = "".join(f". {name}: {_text(why)}" for name, why in full.items())
         _say(f"{how} {args.on}{told}")
-    machine = machines_.for_checkout(config, args.on, repo)
     commit = content.commit_of(repo, args.commit or "HEAD")
     tree = content.tree_of(repo, commit)
     if content.uncommitted(repo):
@@ -273,6 +283,7 @@ def _travel(
         repo,
         tree,
         command,
+        may=lambda: machines_.for_checkout(config, args.on, repo, unasked=unasked),
         size=size,
         purpose=args.purpose,
         limit=args.limit,
@@ -335,7 +346,8 @@ def _because(reason: str) -> str:
 
 
 def _finish(done: Outcome) -> int:
-    if not done.ended and done.outcome != "not_started":
+    unseen = not done.ended and not done.never_began
+    if unseen:
         _say(
             "nobody has seen the end of all that it started. What still runs keeps its place"
         )
@@ -343,7 +355,8 @@ def _finish(done: Outcome) -> int:
         code = done.exit_code or 0
         return 128 - code if code < 0 else code
     _say(_SAID[done.outcome] + _because(done.reason))
-    return _EXIT[done.outcome]
+    # Whoever reads 130 takes it for a clean end.
+    return REFUSED if done.outcome == "cancelled" and unseen else _EXIT[done.outcome]
 
 
 def machines(argv: Sequence[str]) -> int:

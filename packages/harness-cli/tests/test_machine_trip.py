@@ -12,7 +12,7 @@ import pytest
 import harness_cli
 from harness_core import content, machines, room, trip
 from harness_core.errors import HarnessError
-from harness_core.run_service import UserServices
+from harness_core.run_service import Outcome, UserServices
 
 # It takes what ssh would be given and runs the command in the home of the other machine.
 SSH = """#!/bin/sh
@@ -121,6 +121,7 @@ def test_a_test_run_on_another_machine(
     assert "harness run: 2 tests found: 1 passed, 0 skipped, 1 failed" in err
     row = json.loads(report.read_text())
     assert (row["outcome"], row["exit_code"], row["removed"]) == ("finished", 1, True)
+    assert row["proof"] == "tests" and "only its exit code" not in err
     assert row["commit"] == git(repo, "rev-parse", "HEAD")
     assert row["tree"] == git(repo, "rev-parse", "HEAD^{tree}")
     assert (row["machine"], row["command"]) == ("big", command)
@@ -185,6 +186,7 @@ def test_a_job_goes_where_there_is_room(
     assert "harness run: goes to big. here: that machine has no [room] yet" in err
     row = json.loads(report.read_text())
     assert (row["machine"], row["outcome"]) == ("big", "finished")
+    assert row["proof"] == "exit_code" and "only its exit code says how it went" in err
     # It is asked for this size, and has two cores to give.
     assert harness_cli.main([*ask, "--cores", "3", "--", "true"]) == 70
     err = capfd.readouterr().err
@@ -221,7 +223,7 @@ def test_a_set_in_parts_on_this_machine(
 ) -> None:
     """On a clean copy: what is not committed plays no part, and nothing is asked of another machine."""
     repo, settings = Path.cwd(), base / "home/.config/agent-harness/host.toml"
-    settings.write_text(ROOM)
+    settings.write_text(f"{ROOM}[machines]\n")
     (repo / "test_b.py").write_text("def test_1(): pass\ndef test_2(): pass\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "two files")
@@ -241,3 +243,90 @@ def test_a_set_in_parts_on_this_machine(
     assert not [*(base / "home/.local/state/agent-harness/trips").glob("trip-*")]
     ask.remove("--tests")
     assert harness_cli.main([*ask, "--", "x"]) == 2
+
+
+WAYS = {
+    "--on here": 70,
+    "--on any": 70,
+    "--on big": 70,
+    "--on here --commit HEAD": 70,
+    "--on here --tests": 70,
+    "--on here --tests --parts 2": 70,
+    "--on any --tests --parts 2": 70,
+    # Without --on there is no way to these at all.
+    "--commit HEAD": 2,
+    "--tests": 2,
+    "--parts 2": 2,
+    "--tests --parts 2": 2,
+}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_without_its_switch_there_is_no_way_into_a_trip(
+    base: Path,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    def connected(*_args: object, **_more: object) -> None:
+        raise AssertionError("something has connected")
+
+    monkeypatch.setattr(trip, "_connected", connected)
+    settings = base / "home/.config/agent-harness/host.toml"
+    settings.write_text(ROOM)
+    code = harness_cli.main(["run", *way.split(), *ASK[3:], "--", "true"])
+    err = capfd.readouterr().err
+    assert code == WAYS[way]
+    assert ("machines_not_set" in err and "[machines]" in err) == (code == 70)
+    assert harness_cli.main(["machines"]) == 0
+
+
+@pytest.mark.parametrize("on", ["here", "big", "any"])
+def test_nothing_is_started_a_second_time(
+    base: Path,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    on: str,
+) -> None:
+    """After the content is there, "not started" is only said. If that is wrong, a second start would run it twice."""
+    settings = base / "home/.config/agent-harness/host.toml"
+    settings.write_text(settings.read_text() + "any = true\n")
+    gone = list[object]()
+
+    def travel(machine: object, *_args: object, **_more: object) -> trip.Arrival:
+        gone.append(machine)
+        return trip.Arrival(Outcome("not_started", reason="content_failed"))
+
+    def look(machine: trip.Machine, _size: object) -> dict[str, str]:
+        return {"obstacle": "cores_taken" if machine.reach[0] == "sh" else ""}
+
+    monkeypatch.setattr(trip, "travel", travel)
+    monkeypatch.setattr(trip, "look", look)
+    assert harness_cli.main(["run", "--on", on, *ASK[3:], "--", "true"]) == 70
+    assert len(gone) == 1 and "not started (content_failed)" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("change", ["any = false\n", "any = true\n"])
+def test_a_machine_that_changes_its_mind_while_it_is_asked_gets_nothing(
+    base: Path,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """It has room, and by then its entry says no, or stands for another machine."""
+    settings = base / "home/.config/agent-harness/host.toml"
+    entry = settings.read_text()
+    settings.write_text(entry + "any = true\n")
+
+    def look(machine: trip.Machine, _size: object) -> dict[str, str]:
+        if machine.reach[0] == "sh":
+            return {"obstacle": "cores_taken"}
+        other = entry.replace("alias", "nowhere") if "true" in change else entry
+        settings.write_text(other + change)
+        return {"obstacle": ""}
+
+    monkeypatch.setattr(trip, "look", look)
+    assert harness_cli.main(["run", "--on", "any", *ASK[3:], "--", "true"]) == 70
+    err = capfd.readouterr().err
+    assert "goes to big" in err and "host.toml has changed meanwhile" in err
+    assert not (base / "asked").exists()

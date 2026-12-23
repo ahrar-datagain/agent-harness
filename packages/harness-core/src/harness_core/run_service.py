@@ -212,6 +212,12 @@ class Outcome:
         if code not in (None, self.exit_code is not None) or looked not in (None, self.looked):  # fmt: skip
             raise ValueError
 
+    @property
+    def never_began(self) -> bool:
+        """Whether it says that the command has not begun. On a trip that is the word of the other end."""
+        why = self.reason == "before_the_command"
+        return why or self.outcome in ("not_started", "no_room")
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -736,7 +742,7 @@ def _outcome(
     """What is proven. That a command has not begun is known if the last byte was not written, or if the supervisor says
     so. How one ended is known from the supervisor, and from two words of the manager, which end the supervisor too."""
     if run.refused == "cancelled":
-        return Outcome("cancelled")
+        return Outcome("cancelled", reason="before_the_command")
     if run.refused:
         why = record["reason"] if record is not None else run.refused
         return Outcome("not_started", reason=why)
@@ -744,8 +750,8 @@ def _outcome(
         said = Outcome(**{key: record[key] for key in _RECORD})
         if said.outcome != "cancelled" or stopped:
             return said
-        early = said.reason == "before_the_command"
-        return Outcome("not_started" if early else "lost", reason="caller_gave_up")
+        ending = "not_started" if said.never_began else "lost"
+        return Outcome(ending, reason="caller_gave_up")
     result = mine.result if mine is not None else ""
     if result == "oom-kill":
         return Outcome("out_of_memory")

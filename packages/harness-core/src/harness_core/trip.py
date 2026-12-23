@@ -5,9 +5,12 @@ then the job, so the other machine needs only Python. There the run gets a place
 unpacking it, building, comparing, the command and the look at what it left are steps of that one service.
 
 The moment of no return is the end of the content. Without it nothing can run there, so until then "not started" is a
-fact. After it only an answer from there says how it ended. Messages have a kind, a length and a body. Both ends give a
-sign of life every few seconds. Whoever hears nothing for too long, or finds the line closed, takes the other for gone,
-and the run ends with the connection.
+fact. After it only an answer from there says how it ended, and "not started" is the word of the other end. The caller
+believes what fits to where it stands and to what it can count itself. What the other end says of itself may take a
+"passed" away, and never makes one.
+
+Messages have a kind, a length and a body. Both ends give a sign of life every few seconds. Whoever hears nothing for
+too long, or finds the line closed, takes the other for gone, and the run ends with the connection.
 """
 
 import base64
@@ -27,7 +30,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -48,6 +51,7 @@ from harness_core.run_service import (
     Stop,
     Work,
     clear,
+    nothing,
     outside,
     way_out,
 )
@@ -304,10 +308,10 @@ def look(machine: Machine, size: Size = LEAST) -> dict[str, Any]:
     job = {"look": asked, "silence": SILENCE_S}
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
-        said = line.receive(_REPLY_S)[1]
+        kind, said = line.receive(_REPLY_S)
     with _understood():
         view = json.loads(said)
-        if "obstacle" not in view:
+        if kind != b"r" or type(view["obstacle"]) is not str:
             raise ValueError
     return view
 
@@ -318,18 +322,21 @@ def travel(
     tree: str,
     argv: Sequence[str],
     *,
+    may: Callable[[], Machine],
     size: Size,
     purpose: str,
     limit: float,
     wait: float,
     label: str = "",
     tests: bool = False,
-    expected: Collection[str] | None = None,
     count: int = 0,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
 ) -> Arrival:
     """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
+
+    `may` says which machine this may go to by the settings of this moment. It is asked before the connection and once
+    more before the content leaves, because hours may lie between. What has left cannot be taken back.
 
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
     passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
@@ -350,18 +357,34 @@ def travel(
         "silence": SILENCE_S,
     }
     sent, shown = False, parts.Gathered()
+
+    def agreed() -> bool:
+        with suppress(HarnessError):
+            return may() == machine
+        return False
+
+    refused = nothing("not_started", "machine_settings_changed")
+    if not agreed():
+        return Arrival(refused)
     try:
         with _connected(machine, stop, prints=1) as line:
             line.send(b"j", json.dumps(job).encode())
             # Its own limits end it long before this.
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
-                if message[0] == b"p":
-                    with _understood():
+                with _understood():
+                    # Nothing of a set can be there before the content is.
+                    if message[0] == b"p" and count and sent:
                         shown.take(json.loads(message[1]))
-                    continue
-                said = message[1].decode()
+                        continue
+                    said = message[1].decode()
+                    # Nothing else is said, and the content is asked for once.
+                    if message[0] != b"s" or (sent and said == "content"):
+                        raise ValueError
                 if said == "content":
+                    if not agreed():
+                        # Its folder is there already, and nobody waits to hear that it is gone.
+                        return Arrival(replace(refused, removed=False))
                     for block in _packed(repo, tree, stop):
                         line.send(b"c", block)
                     if not line.last(b"c", stop):
@@ -370,9 +393,14 @@ def travel(
                 tell(said)
             with _understood():
                 answer = json.loads(message[1])
-                outcome = Outcome.read(answer["outcome"])
-                early, text = answer["early"], str(answer["tests"])
+                outcome, text = Outcome.read(answer["outcome"]), str(answer["tests"])
                 changed = tuple((str(side), str(name)) for side, name in answer["changed"])  # fmt: skip
+                if shown.found is not None:
+                    # Of this answer only the time counts then.
+                    outcome = replace(shown.end(), ran_s=outcome.ran_s)
+                elif (count or not sent) and outcome.outcome not in parts.STOPS:
+                    # Without the content, or before the tests of a set are named, nothing can have run.
+                    raise ValueError
             removed = False
             with suppress(Gone):
                 line.send(b"k")
@@ -382,19 +410,20 @@ def travel(
     except Gone as gone:
         so_far = shown.judge() if shown.rows else None
         done = Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
-        return Arrival(Outcome("cancelled") if stop.is_set() else done, tests=so_far)
+        if stop.is_set():
+            done = Outcome("cancelled", reason="" if sent else "before_the_command")
+        return Arrival(done, tests=so_far)
     outcome = replace(outcome, removed=removed)
     changed += tuple(sorted(shown.changed))
+    if outcome.reason == "comparison_failed" and changed:
+        outcome = replace(outcome, reason="content_differs")
     if outcome.outcome == "cancelled" and not stop.is_set():
         # It no longer heard us, though we still heard it.
-        ending = "not_started" if early is True else "lost"
+        ending = "not_started" if outcome.never_began or not sent else "lost"
         outcome = replace(outcome, outcome=ending, reason="connection_one_way")
     if not tests:
         return Arrival(outcome, changed)
-    if shown.rows:
-        seen = shown.judge()
-    else:
-        seen = results.judge(results.read(text), expected)
+    seen = shown.judge() if count else results.judge(results.read(text))
     if outcome.outcome == "finished":
         wrong = ""
         if any(side != "only in the folder" for side, _ in changed):
@@ -495,37 +524,32 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
 
     threading.Thread(target=listen, daemon=True).start()
     try:
-        done = _run(line, own, job, stop)
+        done = _run(line, own, job, stop, trouble)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
         reason = error.code if isinstance(error, HarnessError) else type(error).__name__
         done = Outcome("not_started", reason=reason)
-    early = not done.run or done.reason == "before_the_command"
-    if trouble and early:
-        done = replace(done, outcome="not_started", reason=trouble[0])
     changed: list[Any] = []
     tests = ""
     try:
         for name in ("comparison", "look"):
             if (own / name).exists():
                 changed = json.loads((own / name).read_text())
-        if done.reason == "comparison_failed" and changed:
-            done = replace(done, reason="content_differs")
         if (own / "results").exists():
             tests = (own / "results").read_text()
     except OSError, ValueError:
         # It has run. What cannot be read afterwards takes the proof away, and not the fact.
         done = replace(done, looked=False)
-    return {
-        "outcome": done.to_dict(),
-        "changed": changed,
-        "tests": tests,
-        "early": early,
-    }
+    return {"outcome": done.to_dict(), "changed": changed, "tests": tests}
 
 
-def _run(line: Line, own: Path, job: Mapping[str, Any], stop: Stop) -> Outcome:
-    """Get a place, then ask for the content. The rest is done by one service, with its limits and its end."""
+def _run(
+    line: Line, own: Path, job: Mapping[str, Any], stop: Stop, trouble: Sequence[str]
+) -> Outcome:
+    """Get a place, then ask for the content. The rest is done by one service, with its limits and its end.
+
+    `trouble` is what kept the content from arriving. Then the run was stopped here, and nobody has cancelled it.
+    """
     uv = Path.home() / Path(job["uv"]).expanduser()
     env = {
         "PATH": f"{uv.parent}:/usr/local/bin:/usr/bin:/bin",
@@ -555,7 +579,7 @@ def _run(line: Line, own: Path, job: Mapping[str, Any], stop: Stop) -> Outcome:
     def place(work: Work, label: str, begun: Callable[[], None]) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
-            return Room(paths.resolve()).run(
+            done = Room(paths.resolve()).run(
                 Ask(work, own, size, purpose, wait, label),
                 stop=stop,
                 tell=lambda reason: line.send(b"s", reason.encode()),
@@ -565,6 +589,9 @@ def _run(line: Line, own: Path, job: Mapping[str, Any], stop: Stop) -> Outcome:
             if said := way_out(error):
                 print(said, file=sys.stderr, flush=True)
             raise
+        if trouble and done.never_began:
+            return replace(done, outcome="not_started", reason=trouble[0])
+        return done
 
     def ask() -> None:
         line.send(b"s", b"content")

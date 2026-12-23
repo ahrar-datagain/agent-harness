@@ -120,6 +120,9 @@ def test_what_is_typed_is_what_is_asked(monkeypatch: pytest.MonkeyPatch) -> None
         (over("no_room", reason="settings_invalid"), 75, "host.toml is not valid"),
         (over("timed_out"), 124, "time limit"),
         (over("cancelled"), 130, "cancelled"),
+        # Nothing can be left of what never began. Of anything else somebody has to have seen the end.
+        (Outcome("cancelled", reason="before_the_command"), 130, "it had not begun"),
+        (Outcome("cancelled"), 70, "nobody has seen the end"),
         (over("out_of_memory"), 137, "--memory"),
         (
             over("lost", reason="no_result"),
@@ -157,7 +160,7 @@ def test_every_ending_has_a_code_and_a_line(
     if isinstance(done, HarnessError):
         assert row == {"outcome": "refused", "reason": "room_too_large"}
     else:
-        assert row == done.to_dict()
+        assert row == done.to_dict() | {"proof": "exit_code"}
 
 
 def test_every_ending_is_known_to_the_command() -> None:

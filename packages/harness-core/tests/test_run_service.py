@@ -350,7 +350,7 @@ def test_a_cancel_wins_until_the_last_byte(
     ask = Ask(world.work(["sh", "-c", f"touch {ran}; sleep 20"]), world.folder, ONE)
     started = run_service.begin(world.services, world.runs, ask, stop)
     done = run_service.follow(world.services, world.runs, started, stop)
-    assert (done.outcome, done.exit_code) == ("cancelled", None)
+    assert done.outcome == "cancelled" and (done.never_began or moment == "last")
     assert (started.refused == "") == (moment == "last")
     wait_for(lambda: not world.services.runs())
     assert moment == "last" or not ran.exists()

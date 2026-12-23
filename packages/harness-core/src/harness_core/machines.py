@@ -79,12 +79,16 @@ def reach(row: Mapping[str, Any]) -> Machine:
     return Machine((*_SSH, row["ssh"]), row["python"], row["uv"], row["folder"])
 
 
-def for_checkout(config: paths.HarnessPaths, name: str, repo: Path) -> Machine:
-    """The machine of this name, if this checkout may go there. All its worktrees may.
+def for_checkout(
+    config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False
+) -> Machine:
+    """The machine of this name, if this checkout may go there now. All its worktrees may. `unasked` is with `--on any`.
 
-    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. This machine
-    needs no permission: what goes `here` does not leave it.
+    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. What goes `here`
+    does not leave this machine. But without a `[machines]` in the settings nothing goes anywhere, and not here either.
     """
+    if "machines" not in host.settings(config):
+        raise HarnessError("machines_not_set")
     if name == HERE:
         uv = shutil.which("uv") or "uv"
         return Machine(("sh", "-c"), sys.executable, uv, str(config.state / "trips"))
@@ -97,21 +101,24 @@ def for_checkout(config: paths.HarnessPaths, name: str, repo: Path) -> Machine:
     }
     if content.common(repo) not in listed:
         raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})
+    if unasked and not row.get(ANY):
+        raise HarnessError("machine_only_by_name", detail={"machine": name})
     return reach(row)
 
 
 def first_free(
     config: paths.HarnessPaths, repo: Path, size: Size
-) -> tuple[str, dict[str, str]]:
+) -> tuple[str, Machine, dict[str, str]]:
     """The first machine with room for this now, and why not the others that were asked. If none has: this one.
 
     Others are asked only if this one has none, and only those whose settings let work come without being sent there.
     """
+    asked = {HERE: for_checkout(config, HERE, repo)}
 
     def why_not(name: str) -> str:
         try:
-            machine = for_checkout(config, name, repo)
-            view = trip.look(replace(machine, silence=ANSWER_S), size)
+            asked[name] = for_checkout(config, name, repo, unasked=True)
+            view = trip.look(replace(asked[name], silence=ANSWER_S), size)
         except HarnessError as error:
             return error.code
         except trip.Gone as gone:
@@ -125,7 +132,8 @@ def first_free(
         with ThreadPoolExecutor(len(others)) as pool:
             said |= zip(others, pool.map(why_not, others), strict=True)
     full = {name: why for name, why in said.items() if why}
-    return next((name for name in said if name not in full), HERE), full
+    goes = next((name for name in said if name not in full), HERE)
+    return goes, asked[goes], full
 
 
 def note(config: paths.HarnessPaths, repo: Path, done: Outcome) -> None:

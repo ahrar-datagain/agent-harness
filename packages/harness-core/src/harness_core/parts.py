@@ -33,7 +33,8 @@ _FIRST: Final = (
     "incomplete",
     "finished",
 )
-_NEVER_RAN: Final = ("not_started", "no_room")
+# With each of these ends a command may not have begun, and the next one would fare no better.
+STOPS: Final = ("cancelled", "not_started", "no_room")
 _SHOWN: Final = 200_000
 
 
@@ -63,6 +64,15 @@ def cut(names: Sequence[str], count: int) -> list[list[str]]:
     return [sorted(part, key=at.__getitem__) for part in parts]
 
 
+def all_found(found: Outcome, text: str) -> list[str]:
+    """The tests, if really all are found: each of them once, nothing else, and nobody of the search is still there."""
+    rows = results.read(text)
+    names = [name for said, name in rows if said == "found"]
+    good = found.exit_code == 0 and found.outcome == "finished" and found.ended
+    good = good and results.whole(rows) and len({*names}) == len(rows) - 1
+    return names if good else []
+
+
 # --- where they run ---------------------------------------------------------------------------------------------------
 
 
@@ -78,29 +88,33 @@ def run(
     """Find the tests, cut them, and run the parts. Only one part at a time waits in line.
 
     The next one joins when that one has started. Otherwise whoever comes a minute later waits for the whole set.
+    What comes back is only how the search ended, and the time of all. How the set ended is for the caller to say.
     """
     start, shown = time.monotonic(), threading.Lock()
 
     def one(
-        name: str, label: str, more: Mapping[str, str], begun: Callable[[], None]
+        name: str, label: str, only: Sequence[str], begun: Callable[[], None]
     ) -> tuple[Outcome, str, list[Any]]:
         """One pytest with a home, a temporary folder and a log of its own. Then what it said, and what it changed."""
         part, short = own / "parts" / name, temp / name
-        (part / "home").mkdir(parents=True, mode=0o700)
-        short.mkdir(mode=0o700)
         env = {
             "HOME": str(part / "home"),
             "TMPDIR": str(short),
             "HARNESS_RESULTS": str(part / "results"),
-            **more,
         }
         # A list of names goes there in a file, and what it prints into one.
         command = ["sh", "-c", 'exec "$@" >"$0" 2>&1', str(part / "log"), *argv]
+        names = own / f"names-{name}"
+        env |= {"HARNESS_ONLY": str(names)} if only else {"HARNESS_FIND": "1"}
         try:
+            (part / "home").mkdir(parents=True, mode=0o700)
+            short.mkdir(mode=0o700)
+            names.write_text(json.dumps(only))
             done = place(name, command, env=env, label=label, begun=begun)
-        except HarnessError as error:
-            # Nothing leaves the room as an error once the command can have begun.
-            done = Outcome("not_started", reason=error.code)
+        except (HarnessError, OSError) as error:
+            # Nothing leaves the room as an error once the command can have begun. So this one never has, but others may.
+            why = error.code if isinstance(error, HarnessError) else type(error).__name__  # fmt: skip
+            done = Outcome("not_started", reason=why)
         text, changed = "", list[Any]()
         try:
             if (part / "results").exists():
@@ -119,31 +133,20 @@ def run(
                     area.remove_tree(folder.name, folder.stat(), stage=True)
         return done, text, changed
 
-    found, text, _ = one(FIND, "finding the tests", {"HARNESS_FIND": "1"}, lambda: None)
-    rows = results.read(text)
-    names = [name for said, name in rows if said == "found"]
-    # Nothing else than what was found, and the end.
-    good = found.exit_code == 0 and results.whole(rows) and len({*names}) == len(rows) - 1 > 0  # fmt: skip
-    chosen = cut(names, count) if good else []
-    say({"parts": chosen, "found": text})
-    if not good:
-        if found.outcome == "finished":
-            return replace(found, outcome="incomplete", reason="not_all_found")
-        return found
+    found, text, _ = one(FIND, "finding the tests", (), lambda: None)
+    names = all_found(found, text)
+    chosen = cut(names, count) if names else []
+    say({"parts": chosen, "found": text, "outcome": found.to_dict()})
 
     def part(number: int, begun: Callable[[], None]) -> Outcome:
-        only = own / f"names-{number}"
-        only.write_text(json.dumps(chosen[number - 1]))
         label = f"part {number} of {len(chosen)}"
-        done, text, changed = one(
-            str(number), label, {"HARNESS_ONLY": str(only)}, begun
-        )
+        done, text, changed = one(str(number), label, chosen[number - 1], begun)
         row = {"part": number, "outcome": done.to_dict(), "rows": text}
         say({**row, "changed": changed})
         return done
 
     jobs: list[Future[Outcome]] = []
-    with ThreadPoolExecutor(len(chosen)) as pool:
+    with ThreadPoolExecutor(max(1, len(chosen))) as pool:
         for number in range(1, len(chosen) + 1):
             free = threading.Event()
             job = pool.submit(part, number, free.set)
@@ -151,26 +154,11 @@ def run(
             jobs.append(job)
             free.wait()
             # The parts that have not started would fare no better.
-            last = ("cancelled", *_NEVER_RAN)
-            if any(job.done() and job.result().outcome in last for job in jobs):
+            if any(job.done() and job.result().outcome in STOPS for job in jobs):
                 break
-    ends = [job.result() for job in jobs]
-    whole = min(ends, key=lambda end: _FIRST.index(end.outcome))
-    if whole.outcome in _NEVER_RAN and any(end.run for end in ends):
-        # Either of the two would say that nothing of it has run.
-        whole = replace(whole, outcome="incomplete", reason=f"part_{whole.outcome}")
-    codes = [end.exit_code for end in ends if end.exit_code]
-    if ENDINGS[whole.outcome][0] is False:
-        codes = []  # Beside such an end a code would be read as one.
-    return replace(
-        whole,
-        exit_code=codes[0] if codes else whole.exit_code,
-        run=found.run,
-        waited_s=found.waited_s,
-        ran_s=round(elapsed(start) - found.waited_s, 3),
-        ended=all(end.ended for end in ends),
-        looked=all(end.looked for end in ends),
-    )
+    for job in jobs:
+        job.result()  # An error in one of them is an error of the whole.
+    return replace(found, ran_s=max(0.0, round(elapsed(start) - found.waited_s, 3)))
 
 
 def _show(log: Path, label: str) -> None:
@@ -186,8 +174,9 @@ def _show(log: Path, label: str) -> None:
 
 @dataclass
 class Gathered:
-    """What the parts have shown so far."""
+    """What the parts have shown so far. What does not fit is a ValueError: then nobody knows what has run."""
 
+    found: Outcome | None = None
     parts: list[list[str]] = field(default_factory=list[list[str]])
     rows: list[list[str]] = field(default_factory=list[list[str]])
     wrong: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
@@ -195,14 +184,23 @@ class Gathered:
     changed: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
 
     def take(self, said: Mapping[str, Any]) -> None:
+        """What does not fit leaves nothing here. So what fitted before can still be told."""
         if "parts" in said:
-            self.parts = said["parts"]
-            self.rows = [row for row in results.read(said["found"]) if row[0] != "over"]
+            search, text = Outcome.read(said["outcome"]), said["found"]
+            cut: list[list[str]] = said["parts"]
+            given = sorted(name for part in cut for name in part)
+            fits = given == sorted(all_found(search, text)) and all(cut)
+            if self.found is not None or not fits:
+                raise ValueError
+            self.found, self.parts = search, cut
+            self.rows = [row for row in results.read(text) if row[0] != "over"]
             return
         number: int = said["part"]
-        rows = results.read(said["rows"])
-        self.ends[number] = Outcome.read(said["outcome"])
-        self.changed |= {(side, name) for side, name in said["changed"]}
+        if number not in range(1, len(self.parts) + 1) or number in self.ends:
+            raise ValueError
+        rows, end = results.read(said["rows"]), Outcome.read(said["outcome"])
+        self.changed |= {(str(side), str(name)) for side, name in said["changed"]}
+        self.ends[number] = end
         found = {name for what, name in rows if what == "found"}
         if found and found != {*self.parts[number - 1]}:
             self.wrong.append(("found other tests than it was given", f"part {number}"))
@@ -211,6 +209,36 @@ class Gathered:
         self.rows += [row for row in rows if row[0] not in ("found", "over")]
         if len(self.ends) == len(self.parts):
             self.rows.append(["over", ""])
+
+    def end(self) -> Outcome:
+        """How the search and its parts have ended together, from what was shown and from nothing else."""
+        assert self.found is not None
+        found, ends = self.found, [self.ends[number] for number in sorted(self.ends)]
+        if not self.parts:
+            none = replace(found, outcome="incomplete", reason="not_all_found")
+            return none if found.outcome == "finished" else found
+        missing = Outcome("incomplete", reason="part_missing")
+        worst = min(ends, key=lambda end: _FIRST.index(end.outcome), default=missing)
+        # After such an end no further part is started, so there may be fewer than planned.
+        stopped = any(end.outcome in STOPS for end in ends)
+        complete = stopped or len(ends) == len(self.parts)
+        if not complete and worst.outcome == "finished":
+            worst = missing
+        if worst.never_began and not all(end.never_began for end in ends):
+            # It would say that nothing of the whole has run.
+            how = "cancelled" if worst.outcome == "cancelled" else "incomplete"
+            worst = replace(worst, outcome=how, reason=f"part_{worst.outcome}")
+        codes = [end.exit_code for end in ends if end.exit_code]
+        if ENDINGS[worst.outcome][0] is False:
+            codes = []  # Beside such an end a code would be read as one.
+        return replace(
+            worst,
+            exit_code=codes[0] if codes else worst.exit_code,
+            run=found.run,
+            waited_s=found.waited_s,
+            ended=found.ended and complete and all(end.ended for end in ends),
+            looked=complete and all(end.looked for end in ends),
+        )
 
     def judge(self) -> dict[str, Any]:
         """All parts as one run. `rest` are the tests without a result."""

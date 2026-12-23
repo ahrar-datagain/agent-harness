@@ -48,16 +48,21 @@ service cannot be told, as in some containers, nothing starts.
 | the command's own | `finished` | It ran to its end. A signal gives 128 and its number. | 0 passes, anything else fails. |
 | 75 | `no_room` | It never ran. `reason` says what was missing at the end. | No result. Ask again later. |
 | 124 | `timed_out` | Ended at `--limit`. | Fails, or runs again with more time. |
-| 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C. | No result. |
+| 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C, and nothing of it is left. | No result. |
+| 70 | `cancelled` | You ended it, and nobody has seen its end. Something may still run. | No result. Look with `harness machines`. |
 | 137 | `out_of_memory` | Ended because it needed more than `--memory`. | Fails, or runs again with more memory. |
 | 70 | `lost` | It may have run in part and there is no result. | **No result, neither passed nor failed.** Start it again. |
-| 70 | `not_started` | It is certain that the command never began. | No result. Correct what `reason` names. |
+| 70 | `not_started` | The command never began. With `--on`, once the content is there, [that is only said](#what-an-answer-is-worth). | No result. Correct what `reason` names. |
 | 70 | `incomplete` | Only with `--tests`: the run proves nothing, whatever pytest returned. | Never passes. Look at the named tests or files. |
 | 70 | `refused` | The request or the settings are wrong, or no manager answers. | No result. Correct the request. |
 
 **70 never means that a test failed.** The last line on standard error says in
-words which of the four it was. A command can return any of these numbers too,
-so a gate reads `outcome` in `--report`. Nothing is repeated on its own.
+words which of them it was. A command can return any of these numbers too, so a
+gate reads `outcome` in `--report`. Nothing is repeated on its own.
+
+**`proof` in the report says what a pass rests on.** `tests`: every single result
+was counted here. `exit_code`: only the command's own number, which is all there
+is without `--tests`. A gate that wants tests to have passed asks for `tests`.
 
 The report keeps three more facts apart from how the command ended. Each is
 true only if somebody saw it.
@@ -220,7 +225,8 @@ side by side as the machine has room for. A file stays in one part unless it has
 more tests than a part's share.
 
 **`--on here`** does the same on this machine: on a clean copy of the commit and
-not in your folder. It needs no `[machines]` entry.
+not in your folder. It is a trip like any other, so it needs a `[machines]` in
+`host.toml` too. An empty one is enough.
 
 ### Wherever there is room
 
@@ -258,6 +264,7 @@ each part that did not end well.
 | A test in it fails | `finished`, exit 1. The other parts run to their end, so you see all failures |
 | `timed_out`, `out_of_memory`, `lost` | The same, after the other parts are through |
 | It gets no room, or cannot be started | `incomplete`, and no further part starts. `no_room` or `not_started` only if no part has run |
+| Nothing is heard of it, though the other end says that all is over | `incomplete`, `ended` is false |
 | You cancel, or the line breaks | `cancelled` or `lost`. All parts end |
 
 Nothing is repeated on its own. In `--report`, `tests.rest` names every test
@@ -277,7 +284,9 @@ the proof there, before anything runs.
 
 ### Allow a machine
 
-In `host.toml` on this machine, one table for each:
+**`[machines]` in `host.toml` is the switch for everything with `--on`**, also for
+`here`, `any` and `--parts`. Without it nothing goes anywhere. One table for each
+machine, on this machine:
 
 ```toml
 [machines.big]
@@ -288,6 +297,19 @@ uv = ".local/bin/uv"
 checkouts = ["~/code/project"]    # whose commits may go there, with all their worktrees
 any = true                        # they may go there with `--on any` too. Without this line: only by name
 ```
+
+**List only a machine that you trust to tell the truth.** What runs there is proven
+by our own program, but that machine runs the program. All checks here are
+against faults, broken lines and answers that do not add up. None of them helps
+against a machine that lies.
+
+**An entry has to hold when something leaves.** It is read before the connection,
+and once more right before the content goes, because hours of waiting may lie
+between. If the machine, its folder or programs, this checkout or, with `--on any`,
+`any = true` is no longer the same, the content stays here and the run is
+`not_started` with `machine_settings_changed`. Other changes in the file do not
+matter. **After the first byte of the content nothing can be taken back.** Whoever
+removes the entry then does not end the run. A cancel does.
 
 A checkout is known by its folder and not by the address of its remote, which
 anyone can change in a clone. The other machine needs Linux with systemd, a user
@@ -364,6 +386,32 @@ If this machine sleeps, a run on it goes on when it wakes, and the time between
 does not count. With `--on`, the other machine hears nothing in the meantime. After
 30 seconds it ends the run, and the answer is `lost`.
 
+### What an answer is worth
+
+The other machine says how a run there has ended. This one believes what fits to
+where it stands, and works out the rest itself. **What the other end says of itself
+can take a pass away. It never makes one.**
+
+| Where this machine stands | "It ended so" | "It never began" | Silence, a broken line, something unknown | You cancel |
+| --- | --- | --- | --- | --- |
+| Before the end of the content | not believed: `not_started` | believed. Nothing can have run | `not_started` | `cancelled` |
+| After it | believed if it adds up, otherwise `lost` | **only said** | `lost` | `cancelled` as soon as it answers. Without an answer `ended` is false, and the exit is 70 |
+| Parts of a set have come in | worked out here from the parts | the same | `lost`, with all results so far and the tests without one | the same as above |
+| The result is there | it stays | it stays | it stays, `removed` is false | it stays |
+
+**"It never began" is only said once the content is there.** If that word is wrong,
+whoever starts the job again runs it twice. The harness never does that by itself,
+also not with `--on any`. For a job that must not run twice, look at what it has
+done before you start it again.
+
+| In the report | What it is |
+| --- | --- |
+| `tests` | Counted here, result by result: found once, one result each, none failed. The parts have to be exactly what was found. |
+| `exit_code` | The word of the other end. With `--tests` it can only take a pass away. |
+| `looked`, `changed` | Its word too. Both can only take a pass away. |
+| `ended`, `removed` | Its word too. If one is missing, a line says so. |
+| `waited_s`, `ran_s`, `run`, `reason` | Its word, to read. Nothing depends on them. |
+
 ### Know these limits
 
 - Containers, browsers and services that something else manages are outside.
@@ -415,7 +463,10 @@ does not count. With `--on`, the other machine hears nothing in the meantime. Af
 | `room_run_unknown` | Nobody can say what one of the runs takes. The line below names it and what ends it. See [what a run counts as](#what-a-run-counts-as). `why=not_listed`: the manager does not list it. `listed_without_a_size`. `listed_elsewhere`: in another place than runs have. `not_to_be_seen`: the kernel does not say whether anybody is in it. |
 | `no_group_control`, `group_elsewhere` | This machine does not let a run have a group of its own, or puts it somewhere unexpected. Nothing can be held there, so nothing starts. |
 | `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |
+| `machines_not_set` | `host.toml` has no `[machines]`, so nothing goes with `--on`. Add it. An empty one is enough for `here`. |
 | `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
+| `machine_only_by_name` | It has no `any = true`. Name it with `--on`. |
+| `machine_settings_changed` | Its entry in `host.toml` has changed since it was chosen. The content was not sent. Start it again. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
 | `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell, or the answer is not one of ours. |
 | `room_place_lost` | Somebody removed the waiting file. Ask again. |

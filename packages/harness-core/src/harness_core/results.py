@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 ENDS = ("passed", "skipped", "failed")
@@ -33,13 +33,8 @@ def whole(rows: Sequence[Sequence[str]]) -> bool:
     return said[-1:] == ["over"] and said.count("over") == 1
 
 
-def judge(
-    rows: Sequence[Sequence[str]], expected: Collection[str] | None = None
-) -> dict[str, Any]:
-    """Whatever is in `wrong` means that the run proves nothing.
-
-    `expected` are the names the caller knows of. Then a collection that finds fewer or others is noticed too.
-    """
+def judge(rows: Sequence[Sequence[str]]) -> dict[str, Any]:
+    """Whatever is in `wrong` means that the run proves nothing."""
     named = Counter(name for said, name in rows if said == "found")
     found = set(named)
     ends = Counter(name for said, name in rows if said in ENDS)
@@ -49,9 +44,6 @@ def judge(
     wrong += [("no result", name) for name in found - ends.keys()]
     wrong += [("more than one result", name) for name, n in ends.items() if n > 1]
     wrong += [("result of an unknown test", name) for name in ends.keys() - found]
-    if expected is not None:
-        wrong += [("expected and not found", n) for n in set(expected) - found]
-        wrong += [("found and not expected", n) for n in found - set(expected)]
     if not found:
         wrong.append(("no test found", ""))
     if not whole(rows):

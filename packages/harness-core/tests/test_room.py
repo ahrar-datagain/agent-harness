@@ -722,6 +722,7 @@ def test_a_cancel_during_the_last_look_starts_nothing(
 
     done = ask(room.Room(config, services=stand, read=read), stop=stop)
     assert done.outcome == "cancelled" and looks == 2 and not stand.order
+    assert done.never_began
 
 
 def test_the_disk_is_looked_at_where_the_work_is(

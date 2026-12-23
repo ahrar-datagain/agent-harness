@@ -127,12 +127,72 @@ def test_the_first_with_room_that_takes_work_unasked(
         return {"obstacle": why}
 
     monkeypatch.setattr(trip, "look", look)
-    found, why = machines.first_free(config, code, size)
+    found, machine, why = machines.first_free(config, code, size)
     assert (found, {*names}, len(names)) == (goes, asked, len(asked))
+    # The very machine that was asked, and with the usual patience.
+    assert machine == machines.for_checkout(config, goes, code)
     assert (found in why) == (said[goes] == "cores_taken")
     if len(asked) > 1:
         assert why["other"] == "machine_not_for_this_checkout"
         assert why.get("big", "").startswith("connection") == (said["big"] is None)
+
+
+@pytest.mark.parametrize(
+    ("change", "holds"),
+    [("elsewhere in the file", True), ("another place", False), ("only by name", False), ("another checkout", False), ("gone", False), ("half a file", False)],
+)  # fmt: skip
+def test_what_was_agreed_to_holds_as_long_as_the_entry_says_so(
+    config: paths.HarnessPaths, tmp_path: Path, change: str, holds: bool
+) -> None:
+    code, mine = tmp_path / "code", GOOD + "any = true\n"
+    git(tmp_path, "init", "-q", str(code))
+    config.host_toml.write_text(mine)
+
+    def now(unasked: bool = True) -> trip.Machine | str:
+        try:
+            return machines.for_checkout(config, "big", code, unasked=unasked)
+        except HarnessError as error:
+            return error.code
+
+    before = now()
+    assert isinstance(before, trip.Machine)
+    config.host_toml.write_text(
+        {
+            "elsewhere in the file": mine + GOOD.replace("big", "small"),
+            "another place": mine.replace("alias", "elsewhere"),
+            "only by name": GOOD,
+            "another checkout": mine.replace("~/code", "~/elsewhere"),
+            "gone": "[machines]\n",
+            "half a file": "[machines.big",
+        }[change]
+    )
+    assert (now() == before) == holds
+    # Whoever has named the machine does not need its `any`.
+    assert (now(unasked=False) == before) == (holds or change == "only by name")
+
+
+def test_without_a_table_of_machines_nothing_goes_anywhere(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not on this machine either, because `here` is a trip like any other. An empty table is enough for that one."""
+
+    def look(*_args: object) -> dict[str, str]:
+        return {"obstacle": ""}
+
+    monkeypatch.setattr(trip, "look", look)
+    code, size = tmp_path / "code", Size(1, 1, 0)
+    git(tmp_path, "init", "-q", str(code))
+    for text in ("", "[room]\n"):
+        config.host_toml.write_text(text)
+        for name in ("here", "big"):
+            with pytest.raises(HarnessError, match="machines_not_set"):
+                machines.for_checkout(config, name, code)
+        with pytest.raises(HarnessError, match="machines_not_set"):
+            machines.first_free(config, code, size)
+    config.host_toml.write_text("[machines]\n")
+    assert machines.first_free(config, code, size)[0] == "here"
+    with pytest.raises(HarnessError, match="machine_unknown"):
+        machines.for_checkout(config, "big", code)
 
 
 def test_whoever_says_nothing_is_given_up_soon(monkeypatch: pytest.MonkeyPatch) -> None:
