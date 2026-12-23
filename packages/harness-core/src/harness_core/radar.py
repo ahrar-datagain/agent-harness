@@ -292,7 +292,7 @@ def remember_message_target(
                 )
 
 
-def _repo_owner(repo: Path) -> Path | None:
+def repo_owner(repo: Path) -> Path | None:
     """Identify a repository by its main checkout, even if a linked slot has gone."""
     dotgit = repo / ".git"
     if not dotgit.is_file():
@@ -330,7 +330,7 @@ def _is_container_excluded(path: Path) -> bool:
 
 def canonical_workspace(root: Path) -> Path:
     """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
-    return _canonical_workspace(root, _repo_owner, _child_git_repos)
+    return _canonical_workspace(root, repo_owner, _child_git_repos)
 
 
 def _canonical_workspace(
@@ -411,7 +411,7 @@ def resolve_workspace(
     cfg = paths.resolve() if config is None else config
     # The board walk and parent inference can visit the same siblings. A later
     # hook must see a checkout added, removed or moved since this call.
-    owner = cache(_repo_owner)
+    owner = cache(repo_owner)
     children = cache(_child_git_repos)
     # 1. If an enrolled Harness team workspace exists on this path or an ancestor, anchor there.
     #    Check enrolled team IDs once via a single listdir so we never stat /tmp or / children!

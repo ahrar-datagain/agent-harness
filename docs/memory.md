@@ -65,8 +65,16 @@ harness memory retire NOTE --back    take that back
 
 **To take back a replacement, retire the new note.** The command names the note that is current again because of it.
 
-`retire` and `add --replaces` say only what holds after they are done. If somebody changes the note in the meantime, they do
-nothing and say so.
+`retire` and `add --replaces` look again when they are done, and say only what holds then:
+
+| What they say | Exit |
+|---|---:|
+| It is retired, or replaced | 0 |
+| Somebody changed the note, or decided otherwise about it, in the same moment. What it says now stays as it is: repeat the command if that should go too | 1 |
+| The notes were being changed all the while, so nobody can say for certain | 75 |
+
+Neither takes anything back by itself. `add` records the new note in all three cases. Only if the old one was changed before
+that, it writes nothing.
 
 What follows from this:
 
@@ -122,15 +130,16 @@ What stands only here is not searched. Move it into a note.
   `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, from wherever somebody asks.
 - **No command looks into the notes of a project outside its workspace.**
 - **Two projects can have one folder.** Claude Code turns every sign of a path into `-`, so `app-x` and `app/x` give the same
-  name and their notes are already mixed. A reader gets them only if both projects allow it. A linked worktree has the rules of
-  its main checkout.
+  name and their notes are already mixed. A reader gets them only if both projects allow it.
+- **A linked worktree has the rules of its main checkout.** If its `.git` cannot be read or does not lead to a checkout that is
+  there, nobody gets the notes. The same holds for a folder of repositories with such a worktree in it.
 - **What nobody can place is given to nobody**, and the command says why: a notes folder that is a link or lies under one, that
   belongs to another user, that `autoMemoryDirectory` moved, or that this session named with `CLAUDE_CODE_PROJECT_DIR_NAME`. The
   same holds if a folder on the way to the project cannot be listed: another project may then have the same notes folder.
 - **Machine-wide notes** go to every caller in every project, so a note is machine-wide only if all of it passes the leak scan
   with your private list (`~/.config/agent-harness/leak-denylist.txt`). It is checked when it is written and each time it is
   given. A note over the size limit is withheld, because nobody checked all of it. Without a private list nothing is
-  machine-wide.
+  machine-wide. Whoever names a note that is withheld gets the same answer as for one that is not there.
 - The harness never sends a note anywhere, runs no model and makes no network call. The reader rule decides who is handed notes
   by this command, not who can read files on the machine: every agent runs as the same user.
 
@@ -193,8 +202,8 @@ idle machine. `status` says so from 3,000 notes on.
 ## Exit status
 
 0 done; 1 refused or failed, with one value-free line (`error code=...`) and one sentence saying what to do, or nothing found
-and not everything read; 2 a usage error; 3 the caller may not read this workspace's project notes; 75 the notes were being
-changed all the while, so ask again in a few seconds.
+and not everything read, or a note recorded without replacing the old one; 2 a usage error; 3 the caller may not read this
+workspace's project notes; 75 the notes were being changed all the while, so ask again in a few seconds.
 
 An SQLite built without FTS5 is named (`memory_search_unsupported`). The notes are still ordinary files.
 

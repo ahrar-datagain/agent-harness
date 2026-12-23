@@ -123,11 +123,12 @@ def test_something_else_in_place_of_the_corner_is_left_alone(
 
 @pytest.mark.parametrize("given", ["plan", "plan.md", "./plan.md", "{folder}/plan.md"])
 def test_a_note_is_named_by_its_path_or_its_file_name(
-    store: stores.Store, given: str
+    config: paths.HarnessPaths, store: stores.Store, given: str
 ) -> None:
-    rel, file = retire.inside(store, given.format(folder=store.folder))
+    rel, file = retire.inside(config, store, given.format(folder=store.folder))
     assert rel == "plan.md" and file.sha == sha(store, "plan.md")
-    assert retire.stands(store, rel, file.sha) and not retire.stands(store, rel, "x")
+    assert retire.stands(config, store, rel, file.sha)
+    assert not retire.stands(config, store, rel, "x")
 
 
 @pytest.mark.parametrize(
@@ -144,12 +145,12 @@ def test_a_note_is_named_by_its_path_or_its_file_name(
     ],
 )
 def test_what_is_not_a_plain_note_in_the_store_is_not_found(
-    store: stores.Store, given: str, reason: str
+    config: paths.HarnessPaths, store: stores.Store, given: str, reason: str
 ) -> None:
     (store.folder / "linked.md").symlink_to(store.folder / "plan.md")
     (store.folder / "folder.md").mkdir()
     with pytest.raises(HarnessError) as caught:
-        retire.inside(store, given)
+        retire.inside(config, store, given)
     assert caught.value.code == "memory_note_not_found"
     assert caught.value.detail["reason"] == reason
 
