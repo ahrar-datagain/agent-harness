@@ -1430,6 +1430,52 @@ def test_two_branches_refresh_each_after_its_own_change(world: World) -> None:
     assert red in world.said(red=True)
 
 
+def lost(mine: list[tuple[str, str]], left: list[tuple[str, str]]) -> list[str]:
+    """What a branch had made sure of and nothing does any more: its columns, and a refresh after each of them."""
+    gone: list[str] = []
+    own, now = [sql for _, sql in mine], [sql for _, sql in left]
+    for at, sql in enumerate(own):
+        after = now[now.index(sql) :] if sql in now else []
+        if sql and (not after or ("" in own[at:] and "" not in after)):
+            gone.append(sql)
+    return gone
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_whoever_takes_out_what_is_red_loses_nothing(world: World, seed: int) -> None:
+    """It does not know the rule. It does what the red sentence says, puts the rest behind the line, and looks."""
+    some = random.Random(seed)
+    pool = [(f"change_{name}", column(name)) for name in "abc"]
+    pool += [("change_c", column("d")), ("refresh_too", ""), *[("refresh", "")] * 3]
+    line = some.sample(pool, 5)
+    chain(
+        world,
+        world.repo,
+        *((f"{1158 + n}_{m}", sql) for n, (m, sql) in enumerate(line)),
+    )
+    world.publish("qa")
+    branches: dict[str, list[tuple[str, str]]] = {}
+    for number in range(8):
+        # A part of what the line has, in some order, with something else in between.
+        mine = some.sample(line, some.randint(1, 3)) + some.sample(pool, 1)
+        some.shuffle(mine)
+        mine += [("refresh", "")] * some.randint(0, 1)
+        at = world.branch(f"b{number}", "origin/main")
+        names = (
+            (f"{9001 + 10 * number + n}_{m}", sql) for n, (m, sql) in enumerate(mine)
+        )
+        chain(world, at, *names, parent="1156")
+        branches[at.name] = mine
+    out = [w for w in world.map()["warnings"] if w["kind"] == "out"]
+    assert out
+    for number, (name, mine) in enumerate(branches.items()):
+        gone = {
+            int(w["number"]) - 9001 - 10 * number for w in out if name in w["places"]
+        }
+        left = line + [one for n, one in enumerate(mine) if n not in gone]
+        assert not lost(mine, left), (name, mine, line, gone)
+
+
 @pytest.mark.parametrize("settings", [POLICY, "[work]\n"])
 def test_an_older_reservation_counts_where_its_parent_is(
     world: World, settings: str
