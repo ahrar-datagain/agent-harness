@@ -4500,8 +4500,13 @@ def _waiting(op: Mapping[str, Any], ticket: str = "", owner: str = "") -> str:
     action = op.get("transition") or "comment"
     state = op.get("state") or "closed here, waiting for the ticket service"
     ref = op.get("ref") or (op.get("op_id") if op.get("op") == "land" else ticket)
+    next_step = (
+        "Move the ticket by hand and settle, or settle then close again."
+        if op.get("needs_decision")
+        else "Run harness work sync."
+    )
     return (
-        f"{name} ({action}) · owner {owner or 'unassigned'} · {state}. Run harness work sync. "
+        f"{name} ({action}) · owner {owner or 'unassigned'} · {state}. {next_step} "
         f'After checking, stop retries with harness work sync --settle {ref or ticket} --note "reason".'
     )
 
@@ -4612,6 +4617,10 @@ def _freeze(
     if target and target.lower() in (issue.get("status"), issue.get("status_category")):
         move = None
     elif target and current is not False and (not move or not version):
+        op.update(
+            needs_decision=True,
+            state=f"move unavailable, nothing sent, ticket now {issue.get('status', 'unknown')}",
+        )
         raise HarnessError("work_transition_not_found")
     previous = op.get("version") or 0
     attempted = op["transition"] if previous and not op.get("stale") else ""
@@ -4623,14 +4632,13 @@ def _freeze(
             else colophon_tickets.late_move_obstacle(
                 ticket,
                 binary,
-                destination or op.get("destination", ""),
                 version or 0,
                 previous,
                 op.get("ts", 0),
-                attempted,
             )
         )
         if reason:
+            op["needs_decision"] = True
             op["state"] = (
                 f"waiting, {reason}, ticket now {issue.get('status', 'unknown')}"
             )
@@ -4640,6 +4648,7 @@ def _freeze(
     if first is not None:
         _mark_close(op)
     op.pop("state", None)
+    op.pop("needs_decision", None)
     op.pop("stale", None)
     op.update(
         ticket=ticket,
@@ -5571,9 +5580,11 @@ def sync_work(
                 if kind in ("land", "land_v2"):
                     if code == "work_transition_not_found":
                         code = f"transition_not_found:{op['transition']}"
-                        op["state"] = "move unavailable, nothing sent"
-                    if op.get("state") and kind != "land":
-                        failures[op_id] = {"state": op["state"]}
+                    if op.get("state") and op.get("op_id"):
+                        failures[op_id] = dict(
+                            state=op["state"],
+                            needs_decision=bool(op.get("needs_decision")),
+                        )
                     hints = [_waiting(op, ckey, item["thread_id"])]
                     kind = "land"
                 fail(wid, code, op=kind, reason=failure["reason"], hints=hints)

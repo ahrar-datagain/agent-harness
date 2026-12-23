@@ -222,14 +222,16 @@ comment. For an older close without a reference, the comment must also have a
 usable date at least as recent as the close. After 15 minutes without a match,
 sync can make a fresh request if the original ticket version still holds.
 
-For a changed ticket, a stale-version refusal can show that the original request
-did nothing. The history must also show that nobody moved the ticket out of the
-intended status since the close. Sync reads at most 200 history entries, back to
-the original version or, for an offline close, its time. A gap or unreadable entry
-leaves the move pending. A comment can appear twice if somebody deleted the first
-one or the original request arrived very late.
+Any status change since the close stops a late move, whoever made the change.
+That includes a pause and forward progress. A new ticket's initial status,
+comments, links and decisions do not count as moves. Sync checks up to 200
+history entries, back to the original version or, for an offline close, its
+time. A gap or unreadable entry leaves the move pending. A comment can appear
+twice if somebody deleted the first one or the original request arrived very late.
 
-If delivery remains uncertain, inspect the ticket and its history. The item owner can
+If the ticket has moved, inspect its current status. Move it by hand and settle
+the old request, or settle that request and close the item again to ask for a
+fresh move. The item owner can
 run `harness work sync --settle 3f9a2c7b1d04 --note "Checked the reopen"` using the
 reference shown for that operation. This records who decided, when and why, and stops
 further retries of just that operation. It sends nothing and cannot recall an in-flight call.
