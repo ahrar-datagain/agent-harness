@@ -117,7 +117,7 @@ class Truth:
             answer, why = chosen[0], "chosen"
         elif pool:
             answer = min(pool, key=rank)
-            why = ("passed", "untried", "failed")[rank(answer)[0]]
+            why = {0: "passed", 1: "untried", 2: "failed"}[int(rank(answer)[0])]
         else:
             return None, "left", []
         if why == "untried" and not self.sure:

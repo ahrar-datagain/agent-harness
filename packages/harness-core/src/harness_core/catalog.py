@@ -861,7 +861,7 @@ class Catalog:
         result = self.resolve(*key)
         if result["ok"]:
             return result["target"]["model"]
-        # Never the copied name: it may be the very version that was sent back.
+        # Never the copied name: it may be the very version that a person left.
         raise HarnessError(result["code"])
 
     @cached_property
