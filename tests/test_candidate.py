@@ -1971,3 +1971,155 @@ def test_one_ancestry_walk_for_one_and_a_hundred_different_sources(
         == 100
     )
     assert walks == 1
+
+
+def test_seeded_candidate_walk(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every commit marks a distinct file. The oracle never asks who owns it."""
+    from dataclasses import replace
+    from functools import cache
+    from random import Random
+
+    from harness_core import candidate
+    from harness_core.candidate_store import Candidate, Member, Source, Store
+
+    rng = Random(22)
+    base = git(repo, "rev-parse", "main")
+    feature = topic(repo, "feature", "feature", "first")
+    fix = topic(repo, "fix", "fix", "second", feature)
+    other = topic(repo, "other", "other", "third", feature)
+    revised = topic(repo, "revised", "revised", "independent")
+    parents = {feature: [base], fix: [feature], other: [feature], revised: [base]}
+    writer = repo.parent / "writer"
+    git(repo, "worktree", "add", "-q", str(writer), "fix")
+    for checkout in (repo, writer):
+        (checkout / ".harness.toml").write_text("")
+    store = Store(paths.resolve(), repo, {"repo": repo})
+
+    @cache
+    def markers(tip: str) -> frozenset[str]:
+        return frozenset(git(repo, "ls-tree", "--name-only", tip).splitlines())
+
+    def check_fresh(record: Candidate) -> None:
+        # Keep only the declared sources, order, owner and holds. Reconstruct the
+        # whole ranges from the fixture's Git edges. No prior assembly results.
+        fresh = Candidate("", record.lines, record.base, [])
+        for m in record.members:
+            s = m.sources["repo"]
+            path: list[str] = []
+            at = s.tip
+            while at != s.parent:
+                path.append(at)
+                at = parents[at][0]
+            source = Source(s.parent, s.tip, path[::-1], [], "", "", s.origin)
+            fresh.members.append(
+                Member(m.unit, m.owner, {"repo": source}, m.hold, m.held_by, m.rechain)
+            )
+        rebuilt = candidate._assemble(  # pyright: ignore[reportPrivateUsage]
+            {"repo": repo},
+            replace(fresh, members=[]),
+            fresh,
+            {"repo": []},
+            {"repo": parents},
+        )
+
+        def eligibility(row: Candidate) -> list[tuple[str, bool, str, bool]]:
+            return [(m.unit, m.blocked, m.needs, m.adds_nothing) for m in row.members]
+
+        assert eligibility(rebuilt) == eligibility(record)
+        for release in (False, True):
+            live = record.tips(release=release)["repo"]
+            cold = rebuilt.tips(release=release)["repo"]
+            assert git(repo, "rev-parse", live + "^{tree}") == git(
+                repo, "rev-parse", cold + "^{tree}"
+            )
+
+    def step(root: Path, *args: str, tried: tuple[str, ...] = ()) -> Candidate:
+        raw, before = store.read()
+        monkeypatch.chdir(root)
+        code = harness_cli.main(["candidate", *args])
+        output = capsys.readouterr().out
+        saved, after = store.read()
+        assert code in (0, 3) and after, (args, output)
+        if code or args[0] in ("preview", "status"):
+            assert saved == raw, (args, output)
+        listed = {m.unit: m for m in after.members}
+        for old in before.members if before else []:
+            if not code and args[:2] == ("withdraw", old.unit):
+                assert old.unit not in listed and not tried
+                if old.hold:
+                    assert old.hold in output and old.held_by in output
+                continue
+            new = listed[old.unit]
+            assert old.sources["repo"].tip in new.ends["repo"], (args, output)
+            if code or args[:2] != ("accept", old.unit):
+                assert new.sources["repo"].tip == old.sources["repo"].tip
+            if code or args[0] not in ("include", "hold") or args[1] != old.unit:
+                assert (new.hold, new.held_by) == (old.hold, old.held_by)
+        if not code and args[0] == "accept":
+            source = args[args.index("--source") + 1].split("=")[-1]
+            assert listed[args[1]].sources["repo"].tip == git(root, "rev-parse", source)
+
+        # No fix on either line without the complete feature it was built on.
+        for release in (False, True):
+            expected = set(markers(after.base["repo"]))
+            for m in after.members:
+                if not m.blocked and not (release and (m.hold or m.needs)):
+                    s = m.sources["repo"]
+                    # Each branch here starts at base. A transient cut at the
+                    # shared feature must never become a declared start.
+                    assert s.parent == base
+                    expected.update(markers(s.tip))
+            assert markers(after.tips(release=release)["repo"]) == expected, (
+                args,
+                output,
+            )
+
+        advice = [
+            s for s in output.split("`")[1::2] if s.startswith("harness candidate ")
+        ]
+        if "To replace it run " in output:
+            advice.append(
+                output.split("To replace it run ")[1].strip().removesuffix(".")
+            )
+        for action in ("refresh", "status"):
+            if f"Run harness candidate {action}" in output:
+                advice.append(f"harness candidate {action}")
+        if code:
+            assert advice or "Name a branch with changes" in output, (args, output)
+        for command in advice:
+            assert command not in tried, (args, output)
+            after = step(root, *shlex.split(command)[2:], tried=(*tried, command))
+        return after
+
+    step(repo, "accept", "a", "--owner", "writer a", "--source", "feature")
+    step(writer, "withdraw", "a")
+    add_b = ("accept", "b", "--owner", "writer b", "--source")
+    step(repo, *add_b, "other")
+    step(writer, "accept", "a", "--owner", "writer a", "--source", "HEAD")
+    step(repo, "accept", "a", "--owner", "writer a", "--source", "HEAD", "--again")
+    for change in (
+        ("hold", "b", "--reason", "review"),
+        ("include", "b"),
+        (*add_b, "revised"),
+        (*add_b, "other"),
+        ("withdraw", "b"),
+        (*add_b, "other"),
+    ):
+        for command in rng.sample(
+            [
+                ("hold", "a", "--reason", "review a"),
+                ("include", "a"),
+                ("preview", "a", "--source", "HEAD"),
+                ("withdraw", "a", "--expect", "obsolete"),
+                ("status",),
+            ],
+            2,
+        ):
+            step(rng.choice((repo, writer)), *command)
+        check_fresh(step(rng.choice((repo, writer)), *change))
+    advance = topic(repo, "advance", "unrelated", "new base")
+    git(repo, "merge", "--ff-only", advance)
+    git(repo, "update-ref", LINE, advance)
+    check_fresh(step(writer, "status"))
