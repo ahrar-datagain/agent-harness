@@ -659,7 +659,10 @@ def test_without_a_line_every_place_is_compared_with_what_is_judged(
         assert closed["ok"] and not closed["decision"]["parity"]["work_elsewhere"]
     else:
         said = left_outside(closed)
-        assert tip in said and "'helper'" in said
+        assert f"{tip} has changes that this commit does not have: 'helper'" in said
+        # There is nowhere to publish it.
+        why = " ".join(closed["decision"]["certification"]["reasons"])
+        assert "bring all of it into one checkout" in why and "publish" not in why
 
 
 def test_a_fileless_item_does_not_inherit_the_repositories_work(
@@ -927,7 +930,127 @@ def test_a_commit_that_is_older_than_the_last_hand_in_certifies_nothing(
     said = left_outside(
         work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)
     )
-    assert "The last hand-in was in no commit" in said
+    assert "The last hand-in names no commit" in said
+
+
+@pytest.mark.parametrize("first", ["unverified", "with nothing done"])
+def test_a_second_close_asks_what_the_first_one_asked(
+    config: paths.HarnessPaths, tmp_path: Path, first: str
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    how: dict[str, Any] = {}
+    if first == "unverified":
+        change(root, "never published")
+        how = {"unverified_close": True, "unverified_reason": "given up"}
+        assert not work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    assert work.done_work(config, root, WRITER, work_id=wid, **how)["ok"]
+    if first != "unverified":
+        change(root, "after the close")
+    tip = git(root, "rev-parse", "HEAD").decode().strip()
+    before = saved(config, root)
+    again = work.done_work(config, root, WRITER, work_id=wid)
+    assert not again["ok"] and tip in str(again["reasons"])
+    status = "closed_unverified" if first == "unverified" else "done"
+    assert again["reasons"][-1] == f"{wid} stays closed as it was: {status}."
+    assert saved(config, root) == before
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+@pytest.mark.parametrize("after", ["committed", "handed in", "has no ticket"])
+def test_a_hand_in_without_a_commit_counts_until_the_item_is_opened_again(
+    config: paths.HarnessPaths, tmp_path: Path, after: str
+) -> None:
+    root = remote(tmp_path)
+    ticket = "" if after == "has no ticket" else "ABC-1"
+
+    def begin() -> str:
+        return work.start_work(
+            config,
+            root,
+            WRITER,
+            title="update a path",
+            ticket_key=ticket,
+            raw_files=["item"],
+            offline=True,
+        )["item"]["id"]
+
+    wid = begin()
+    first = change(root, "first")
+    git(root, "update-ref", LINE, first)
+    (root / "item").write_text("fix")
+    submit(config, root, wid)
+    git(root, "checkout", "-q", "--", "item")
+    way = ""
+    # The same command again is no new hand-in.
+    for _ in range(2):
+        closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)
+        assert "The last hand-in names no commit" in left_outside(closed)
+        (way,) = [
+            why
+            for why in closed["decision"]["certification"]["reasons"]
+            if why.startswith("work_elsewhere: ")
+        ]
+        assert "harness work land" not in way and "harness work submit" not in way
+    if not ticket:
+        assert "start a fresh item for its files" in way
+        return
+    assert "`harness work start --ticket ABC-1`" in way and begin() == wid
+    if after == "handed in":
+        submit(config, root, wid)
+        closed = work.done_work(config, root, WRITER, work_id=wid)
+    else:
+        git(root, "update-ref", LINE, fixed := change(root, "fix"))
+        closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=fixed)
+    assert closed["ok"] and not closed["decision"]["parity"]["work_elsewhere"]
+
+
+# What was open at the hand-in, whether the run it rested on is known, whether its folder
+# is still there, and what the close says of it.
+OLDER_HAND_INS = {
+    "all committed, then squashed": ("", True, False, ""),
+    "a fix was open": ("fix", True, False, "The last hand-in names no commit"),
+    "nobody knows, the folder is gone": ("", False, False, "An older version took"),
+    "nobody knows, the folder is there": ("", False, True, ""),
+}
+
+
+@pytest.mark.parametrize("name", OLDER_HAND_INS)
+def test_a_hand_in_that_an_older_version_took(
+    config: paths.HarnessPaths, tmp_path: Path, name: str
+) -> None:
+    left_open, known, there, says = OLDER_HAND_INS[name]
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    change(linked, "work")
+    if left_open:
+        (linked / "item").write_text(left_open)
+    ran = work.verify_work(config, linked, WRITER, work_id=wid, run_tests=False)
+    submit(config, linked, wid)
+    receipt = ran["verify"]["receipt"]["receipt_id"] if known else ""
+    with work.open_db(config, root, write=True) as db:
+        # As that version wrote it.
+        db.execute(
+            "UPDATE work_events SET meta_json=? WHERE work_id=? AND kind='submit'",
+            (json.dumps({"receipt_id": receipt, "review_ref": ""}), wid),
+        )
+        db.execute(
+            "UPDATE work_items SET scope_json=json_set(scope_json,'$.repo[0].commit','') WHERE id=?",
+            (wid,),
+        )
+    if not there:
+        git(root, "worktree", "remove", "--force", str(linked))
+        git(root, "branch", "-D", "topic")
+    change(root, "a peer's", "other")
+    git(root, "update-ref", LINE, squash := change(root, "work"))
+    closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=squash)
+    if says:
+        assert says in left_outside(closed)
+    else:
+        assert closed["ok"] and not closed["decision"]["parity"]["work_elsewhere"]
 
 
 def test_the_pushed_topic_cannot_certify_itself(

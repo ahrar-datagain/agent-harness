@@ -3303,7 +3303,7 @@ def close_subject(
         with open_db(config, ws, write=False) as db:
             if db is not None and item.get("id"):
                 starts = _start_heads(db, str(item["id"]))
-                handed_in = _handed_in(db, item)
+                handed_in = _handed_in(config, ws, db, item)
         projection = subject.projection(config, ws, item, starts, handed_in=handed_in)
         return subject._replace(
             work_elsewhere=sorted(projection["work_elsewhere"]),
@@ -3747,19 +3747,45 @@ def _start_heads(conn: sqlite3.Connection, wid: str) -> work_scope.StartHeads:
     return cast(work_scope.StartHeads, heads)
 
 
-def _handed_in(conn: sqlite3.Connection, item: Mapping[str, Any]) -> dict[str, str]:
-    """The trees an item was last handed in with, also where one of them is in no commit.
+def _handed_in(
+    config: paths.HarnessPaths,
+    ws: Path,
+    conn: sqlite3.Connection,
+    item: Mapping[str, Any],
+) -> dict[str, str]:
+    """The trees an item was last handed in with since it was started or opened again.
 
+    Also where one of them is in no commit, and whatever became of the item since.
     Verification can have been repeated on another tree since, so only the hand-in itself
-    says it. Empty for an older version's: that wrote down neither the tree nor the commit.
+    says it. An older version wrote down no trees, only the run it rested on, which has
+    the tree of one repository. Where nothing says it, the tree is empty.
     """
-    if item.get("status") != "submitted":
-        return {}
     event = conn.execute(
-        "SELECT meta_json FROM work_events WHERE work_id=? AND kind='submit' ORDER BY id DESC LIMIT 1",
+        "SELECT meta_json FROM work_events WHERE work_id=?1 AND kind='submit' AND id > "
+        "(SELECT coalesce(max(id), 0) FROM work_events WHERE work_id=?1 AND kind='start')"
+        " ORDER BY id DESC LIMIT 1",
         (item["id"],),
     ).fetchone()
-    return json.loads(event["meta_json"]).get("trees", {}) if event else {}
+    if event is None:
+        return {}
+    saved = json.loads(event["meta_json"])
+    if "trees" in saved:
+        return saved["trees"]
+    run = receipts.get_receipt(config, ws, str(saved.get("receipt_id", ""))) or {}
+    return {
+        name: run["tree_sha"] if run.get("repo") == name else ""
+        for name in cast(work_scope.Scope, item.get("scope") or {})
+    }
+
+
+def _last_close(conn: sqlite3.Connection, work_id: str) -> dict[str, Any]:
+    """What an item's last close wrote down about itself. An older version wrote less."""
+    row = conn.execute(
+        "SELECT meta_json FROM work_events WHERE work_id = ?"
+        " AND kind IN ('land', 'closed_unverified') ORDER BY id DESC LIMIT 1",
+        (work_id,),
+    ).fetchone()
+    return json.loads(row["meta_json"] or "{}") if row else {}
 
 
 def _owners(conn: sqlite3.Connection, work_id: str) -> list[str]:
@@ -4403,13 +4429,8 @@ def _to_close_again(
     if not is_closed(item):
         return ""
     wid = str(item["id"])
-    row = conn.execute(
-        "SELECT meta_json FROM work_events WHERE work_id = ?"
-        " AND kind IN ('land', 'closed_unverified') ORDER BY id DESC LIMIT 1",
-        (wid,),
-    ).fetchone()
     # A close by an older build did not record how it was asked for.
-    close = str(json.loads(row["meta_json"] or "{}").get("close", "")) if row else ""
+    close = str(_last_close(conn, wid).get("close", ""))
     again = (
         f"Close it again: `{close}`."
         if close
@@ -4590,7 +4611,8 @@ def land_work(
         )
 
         start_heads = _start_heads(conn, item["id"])
-        submitted_trees = _handed_in(conn, item)
+        submitted_trees = _handed_in(config, ws, conn, item)
+        last = _last_close(conn, item["id"])
 
     call = Close(
         "done" if target_status == "done" else "land",
@@ -4665,7 +4687,7 @@ def land_work(
     rests_on = _rests_on(subject, decision)
     parity_codes: list[str] = []
     mandatory = False
-    if decision["ok"] and not is_closed(item):
+    if decision["ok"]:
         projection = subject.projection(
             config,
             ws,
@@ -4710,6 +4732,18 @@ def land_work(
             without_certification(
                 decision, _not_shown_to_be_in(only_now, as_closed, call)
             )
+    # What the last close certified stays certified for the same files, which a squash
+    # keeps under another commit. Whatever was recorded against the item since took the
+    # certificate when it was recorded.
+    kept: dict[str, Any] = last.get("basis", {}) if item["certified_cached"] else {}
+    if (
+        decision["ok"]
+        and not decision["certified_eligible"]
+        and kept.get("trees") == subject.judged
+    ):
+        _keep_certification(decision)
+    else:
+        kept = {}
     if not decision["ok"]:
         if not unverified_close or mandatory:
             required = ui_proof.deployments_required(ws, purpose="land")
@@ -4735,7 +4769,14 @@ def land_work(
                 "work_id": item["id"],
                 "colophon_key": item["colophon_key"],
                 "decision": decision,
-                "reasons": list(cast(list[str], decision.get("reasons", []))),
+                "reasons": [
+                    *cast(list[str], decision["reasons"]),
+                    *(
+                        [f"{item['id']} stays closed as it was: {item['status']}."]
+                        if is_closed(item)
+                        else []
+                    ),
+                ],
                 "comment_posted": False,
                 "queued_sync": False,
                 "released": {"radar_claims": 0, "locks": 0, "migrations": 0},
@@ -4917,6 +4958,8 @@ def land_work(
                                 "evaluation", {}
                             ),
                             "proof": latest["proof"],
+                            # What a certificate that is kept rests on.
+                            **{k: kept[k] for k in ("evaluation", "proof") if kept},
                         },
                         "deployment_matches": decision.get("deployment_matches", {}),
                         "evaluator_identity_source": identity_source,
@@ -7296,6 +7339,16 @@ def _not_shown_to_be_in(
         if closed
         else f"hand it in from the checkout that has all of it: {submit}."
     )
+    ticket = str(item.get("colophon_key") or "")
+    once_more = (
+        f"hand it in from a folder that has this commit ({submit}), and close it."
+        if not closed
+        else f"open it again (`harness work start --ticket {ticket}`), hand it in from a"
+        " folder that has this commit, and close it."
+        if ticket
+        else "start a fresh item for its files, hand that in from a folder that has this"
+        " commit, and close it."
+    )
     said: list[str] = []
     for why, on, cause in (
         (
@@ -7309,6 +7362,18 @@ def _not_shown_to_be_in(
             publish,
             "work_elsewhere: changes that are not published are in {at}. Nobody said"
             " whether they are this item's work.",
+        ),
+        (
+            "local",
+            together,
+            "work_elsewhere: {at} has changes that are not in what is judged here. Nobody"
+            " said whether they are this item's work.",
+        ),
+        (
+            "handed in",
+            once_more,
+            "work_elsewhere: nothing shows that what was handed in last, from {at}, is in"
+            " what is judged here.",
         ),
         (
             "gone",
@@ -7709,6 +7774,22 @@ def without_certification(
     }
     decision["certified_eligible"] = False
     return decision
+
+
+def _keep_certification(decision: dict[str, Any]) -> None:
+    """Leave a closed item what its last close certified, where this one judged the same files.
+
+    In place. A folder that was tidied up since makes the same files no worse, and
+    neither does a review that is not kept any more. What this close misses is said.
+    """
+    held = cast(dict[str, Any], decision["certification"])
+    missed = [why.partition(". ")[0].rstrip(".") for why in held["reasons"]]
+    said = (
+        "certificate_kept: the last close certified these same files, and that stays."
+        f" This close alone would not have: {'; '.join(missed)}."
+    )
+    decision["certification"] = {**held, "state": "certified", "reasons": [said]}
+    decision["certified_eligible"] = True
 
 
 _NAMES_NO_FILES: Final = (

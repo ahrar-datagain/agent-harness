@@ -28,21 +28,23 @@ type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
 
 
-type Doubt = Literal["published", "gone", "unpublished"]
+type Doubt = Literal["published", "gone", "unpublished", "local", "handed in"]
 
 
 class WorkElsewhere(NamedTuple):
     """Work of the item that the judged commit is not shown to have.
 
     The close goes through and certifies nothing: the work is published, or nobody can
-    say any more what it was, or something is not published and can be the item's.
+    say any more what it was, or something is not published and can be the item's (local
+    where there is no remote to publish it to), or nothing shows that the last hand-in
+    was the same.
     `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
     them, and `commit` where the work is in none. A folder and the files are not named,
     because this is stored.
     """
 
     repo: str
-    why: Literal["published", "gone", "unpublished"]
+    why: Doubt
     commit: str
     branch: str
 
@@ -674,8 +676,9 @@ class _Comparisons:
         if left == right:
             return True
         how = ("--name-only", "--no-renames", "--no-ext-diff", "-z")
-        whole = "--ignore-submodules=none"
-        raw = parity.read(self.repo, "diff", *how, whole, left, right, "--")
+        raw = parity.read(
+            self.repo, "diff", *how, "--ignore-submodules=none", left, right, "--"
+        )
         names = (os.fsdecode(name) for name in raw.split(b"\0") if name)
         return not any(_matches(self.files, name) for name in names)
 
@@ -852,7 +855,7 @@ def _member_issues(
     starts: Sequence[str],
     selected: str,
     named: bool,
-    saved_tree: str,
+    saved_tree: str | None,
     can_publish: bool,
     escape: str,
     by_commit: str,
@@ -870,7 +873,9 @@ def _member_issues(
     places = _places(repo, here, sources)
     current = places[0]
     line = repo["line_oid"] or ""
-    label = repo["line"] or "the unpublished line"
+    label = repo["line"] or (
+        "this commit" if repo["line_source"] == "no_remote" else "the unpublished line"
+    )
     judged = selected or fixed or current.commit
     retry = parity.topic_retry(snap["workspace"])
     told: list[Row] = []
@@ -890,6 +895,8 @@ def _member_issues(
         """Say what stays outside. With `why` it can be the item's, and nothing is certified."""
         report("parity_work_elsewhere", f"{about} {message}", warn=True)
         told.append(warnings[-1])
+        if why == "unpublished" and repo["line_source"] == "no_remote":
+            why = "local"
         if why and not fixed:
             elsewhere.append(WorkElsewhere(name, why, commit, branch))
 
@@ -943,13 +950,29 @@ def _member_issues(
             return _NOTHING
         return checks.lacks(target, commit, since=since)
 
-    def as_handed_in() -> bool:
-        """Whether the item's files were these. Somebody else's open file is no difference."""
+    def not_as_handed_in() -> str:
+        """Why the last hand-in is not known to be this. Somebody else's open file is no reason."""
+        if saved_tree is None or fixed:
+            return ""
+        if not saved_tree:
+            # What still lies in the item's folders is asked about below.
+            if all(os.path.lexists(s["checkout"]) for s in sources):
+                return ""
+            return (
+                "An older version took the last hand-in and did not write down its commit."
+                " A folder of the item is gone, so nobody can say whether something in it"
+                " was never committed."
+            )
         try:
-            return checks.same(saved_tree, judged)
+            if checks.same(saved_tree, judged):
+                return ""
         except HarnessError:
             # Git keeps a tree that is in no commit for some time only.
-            return False
+            pass
+        return (
+            "The last hand-in names no commit, and nothing shows that the item's files in"
+            " it were the same as these."
+        )
 
     def apart(left: str, right: str, answer: merge_preview.Preview) -> str:
         if answer.error:
@@ -1045,14 +1068,8 @@ def _member_issues(
             current.branch,
         )
 
-    if named and saved_tree and not fixed and not as_handed_in():
-        tell(
-            "The last hand-in was in no commit, and nothing shows that the item's files"
-            " in it were the same as these.",
-            "unpublished",
-            "",
-            next((s["branch"] for s in sources), ""),
-        )
+    if named and (why := not_as_handed_in()):
+        tell(why, "handed in", "", next((s["branch"] for s in sources), ""))
     for folder, branch in {
         p.checkout: p.branch for p in places if p.checked_out
     }.items():
@@ -1331,7 +1348,7 @@ def close_projection(
                 fixed=fixed.get(name, ""),
                 starts=(starts or {}).get(name, ()),
                 elsewhere=elsewhere,
-                saved_tree=(handed_in or {}).get(name, ""),
+                saved_tree=(handed_in or {}).get(name),
                 can_publish=can_publish and repo["line_source"] != "approved",
                 escape=escape,
                 by_commit=by_commit,

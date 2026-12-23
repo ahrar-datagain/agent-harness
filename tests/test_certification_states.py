@@ -8615,6 +8615,59 @@ def test_an_act_on_a_closed_item_says_that_its_certification_is_gone(
         assert item["certified_cached"]
 
 
+@pytest.mark.parametrize(
+    "since",
+    ["nothing", "its review is gone", "the same files squashed", "another change"],
+)
+def test_a_certificate_does_not_go_because_the_folder_was_tidied_up(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    since: str,
+) -> None:
+    api, task = group / "api", group.parent / "task/api"
+    _pushed(api)
+    _git(api, "worktree", "add", "-q", "-b", "topic", str(task))
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    wid = me.item(TARGET, criteria=TESTED)
+    # The item was worked on in the folder too.
+    work.verify_work(cfg, task.parent, WRITER, work_id=wid, run_tests=False)
+    me.prove(wid, me.ran(TARGET))
+    review = _review(cfg, group, TARGET, int(time.time()))
+    close = ["work", "done", wid, "--keep-resources"]
+    assert "[CERTIFIED]" in me.types(0, *close)[0]
+    _git(api, "worktree", "remove", "--force", str(task))
+    _git(api, "branch", "-D", "topic")
+    if since == "the same files squashed":
+        squash = _git(api, "commit-tree", "HEAD^{tree}", "-m", "squash")
+        _git(api, "reset", "-q", "--hard", squash)
+        _pushed(api)
+    if since == "its review is gone":
+        with receipts.open_db(cfg, group, write=True) as db:
+            db.execute(
+                "DELETE FROM review_receipts WHERE review_id=?", (review["review_id"],)
+            )
+    if since == "another change":
+        # The run and the review were of other files, so this is asked anew.
+        (api / "a").write_text("later")
+        _git(api, "commit", "-qam", "later")
+        _pushed(api)
+    for _ in range(2):
+        said = me.types(3 if since == "another change" else 0, *close)
+        if since == "another change":
+            assert said[-1] == f"  - {wid} stays closed as it was: done."
+        else:
+            assert "[CERTIFIED]" in said[0], said
+            line = _one(
+                said, "source_gone: the item was also worked on in topic of api"
+            )
+            assert line.startswith("  - certificate_kept: ")
+            assert ("evaluation_missing: " in line) == (since == "its review is gone")
+        item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+        assert item["status"] == "done" and item["certified_cached"]
+
+
 def test_who_acts_on_anothers_item_is_told_commands_that_say_so_again(
     cfg: paths.HarnessPaths,
     group: Path,

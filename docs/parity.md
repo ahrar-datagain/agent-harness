@@ -130,7 +130,13 @@ A hand-in, a recorded landing and a commit named with `--sha` say which work is 
 What stays outside is only named then. After `--sha` the certificate goes all the same
 where unpublished work is in the item's own files, where the last hand-in had changes
 that were in no commit, and where another place has more of the item's files and the
-item has no recorded start, which older versions did not write down.
+item has no recorded start, which older versions did not write down. The hand-in counts
+until the item is opened again, also once it is closed. Of a hand-in that an older version
+took, only the run it rested on says what was in it. Without that run nothing is certified
+once a folder of the item is gone.
+
+Every close asks all of this, also a second one. If that one is refused, the item stays
+closed as it was.
 
 In a linked folder every uncommitted file counts that Git shows. In the shared root only
 the item's own files do. Other published work of the item that is missing from the result,

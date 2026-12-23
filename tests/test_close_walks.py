@@ -59,13 +59,16 @@ class Day:
         self.events: list[Event] = []
         self.marks = 0
         self.wid = ""
+        self.closed = False
         # What was there when the item was started: the commits, and how many marks.
         self.starts: list[str] = []
         self.before = 0
         # Where the harness was told of the item: folder and branch.
         self.known: set[tuple[Path, str]] = set()
-        # The last hand-in: where from, and its commit where nothing was uncommitted.
+        # The last hand-in: where from, its commit where nothing was uncommitted, and what
+        # the item's file had in it.
         self.handed: tuple[Path, str, str] | None = None
+        self.offered: Slots = {}
         self._read: dict[str, Slots] = {}
         self.root.mkdir()
         git(self.root, "init", "-q", "-b", "main")
@@ -282,7 +285,7 @@ class Day:
 
     def verify(self, name: str) -> bool:
         folder = self.folders[name]
-        if not self.wid:
+        if not self.wid or self.closed:
             return False
         work.verify_work(self.config, folder, WRITER, work_id=self.wid, run_tests=False)
         self.known.add((folder, self.branch(folder)))
@@ -296,11 +299,22 @@ class Day:
         return bool(self.wid)
 
     def submit(self, name: str) -> bool:
-        if not self.wid:
+        if not self.wid or self.closed:
             return False
         at = self.folders[name]
         self._hand_in(f"harness work submit {self.wid} --no-comment --workspace {at}")
         return True
+
+    def shut(self, name: str) -> bool:
+        """Close it where nothing holds it, and the day goes on."""
+        at = self.folders[name]
+        if not self.wid or self.closed:
+            return False
+        code, said = self.run(f"harness work done {self.wid} --workspace {at}")
+        if not code:
+            self._closed(at, said, "")
+        self.closed = not code
+        return self.closed
 
     def done(self, name: str) -> bool:
         at = self.folders[name]
@@ -379,12 +393,12 @@ class Day:
             self.has(self.line, commit) for commit in sorted(commits)
         )
 
+    def _own(self, held: Slots) -> Slots:
+        return {at: mark for at, mark in held.items() if at[0] == "item"}
+
     def _untouched(self, commit: str) -> bool:
         """Whether this commit has the item's file as it was when the item was started."""
-        own, *before = (
-            {at: mark for at, mark in one.items() if at[0] == "item"}
-            for one in self.slots(commit, *self.starts)
-        )
+        own, *before = map(self._own, self.slots(commit, *self.starts))
         return own in before or any(self.has(start, commit) for start in self.starts)
 
     def _closed(self, here: Path, said: str, named: str) -> None:
@@ -405,9 +419,12 @@ class Day:
         gone = {
             b or f for f, b in self.known if (b not in tips if b else f not in there)
         }
-        lost = own or (set() if named else gone)
-        if lost and self.certified(said):
-            raise Wrong("never a false certificate", f"{lost} is not published\n{said}")
+        if named:
+            # Which work is meant was said twice, and the last time without a commit.
+            other = self.handed and self._own(self.slots(named)[0]) != self.offered
+            gone = {"the last hand-in"} if other else set[str]()
+        if (lost := own or gone) and self.certified(said):
+            raise Wrong("never a false certificate", f"{lost} is not in it\n{said}")
         since = {mark for mark in own if int(mark[1:]) > self.before}
         if since and (not named or self._untouched(named)):
             raise Wrong(
@@ -464,16 +481,18 @@ class Day:
             raise Wrong("a hand-in loses nothing", f"{others} is elsewhere\n{said}")
         # With any open file in the folder, what was handed in is in no commit.
         self.handed = folder, self.branch(folder), "" if self.edits(folder) else new
+        self.offered = self._own(self.lying(folder))
         self.known.add(self.handed[:2])
 
     def _close(self, command: str) -> bool:
-        """Close it, check the answer, and put everything back as it was."""
+        """Close it and check the answer, twice, and put everything back as it was."""
         if not self.wid:
             return False
         state = self.config.state
         kept = {at: at.read_bytes() for at in state.rglob("*") if at.is_file()}
         line, heads = self.line, {at: self.head(at) for at in self.folders.values()}
-        self._ask(command)
+        for _ in "first", "again":
+            self._ask(command)
         git(self.root, "update-ref", LINE, line)
         for folder, head in heads.items():
             if self.head(folder) != head:
@@ -576,6 +595,7 @@ def something(rng: random.Random, day: Day) -> Event:
         ("verify", name): 2.5,
         ("forget",): 0.2,
         ("submit", name): 1.5,
+        ("shut", name): 0.4,
     }
     return rng.choices([*chances], [*chances.values()])[0]
 
@@ -701,6 +721,21 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("start", "one"),
         ("commit", "one", "item", "1"),
         ("drop", "one"),
+        ("done", "root"),
+    ],
+    "named twice after a hand-in without a commit": [
+        ("start", "root"),
+        ("commit", "root", "item", "1"),
+        ("publish", "root", "push"),
+        ("edit", "root", "item", "2"),
+        ("submit", "root"),
+        ("reset", "root"),
+        ("land", "root", "line"),
+    ],
+    "closed again after more work": [
+        ("start", "root"),
+        ("shut", "root"),
+        ("commit", "root", "item", "1"),
         ("done", "root"),
     ],
     "named after a squash": [

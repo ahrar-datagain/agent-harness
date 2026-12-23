@@ -16,6 +16,12 @@ that the code was proved and reviewed, and not that it is deployed anywhere. Wit
 A flag such as `--require-walkthrough` or `--require-evaluator` decides only whether a missing part
 stops the close. It never makes a part hold.
 
+An item can be closed again, and everything is asked again. New proof or a review can certify it then. A
+close that is refused leaves it closed as it was. Where the item is certified and the same files are
+judged, the certificate stays, and `certificate_kept` names what this close could not show any more, such
+as a folder that was tidied up. New proof, a new contract or a waiver takes the certificate when it is
+recorded, and `--unverified-close` takes it where the close is refused.
+
 ## Which tree and which commit a close is about
 
 A close judges one tree for every repository the item touches. A folder that has no checkout of one of
@@ -56,9 +62,11 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
 - `work_elsewhere` and `source_gone` mean the close goes through and certifies nothing, because the item
   was also worked on somewhere else. For `work_elsewhere` that work is published and not in what is
   judged, so nothing is lost. Or something there is not published, and nobody said whether it is the
-  item's: publish what belongs to it. For `source_gone` its branch or folder is gone, and nobody
-  can say whether that work is in what is judged. Bring all of it into one checkout and hand the item in
-  from it, or close by its commit. Both say which work is meant.
+  item's: publish what belongs to it, or without a remote bring it into one checkout and name its commit.
+  Or the last hand-in names no commit, and nothing shows that it was the same: hand the item in again
+  from a folder that has the commit. For `source_gone` its branch or
+  folder is gone, and nobody can say whether that work is in what is judged. Bring all of it into one
+  checkout and hand the item in from it, or close by its commit. Both say which work is meant.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
   judged as `harness work done` judges it. `--sha` takes a commit's ID, full or short (four characters

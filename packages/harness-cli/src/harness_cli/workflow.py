@@ -915,7 +915,8 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
         lacks = list(cast(list[str], res["reasons"]))
     elif res.get("certified"):
         cert_s = " [CERTIFIED]"
-        lacks = [work.deployment_said(res["decision"]["certification"])]
+        stated = cast(dict[str, Any], res["decision"]["certification"])
+        lacks = [*stated["reasons"], work.deployment_said(stated)]
     else:
         dec = cast(dict[str, Any], res.get("decision") or {})
         stated = cast(dict[str, Any], dec.get("certification") or {})
