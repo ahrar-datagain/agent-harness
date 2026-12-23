@@ -175,7 +175,7 @@ def test_two_that_went_apart_hear_it_both_and_nobody_is_older(world: World) -> N
     world.git("merge", "-q", "one", at=two)
     world.add(one, "9426_index", "CREATE INDEX i ON bills (a, b)")
     world.add(two, "9426_index", "CREATE INDEX i ON bills (a, c)")
-    said = "9426 index is not the same everywhere: one, two. Compare them"
+    said = "9426 is not the same everywhere: index (one), index (two). Compare them"
     assert world.four("one")["red"] == world.four("two")["red"] == [said]
 
 
@@ -241,19 +241,16 @@ def test_what_the_line_did_long_before_can_be_done_again(world: World) -> None:
     assert not world.said()
 
 
-def test_a_name_that_the_line_used_long_before_is_only_said(world: World) -> None:
+def test_a_name_that_the_line_used_long_before_can_be_used_again(world: World) -> None:
     world.add(world.branch("one"), "1158_second", "ALTER TABLE second ADD COLUMN a int")
-    assert not world.said(red=True)
-    assert world.said()[0].startswith(
-        "second is the name of 1158 (one) and 1156 (live)"
-    )
+    assert not world.said()
 
 
 def test_two_different_migrations_under_one_number(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
     world.add(one, "1158_bills", "CREATE TABLE bills (id int)")
     world.add(two, "1158_people", "CREATE TABLE people (id int)")
-    said = ["1158 is 2 different migrations: bills (one), people (two)"]
+    said = ["1158 is not the same everywhere: bills (one), people (two). Compare them"]
     assert world.said(red=True) == said
     assert world.four("one")["red"] == world.four("two")["red"] == said
 
@@ -264,7 +261,9 @@ def test_one_agent_with_two_under_one_placeholder_hears_it_too(world: World) -> 
     world.add(at, "9682_sites", "CREATE TABLE sites (id int)")
     world.git("checkout", "-q", "-b", "second", "origin/qa", at=at)
     world.add(at, "9682_offices", "CREATE TABLE offices (id int)")
-    said = "9682 is 2 different migrations: sites (first), offices (second)"
+    said = (
+        "9682 is not the same everywhere: sites (first), offices (second). Compare them"
+    )
     for place in ("first", "second"):
         assert world.four(place)["red"] == [said]
     assert said in migration_view.render(world.map(), "", [], whole=True)
@@ -300,7 +299,7 @@ def test_a_file_without_a_name_of_its_own_goes_by_its_content(world: World) -> N
     world.add(one, "1158_migration", "CREATE TABLE bills (id int)")
     world.add(two, "1158_migration", "CREATE TABLE bills (id int, name text)")
     assert world.said(red=True) == [
-        "1158 is not the same everywhere: one, two. Compare them"
+        "1158 is not the same everywhere: without a name (one), without a name (two). Compare them"
     ]
     world.add(two, "1158_migration", "CREATE TABLE bills (id int)")
     assert not world.said(red=True)
@@ -316,7 +315,7 @@ def test_a_placeholder_never_counts_and_its_number_is_no_mistake(world: World) -
     assert found["next"] == "1159"
     assert open_rows(found)["9405"]["placeholder"] and not world.said(red=True)
     assert world.said() == [
-        "linked is there under its number and its placeholder: 1158 (joined), 9405 (one)"
+        "linked is there under several numbers: 1158 (joined), 9405 (one)"
     ]
     world.publish("qa", "joined")
     assert [w["kind"] for w in world.map()["warnings"]] == ["out"]
@@ -335,10 +334,9 @@ def test_a_branch_that_the_line_has_taken_in_is_only_behind(world: World) -> Non
 def test_two_real_numbers_for_one_migration_are_red(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
     world.add(one, "1158_same", "CREATE TABLE bills (id int)")
-    world.add(two, "1159_other_name", "CREATE TABLE bills (id int)")
-    assert world.said(red=True) == [
-        "same is there under 2 numbers: 1158 (one), 1159 (two)"
-    ]
+    world.add(two, "1159_same", "CREATE TABLE bills (id int)")
+    said = "same is there under several numbers: 1158 (one), 1159 (two)"
+    assert world.said(red=True) == [said]
 
 
 def test_a_parent_that_is_nowhere_and_one_that_has_its_number(world: World) -> None:
@@ -858,6 +856,14 @@ def test_a_number_in_the_graph_of_an_explicit_base_is_taken(world: World) -> Non
     world.git("branch", "-D", "ahead")
     given = ask(world, world.repo, "me", base_ref="future")
     assert (given["revision"], given["down_revision"]) == ("1159", "1158")
+    # There a name can say another number than the content.
+    ahead = world.branch("more", "future")
+    world.write("1160_more", text("1158a", "1158"), ahead)
+    world.commit(ahead)
+    world.git("tag", "later", "more")
+    world.git("worktree", "remove", "--force", str(ahead))
+    world.git("branch", "-D", "more")
+    assert ask(world, world.repo, "me", base_ref="later")["revision"] == "1161"
 
 
 def test_the_first_number_after_the_line_can_look_like_a_placeholder(
@@ -874,18 +880,17 @@ def test_the_first_number_after_the_line_can_look_like_a_placeholder(
     ]
 
 
-def test_the_name_of_a_file_that_nobody_can_read_is_enough(world: World) -> None:
-    file = world.write("1158_secret", "", world.branch("one"))
-    file.chmod(0)
-    try:
-        assert ask(world, world.repo, "me")["revision"] == "1159"
-    finally:
-        file.chmod(0o600)
-
-
 @pytest.mark.parametrize("name", ["1158", "1158-a", "1158add_b", "1158 a", "1158.old"])
 def test_a_file_can_begin_with_its_number_in_many_ways(world: World, name: str) -> None:
-    world.write(name, "<<<<<<<", world.branch("one"))
+    world.write(name, "# nothing in it yet", world.branch("one"))
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
+def test_a_worktree_that_is_gone_can_have_left_a_commit(world: World) -> None:
+    one = world.branch("one")
+    world.git("checkout", "-q", "--detach", at=one)
+    world.add(one, "1158_nowhere_else", "UPDATE a SET b = 1")
+    shutil.rmtree(one)
     assert ask(world, world.repo, "me")["revision"] == "1159"
 
 
@@ -951,13 +956,9 @@ def test_nothing_is_given_out_where_something_is_not_known(world: World) -> None
     refused = ask(world, world.repo, "me")
     assert refused["next"] == "not clear, origin/mian, the line for live, is not here"
     policy.write_text(POLICY)
-    # Without a number in its name only the content can say it.
     one = world.branch("one")
     file = world.write("add_status", "<<<<<<<", one)
-    assert "add_status.py is not known" in ask(world, world.repo, "me")["next"]
-    file.write_text(text("1158", "1157"))
-    file.chmod(0)
-    assert "nobody can read add_status.py" in ask(world, world.repo, "me")["next"]
+    assert "add_status.py, it cannot be parsed" in ask(world, world.repo, "me")["next"]
     file.unlink()
     (one / FOLDER).chmod(0)
     assert "nobody can read the folder of one" in ask(world, world.repo, "me")["next"]
@@ -1060,6 +1061,235 @@ def test_a_repository_before_its_first_commit(world: World) -> None:
     }
 
 
+# --- the reader's second round: five rules -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "{at}/" + FOLDER,
+        "alembic/../" + FOLDER,
+        "./alembic//versions/",
+        "{link}/" + FOLDER,
+        "{tree}/" + FOLDER,
+    ],
+)
+def test_a_folder_has_one_name_however_it_is_typed(world: World, typed: str) -> None:
+    """Under another name nobody would find the numbers that are taken, or the one that is given out."""
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1")
+    world.add(one, "1159_b", "UPDATE b SET b = 1", parent="1158")
+    world.git("init", "-q", str(world.base / "other"))
+    (world.base / "link").symlink_to(world.repo)
+    folder = typed.format(at=world.repo, link=world.base / "link", tree=one)
+    given = [
+        ask(world, world.repo, "me", versions_dir=folder),
+        ask(world, world.base, "me", repo_rel="app", versions_dir=folder),
+        ask(world, world.base, "me", versions_dir=folder),
+    ]
+    assert [g["revision"] for g in given] == ["1160", "1161", "1162"]
+    assert {g["versions_dir"] for g in given} == {FOLDER}
+    assert len(world.map()["reserved"]) == 3
+    # Whoever stands in a worktree goes on from what is there.
+    if typed != "alembic/../" + FOLDER:
+        given = ask(world, one, "me", versions_dir=folder)
+        assert given["down_revision"] == "1159"
+
+
+def test_a_folder_behind_a_link_and_one_that_is_not_in_the_repository(
+    world: World,
+) -> None:
+    (world.repo / "db").mkdir()
+    (world.repo / "alembic/versions").rename(world.repo / "db/versions")
+    (world.repo / "alembic/versions").symlink_to("../db/versions")
+    world.commit()
+    world.publish("qa")
+    assert ask(world, world.repo, "me")["versions_dir"] == "db/versions"
+    assert [m["folder"] for m in world.map_all()] == ["db/versions"]
+    (world.base / "elsewhere").mkdir()
+    other = world.base / "other"
+    world.git("init", "-q", str(other))
+    (other / FOLDER).mkdir(parents=True)
+    for folder in (
+        world.base / "elsewhere",
+        "../elsewhere",
+        "alembic/version",
+        ".",
+        other / FOLDER,
+    ):
+        refused = ask(world, world.repo, "me", versions_dir=str(folder))
+        assert (
+            not refused["ok"] and f"{folder} is no folder in there" in refused["next"]
+        )
+    # From the folder above the path in full says which repository is meant.
+    assert not ask(world, world.base, "me", repo_rel="nothing")["ok"]
+    given = ask(world, world.base, "me", versions_dir=str(other / FOLDER))
+    assert (given["repo"], given["revision"]) == ("other", "0001")
+
+
+FIX = "UPDATE first SET flag = true WHERE flag IS NULL"
+
+
+@pytest.mark.parametrize("settings", [POLICY, "[work]\n"])
+@pytest.mark.parametrize("name", ["1160_fix", "9001_again"])
+@pytest.mark.parametrize("parent", ["1158", "1159"])
+def test_whoever_follows_the_one_on_the_line_does_it_again_on_purpose(
+    world: World, settings: str, name: str, parent: str
+) -> None:
+    (world.repo / ".harness.toml").write_text(settings)
+    world.add(world.repo, "1158_fix", FIX)
+    world.publish("qa")
+    one = world.branch("one")
+    world.add(one, "1159_between", "UPDATE b SET a = 1", parent="1158")
+    world.add(one, name, FIX, parent=parent)
+    assert not world.said()
+
+
+def test_one_body_alone_proves_nothing(world: World) -> None:
+    """A commit or a name has to connect them."""
+    one = world.branch("one")
+    world.add(one, "9234_other_words", FIX)
+    world.add(world.repo, "1158_fix", FIX)
+    world.publish("qa")
+    said = "9234 other_words (one) and 1158 fix (QA) do the same. If that is meant, keep both"
+    assert world.four("one")["plain"] == [said] and not world.said(red=True)
+    world.git("mv", f"{FOLDER}/9234_other_words.py", f"{FOLDER}/9234_fix.py", at=one)
+    world.commit(one)
+    assert world.said() == ["9234 fix on one is on the line as 1158 (QA), take it out"]
+
+
+def test_a_ring_is_red_and_nobody_can_follow_it(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1", parent="1159")
+    world.add(one, "1159_b", "UPDATE b SET b = 1", parent="1158")
+    said = "1158 and 1159 on your branch follow each other, so none of them can run"
+    assert said in world.four("one")["red"]
+    refused = ask(world, one, "me")
+    assert not refused["ok"] and "1158 and 1159 follow each other" in refused["next"]
+    # Also where something else could be followed.
+    world.add(one, "1160_c", "UPDATE c SET b = 1")
+    assert "follow each other" in ask(world, one, "me")["next"]
+    assert "follow each other" in ask(world, world.repo, "me", base_ref="one")["next"]
+    assert not locks.list_migrations(world.config, world.repo)
+    # That is the way out, and nobody else is held up.
+    assert ask(world, one, "me", base_ref="origin/qa")["down_revision"] == "1157"
+    assert ask(world, world.repo, "me")["revision"] == "1162"
+
+
+def test_one_revision_in_two_files_of_ones_own_folder(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1")
+    world.add(one, "1158_b", "UPDATE b SET b = 1")
+    assert "1158 is the revision of two files" in ask(world, one, "me")["next"]
+    # Also if one of them came from the line, or a third one follows.
+    two = world.branch("two")
+    world.write("1157_again", text("1157", "1156", "UPDATE c SET b = 1"), two)
+    world.write("1159_c", text("1159", "1157", "UPDATE d SET b = 1"), two)
+    assert "1157 is the revision of two files" in ask(world, two, "me")["next"]
+    refused = ask(world, world.repo, "me", base_ref="one")
+    assert "1158 is the revision of two files" in refused["next"]
+    refused = ask(world, world.repo, "me", base_ref="nowhere")
+    assert "nowhere cannot be read" in refused["next"]
+    assert ask(world, one, "me", base_ref="origin/qa")["revision"] == "1160"
+
+
+def test_what_nobody_can_read_can_have_any_number(world: World) -> None:
+    one = world.branch("one")
+    file = world.write("1156_pending", text("1158", "1157", FIX), one)
+    file.chmod(0)
+    refused = ask(world, world.repo, "me")
+    said = "nobody can read 1156_pending.py in the folder of one: open, repair or remove it"
+    assert not refused["ok"] and refused["next"] == f"not clear, {said}"
+    assert "1156_pending.py in the folder of one" in world.map()["unread"]
+    file.chmod(0o600)
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+    # The folder around it cannot be entered.
+    (one / "alembic").chmod(0)
+    try:
+        assert "the folder of one" in ask(world, world.repo, "me")["next"]
+        assert "the folder of one" in world.map()["unread"]
+    finally:
+        (one / "alembic").chmod(0o700)
+    # A number that is computed, and one that is said twice in the middle of a merge.
+    body = text("1160", "1157")
+    for bad in (
+        body.replace('"1160"', '"11" + "60"'),
+        f"<<<<<<<\n{body}=======\n{body.replace('1160', '1161')}",
+    ):
+        file = world.write("1159_draft", bad, one)
+        assert "1159_draft.py, it" in ask(world, world.repo, "me")["next"]
+    # An empty file is no riddle, and what cannot be parsed can still say it.
+    world.write("empty", "", one)
+    world.write("1159_draft", "<<<<<<<\n" + body, one)
+    assert ask(world, world.repo, "me")["revision"] == "1161"
+
+
+def test_a_turn_says_the_number_that_next_gives_in_a_new_folder(
+    world: World, begun: list[Path]
+) -> None:
+    """Nothing in it is on the line yet."""
+    folder = "migrations/versions"
+    one = world.branch("one")
+    (one / folder).mkdir(parents=True)
+    for number, parent in (("0001", None), ("0002", "0001")):
+        (one / folder / f"{number}_a.py").write_text(
+            text(number, parent, f"UPDATE t{number} SET a = 1")
+        )
+    world.commit(one)
+    for number in ("0003", "0004"):
+        shown = {m["folder"]: m["next"] for m in world.map_all()}[folder]
+        assert shown == number and f"next free {number}" in "\n".join(
+            turn(world, one, number)
+        )
+        assert ask(world, one, "me", versions_dir=folder)["revision"] == number
+        assert f"next free 000{int(number) + 1}" in "\n".join(
+            turn(world, one, "x" + number)
+        )
+
+
+def test_nobody_closes_what_another_one_has_reserved_meanwhile(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = locks.list_migrations
+
+    def slowly(*args: Any, **named: Any) -> Any:
+        found = real(*args, **named)
+        monkeypatch.setattr(locks, "list_migrations", real)
+        assert ask(world, world.repo, "bob")["revision"] == "1158"
+        return found
+
+    monkeypatch.setattr(locks, "list_migrations", slowly)
+    alice = radar.Actor("alice", "codex", True, observed=frozenset({"alice"}))
+    closed = locks.close_migration_slot(world.config, world.repo, alice, "1158")
+    assert closed["updated"] == 0
+    assert [s["revision"] for s in real(world.config, world.repo)] == ["1158"]
+
+
+def test_a_ledger_that_somebody_holds_is_said_in_words(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert ask(world, world.repo, "me")["ok"]
+    real = files.open_sqlite
+
+    def briefly(*args: Any, **named: Any) -> Any:
+        return real(*args, **named | {"timeout": 0.1})
+
+    monkeypatch.setattr(files, "open_sqlite", briefly)
+    with locks.open_db(world.config, world.repo, write=True) as db:
+        db.execute("PRAGMA busy_timeout=0")
+        refused = ask(world, world.repo, "me")
+    assert not refused["ok"] and "database is locked" in refused["next"]
+
+
+def test_a_ledger_that_is_just_being_made_holds_nothing(world: World) -> None:
+    # Whoever makes it has the file a moment before the tables.
+    ledger = locks.db_path(world.config, world.repo)
+    ledger.parent.mkdir(parents=True, mode=0o700)
+    ledger.touch(mode=0o600)
+    assert not world.map()["unsure"]
+    assert ask(world, world.repo, "me")["revision"] == "1158"
+
+
 class Days:
     """Random days in one repository. It knows by itself which numbers were ever there, by names and by contents."""
 
@@ -1069,6 +1299,8 @@ class Days:
         self.last = 1157
         world.git("init", "-q", str(world.base / "other"))
         self.names = iter(range(1000))
+        self.shut: list[Path] = []
+        (world.base / "link").symlink_to(world.repo)
 
     def trees(self) -> list[Path]:
         return [at for at in sorted((self.world.base / "trees").glob("*"))]
@@ -1104,8 +1336,10 @@ class Days:
 
     def step(self) -> str:
         world, pick = self.world, self.random.choice
+        while self.shut:
+            self.shut.pop().chmod(0o700)
         what = pick(
-            "branch branch draft draft draft draft commit commit renumber unlink lock"
+            "branch branch draft draft draft draft commit commit renumber unlink lock hide"
             " remove remove delete detach publish push settings forget break old".split()
         )
         trees, drafts = self.trees(), self.drafts()
@@ -1130,12 +1364,15 @@ class Days:
             if file.exists() and file.name[:4] not in ("1155", "1156", "1157"):
                 file.chmod(0o600)
                 file.write_text(text(new, "1157", f"UPDATE {name} SET a = 2"))
-        elif what in ("unlink", "lock") and trees:
-            files_ = sorted((pick(trees) / FOLDER).glob("*.py"))
-            if what == "unlink" and files_:
+        elif what == "unlink" and trees:
+            if files_ := sorted((pick(trees) / FOLDER).glob("*.py")):
                 pick(files_).unlink()
-            elif files_ := [f for f in files_ if f.name[0] in "19"]:
-                pick(files_).chmod(0)
+        elif what in ("lock", "hide") and trees:
+            # Its name says another number, or none. Or nobody can enter the folder around it.
+            at = pick(trees)
+            file = pick([f"1150_{name}", f"add_{name}", f"{new}_{name}"])
+            made = world.write(file, text(new, "1157", f"UPDATE {name} SET a = 1"), at)
+            self.shut.append(made if what == "lock" else at / "alembic")
         elif what == "remove" and trees:
             world.git("worktree", "remove", "--force", str(pick(trees)))
         elif what == "delete":
@@ -1176,16 +1413,18 @@ class Days:
         base = pick(["", "", "", "origin/main", "origin/qa"])
 
         def one(at: Path) -> dict[str, Any]:
+            whole = {} if at == world.base else {"versions_dir": f"{at}/{FOLDER}"}
+            ways = [
+                {},
+                whole,
+                {"versions_dir": f"{world.base}/link/{FOLDER}"},
+                {"versions_dir": f"alembic/../{FOLDER}/"},
+            ]
             repo = "app" if at == world.base else ""
-            return ask(world, at, at.name, repo_rel=repo, base_ref=base)
+            return ask(world, at, at.name, repo_rel=repo, base_ref=base, **pick(ways))
 
-        try:
-            with ThreadPoolExecutor(2) as pool:
-                return [*pool.map(one, asked)]
-        except HarnessError as exc:
-            # The base has two files under one number.
-            assert exc.code == "duplicate_migration_revision"
-            return []
+        with ThreadPoolExecutor(2) as pool:
+            return [*pool.map(one, asked)]
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -1197,8 +1436,12 @@ def test_whatever_happens_no_number_is_given_out_that_was_ever_there(
     given = 0
     for _ in range(30):
         done.append(days.step())
+        for shut in days.shut:
+            shut.chmod(0)
         days.scan()
         for answer in days.ask():
+            # What cannot be read can have any number. Once it can, it counts, if it is still there.
+            assert not (answer["ok"] and days.shut), done
             if answer["ok"]:
                 number, parent = answer["revision"], answer["down_revision"]
                 assert number not in days.ever, (done, number)
@@ -1433,7 +1676,7 @@ def test_a_warning_counts_as_told_only_when_it_was_shown(
     whole = "\n".join(line for lines in heard for line in lines)
     for folder in folders:
         assert f"Migrations in {folder}: " in whole
-    assert whole.count("RED: 0002 is 2 different migrations") == 3
+    assert whole.count("RED: 0002 is not the same everywhere") == 3
 
 
 def test_the_history_is_rewritten_while_it_is_read(

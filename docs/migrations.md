@@ -13,11 +13,11 @@ At the start of a turn, without asking, at most three lines:
 
 ```
 Migrations: before yours 1157 (QA) · yours 1158 > 9412 · next free 1161
-RED: 1158 invoice_dates is not the same everywhere: invoice-dates, search. Compare them
+RED: 1158 is not the same everywhere: invoice_dates (invoice-dates), invoice_dates (search). Compare them
 ```
 
-It comes in full at the first turn and whenever something has changed. Otherwise it is one line, and what is red stays in
-it as a count. An agent that has no migration reads one line, and only when something has changed. A folder without
+It comes in full at the first turn and whenever something has changed. Otherwise it is one line, and what is red stays
+in it as a count. An agent that has no migration reads one line, and only when something has changed. A folder without
 migrations gets nothing. Where there are more folders than fit, the last line says how many.
 
 `a > b` means that b names a as its parent. Migrations with a comma between them do not follow each other.
@@ -43,8 +43,8 @@ Only folders called `alembic/versions` or `migrations/versions` count. Each has 
 
 **This is not seen:**
 
-- What is on a branch that is only on the server. If it is fetched, its numbers count as taken, and nothing else of it is
-  shown.
+- What is on a branch that is only on the server. If it is fetched, its numbers count as taken, and nothing else of it
+  is shown.
 - A change to a published migration that is in no commit yet. In a worktree only files are opened whose name is on no
   line. Once it is in a commit, it is seen.
 - A folder that is on no line and not at the top of a worktree, until somebody takes a number in it with `--dir`.
@@ -54,9 +54,12 @@ What could not be read is said under "Not read", for example a file that is no P
 
 ## What belongs together
 
-Two files are one migration if they do the same, or if a commit made one of the other. Comments, the number and the
-parent do not count for that. **One name proves nothing.** Where two only have the same name and touch the same tables,
-the text says so and asks you to compare them.
+Two files are one migration if a commit made one of the other, or if they have one name and do the same. Comments, the
+number and the parent do not count for that. **One name alone proves nothing, and neither does one content alone.** Then
+the text only says what they share: compare them, or keep both if that is meant.
+
+Whoever follows a migration, or follows something that follows it, was written after it. So nothing is said where such a
+one has the same name or does the same again.
 
 Its owner is the branch that brought it in first and still has it like that, by the logs of the branches. A branch that
 only joins others never owns what they wrote. `group` in the JSON holds within one answer only.
@@ -65,17 +68,18 @@ only joins others never owns what they wrote. `group` in the JSON holds within o
 
 | Red | What to do |
 | --- | --- |
-| One number has several different contents. | With different names: one of them takes another number. With one name: two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
-| Yours is on the line under its real number, take it out. | Take out your copy. It says this only if the line does the same, or if your copy is a state that the file went through on the line before it got its number there. |
+| One number is not the same everywhere. | With different names: one of them takes another number. With one name: two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
+| Yours is on the line under its real number, take it out. | Take out your copy. It says this only if the one on the line has its name and does the same, or if yours is a state that the file went through on the line before it got its number there. |
 | One name stands for yours and for another one on the line, and they do different things. | Compare them. Keep both until then: yours can have something that the line has not. |
 | Yours is an earlier state of another one. | Bring in the newer one. It says where that is. |
 | Yours follows a number that is on no line and no branch. | Follow the number that the line gave it, which is named if it is known. |
 | One migration has two real numbers. | Keep one. |
 | Two write the same function, and neither follows the other. | One of them follows the other and contains both changes. Otherwise the one that runs last wins. |
 | Your branch has several ends. | One has to follow the other. |
+| Two follow each other. | None of them can run. Give one of them another parent. |
 
-Only said, not red: two change the same table, a migration has both its number and its placeholder, two open ones have one
-name, or a branch no longer has a migration that it had at the last look.
+Only said, not red: two change the same table, two with different names do the same, a migration has both its number and
+its placeholder, two open ones have one name, or a branch no longer has a migration that it had at the last look.
 
 ## Take a number
 
@@ -84,18 +88,26 @@ harness migration next --slug invoice_dates
 ```
 
 **A number is taken once it was seen anywhere:** at the beginning of a file name or as a revision, on any branch, on any
-line, in any worktree even if the file cannot be read, under `--base`, or in a reservation. The list of all numbers only
-grows. It lies beside the reservations, and neither a lost map nor a changed setting takes anything from it. You get the
-first number above all of them that is no placeholder, also when several ask at the same moment.
+line, in any worktree, under `--base`, or in a reservation. The list of all numbers only grows. It lies beside the
+reservations, and neither a lost map nor a changed setting takes anything from it. You get the first number above all of
+them that is no placeholder, also when several ask at the same moment.
 
 It follows the last migration on your own branch, or else the last one on the lines. `--base` names another commit.
 
+`--dir` names another folder than `alembic/versions`. Write its path in the repository or in full, also through a link.
+It is always kept under its one path in the repository.
+
 It reserves nothing, exits with 3 and says why:
 
+- The folder is not in the repository, or nobody can enter it.
 - A line that is named in the settings is not here.
-- A file cannot be read, and its name has no number. Or a folder of migrations cannot be opened.
-- The list of numbers or the reservations cannot be read.
-- Your branch, or the lines, have two ends. Let one follow the other, or say which with `--base`.
+- **Nobody can read a file or a folder of migrations, in any worktree.** It can have any number, whatever its name says.
+  The same holds where the number is computed, and where a file cannot be parsed and does not say one number in plain
+  text. Open, repair or remove it.
+- The list of numbers or the reservations cannot be read, or somebody holds them.
+- Nobody can tell what to follow: your branch or the lines have two ends, two migrations follow each other, or two files
+  in your folder have one revision. Repair that, or say what to follow with `--base`. That is also how you get the
+  number that you need for the repair.
 - The folder has IDs and no numbers. Alembic makes the ID itself.
 - There are no settings, and far above the numbers of the line begins another group, for example 9682 above 1168. These
   can be placeholders. [Write the settings](#settings), also if they are none.
@@ -105,7 +117,9 @@ It stops as well where [nobody can say which settings hold](workspace-policy.md#
 `harness migration release NUMBER` gives a reservation back, and `mark-landed NUMBER` closes it. The number stays taken.
 
 Reservations are kept once for each repository, whether you ask in it, in a worktree or in the folder above it. Those of
-older versions stay where they are and are read along.
+older versions stay where they are and are read along. The other way round it does not work: an older harness does not
+know the new list and can give out a number once more. So keep no older one beside it, for example in the environment of
+a project.
 
 ## Settings
 
@@ -141,6 +155,6 @@ With `harness radar` switched off the turns say nothing from the next reading on
 ## What it costs
 
 Git is asked five times for any number of branches, and for each folder once more to read its files, and once more if a
-number is not explained. In an invented repository with 164 branches, 82 worktrees and 588 published migrations the first
-look took 1.7 seconds, the next ones 0.4 and `next` 0.6. A turn takes about 50 ms longer than without migrations. If its
-text is not there after half a second, the turn goes on without it.
+number is not explained. In an invented repository with 164 branches, 82 worktrees and 588 published migrations, on a
+machine with much other work, the first look took 2.5 seconds, the next ones 0.6 and `next` about 1. A turn takes about
+50 ms longer than without migrations. If its text is not there after half a second, the turn goes on without it.

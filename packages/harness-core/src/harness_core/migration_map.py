@@ -20,6 +20,7 @@ import time
 import warnings
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -47,7 +48,7 @@ type Files = dict[str, str]
 type State = tuple[str, str, str, tuple[str, ...]]
 # When a branch had something, whether it was made there, and its name.
 type Home = tuple[int, bool, str]
-READER: Final = f"3-{sys.version_info.major}.{sys.version_info.minor}"
+READER: Final = f"4-{sys.version_info.major}.{sys.version_info.minor}"
 """What a file says depends on these rules and on the Python that takes it apart. Raise it with the rules."""
 DROPPED_S: Final = 3 * 86_400
 READER_S: Final = 60
@@ -186,7 +187,10 @@ def facts(source: bytes) -> Facts:
             tree = ast.parse(source)
     except SyntaxError, ValueError, RecursionError, MemoryError:
         mark = hashlib.sha256(source).hexdigest()[:16]
-        return Facts("", (), mark, False, (), (), "it cannot be parsed")
+        # In the middle of a merge it mostly still says its number, and only one.
+        said = {*re.findall(rb"^revision\b[^=\n]*=\s*['\"](\w+)['\"]", source, re.M)}
+        number = said.pop().decode() if len(said) == 1 else ""
+        return Facts(number, (), mark, False, (), (), "it cannot be parsed")
     number, parents, problem = sensors.alembic_header(tree)
     acts = False
     for node in ast.walk(tree):
@@ -271,6 +275,11 @@ class _Look:
     # What this look needed. All other facts are forgotten.
     used: set[str] = field(default_factory=set[str])
 
+    def shut(self, what: str) -> None:
+        """What nobody can read can have any number, whatever its name says."""
+        self.unread.append(what)
+        self.unsure.append(f"nobody can read {what}: open, repair or remove it")
+
 
 def _find_lines(look: _Look, refs: Mapping[str, str], root: Mapping[str, str]) -> None:
     for label, wanted, guesses in (
@@ -302,17 +311,18 @@ def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> 
         folder = str(tree["worktree"])
         there = "prunable" not in tree and os.path.isdir(folder)
         place = at.get(tree.get("branch", ""))
+        # Before the first commit there are only files.
+        tip = tree.get("HEAD", "").strip("0") and tree["HEAD"]
         if there and place and not place.checkout:
             place.checkout = folder
         elif there:
             # In a workspace of several repositories every worktree ends with the name of the repository.
             name = next(p for p in Path(folder).parts[::-1] if p != look.repo.name)
             taken = any(name == other.name for other in look.places)
-            # Before the first commit there are only files.
-            tip = tree.get("HEAD", "").strip("0") and tree["HEAD"]
             look.places.append(_Place(folder if taken else name, tip, checkout=folder))
         elif not there:
             look.unread.append(f"the worktree {folder} is not there")
+            look.away.add(tip)
 
 
 def _log(look: _Look, *asked: str, tips: Iterable[str]) -> dict[str, _Commit]:
@@ -395,6 +405,14 @@ def _tree(raw: bytes, width: int) -> Files:
     return found
 
 
+def one_name(top: Path, typed: str) -> str:
+    """What a folder is called in its repository, however somebody typed it and also behind a link. Nothing where there
+    is none, or where it lies outside."""
+    at, top = (top / typed).resolve(), top.resolve()
+    inside = at != top and at.is_relative_to(top) and at.is_dir()
+    return at.relative_to(top).as_posix() if inside else ""
+
+
 def _on_disk(
     look: _Look,
     place: _Place,
@@ -411,12 +429,9 @@ def _on_disk(
             continue
         try:
             data, when = (at / name).read_bytes(), (at / name).stat().st_mtime
-        except FileNotFoundError:
-            continue
         except OSError:
-            what = f"{name} in the folder of {place.name}"
-            look.unread.append(what)
-            look.unsure += [] if number_in(name) else [f"nobody can read {what}"]
+            if os.path.lexists(at / name):
+                look.shut(f"{name} in the folder of {place.name}")
             continue
         oid = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
         texts[oid] = data
@@ -451,40 +466,31 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
         for place in look.places:
             place.held = place.files = tree(place.commit)
             place.loose, place.names = {}, set()
-            at = Path(place.checkout, folder)
-            if place.checkout and at.is_dir():
-                try:
+            try:
+                if place.checkout:
+                    at = Path(place.checkout, folder)
                     _on_disk(look, place, at, published, texts)
-                except OSError:
-                    look.unread.append(f"the folder of {place.name}")
-                    look.unsure.append(f"nobody can read the folder of {place.name}")
-            elif trees[place.commit] is None:
-                without.append(place.name)
+            except FileNotFoundError, NotADirectoryError:
+                without += [place.name] if trees[place.commit] is None else []
+            except OSError:
+                look.shut(f"the folder of {place.name}")
         if without:
             look.unread.append(f"no folder {folder} on {view.listed(without)}")
         for tip in look.away:
             tree(tip)
-        there = [found for found in trees.values() if found]
-        every = {
-            item
-            for found in there + [place.files for place in look.places]
-            for item in found.items()
-        }
+        all_ = [*trees.values(), *(place.files for place in look.places)]
+        every = {item for found in all_ if found for item in found.items()}
         wanted = {oid for _, oid in every}
         look.used |= wanted
         for oid in sorted(wanted - look.facts.keys()):
-            data = texts.get(oid) or ask(oid, "blob")
-            if data is None:
-                look.used.discard(oid)
-            look.facts[oid] = (
-                Facts("", (), oid, False, (), (), _LACKING)
-                if data is None
-                else facts(data)
-            )
+            data = texts[oid] if oid in texts else ask(oid, "blob")
+            lacking = Facts("", (), oid, False, (), (), _LACKING)
+            look.facts[oid] = lacking if data is None else facts(data)
+            look.used -= {oid} if data is None else set()
     for name, oid in sorted(every):
         about = look.facts[oid]
-        if about.problem and not (about.number or number_in(name)):
-            look.unsure.append(f"the number of {name} is not known: {about.problem}")
+        if about.problem and not about.number:
+            look.unsure.append(f"{name}, {about.problem}: repair or remove it")
     numbers = {digits(look.facts[oid].number) for oid in wanted}
     on_disk = [place.names for place in look.places]
     numbers |= {*map(number_in, {name for name, _ in every}.union(*on_disk))}
@@ -541,6 +547,8 @@ class _Folder:
             self.links[self.known.get(before, before)].add(self.known.get(after, after))
         self.groups = self._same()
         self.warnings: list[Row] = []
+        # What each open one follows, and what that follows. It was written after those.
+        self.above: dict[State, set[str]] = {}
         self.of = {state: self._row(state) for state in (*self.line, *self.open)}
         self.rows = [*self.of.values()]
 
@@ -618,7 +626,7 @@ class _Folder:
         self.line = {state: label for state, label in self.line.items() if state[0]}
 
     def _same(self) -> dict[State, int]:
-        """Which states are one migration: they do the same, or one was made of the other. A name proves nothing."""
+        """Which states are one migration: one was made of the other, or they have one name and do the same."""
         states = [*self.line, *self.open]
         group = {state: n for n, state in enumerate(states)}
         members = {n: [state] for state, n in group.items()}
@@ -628,10 +636,10 @@ class _Folder:
                 members[new] += members[old]
                 group.update(dict.fromkeys(members.pop(old), new))
 
-        by_logic: dict[str, State] = {}
+        by_content: dict[tuple[str, str], State] = {}
         for state in states:
             if self.said[state].acts:
-                join(by_logic.setdefault(state[2], state), state)
+                join(by_content.setdefault(state[1:3], state), state)
         for state in self.open:
             for other in _reach(self.links, state):
                 if isinstance(other, tuple) and other in group:
@@ -659,6 +667,7 @@ class _Folder:
             functions=list(about.functions),
             problem=about.problem,
             group=self.groups[state],
+            placeholder=view.is_placeholder(self.look.settings, state[0]),
             out="",
         )
         if state in self.line:
@@ -669,7 +678,6 @@ class _Folder:
         return row | dict(
             where="not committed" if one.loose else "branch",
             file=one.file,
-            placeholder=view.is_placeholder(self.look.settings, state[0]),
             places=sorted(one.places),
             loose=sorted(one.loose),
             written=one.written,
@@ -681,55 +689,44 @@ class _Folder:
     def _warn(
         self, kind: str, row: Row, places: Iterable[str], red: bool = True, **more: Any
     ) -> None:
-        about = dict(kind=kind, red=red, number=row["number"], name=row["name"])
+        about = dict(kind=kind, red=red, number=row["number"], name=row.get("name", ""))
         self.warnings.append({**about, "places": sorted({*places}), **more})
 
     def compare(self, given: Mapping[str, Row]) -> list[Row]:
         """What does not fit together. Each one names every place it concerns."""
-        does = {s[2]: s for s in self.line if self.said[s].acts}
         named = {s[1]: s for s in self.line if s[1]}
         to = {n: named[p["name"]][0] for n, p in given.items() if p["name"] in named}
         for state, one in self.open.items():
-            twin = does.get(state[2])
-            past = given.get(state[0])
-            if not twin and past and state[0] in to and one.oids & {*past["oids"]}:
+            row, past = self.of[state], given.get(state[0])
+            twins = [s for s in self.line if self._one(s, state) and s[2] == state[2]]
+            if past and state[0] in to and one.oids & {*past["oids"]}:
                 # The line gave it another number, and this is what it had before that.
-                twin = named[past["name"]]
-            row = self.of[state]
-            if twin and twin[0] != state[0] and self._later(row, twin):
-                row["out"] = to[state[0]] = twin[0]
-                where = self.line[twin]
-                self._warn("out", row, row["places"], to=twin[0], where=where)
+                twins.append(named[past["name"]])
+            above = self._above(state, to) if twins else set[str]()
+            for twin in twins:
+                if twin[0] not in (state[0], *above) and not row["out"]:
+                    row["out"] = to[state[0]] = twin[0]
+                    where = self.line[twin]
+                    self._warn("out", row, row["places"], to=twin[0], where=where)
         still = [s for s in self.open if not self.of[s]["out"]]
+        self.above = {state: self._above(state, to) for state in still}
         rows = [self.of[s] for s in still]
         by_number: dict[str, list[State]] = defaultdict(list)
-        by_name: dict[str, list[State]] = defaultdict(list)
         for state in (*self.line, *still):
             by_number[state[0]].append(state)
-            by_name[state[1]].append(state)
         for sides in by_number.values():
             if len(sides) > 1 and any(s in self.open for s in sides):
                 self._versions(sides)
-        by_name.pop("", None)
-        for sides in by_name.values():
-            self._alike(sides)
-        by_group: dict[int, dict[str, Row]] = defaultdict(dict)
-        for row in sorted(rows, key=lambda r: (r["placeholder"], r["number"])):
-            by_group[row["group"]].setdefault(row["number"], row)
-        for group, numbers in by_group.items():
-            if len(numbers) > 1:
-                # A placeholder beside the number it was given is as it should be.
-                real = [r for r in numbers.values() if not r["placeholder"]]
-                on = {p for r in rows if r["group"] == group for p in r["places"]}
-                sides = [f"{n} ({view.at(r)})" for n, r in numbers.items()]
-                first = next(iter(numbers.values()))
-                self._warn("numbers", first, on, len(real) != 1, numbers=sides)
+        self._several(still)
+        for place in self.look.places:
+            if ring := view.ring(r for r in rows if place.name in r["places"]):
+                self._warn("ring", {"number": ring[0]}, [place.name], ring=ring)
         for row in rows:
             for parent in row["parents"]:
                 if parent not in by_number:
                     number = to.get(parent, "")
                     self._warn("parent", row, row["places"], parent=parent, to=number)
-        self._objects(rows, to)
+        self._objects(still)
         return self.warnings
 
     def _versions(self, sides: list[State]) -> None:
@@ -749,18 +746,20 @@ class _Folder:
         for by, places in older.items():
             self._warn("older", tips[-1], places, by=by)
         if len(tips) > 1:
-            one = len({row["name"] for row in tips}) == 1
-            said = [
-                view.at(r) if one else f"{r['name'] or 'without a name'} ({view.at(r)})"
-                for r in tips
-            ]
             on = {place for row in tips for place in row["places"]}
-            self._warn("clash", tips[-1], on, sides=said, one=one)
+            both = [f"{r['name'] or 'without a name'} ({view.at(r)})" for r in tips]
+            self._warn("clash", tips[-1], on, sides=both)
 
-    def _later(self, row: Row, line: State) -> bool:
-        """Whether one on the line can have been made of an open one. What it had long before is another one."""
-        after = view.order(line[0]) > view.order(row["number"])
-        return row["placeholder"] or after or not self.look.settings["set"]
+    def _above(self, state: State, to: Mapping[str, str]) -> set[str]:
+        """All that a migration follows, as it is on its own branches."""
+        on = {*self.of[state]["places"]}
+        up: dict[str, set[str]] = defaultdict(set)
+        for row in self.rows:
+            if not row["places"] or on & {*row["places"]}:
+                up[row["number"]] |= {*row["parents"]}
+        # What has another number on the line by now. A number can also be there again for something else.
+        up |= {old: {new} for old, new in to.items() if old not in up}
+        return {*state[3]}.union(*(_reach(up, parent) for parent in state[3]))
 
     def _share(self, a: State, b: State) -> bool:
         """Whether two of one name can be meant as one: unless both say what they change and share none of it."""
@@ -768,44 +767,58 @@ class _Folder:
         mine, theirs = {*one.tables, *one.functions}, {*two.tables, *two.functions}
         return not mine or not theirs or bool(mine & theirs)
 
-    def _alike(self, sides: list[State]) -> None:
-        """One name under several numbers, and nothing proves that it is one migration."""
-        found: dict[str, Row] = {}
-        on: set[str] = set()
-        red = False
-        for a in (s for s in sides if s in self.open):
-            row = self.of[a]
-            for b in sides:
-                if a[0] == b[0] or row["group"] == self.groups[b]:
+    def _one(self, a: State, b: State) -> bool:
+        return self.groups[a] == self.groups[b]
+
+    def _apart(self, a: State, b: State) -> bool:
+        """Two numbers, and neither follows the other. Whoever follows it knows it and means it so."""
+        above = self.above
+        return a[0] != b[0] and b[0] not in above[a] and a[0] not in above.get(b, ())
+
+    def _several(self, still: list[State]) -> None:
+        """Several numbers for one migration, for one content or for one name."""
+        found: dict[tuple[str, object], dict[str, Row]] = defaultdict(dict)
+        for a in still:
+            for b in (*self.line, *still):
+                one, same = self._one(a, b), a[2] == b[2] and self.said[a].acts
+                if one and b in self.open:
+                    what = "numbers", self.groups[a]
+                elif same and not one:
+                    what = "again", a[2]
+                elif a[1] and a[1] == b[1] and not same and self._share(a, b):
+                    what = "alike", a[1]
+                else:
                     continue
-                if self._share(a, b):
-                    found |= {a[0]: row, b[0]: self.of[b]}
-                    on |= {*row["places"]}
-                    red |= b in self.line and self._later(row, b)
-        if found:
-            said = [f"{n} ({view.at(r)})" for n, r in found.items()]
-            self._warn("alike", next(iter(found.values())), on, red, sides=said)
+                if self._apart(a, b):
+                    found[what] |= {a[0]: self.of[a], b[0]: self.of[b]}
+        for (kind, _), sides in found.items():
+            # First what is open, and there first what has its real number.
+            rows = sorted(
+                sides.values(),
+                key=lambda r: (not r["places"], r["placeholder"], r["number"]),
+            )
+            real = sum(not r["placeholder"] for r in rows)
+            line = not rows[-1]["places"]
+            red = real != 1 if kind == "numbers" else line and kind == "alike"
+            name = "{number} {name} ({at})" if kind == "again" else "{number} ({at})"
+            said = [name.format(**r, at=view.at(r)) for r in rows]
+            on = {place for r in rows for place in r["places"]}
+            self._warn(kind, rows[0], on, red, sides=said)
 
-    def _objects(self, still: list[Row], to: Mapping[str, str]) -> None:
+    def _objects(self, still: list[State]) -> None:
         """Two migrations that write one function, or change one table, and neither knows the other."""
-        up: dict[str, set[str]] = defaultdict(set)
-        for row in self.rows:
-            up[row["number"]].update(to.get(p, p) for p in row["parents"])
-        above = {row["number"]: _reach(up, row["number"]) for row in still}
 
-        def strangers(a: Row, b: Row) -> bool:
-            one, two = a["number"], b["number"]
-            apart = one not in above[two] and two not in above[one] and one != two
-            return apart and a["group"] != b["group"] and a["name"] != b["name"]
+        def strangers(a: State, b: State) -> bool:
+            return self._apart(a, b) and not self._one(a, b) and a[1] != b[1]
 
         for kind in ("function", "table"):
-            writers: dict[str, list[Row]] = defaultdict(list)
-            for row in still:
-                for name in row[kind + "s"]:
-                    writers[name].append(row)
+            writers: dict[str, list[State]] = defaultdict(list)
+            for state in still:
+                for name in self.of[state][kind + "s"]:
+                    writers[name].append(state)
             together: dict[tuple[str, ...], tuple[list[str], set[str]]] = {}
-            for name, rows in writers.items():
-                found = [a for a in rows if any(strangers(a, b) for b in rows)]
+            for name, all_ in writers.items():
+                found = [self.of[a] for a in all_ if any(strangers(a, b) for b in all_)]
                 first = {row["number"]: row for row in reversed(found)}
                 who = tuple(f"{n} ({view.at(first[n])})" for n in sorted(first))
                 about = together.setdefault(who, ([], set()))
@@ -815,9 +828,8 @@ class _Folder:
                 )
             together.pop((), None)
             for who, (names, places) in together.items():
-                about = dict(number=who[0].partition(" ")[0], name="")
-                red = kind == "function"
-                self._warn(kind, about, places, red, names=names, who=who)
+                row = {"number": who[0].partition(" ")[0]}
+                self._warn(kind, row, places, kind == "function", names=names, who=who)
 
     def heads(self, label: str) -> list[str]:
         states = {self.known[oid] for oid in self.held[label].values()}
@@ -966,7 +978,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         unread.append("the history here is cut off, so who came first can be wrong")
     folders = {also, *map(sensors.migration_folder, _published(look))}
     checkouts = [place.checkout for place in look.places if place.checkout]
-    folders |= {n for n in view.FOLDERS for c in checkouts if os.path.isdir(f"{c}/{n}")}
+    folders |= {one_name(Path(c), name) for c in checkouts for name in view.FOLDERS}
     if not (folders := folders - {""}):
         return []
     # Plain folders. With a pattern Git looks into every folder of every commit, which takes thirty times as long.
@@ -976,6 +988,9 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     people = _people(config, ws, look)
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []
+    # Whoever makes the list has the file a moment before its tables. This waits for them.
+    with suppress(*_ERRORS):
+        locks.remember_numbers(config, repo, min(folders), ())
     try:
         slots = locks.list_migrations(
             config, ws, repo_rel=key, include_closed=True, strict=True
@@ -983,21 +998,19 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     except _ERRORS as exc:
         look.unsure.append(f"nobody can read what is reserved ({_code(exc)})")
     before = {m["folder"]: m for m in kept.get("maps", [])}
-    maps: list[Row] = []
-    unsure = look.unsure
+    maps, unsure = list[Row](), look.unsure
     for name in sorted(folders):
         look.unread, look.unsure = [*unread], [*unsure]
         last = before.get(name, {})
         folder = _Folder(look, name, people)
-        here = [s for s in slots if _is_here(s, folder, len(folders) == 1)]
+        # The older ones do not say their folder, so they count in each.
+        here = [slot for slot in slots if slot["folder"] in ("", name)]
         folder.numbers |= {digits(slot["revision"]) for slot in here} - {""}
         seen = folder.numbers
         try:
             seen = locks.remember_numbers(config, repo, name, seen)
         except _ERRORS as exc:
-            look.unsure.append(
-                f"nobody can read which numbers there were ({_code(exc)})"
-            )
+            look.unsure.append(f"nobody can read the list of numbers ({_code(exc)})")
         lines_ = [r for r in folder.rows if not r["places"]]
         tips_ = view.ends(lines_) or view.ends(folder.rows)
         if tips_ and not any(map(digits, tips_)):
@@ -1046,13 +1059,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     return maps
 
 
-def _is_here(slot: Row, folder: _Folder, alone: bool) -> bool:
-    """Whether a reservation is one for this folder. The older ones do not say it."""
-    usual = alone or folder.folder == view.FOLDERS[0]
-    known = usual or slot["parent_revision"] in folder.numbers
-    return slot["folder"] == folder.folder or (not slot["folder"] and known)
-
-
 def _published(look: _Look) -> list[str]:
     """Every Python file on the line that is furthest ahead, by its path."""
     asked = ("ls-tree", "-r", "-z", "--name-only")
@@ -1082,7 +1088,7 @@ def _keep(
             if db.execute(newer, (maps[0]["at"],)).fetchone():
                 # Another one has begun later and was faster.
                 return ""
-            db.execute("DELETE FROM facts WHERE reader = ?", (READER,))
+            db.execute("DELETE FROM facts")
             db.executemany(
                 "INSERT INTO facts(reader, oid, said) VALUES(?, ?, ?)", facts_
             )

@@ -125,7 +125,7 @@ def test_invalid_migration_encoding_names_source_without_raw_decode_error(
     git(project, "add", "--", name)
     git(project, "commit", "-qm", "migration")
     with pytest.raises(HarnessError) as failure:
-        locks.git_alembic_graph_at_ref(project, "alembic/versions", "HEAD")
+        locks.git_alembic_graphs(project, ["alembic/versions"], "HEAD")
     assert failure.value.code == "invalid_migration_source"
     assert failure.value.detail["reason"] == "invalid_utf8"
     assert failure.value.raw_paths == (name,)

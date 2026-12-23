@@ -39,7 +39,7 @@ CHANGED_S: Final = 10
 LIMIT_S: Final = 0.5
 MORE: Final = "see `harness migration status`"
 # First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
-_ORDER: Final = "clash alike numbers function out parent older table".split()
+_ORDER: Final = "ring clash alike numbers function out parent older again table".split()
 
 
 class Late(BaseException):
@@ -165,6 +165,19 @@ def ends(rows: Iterable[Row]) -> list[str]:
     return sorted({r["number"] for r in rows} - above, key=order)
 
 
+def ring(rows: Iterable[Row]) -> list[str]:
+    """Numbers that follow each other round and round, so that none of them can run."""
+    up: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        up[row["number"]] |= {*row["parents"]}
+    # Whoever follows nobody here is in no ring, and neither is whoever nobody follows.
+    while loose := {n for n in up if not up[n] & up.keys()} | (
+        up.keys() - set[str]().union(*up.values())
+    ):
+        up = {n: above for n, above in up.items() if n not in loose}
+    return sorted(up, key=order)
+
+
 def own_ends(m: Row, place: str) -> list[str]:
     """What a new migration on this branch has to follow. More than one means that nobody can tell."""
     rows = [r for r in m["migrations"] if place in r["places"] and not r["out"]]
@@ -257,19 +270,20 @@ def say(w: Row, place: str = "") -> str:
     match w["kind"]:
         case "clash":
             sides = listed(w["sides"], 4)
-            if w["one"]:
-                return f"{name} is not the same everywhere: {sides}. Compare them"
-            return f"{number} is {len(w['sides'])} different migrations: {sides}"
+            return f"{number} is not the same everywhere: {sides}. Compare them"
+        case "ring":
+            return f"{' and '.join(w['ring'])} on {on} follow each other, so none of them can run"
+        case "again":
+            many = "both" if len(w["sides"]) == 2 else "all of them"
+            return (
+                f"{' and '.join(w['sides'])} do the same. If that is meant, keep {many}"
+            )
         case "alike":
             sides = " and ".join(w["sides"])
             return f"{w['name']} is the name of {sides}, which do different things. Compare them, and keep both until then"
         case "numbers":
-            many = (
-                f"{len(w['numbers'])} numbers"
-                if w["red"]
-                else "its number and its placeholder"
-            )
-            return f"{w['name'] or 'one migration'} is there under {many}: {', '.join(w['numbers'])}"
+            sides = ", ".join(w["sides"])
+            return f"{w['name'] or 'one migration'} is there under several numbers: {sides}"
         case "out":
             return f"{name} on {on} is on the line as {w['to']} ({w['where']}), take it out"
         case "parent":
@@ -460,7 +474,7 @@ def _told(
         parts: list[Row] | None = found.get(mine, found.get("at:"))
         seen = numbers(Path(found["ledger"])) if parts else {}
         for m in parts or ():
-            m["next"] = free(m, seen[m["folder"]] if m["top"] else ())
+            m["next"] = free(m, seen[m["folder"]])
         return parts, found.get(who, {})
     except sqlite3.Error, OSError, ValueError, LookupError:
         # Broken or busy. The next reading brings it.
@@ -484,8 +498,8 @@ def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
         for (mark, said), m in told:
             if _changed_since(m):
                 gap = CHANGED_S
-                said = said or [f"Migrations: next free {m['next']}"]
-                said[-1] += " · something changed here since then, and is being read"
+                more = " · something changed here since then, and is being read"
+                said = [*said[:-1], said[-1] + more] if said else said
             if len(out) + len(said) > 3:
                 # What was not shown is new the next time as well.
                 hidden += 1
