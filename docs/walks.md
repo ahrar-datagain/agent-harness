@@ -55,12 +55,57 @@ break or a tag stands in it.
 The list is `~/.config/agent-harness/leak-denylist.txt` ([what stands in
 it](protect-a-repository.md#choose-private-names)). On a machine without it, no open walk goes out.
 
+**Looked at means pictures and recordings.** Whoever is named in `--every-picture-looked-at-by` has looked at every
+picture and at every recording to its end.
+
 **The command cannot see what a picture shows, or hear what is said in a recording.** It also does not read what a
 recording's file says about itself, such as the place of a phone. If a page goes to stakeholders, say on the page who
 looked at its pictures.
 
 **No e-mail address on an open page.** Cloudflare stands before Colophon and rewrites them there, so nobody could say
 that the page arrived as it was sent. The command refuses such a page.
+
+## Recordings in your own bucket
+
+Recordings (mp4 and webm) can go into a bucket that the owner connected to Colophon. The project chooses that in its
+`.harness.toml`:
+
+```toml
+[walks]
+recordings = "bucket"
+```
+
+Without it they stay with Colophon, beside the page. The line "Goes to" says where they go. Page and pictures always
+stay with Colophon.
+
+**What it needs.** The owner of the bucket is signed in to the `colophon` program on this machine, the program knows
+`colophon storage`, and exactly one connection takes uploads (Colophon, **Storage**, **Workspace connections**, **Enable
+uploads**). If something is missing, the command says what to press and sends nothing.
+
+**How it works.** Each recording becomes a site of its own, named `media-` and a number, with exactly the access of its
+walk. The page stays as it lies in the folder: a file `_redirects` in the walk leads from `recordings/x.mp4` to the
+recording. The same recording of the same walk is sent only once. Two walks never share one, so a private walk and an
+open one cannot either.
+
+**The order.** First every recording, read back and tried from outside, then the page. A file is called deletable only
+when the page and every recording are proven. If a run of an open walk is cut off in between, a recording can be open
+already while no page shows it. The last lines name each one with its address, and the same command finishes the walk.
+After `kill -9` nobody can say it, but the numbers are in the record.
+
+**Older versions keep what they had.** Each version has its own `_redirects`. When a project changes the setting, the
+next run makes a new version and shows its recordings as changed. The earlier versions still show the recordings they
+were published with, wherever these are.
+
+**Know this before you use it:**
+
+- Each recording takes one of the workspace's sites (1,000 on our plan), a changed recording another one.
+- Page and recordings are several sites, so each can be opened wider or closed on its own. The command checks this in
+  every run, not in between.
+- Whoever deletes a walk has to delete its recordings too. The last record names all of them: `recordings` are those of
+  the newest version, `earlier_recordings` all before it (`harness ui status --receipt walk-SUBJECT --json`).
+- Colophon cannot delete in the bucket. Without its site nobody can open the file through Colophon any more, but it
+  stays in the bucket until its owner removes it there.
+- If the owner presses **Disconnect here**, no recording plays any more, and connecting again does not bring them back.
 
 ## What it checks
 
@@ -111,8 +156,10 @@ removes those older than 14 days.
 The sign-in of the `colophon` program cannot read a picture back. The command uses a key of its own from the harness
 vault, named `colophon-walks`. The owner of the workspace makes it once; without it, the command prints the line to
 type. The key can publish, change access and delete any site of its workspace. The command only sends GET requests and
-runs `colophon publish`, and gives the key to that program alone. It asks for the key last, after the folder, the
-subject and the statement were found good. A `COLOPHON_TOKEN` of the shell is ignored, since it can belong to another
-workspace. A walk also stays in the workspace of its last version: with the key of another one, nothing is sent.
+runs `colophon publish`, and gives the key to that program alone. For recordings in the bucket it also runs `colophon
+storage list` and `colophon storage add`, without the key: Colophon takes them only from the person who is signed in.
+It asks for the key last, after the folder, the subject and the statement were found good. A `COLOPHON_TOKEN` of the
+shell is ignored, since it can belong to another workspace. A walk also stays in the workspace of its last version:
+with the key of another one, nothing is sent.
 
 The vault forgets a key after 90 days without use. At Colophon it stays valid until it is revoked under **API keys**.

@@ -1167,6 +1167,23 @@ def publish_folder(
     return _run_colophon(args, timeout=timeout, env=env)
 
 
+def storage(
+    args: Sequence[str], workspace: str, *, timeout: int = 60
+) -> subprocess.CompletedProcess[str]:
+    """One `colophon storage` command as the person who is signed in, held to one workspace.
+
+    A connected bucket belongs to a person, so the program refuses a key for it.
+    """
+    env = {
+        name: value for name, value in os.environ.items() if name != "COLOPHON_TOKEN"
+    }
+    return _run_colophon(
+        ["storage", *args, "--workspace-id", workspace, "--json"],
+        timeout=timeout,
+        env={**env, "COLOPHON_API": service_address()},
+    )
+
+
 def list_sites(
     *,
     binary: str | None = None,

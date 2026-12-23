@@ -32,6 +32,8 @@ KINDS: Final = (*PICTURES, *RECORDINGS, *TEXTS)
 # Colophon's limits on our plan, read on 2026-12-23. Its server refuses what is over them as well.
 MIB: Final = 1024 * 1024
 MAX_FILE, MAX_WALK, MAX_FILES = 100 * MIB, 1024 * MIB, 2000
+# Colophon checks so many addresses of other sites in one publish, and each recording is one.
+MAX_RECORDINGS: Final = 100
 _TOO_BIG: Final = "has more than 100 MB. Cut it into parts or encode it smaller."
 _NEVER: Final = "script form base iframe frame object embed applet".split()
 _ADDRESSES: Final = "src href poster background xlink:href".split()
@@ -73,15 +75,20 @@ class Stop(HarnessError):
         self.lines = lines
 
 
+class Refused(Stop):
+    """Colophon said no before it kept anything of this step."""
+
+
 @dataclass(frozen=True)
 class Walk:
-    """The private copy of a checked folder.
+    """The private copy of a checked folder. Recordings that go another way than the page lie ``beside`` it.
 
     ``files`` has the size and SHA-256 of each. ``words`` has what a reader sees of a text that its lines do
     not show: character references resolved, and the text `ONE_LINE`, without its line breaks and tags.
     """
 
     copy: Path
+    beside: Path
     title: str
     files: dict[str, tuple[int, str]]
     words: dict[str, str]
@@ -268,7 +275,9 @@ def _copy(source: Path, target: Path) -> tuple[tuple[int, str], str]:
     return (size, digest.hexdigest()), "" if fits else f"what is inside is not {kind}."
 
 
-def take(folder: Path, copy: Path, everyone: bool) -> Walk:
+def take(
+    folder: Path, copy: Path, everyone: bool, recordings_apart: bool = False
+) -> Walk:
     """Copy a folder that may go out, or stop with everything that is wrong with it."""
     names: list[str] = []
     wrong: list[str] = []
@@ -284,13 +293,26 @@ def take(folder: Path, copy: Path, everyone: bool) -> Walk:
             f"{len(names)} files with {total // MIB} MB are too much. The limit is 2,000 "
             "files and 1 GB a walk. Make two walks of it, or encode it smaller."
         )
+    apart = [
+        name for name in names if recordings_apart and media.suffix(name) in RECORDINGS
+    ]
+    if len(apart) > MAX_RECORDINGS:
+        wrong.append(
+            f"The limit is {MAX_RECORDINGS} recordings a walk. Make two walks of it."
+        )
+    wrong += [
+        f"{name}: the name of a recording has only the letters a to z, digits, spaces and . _ -"
+        for name in apart
+        if not re.fullmatch(r"[A-Za-z0-9 ._/-]+", name)
+    ]
     if "index.html" not in names:
         wrong.append("The folder has no page. A walk needs an index.html.")
     if wrong:
         raise Stop(*wrong)
-    walk, total = Walk(copy, "", {}, {}), 0
+    walk, total = Walk(copy, copy.with_name("recordings"), "", {}, {}), 0
     for name in names:
-        walk.files[name], why = _copy(folder / name, copy / name)
+        target = (walk.beside if name in apart else copy) / name
+        walk.files[name], why = _copy(folder / name, target)
         total += walk.files[name][0]
         if total > MAX_WALK:
             raise Stop("The folder grew over 1 GB while it was copied.")

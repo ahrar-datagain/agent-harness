@@ -48,6 +48,9 @@ owner has none.
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
 - `[memory]` says who gets a project's notes and when a status note counts as old. In a folder of repositories without a policy file, each repository's own table holds for its
   notes. See [notes found by asking](memory.md#who-gets-what).
+- `[walks]` accepts `recordings`: `"colophon"` (default) keeps the recordings
+  of a walk with its page, `"bucket"` puts them into
+  [the owner's bucket](walks.md#recordings-in-your-own-bucket).
 - `[parity]` governs [checkout readiness and cleanup](parity.md).
   `[handoff]` accepts positive integer thresholds in `observed_events`,
   `boundary_events`, `age_minutes` and `interval_minutes`.

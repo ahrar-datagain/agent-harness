@@ -341,6 +341,7 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             "verify",
             "memory",
             "candidate",
+            "walks",
         }
         if not isinstance(section, dict) and (
             known
@@ -359,6 +360,8 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
     ui = ui_proof.load_ui_policy(workspace)
     if "leak" in doc:
         allow_private_names(workspace)
+    if "walks" in doc:
+        recordings_in_bucket(workspace)
     profiles: dict[str, LandingEnvironment] = {}
     problem = None
     try:
@@ -504,26 +507,27 @@ def _open_policy(path: str, flags: int) -> int:
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
+def _choice(workspace: Path, section: str, key: str, choices: tuple[str, str]) -> str:
+    """The one setting a section has. Without it, the first of its two choices stands."""
+    table = load_section(workspace, section)
+
+    def invalid(name: str, reason: str) -> HarnessError:
+        detail = {"file": _FILENAME, "key": f"{section}.{name}", "reason": reason}
+        return HarnessError("workspace_policy_invalid", detail=detail)
+
+    for name in table:
+        if name != key:
+            raise invalid(name, "unknown_key")
+    value = table.get(key, choices[0])
+    if value not in choices:
+        raise invalid(key, f"expected_{'_or_'.join(choices)}")
+    return value
+
+
 def allow_private_names(workspace: Path) -> bool:
-    table = load_section(workspace, "leak")
-    for key in table:
-        if key != "private_names":
-            raise HarnessError(
-                "workspace_policy_invalid",
-                detail={
-                    "file": _FILENAME,
-                    "key": f"leak.{key}",
-                    "reason": "unknown_key",
-                },
-            )
-    mode = table.get("private_names", "block")
-    if mode not in ("block", "allow"):
-        raise HarnessError(
-            "workspace_policy_invalid",
-            detail={
-                "file": _FILENAME,
-                "key": "leak.private_names",
-                "reason": "expected_block_or_allow",
-            },
-        )
-    return mode == "allow"
+    return _choice(workspace, "leak", "private_names", ("block", "allow")) == "allow"
+
+
+def recordings_in_bucket(workspace: Path) -> bool:
+    """Whether the recordings of this project's walks go into the owner's bucket or stay with the page."""
+    return _choice(workspace, "walks", "recordings", ("colophon", "bucket")) == "bucket"

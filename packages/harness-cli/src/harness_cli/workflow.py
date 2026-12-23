@@ -3680,8 +3680,18 @@ def run_ui(argv: Sequence[str]) -> int:
         action="store_true",
         help="For stakeholders. Needs the next two, and an address of its own.",
     )
-    pub_p.add_argument("--pictures-show-data-of", default="", metavar="WHOM")
-    pub_p.add_argument("--every-picture-looked-at-by", default="", metavar="WHOM")
+    pub_p.add_argument(
+        "--pictures-show-data-of",
+        default="",
+        metavar="WHOM",
+        help="Whose data the pictures and recordings show.",
+    )
+    pub_p.add_argument(
+        "--every-picture-looked-at-by",
+        default="",
+        metavar="WHOM",
+        help="Who looked at every picture and every recording.",
+    )
 
     st_p = sub.add_parser(
         "status",

@@ -18,12 +18,14 @@ import re
 import secrets
 import signal
 import sqlite3
+import subprocess
 import threading
 from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 from urllib.parse import quote, urlsplit
@@ -48,11 +50,13 @@ from harness_core.walk_folder import (
     PICTURES,
     RECORDINGS,
     TEXTS,
+    Refused,
     Stop,
     Walk,
     page_as_sent,
     take,
 )
+from harness_core.walk_recordings import LINES, Recordings, read_lines
 
 KEY: Final = "colophon-walks"
 NEW_KEY: Final = (
@@ -71,7 +75,10 @@ _DATE: Final = re.compile(
     rf"|\d\d?-?{_MONTH}|{_MONTH}-?(\d\d?|\d{{4}}))(?=-|$)"
 )
 # Answers after which a walk may be there all the same. Any other refusal comes before it is stored.
-_UNSURE: Final = re.compile(r"\d{3}\b|could not reach|publish failed")
+_UNSURE: Final = re.compile(
+    r"\d{3}\b|could not |publish failed|no answer|the answer|.*may have been added",
+    re.I,
+)
 # What Cloudflare puts into every open page, new each time: one script, right before the end of the page.
 _CLOUDFLARE: Final = re.compile(
     rb"<script>\(function\(\)\{[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/"
@@ -122,7 +129,7 @@ def _wrong_words(call: Call) -> str:
         )
     said = [bool(text.strip()) for text in (call.whose, call.who)]
     if call.everyone and not all(said):
-        return "Say whose data the pictures show and who looked at every one."
+        return "Say whose data the pictures and recordings show and who looked at every one."
     if any(said) and not call.everyone:
         return "Whose data it is and who looked belongs to --anyone-with-the-link-can-open-it."
     if not call.check and not colophon_tickets.resolve_binary():
@@ -145,6 +152,7 @@ class Service:
     def __init__(self, config: paths.HarnessPaths) -> None:
         self._origin = colophon_tickets.service_address()
         self.key = _key(config)
+        self.workspace = ""
         self._over = threading.Event()
 
     def pause(self, seconds: float) -> None:
@@ -165,6 +173,8 @@ class Service:
         headers = {"Cache-Control": "no-cache"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
+            if self.workspace:
+                headers["Colophon-Workspace-Id"] = self.workspace
         while not self._over.is_set():
             line = connect(parts.hostname or "", parts.port, timeout=60)
             left = waits
@@ -202,6 +212,22 @@ class Service:
             return json.loads(answer.read())
 
         return self.get(f"{self._origin}/api/v1/{path}", read, self.key)
+
+    def understood(
+        self, done: subprocess.CompletedProcess[str], rules: leak.Ruleset
+    ) -> tuple[str, bool]:
+        """What the program said, and whether that is a clear no: nothing was kept."""
+        answer = done.stderr or done.stdout
+        said = colophon_tickets.ticket_reason(answer, rules, hide=(self.key,))
+        errors = re.findall(r"^error: (.+)", done.stderr, re.M)
+        return said, bool(done.returncode and errors and not _UNSURE.match(errors[-1]))
+
+    def text(self, path: str) -> str:
+        return self.get(
+            f"{self._origin}/api/v1/{path}",
+            lambda answer: answer.read().decode() if answer.status == 200 else "",
+            self.key,
+        )
 
     def site(self, subject: str) -> dict[str, Any] | None:
         """The site at this address, with its versions, the newest first."""
@@ -243,6 +269,53 @@ class Service:
             digest, size = hashlib.sha256(theirs), len(theirs)
         return (size, digest.hexdigest()) == tuple(sent)
 
+    def read(self, path: str, name: str, sent: tuple[int, str], site_id: str) -> bool:
+        """Read one file back through Colophon, whoever may open it."""
+        return self.get(
+            f"{self._origin}/api/v1/{path}",
+            lambda answer: self.came_back(answer, name, sent, site_id),
+            self.key,
+        )
+
+    def door(
+        self, url: str, name: str, sent: tuple[int, str], site_id: str, everyone: bool
+    ) -> None:
+        """Open one address signed out, and stop at anything that should not be seen there."""
+        # An address that nobody asked for before, so no cache answers with an older one.
+        once = f"{url}?once={secrets.token_hex(6)}"
+        home = urlsplit(url).netloc
+
+        def wrong(answer: http.client.HTTPResponse) -> str:
+            got = f"answers {answer.status}"
+            if not everyone:
+                gate = urlsplit(answer.getheader("Location", ""))
+                away = gate.netloc not in ("", home)
+                shut = away and gate.path == "/gate" and not answer.read(1)
+                if answer.status == 302 and shut:
+                    return ""
+                return f"{got} and does not ask to sign in"
+            if answer.status != 200:
+                return got
+            if "noindex" not in answer.getheader("X-Robots-Tag", ""):
+                return "does not keep search engines away"
+            is_ours = self.came_back(answer, name, sent, site_id, at_the_door=True)
+            return "" if is_ours else "is not the file that was sent"
+
+        if seen := self.get(once, wrong):
+            raise Stop(f"Signed out, {name} {seen}. Have this address checked now.")
+
+    def leads_to(self, url: str) -> str:
+        """Where an address of an open walk sends whoever opens it."""
+        once = f"?once={secrets.token_hex(6)}"
+        return self.get(
+            url + once,
+            lambda answer: (
+                answer.getheader("Location", "").removesuffix(once)
+                if answer.status == 302
+                else ""
+            ),
+        )
+
     def live(self, site: Mapping[str, Any], sent: Files) -> Live:
         """Read the live version back and compare every file, four at a time."""
         site_id = site["id"]
@@ -255,12 +328,8 @@ class Service:
         def same(name: str) -> bool:
             if media.suffix(name) != "html" and there[name] != sent[name][0]:
                 return False
-            path = f"{self._origin}/api/v1/sites/{site_id}/files/{quote(name)}"
-            return self.get(
-                path,
-                lambda answer: self.came_back(answer, name, sent[name], site_id),
-                self.key,
-            )
+            path = f"sites/{site_id}/files/{quote(name)}"
+            return self.read(path, name, sent[name], site_id)
 
         version, there = sizes()
         both = [name for name in sent if name in there]
@@ -278,43 +347,6 @@ class Service:
             [name for name, well in zip(both, good, strict=True) if not well],
             [name for name in there if name not in sent],
         )
-
-
-def _try_door(
-    service: Service, site: Mapping[str, Any], version: str, sent: Files, everyone: bool
-) -> str:
-    """Open the page, a picture and a recording signed out. Returns what was tried."""
-    home: str = site["url"]
-
-    def wrong(answer: http.client.HTTPResponse, name: str) -> str:
-        """What was seen that should not be, or an empty string."""
-        got = f"answers {answer.status}"
-        if not everyone:
-            gate = urlsplit(answer.getheader("Location", ""))
-            away = gate.netloc not in ("", urlsplit(home).netloc)
-            shut = away and gate.path == "/gate" and not answer.read(1)
-            if answer.status == 302 and shut:
-                return ""
-            return f"{got} and does not ask to sign in"
-        if answer.status != 200:
-            return got
-        if "noindex" not in answer.getheader("X-Robots-Tag", ""):
-            return "does not keep search engines away"
-        is_ours = service.came_back(
-            answer, name, sent[name], site["id"], at_the_door=True
-        )
-        return "" if is_ours else "is not the file that was sent"
-
-    tried = ["index.html"]
-    for kinds in (PICTURES, RECORDINGS):
-        tried += [name for name in sent if media.suffix(name) in kinds][:1]
-    for name in tried:
-        # An address that nobody asked for before, so no cache answers with an older one.
-        once = f"?walk={version}&once={secrets.token_hex(6)}"
-        url = f"{home}{'' if name == 'index.html' else quote(name)}{once}"
-        if seen := service.get(url, lambda answer, name=name: wrong(answer, name)):
-            raise Stop(f"Signed out, {name} {seen}. Have this address checked now.")
-    return ", ".join(tried)
 
 
 def _day(moment: str) -> str:
@@ -353,6 +385,7 @@ def publish(call: Call) -> dict[str, Any]:
     """Check, send, read back, try the door. The same call goes on wherever an earlier one was cut off."""
     subject, lines = call.subject, list[str]()
     result = {"state": "not_sent", "subject": subject, "deletable": [], "lines": lines}
+    result |= {"open_alone": []}
 
     def say(line: str) -> None:
         lines.append(line)
@@ -371,7 +404,12 @@ def publish(call: Call) -> dict[str, Any]:
             fs.owned_tree(area, root=base)  # Left by a run that was killed.
             try:
                 call.config.ensure_state_dir(area)
-                walk = take(call.folder, area / "site", call.everyone)
+                walk = take(
+                    *(call.folder, area / "site", call.everyone),
+                    recordings_apart=workspace_policy.recordings_in_bucket(
+                        call.workspace
+                    ),
+                )
                 _run(call, walk, last, result, say)
             finally:
                 fs.owned_tree(area, root=base)
@@ -400,6 +438,10 @@ def publish(call: Call) -> dict[str, Any]:
             say(
                 "An earlier run was not finished, so the walk can be at Colophon all the same."
             )
+        for one in result["open_alone"]:
+            say(f"Open already for anyone with its address, without a page: {one}.")
+        if result["open_alone"]:
+            say("The same command finishes it.")
         say("Delete nothing here. After a cut or a fault, run the same command again.")
     return result
 
@@ -476,6 +518,80 @@ def _is_ours(
     return not any(service.live(site, last["files"])[1:])
 
 
+def _our_site(
+    call: Call,
+    service: Service,
+    place: Mapping[str, Any],
+    access: str,
+    last: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """The site at this address if there is one, or a stop when this walk may not become a version of it."""
+    if last and last["workspace"] != place["id"]:
+        raise Stop(
+            f"The last version of this walk is in another workspace than {place['subdomain']}, "
+            "the one of the key. Has the key been changed?"
+        )
+    site = service.site(call.subject)
+    if site is None:
+        return None
+    newest = site["versions"][0] if site["versions"] else {"status": "none"}
+    if last is None or not _is_ours(service, last, site):
+        raise Stop(
+            f"This address exists, and nothing shows that this project published it: {site['name']}, "
+            f"{site['visibility']}, {len(site['versions'])} versions, the newest {newest['status']}. "
+            + (
+                "If that is your own first send, somebody has to let it through at Colophon first."
+                if last and newest["status"] in ("held", "draft")
+                else "Take another subject."
+            )
+        )
+    if site["visibility"] != access:
+        raise Stop(
+            f"This address is {site['visibility']} and stays so, with all its earlier versions. "
+            f"This walk would be {access}: give it a subject of its own."
+        )
+    return site
+
+
+def _try_doors(
+    service: Service,
+    site: Mapping[str, Any],
+    pages: Files,
+    recordings: Recordings,
+    everyone: bool,
+) -> list[str]:
+    """Open the page, a picture and a recording signed out. Returns what was tried."""
+    tried = ["index.html"]
+    for kinds in (PICTURES, RECORDINGS):
+        tried += [name for name in pages if media.suffix(name) in kinds][:1]
+    for name in tried:
+        url = f"{site['url']}{'' if name == 'index.html' else quote(name)}"
+        service.door(url, name, pages[name], site["id"], everyone)
+    # Those in the bucket were tried at their own addresses. Here it is the way to them.
+    home: str = site["url"]
+    for name, file in recordings.known.items():
+        url: str = file["url"]
+        if urlsplit(url).netloc != urlsplit(home).netloc:
+            raise Stop(
+                f"{name} is at another host than its walk. Whoever signs in for the walk could not play it."
+            )
+        if everyone and service.leads_to(f"{home}{quote(name)}") != url:
+            raise Stop(
+                f"Signed out, {name} of this walk does not lead to its recording."
+            )
+    return [*tried, *recordings.known]
+
+
+def _together(now: Live, recordings: tuple[list[str], list[str], list[str]]) -> Live:
+    """What changes in the page and in its recordings. One that goes another way than before is a change."""
+    added, changed, removed = (
+        {*one, *other} - {LINES} for one, other in zip(now[1:], recordings, strict=True)
+    )
+    moved = added & removed
+    lists = (added - moved, changed | moved, removed - moved)
+    return Live(now.version, *(sorted(one) for one in lists))
+
+
 def _run(
     call: Call,
     walk: Walk,
@@ -486,37 +602,33 @@ def _run(
     rules = _screen(call, walk, say)
     service = Service(call.config)
     place = service.json("whoami")["tenant"]
-    if last and last["workspace"] != place["id"]:
-        raise Stop(
-            f"The last version of this walk is in another workspace than {place['subdomain']}, "
-            "the one of the key. Has the key been changed?"
-        )
-    site = service.site(call.subject)
+    service.workspace = place["id"]
     access = "unlisted" if call.everyone else "private"
-    now = Live("", list(walk.files), [], [])
-    if site:
-        newest = site["versions"][0] if site["versions"] else {"status": "none"}
-        if last is None or not _is_ours(service, last, site):
-            raise Stop(
-                f"This address exists, and nothing shows that this project published it: {site['name']}, "
-                f"{site['visibility']}, {len(site['versions'])} versions, the newest {newest['status']}. "
-                + (
-                    "If that is your own first send, somebody has to let it through at Colophon first."
-                    if last and newest["status"] in ("held", "draft")
-                    else "Take another subject."
-                )
-            )
-        if site["visibility"] != access:
-            raise Stop(
-                f"This address is {site['visibility']} and stays so, with all its earlier versions. "
-                f"This walk would be {access}: give it a subject of its own."
-            )
+    site = _our_site(call, service, place, access, last)
+    recordings = Recordings(
+        *(service, call.subject, access, walk, rules),
+        in_bucket=workspace_policy.recordings_in_bucket(call.workspace),
+    )
+    pages = {
+        name: file for name, file in walk.files.items() if name not in recordings.sent
+    }
+    if site and last:
         sent = {name: tuple(file) for name, file in last["files"].items()}
-        _stop_if_held(site, is_changed=sent != walk.files)
-        if site["live_version_id"]:
-            now = service.live(site, walk.files)
+        sent.pop(LINES, None)
+        numbers = {one["id"] for one in last.get("recordings", {}).values()}
+        is_same = sent == pages and numbers == set(recordings.numbers.values())
+        _stop_if_held(site, is_changed=not is_same)
+    now, there = Live("", list(pages), [], []), dict[str, str]()
+    if site and site["live_version_id"]:
+        now = service.live(site, pages)
+        if LINES in now.removed:
+            there = read_lines(service.text(f"sites/{site['id']}/files/{LINES}"))
+    now = _together(now, recordings.against(there))
+    where = "into your bucket" if recordings.sent else "to Colophon, with the page"
+    has_some = any(media.suffix(name) in RECORDINGS for name in walk.files)
     say(
         f"Goes to: {place['subdomain']}, {site['url'] if site else call.subject + ' (new)'}"
+        + (f". Recordings: {where}." if has_some else "")
     )
     say(
         "  unlisted: anyone with the link can open it, and every earlier version too. "
@@ -526,7 +638,8 @@ def _run(
     )
     if call.everyone:
         say(
-            f"  The pictures show data of: {call.whose}. Every one looked at by: {call.who}."
+            f"  The pictures and recordings show data of: {call.whose}. "
+            f"Every one looked at by: {call.who}."
         )
     counts = [len(now.added), len(now.changed), len(now.removed)]
     old = (
@@ -543,35 +656,56 @@ def _run(
         return
 
     record: dict[str, Any] = {"state": "sending", "workspace": place["id"]}
-    record |= {"files": walk.files, "site_id": site["id"] if site else ""}
+    record |= {"files": pages, "site_id": site["id"] if site else ""}
     record |= {"pictures_show_data_of": call.whose, "looked_at_by": call.who}
-    row = receipts.save_walk(call.config, call.workspace, call.subject, record)
-    done = "Already there"
-    if site is None or any(now[1:]):
-        done, before = "Sent", site
-        result["state"] = "not_finished"
-        site, said = _send(call, service, before, walk, rules)
-        if site is None:
-            result["state"] = "not_sent"
-            receipts.forget_walk(call.config, call.workspace, row)
-            raise Stop(said)
-        # An address that somebody made meanwhile is recognised next time only by what is in it.
-        is_same = site["id"] == before["id"] if before else len(site["versions"]) == 1
-        record["site_id"] = site["id"] if is_same else ""
-        receipts.save_walk(call.config, call.workspace, call.subject, record, row=row)
-        if not is_same:
-            raise Stop(
-                "Somebody made this address anew while the walk was sent. The walk may now be a version "
-                "of a page of theirs. Have this address checked now."
+    record |= recordings.record(last)
+    save = partial(receipts.save_walk, call.config, call.workspace, call.subject)
+    row = save(record)
+    done, before = "Already there", site
+    # First every recording, whole and open to nobody else than its walk. Then the page that shows them.
+    with recordings.open_alone(there, result["open_alone"]):
+        try:
+            if recordings.missing:
+                result["state"] = "not_finished"
+            recordings.send()
+            recordings.prove()
+            if site is None or any(now[1:]):
+                done = "Sent"
+                result["state"] = "not_finished"
+                if recordings.sent:
+                    pages[LINES] = recordings.write(walk.copy)
+                save(record | recordings.record(last), row=row)
+                site = _send(call, service, before, walk, rules)
+        except Refused:
+            if recordings.arrived:
+                # Kept for whoever cleans up. Without files it can never claim an address.
+                save(record | recordings.record(last) | {"files": {}}, row=row)
+            else:
+                result["state"] = "not_sent"
+                receipts.forget_walk(call.config, call.workspace, row)
+            raise
+        record |= recordings.record(last)
+        if done == "Sent":
+            # An address that somebody made meanwhile is recognised next time only by what is in it.
+            is_same = (
+                site["id"] == before["id"] if before else len(site["versions"]) == 1
             )
-        if site["visibility"] != access:
-            raise Stop(
-                f"This address is {site['visibility']} now, and this walk is {access}. Either this workspace "
-                "limits who its pages can be shared with, or somebody changed the address meanwhile. Have this "
-                "address checked now."
-            )
-        _stop_if_held(site)
-        now = service.live(site, walk.files)
+            record["site_id"] = site["id"] if is_same else ""
+            save(record, row=row)
+            if not is_same:
+                raise Stop(
+                    "Somebody made this address anew while the walk was sent. The walk may now be a version "
+                    "of a page of theirs. Have this address checked now."
+                )
+            if site["visibility"] != access:
+                raise Stop(
+                    f"This address is {site['visibility']} now, and this walk is {access}. Either this "
+                    "workspace limits who its pages can be shared with, or somebody changed the address "
+                    "meanwhile. Have this address checked now."
+                )
+            _stop_if_held(site)
+    if done == "Sent":
+        now = service.live(site, pages)
         if lost := [*now.added, *now.changed, *now.removed]:
             raise Stop("Not the same as here: " + ", ".join(lost[:20]))
     result["state"] = "not_finished"
@@ -580,7 +714,7 @@ def _run(
     say(
         f"Read back: {len(walk.files)} of {len(walk.files)} files are there, unchanged."
     )
-    tried = _try_door(service, site, now.version, walk.files, call.everyone)
+    tried = _try_doors(service, site, pages, recordings, call.everyone)
     # Looked at once more: somebody can open, end or change an address while its files are read.
     site = service.json(f"sites/{site['id']}")
     if site.get("visibility") != access or site["live_version_id"] != now.version:
@@ -588,13 +722,15 @@ def _run(
             f"This address was changed in the meantime. It is {site.get('visibility', 'deleted')}, and "
             f"this walk is {access}. Have this address checked now."
         )
-    say(f"Signed out: {tried} {'open' if call.everyone else 'refused'}.")
-    ends = site["expires_at"]
-    free = [] if ends else _still_same(call.folder, walk.files)
+    ended = [day for day in (site["expires_at"], recordings.ends()) if day]
+    say(f"Signed out: {', '.join(tried)} {'open' if call.everyone else 'refused'}.")
+    free = [] if ended else _still_same(call.folder, walk.files)
     link = f"Link: {site['url']}"
     told = [link]
-    if ends:
-        told.append(f"May be deleted here: nothing, the address ends {_day(ends)}.")
+    if ended:
+        told.append(
+            f"May be deleted here: nothing, the address ends {_day(min(ended))}."
+        )
     else:
         told.append(f"May be deleted here: {len(free)} of {len(walk.files)} files")
         told += [f"  {path}" for path in free]
@@ -607,7 +743,7 @@ def _run(
     lines = [*result["lines"], link, f"{proven} {again}"]
     record |= {"state": "proven", "link": site["url"], "version": number}
     record |= {"version_id": now.version, "lines": lines}
-    receipts.save_walk(call.config, call.workspace, call.subject, record, row=row)
+    save(record, row=row)
     for line in told:
         say(line)
     result |= {"deletable": free}
@@ -637,8 +773,8 @@ def _send(
     site: dict[str, Any] | None,
     walk: Walk,
     rules: leak.Ruleset,
-) -> tuple[dict[str, Any] | None, str]:
-    """One publish, then the site as it really is, whatever the program answered. No site: it was refused."""
+) -> dict[str, Any]:
+    """One publish, then the site as it really is, whatever the program answered."""
     before = site["versions"][0]["id"] if site and site["versions"] else None
     # A private walk always names its access: were the site deleted since we looked, Colophon would make a
     # new one that anyone with the link can open. An open one never does. A new site is open without that,
@@ -653,19 +789,16 @@ def _send(
             key=service.key,
             timeout=300 + sum(size for size, _ in walk.files.values()) // 1_000_000,
         )
-        answer = done.stderr or done.stdout
-        said = colophon_tickets.ticket_reason(answer, rules, hide=(service.key,))
+        said, refused = service.understood(done, rules)
         said = f"Colophon said: {said}"
-        errors = re.findall(r"^error: (.+)", done.stderr, re.M)
-        refused = bool(done.returncode and errors and not _UNSURE.match(errors[-1]))
     except HarnessError as error:
         said = f"The program colophon failed: {render(error)}"
         refused = error.code != "colophon_timeout"
     after = service.site(call.subject)
     if after and after["versions"] and after["versions"][0]["id"] != before:
-        return after, said
+        return after
     if refused:
-        return None, said
+        raise Refused(said)
     raise Stop(f"{said}. Colophon does not have the walk so far.")
 
 

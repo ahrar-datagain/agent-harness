@@ -98,8 +98,15 @@ def post(path, data):
     with urllib.request.urlopen(urllib.request.Request(url, json.dumps(data).encode())) as answer:
         return json.load(answer)
 above = Path(f"/proc/{{os.getppid()}}/cmdline")
-post("/ran", {{"args": sys.argv[1:], "key": os.environ.get("COLOPHON_TOKEN"), "tmp": os.environ["TMPDIR"], "pid": os.getpid(),
+post("/ran", {{"args": sys.argv[1:], "key": os.environ.get("COLOPHON_TOKEN"), "tmp": os.environ.get("TMPDIR"), "pid": os.getpid(),
               "above": above.read_bytes().decode() if above.exists() else ""}})
+if sys.argv[1] == "storage":
+    path = Path(sys.argv[3]) if sys.argv[2] == "add" else None
+    file = {{"name": path.name, "data": base64.b64encode(path.read_bytes()).decode()}} if path else {{}}
+    answer = post("/storage", {{"args": sys.argv[2:]}} | file)
+    print(answer["out"])
+    print(answer["err"], file=sys.stderr)
+    sys.exit(answer["exit"])
 folder = Path(sys.argv[2])
 sent = {{p.relative_to(folder).as_posix(): base64.b64encode(p.read_bytes()).decode()
         for p in folder.rglob("*") if p.is_file()}}
@@ -148,6 +155,11 @@ class Colophon(http.server.ThreadingHTTPServer):
         self.door: dict[str, Any] = {}
         self.busy = 0
         self.replies: dict[str, tuple[int, bytes]] = {}
+        self.bucket: dict[str, dict[str, Any]] = {}
+        self.connections = [
+            {"id": "c1", "name": "Media", "yours": True, "uploading": True}
+        ]
+        self.adding: dict[str, Any] = {}
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if not isinstance(sys.exception(), ConnectionError):  # Its caller was killed.
@@ -211,12 +223,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/ran":
             colophon.ran.append(data)
             return self.reply(200, b"{}")
+        if self.path == "/storage":
+            return self.storage(data)
         if self.path != "/publish":
             return self.other()
         colophon.at("before the publish is stored")
-        if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(
-            1, socket.MSG_PEEK
-        ):
+        if self.gone():
             return None  # Whoever was sending is gone, so nothing arrived whole.
         args = [
             part
@@ -233,6 +245,70 @@ class Handler(http.server.BaseHTTPRequestHandler):
         colophon.at("after the publish is stored")
         answer = {"out": "https://…", "err": "", "exit": 0} | colophon.answer
         self.reply(200, json.dumps(answer).encode())
+
+    def gone(self) -> bool:
+        waiting = select.select([self.connection], [], [], 0)[0]
+        return bool(waiting) and not self.connection.recv(1, socket.MSG_PEEK)
+
+    def storage(self, data: dict[str, Any]) -> None:
+        """`colophon storage list` and `colophon storage add`, as pull request 359 of Colophon has them."""
+        colophon, (action, *args) = self.server, data["args"]
+        done: dict[str, Any] = {"out": "", "err": "", "exit": 0}
+        if action == "list":
+            out = {"connections": colophon.connections, "files": []}
+            done |= {"out": json.dumps(out)} | colophon.answer.get("list", {})
+            return self.reply(200, json.dumps(done).encode())
+        colophon.at("before a recording is stored")
+        if self.gone():
+            return None
+        flags = dict(arg[2:].split("=") for arg in args[1:] if "=" in arg)
+        number = flags["request-id"]
+        if number in colophon.bucket:
+            done |= {"exit": 1, "err": f"error: request id {number} is taken"}
+        elif not colophon.adding.get("refused"):
+            body = base64.b64decode(data["data"])
+            stem, _, end = data["name"].rpartition(".")
+            path = f"_media/{number}/{re.sub('[^a-z0-9]+', '-', stem.lower())}.{end}"
+            colophon.store(
+                *(f"media-{number}", data["name"], flags["visibility"]),
+                {"index.html": PAGE.encode(), path: body},
+            )
+            site = colophon.sites[f"media-{number}"]
+            colophon.bucket[number] = {
+                "path": path,
+                "file": {
+                    **{"id": number, "site_id": site["id"], "etag": '"1"'},
+                    **{"version_id": site["live_version_id"], "size": len(body)},
+                    **{"sha256": hashlib.sha256(body).hexdigest(), "state": "live"},
+                    **{"slug": site["slug"], "url": site["url"] + path},
+                },
+            }
+        colophon.at("after a recording is stored")
+        self.reply(200, json.dumps(done | colophon.adding).encode())
+
+    def in_bucket(self, parts: list[str], query: dict[str, list[str]]) -> None:
+        """The files of the storage, as our key may read them: one a page, one by its number, its bytes."""
+        colophon = self.server
+        if self.headers.get("Colophon-Workspace-Id") != "w1":
+            return self.reply(400, b"{}")
+
+        def shown(kept: dict[str, Any]) -> dict[str, Any]:
+            site = colophon.sites.get(kept["file"]["slug"], {"visibility": "private"})
+            return kept["file"] | {"visibility": site["visibility"]}
+
+        if len(parts) == 2:
+            rows = list(reversed(colophon.bucket.values()))
+            at = int(query.get("cursor", ["0"])[0])
+            more = str(at + 1) if at + 1 < len(rows) else None
+            return self.json(
+                {"files": [shown(o) for o in rows[at : at + 1]], "next": more}
+            )
+        kept = colophon.bucket.get(parts[2])
+        if not kept or [kept["file"]["version_id"]] != query["version_id"]:
+            return self.reply(404, b"{}")
+        if len(parts) == 3:
+            return self.json({"file": shown(kept)})
+        self.reply(200, colophon.stored[kept["file"]["version_id"]][kept["path"]])
 
     def do_GET(self) -> None:
         colophon, at = self.server, urlsplit(self.path)
@@ -253,6 +329,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         parts = path.removeprefix("/api/v1/").split("/", 3)
         if parts == ["whoami"]:
             return self.json({"tenant": {"id": "w1", "subdomain": "garden"}})
+        if parts[0] == "storage":
+            return self.in_bucket(
+                path.removeprefix("/api/v1/").split("/"), parse_qs(at.query)
+            )
         everything = list(colophon.sites.values())
         if parts == ["sites"]:
             # One site a page: whoever reads only the first page misses the rest.
@@ -286,7 +366,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(**self.server.door)
         if site["visibility"] != "unlisted":
             return self.reply(302, b"", Location="https://app.example/gate?next=x")
-        data = self.server.live(slug)[name or "index.html"]
+        files = self.server.live(slug)
+        if name not in files and "_redirects" in files:
+            for line in files["_redirects"].decode().splitlines():
+                source, target, status = line.split()
+                if unquote(source) == f"/{name}":
+                    query = urlsplit(self.path).query
+                    return self.reply(int(status), b"", Location=f"{target}?{query}")
+        data = files[name or "index.html"]
         if not name:
             data = data.replace(b"</body>", cloudflare() + b"</body>")
         self.reply(200, data, X_Robots_Tag="noindex, nofollow")
@@ -381,13 +468,20 @@ def here(
     colophon.server_close()
     # Whatever a test did: the key can delete and open sites, and nothing but this ever went out.
     allowed = (
-        r"/api/v1/(whoami|sites\?limit=200(&cursor=\w+)?|sites/[\w-]+(/files(/.+)?)?)"
+        r"/api/v1/(whoami|sites\?limit=200(&cursor=\w+)?|sites/[\w-]+(/files(/.+)?)?"
+        r"|storage/files\?limit=200(&cursor=\w+)?"
+        r"|storage/files/[\w-]+(/content)?\?version_id=[\w-]+)"
     )
     for method, path, key in colophon.calls:
         assert method == "GET"
         assert bool(key) == path.startswith("/api/")
         assert not key or re.fullmatch(allowed, path), path
     for ran in colophon.ran:
+        if ran["args"][0] == "storage":
+            # As the person who is signed in, never with the key, and only these two.
+            assert ran["args"][1] in ("list", "add") and ran["key"] is None
+            assert KEY not in "".join(ran["args"]) + ran["above"]
+            continue
         assert ran["args"][0] == "publish"
         flags = {arg.partition("=")[0] for arg in ran["args"][2:] if arg[:2] == "--"}
         assert flags <= {"--slug", "--name", "--visibility"}
@@ -474,7 +568,9 @@ def _alive(pid: int) -> bool:
         return False
 
 
-def _stopped(here: Here, moment: str, stop: Callable[[int], None]) -> tuple[int, str]:
+def _stopped(
+    here: Here, moment: str, stop: Callable[[int], None], *given: str
+) -> tuple[int, str]:
     """Run the command as a person does, and stop it when the service sees ``moment``."""
     started: list[subprocess.Popen[str]] = []
     ready = threading.Event()
@@ -486,7 +582,7 @@ def _stopped(here: Here, moment: str, stop: Callable[[int], None]) -> tuple[int,
                 started[0].wait(20)
 
     here.colophon.at = act
-    command = [sys.executable, "-m", "harness_cli", *here.command()]
+    command = [sys.executable, "-m", "harness_cli", *here.command(*given)]
     started.append(
         subprocess.Popen(
             command,
@@ -1072,7 +1168,7 @@ def test_an_open_walk_needs_the_whole_statement(
     here: Here, given: tuple[str, ...]
 ) -> None:
     code, said = here.run(*given)
-    assert code == 3 and "Say whose data the pictures show" in said
+    assert code == 3 and "Say whose data the pictures and recordings show" in said
     assert not here.colophon.calls
 
 
@@ -1728,3 +1824,406 @@ def test_what_became_a_link_meanwhile_is_not_ours_to_call_deletable(here: Here) 
     code, said = here.run()
     assert code == 0 and "May be deleted here: 5 of 6" in said
     assert "01_garden_1440.png" not in said
+
+
+# Recordings in the bucket of the owner ------------------------------------------------------------------
+
+
+@pytest.fixture
+def there(here: Here) -> Here:
+    """The same project, which keeps the recordings of its walks in the owner's bucket."""
+    policy = '[walks]\nrecordings = "bucket"\n'
+    (here.workspace / ".harness.toml").write_text(policy)
+    return here
+
+
+def _ran(here: Here, *what: str) -> list[list[str]]:
+    size = len(what)
+    return [ran["args"] for ran in here.colophon.ran if ran["args"][:size] == [*what]]
+
+
+def _recordings(here: Here) -> dict[str, dict[str, Any]]:
+    walk = receipts.latest_walk(paths.resolve(), here.workspace, "walk-garden")
+    return walk["recordings"] if walk else {}
+
+
+@pytest.mark.parametrize("given", [(), OPEN])
+def test_recordings_go_into_the_bucket_and_the_page_stays_as_it_is(
+    there: Here, given: tuple[str, ...]
+) -> None:
+    before = there.local()
+    code, said = there.run(*given)
+    assert code == 0, said
+    access = "unlisted" if given else "private"
+    kept = there.colophon.bucket
+    sites = there.colophon.sites
+    assert {sites[one["file"]["slug"]]["visibility"] for one in kept.values()} == {
+        access
+    }
+    live = dict(there.colophon.live("walk-garden"))
+    lines = live.pop("_redirects").decode()
+    page = dressed(before["index.html"], sites["walk-garden"]["id"])
+    assert live.pop("index.html") == page
+    assert live == {n: d for n, d in before.items() if n[-4:] in (".png", ".css")}
+    record = _recordings(there)
+    assert set(record) == {"walk.mp4", "walk.webm"}
+    for name, one in record.items():
+        assert f"/{name} {one['url']} 302\n" in lines and one["site_id"] and one["etag"]
+        assert one["url"].startswith(sites[f"media-{one['id']}"]["url"])
+    for part in (
+        "walk-garden (new). Recordings: into your bucket.",
+        "Changes: 6 added, 0 changed, 0 removed",
+        "Read back: 6 of 6 files are there, unchanged.",
+        "Signed out: index.html, 02 garden.png, walk.mp4, walk.webm "
+        + ("open." if given else "refused."),
+        "May be deleted here: 6 of 6 files",
+    ):
+        assert part in said
+    assert there.local() == before and _copies() == []
+    code, said = there.run(*given)
+    assert code == 0 and "Already there: version 1" in said and "0 added, 0 ch" in said
+    assert "May be deleted here: 6 of 6" in said
+    assert len(_ran(there, "storage", "add")) == 2 and len(_ran(there, "publish")) == 1
+
+
+def test_without_the_setting_recordings_stay_with_the_page(here: Here) -> None:
+    code, said = here.run()
+    assert code == 0 and "(new). Recordings: to Colophon, with the page." in said
+    assert here.arrived() and not here.colophon.bucket and not _ran(here, "storage")
+
+
+def test_a_walk_that_moves_its_recordings_keeps_them_in_its_older_versions(
+    here: Here,
+) -> None:
+    here.run()
+    first = here.colophon.sites["walk-garden"]["live_version_id"]
+    policy = here.workspace / ".harness.toml"
+    policy.write_text('[walks]\nrecordings = "bucket"\n')
+    code, said = here.run()
+    assert code == 0 and "0 added, 2 changed, 0 removed" in said, said
+    assert "  ~ walk.mp4\n  ~ walk.webm\n" in said and "Sent: version 2" in said
+    assert here.colophon.stored[first]["walk.mp4"] == MP4
+    assert "walk.mp4" not in here.colophon.live("walk-garden")
+    # And back: the lines go, the recordings are with the page again.
+    policy.write_text('[walks]\nrecordings = "colophon"\n')
+    code, said = here.run()
+    assert code == 0 and "0 added, 2 changed, 0 removed" in said and here.arrived()
+
+
+def test_one_new_recording_is_the_only_one_that_is_sent(there: Here) -> None:
+    there.run()
+    old = _recordings(there)
+    first = there.colophon.sites["walk-garden"]["live_version_id"]
+    (there.folder / "walk.mp4").write_bytes(MP4 + b"more")
+    code, said = there.run()
+    assert (
+        code == 0 and "0 added, 1 changed, 0 removed" in said and "~ walk.mp4" in said
+    )
+    new = _recordings(there)
+    assert new["walk.webm"] == old["walk.webm"] and new["walk.mp4"] != old["walk.mp4"]
+    assert len(there.colophon.bucket) == 3 and len(_ran(there, "storage", "add")) == 3
+    lines = there.colophon.stored[first]["_redirects"].decode()
+    assert old["walk.mp4"]["url"] in lines and new["walk.mp4"]["url"] not in lines
+
+
+def test_the_newest_record_names_every_recording_the_walk_ever_had(
+    there: Here,
+) -> None:
+    for number in range(3):
+        (there.folder / "walk.mp4").write_bytes(MP4 + bytes([number]))
+        if number == 2:  # A version that never got a page has left its recordings too.
+            there.colophon.answer = {"exit": 1, "err": "error: no", "refused": True}
+        there.run()
+    there.colophon.answer = {}
+    (there.workspace / ".harness.toml").write_text("")
+    code, said = there.run()
+    assert code == 0, said
+    walk = receipts.latest_walk(paths.resolve(), there.workspace, "walk-garden")
+    assert walk and walk["recordings"] == {}
+    earlier = walk["earlier_recordings"]
+    assert set(earlier) == set(there.colophon.bucket) and len(earlier) == 4
+    for number, one in earlier.items():
+        file = there.colophon.bucket[number]["file"]
+        assert (one["site_id"], one["url"]) == (file["site_id"], file["url"])
+        assert one["name"] in ("walk.mp4", "walk.webm")
+
+
+def test_a_full_storage_is_read_once_and_not_again_for_every_recording(
+    there: Here,
+) -> None:
+    there.run(subject="another-walk")
+    for number in range(30):
+        kept = next(iter(there.colophon.bucket.values()))
+        there.colophon.bucket[f"old-{number}"] = {
+            "path": "",
+            "file": kept["file"] | {"id": f"old-{number}"},
+        }
+    before = len(there.colophon.calls)
+    assert there.run()[0] == 0
+    pages = [
+        path
+        for _, path, _ in there.colophon.calls[before:]
+        if path.startswith("/api/v1/storage/files?")
+    ]
+    assert (
+        len(pages) == 32 + 2
+    )  # All of it once, one file a page here. Then one page a recording.
+
+
+def test_a_private_and_an_open_walk_never_share_a_recording(there: Here) -> None:
+    there.run()
+    there.run(*OPEN, subject="walk-for-all")
+    there.run(subject="another-walk")
+    assert len(there.colophon.bucket) == 6
+    # The same subject too: its private walk was deleted, and its recordings were not.
+    del there.colophon.sites["walk-garden"]
+    code, said = there.run(*OPEN)
+    assert code == 0 and len(there.colophon.bucket) == 8, said
+
+
+OFF = {"id": "c1", "name": "Media", "yours": True, "uploading": False}
+
+
+@pytest.mark.parametrize(
+    ("connections", "answer", "says"),
+    [
+        ([OFF], {}, "uploads to it are off. Press Enable uploads at https://app"),
+        ([], {}, "none of yours is connected. Press Connect a bucket at https://"),
+        ([OFF | {"yours": False, "uploading": True}], {}, "none of yours is connected"),
+        (
+            [OFF | {"uploading": True}, OFF | {"name": "Old", "uploading": True}],
+            {},
+            "more than one takes uploads: Media, Old.",
+        ),
+        (
+            [],
+            {
+                "exit": 1,
+                "err": "error: --workspace-id is for ticket and project commands",
+            },
+            "Colophon said: this version of the program knows no bucket yet",
+        ),
+        (
+            [],
+            {"exit": 1, "err": "error: not signed in. Run `colophon login`"},
+            "Colophon said: not signed in. Run `colophon login`",
+        ),
+    ],
+)
+@pytest.mark.parametrize("given", [(), ("--check",)])
+def test_without_a_bucket_that_takes_uploads_nothing_is_sent(
+    there: Here,
+    connections: list[dict[str, Any]],
+    answer: dict[str, Any],
+    says: str,
+    given: tuple[str, ...],
+) -> None:
+    there.colophon.connections = connections
+    there.colophon.answer = {"list": answer}
+    code, said = there.run(*given)
+    assert code == 3 and "NOT SENT. A recording goes into your bucket" in said
+    assert says in said and not there.colophon.sites and not _recordings(there)
+    assert len(there.colophon.ran) == 1
+
+
+STOPS = [
+    "before a recording is stored",
+    "after a recording is stored",
+    "/content",
+    "before the publish is stored",
+    "after the publish is stored",
+]
+
+
+@pytest.mark.parametrize("moment", STOPS)
+@pytest.mark.parametrize("sign", [signal.SIGKILL, signal.SIGTERM])
+def test_a_run_cut_off_leaves_no_recording_more_open_and_is_finished_later(
+    there: Here, moment: str, sign: signal.Signals
+) -> None:
+    code, said = _stopped(there, moment, lambda pid: os.killpg(pid, sign))
+    assert code == (3 if sign == signal.SIGTERM else -sign) and "May be del" not in said
+    sites = there.colophon.sites
+    assert {one["visibility"] for one in sites.values()} <= {"private"}
+    assert "without a page" not in said
+    # What was planned has its numbers in the record, whatever was cut off.
+    assert {one["id"] for one in _recordings(there).values()} >= set(
+        there.colophon.bucket
+    )
+    code, said = there.run()
+    assert code == 0 and "May be deleted here: 6 of 6" in said, said
+    assert len(there.colophon.bucket) == 2 and _copies() == []
+    assert len(sites["walk-garden"]["versions"]) == 1
+
+
+def test_the_last_words_name_each_recording_that_is_open_without_a_page(
+    there: Here,
+) -> None:
+    there.colophon.answer = {"exit": 1, "err": "error: too many", "refused": True}
+    code, said = there.run(*OPEN)
+    assert code == 3 and "NOT FINISHED. Colophon said: too many" in said
+    record = _recordings(there)
+    for name in ("walk.mp4", "walk.webm"):
+        url = record[name]["url"]
+        assert (
+            f"Open already for anyone with its address, without a page: {name}, {url}."
+            in said
+        )
+    assert "The same command finishes it." in said
+    there.colophon.answer = {}
+    code, said = there.run(*OPEN)
+    assert code == 0 and "without a page" not in said
+    assert len(_ran(there, "storage", "add")) == 2
+
+
+def test_whoever_stops_an_open_walk_hears_what_is_open_already(there: Here) -> None:
+    def end(pid: int) -> None:
+        os.kill(pid, signal.SIGTERM)
+
+    code, said = _stopped(there, "/content", end, *OPEN)
+    assert code == 3 and "NOT FINISHED. It was stopped." in said
+    for one in _recordings(there).values():
+        assert there.colophon.bucket[one["id"]]["file"]["url"] in said
+    assert "The same command finishes it." in said
+
+
+def test_a_recording_on_another_host_than_its_walk_finishes_nothing(
+    there: Here,
+) -> None:
+    there.run()
+    other = Colophon()
+    other.sites, other.stored = there.colophon.sites, there.colophon.stored
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    try:
+        there.colophon.sites["walk-garden"]["url"] = f"{other.address}/walk-garden/"
+        code, said = there.run()
+    finally:
+        other.shutdown()
+        other.server_close()
+    assert code == 3 and "walk.mp4 is at another host than its walk." in said
+    assert "May be deleted" not in said
+
+
+def test_a_rejected_walk_goes_out_again_when_only_a_recording_changed(
+    there: Here,
+) -> None:
+    there.run()
+    (there.folder / "walk.css").write_bytes(b"p{}")
+    there.colophon.status = "failed"
+    assert "NOT FINISHED. Colophon has rejected version 2" in there.run()[1]
+    there.colophon.status = "active"
+    assert "NOT SENT. Colophon has rejected version 2" in there.run()[1]
+    (there.folder / "walk.mp4").write_bytes(MP4 + b"cut")
+    code, said = there.run()
+    assert code == 0 and "Sent: version 3" in said, said
+
+
+def test_a_recording_that_was_under_way_is_named_too(there: Here) -> None:
+    there.colophon.adding = {
+        **{"refused": True, "exit": 1},
+        "err": "error: no answer that can be trusted. The file may have been added all the same.",
+    }
+    code, said = there.run(*OPEN)
+    assert code == 3 and "NOT FINISHED. walk.mp4: Colophon said: no answer that" in said
+    number = _recordings(there)["walk.mp4"]["id"]
+    assert f"without a page: walk.mp4 perhaps, as media-{number}." in said
+
+
+def test_a_recording_that_is_refused_first_leaves_nothing(there: Here) -> None:
+    there.colophon.adding = {"refused": True, "exit": 1, "err": "error: quota exceeded"}
+    code, said = there.run()
+    assert code == 3 and "NOT SENT. walk.mp4: Colophon said: quota exceeded" in said
+    assert not _recordings(there) and not there.colophon.sites
+    err = (
+        "error: request id 1 belongs to a file that was deleted since, or the saved key"
+    )
+    there.colophon.adding["err"] = err
+    assert "Another name in the folder gives the recording a new id." in there.run()[1]
+
+
+def test_what_counts_is_the_recording_that_is_there(there: Here) -> None:
+    there.colophon.adding = {"exit": 1, "err": "error: could not reach the service"}
+    code, said = there.run()
+    assert code == 0 and "May be deleted here: 6 of 6" in said
+
+
+@pytest.mark.parametrize("access", ["restricted", "password", "unlisted", "public"])
+@pytest.mark.parametrize("moment", ["after a recording is stored", "/_redirects"])
+def test_a_recording_that_is_more_open_than_its_walk_finishes_nothing(
+    there: Here, access: str, moment: str
+) -> None:
+    def widen(now: str) -> None:
+        if now.endswith(moment):
+            for slug, site in there.colophon.sites.items():
+                if slug.startswith("media-"):
+                    site["visibility"] = access
+
+    there.colophon.at = widen
+    code, said = there.run()
+    assert (
+        code == 3 and "NOT FINISHED. walk.mp4 is " in said and "May be del" not in said
+    )
+    assert "and its walk is private. Have this address checked now: http" in said
+    # Before the page went out, or with a page that was not called finished.
+    assert ("walk-garden" in there.colophon.sites) == (moment == "/_redirects")
+
+
+@pytest.mark.parametrize("what", ["the bytes", "an end", "its site", "the line"])
+def test_nothing_is_deletable_before_every_recording_is_proven(
+    there: Here, what: str
+) -> None:
+    given = OPEN if what == "the line" else ()
+    there.run(*given)
+    kept = next(iter(there.colophon.bucket.values()))
+    site = there.colophon.sites[kept["file"]["slug"]]
+    if what == "the bytes":
+        there.colophon.stored[kept["file"]["version_id"]][kept["path"]] = WEBM[:-1]
+    elif what == "an end":
+        site["expires_at"] = "2027-01-06T00:00:00.000Z"
+    elif what == "its site":
+        del there.colophon.sites[kept["file"]["slug"]]
+    else:
+        there.colophon.replies = {}
+        other = {"status": 302, "body": b"", "Location": "https://a.example/x.mp4"}
+
+        def turn(now: str) -> None:
+            is_line = now == "GET /walk-garden/walk.mp4"
+            there.colophon.door = other if is_line else {}
+
+        there.colophon.at = turn
+    code, said = there.run(*given)
+    if what == "an end":
+        assert (
+            code == 0 and "May be deleted here: nothing, the address ends 01/" in said
+        )
+        return
+    assert code == 3 and "May be deleted" not in said
+    assert {
+        "the bytes": "Not the same as here: walk.mp4",
+        "its site": "walk.mp4 is gone or private (live), and its walk is private.",
+        "the line": "walk.mp4 of this walk does not lead to its recording",
+    }[what] in said
+
+
+def test_a_recording_has_a_name_that_every_address_can_hold(there: Here) -> None:
+    _both(_write("a(1).mp4", MP4), _body("<a href='a(1).mp4'>x</a>"))(there.folder)
+    code, said = there.run()
+    assert code == 3 and "a(1).mp4: the name of a recording has only" in said
+    (there.folder / "a(1).mp4").rename(there.folder / "My Walk 2.mp4")
+    _page("walk.mp4", "My%20Walk%202.mp4")(there.folder)
+    (there.folder / "walk.mp4").unlink()
+    code, said = there.run(*OPEN)
+    assert code == 0 and "My Walk 2.mp4, walk.webm open." in said, said
+
+
+def test_a_wrong_setting_stops_with_its_name(here: Here) -> None:
+    policy = here.workspace / ".harness.toml"
+    for text, says in (
+        (
+            'recordings = "s3"',
+            "key=walks.recordings reason=expected_colophon_or_bucket",
+        ),
+        ('pictures = "bucket"', "key=walks.pictures reason=unknown_key"),
+    ):
+        policy.write_text(f"[walks]\n{text}\n")
+        code, said = here.run()
+        assert code != 0 and says in said and not here.colophon.calls
