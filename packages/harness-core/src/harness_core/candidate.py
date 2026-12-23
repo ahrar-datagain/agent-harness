@@ -532,8 +532,9 @@ def _ownership(old: Candidate, retired: set[str]) -> History:
 
 def _start(
     repo: Path, current: Candidate, key: str, tip: str, unit: str, pos: int
-) -> Source:
-    """One history walk per new source. Start after the newest owned ancestor."""
+) -> tuple[Source, set[str]]:
+    """Return the boundary and only the incoming commits beyond it."""
+    incoming: set[str] = set()
     prior = (
         current.members[pos].sources.get(key)
         if pos < len(current.members) and current.members[pos].unit == unit
@@ -583,7 +584,44 @@ def _start(
                     )
                 parent = commit
                 break
-    return Source(parent, tip, [], [], "", "")
+            incoming.add(commit)
+    return Source(parent, tip, [], [], "", ""), incoming
+
+
+def _renamed_parent_position(
+    current: Candidate, sources: dict[str, Source], incoming: dict[str, set[str]]
+) -> int | None:
+    """Infer a renamed parent only when every pinned ID singles out one waiter."""
+    positions = {m.unit: i for i, m in enumerate(current.members)}
+    matches = [
+        i
+        for i, m in enumerate(current.members)
+        if m.blocked
+        and m.needs
+        and m.needs not in positions
+        and all(k in incoming and s.parent in incoming[k] for k, s in m.sources.items())
+    ]
+    if len(matches) != 1:
+        return None
+    # In another repository the incoming unit may itself depend on a later unit.
+    for key, source in sources.items():
+        owner = current.previous.get(key, {}).get(source.parent)
+        if owner and positions[owner.unit] >= matches[0]:
+            return None
+    return matches[0]
+
+
+def _accept_command(
+    unit: str, owner: str, tips: dict[str, str], rechain: bool, generation: str = ""
+) -> str:
+    command = ["harness", "candidate", "accept", unit, "--owner", owner]
+    for key, tip in tips.items():
+        command.extend(["--source", f"{key}={tip}"])
+    if rechain:
+        command.append("--rechain-migrations")
+    if generation:
+        command.extend(["--expect", generation, "--again"])
+    return shlex.join(command)
 
 
 def _members(
@@ -616,23 +654,12 @@ def _members(
             if old == updated and found.owner == named and found.rechain == rechain:
                 return members, notes
             if not again and action == "accept":
-                command = [
-                    "harness",
-                    "candidate",
-                    "accept",
-                    unit,
-                    "--owner",
-                    named,
-                    "--expect",
-                    current.generation,
-                ]
-                for key, tip in tips.items():
-                    command.extend(["--source", f"{key}={tip}"])
-                if rechain:
-                    command.append("--rechain-migrations")
+                command = _accept_command(
+                    unit, named, tips, rechain, current.generation
+                )
                 raise work.LocalRefusal(
                     "candidate_changed_source",
-                    f"{unit} · {found.owner} {old} → {named} {updated}. To replace it run {shlex.join([*command, '--again'])}.",
+                    f"{unit} · {found.owner} {old} → {named} {updated}. To replace it run {command}.",
                 )
             tips = updated
         elif again:
@@ -643,10 +670,11 @@ def _members(
                 len(members),
             )
         sources: dict[str, Source] = {}
+        incoming: dict[str, set[str]] = {}
         for key, tip in tips.items():
             source = found.sources.get(key) if found else None
             if not source or source.tip != tip:
-                source = _start(repos[key], current, key, tip, unit, pos)
+                source, incoming[key] = _start(repos[key], current, key, tip, unit, pos)
             elif found and (found.blocked or found.rechain != rechain):
                 # Replay from the pinned parent. A sibling may already be
                 # published, and a blocked unit's stored tips omit its work.
@@ -664,6 +692,11 @@ def _members(
                 clash_repo="",
             )
         else:
+            if pos == len(members):
+                match = _renamed_parent_position(current, sources, incoming)
+                if match is not None:
+                    pos = match
+                    notes["inserted_before"] = members[pos].unit
             members.insert(pos, Member(unit, named, sources, rechain=rechain))
     elif action != "refresh":
         if not found:
@@ -688,6 +721,20 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
         suffix = "" if m.needs in units else ", which was withdrawn"
         return m.hold or f"needs {m.needs}{suffix}"
 
+    def recovery(m: Member) -> list[str]:
+        if preview or not m.blocked or not m.needs or m.needs in units:
+            return []
+        withdraw = [
+            "harness",
+            "candidate",
+            "withdraw",
+            m.unit,
+            "--expect",
+            record.generation,
+        ]
+        tips = {k: s.tip for k, s in m.sources.items()}
+        return [shlex.join(withdraw), _accept_command(m.unit, m.owner, tips, m.rechain)]
+
     return {
         "ok": True,
         "generation": record.generation,
@@ -707,6 +754,7 @@ def _answer(record: Candidate, *, preview: bool = False) -> Row:
                 "clash": m.clash,
                 "clash_repo": m.clash_repo,
                 "adds_nothing": m.adds_nothing,
+                "recovery": recovery(m),
                 "held_by": m.held_by,
                 "rechain": m.rechain,
                 "sources": {
@@ -893,6 +941,12 @@ def run(
     elif store.read()[0] != raw:
         raise HarnessError("candidate_changed")
     answer = _answer(prepared, preview=not writing) | notes
+    if waiting := notes.get("inserted_before"):
+        if not any(m.unit == waiting and m.blocked for m in prepared.members):
+            prior = next(m.needs for m in existing if m.unit == waiting)
+            answer["resumed"] = (
+                f"{waiting} now builds on {unit}, which carries the same commits as {prior}."
+            )
     if action in ("accept", "preview"):
         for member in prepared.members:
             if member.unit == unit:

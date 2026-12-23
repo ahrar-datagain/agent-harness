@@ -980,6 +980,8 @@ def test_a_new_source_starts_after_its_latest_accepted_ancestor(
         accept(repo, capsys, "a", "--again")
     last = topic(repo, "c", "c", "c", anchor)
     result = accept(repo, capsys, "c")
+    if parent == "withdrawn":
+        assert "resumed" not in result and result["members"][0]["recovery"]
     if parent == "child":
         result = ask(repo, capsys, "hold", "b", "--reason", "review")
     files = git(repo, "ls-tree", "--name-only", result["release"]["repo"]).splitlines()
@@ -1379,3 +1381,124 @@ def test_correcting_one_repository_restores_the_whole_unit(
         fixed["members"][0]["sources"]["api"] == before["members"][0]["sources"]["api"]
     )
     assert ask(group, capsys, *args, "--again") == fixed
+
+
+def test_a_renamed_parent_releases_the_unit_waiting_for_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parent = topic(repo, "tax", "shared", "tax")
+    accept(repo, capsys, "tax")
+    topic(repo, "b", "shared", "b", parent)
+    accept(repo, capsys, "b")
+    ask(repo, capsys, "withdraw", "tax")
+    git(repo, "branch", "vat", parent)
+    assert (
+        harness_cli.main(
+            [
+                "candidate",
+                "accept",
+                "vat",
+                "--source",
+                "vat",
+                "--owner",
+                "writer",
+                "--workspace",
+                str(repo),
+            ]
+        )
+        == 0
+    )
+    assert (
+        "b now builds on vat, which carries the same commits as tax"
+        in capsys.readouterr().out
+    )
+    result = ask(repo, capsys, "refresh")
+    assert [m["unit"] for m in result["members"]] == ["vat", "b"]
+    assert git(repo, "show", result["release"]["repo"] + ":shared") == "b"
+
+
+def test_a_renamed_parent_does_not_pick_between_two_waiting_units(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    topic(repo, "tax", "first", "tax")
+    parent = topic(repo, "tax", "second", "also tax", "tax")
+    accept(repo, capsys, "tax")
+    for unit, name in (("b", "first"), ("c", "second")):
+        topic(repo, unit, name, unit, parent)
+        accept(repo, capsys, unit)
+    ask(repo, capsys, "withdraw", "tax")
+    git(repo, "branch", "vat", parent)
+    result = accept(repo, capsys, "vat")
+    assert [m["unit"] for m in result["members"]] == ["b", "c", "vat"]
+    assert [m["blocked"] for m in result["members"]] == [True, True, False]
+    for unit in ("b", "c"):
+        _retry_waiting_unit(repo, capsys, monkeypatch, unit)
+    fixed = ask(repo, capsys, "status")
+    assert [m["unit"] for m in fixed["members"]] == ["vat", "b", "c"]
+    assert git(repo, "show", fixed["release"]["repo"] + ":first") == "b"
+    assert git(repo, "show", fixed["release"]["repo"] + ":second") == "c"
+
+
+def _retry_waiting_unit(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    unit: str,
+) -> None:
+    assert harness_cli.main(["candidate", "status", "--workspace", str(root)]) == 0
+    text = capsys.readouterr().out
+    commands = [
+        shlex.split(s)
+        for s in text.split("`")[1::2]
+        if s.startswith("harness candidate ")
+    ]
+    withdraw, retry = [cmd for cmd in commands if cmd[3] == unit]
+    assert withdraw[2] == "withdraw" and retry[2] == "accept"
+    _paste_candidate(root, monkeypatch, capsys, withdraw)
+    _paste_candidate(root, monkeypatch, capsys, retry)
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_a_renamed_parent_must_match_each_repository(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    both: bool,
+) -> None:
+    group = repo.parent / "workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    for root in (api, web):
+        parent = topic(root, "tax", "file", root.name)
+        topic(root, "b", "file", "child", parent)
+    for unit in ("tax", "b"):
+        ask(
+            group,
+            capsys,
+            "accept",
+            unit,
+            "--owner",
+            "a writer",
+            "--rechain-migrations",
+            "--source",
+            f"api={unit}",
+            "--source",
+            f"web={unit}",
+        )
+    ask(group, capsys, "withdraw", "tax")
+    sources = ["--source", "api=tax"]
+    if both:
+        sources.extend(["--source", "web=tax"])
+    else:
+        topic(web, "other", "unrelated", "independent")
+        sources.extend(["--source", "web=other"])
+    result = ask(group, capsys, "accept", "vat", "--owner", "writer", *sources)
+    if not both:
+        assert result["members"][0]["needs"] == "tax"
+        _retry_waiting_unit(group, capsys, monkeypatch, "b")
+        result = ask(group, capsys, "status")
+    assert [m["unit"] for m in result["members"]] == ["vat", "b"]
+    assert result["members"][1]["owner"] == "a writer"
+    assert result["members"][1]["rechain"]
+    for root in (api, web):
+        assert git(root, "show", result["release"][root.name] + ":file") == "child"

@@ -112,7 +112,13 @@ def _render(result: dict[str, Any]) -> str:
             if result.get("kept"):
                 lines.append("  kept from before: " + ", ".join(result["kept"]))
         if m["blocked"]:
-            if key := m["clash_repo"]:
+            if m["recovery"]:
+                withdraw, accept = m["recovery"]
+                lines.append(
+                    "  Set aside on both lines. A new hand-in can bring back withdrawn commits. "
+                    f"After review, run `{withdraw}` then `{accept}` to try it after the other units."
+                )
+            elif key := m["clash_repo"]:
                 lines.append(
                     f"  Set aside on both lines. In {key} run `git rebase {result['base'][key]}` "
                     "on the writer's branch, resolve the conflict and accept it again."
@@ -121,6 +127,8 @@ def _render(result: dict[str, Any]) -> str:
                 lines.append(
                     "  Set aside on both lines. Correct the source and accept it again."
                 )
+    if "resumed" in result:
+        lines.append(result["resumed"])
     for commit, owner in result.get("reassigned", {}).items():
         lines.append(f"  {commit} · until now with {owner}")
     for label, group in checks.items():
