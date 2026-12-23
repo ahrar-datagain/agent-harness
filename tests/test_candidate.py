@@ -1999,7 +1999,14 @@ def test_seeded_candidate_walk(
     fix = topic(repo, "fix", "fix", "second", feature)
     other = topic(repo, "other", "other", "third", feature)
     revised = topic(repo, "revised", "revised", "independent")
-    parents = {feature: [base], fix: [feature], other: [feature], revised: [base]}
+    third = topic(repo, "unrelated", "third", "separate")
+    parents = {
+        feature: [base],
+        fix: [feature],
+        other: [feature],
+        revised: [base],
+        third: [base],
+    }
     writer = repo.parent / "writer"
     git(repo, "worktree", "add", "-q", str(writer), "fix")
     for checkout in (repo, writer):
@@ -2060,6 +2067,7 @@ def test_seeded_candidate_walk(
                 if old.hold:
                     assert old.hold in output and old.held_by in output
                 continue
+            assert old.unit in listed, (args, output)
             new = listed[old.unit]
             assert old.sources["repo"].tip in new.ends["repo"], (args, output)
             if code or args[:2] != ("accept", old.unit):
@@ -2069,6 +2077,33 @@ def test_seeded_candidate_walk(
         if not code and args[0] == "accept":
             source = args[args.index("--source") + 1].split("=")[-1]
             assert listed[args[1]].sources["repo"].tip == git(root, "rev-parse", source)
+
+        def supplier(state: Candidate) -> str:
+            return next(
+                (
+                    m.unit
+                    for m in state.members
+                    if not m.blocked and "feature" in markers(m.sources["repo"].tip)
+                ),
+                "",
+            )
+
+        if (
+            before
+            and supplier(before)
+            and supplier(after)
+            and supplier(before) != supplier(after)
+        ):
+            assert f"{feature} comes with {supplier(after)} now" in output, (
+                args,
+                output,
+            )
+        if (
+            args[:2] == ("hold", "a")
+            and supplier(after) == "b"
+            and not listed["b"].hold
+        ):
+            assert f"{feature} also comes with b" in output, (args, output)
 
         # No fix on either line without the complete feature it was built on.
         for release in (False, True):
@@ -2107,6 +2142,14 @@ def test_seeded_candidate_walk(
     add_b = ("accept", "b", "--owner", "writer b", "--source")
     step(repo, *add_b, "other")
     step(writer, "accept", "a", "--owner", "writer a", "--source", "HEAD")
+    step(repo, "accept", "third", "--owner", "third writer", "--source", "unrelated")
+    step(repo, "hold", "a", "--reason", "review a")
+    step(writer, "accept", "a", "--owner", "writer a", "--source", "HEAD", "--again")
+    step(repo, "include", "a")
+    step(repo, "hold", "b", "--reason", "review b")
+    step(repo, *add_b, "revised", "--again")
+    step(repo, "include", "b")
+    step(repo, *add_b, "other", "--again")
     step(repo, "accept", "a", "--owner", "writer a", "--source", "HEAD", "--again")
     for change in (
         ("hold", "b", "--reason", "review"),
@@ -2580,3 +2623,162 @@ def test_a_substituted_output_commit_cannot_claim_the_submitted_changes(
     assert refused["code"] == "candidate_incomplete"
     assert source in refused["message"] and line in refused["message"]
     assert ask(repo, capsys, "status") == previous
+
+
+def test_a_plan_without_publication_rows_keeps_the_same_git_calls(repo: Path) -> None:
+    from unittest.mock import patch
+
+    from harness_core import land, landings
+
+    first = topic(repo, "one", "first", "one")
+    last = topic(repo, "two", "second", "two", first)
+    target = topic(repo, "root", "first", "one")
+    prior = landings.Landing("one", target, first, ["one"], applied=True)
+
+    def plan(lookup: bool) -> tuple[land.Incoming, list[Any]]:
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as start:
+            result = land.plan(
+                repo,
+                target,
+                last,
+                landed=[prior],
+                publications=(lambda _ids: []) if lookup else None,
+            )
+        return result, [call.args[0] for call in start.call_args_list]
+
+    before, calls = plan(False)
+    assert calls and before.there == [first]
+    assert [commit for commit, _ in before.fresh] == [last]
+    assert plan(True) == (before, calls)
+
+
+def _walk_files(root: Path, answer: dict[str, Any], testing: str, release: str) -> None:
+    for side, expected in (("testing", testing), ("release", release)):
+        tip = answer[side].get(root.name) or git(root, "rev-parse", LINE)
+        assert set(git(root, "ls-tree", "--name-only", tip).splitlines()) == set(
+            expected.split()
+        ), side
+
+
+@pytest.mark.parametrize("withdraw_first", [False, True])
+def test_seeded_candidate_walk_publication_order(
+    repo: Path, capsys: pytest.CaptureFixture[str], withdraw_first: bool
+) -> None:
+    a = topic(repo, "a", "parent", "first")
+    _walk_files(repo, accept(repo, capsys, "a"), "parent", "parent")
+    b = topic(repo, "b", "child", "next", a)
+    _walk_files(repo, accept(repo, capsys, "b"), "parent child", "parent child")
+    held = ask(repo, capsys, "hold", "a", "--reason", "review")
+    _walk_files(repo, held, "parent child", "child")
+    git(repo, "merge", "--ff-only", held["release"]["repo"])
+    git(repo, "update-ref", LINE, "main")
+    refreshed = ask(repo, capsys, "refresh")
+    _walk_files(repo, refreshed, "parent child", "child")
+    assert [m["unit"] for m in refreshed["members"]] == ["a"]
+    if withdraw_first:
+        _walk_files(repo, ask(repo, capsys, "withdraw", "a"), "child", "child")
+    topic(repo, "b", "more", "continuation", b)
+    final = accept(repo, capsys, "b")
+    if not withdraw_first:
+        _walk_files(repo, final, "parent child more", "child")
+        final = ask(repo, capsys, "withdraw", "a")
+    _walk_files(repo, final, "parent child more", "parent child more")
+    assert any(
+        item["unit"] == "b" and item["commit"] == a
+        for item in final["restored_commits"]
+    )
+
+
+def test_seeded_candidate_walk_conflict_and_rebase(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shared = topic(repo, "a", "feature", "initial")
+    topic(repo, "b", "other", "change", shared)
+    _walk_files(repo, accept(repo, capsys, "b"), "feature other", "feature other")
+    topic(repo, "a", "fix", "fix", shared)
+    _walk_files(
+        repo, accept(repo, capsys, "a"), "feature other fix", "feature other fix"
+    )
+    # Keep one unique file for the new base as well as a real conflict.
+    (repo / "other").write_text("competing")
+    (repo / "advance").write_text("main")
+    git(repo, "add", "--", "other", "advance")
+    git(repo, "commit", "-qm", "foreign")
+    git(repo, "update-ref", LINE, "main")
+    after = ask(repo, capsys, "refresh")
+    assert [m["blocked"] for m in after["members"]] == [True, False]
+    _walk_files(repo, after, "feature other fix advance", "feature other fix advance")
+    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+    advice = _advice(capsys.readouterr().out, "git rebase ")
+    git(repo, "config", "user.name", "Other committer")
+    git(repo, "switch", "b")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(repo, *advice[1:])
+    assert git(repo, "diff", "--name-only", "--diff-filter=U") == "other"
+    (repo / "other").write_text("resolved")
+    git(repo, "add", "--", "other")
+    git(repo, "-c", "core.editor=true", "rebase", "--continue")
+    assert git(repo, "rev-parse", "HEAD^") != shared
+    git(repo, "switch", "main")
+    _walk_files(
+        repo,
+        accept(repo, capsys, "b", "--again"),
+        "feature other fix advance",
+        "feature other fix advance",
+    )
+    held = ask(repo, capsys, "hold", "b", "--reason", "review")
+    _walk_files(repo, held, "feature other fix advance", "other advance")
+    assert held["members"][1]["needs"] == "b"
+
+
+def test_seeded_candidate_walk_waiting_and_siblings(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group = repo.parent / "group"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    for root in (api, web):
+        parent = topic(root, "p", "parent", root.name)
+        topic(root, "child", "child", "feature", parent)
+        git(root, "switch", "child")
+        (root / "parent").write_text("depends")
+        git(root, "add", "--", "parent")
+        git(root, "commit", "--amend", "--no-edit")
+        git(root, "switch", "main")
+    for unit, names in (("p", "parent"), ("child", "parent child")):
+        result = ask(
+            group,
+            capsys,
+            "accept",
+            unit,
+            "--owner",
+            "writer",
+            "--source",
+            f"api={unit}",
+            "--source",
+            f"web={unit}",
+        )
+        for root in (api, web):
+            _walk_files(root, result, names, names)
+    held = ask(group, capsys, "hold", "child", "--reason", "review")
+    for root in (api, web):
+        _walk_files(root, held, "parent child", "parent")
+    waiting = ask(group, capsys, "withdraw", "p")
+    for root in (api, web):
+        _walk_files(root, waiting, "", "")
+    retry = shlex.split(waiting["members"][0]["recovery"][0])
+    assert retry[retry.index("--expect") + 1] == waiting["generation"]
+    _retry_waiting_unit(group, capsys, monkeypatch, "child")
+    retried = ask(group, capsys, "status")
+    assert retried["members"][0]["hold"] == "review"
+    for root in (api, web):
+        _walk_files(root, retried, "parent child", "")
+    included = ask(group, capsys, "include", "child")
+    for root in (api, web):
+        _walk_files(root, included, "parent child", "parent child")
+    git(api, "merge", "--ff-only", included["release"]["api"])
+    git(api, "update-ref", LINE, "main")
+    partial = ask(group, capsys, "refresh")
+    assert [m["unit"] for m in partial["members"]] == ["child"]
+    for root in (api, web):
+        _walk_files(root, partial, "parent child", "parent child")
