@@ -3004,7 +3004,9 @@ def _gone(ws: Path, item: Mapping[str, Any]) -> dict[str, list[str]]:
         return {}
     _, lost = work_scope.read_scope(ws, scope)
     files = cast(list[str], item["files"])
-    there = {name: [f for f in files if f.startswith(f"{name}/")] for name in lost}
+    # A child with the name of its root is `./<name>`, and a file's path has no `./`.
+    under = {name: f"{name.removeprefix('./')}/" for name in lost}
+    there = {name: [f for f in files if f.startswith(under[name])] for name in lost}
     return {name: held for name, held in there.items() if held}
 
 

@@ -392,6 +392,12 @@ def test_an_item_in_a_child_with_the_name_of_its_root_is_about_that_child(
     board = unit_board.observe(cfg, root, now=int(time.time()))
     assert {u["repo"] for u in board["units"] if u["kind"] == "claim"} == {"./root"}
     assert len({u["id"] for u in board["units"]}) == len(board["units"])
+    # Without the child its file would lie in the root, and a rejection there go unseen.
+    child.rename(root.parent / "elsewhere")
+    lost = work.evaluate_completion_decision(cfg, root, ACTOR, work_id=item["id"])
+    (why,) = lost["reasons"]
+    assert why.startswith("repository_gone: this item also has files in ./root, and")
+    assert "(./root: root/a.py)" in why
 
 
 @pytest.mark.parametrize("source", ["another", "the checkout itself"])
