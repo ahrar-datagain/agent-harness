@@ -74,6 +74,8 @@ class _Board:
         default_factory=set[tuple[str, str, str]]
     )
     synced: float | None = None
+    # Where each repository is. A key alone does not say it.
+    places: dict[str, Path] = field(default_factory=dict[str, Path])
 
     def issue(self, field: str, reason: str, row: Row | None = None) -> None:
         scope = row["id"] if row else "workspace"
@@ -609,36 +611,26 @@ def _closed_work(board: _Board, db: sqlite3.Connection) -> None:
         board.work_ids.add(row["id"])
 
 
-def _landed(board: _Board, ws: Path, landed: dict[str, landings.Records]) -> None:
+def _landed(board: _Board, landed: dict[str, landings.Records]) -> None:
     """Mark each source whose tip was landed, while the local line holds that landing."""
     for header in board.repos:
         name, head = header["repo"], header["head"]
         found = [
-            (unit, landing.commit)
+            (unit, commit)
             for unit in board.units
             if head and unit.row["repo"] == name and unit.row.get("branch")
-            if (landing := landed[name].rows.get(unit.row.get("tip") or ""))
+            for commit in landed[name].became(unit.row.get("tip") or "")
         ]
-        away: set[str] = set()
-        if elsewhere := sorted({commit for _, commit in found if commit != head}):
-            repo = ws if len(board.repos) == 1 and ws.name == name else ws / name
-            try:
-                # What the line does not reach, for all of them in one walk.
-                away = set(
-                    parity.read(
-                        repo,
-                        "rev-list",
-                        "--stdin",
-                        data=lines([*elsewhere, "^" + head]),
-                    )
-                    .decode("ascii")
-                    .split()
-                )
-            except _READ_ERRORS:
-                # A landing that never reached the root can be gone from Git by now.
-                away = set(elsewhere)
+        try:
+            held = parity.reached(
+                board.places[name], head, {commit for _, commit in found}
+            )
+        except _READ_ERRORS:
+            # That is no "no": these sources can be landed.
+            board.issue("landing", "history_unreadable", header)
+            continue
         for unit, commit in found:
-            if commit not in away:
+            if commit in held:
                 unit.row["applied"] = True
 
 
@@ -661,7 +653,7 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
     for name, records in landed.items():
         if records.damaged:
             board.issue("landing", "invalid_marker", repos[name])
-    _landed(board, ws, landed)
+    _landed(board, landed)
     line_paths = {
         (member, path): branch
         for (member, branch), registrations in board.line_checkouts.items()
@@ -683,9 +675,7 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
         if member not in repos:
             continue
         physical = (
-            checkout
-            if ws.name == member and len(repos) == 1
-            else str(Path(checkout) / member)
+            checkout if board.places.get(member) == ws else str(Path(checkout) / member)
         )
         if branch := line_paths.get((member, physical)):
             if (member, branch, thread) not in board.line_owners:
@@ -974,6 +964,7 @@ def observe(
             board.issue("inventory", "repo_key_unavailable")
             continue
         try:
+            board.places[name] = repo
             pins[repo] = name, _inventory(board, ws, repo, name, settings)
         except _READ_ERRORS as exc:
             board.issue(

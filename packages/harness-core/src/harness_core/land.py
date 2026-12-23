@@ -685,7 +685,7 @@ class Incoming:
     links: dict[str, str]
     migrations: dict[str, Any]
     # The earlier landing that this source goes on from.
-    landed: landings.Landing | None = None
+    landed: landings.Landing | landings.Published | None = None
 
 
 def _links(listed: str) -> dict[str, str]:
@@ -704,7 +704,7 @@ def plan(
     source: str,
     *,
     base: str = "",
-    landed: Sequence[landings.Landing] = (),
+    landed: Sequence[landings.Landing | landings.Published] = (),
     called: tuple[str, str] = ("", ""),
 ) -> Incoming:
     """What a landing of `source` would bring onto `target`, both of them commit IDs.
@@ -777,11 +777,12 @@ def plan(
     # since then, so what comes in is merged against that commit, not against the fork.
     replayed = bool(commits) and linear and target != fork
     since, there = fork, list[str]()
-    last: landings.Landing | None = None
+    last: landings.Landing | landings.Published | None = None
     if replayed:
         order = [commit for commit, _ in commits]
-        rows = {x.source_oid: x for x in landed}
-        came = [rows[commit] for commit in reversed(order) if commit in rows]
+        place = {commit: at for at, commit in enumerate(order)}
+        came = [x for x in landed if x.source_oid in place]
+        came.sort(key=lambda x: place[x.source_oid], reverse=True)
         held = parity.reached(repo, target, {x.commit for x in came})
         last = next((x for x in came if x.commit in held), None)
         if last:
@@ -1638,7 +1639,7 @@ def _line_of(
     at: str,
     names: Collection[str],
     identity: str,
-    last: landings.Landing | None = None,
+    last: landings.Landing | landings.Published | None = None,
 ) -> list[landings.Landing]:
     """Every landing that this source goes on from, while `at` holds it, the latest first.
 
@@ -2028,7 +2029,13 @@ def _things(
     )
 
 
-def _unrecorded(branch: str) -> str:
+def _unrecorded(branch: str, published: Collection[str] = ()) -> str:
+    """Why a branch stays whose commits are on the root. `published` is what they became."""
+    if published:
+        return (
+            f"{branch} was published as {_few([x[:12] for x in published])} and not"
+            " landed here, so it stays. Review it with checkout-audit."
+        )
     return (
         f"No landing of {branch} is recorded here, so it stays. Review it with"
         " checkout-audit."
@@ -2434,7 +2441,7 @@ def land_branch(
         repo,
         target_sha,
         source_sha,
-        landed=list(records.rows.values()),
+        landed=records.known,
         called=(source_label, target_ref),
     )
     earlier = _line_of(
@@ -2916,7 +2923,10 @@ def land_branch(
                     if not holds:
                         return _result(state, "BLOCKED", remark)
                     if cleanup and local_source and not local_source["protected"]:
-                        warnings.append(_unrecorded(source_label))
+                        became = records.became(source_sha)
+                        held = parity.reached(repo, target_sha, became)
+                        told = [x for x in became if x in held]
+                        warnings.append(_unrecorded(source_label, told))
                 else:
                     original_edits = _peer_edits(repo)
                     for one in lacking:

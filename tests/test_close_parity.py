@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -75,7 +76,6 @@ def test_projection_cost_for_one_and_a_thousand_paths(
 ) -> None:
     import sqlite3
     import subprocess
-    from typing import Any
 
     from harness_core import work_scope
 
@@ -509,6 +509,58 @@ def test_only_the_item_paths_block_and_no_resource_is_released(
         unverified_reason="discarded experiment",
     )
     assert abandoned["status"] == "closed_unverified" and not abandoned["certified"]
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["this commit", "a later one"])
+def test_a_published_pair_answers_for_that_commit_and_gives_no_right_to_remove(
+    config: paths.HarnessPaths, tmp_path: Path, later: bool
+) -> None:
+    from harness_core import land, landings
+
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    source = change(linked, "feature")
+    change(root, "advance", "other")
+    onto = git(root, "rev-parse", "HEAD").decode().strip()
+    # Combined with others and pushed: no landing here has made this commit.
+    comes = land.plan(root, onto, source)
+    tip, _ = land.prepare(root, comes)
+    git(root, "merge", "-q", "--ff-only", tip)
+    git(root, "update-ref", LINE, tip)
+    if later:
+        source = change(linked, "second")
+
+    def close() -> dict[str, Any]:
+        return work.land_work(
+            config, root, WRITER, work_id=wid, landed_sha=tip, on_screen=True
+        )
+
+    # The commit alone does not say that this source is in it.
+    before = close()
+    assert not before["ok"] and source in str(before["reasons"])
+    with radar.open_db(config, root, write=True) as db:
+        kept = list(db.execute("SELECT key,value FROM meta ORDER BY key").fetchall())
+        pair = landings.Published(comes.source, tip, onto, "origin/main")
+        landings.publish(db, root.name, [pair])
+        assert list(db.execute("SELECT key,value FROM meta ORDER BY key")) == kept
+        found = landings.read(db, [root.name])[root.name]
+    assert not found.rows and found.became(comes.source) == [tip]
+    report = land.land_branch(config, root, WRITER, "topic", apply=not later)
+    if later:
+        # What came with the combined line is left out, and only the rest comes in.
+        assert (report["verdict"], report["ahead"]) == ("READY", 1), report
+        assert not close()["ok"]
+        return
+    assert (report["verdict"], report["ok"]) == ("UP_TO_DATE", True), report
+    assert (
+        f"topic was published as {tip[:12]} and not landed here, so it stays. Review it"
+        " with checkout-audit." in report["warnings"]
+    )
+    assert linked.is_dir() and git(root, "branch", "--list", "topic")
+    closed = close()
+    assert closed["ok"], closed["reasons"]
 
 
 def test_a_later_commit_on_the_retained_source_is_not_the_one_that_landed(

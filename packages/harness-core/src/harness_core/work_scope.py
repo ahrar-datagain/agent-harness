@@ -420,16 +420,8 @@ def _member_issues(
         for tip in sorted(tips):
             alternatives = candidates.setdefault(tip, {tip})
             labels[tip] = description
-            for record in known:
-                if record.source_oid != tip:
-                    continue
-                if linked and (
-                    not record.registration
-                    or linked not in record.names
-                    or parity.registration(Path(linked)) != record.registration
-                ):
-                    continue
-                alternatives.add(record.commit)
+            # It is about this very commit, so it does not matter who has it checked out.
+            alternatives.update(records.became(tip))
 
     prefix = "" if path == snap["canonical_workspace"] else name + "/"
     dirty: dict[str, list[str]] = {}

@@ -8,6 +8,10 @@ a later try needs.
 
 A row also says what the landing may remove: the branch and the checkouts, each with its
 identity. What is made later under the same name is another thing, and no row speaks of it.
+
+A source can get onto the line in another way, combined with others. Then there is only
+the pair: this commit became that one. It is kept apart, because nothing may be removed
+or finished for it. `Records.became` answers for both.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ import sqlite3
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, cast
+
+from harness_core.leak.repository import oid
 
 # How many rows a repository keeps, about half a kilobyte each. Older ones go, except
 # those that somebody can still come back to.
@@ -50,6 +56,17 @@ class Landing:
     identity: str = ""
     # The checkouts of other repositories in the same task folder, with their registrations.
     beside: dict[str, str] = field(default_factory=dict[str, str])
+
+
+@dataclass(frozen=True)
+class Published:
+    """A source commit and what stands for it on a line, by whichever way it came there."""
+
+    source_oid: str
+    commit: str
+    # The commit before the first of its own, and the line it was published on.
+    onto: str = ""
+    line: str = ""
 
 
 def _landing(row: object) -> Landing:
@@ -89,7 +106,24 @@ class Records:
 
     # By the source commit, the latest first.
     rows: dict[str, Landing] = field(default_factory=dict[str, Landing])
+    # What came onto the line without a landing here, the latest first.
+    published: list[Published] = field(default_factory=list[Published])
     damaged: bool = False
+
+    @property
+    def known(self) -> list[Landing | Published]:
+        """Every pair, for `land.plan`: what is on the target already is left out."""
+        return [*self.rows.values(), *self.published]
+
+    def became(self, source: str) -> list[str]:
+        """What this very commit became, the latest first, whoever wrote it down.
+
+        A later commit of the same branch became none of these. Each counts only while
+        Git says that the root, or the line that is asked about, holds it.
+        """
+        own = [self.rows[source].commit] if source in self.rows else []
+        more = (pair.commit for pair in self.published if pair.source_oid == source)
+        return list(dict.fromkeys([*own, *more]))
 
     def of(self, names: Collection[str]) -> Iterator[Landing]:
         """Each landing of a source with one of these names, the latest first."""
@@ -103,9 +137,9 @@ def _name(repo: str) -> str:
     return repo.rpartition("/")[2]
 
 
-def _has_table(db: sqlite3.Connection) -> bool:
-    asked = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='landings'"
-    return db.execute(asked).fetchone() is not None
+def _tables(db: sqlite3.Connection) -> set[str]:
+    asked = "SELECT name FROM sqlite_master WHERE type='table'"
+    return {str(row[0]) for row in db.execute(asked)}
 
 
 def _earlier(
@@ -145,7 +179,15 @@ def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
     """The records of all these repositories. The number of statements is always the same."""
     found: dict[str, Records] = {repo: Records() for repo in repos}
     rows: list[Any] = []
-    if _has_table(db):
+    tables = _tables(db)
+    if "published" in tables:
+        for repo, *pair in db.execute(
+            "SELECT repo,source_oid,commit_oid,onto_oid,line FROM published"
+            " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
+            (json.dumps(list(repos)),),
+        ):
+            found[repo].published.append(Published(*pair))
+    if "landings" in tables:
         rows = db.execute(
             "SELECT repo,row FROM landings"
             " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
@@ -194,6 +236,34 @@ def remember(db: sqlite3.Connection, repo: str, landing: Landing) -> None:
     db.execute(
         "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
         (_LAST + _name(repo), json.dumps(first)),
+    )
+
+
+def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> None:
+    """Write down what these source commits became, all at once, the oldest first.
+
+    Call it once the published line holds every one of these commits, and not before.
+    It changes no landing, and no right to remove or to finish anything follows from it.
+    """
+    rows = [
+        (repo, oid(x.source_oid), oid(x.commit), x.onto and oid(x.onto), x.line)
+        for x in pairs
+    ]
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS published(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " repo TEXT NOT NULL, source_oid TEXT NOT NULL, commit_oid TEXT NOT NULL,"
+        " onto_oid TEXT NOT NULL, line TEXT NOT NULL,"
+        " UNIQUE(repo, source_oid, commit_oid))"
+    )
+    db.executemany(
+        "INSERT OR IGNORE INTO published(repo,source_oid,commit_oid,onto_oid,line)"
+        " VALUES(?,?,?,?,?)",
+        rows,
+    )
+    db.execute(
+        "DELETE FROM published WHERE repo=?1 AND id NOT IN"
+        " (SELECT id FROM published WHERE repo=?1 ORDER BY id DESC LIMIT ?2)",
+        (repo, KEPT),
     )
 
 

@@ -319,6 +319,13 @@ latest rows. An older one stays while its item is open, or while its branch or i
 checkout is still there. A branch whose tip is on the root without a record stays, and
 the landing says so.
 
+Commits can reach the line in another way, combined with those of others. Whoever
+publishes them that way records the pair alone: this source commit became that commit.
+The close, the board and the next landing read both kinds in the same way, for that very
+commit and for no later one of the same branch, and only while Git says that the commit
+is on the line. Nothing is removed or finished for such a pair: a landing of that source
+says what it was published as, and leaves the branch.
+
 **What is removed** is the very branch and the very checkout that were landed. Both are
 looked at when the source is chosen and once more right before their removal. A
 checkout or a branch that somebody made since under the same name stays, the first time

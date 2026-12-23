@@ -1172,6 +1172,64 @@ def test_the_board_marks_each_landed_source_and_says_when_a_landing_waits(
     assert land.fast_forward(cfg, root)["verdict"] == "BLOCKED"
 
 
+def test_published_pairs_are_kept_beside_the_landings_and_bounded(
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(task(root), "b", "feature")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    (row,) = records(cfg, root).rows.values()
+
+    def pairs(*numbers: int) -> list[landings.Published]:
+        return [landings.Published(f"{n:040x}", f"{n + 1:040x}") for n in numbers]
+
+    with radar.open_db(cfg, root, write=True) as db:
+        landings.publish(db, "repo", pairs(1, 2, 3))
+        # The same again is one row, and what a landing wrote stays what it is.
+        again = landings.Published(row.source_oid, "f" * 40)
+        landings.publish(db, "repo", [*pairs(3), again])
+        landings.publish(db, "other", pairs(1))
+        with pytest.raises(HarnessError):
+            landings.publish(db, "repo", [landings.Published("HEAD", "f" * 40)])
+    found = records(cfg, root)
+    assert found.rows == {row.source_oid: row}
+    assert found.published == [again, *pairs(3, 2, 1)]
+    assert found.became(row.source_oid) == [row.commit, "f" * 40]
+    assert found.became("e" * 40) == []
+    monkeypatch.setattr(landings, "KEPT", 2)
+    with radar.open_db(cfg, root, write=True) as db:
+        landings.publish(db, "repo", pairs(*range(10, 1000)))
+        both = landings.read(db, ["repo", "other"])
+    assert both["repo"].published == pairs(999, 998)
+    assert both["other"].published == pairs(1)
+
+
+def test_the_board_keeps_its_marks_beside_another_repository(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    commit(task(root), "b", "feature")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    commit(root, "e", "the root goes on")
+    radar.claim_paths(cfg, root, radar.Actor("peer", "codex", True), ["a"])
+
+    def board() -> dict[str, Any]:
+        return unit_board.observe(cfg, root, now=int(time.time()))
+
+    def shown() -> list[tuple[Any, ...]]:
+        rows = (u for u in board()["units"] if u["repo"] == "repo")
+        return sorted((u["kind"], u["id"], u.get("applied", False)) for u in rows)
+
+    alone = shown()
+    assert [kind for kind, _, _ in alone] == ["branch", "claim"] and alone[0][2]
+    (root / ".git/info/exclude").write_text("/child\n")
+    git(root, "clone", "-q", str(root), str(root / "child"))
+    assert shown() == alone
+    # Git that cannot answer has not said that nothing was landed.
+    with patch.object(parity, "reached", side_effect=HarnessError("leak_git_failed")):
+        unread = board()
+    assert not [u for u in unread["units"] if u.get("applied")]
+    assert "history_unreadable" in {i["reason"] for i in unread["unknowns"]}
+
+
 def test_the_cost_of_a_landing_and_of_its_second_try_does_not_grow(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
