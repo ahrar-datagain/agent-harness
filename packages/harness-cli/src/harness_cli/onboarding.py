@@ -518,11 +518,10 @@ def line_versions_check() -> Check:
     record = line_versions.load()
     code = "t3.line_versions"
     if notes := record.notes():
-        remedy = (
-            line_versions.REBUILD if record.unreadable else "harness roster upgrade"
-        )
-        return Check("t3", code, "you", " ".join(notes), f"Run {remedy}.")
-    paused = {k: s.why_paused() for k, s in record.lines.items() if s.paused}
+        # What a person has to do stands in the note. All else a look completes.
+        remedy = "" if record.health else "Run harness roster upgrade."
+        return Check("t3", code, "you", " ".join(notes), remedy)
+    paused = {k: s.paused for k, s in record.lines.items() if s.paused}
     if paused:
         text = " ".join(f"{'/'.join(key)}: {why}" for key, why in paused.items())
         return Check("t3", code, "you", text, "harness roster versions shows the rest.")

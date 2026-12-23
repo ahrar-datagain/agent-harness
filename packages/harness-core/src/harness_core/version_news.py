@@ -15,7 +15,8 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import files, line_versions, paths, version_trials
 from harness_core.catalog import version_key
 from harness_core.errors import HarnessError
-from harness_core.line_versions import PEOPLE, Key, Step
+from harness_core.line_versions import PEOPLE, Key, counted
+from harness_core.version_files import Step
 from harness_core.version_trials import Look
 
 _FILE: Final = "model-versions-noted.json"
@@ -55,6 +56,8 @@ def _news(look: Look) -> list[_News]:
             serving[key] = step["model"]
         if step["by"] in PEOPLE:
             found.pop(key, None)
+        elif kind == "use" and step["model"] == before:
+            found.pop(key, None)  # it stood in, and now it is decided on
         elif kind in ("use", "back", "stand_in"):
             found[key] = _News(key, step, step["model"] != before)
         elif kind == "ready" and step["model"] != step["before"]:
@@ -77,14 +80,7 @@ def _still_ready(news: _News, look: Look) -> bool:
     state = look.record.lines[news.key]
     if state.held is None or state.trial(look.snapshot.listed(*news.key)) != news.model:
         return False
-    if look.stopped or news.key in look.lists:
-        return True  # nobody can ask now
-    of = look.of(news.key, news.model)
-    return not version_trials.missing(state, news.model, of, look.plan.hours)
-
-
-def _counted(n: int, what: str) -> str:
-    return f"{n} {what}" if n == 1 else f"{n} {what}s"
+    return version_trials.ready(news.key, state, look) is not False
 
 
 def _passed(facts: Mapping[str, Any]) -> str:
@@ -92,7 +88,7 @@ def _passed(facts: Mapping[str, Any]) -> str:
     clean, back = facts.get("clean_count", 0), facts.get("returned_count", 0)
     return (
         f"it passed its trial ({round(facts.get('hours', 0))} hours, "
-        f"{_counted(facts.get('finished_count', 0), 'finished run')}, "
+        f"{counted(facts.get('finished_count', 0), 'finished run')}, "
         f"{clean} of {clean + back} hand-ins clean)"
     )
 
@@ -122,6 +118,9 @@ def _said(news: _News, look: Look) -> tuple[str, str]:
             ("To use it all the same", look.command("use", news.target)),
             ("To try it once more", look.command("allow", news.target)),
         ]
+    elif step["reason"] == "sent_back":
+        what = f"{before} ({_WHERE}) was sent back. {model} is in use in its place since {day}."
+        ways = []
     elif step["reason"] == "listed_again":
         what = f"T3 offers {model} ({_WHERE}) again since {day}. It is in use again in place of {before}."
         ways = []
@@ -136,7 +135,7 @@ def _said(news: _News, look: Look) -> tuple[str, str]:
 
 def lines(look: Look) -> list[str]:
     """One line for each change, whatever the number of providers that it is about."""
-    if look.record.unreadable:
+    if look.record.health == "unreadable":
         return []
     found: dict[str, dict[str, str]] = {}
     for news in _news(look):

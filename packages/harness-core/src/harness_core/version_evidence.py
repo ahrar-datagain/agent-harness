@@ -55,6 +55,12 @@ class Evidence:
     more: bool = False  # there are more of those
     # Runs that asked for it, of which nobody can tell who answered.
     unclear: bool = False
+    worked: bool = False  # it finished a run at any time, also before its trial
+
+    @property
+    def sound(self) -> bool:
+        """The rule may go back to it: it is known to work, and nothing speaks against it."""
+        return self.worked and not self.bad
 
     @property
     def bad(self) -> str | None:
@@ -115,7 +121,9 @@ _DID = f"""{_GIVEN} SELECT t.instance,t.model,
       WHERE {_OF} AND {_counts("t.allowed")} ORDER BY r.completed_at DESC LIMIT 1),
     {_hand_in(1)},{_hand_in(0)},
     EXISTS(SELECT 1 FROM runs r INDEXED BY versions
-      WHERE {_ASKED} AND r.version IS NULL AND r.status='completed' AND {_counts("t.since")})
+      WHERE {_ASKED} AND r.version IS NULL AND r.status='completed' AND {_counts("t.since")}),
+    EXISTS(SELECT 1 FROM runs r INDEXED BY versions
+      WHERE {_OF} AND r.status='completed' AND {_counts("t.allowed")})
   FROM t"""
 _BROKE = f"""{_GIVEN} SELECT t.instance,t.model,r.run_id,r.thread_id,r.broke
   FROM t CROSS JOIN runs r INDEXED BY broken
@@ -163,9 +171,12 @@ def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence
         return found
     given = json.dumps(list(wanted.values()))
     answered: dict[Of, float] = {}
-    for i, m, finished, last, clean, returned, unclear in db.execute(_DID, (given,)):
+    for i, m, finished, last, clean, returned, *seen in db.execute(_DID, (given,)):
+        unclear, worked = map(bool, seen)
         answered[i, m] = last or 0
-        found[i, m] = Evidence(finished, clean, returned, unclear=bool(unclear))
+        found[i, m] = Evidence(
+            finished, clean, returned, unclear=unclear, worked=worked
+        )
     broke: dict[Of, dict[str, dict[str, str]]] = {}
     for i, m, run, thread, rule in db.execute(_BROKE, (given,)):
         broke.setdefault((i, m), {}).setdefault(rule, {})[thread] = run
@@ -223,7 +234,10 @@ def counts(
     db: sqlite3.Connection, targets: Iterable[Target]
 ) -> dict[Of, dict[str, int]]:
     """How much a version did. For whoever asks to see it, not for a decision."""
-    given = json.dumps(list(targets))
+    wanted = list(targets)
+    if not wanted:
+        return {}
+    given = json.dumps(wanted)
     judged = f"FROM runs r INDEXED BY hand_ins WHERE {_OF} AND {_CLEAN_OF} AND r.kind IN ({_KINDS}) AND {_counts('t.since')}"
     names = ("finished_count", "clean_count", "returned_count")
     rows = db.execute(

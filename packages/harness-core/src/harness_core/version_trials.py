@@ -14,8 +14,9 @@ from typing import Any, Final, NamedTuple
 from harness_core import line_versions, selection, version_evidence
 from harness_core.catalog import Catalog, Listed
 from harness_core.errors import HarnessError
-from harness_core.line_versions import PEOPLE, Key, Record, State, Step
+from harness_core.line_versions import PEOPLE, Key, Record, State
 from harness_core.version_evidence import Evidence, Target
+from harness_core.version_files import Step
 
 # Another session is writing, or this one may not. What is due stays due.
 _NOT_NOW: Final = ("line_versions_readonly", "state_lock_busy")
@@ -26,11 +27,10 @@ class Plan(NamedTuple):
     hours: int  # how long a version is on trial at least
 
 
-def _plan(snapshot: Catalog, db: sqlite3.Connection | None) -> Plan:
-    """The lines somebody put in the order, and those that did work here lately.
+def _plan(snapshot: Catalog) -> Plan:
+    """The lines somebody put in the order. T3 lists many more, and nobody asks for those.
 
-    T3 lists many more. A version of those waits for nobody, because nobody asks.
-    """
+    A line that did work here lately is one too. The ledger says which (`_look`)."""
     from harness_core import roster_advice
 
     policy = roster_advice.Advice(snapshot).policy
@@ -38,9 +38,7 @@ def _plan(snapshot: Catalog, db: sqlite3.Connection | None) -> Plan:
         s.partition("/") for order in policy.orders.values() for s in order["lines"]
     )
     lines = {(i, snapshot.line_of(i, name)) for i, _, name in named}
-    return Plan(
-        lines | (selection.recent_lines(db) if db else set()), policy.trial_hours
-    )
+    return Plan(lines, policy.trial_hours)
 
 
 @dataclass
@@ -53,13 +51,17 @@ class Look:
     plan: Plan
     steps: list[Step] = field(default_factory=list[Step])  # recorded by this look
     due: list[Step] = field(default_factory=list[Step])  # not recorded by this session
-    short: list[str] = field(default_factory=list[str])  # a file that lacks the steps
+    mended: list[str] = field(default_factory=list[str])  # a file this look wrote anew
     # Why nothing is judged now, for every line and for single ones.
     stopped: dict[str, Any] | None = None
     lists: dict[Key, dict[str, Any]] = field(default_factory=dict[Key, dict[str, Any]])
     targets: list[Target] = field(default_factory=list[Target])
     evidence: dict[tuple[str, str], Evidence] = field(
         default_factory=dict[tuple[str, str], Evidence]
+    )
+    # How much each version on trial did.
+    counts: Mapping[tuple[str, str], dict[str, int]] = field(
+        default_factory=dict[tuple[str, str], dict[str, int]]
     )
 
     def of(self, key: Key, model: str | None) -> Evidence:
@@ -87,6 +89,17 @@ def missing(state: State, model: str, of: Evidence, hours: int) -> list[str]:
     return [name for name, met in checks.items() if not met]
 
 
+def ready(key: Key, state: State, look: Look) -> bool | None:
+    """Whether the version on trial meets every condition now. None if nobody can tell."""
+    model = state.trial(look.snapshot.listed(*key))
+    if model is None:
+        return False
+    if look.stopped or key in look.lists:
+        return None
+    of = look.of(key, model)
+    return not of.bad and not missing(state, model, of, look.plan.hours)
+
+
 def _start(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
     """What a line begins with: the newest version that really worked here before this
     harness was in use, else the newest one that T3 lists."""
@@ -106,7 +119,7 @@ def _start(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
 def _noticed(key: Key, state: State, listed: Listed) -> list[Step]:
     """What T3 lists now, where it differs from what the last step said."""
     current = state.current(listed)
-    if current is None or state.used is None:
+    if current is None or not state.started:
         # Said by whoever asks for the line. There is no step to take.
         return []
     facts = {"list": listed.checked_at}
@@ -119,10 +132,15 @@ def _noticed(key: Key, state: State, listed: Listed) -> list[Step]:
 
     if current != state.serving:
         again = state.chosen is not None and current == state.chosen.model
-        why = "listed_again" if again else "no_longer_listed"
+        if state.serving in state.sent_back:
+            why = "sent_back"
+        elif again or state.serving in listed:
+            why = "listed_again"
+        else:
+            why = "no_longer_listed"
         add("stand_in", current, state.serving, why)
     newer = state.newer(listed)
-    if newer and newer not in state.known and not state.pinned:
+    if newer and newer not in {*state.known, current} and not state.pinned:
         add("seen", newer, current, "newer_listed")
     return steps
 
@@ -138,34 +156,41 @@ def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
         facts = {"list": listed.checked_at} | look.of(key, about).facts()
         if about == tried:
             facts["hours"] = round(_age(state, about) / 3600, 1)
+            facts |= look.counts.get((key[0], about), {})
         steps.append(
             line_versions.row(key, step, model, before, "rule", reason, facts=facts)
         )
 
     if tried:
-        of = look.of(key, tried)
-        if of.bad and tried != current:
+        of, passed = look.of(key, tried), ready(key, state, look)
+        if passed and not state.held:
+            # Also if it is in use already in place of another one: now it is decided.
+            add("use", tried, current, "conditions_met", tried)
+            return steps
+        if passed and state.ready != tried:
+            # A person decides here.
+            add("ready", tried, current, "conditions_met", tried)
+        elif of.bad and tried != current:
             add("back", current, tried, of.bad, tried)
-        elif not of.bad and not missing(state, tried, of, look.plan.hours):
-            if tried != current and not state.held:
-                add("use", tried, current, "conditions_met", tried)
-                return steps
-            if state.ready != tried:
-                # A person decides here, or it is in use already in place of another one.
-                add("ready", tried, current, "conditions_met", tried)
+        elif not passed and state.ready == tried:
+            add("unready", tried, current, "conditions_lost", tried)
     of = look.of(key, current)
     if of.bad is None:
         if state.trouble and state.trouble.model == current:
             add("clear", current, None, "works_again", current)
         return steps
-    broken = [model for model in state.known if look.of(key, model).bad]
-    former = state.former(listed, {*broken, current})
-    chosen = state.held is not None and state.held.model == current
-    if former and not chosen:
+    # A decision that T3 lists and that is known to work. What a person chose stays.
+    earlier = (
+        choice.model
+        for choice in reversed(state.choices)
+        if choice.model != current
+        and choice.model in listed
+        and look.of(key, choice.model).sound
+    )
+    if not state.holder(current) and (former := next(earlier, None)):
         add("back", former, current, of.bad, current)
     elif state.trouble is None:
-        # A person chose it, or nothing was in use before it. It stays, and whoever asks
-        # for the line is told until somebody has settled it.
+        # Whoever asks for the line is told until somebody has settled it.
         add("trouble", current, None, of.bad, current)
     return steps
 
@@ -183,7 +208,7 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
         return look.record.lines.get(key) or State()
 
     lines = [key for key in lists if not state(key).paused]
-    new = [key for key in lines if state(key).used is None]
+    new = [key for key in lines if not state(key).started]
     began = min(look.record.began or synced, synced)
     look.targets = [
         Target(i, m, since, was.allowed.get(m, 0), until)
@@ -198,9 +223,9 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
     look.evidence = version_evidence.read(db, look.targets)
 
     def take(steps: Iterable[Step]) -> None:
-        found = list(steps)
-        look.due += found
-        look.record = look.record.plus(found)
+        before = len(look.record.steps)
+        look.record = look.record.plus(steps)
+        look.due += look.record.steps[before:]
 
     take([s for key in new for s in _start(key, state(key), lists[key], look)])
     # What worked before the start is no trial.
@@ -208,20 +233,12 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
     look.targets = [t for t in look.targets if (t.instance, t.model) not in settled]
     look.evidence = {of: e for of, e in look.evidence.items() if of not in settled}
     take([s for key in lines for s in _noticed(key, state(key), lists[key])])
-    verdicts = [
-        step
-        for key in lines
-        if key not in new
-        for step in _verdicts(key, state(key), lists[key], look)
-    ]
-    passed = {
-        (s["instance"], s["model"]) for s in verdicts if s["step"] in ("use", "ready")
+    trials = {
+        (key[0], model) for key in lines if (model := state(key).trial(lists[key]))
     }
-    if passed:
-        numbers = version_evidence.counts(db, _named(look, passed))
-        for step in verdicts:
-            step["facts"] |= numbers.get((step["instance"], step["model"]), {})
-    take(verdicts)
+    look.counts = version_evidence.counts(db, _named(look, trials))
+    old = [key for key in lines if key not in new]
+    take([s for key in old for s in _verdicts(key, state(key), lists[key], look)])
     waits = {
         (key[0], model)
         for key in lines
@@ -235,37 +252,26 @@ def _named(look: Look, of: Iterable[tuple[str, str]]) -> list[Target]:
     return [t for t in look.targets if (t.instance, t.model) in wanted]
 
 
-def numbers(look: Look) -> Mapping[tuple[str, str], dict[str, int]]:
-    """How much each version on trial did."""
-    trials = [
-        (key[0], model)
-        for key, state in look.record.lines.items()
-        if (model := state.trial(look.snapshot.listed(*key)))
-    ]
-    with selection.store() as db:
-        return version_evidence.counts(db, _named(look, trials))
-
-
 def _look(record: Record, snapshot: Catalog, failed: str | None, wait: float) -> Look:
-    look = Look(snapshot, record, record, _plan(snapshot, None))
-    if not record.unreadable:
-        try:
-            with selection.store(wait=wait) as db:
-                look.plan = _plan(snapshot, db)
-                look.lists = _list_troubles(look)
-                if failed:
-                    look.stopped = {"code": "sync_failed", "error": failed}
-                else:
-                    look.stopped = selection.stopped(db)
-                if look.stopped is None:
-                    _judge(look, db)
-        except HarnessError as exc:
-            codes = {"selection_missing": "no_sync", "selection_locked": "busy"}
-            look.stopped = {
-                "code": codes.get(exc.code, "unreadable"),
-                "error": exc.code,
-            }
+    look = Look(snapshot, record, record, _plan(snapshot))
+    if record.health:
+        look.stopped = {"code": "record"}
+        look.lists = _list_troubles(look)
+        return look
+    try:
+        with selection.store(wait=wait) as db:
+            look.plan.lines.update(selection.recent_lines(db))
             look.lists = _list_troubles(look)
+            if failed:
+                look.stopped = {"code": "sync_failed", "error": failed}
+            else:
+                look.stopped = selection.stopped(db)
+            if look.stopped is None:
+                _judge(look, db)
+    except HarnessError as exc:
+        codes = {"selection_missing": "no_sync", "selection_locked": "busy"}
+        look.stopped = {"code": codes.get(exc.code, "unreadable"), "error": exc.code}
+        look.lists = _list_troubles(look)
     return look
 
 
@@ -299,8 +305,10 @@ def advance(
         if exc.code not in _NOT_NOW:
             raise
         return looks[-1]
-    look = looks[-1] if looks else view(snapshot)
-    look.steps, look.due, look.short = taken.steps, [], taken.short
+    look = looks[-1]
+    # From here on it is what stands on the disk, and not what was going to.
+    look.steps, look.due = taken.steps, []
+    look.record, look.mended = taken.record, taken.mended
     return look
 
 
@@ -316,6 +324,7 @@ def way_out(stopped: Mapping[str, Any]) -> str:
     """What is wrong with the record of our own runs, and what settles it."""
     run = "Run harness roster upgrade"
     return {
+        "record": "The two files with the model versions have to be settled first.",
         "busy": "Another session is writing to the record of our own runs. The next look decides.",
         "unreadable": f"The record of our own runs cannot be read ({stopped.get('error')}).",
         "no_sync": f"Our own runs were never read in. {run}.",
@@ -447,9 +456,7 @@ def _overdue(stopped: Mapping[str, Any]) -> bool:
 
 def waiting(look: Look) -> list[str]:
     """What a session start says: what is damaged, what does not work, what is on trial."""
-    said = [*look.record.notes(), *look.short]
-    if look.record.unreadable:
-        return said
+    said = [*look.mended, *look.record.notes()]
     stopped = look.stopped
     alarm = bool(look.record.lines and stopped and _overdue(stopped))
     if stopped and alarm:
@@ -463,7 +470,7 @@ def waiting(look: Look) -> list[str]:
             # Nobody asks for this line now. What is recorded of it stays right.
             continue
         if state.paused:
-            said.append(f"{'/'.join(key)} gives no version. {state.why_paused()}")
+            said.append(f"{'/'.join(key)} gives no version. {state.paused}")
             continue
         listed = look.snapshot.listed(*key)
         current, tried = state.current(listed), state.trial(listed)
@@ -472,7 +479,10 @@ def waiting(look: Look) -> list[str]:
             text = f"{later} goes back to {step['model']}."
             trouble.append((step["before"], key[0], text))
         if step := due.get((*key, "use")):
-            text = f"{step['before']} stays in use. All conditions are met. {later} puts it into use."
+            now = "It" if step["before"] == step["model"] else step["before"]
+            text = (
+                f"{now} stays in use. All conditions are met. {later} puts it into use."
+            )
             trials.append((step["model"], key[0], text))
         if state.trouble:
             text = f"{state.trouble_text()} {remedy(key, state, look)}"
@@ -480,17 +490,14 @@ def waiting(look: Look) -> list[str]:
         if tried is None:
             continue
         if tried == current:
-            stays = "It is used already, because no earlier version is listed."
+            stays = (
+                "It is used already, because no version that was decided on is listed."
+            )
         else:
             stays = f"{current} stays in use."
         if (*key, "seen") in due:
             text = "Its trial starts with the next session that can record it."
-        elif state.ready == tried and (
-            tried == current
-            or look.stopped
-            or key in look.lists
-            or not missing(state, tried, look.of(key, tried), look.plan.hours)
-        ):
+        elif state.ready == tried and ready(key, state, look) is not False:
             continue  # said by `version_news` for its seven days
         else:
             text = explain(key, state, look, why=not alarm)

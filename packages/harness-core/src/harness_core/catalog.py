@@ -495,6 +495,10 @@ class _Provider:
     def state(self, line: str) -> State | None:
         return self.record().lines.get((self.instance, line))
 
+    def _tried(self, state: State, listed: Listed) -> str | None:
+        """The version on trial, unless nothing new may be tried now (`Record.health`)."""
+        return None if self.record().health else state.trial(listed)
+
     def _exact(self, name: str) -> _Model | None:
         """The one model that is called this, by its own name or an alias of one version."""
         aliases = self.version_aliases.get(name, [])
@@ -521,7 +525,7 @@ class _Provider:
             return _Pick(name, matches, method)
         line = lines.pop()
         listed = Listed(tuple(self.lines.get(line, [])))
-        if listed.models and self.record().unreadable:
+        if listed.models and self.record().health == "unreadable":
             return _Pick(line, [], "unreadable")
         state = self.state(line)
         if state is None or not listed.models:
@@ -531,16 +535,21 @@ class _Provider:
         model = listed.model(state.current(listed) or "")
         if model is None:
             return _Pick(line, [], "sent_back")
-        if trial and (tried := listed.model(state.trial(listed) or "")):
+        if trial and (tried := listed.model(self._tried(state, listed) or "")):
             return _Pick(line, [tried], "trial")
         notes = [state.trouble_text()] if state.trouble else []
         chosen = state.chosen
-        if chosen is None:
-            # Nothing was in use before the first look, and only a refusal is on record.
+        if chosen is None and not state.started:
+            # Before the first look, and only a refusal is on record.
             return _Pick(line, [model], method)
-        if model.key != chosen.model:
-            gone = f"{chosen.model} is no longer listed. {model.slug} is used instead."
-            return _Pick(line, [model], "stand_in", [gone, *notes])
+        if chosen is None or model.key != chosen.model:
+            why = (
+                f"{chosen.model} is no longer listed."
+                if chosen
+                else "Every version that was decided on was sent back."
+            )
+            why = f"{why} {model.slug} is used instead."
+            return _Pick(line, [model], "stand_in", [why, *notes])
         return _Pick(line, [model], "pinned" if state.pinned else "in_use", notes)
 
     @cached_property
@@ -576,7 +585,7 @@ class _Provider:
             )
             why = f"Every listed version of {pick.line} was sent back. {way} To let the line use it again: harness roster allow {name} --by {by} --reason WHY"
         elif state and pick.method == "paused":
-            why = f"{state.why_paused()} {way}"
+            why = " ".join([state.paused, *self.record().notes(), way])
         else:
             why = f"{' '.join(self.record().notes())} {way}"
         return _error(f"line_versions_{pick.method}", why)
@@ -639,13 +648,13 @@ class _Provider:
             "efforts": list(model.efforts),
             "is_default": model.default,
         }
-        if (state := self.state(model.line)) and state.chosen:
+        if (state := self.state(model.line)) and (state.chosen or state.started):
             listed = Listed(tuple(self.lines.get(model.line, [])))
             details["version"] = {
                 "in_use": state.current(listed),
-                "trial": state.trial(listed),
+                "trial": self._tried(state, listed),
                 "pinned": state.pinned,
-                "change": state.chosen.change,
+                "change": state.chosen.change if state.chosen else None,
             }
         if effort is not None:
             applied = _apply_effort(model, effort)
@@ -886,7 +895,7 @@ class Catalog:
         """The version in effect of a model that was copied from somewhere, not chosen."""
         key = (instance, self.line_of(instance, model))
         state = self.record.lines.get(key)
-        if state is None and not self.record.unreadable:
+        if state is None and self.record.health != "unreadable":
             return model
         if state and not state.paused and self._get(instance).problem:
             # T3's list cannot be read now. The record still says what is in use.

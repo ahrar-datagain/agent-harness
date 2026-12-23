@@ -487,7 +487,7 @@ def test_effort_is_never_silently_ignored(
 def test_one_snapshot_read_per_instance(
     home: Path, monkeypatch: pytest.MonkeyPatch, size: int
 ) -> None:
-    from harness_core import catalog, files, line_versions
+    from harness_core import catalog, files, version_files
 
     # A skewed line and many unrelated lines must not cause another file read.
     snapshot(
@@ -496,13 +496,13 @@ def test_one_snapshot_read_per_instance(
         *(model(f"cloud{n}") for n in range(size - 1)),
     )
     records: list[Path] = []
-    read = files.read_state
+    read = files.read_bytes
 
-    def counted(path: Path, *, default: files.JSON = None) -> files.JSON:
-        records.append(path)
-        return read(path, default=default)
+    def counted(path: str | Path, **more: Any) -> bytes | None:
+        records.append(Path(path))
+        return read(path, **more)
 
-    monkeypatch.setattr(files, "read_state", counted)
+    monkeypatch.setattr(files, "read_bytes", counted)
     one_call = catalog.Catalog(home=home)
     actual = one_call.resolve("north", "sky")
     assert actual["target"]["model"] == f"sky-{size - 1}"
@@ -511,7 +511,7 @@ def test_one_snapshot_read_per_instance(
     assert records == [
         home / "userdata/settings.json",
         home / "caches/north.json",
-        *line_versions.places(),
+        *version_files.places(),
     ]
 
 

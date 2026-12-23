@@ -326,7 +326,7 @@ observed_at=2026-12-21
 review_by=2027-01-20
 """)
     with (
-        patch.object(files, "read_state", wraps=files.read_state) as read,
+        patch.object(files, "read_bytes", wraps=files.read_bytes) as read,
         patch.object(selection, "read_evidence", return_value={}) as evidence,
     ):
         result = run(capsys, "advise", "--kind", "writer")
@@ -484,7 +484,7 @@ def test_broken_advice_file_cannot_hide_inventory(
 ) -> None:
     local.write_text("[OMITTED_METADATA")
     bare = catalog.Catalog(now=NOW).roster()
-    with patch.object(files, "read_state", wraps=files.read_state) as read:
+    with patch.object(files, "read_bytes", wraps=files.read_bytes) as read:
         result = run(capsys)
     assert read.call_count == len(bare["providers"]) + 3
     assert result["providers"] == bare["providers"]

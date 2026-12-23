@@ -379,6 +379,11 @@ stays.
 
 ## Refresh installed hooks
 
+Directly after the switch, before anybody works on the new build, run
+`harness roster upgrade`. It ends with status 0 when the record of the model
+versions is in order. What worked here before that moment counts as the version a
+line begins with, and what works later is a trial.
+
 After installing verified wheels in their durable environment and switching the
 stable launcher, run these checks as the owner of the provider settings.
 

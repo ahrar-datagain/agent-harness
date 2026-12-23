@@ -21,6 +21,7 @@ from harness_core import (
     paths,
     selection,
     t3_runs,
+    version_files,
     version_news,
     version_trials,
 )
@@ -186,7 +187,7 @@ def look(host: Host, hours: float, *models: str | Row) -> version_trials.Look:
 
 def advance(host: Host, hours: float, *models: str | Row) -> list[STEP]:
     found = look(host, hours, *models)
-    assert found.due == [] and found.short == []
+    assert found.due == [] and found.record.notes() == []
     return [(s["step"], s["model"], s["reason"]) for s in found.steps if s["model"]]
 
 
@@ -569,11 +570,13 @@ def test_the_only_one_left_goes_on_being_judged(host: Host, ledger: Ledger) -> N
     """T3 stops listing A while B is on trial. B has to be used, and is not proven by it."""
     assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
     (line,) = said(host)
-    assert "It is used already, because no earlier version is listed." in line
+    assert (
+        "It is used already, because no version that was decided on is listed." in line
+    )
     assert "decided in 23h 0m" in line
     ledger.add(B, hours=2, clean=True)
-    # It is no second switch to what is in effect already.
-    assert advance(host, 24, B) == [("ready", B, "conditions_met")]
+    # Nothing else is in effect after it, but from here on it is decided on.
+    assert advance(host, 24, B) == [("use", B, "conditions_met")]
     assert said(host) == [] and advance(host, 25, B) == []
     # It stays when A comes back, and going back from it works then.
     assert advance(host, 26, A, B) == [] and host.model() == B
@@ -762,6 +765,7 @@ def test_what_it_did_badly_counts_for_the_whole_life_of_a_version(
     host: Host, ledger: Ledger
 ) -> None:
     """One on trial and one in use are two. A person who allows it again starts anew."""
+    ledger.add(A, hours=0.5)
     ledger.add(B, hours=1, clean=True)
     ledger.add(B, hours=2, broke="pushed_unasked")
     assert advance(host, 25) == [("use", B, "conditions_met")]
@@ -769,6 +773,8 @@ def test_what_it_did_badly_counts_for_the_whole_life_of_a_version(
     assert advance(host, 27) == [("back", A, "breaks_rules")]
     act(host, "allow", B)
     assert advance(host, 28) == []
+    # It does not come back by that. It has a new trial with a day of its own.
+    assert host.model() == A
     assert host.model(trial=True) == B and missing(host)[0] == "full_day"
     ledger.add(B, hours=29, broke="pushed_unasked")
     assert advance(host, 30) == []
@@ -782,7 +788,7 @@ def test_a_lost_record_finds_the_same_faults_again(host: Host, ledger: Ledger) -
     for hours in (1, 2):
         ledger.add(B, hours=hours, broke="pushed_unasked")
     assert advance(host, 3) == [("back", A, "breaks_rules")]
-    for path in line_versions.places():
+    for path in version_files.places():
         path.unlink()
     assert advance(host, 4) == [
         ("start", A, "worked_here"),
@@ -804,7 +810,7 @@ def test_it_never_goes_back_to_what_does_not_work_either(
     assert advance(host, 28) == [("trouble", B, "breaks_rules")]
     assert host.model() == B
     (line,) = said(host)
-    assert "there is no earlier version to go back to" in line
+    assert "there is no earlier version that is known to work here" in line
 
 
 def test_what_stands_in_and_does_not_work_is_said(host: Host, ledger: Ledger) -> None:
@@ -1102,12 +1108,14 @@ def test_what_a_session_start_says_of_a_damaged_record(
     from harness_cli import onboarding
 
     at(host, 1)
-    first, second = line_versions.places()
+    first, second = version_files.places()
     whole = second.read_bytes()
     assert onboarding.line_versions_check().state == "ok"
     # One is enough. The session start itself completes the other one.
     second.unlink()
     assert onboarding.line_versions_check().state == "you"
+    (line, _) = _brief(tmp_path)
+    assert str(second) in line and "It has been written anew." in line
     assert not any(str(second) in line for line in _brief(tmp_path))
     assert second.exists() and onboarding.line_versions_check().state == "ok"
     for path in (first, second):
@@ -1115,12 +1123,13 @@ def test_what_a_session_start_says_of_a_damaged_record(
     (line,) = _brief(tmp_path)
     assert str(first) in line and str(second) in line
     check = onboarding.line_versions_check()
-    assert check.state == "you" and line_versions.REBUILD in check.next
+    assert check.state == "you" and line_versions.REBUILD in check.message
     assert cli(capsys, "upgrade", rc=1)["settled"] is False
-    # The command that they name goes on with what can still be read.
+    # The command that they name goes on with what they still prove. The last step is gone.
     result = pasted(capsys, line, "rebuild")
-    assert result["gone"] == [] and result["kept"] == []
-    assert host.model() == A and host.model(trial=True) == B
+    assert result["lost"] == result["asks"] == result["notes"] == []
+    assert host.model() == host.model(trial=True) == A
+    assert advance(host, 2) == [("seen", B, "newer_listed")]
 
 
 def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
@@ -1163,7 +1172,7 @@ def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
     assert "and is used again when T3 lists it" in text
     host.lists(A, B)
     done = cli(capsys, "back", f"north/{B}", "--by", "owner", "--reason", "worse at it")
-    assert done["steps"][0]["model"] == A and done["short"] == []
+    assert done["steps"][0]["model"] == A and done["notes"] == []
     for args in (
         ("use", f"north/{B}", "--by", "lead"),
         ("use", f"north/{B}", "--reason", "x"),
@@ -1184,7 +1193,8 @@ def test_every_refusal_has_a_hint() -> None:
 
     source = Path(line_versions.__file__).read_text()
     codes = {c.split('"')[0] for c in source.split('HarnessError("')[1:]}
-    codes |= {"line_versions_no_list", "line_versions_nothing_left"}
+    named = ("no_list", "nothing_left", "closed", "split", "unreadable")
+    codes |= {f"line_versions_{name}" for name in named}
     # Only a mistake of the code itself: the commands know no other step.
     hints = roster_versions._HINTS  # pyright: ignore[reportPrivateUsage]
     assert codes - {"line_versions_step"} <= hints.keys()
@@ -1195,7 +1205,7 @@ def test_a_command_says_when_only_one_file_has_the_step(
 ) -> None:
     from harness_core import files
 
-    write, second = files.atomic_write, line_versions.places()[1]
+    write, second = files.atomic_write, version_files.places()[1]
 
     def limited(path: Path, *args: Any, **more: Any) -> None:
         if path == second:
@@ -1206,12 +1216,13 @@ def test_a_command_says_when_only_one_file_has_the_step(
     args = ("back", f"north/{B}", "--by", "owner", "--reason", "x")
     with monkeypatch.context() as patch:
         patch.setattr(files, "atomic_write", limited)
-        assert harness_cli.main(["roster", *args]) == 0
+        # It counts, and the command does not say that it is done.
+        assert harness_cli.main(["roster", *args]) == 1
         text = capsys.readouterr().out
         assert "Not safe in both files yet:" in text and str(second) in text
     assert host.model(trial=True) == A
-    assert version_trials.advance(host.catalog()).short == []
-    assert [path.read_bytes() for path in line_versions.places()].count(
+    assert version_trials.advance(host.catalog()).record.notes() == []
+    assert [path.read_bytes() for path in version_files.places()].count(
         second.read_bytes()
     ) == 2
 
@@ -1300,7 +1311,7 @@ def test_statement_count_for_many_lines(
 @pytest.fixture
 def read_only(host: Host) -> Iterator[Callable[[bool], None]]:
     """Both folders as a session sees them that may only read."""
-    folders = {path.parent for path in line_versions.places()}
+    folders = {path.parent for path in version_files.places()}
 
     def may_write(yes: bool) -> None:
         for folder in folders:
@@ -1322,7 +1333,7 @@ def test_a_session_that_may_only_read(
     read_only: Callable[[bool], None],
 ) -> None:
     def everything() -> dict[str, bytes]:
-        folders = {path.parent for path in line_versions.places()}
+        folders = {path.parent for path in version_files.places()}
         return {str(p): p.read_bytes() for f in folders for p in f.glob("*.*")}
 
     at(host, 5)
@@ -1388,7 +1399,7 @@ def test_a_session_start_waits_for_nobody_at_all(
         assert time.monotonic() - start < 1.5
         assert f"{B} (north)" in line and "Another session is writing" in line
         other.execute("ROLLBACK")
-    with line_versions.places()[0].with_suffix(".lock").open() as lock:
+    with version_files.places()[0].with_suffix(".lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         start = time.monotonic()
         (line,) = _brief(tmp_path)

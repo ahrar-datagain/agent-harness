@@ -13,10 +13,10 @@ from harness_core import (
     catalog,
     consult,
     files,
-    line_versions,
     paths,
     radar,
     receipts,
+    version_files,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -194,7 +194,7 @@ def test_one_snapshot_for_routing_and_review_packet(
     cfg = paths.resolve(
         {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
     )
-    with patch.object(files, "read_state", wraps=files.read_state) as read:
+    with patch.object(files, "read_bytes", wraps=files.read_bytes) as read:
         packet = consult.build_consult_packet(
             cfg,
             ws,
@@ -203,7 +203,7 @@ def test_one_snapshot_for_routing_and_review_packet(
             author_provider="codex",
             include_visual=False,
         )
-    in_use = line_versions.places()
+    in_use = version_files.places()
     reads = [
         path
         for path in (Path(c.args[0]) for c in read.call_args_list)
@@ -230,13 +230,13 @@ def test_one_read_per_instance_for_many_lines(
         tmp_path,
         *(f'providerInstanceId="claudeAgent"\nline="claude-x{i}"' for i in range(size)),
     )
-    with patch.object(files, "read_state", wraps=files.read_state) as read:
+    with patch.object(files, "read_bytes", wraps=files.read_bytes) as read:
         result = consult.pick_reviewer_target(tmp_path, author_provider="codex")
     assert (
         result["target"]["model"] == "claude-x0-1"
         and len(result["alternates"]) == size - 1
     )
-    in_use = line_versions.places()
+    in_use = version_files.places()
     assert [
         path.name
         for path in (Path(c.args[0]) for c in read.call_args_list)

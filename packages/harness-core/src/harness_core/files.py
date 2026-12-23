@@ -49,6 +49,7 @@ __all__ = [
     "may_write",
     "open_dir_below",
     "open_private_append",
+    "read_bytes",
     "read_state",
     "shared_lock",
     "sweep_stale_temps",
@@ -658,10 +659,10 @@ def open_dir_below(
         yield leaf
 
 
-def _read_json(
-    path: str, default: JSON, *, dir_fd: int | None = None, shown: str | None = None
-) -> JSON:
-    """A missing file gives a copy of ``default``; anything unreadable is loud.
+def read_bytes(
+    path: str | os.PathLike[str], *, dir_fd: int | None = None, shown: str | None = None
+) -> bytes | None:
+    """What one of the harness's own files holds, or None if there is none. Anything else is loud.
 
     With ``dir_fd``, ``path`` is a name in that directory and ``shown`` is its whole path for a message."""
     name, path = path, shown or path
@@ -670,7 +671,7 @@ def _read_json(
             name, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK, dir_fd=dir_fd
         )
     except FileNotFoundError:
-        return copy.deepcopy(default)
+        return None
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise _unsafe(path, "symlink") from None
@@ -688,9 +689,19 @@ def _read_json(
         raise os_error("state", exc, paths=[path]) from None
     finally:
         os.close(fd)
+    return b"".join(chunks)
+
+
+def _read_json(
+    path: str, default: JSON, *, dir_fd: int | None = None, shown: str | None = None
+) -> JSON:
+    """A missing file gives a copy of ``default``; anything unreadable is loud."""
+    data = read_bytes(path, dir_fd=dir_fd, shown=shown)
+    if data is None:
+        return copy.deepcopy(default)
+    path = shown or path
     try:
-        text = b"".join(chunks).decode("utf-8")
-        value: JSON = json.loads(text)
+        value: JSON = json.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
         raise HarnessError(
             "state_file_invalid", paths=[path], detail={"reason": "utf8"}

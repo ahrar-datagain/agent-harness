@@ -10,10 +10,10 @@ import pytest
 
 import harness_cli
 from harness_core import (
-    line_versions,
     paths,
     radar,
     selection,
+    version_files,
     version_news,
     version_trials,
 )
@@ -85,13 +85,14 @@ def test_it_is_said_for_a_week_and_no_longer(host: Host, ledger: Ledger) -> None
 def test_noted_takes_the_line_away_and_changes_nothing(
     host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
+    ledger.add(A, hours=1)
     line = _passes(host, ledger)
-    before = [path.read_bytes() for path in line_versions.places()]
+    before = [path.read_bytes() for path in version_files.places()]
     assert harness_cli.main(["roster", "noted", f"north/{A}"]) == 1
     assert "version_news_none" in capsys.readouterr().out
     assert len(pasted(capsys, line, "noted")["noted"]) == 1
     assert news(host) == [] and host.model() == B
-    assert [path.read_bytes() for path in line_versions.places()] == before
+    assert [path.read_bytes() for path in version_files.places()] == before
     # The next change is another one, and what is over is not kept.
     _breaks(ledger, B, 40, 41)
     assert advance(host, 31 + 8 * 24)[0][0] == "back"
@@ -161,7 +162,6 @@ def test_a_version_that_t3_dropped_was_not_judged(host: Host, ledger: Ledger) ->
     # The one that comes back is the one that was chosen, not the last one that stood in.
     assert advance(host, 41, C) == [
         ("stand_in", C, "no_longer_listed"),
-        ("seen", C, "newer_listed"),
     ]
     (line,) = news(host)
     assert f"no longer offers {A} (north)" in line
@@ -177,8 +177,8 @@ def test_what_stood_in_and_passed_its_trial_changes_nothing_more(
     assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
     before = news(host)
     ledger.add(B, hours=2, clean=True)
-    assert advance(host, 24, B) == [("ready", B, "conditions_met")]
-    assert news(host) == before and "T3 no longer offers" in before[0]
+    assert advance(host, 24, B) == [("use", B, "conditions_met")]
+    assert "T3 no longer offers" in before[0] and news(host) == []
 
 
 def test_a_version_that_is_ready_beside_what_a_person_chose(
@@ -297,7 +297,7 @@ def test_only_lines_that_somebody_asks_for(host: Host, ledger: Ledger) -> None:
 
 def test_a_damaged_record_speaks_for_itself(host: Host, ledger: Ledger) -> None:
     _passes(host, ledger)
-    for path in line_versions.places():
+    for path in version_files.places():
         path.write_text("{")
     assert news(host) == []
 
