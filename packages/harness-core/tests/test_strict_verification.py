@@ -130,8 +130,14 @@ def test_member_runs_the_owners_mapping_and_command(
     assert _invoke(capsys, api, "land-check", "a.txt", expected=0)["ok"]
     if submit:
         _work_item(api, ["a.txt"])
+        # This member also has an uncommitted pytest.ini outside the selected source.
+        refused = _invoke(
+            capsys, api, "work", "submit", "sample", "--strict", expected=3
+        )
+        (failure,) = refused["land_check"]["actionable_failures"]
+        assert "--files=pytest.ini" in failure["fix"]
     args = (
-        ["work", "submit", "sample", "--strict"]
+        ["work", "submit", "sample", "--strict", "--files=pytest.ini"]
         if submit
         else ["land-check", "--strict", "a.txt"]
     )

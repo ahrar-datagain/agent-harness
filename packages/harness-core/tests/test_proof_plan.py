@@ -2047,6 +2047,53 @@ def test_unbound_local_hit_expires_when_the_line_requires_another_test(
     assert not check()["cached"]
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_strict_submission_needs_the_edited_test_among_its_files(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cached: bool,
+) -> None:
+    import harness_cli
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-worker")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    test = repo / "test_service.py"
+    test.write_text("# local edit\n" + test.read_text())
+    wid = work.start_work(
+        cfg, repo, actor, title="Submit", raw_files=["service.py"], offline=True
+    )["item"]["id"]
+    args = [
+        "work",
+        "submit",
+        wid,
+        "--strict",
+        "--workspace",
+        str(repo),
+        "--no-comment",
+        "--files=service.py",
+        "--json",
+    ]
+    if cached:
+        assert verify.verify_changed(cfg, repo, actor, ["service.py"])["ok"]
+    assert harness_cli.main(args) == 3
+    blocked = json.loads(capsys.readouterr().out)
+    assert not blocked["ok"] and not blocked["comment_posted"]
+    checked = blocked["land_check"]
+    if cached:
+        assert checked["receipt"]["cached"]
+    else:
+        assert checked["receipt"] is None
+    (failure,) = checked["actionable_failures"]
+    assert failure["rule"] == "proof_inputs_unbound" and failure["path"] == test.name
+    assert "--files=test_service.py" in failure["fix"]
+    assert "commit or revert" in failure["fix"]
+    assert harness_cli.main([*args, "--files=test_service.py"]) == 0
+    submitted = json.loads(capsys.readouterr().out)
+    assert submitted["ok"]
+    assert set(submitted["land_check"]["targets"]) == {"service.py", test.name}
+
+
 @pytest.mark.parametrize("old_pass", [False, True])
 def test_uncommitted_test_cannot_hide_a_required_test(
     repo: Path, monkeypatch: pytest.MonkeyPatch, old_pass: bool
