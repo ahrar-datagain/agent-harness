@@ -44,8 +44,8 @@ KINDS: Final = (*PICTURES, *RECORDINGS, "html", "css", "vtt")
 MIB: Final = 1024 * 1024
 MAX_FILE, MAX_WALK, MAX_FILES = 100 * MIB, 1024 * MIB, 2000
 RUN_LIMIT_S: Final = 2 * 3600
-NO_KEY: Final = (
-    "NOT SENT. There is no working key to read a walk back with. The owner makes one:\n"
+NEW_KEY: Final = (
+    "The owner makes one:\n"
     "  colophon create-token --name harness-walks --scopes publish 2>/dev/null"
     f" | harness creds put {KEY} --scope colophon"
     ' --label "Publish and read back walks" --from-stdin'
@@ -101,7 +101,7 @@ class Call:
 def with_key(config: paths.HarnessPaths, command: Sequence[str]) -> int:
     """Run this harness command again in one process that has the key, and in no other."""
     if not creds.has(config, KEY)["exists"]:
-        print(NO_KEY)
+        print(f"NOT SENT. There is no key to read a walk back with. {NEW_KEY}")
         return 3
     again = [sys.executable, "-I", "-m", "harness_cli", *command]
     try:
@@ -239,8 +239,10 @@ def _ask[T](url: str, use: Callable[[http.client.HTTPResponse], T], key: str = "
             if answer.status == 429:
                 asked = answer.getheader("Retry-After") or ""
                 wait = min(int(asked), 60) if asked.isdigit() else 60
-            elif answer.status in (401, 403):
-                raise Stop(NO_KEY.partition(". ")[2])
+            elif key and answer.status in (401, 403):
+                raise Stop(
+                    f"Colophon answers {answer.status} to the key. Does it still hold? {NEW_KEY}"
+                )
             elif answer.status < 500:
                 return use(answer)
         except OSError, http.client.HTTPException:
@@ -342,19 +344,27 @@ def _try_door(site: Mapping[str, Any], version: str, walk: Walk) -> str:
     """Open the page, a picture and a recording signed out. Returns what was tried."""
     home: str = site["url"]
 
-    def right(answer: http.client.HTTPResponse, name: str) -> bool:
-        if walk.everyone:
-            if "noindex" not in answer.getheader("X-Robots-Tag", ""):
-                return False
-            if name != "index.html":
-                return _came_back(answer, walk, name, site["id"])
-            # Cloudflare adds a script to an open page, new every time. Its bytes were proven before; here
-            # it only has to be the page of this site, and no error and no sign-in.
-            mark = f'data-site="{site["id"]}"'.encode()
-            return answer.status == 200 and mark in answer.read()
-        gate = urlsplit(answer.getheader("Location", ""))
-        away = gate.netloc != urlsplit(home).netloc and gate.path == "/gate"
-        return answer.status == 302 and away and not answer.read(1)
+    def wrong(answer: http.client.HTTPResponse, name: str) -> str:
+        """What was seen that should not be, or an empty string."""
+        got = f"answers {answer.status}"
+        if not walk.everyone:
+            gate = urlsplit(answer.getheader("Location", ""))
+            away = gate.netloc not in ("", urlsplit(home).netloc)
+            shut = away and gate.path == "/gate" and not answer.read(1)
+            if answer.status == 302 and shut:
+                return ""
+            return f"{got} and does not ask to sign in"
+        if answer.status != 200:
+            return got
+        if "noindex" not in answer.getheader("X-Robots-Tag", ""):
+            return "does not keep search engines away"
+        if name != "index.html":
+            same = _came_back(answer, walk, name, site["id"])
+            return "" if same else "is not the file that was sent"
+        # Cloudflare adds a script to an open page, new every time. Its bytes were proven before; here it
+        # only has to be the page of this site.
+        mark = f'data-site="{site["id"]}"'.encode()
+        return "" if mark in answer.read() else "is not the page of this walk"
 
     tried = ["index.html"]
     for kinds in (PICTURES, RECORDINGS):
@@ -362,9 +372,8 @@ def _try_door(site: Mapping[str, Any], version: str, walk: Walk) -> str:
     for name in tried:
         # With the version in the address, no cache answers with an older one.
         url = f"{home}{'' if name == 'index.html' else quote(name)}?walk={version}"
-        if not _ask(url, lambda answer, name=name: right(answer, name)):
-            wrong = "does not open as it should" if walk.everyone else "is not refused"
-            raise Stop(f"Signed out, {name} {wrong}. Have this address checked now.")
+        if seen := _ask(url, lambda answer, name=name: wrong(answer, name)):
+            raise Stop(f"Signed out, {name} {seen}. Have this address checked now.")
     return ", ".join(tried)
 
 

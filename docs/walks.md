@@ -66,7 +66,7 @@ both cases run the same command again. It looks first and sends only when the li
 that was cut off costs no second publish and no second site.
 
 A run that was killed leaves its private copy in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is
-published again.
+published again. `harness gc` names such copies, and `harness gc --fix --scratch` removes those older than 14 days.
 
 ## The key
 

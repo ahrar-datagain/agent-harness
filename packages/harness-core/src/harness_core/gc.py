@@ -28,6 +28,7 @@ from harness_core.skills import tree
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _RULE_MAX_LINES: Final = 250
 _RULE_MAX_BYTES: Final = 20_480
+_CUT_OFF_WALK_AGE_S: Final = 14 * 86_400
 _SAFE_LOCK_AGE_S: Final = 86_400  # 24h before --fix removes a dead-PID lockfile
 
 
@@ -575,6 +576,33 @@ def cleanup_worktrees_and_branches(
     return report
 
 
+def _cut_off_walks(
+    config: paths.HarnessPaths, *, now: float, remove: bool
+) -> list[dict[str, Any]]:
+    """Private copies of walks whose run was killed and never repeated. They can hold a client's pictures."""
+    items: list[dict[str, Any]] = []
+    for path in sorted((config.state / "walks").glob("*/")):
+        lock = path.with_name(f"{path.name}.lock")
+        if files.lock_is_held(lock):
+            continue
+        age = now - path.stat().st_mtime
+        size = sum(one.stat().st_size for one in path.rglob("*") if one.is_file())
+        old = age >= _CUT_OFF_WALK_AGE_S
+        why = "requires --fix --scratch" if old else "a cut-off walk, kept 14 days"
+        item = {"path": str(path), "size_mb": size // 1_000_000, "reason": why}
+        item |= {"age_hours": round(age / 3600), "open_handles": 0, "removed": False}
+        item |= {"is_dir": True, "safe_to_remove": old, "selected": old and remove}
+        items.append(item)
+        if item["selected"]:
+            try:
+                with files.exclusive_lock(lock, timeout_s=0):
+                    fs.owned_tree(path, root=path.parent)
+                item["removed"] = True
+            except (OSError, HarnessError) as exc:
+                item["reason"] = getattr(exc, "code", "scratch_removal_failed")
+    return items
+
+
 def run_gc(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -639,7 +667,8 @@ def run_gc(
 
     # Directory size and age alone never establish ownership of shared scratch.
     prefix = f"harness-{radar.workspace_id(ws)}-"
-    shm_items: list[dict[str, Any]] = []
+    shm_items = _cut_off_walks(config, now=ts, remove=apply and scratch)
+    cleaned += [f"removed cut-off walk {w['path']}" for w in shm_items if w["removed"]]
     if snap["scratch_warnings"]:
         with fs.SafeDir.open(shm_root, root=shm_root) as area:
             consumers: set[str] = (
