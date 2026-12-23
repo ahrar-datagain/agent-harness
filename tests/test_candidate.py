@@ -451,7 +451,8 @@ def test_remote_must_agree_with_the_cached_line(
 ) -> None:
     topic(repo, "one", "a", "one")
     git(repo, "merge", "--ff-only", "one")
-    assert ask(repo, capsys, "status", ok=False)["code"] == "candidate_fetch_required"
+    assert ask(repo, capsys, "status")["members"] == []
+    assert accept(repo, capsys, "one", ok=False)["code"] == "candidate_fetch_required"
     assert not work.db_path(paths.resolve(), repo).exists()
 
 
@@ -2506,3 +2507,44 @@ def test_a_hold_racing_publication_preserves_the_reason_and_every_pair(
         assert db is not None
         pairs = landings.read(db, ["repo"])["repo"].published
     assert {(p.source_oid, p.commit) for p in pairs} == {(a, a), (b, original)}
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_status_is_local_and_retries_a_change_between_row_and_refs(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    empty: bool,
+) -> None:
+    from dataclasses import replace
+
+    from harness_core import candidate
+    from harness_core.candidate_store import Candidate, Store
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("status waited for an external service")
+
+    if empty:
+        monkeypatch.setattr(candidate, "_published", unexpected)
+        assert not ask(repo, capsys, "status")["members"]
+        return
+
+    topic(repo, "t", "file", "writer")
+    accept(repo, capsys, "t")
+    original = Store.refs
+    switched = False
+
+    def race(store: Store, record: Candidate, action: str) -> None:
+        nonlocal switched
+        if not switched and action == "check":
+            switched = True
+            raw, before = store.read()
+            assert before
+            store.swap(raw, replace(before, generation="e" * 32))
+        original(store, record, action)
+
+    monkeypatch.setattr(candidate, "_published", unexpected)
+    monkeypatch.setattr(Store, "refs", race)
+    shown = ask(repo, capsys, "status")
+    assert switched and shown["generation"] == "e" * 32
+    assert [m["unit"] for m in shown["members"]] == ["t"]

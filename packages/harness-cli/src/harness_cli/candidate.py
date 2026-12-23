@@ -88,8 +88,13 @@ def _render(result: dict[str, Any]) -> str:
         if result["retained"] and result["release"]:
             tips = ", ".join(tip[:12] for tip in result["release"].values())
             prefix = f"release {tips} · "
+        state = (
+            "not confirmed"
+            if result.get("release_state") == "unconfirmed"
+            else "unchecked"
+        )
         lines.append(
-            f"{prefix}{result['state']}, unchecked · {result['generation'] or 'empty'}"
+            f"{prefix}{result['state']}, {state} · {result['generation'] or 'empty'}"
         )
     for key, base in result["base"].items():
         lines.append(f"{key} · published {base}")

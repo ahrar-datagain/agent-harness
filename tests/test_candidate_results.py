@@ -160,15 +160,15 @@ def test_live_checks_refuse_required_workflows(
         assert kind in row["checks"]["testing"]["repo"]["message"]
 
 
-def test_status_tracks_a_rerun(
+def test_check_tracks_a_rerun(
     repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from harness_core import paths, work
 
-    assert ask(repo, capsys, "status")["release_state"] == "passed"
+    assert ask(repo, capsys, "check", "release")["release_state"] == "passed"
     assert len(bench.calls) == 3
     bench.runs.append(check("tests", bench.tip, "failure", ident=2))
-    answer = ask(repo, capsys, "status")
+    answer = ask(repo, capsys, "check", "release", ok=False)
     assert answer["release_state"] == answer["testing_state"] == "failed"
     assert len(bench.calls) == 6
     with work.open_db(paths.resolve(), repo) as db:
@@ -198,10 +198,13 @@ def test_status_keeps_local_hold_on_an_outage(
         and "review H" in text
         and "Build on" in text
     )
+    assert not bench.calls
     bench.unavailable = "org/repo/branches/main"
     assert (
         "classic branch protection"
-        in ask(repo, capsys, "status")["checks"]["release"]["repo"]["message"]
+        in ask(repo, capsys, "check", "release", ok=False)["checks"]["release"]["repo"][
+            "message"
+        ]
     )
 
 
@@ -453,7 +456,7 @@ def test_only_the_observed_plan_refusal_allows_fallback(
     trial.branch["protection"]["required_status_checks"]["contexts"] = ["tests"]
     result = ask(repo, capsys, *args)
     assert result["checks"]["release"]["repo"]["plan_limited"]
-    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+    assert harness_cli.main(["candidate", *args, "--workspace", str(repo)]) == 0
     assert "plan has no branch rules" in capsys.readouterr().out
 
 
@@ -552,7 +555,7 @@ else:
     )
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
-    status = ask(repo, capsys, "status")
+    status = ask(repo, capsys, "check", "release", ok=False)
     assert status["release_state"] == status["testing_state"] == "failed"
     monkeypatch.setenv("SLOW_BRANCH", "yes")
     result = ask(repo, capsys, "check", "testing", "--timeout", "1", ok=False)

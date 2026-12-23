@@ -170,8 +170,9 @@ source mapping. Matching file contents alone do not prove publication.
 Private refs under `refs/harness/candidates/` retain the objects. Before creating refs,
 the writer checks the exact proposed bytes with the same reader as status.
 It switches the row conditionally and retires other generations. The
-lock ends with the process. After interruption, status reads the last valid
-row and refresh removes inactive refs by expected ID. A mismatched ref or
+lock ends with the process. Status reads the local row and immediately checks
+its refs. It rereads a generation replaced during that check, without
+contacting the remote. After interruption, refresh removes inactive refs by expected ID. A mismatched ref or
 unreadable record requires inspection. Never delete a writer's branch or
 worktree to repair a candidate.
 

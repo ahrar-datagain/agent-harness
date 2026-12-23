@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -192,6 +193,26 @@ class Store:
             return "", None
         raw = str(row[0])
         return raw, self._parse(raw)
+
+    def snapshot(self, timeout: float) -> tuple[str, Candidate | None]:
+        """A missing ref can be the generation that a concurrent writer just retired."""
+        deadline = time.monotonic() + timeout
+        raw, current = self.read()
+        while current is not None:
+            problem: HarnessError | None = None
+            try:
+                self.refs(current, "check")
+            except HarnessError as exc:
+                problem = exc
+            latest = self.read()
+            if latest[0] == raw:
+                if problem:
+                    raise problem
+                break
+            if time.monotonic() >= deadline:
+                raise HarnessError("candidate_changed")
+            raw, current = latest
+        return raw, current
 
     @staticmethod
     def _parse(raw: str) -> Candidate | None:

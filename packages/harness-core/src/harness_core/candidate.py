@@ -1143,7 +1143,9 @@ def run(
         )
     store, local = locate(config, workspace)
     ws = store.workspace
-    raw, current = store.read()
+    raw, current = store.snapshot(timeout)
+    if action == "status" and not (current and current.members):
+        return _answer(current or Candidate("", {}, {}, []))
     tips = _resolve(local, sources)
     existing = current.members if current else []
     enrolled = {key for m in existing for key in m.sources}
@@ -1165,8 +1167,6 @@ def run(
         lines, bases = _published(ws, repos)
         moved_here = False
     old = current or Candidate("", lines, bases, [])
-    if current:
-        store.refs(current, "check")
     if expected and expected != old.generation:
         raise HarnessError("candidate_changed")
     moved = any(lines[k] != old.lines[k] or bases[k] != old.base[k] for k in enrolled)
@@ -1198,11 +1198,14 @@ def run(
                 release_state="unconfirmed",
                 testing_state="unconfirmed",
             )
+        if action == "status":
+            return dict(
+                answer, release_state="unconfirmed", testing_state="unconfirmed"
+            )
         answer.update(candidate_results.status(store, answer, timeout))
         if store.read()[0] != raw:
             raise HarnessError("candidate_changed")
-        if action == "check":
-            answer["ok"] = answer[unit + "_state"] == "passed"
+        answer["ok"] = answer[unit + "_state"] == "passed"
         return answer
 
     with radar.open_db(config, ws) as db:
