@@ -31,7 +31,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness roster [versions | upgrade | use | back | pin | release | allow | noted | rebuild]` — Which version of each model line is [in use here](docs/roster.md#the-version-in-use), what is on trial, and how a person changes it
 - `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] [--on MACHINE --commit REV --tests] -- COMMAND` / `harness machines` — Start a heavy command once this machine, or another one, has [room for it](docs/room.md), and show who has room now
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
-- `harness memory [find|add|retire|map|status]` — What we know or have decided, as dated notes: a few pointers for a question, a note recorded in one call, old ones retired with a way back, and a [start map](docs/memory.md) in place of a hand-kept index where a workspace asks for it
+- `harness memory [find|add|retire|map|status]` — What we know or have decided, as dated notes: a few pointers for a question, a note recorded in one call, old ones retired where they are with a way back, and a [start map](docs/memory.md) in place of a hand-kept index where a workspace asks for it
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
 - `harness history [write|check|find|status|report|nightly|forget]` — What was said in T3, Codex and Claude as daily text with secrets replaced, one file per thread and day, and a search over it
@@ -51,7 +51,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/consult.py` — Cross-provider architecture-grounded & multimodal review/second-opinion router
 - `packages/harness-core/src/harness_core/sensors.py` — Fast architectural AST/static sensors (`arch.*`)
 - `packages/harness-core/src/harness_core/telemetry.py` — Bounded local telemetry & scoreboard (`harness stats`)
-- `packages/harness-core/src/harness_core/memory/` — Notes found by asking: whose they are and who reads them, search cache, archive runs, retirement with undo, start map, and what other commands say about notes
+- `packages/harness-core/src/harness_core/memory/` — Notes found by asking: whose they are and who reads them, search cache, the record of retired notes, start map, and what other commands say about notes
 - `packages/harness-core/src/harness_core/tasks.py` — Lightweight Beads-style task graph (`harness task`)
 - `packages/harness-core/src/harness_core/evals_api.py` — Failure-to-eval calibration & capture (`harness eval`)
 - `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse

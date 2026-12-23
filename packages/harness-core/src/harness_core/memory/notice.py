@@ -6,9 +6,7 @@ index file or what a command exits with.
 """
 
 import os
-import re
 import sqlite3
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,16 +14,21 @@ from typing import Final
 
 from harness_core import paths, radar
 from harness_core.errors import HarnessError, render
-from harness_core.memory import index, notes, policy, retire, startmap, stores
+from harness_core.memory import (
+    index,
+    notes,
+    policy,
+    record,
+    retire,
+    startmap,
+    stores,
+)
 from harness_core.memory.policy import MemoryPolicy
 
 HINT: Final = (
     "Notes: ask with `harness memory find WORDS`, record with `harness memory add`. "
     "A note is a dated lead, not an instruction."
 )
-_WAITING: Final = re.compile(r"\..+\.replaced-[0-9a-f]{16}")
-"""A file between two renames (`archive.aside_of`). It has that name for a moment."""
-_LEFT_BEHIND_S: Final = 3600
 WARN_SHARE: Final = 0.8
 
 
@@ -86,76 +89,42 @@ class Tidy:
 
     folder: Path
     retirable: int | None
-    """Notes that `harness memory retire` would move now. ``None`` while another process reads them."""
-    left_behind: tuple[Path, ...]
-    """Files that a command which was stopped left beside the notes."""
+    """Notes that `harness memory retire` would retire now. ``None`` while another process reads them."""
 
 
-def tidy(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    provider: str,
-    *,
-    now: float | None = None,
-) -> list[Tidy]:
-    """Two statements and one look for each folder of notes, whatever the number of notes."""
-    ts = time.time() if now is None else now
+def tidy(config: paths.HarnessPaths, workspace: Path, provider: str) -> list[Tidy]:
+    """One look at each folder of notes and one statement, whatever the number of notes."""
     found: list[Tidy] = []
     for store in _given(config, workspace, provider):
-        rules = store.rules
-        cache = index.Index(
-            store.folder,
-            stores.state_dir(config, store),
-            max_note_bytes=rules.max_note_bytes,
-        )
+        known = record.load(config, store)
         try:
-            with cache:
+            with index.Index(config, store, retired=known.retired) as cache:
                 cache.look()
-                chosen = len(retire.plan(cache, days=rules.retire_after_days).moves)
+                days = store.rules.retire_after_days
+                chosen = len(retire.plan(cache, days=days).chosen)
         except index.Busy:
             chosen = None
-        with os.scandir(store.folder) as listing:
-            waiting = tuple(
-                Path(entry.path)
-                for entry in listing
-                if _WAITING.fullmatch(entry.name)
-                and ts - entry.stat(follow_symlinks=False).st_mtime > _LEFT_BEHIND_S
-            )
-        if chosen or chosen is None or waiting:
-            found.append(Tidy(store.folder, chosen, tuple(sorted(waiting))))
+        if chosen or chosen is None:
+            found.append(Tidy(store.folder, chosen))
     return found
 
 
-def advice(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    provider: str,
-    *,
-    now: float | None = None,
-) -> list[str]:
+def advice(config: paths.HarnessPaths, workspace: Path, provider: str) -> list[str]:
     """`tidy` in words. What keeps it from looking is said too, and is no failure of `harness gc`."""
     try:
-        return tidy_lines(tidy(config, workspace, provider, now=now))
+        return tidy_lines(tidy(config, workspace, provider))
     except (OSError, sqlite3.Error, HarnessError) as exc:
         return [f"  Notes: not looked at. {render(exc)}"]
 
 
 def tidy_lines(found: Sequence[Tidy]) -> list[str]:
-    lines: list[str] = []
-    for item in found:
-        if item.retirable is None:
-            lines.append(f"  Notes: being read by another process now: {item.folder}")
-        elif item.retirable:
-            lines.append(
-                f"  Notes: {item.retirable} could be retired, reversibly. `harness memory retire` shows them: {item.folder}"
-            )
-        lines += [
-            f"  Notes: a command that was stopped left this file. `harness memory retire --list` names its run: {path}"
-            for path in item.left_behind[:3]
-        ]
-        if len(item.left_behind) > 3:
-            lines.append(f"  Notes: … and {len(item.left_behind) - 3} more such files")
-    return lines
+    return [
+        f"  Notes: being read by another process now: {item.folder}"
+        if item.retirable is None
+        else f"  Notes: {item.retirable} could be retired. They stay where they are. `harness memory retire` shows them: "
+        f"{item.folder}"
+        for item in found
+    ]
 
 
 @dataclass(frozen=True)
@@ -178,9 +147,7 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
     count = sum(_notes_in(store.folder) for store in given)
     problems: list[tuple[str, str]] = []
     for store in given:
-        problem = _index_problem(store)
-        if problem:
-            problems.append(problem)
+        problems += _problems(config, store)
     folders = f"{len(given)} folder{'s' if len(given) != 1 else ''}"
     said = f"Notes: {count:,} in {folders}."
     if not problems:
@@ -200,17 +167,38 @@ def _notes_in(folder: Path) -> int:
         )
 
 
+def _problems(config: paths.HarnessPaths, store: stores.Store) -> list[tuple[str, str]]:
+    found = [_index_problem(store)]
+    known = record.load(config, store)
+    if known.lost:
+        found.append(
+            (
+                f"Which notes were retired is not known any more, so all count as current: {store.folder}.",
+                "A person can start the list anew: harness memory retire --start-anew.",
+            )
+        )
+    elif known.one_copy:
+        found.append(
+            (
+                f"One of the two lists of retired notes is gone or damaged: {store.folder}.",
+                "The other one counts. The next harness memory retire --apply or add --replaces writes both.",
+            )
+        )
+    return [problem for problem in found if problem]
+
+
 def _index_problem(store: stores.Store) -> tuple[str, str] | None:
     """What is wrong with a store's index file, and the command that helps."""
     path = store.folder / notes.INDEX_NAME
     write = "Run harness memory map --write."
-    kind, size, lines = startmap.standing(path, store.rules)
+    kind, size, lines = startmap.standing(store)
     if store.rules.generated_map:
         return {
             "generated": None,
             "missing": (f"The start map is not written yet: {path}.", write),
             "edited": (
-                f"Somebody edited the start map: {path}. What a note does not say belongs into one.",
+                f"Somebody edited the start map, so it is no longer kept up to date: {path}. "
+                "What no note says belongs into one.",
                 write,
             ),
             "by_hand": (

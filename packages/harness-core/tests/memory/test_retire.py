@@ -1,22 +1,16 @@
-"""Retiring notes and bringing a run back. Every note and name here is synthetic."""
+"""Saying which notes are no longer current, and taking it back. Every note and name here is synthetic."""
 
-import hashlib
-import json
 import os
-import time
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from harness_core import paths
 from harness_core.errors import HarnessError
-from harness_core.memory import archive, index, links, policy, retire, stores, write
+from harness_core.memory import folders, index, policy, record, retire, stores
 
-RULES = policy.MemoryPolicy()
 T0 = 1_800_000_000
 DAY = 86_400
-LIMIT = RULES.max_note_bytes
 
 
 @pytest.fixture
@@ -27,10 +21,10 @@ def config(tmp_path: Path) -> paths.HarnessPaths:
 
 
 @pytest.fixture
-def store(config: paths.HarnessPaths, tmp_path: Path) -> stores.Store:
+def store(tmp_path: Path) -> stores.Store:
     folder = tmp_path / "project" / "memory"
     folder.mkdir(parents=True)
-    return stores.Store("project", folder, True, rules=RULES)
+    return stores.Store("project", folder, True)
 
 
 def note(
@@ -56,32 +50,40 @@ def note(
 def planned(
     config: paths.HarnessPaths, store: stores.Store, days: int = 60
 ) -> tuple[retire.Plan, int]:
-    state = stores.state_dir(config, store)
-    with index.Index(store.folder, state, max_note_bytes=LIMIT) as cache:
-        cache.refresh(refresh_seconds=0, force=True)
+    known = record.load(config, store)
+    with index.Index(config, store, retired=known.retired) as cache:
+        cache.look()
         before = cache.statements
         plan = retire.plan(cache, days=days)
         return plan, cache.statements - before
 
 
-def rows(run: archive.Run) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for line in (run.folder / archive.MANIFEST).read_text().splitlines()
-    ]
+def carried_out(config: paths.HarnessPaths, store: stores.Store, run: str) -> list[str]:
+    plan, _ = planned(config, store)
+    with record.writing(config, store) as writer:
+        retire.apply(writer, run, plan.chosen)
+    return [chosen.rel for chosen in plan.chosen]
 
 
-def snapshot(store: stores.Store) -> dict[str, tuple[bytes, int]]:
-    """Every file of the store: its bytes, and its time for everything but the index."""
-    out: dict[str, tuple[bytes, int]] = {}
-    for path in sorted(store.folder.rglob("*")):
-        if path.is_file():
-            rel = path.relative_to(store.folder).as_posix()
-            out[rel] = (
-                path.read_bytes(),
-                0 if path.name == "MEMORY.md" else path.stat().st_mtime_ns,
-            )
-    return out
+def undone(
+    config: paths.HarnessPaths, store: stores.Store, run: str, *, apply: bool = True
+) -> retire.Undone:
+    if not apply:
+        return retire.undo(None, store, record.load(config, store), run)
+    with record.writing(config, store) as writer:
+        return retire.undo(writer, store, writer.record, run)
+
+
+def snapshot(store: stores.Store) -> dict[str, tuple[bytes, int, int]]:
+    return {
+        p.relative_to(store.folder).as_posix(): (
+            p.read_bytes(),
+            p.stat().st_mtime_ns,
+            p.stat().st_ctime_ns,
+        )
+        for p in sorted(store.folder.rglob("*"))
+        if p.is_file() and folders.AREA not in p.parts
+    }
 
 
 def a_project(store: stores.Store) -> None:
@@ -91,55 +93,44 @@ def a_project(store: stores.Store) -> None:
     note(store, "recent-status", days=30, body="Builds on [[old-linked]].")
     note(store, "old-feedback", kind="feedback", days=400)
     note(store, "old-standing", days=100, description="Owner ruling on the cache")
-    note(
-        store,
-        "labelled-ref",
-        kind="reference",
-        description="SUPERSEDED by the new flow",
-    )
-    note(
-        store,
-        "labelled-heading",
-        kind="feedback",
-        body="# OBSOLETE: the first approach",
-    )
-    note(store, "old-linked", days=100, body="Then see [the chain](old-chain.md).")
-    note(store, "old-chain", days=100)
-    note(store, "old-pair-a", days=100, body="With [[old-pair-b]].")
-    note(store, "old-pair-b", days=100, body="With [a](old-pair-a.md).")
+    said = "SUPERSEDED by the new flow"
+    note(store, "labelled-ref", kind="reference", description=said)
+    first = "# OBSOLETE: the first approach"
+    note(store, "labelled-heading", kind="feedback", body=first)
+    note(store, "old-linked", days=100)
     many = "\n".join(f"- [[topic-{n}]]" for n in range(10))
-    note(
-        store,
-        "plans",
-        days=100,
-        body=f"- [[old-status]] — first cut\n- [[old-status]] and [[newest]]\n{many}",
-    )
+    note(store, "plans", days=100, body=f"- [[old-status]]\n{many}")
     (store.folder / "api-token-notes.md").write_text("never opened\n")
     os.utime(store.folder / "api-token-notes.md", (T0 - 900 * DAY, T0 - 900 * DAY))
     (store.folder / "MEMORY.md").write_text(
         "- [Old status](old-status.md) — where it stood\n"
         "- [Newest](newest.md) — today\n"
-        "- [Pair](old-pair-a.md) with [Old status](old-status.md)\n"
+        "- see [[old-linked]] and [it](./labelled-ref.md)\n"
     )
 
 
-def test_what_moves_and_what_stays(
+def test_what_retires_and_what_stays(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
     a_project(store)
+    before = snapshot(store)
     plan, statements = planned(config, store)
-    assert [(move.rel, move.rule) for move in plan.moves] == [
-        ("old-pair-a.md", "status"),
-        ("old-pair-b.md", "status"),
+    chosen = [
+        ("old-linked.md", "status"),
         ("old-status.md", "status"),
         ("labelled-heading.md", "labelled"),
         ("labelled-ref.md", "labelled"),
     ]
-    # old-linked is linked from a live note, and old-chain from old-linked, which stays. The list and the
-    # index link to old-status and keep nothing.
-    assert plan.kept == {"standing_words": 1, "linked": 2, "list": 1}
-    assert plan.lists == ("plans.md",) and plan.notes == 12
-    assert statements == 2
+    assert [(note.rel, note.why) for note in plan.chosen] == chosen
+    assert plan.kept == {"standing_words": 1, "list": 1} and plan.notes == 9
+    assert statements == 1
+    carried_out(config, store, "run-1")
+    # A link to a retired note still leads to it. No note and no line anywhere was changed for it.
+    assert snapshot(store) == before
+    assert retire.pointing(store, [rel for rel, _ in chosen]) == (1, 3)
+    # What is retired is not chosen again, and is not what the others are measured against.
+    plan, _ = planned(config, store)
+    assert plan.chosen == () and plan.notes == 5
 
 
 def test_an_idle_project_keeps_its_latest_state(
@@ -147,684 +138,157 @@ def test_an_idle_project_keeps_its_latest_state(
 ) -> None:
     for name in ("first", "second", "third"):
         note(store, name, days=500)
-    assert planned(config, store)[0].moves == ()
+    assert planned(config, store)[0].chosen == ()
     # Once the project moves on, what it left behind is old.
     note(store, "today")
-    assert len(planned(config, store)[0].moves) == 3
-    assert len(planned(config, store, days=600)[0].moves) == 0
+    assert len(planned(config, store)[0].chosen) == 3
+    assert len(planned(config, store, days=600)[0].chosen) == 0
 
 
-def test_the_plan_costs_the_same_statements_for_one_note_and_for_a_thousand(
+def test_the_plan_costs_one_statement_for_one_note_and_for_a_thousand(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
     counts: list[tuple[int, int]] = []
     for size in (1, 1000):
         folder = tmp_path / f"memory-{size}"
         folder.mkdir()
-        store = stores.Store("project", folder, True, rules=RULES)
-        for n in range(size):
-            note(store, f"status-{n}", days=100, body=f"[[status-{(n + 1) % size}]]")
-        note(store, "today")
-        plan, statements = planned(config, store)
-        counts.append((statements, len(plan.moves)))
-    # At one note it links to itself, which keeps nothing; at a thousand they link in a ring and all go.
-    assert counts == [(2, 1), (2, 1000)]
-
-
-def test_the_plan_does_not_look_at_every_chosen_note_for_every_note() -> None:
-    """Eight times the notes must cost about eight times the work, not sixty-four. Compared as a ratio of the
-    best of three, so that a busy machine does not decide the result."""
-
-    def best(size: int) -> float:
-        day = 86_400 * 10**9
-        made = [
-            retire.Row(
-                n,
-                f"s-{n}.md",
-                "project",
-                f"s-{n}",
-                "",
-                "",
-                T0 * 10**9 - 100 * day,
-                9,
-                1,
-            )
-            for n in range(size)
-        ]
-        made.append(
-            retire.Row(size, "today.md", "project", "today", "", "", T0 * 10**9, 9, 0)
-        )
-        ring = [(n, f"s-{(n + 1) % size}") for n in range(size)]
-        took: list[float] = []
-        for _ in range(3):
-            started = time.perf_counter()
-            assert len(retire.choose(made, ring, days=60).moves) == size
-            took.append(time.perf_counter() - started)
-        return min(took)
-
-    assert best(16_000) < 30 * best(2_000)
-
-
-def test_undo_syncs_its_record_once_for_a_store_however_many_notes_it_puts_back(
-    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    synced: list[int] = []
-    real = archive.Run.record_all
-
-    def counted(self: archive.Run, rows: Any) -> None:
-        synced.append(len(rows))
-        real(self, rows)
-
-    calls: list[list[int]] = []
-    for size in (1, 60):
-        folder = tmp_path / f"memory-{size}"
-        folder.mkdir()
-        store = stores.Store("project", folder, True, rules=RULES)
-        note(store, "today")
+        store = stores.Store("project", folder, True)
         for n in range(size):
             note(store, f"status-{n}", days=100)
-        plan, _ = planned(config, store)
-        run = run_for(config)
-        retire.apply(config, store, plan, run, limit=LIMIT)
-        monkeypatch.setattr(archive.Run, "record_all", counted)
-        synced.clear()
-        done = retire.undo(config, run, [store], limit=LIMIT, apply=True)
-        monkeypatch.setattr(archive.Run, "record_all", real)
-        assert len(done.restored) == size
-        calls.append(list(synced))
-    assert calls == [[1], [60]]
+        note(store, "today")
+        plan, statements = planned(config, store)
+        counts.append((statements, len(plan.chosen)))
+    assert counts == [(1, 1), (1, 1000)]
 
 
-def test_an_undo_that_stops_half_way_has_recorded_what_it_put_back_and_can_be_finished(
-    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    a_project(store)
-    before = snapshot(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    retire.apply(config, store, plan, run, limit=LIMIT)
-    real = archive.put_back
-    calls: list[Path] = []
-
-    def fails_on_the_third(source: Path, target: Path) -> bool:
-        calls.append(target)
-        if len(calls) == 3:
-            raise OSError("the disk went away")
-        return real(source, target)
-
-    monkeypatch.setattr(archive, "put_back", fails_on_the_third)
-    with pytest.raises(OSError):
-        retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    monkeypatch.setattr(archive, "put_back", real)
-    assert [row["op"] for row in rows(run)[8:]] == ["unedit"] * 2 + ["restore"] * 2
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert len(done.restored) == 3 and done.left == [] and done.already == 4
-    assert snapshot(store) == before
-
-
-def run_for(config: paths.HarnessPaths) -> archive.Run:
-    return archive.Run.create(config, tool="harness memory retire", days=60)
-
-
-def test_a_run_moves_the_notes_and_brings_the_index_and_the_lists_up_to_date(
+def test_what_keeps_a_note_is_read_from_the_whole_note(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
-    a_project(store)
-    before = snapshot(store)
+    """Also from a line that is never shown because it looks like a credential."""
+    note(store, "newest")
+    rule = "Owner rule never deploy if the token is expired"
+    note(store, "deploy-rule", days=100, description=rule)
+    links = " ".join(f"[[t{n}]]" for n in range(10))
+    note(store, "sign-in-list", days=100, body=f"The token is expired: {links}")
+    note(store, "over", description="OBSOLETE: the password is standing")
     plan, _ = planned(config, store)
-    run = run_for(config)
-    outcome = retire.apply(config, store, plan, run, limit=LIMIT)
-    moved = [rel for rel, _ in outcome.moved]
-    assert moved == [move.rel for move in plan.moves] and outcome.skipped == []
-    for rel, kept in outcome.moved:
-        assert not (store.folder / rel).exists()
-        assert (kept.read_bytes(), kept.stat().st_mtime_ns) == before[rel]
-        assert kept == run.folder / store.id / "notes" / rel
-    assert (store.folder / "MEMORY.md").read_text() == (
-        "- [Newest](newest.md) — today\n" + links.POINTER + "\n"
-    )
-    plans = (store.folder / "plans.md").read_text()
-    assert (
-        "- old-status (archived) and [[newest]]\n" in plans and "first cut" not in plans
-    )
-    assert (store.folder / "plans.md").stat().st_mtime_ns == before["plans.md"][1]
-    assert outcome.edited.files == ["MEMORY.md", "plans.md"]
-    assert (outcome.edited.lines_dropped, outcome.edited.links_rewritten) == (3, 1)
-    manifest = rows(run)
-    assert manifest[0] == {
-        "op": "format",
-        "version": archive.FORMAT,
-        "tool": "harness memory retire",
-        "days": 60,
-    }
-    assert [row["op"] for row in manifest[1:]] == ["move"] * 5 + ["edit"] * 2
-    first = manifest[1]
-    assert first == {
-        "op": "move",
-        "from": str(store.folder / "old-pair-a.md"),
-        "to": str(run.folder / store.id / "notes" / "old-pair-a.md"),
-        "sha256": hashlib.sha256(before["old-pair-a.md"][0]).hexdigest(),
-        "size": len(before["old-pair-a.md"][0]),
-        "rule": "status",
-    }
-    # Nothing else was touched, and the credential-named file is where it was.
-    assert (store.folder / "api-token-notes.md").read_text() == "never opened\n"
-    # A second run finds nothing more to do.
-    again, _ = planned(config, store)
-    assert again.moves == ()
+    assert plan.kept == {"standing_words": 1, "list": 1}
+    assert [(note.rel, note.why) for note in plan.chosen] == [("over.md", "labelled")]
+    with index.Index(config, store) as cache:
+        cache.look()
+        for word in ("expired", "deploy"):
+            hits = cache.search(index.Question((word,))).hits
+            assert all("expired" not in hit.description for hit in hits)
+        assert not cache.search(index.Question(("expired",))).hits
 
 
-def test_a_list_that_lost_most_of_its_lines_is_an_ordinary_note_from_then_on(
+def test_undo_takes_back_only_what_still_counts(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
+    for name in ("a", "b", "c", "d"):
+        note(store, name, days=100)
     note(store, "today")
-    for n in range(6):
-        note(store, f"old-{n}", days=100)
-    body = "\n".join(f"- [[old-{n}]]" for n in range(6)) + "".join(
-        f"\n- [[kept-{n}]]" for n in range(4)
-    )
-    note(store, "plans", days=100, body=body)
-    plan, _ = planned(config, store)
-    assert plan.lists == ("plans.md",) and len(plan.moves) == 6
-    retire.apply(config, store, plan, run_for(config), limit=LIMIT)
-    assert (store.folder / "plans.md").read_text().count("[[") == 4
-    # Four links left: it is no longer a list, so the next run judges it as the old status note it is.
-    after, _ = planned(config, store)
-    assert after.lists == () and [move.rel for move in after.moves] == ["plans.md"]
-
-
-def test_a_name_that_a_note_which_stays_also_answers_to_is_not_reworded(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    note(store, "today")
-    # Two notes call themselves "rollout": the old one in a subfolder leaves, the current one stays.
-    note(store, "2025/rollout", days=100)
-    note(store, "rollout", kind="reference")
-    note(store, "old-alone", days=100)
-    (store.folder / "MEMORY.md").write_text(
-        "- [[rollout]] — the plan\n- [Old](2025/rollout.md)\n- [[old-alone]]\n- [Now](rollout.md)\n"
-    )
-    plan, _ = planned(config, store)
-    assert [move.rel for move in plan.moves] == ["2025/rollout.md", "old-alone.md"]
-    retire.apply(config, store, plan, run_for(config), limit=LIMIT)
-    assert (store.folder / "MEMORY.md").read_text() == (
-        "- [[rollout]] — the plan\n- [Now](rollout.md)\n" + links.POINTER + "\n"
-    )
-
-
-def test_every_intent_is_on_disk_before_the_first_note_moves(
-    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    a_project(store)
+    assert carried_out(config, store, "run-1") == ["a.md", "b.md", "c.md", "d.md"]
+    note(store, "b", days=100, body="saved again")
+    (store.folder / "c.md").unlink()
+    # Taken back and retired again: the first run has no hold on it any more.
+    with record.writing(config, store) as writer:
+        d = retire.one(store, "d")
+        writer.add([record.Row("undone", "run-1", d.rel, d.sha)])
+        retire.apply(writer, "run-2", [d])
     before = snapshot(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-
-    def power_cut(self: archive.Run, source: Path, target: Path) -> tuple[str, int]:
-        raise RuntimeError("stopped before the first move")
-
-    monkeypatch.setattr(archive.Run, "take", power_cut)
-    with pytest.raises(RuntimeError):
-        retire.apply(config, store, plan, run, limit=LIMIT)
-    assert [row["op"] for row in rows(run)] == ["format"] + ["move"] * 5
+    for apply in (False, True):
+        done = undone(config, store, "run-1", apply=apply)
+        assert (done.back, done.changed) == (["a.md"], ["b.md", "c.md"])
+        assert (done.left, done.already) == ([("d.md", "run-2")], 0)
     assert snapshot(store) == before
+    assert [rel for rel, _ in record.load(config, store).retired] == ["d.md"]
+    again = undone(config, store, "run-1")
+    assert again.already == 3 and not again.back and again.left == [("d.md", "run-2")]
+    first, second = retire.runs(record.load(config, store))
+    assert (first.name, first.why, first.undone) == ("run-1", {"status": 4}, 3)
+    assert (second.name, second.why, second.undone) == ("run-2", {"named": 1}, 0)
 
 
-def test_a_note_saved_or_removed_while_the_run_was_looking_is_not_moved(
-    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    a_project(store)
-    plan, _ = planned(config, store)
-    # After the plan: one note is saved again, one is removed.
-    (store.folder / "old-pair-a.md").write_text("saved again after the plan was made\n")
-    (store.folder / "old-pair-b.md").unlink()
-    # After the run has hashed it and before it moves it: another one is saved again.
-    late = store.folder / "old-status.md"
-    real = archive.digest
-
-    def another_session_saves(path: Path) -> tuple[str, int, os.stat_result]:
-        seen = real(path)
-        if path == late:
-            fresh = path.with_name("being-saved")
-            fresh.write_text("saved in that moment\n")
-            os.replace(fresh, path)
-        return seen
-
-    monkeypatch.setattr(archive, "digest", another_session_saves)
-    run = run_for(config)
-    outcome = retire.apply(config, store, plan, run, limit=LIMIT)
-    monkeypatch.setattr(archive, "digest", real)
-    assert sorted(outcome.skipped) == [
-        ("old-pair-a.md", "changed"),
-        ("old-pair-b.md", "gone"),
-        ("old-status.md", "changed"),
-    ]
-    assert [rel for rel, _ in outcome.moved] == [
-        "labelled-heading.md",
-        "labelled-ref.md",
-    ]
-    assert late.read_text() == "saved in that moment\n"
-    assert (store.folder / "old-pair-a.md").read_text().startswith("saved again")
-    manifest = rows(run)
-    assert [row["op"] for row in manifest[1:5]] == ["move", "move", "move", "restore"]
-    restore = manifest[4]
-    assert (restore["note"], restore["reason"]) == (str(late), "changed")
-    assert not Path(restore["archived"]).exists()
-    # The index still names old-status, which stayed, and lost nothing it should keep.
-    index_text = (store.folder / "MEMORY.md").read_text()
-    assert "[Old status](old-status.md) — where it stood" in index_text
-
-
-def known(config: paths.HarnessPaths, store: stores.Store) -> list[stores.Store]:
-    return [store, stores.machine_store(config)]
-
-
-def test_undo_puts_a_run_back_byte_for_byte_and_a_second_undo_changes_nothing(
+def test_undoing_a_replacement_leaves_the_new_note_beside_the_old_one(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
-    a_project(store)
-    before = snapshot(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    retire.apply(config, store, plan, run, limit=LIMIT)
-    after = snapshot(store)
-    assert after != before
-    # Without `apply`, it says what it would do and does nothing.
-    would = retire.undo(config, run, known(config, store), limit=LIMIT, apply=False)
-    assert len(would.restored) == 5 and len(would.unedited) == 2 and would.left == []
-    assert snapshot(store) == after and len(rows(run)) == 8
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert sorted(done.restored) == sorted(
-        str(store.folder / m.rel) for m in plan.moves
-    )
-    assert sorted(done.unedited) == [
-        str(store.folder / "MEMORY.md"),
-        str(store.folder / "plans.md"),
-    ]
-    assert done.left == [] and done.set_aside == []
-    assert snapshot(store) == before
-    # What the run had written is kept too, and the manifest says what was put back.
-    assert [row["op"] for row in rows(run)[8:]] == ["unedit"] * 2 + ["restore"] * 5
-    assert sorted(p.name for p in (run.folder / store.id / "undone").iterdir()) == [
-        "MEMORY.md",
-        "plans.md",
-    ]
-    again = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert (again.restored, again.unedited, again.left) == ([], [], [])
-    assert again.already == 7 and snapshot(store) == before
-    # What was put back is the owner's again: edited afterwards, it is not a step left undone.
-    (store.folder / "MEMORY.md").write_text("rewritten by hand after the undo\n")
-    (store.folder / "old-status.md").write_text("rewritten by hand after the undo\n")
-    later = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert (later.restored, later.unedited, later.left, later.already) == (
-        [],
-        [],
-        [],
-        7,
-    )
-    assert (store.folder / "old-status.md").read_text().startswith("rewritten by hand")
-
-
-def test_undo_leaves_and_names_what_is_no_longer_as_the_run_left_it(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    a_project(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    outcome = retire.apply(config, store, plan, run, limit=LIMIT)
-    kept = dict(outcome.moved)
-    # Since the run: a new note took one name, one archived copy was altered, one was lost, and the index
-    # was edited by hand.
-    (store.folder / "old-pair-a.md").write_text("a new note under the old name\n")
-    kept["old-pair-b.md"].write_text("not what was archived\n")
-    kept["labelled-ref.md"].unlink()
-    index_file = store.folder / "MEMORY.md"
-    index_file.write_text(index_file.read_text() + "- a line added by hand\n")
-    edited = index_file.read_text()
-    # A dry run names the same things, and changes none of them.
-    as_left = snapshot(store)
-    would = retire.undo(config, run, known(config, store), limit=LIMIT, apply=False)
-    assert snapshot(store) == as_left
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert sorted(would.left) == sorted(done.left) and would.restored == done.restored
-    assert sorted(done.left) == [
-        (str(index_file), "changed"),
-        (str(store.folder / "labelled-ref.md"), "archived_copy_missing"),
-        (str(store.folder / "old-pair-a.md"), "occupied"),
-        (str(store.folder / "old-pair-b.md"), "archived_copy_changed"),
-    ]
-    assert sorted(done.restored) == [
-        str(store.folder / "labelled-heading.md"),
-        str(store.folder / "old-status.md"),
-    ]
-    assert done.unedited == [str(store.folder / "plans.md")]
-    assert index_file.read_text() == edited
-    assert (
-        store.folder / "old-pair-a.md"
-    ).read_text() == "a new note under the old name\n"
-    assert kept["old-pair-a.md"].exists() and kept["old-pair-b.md"].exists()
+    note(store, "old")
+    new = note(store, "new")
+    old = retire.one(store, "old")
+    with record.writing(config, store) as writer:
+        sha = folders.sha256(new.read_bytes())
+        row = record.Row(
+            "retired", "run-1", old.rel, old.sha, record.REPLACED, "new.md", sha
+        )
+        writer.add([row])
+        writer.close("run-1", "settled")
+    done = undone(config, store, "run-1")
+    assert (done.back, done.beside) == (["old.md"], ["new.md"])
+    assert not record.load(config, store).retired
 
 
 @pytest.mark.parametrize(
-    "bad",
+    "given", ["topic/deep.md", "topic/deep", "./topic/deep.md", "full"]
+)
+def test_a_note_is_named_by_its_path_or_its_file_name(
+    store: stores.Store, given: str
+) -> None:
+    path = note(store, "topic/deep")
+    rel, file = retire.inside(store, str(path) if given == "full" else given)
+    assert rel == "topic/deep.md" and file.data == path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("given", "reason"),
     [
-        {"op": "shred", "from": "x"},
-        {"op": "move", "from": "x"},
-        {"op": "move", "from": "x", "to": "/etc/hostname", "sha256": "0" * 64},
-        "not json at all",
+        ("../outside", "outside_store"),
+        ("topic/../../outside", "outside_store"),
+        ("/etc/hosts", "outside_store"),
+        ("nothing-here", "no_such_note"),
+        ("linked", "no_such_note"),
+        ("elsewhere/deep", "no_such_note"),
+        ("folder", "no_such_note"),
+        ("MEMORY", "not_a_plain_note"),
+        ("topic/MEMORY.md", "not_a_plain_note"),
+        ("api-token-notes", "not_a_plain_note"),
+        (".hidden/deep", "not_a_plain_note"),
+        (".harness/kept/x", "not_a_plain_note"),
     ],
 )
-def test_a_manifest_this_build_cannot_vouch_for_is_refused_before_anything_changes(
-    config: paths.HarnessPaths, store: stores.Store, bad: object
+def test_what_is_not_a_plain_note_in_the_store_is_not_found(
+    store: stores.Store, tmp_path: Path, given: str, reason: str
 ) -> None:
-    a_project(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    retire.apply(config, store, plan, run, limit=LIMIT)
-    after = snapshot(store)
-    line = bad if isinstance(bad, str) else json.dumps(bad)
-    with open(run.folder / archive.MANIFEST, "a") as handle:
-        handle.write(line + "\n")
+    outside = store.folder.parent / "outside.md"
+    outside.write_text("text\n")
+    note(store, "topic/deep")
+    (store.folder / "MEMORY.md").write_text("- index\n")
+    (store.folder / "api-token-notes.md").write_text("never opened\n")
+    (store.folder / "linked.md").symlink_to(outside)
+    (store.folder / "folder.md").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "deep.md").write_text("text\n")
+    (store.folder / "elsewhere").symlink_to(tmp_path / "elsewhere")
+    (store.folder / ".hidden").mkdir()
+    (store.folder / ".hidden" / "deep.md").write_text("text\n")
     with pytest.raises(HarnessError) as caught:
-        retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert caught.value.code == "memory_manifest_invalid"
-    assert snapshot(store) == after
+        retire.inside(store, given)
+    assert caught.value.code == "memory_note_not_found"
+    assert caught.value.detail["reason"] == reason
 
 
-def test_a_last_row_cut_short_by_a_crash_is_not_a_row(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    a_project(store)
-    before = snapshot(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    retire.apply(config, store, plan, run, limit=LIMIT)
-    with open(run.folder / archive.MANIFEST, "a") as handle:
-        handle.write('{"op": "edit", "file": "/somewhere/half-writ')
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert done.left == [] and snapshot(store) == before
-
-
-def test_the_first_run_made_before_this_command_existed_is_undone_too(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    """Its layout and rows as the one-off script wrote them, then the rows a later repair appended."""
-    for name in ("kept", "moved-one", "moved-two"):
-        note(store, name, days=100)
-    pristine = "- [One](moved-one.md)\n- [Two](moved-two.md)\n- [Kept](kept.md)\n"
-    first_edit = "- [Kept](kept.md)\n- Archived notes (2 old status notes): elsewhere\n"
-    repaired = first_edit + "- [One](moved-one.md)\n"
-    index_file = store.folder / "MEMORY.md"
-    index_file.write_text(repaired)
-    before = snapshot(store)
-    run = archive.Run(
-        config.ensure_state_dir(archive.root(config)) / "run-20261221T051614"
-    )
-    project = run.folder / "-Users-someone-project"
-    (project / "notes").mkdir(parents=True)
-    (project / "edited-originals").mkdir()
-    repair = run.folder / "repair-20261221T055940" / "edited-originals"
-    repair.mkdir(parents=True)
-    (project / "edited-originals" / "MEMORY.md").write_text(pristine)
-    (repair / "MEMORY.md").write_text(first_edit)
-
-    def sha(text: str) -> str:
-        return hashlib.sha256(text.encode()).hexdigest()
-
-    manifest: list[dict[str, Any]] = []
-    for name in ("moved-one", "moved-two"):
-        source = store.folder / f"{name}.md"
-        manifest.append(
-            {
-                "op": "move",
-                "from": str(source),
-                "to": str(project / "notes" / f"{name}.md"),
-                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-                "rule": "status",
-            }
-        )
-    os.rename(store.folder / "moved-two.md", project / "notes" / "moved-two.md")
-    manifest.append(
-        {
-            "op": "edit",
-            "file": str(index_file),
-            "original": str(project / "edited-originals" / "MEMORY.md"),
-            "written_sha256": sha(first_edit),
-            "mtime": 1_766_000_000.5,
-        }
-    )
-    # The repair: moved-one went back to its folder, and its line was put back in the index.
-    manifest.append(
-        {
-            "op": "restore",
-            "note": str(store.folder / "moved-one.md"),
-            "archived": str(project / "notes" / "moved-one.md"),
-            "sha256": manifest[0]["sha256"],
-            "size": 1,
-            "round": 1,
-            "repair": "repair-20261221T055940",
-        }
-    )
-    manifest.append(
-        {
-            "op": "edit",
-            "file": str(index_file),
-            "original": str(repair / "MEMORY.md"),
-            "written_sha256": sha(repaired),
-            "mtime": 1_766_000_100.0,
-            "repair": "repair-20261221T055940",
-        }
-    )
-    (run.folder / archive.MANIFEST).write_text(
-        "".join(json.dumps(row) + "\n" for row in manifest)
-    )
-    # A dry run only looks: it leaves nothing behind, not even a state folder for the store. The index was
-    # edited twice by the run, and both steps are seen as they would go.
-    as_left = snapshot(store)
-    would = retire.undo(config, run, known(config, store), limit=LIMIT, apply=False)
-    assert would.restored == [str(store.folder / "moved-two.md")] and would.left == []
-    assert would.unedited == [str(index_file), str(index_file)]
-    assert not (config.memory_dir / "stores").exists()
-    assert len(rows(run)) == len(manifest) and snapshot(store) == as_left
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert done.left == [] and done.restored == [str(store.folder / "moved-two.md")]
-    assert done.unedited == [str(index_file), str(index_file)]
-    assert index_file.read_text() == pristine
-    assert (store.folder / "moved-two.md").stat().st_mtime_ns == (
-        T0 - 100 * DAY
-    ) * 10**9
-    assert snapshot(store)["moved-one.md"] == before["moved-one.md"]
-    assert sorted(p.name for p in store.folder.iterdir()) == [
-        "MEMORY.md",
-        "kept.md",
-        "moved-one.md",
-        "moved-two.md",
-    ]
-
-
-def test_a_note_whose_folder_is_not_a_store_any_more_is_left_and_named(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    a_project(store)
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    retire.apply(config, store, plan, run, limit=LIMIT)
-    after = snapshot(store)
-    done = retire.undo(
-        config, run, [stores.machine_store(config)], limit=LIMIT, apply=True
-    )
-    assert done.restored == [] and {why for _, why in done.left} == {"store_gone"}
-    assert len(done.left) == 7 and snapshot(store) == after
-
-
-def test_undoing_a_replacement_brings_the_old_note_back_and_keeps_the_new_one(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    def draft(name: str, description: str) -> write.Draft:
-        return write.Draft(name, description, "feedback", "Body.\n")
-
-    old = write.add(config, store, draft("cache-rule", "First ruling"), RULES).path
-    first = old.read_bytes()
-    # Under the same name: the two change places again, and the newer one is kept in the run.
-    same = write.add(
-        config,
-        store,
-        draft("cache-rule", "Second ruling"),
-        RULES,
-        replaces="cache-rule",
-    )
-    second = old.read_bytes()
-    assert same.archived is not None
-    run = archive.Run(same.archived.parents[2])
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert done.restored == [str(old)] and done.left == []
-    assert old.read_bytes() == first
-    ((note_path, kept),) = done.set_aside
-    assert note_path == str(old) and Path(kept).read_bytes() == second
-    assert not same.archived.exists()
-    assert sorted(p.name for p in store.folder.iterdir()) == ["cache-rule.md"]
-    # Under another name: the old note comes back, the new one stays and is named.
-    other = write.add(
-        config,
-        store,
-        draft("cache-location", "Third ruling"),
-        RULES,
-        replaces="cache-rule",
-    )
-    assert other.archived is not None
-    run = archive.Run(other.archived.parents[2])
-    done = retire.undo(config, run, known(config, store), limit=LIMIT, apply=True)
-    assert done.restored == [str(old)] and done.replacements == [str(other.path)]
-    assert old.read_bytes() == first and other.path.is_file()
-
-
-def test_the_archive_cache_holds_this_stores_archived_notes_and_nothing_else(
-    config: paths.HarnessPaths, store: stores.Store, tmp_path: Path
-) -> None:
-    # A store that is one of Claude's project folders, as the first run knew it: by the folder's name.
-    claude = tmp_path / "home" / ".claude" / "projects" / "-work-app" / "memory"
-    claude.mkdir(parents=True)
-    first = stores.Store("project", claude, True, rules=RULES)
-    legacy = archive.root(config) / "run-20261221T051614" / "-work-app"
-    (legacy / "notes" / "topic").mkdir(parents=True)
-    (legacy / "notes" / "topic" / "bettong.md").write_text(
-        "About the bettong rollout.\n"
-    )
-    (legacy / "edited-originals").mkdir()
-    (legacy / "edited-originals" / "MEMORY.md").write_text(
-        "- [bilby index line](x.md)\n"
-    )
-    (legacy.parent / "-other-app" / "notes").mkdir(parents=True)
-    (legacy.parent / "-other-app" / "notes" / "quoll.md").write_text(
-        "About the quoll.\n"
-    )
-    # A run of this command: this store and another one in it, and a stray file beside `notes`.
-    note(store, "today")
-    note(store, "numbat-plan", days=100, body="The numbat plan.")
-    plan, _ = planned(config, store)
-    run = run_for(config)
-    retire.apply(config, store, plan, run, limit=LIMIT)
-    note(first, "today")
-    note(first, "dunnart-plan", days=100, body="The dunnart plan.")
-    plan, _ = planned(config, first)
-    retire.apply(config, first, plan, run, limit=LIMIT)
-    (run.folder / first.id / "stray.md").write_text("A potoroo that is not a note.\n")
-
-    def found(which: stores.Store, word: str) -> list[tuple[str, Path]]:
-        with retire.archive_cache(config, which, max_note_bytes=LIMIT) as cache:
-            cache.refresh(refresh_seconds=0, force=True)
-            return [
-                retire.archived_from(which, hit.rel)
-                for hit in cache.search(words=[word]).hits
-            ]
-
-    assert found(first, "dunnart") == [(run.name, claude / "dunnart-plan.md")]
-    assert found(first, "bettong") == [
-        ("run-20261221T051614", claude / "topic" / "bettong.md")
-    ]
-    for word in ("numbat", "quoll", "bilby", "potoroo"):
-        assert found(first, word) == [], word
-    assert found(store, "numbat") == [(run.name, store.folder / "numbat-plan.md")]
-    for word in ("dunnart", "bettong", "quoll"):
-        assert found(store, word) == [], word
-
-
-def test_a_run_holds_only_what_is_inside_it_with_no_link_on_the_way(
+def test_a_note_over_the_size_limit_retires_and_is_current_after_any_edit(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
-    run = run_for(config)
-    assert run.holds(run.folder / "any-store" / "notes" / "deep" / "note.md")
-    assert not run.holds(run.folder) and not run.holds(Path("/etc/hostname"))
-    assert not run.holds(run.folder.parent / "run-another" / "note.md")
-    assert not run.holds(run.folder / ".." / ".." / "elsewhere.md")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "note.md").write_text("text\n")
-    (run.folder / "door").symlink_to(outside)
-    assert not run.holds(run.folder / "door" / "note.md")
-    # A link that stays inside the run is still a link on the way.
-    (run.folder / "real").mkdir()
-    (run.folder / "inner").symlink_to(run.folder / "real")
-    assert run.holds(run.folder / "real" / "note.md")
-    assert not run.holds(run.folder / "inner" / "note.md")
-    # Reached through a link (a home that is one), a run is still itself.
-    (tmp_path / "alias").symlink_to(run.folder.parent)
-    through = archive.Run(tmp_path / "alias" / run.name)
-    assert through.holds(through.folder / "store" / "notes" / "note.md")
-    assert not through.holds(through.folder / "door" / "note.md")
-    with pytest.raises(HarnessError) as caught:
-        archive.Run.named(config, "run-that-is-not-there")
-    assert caught.value.code == "memory_run_not_found"
-    assert archive.Run.named(config, run.name).folder == run.folder
-    assert archive.Run.named(config, str(run.folder)).folder == run.folder
-    for given in (str(tmp_path / "outside"), "../outside", str(outside / run.name)):
-        with pytest.raises(HarnessError):
-            archive.Run.named(config, given)
-
-
-def test_a_file_goes_back_only_to_a_name_that_is_free(tmp_path: Path) -> None:
-    source, target = tmp_path / "kept.md", tmp_path / "note.md"
-    source.write_text("the archived text\n")
-    os.chmod(source, 0o640)
-    os.utime(source, (1_700_000_000, 1_700_000_000))
-    target.write_text("someone's new note\n")
-    assert archive.put_back(source, target) is False
-    assert source.read_text() == "the archived text\n"
-    assert target.read_text() == "someone's new note\n"
-    target.unlink()
-    assert archive.put_back(source, target) is True and not source.exists()
-    assert target.read_text() == "the archived text\n"
-    assert (target.stat().st_mtime, target.stat().st_mode & 0o777) == (
-        1_700_000_000,
-        0o640,
-    )
-
-
-def test_a_run_is_summed_up_without_the_steps_it_gave_up() -> None:
-    rows: list[dict[str, Any]] = [
-        {"op": "format", "version": 2},
-        {"op": "move", "from": "/s/a.md", "to": "/r/a.md", "sha256": "1"},
-        {"op": "move", "from": "/s/b.md", "to": "/r/b.md", "sha256": "2"},
-        {"op": "abandoned", "to": "/r/b.md"},
-        {
-            "op": "edit",
-            "file": "/s/MEMORY.md",
-            "original": "/r/o/MEMORY.md",
-            "written_sha256": "3",
-        },
-        {
-            "op": "edit",
-            "file": "/s/list.md",
-            "original": "/r/o/list.md",
-            "written_sha256": "4",
-        },
-        {"op": "abandoned", "to": "/r/o/list.md"},
-        {"op": "restore", "note": "/s/a.md", "archived": "/r/a.md"},
-        {"op": "unedit", "file": "/s/MEMORY.md", "written_sha256": "3"},
-    ]
-    assert archive.summary(rows) == {
-        "moved": 1,
-        "put_back": 1,
-        "files_edited": 1,
-        "edits_taken_back": 1,
-    }
+    """Of such a note only the first bytes are read, so its size counts too."""
+    folder = tmp_path / "memory"
+    folder.mkdir()
+    rules = policy.MemoryPolicy(max_note_bytes=1024)
+    store = stores.Store("project", folder, True, rules=rules)
+    note(store, "today")
+    path = note(store, "huge", days=100, body="x" * 200_000)
+    assert carried_out(config, store, "run-1") == ["huge.md"]
+    assert planned(config, store)[0].notes == 1
+    with open(path, "a") as handle:
+        handle.write("one more line\n")
+    assert planned(config, store)[0].notes == 2

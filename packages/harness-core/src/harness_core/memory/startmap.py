@@ -5,37 +5,40 @@ to be useful, so it grows until it is cut off, and someone has to keep it. The m
 how many notes there are, and names as many notes as fit in the workspace's byte budget (`[memory] map_bytes`):
 notes about the person first, then the lists that lead to the most notes, then the newest standing notes.
 
-It is written only where the workspace opted in (``generated_map = true``), only when its text differs from what
-is there, and never over anything a person or a session wrote without keeping that first. Claude Code tells its
-sessions to add a line to ``MEMORY.md``, so a map gets edited too. Both are copied, named by their content, into
-``map-history/`` in the store's state folder: an index that was kept by hand as ``<sha256>.md``, an edited map as
-``<sha256>.map.md``. ``restore`` puts the latest hand-kept one back, and never an edited map.
+It is written only where the workspace opted in (``generated_map = true``) and only when its text differs from what is
+there. `follow` brings it up to date after a command, and only while it is exactly as it was generated. Claude Code tells
+its sessions to add a line to ``MEMORY.md``, so a map gets edited too: it is then left alone, and that is said. `write`
+is for whoever asks for the map: it takes the place of any file.
+
+No file is ever deleted, overwritten or copied. The new map is written beside the notes, in the harness's corner of the
+folder, and the two files change places in one step. What stood there is then in that corner, the very file: a program
+that still has it open saves into it, and nothing of that is lost. An index kept by hand is in ``.harness/kept/``, every
+map in ``.harness/maps/``. `restore` puts the text of the latest index kept by hand back.
 """
 
-import hashlib
+import errno
 import os
-import re
+import secrets
 import sqlite3
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
 from harness_core import files, paths
-from harness_core.clock import SYSTEM, Clock
+from harness_core.clock import SYSTEM, Clock, read_ns, utc_stamp
 from harness_core.errors import HarnessError
-from harness_core.memory import archive, index, notes, stores
+from harness_core.memory import folders, index, notes, record, stores
 from harness_core.memory.policy import MemoryPolicy
 
-HISTORY: Final = "map-history"
-EDITED: Final = ".map.md"
-"""How the name of a kept map ends that somebody had edited. A hand-kept index ends in ``.md`` alone."""
-MARK: Final = "<!-- harness-memory-map v1 sha256:"
-"""How a generated map is known: this, the first sixteen characters of the SHA-256 of everything after the first
-line, and `` -->``. A map someone edited no longer matches and is treated as hand-written."""
-_MARK_LINE: Final = re.compile(re.escape(MARK) + r"([0-9a-f]{16}) -->")
+MAPS: Final = f"{folders.AREA}/maps"
 _ENTRY_CHARS: Final = 110
 _KINDS: Final = ("user", "feedback", "project", "reference")
+_MODE: Final = 0o644
+_NO_EXCHANGE: Final = frozenset(
+    {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP}
+)
+
+type Standing = Literal["generated", "edited", "by_hand", "missing", "unreadable"]
 
 
 @dataclass(frozen=True)
@@ -56,28 +59,6 @@ def _line(entry: Entry) -> str:
     )
 
 
-def sealed(body: str) -> str:
-    """``body`` with the first line that marks it as generated."""
-    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
-    return f"{MARK}{digest} -->\n{body}"
-
-
-def is_generated(text: str) -> bool:
-    """Whether ``text`` is a map exactly as this module wrote it."""
-    first, _, body = text.partition("\n")
-    match = _MARK_LINE.fullmatch(first)
-    return bool(match) and hashlib.sha256(body.encode()).hexdigest()[
-        :16
-    ] == match.group(1)
-
-
-def is_edited(text: str) -> bool:
-    """Whether ``text`` began as a map of this module and was changed since: its mark is there, wherever it is now."""
-    return not is_generated(text) and any(
-        _MARK_LINE.fullmatch(line.rstrip("\r")) for line in text.split("\n")
-    )
-
-
 def compose(
     counts: dict[str, int], newest: str, entries: list[Entry], *, budget: int
 ) -> tuple[str, int]:
@@ -92,7 +73,7 @@ def compose(
     head = [
         "# Notes for this project: ask for them",
         "",
-        "This file is generated. Nobody lists notes here by hand, and an edit made here is replaced.",
+        "This file is generated. Record a note instead of a line here: an edited map is no longer kept up to date.",
         "",
         "- Find: `harness memory find WORDS` (also `--path FILE`, `--topic WORDS`, `--archived`).",
         "- Record: `harness memory add --type T --name SLUG --description LINE [--body-file F]`.",
@@ -105,7 +86,7 @@ def compose(
     if entries:
         opening = ["", "## A few to start from", ""]
         closing = "- … and {more:,} more: ask."
-        size = len(sealed("\n".join([*lines, *opening]) + "\n").encode())
+        size = len(notes.sealed("\n".join([*lines, *opening]) + "\n").encode())
         body: list[str] = []
         for entry in entries:
             line = _line(entry)
@@ -120,7 +101,7 @@ def compose(
             lines += [*opening, *body]
             if total > named:
                 lines.append(closing.format(more=total - named))
-    text = sealed("\n".join(lines) + "\n")
+    text = notes.sealed("\n".join(lines) + "\n")
     if len(text.encode()) > budget:
         # Only with counts no folder has: said, never cut short and never written over the budget.
         raise HarnessError(
@@ -149,237 +130,198 @@ def build(cache: index.Index, policy: MemoryPolicy) -> tuple[str, int]:
 @dataclass(frozen=True)
 class Written:
     changed: bool
-    named: int
-    kept: Path | None
-    """Where what somebody had written there is kept: a hand-kept index, or a map with lines added to it."""
-    edited: bool = False
-    """What is kept is such an edited map."""
-
-
-def _history(config: paths.HarnessPaths, store: stores.Store) -> Path:
-    return config.ensure_state_dir(stores.state_dir(config, store) / HISTORY)
-
-
-def _keep(
-    config: paths.HarnessPaths,
-    store: stores.Store,
-    data: bytes,
-    clock: Clock,
-    *,
-    edited: bool,
-) -> Path:
-    """Keep what somebody wrote, named by its content. Kept again, it becomes the latest again."""
-    name = hashlib.sha256(data).hexdigest() + (EDITED if edited else ".md")
-    target = _history(config, store) / name
-    files.atomic_write(target, data, replace=False)
-    stamp = clock.now_ns()
-    os.utime(target, ns=(stamp, stamp))
-    return target
-
-
-def _there(path: Path, limit: int) -> tuple[bytes, int] | None:
-    """The index file as it stands and its mode, or ``None`` where there is none. A link is never read or replaced."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        raise HarnessError("memory_map_unwritable", paths=[path]) from None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            raise HarnessError("memory_map_unwritable", paths=[path])
-        return index.read_upto(fd, limit + 1), stat.S_IMODE(info.st_mode)
-    finally:
-        os.close(fd)
-
-
-type Standing = Literal["generated", "edited", "by_hand", "missing", "unreadable"]
-
-
-def standing(path: Path, policy: MemoryPolicy) -> tuple[Standing, int, int]:
-    """What the index file is now, its size in bytes and its number of lines."""
-    try:
-        there = _there(path, policy.max_note_bytes)
-    except HarnessError:
-        return "unreadable", 0, 0
-    if there is None:
-        return "missing", 0, 0
-    data, _ = there
-    text = data.decode("utf-8", errors="replace")
-    kind: Standing = (
-        "generated"
-        if is_generated(text)
-        else "edited"
-        if is_edited(text)
-        else "by_hand"
-    )
-    return kind, len(data), data.count(b"\n")
-
-
-def write(
-    config: paths.HarnessPaths,
-    store: stores.Store,
-    policy: MemoryPolicy,
-    text: str,
-    named: int,
-    *,
-    clock: Clock = SYSTEM,
-) -> Written:
-    """Put the map at the store's index file. The caller holds the store's lock and has checked the opt-in.
-
-    Nothing is written when the file already holds this text. A file that was not generated is kept first, and
-    the map takes its place in one step, so a save someone made in between is kept too, never overwritten."""
-    stores.usable(store)
-    path = store.folder / notes.INDEX_NAME
-    data = text.encode()
-    there = _there(path, policy.max_note_bytes)
-    if there is None:
-        if not files.atomic_write(path, data, mode=0o644, replace=False):
-            raise HarnessError("memory_map_changed", paths=[path])
-        return Written(True, named, None)
-    current, mode = there
-    if current == data:
-        return Written(False, named, None)
-    was = current.decode("utf-8", errors="replace")
-    edited = is_edited(was)
-    kept = (
-        None
-        if is_generated(was)
-        else _keep(config, store, current, clock, edited=edited)
-    )
-    aside = archive.swap_in(path, data, expect=archive.sha256(current), mode=mode)
-    if aside is None:
-        raise HarnessError("memory_map_changed", paths=[path])
-    # A generated map, or what somebody wrote, which `kept` now holds byte for byte.
-    archive.discard(aside, archive.sha256(current))
-    return Written(True, named, kept, edited)
-
-
-def kept_index(
-    config: paths.HarnessPaths, store: stores.Store, policy: MemoryPolicy
-) -> index.Index | None:
-    """The search cache over the indexes that were kept by hand until a map took their place, or ``None`` where no map
-    did. Such an index can say what no note says. It has a cache of its own, so that it never takes a note's place in
-    an answer, and the credential rule holds for it as for any note."""
-    if not policy.generated_map:
-        return None
-    folder = stores.state_dir(config, store) / HISTORY
-    if not folder.is_dir():
-        return None
-
-    def by_hand(rel: str, is_folder: bool) -> bool:
-        return not is_folder and rel.endswith(".md") and not rel.endswith(EDITED)
-
-    state = config.ensure_state_dir(stores.state_dir(config, store) / "kept-index")
-    return index.Index(
-        folder, state, max_note_bytes=policy.max_note_bytes, wanted=by_hand
-    )
+    named: int = 0
+    kept: Path | None = None
+    """Where the file is that stood there. After a failure: where a version is that somebody saved in that moment."""
+    was: Standing = "generated"
+    """What that file is."""
+    failed: str = ""
+    """Why the map is not up to date, as an error code. What the command itself did stands."""
 
 
 @dataclass(frozen=True)
 class Restored:
     source: Path
     """The kept file whose text is the index file again."""
-    until_ns: int
-    """When the map took its place. Notes recorded since are not in it."""
+    until: str
+    """The day on which the map took its place. Notes recorded since are not in it."""
     kept: Path | None
-    """Where the map that stood there is kept, when somebody had added to it."""
+    """Where the map is that stood there, when somebody had added to it."""
 
 
-def restore(
-    config: paths.HarnessPaths,
-    store: stores.Store,
-    policy: MemoryPolicy,
-    *,
-    clock: Clock = SYSTEM,
-) -> Restored:
-    """Put the latest hand-kept index file back in place of the map. A map that somebody edited is kept first.
-    Refused when the file there now is kept by hand itself: it is the newer one."""
-    stores.usable(store)
-    history = stores.state_dir(config, store) / HISTORY
-    try:
-        with os.scandir(history) as listing:
-            kept = [
-                (entry.stat(follow_symlinks=False).st_mtime_ns, entry.path)
-                for entry in listing
-                if entry.name.endswith(".md")
-                and not entry.name.endswith(EDITED)
-                and entry.is_file(follow_symlinks=False)
-            ]
-    except FileNotFoundError:
-        kept = []
-    if not kept:
-        raise HarnessError("memory_map_no_history")
-    until, name = max(kept)
-    latest = Path(name)
-    data = latest.read_bytes()
-    if archive.sha256(data) != latest.stem:
-        raise HarnessError("memory_map_history_changed", paths=[latest])
+def _there(store: stores.Store) -> tuple[folders.File | None, Standing]:
+    """The index file as it stands. A link, a folder or a file of no sensible size is never read or replaced."""
     path = store.folder / notes.INDEX_NAME
-    with files.exclusive_lock(stores.state_dir(config, store) / stores.LOCK):
-        there = _there(path, policy.max_note_bytes)
-        if there is None:
-            if not files.atomic_write(path, data, mode=0o644, replace=False):
-                raise HarnessError("memory_map_changed", paths=[path])
-            return Restored(latest, until, None)
-        current, mode = there
-        if current == data:
-            return Restored(latest, until, None)
-        was = current.decode("utf-8", errors="replace")
-        added_to = None
-        if is_edited(was):
-            added_to = _keep(config, store, current, clock, edited=True)
-        elif not is_generated(was):
-            raise HarnessError("memory_map_not_generated", paths=[path])
-        aside = archive.swap_in(path, data, expect=archive.sha256(current), mode=mode)
-        if aside is None:
-            raise HarnessError("memory_map_changed", paths=[path])
-        archive.discard(aside, archive.sha256(current))
-    return Restored(latest, until, added_to)
+    with folders.opened(store) as top:
+        try:
+            most = store.rules.max_note_bytes
+            file = folders.read(top, notes.INDEX_NAME, most=most)
+        except PermissionError:
+            return None, "unreadable"
+    if file is None:
+        return None, "unreadable" if os.path.lexists(path) else "missing"
+    return (file, _kind(file.data)) if file.whole else (None, "unreadable")
 
 
-def regenerate(
+def _kind(data: bytes) -> Standing:
+    text = data.decode("utf-8", errors="replace")
+    if notes.is_generated(text):
+        return "generated"
+    return "edited" if notes.is_edited(text) else "by_hand"
+
+
+def standing(store: stores.Store) -> tuple[Standing, int, int]:
+    """What the index file is now, its size in bytes and its number of lines."""
+    file, kind = _there(store)
+    data = file.data if file else b""
+    return kind, len(data), data.count(b"\n")
+
+
+def _said(store: stores.Store, file: Path) -> bytes:
+    """What a file in the harness's corner says. A link that somebody put in the place of the index file says nothing:
+    it is not followed."""
+    with folders.opened(store) as top:
+        rel = file.relative_to(store.folder).as_posix()
+        found = folders.read(top, rel, most=1 << 30)
+    return found.data if found else b""
+
+
+def _exchange(
+    store: stores.Store, data: bytes, was: Standing, mode: int, clock: Clock
+) -> tuple[Path, bytes]:
+    """Put ``data`` in the place of the index file. Returns where the file is that stood there, and what it said."""
+    from harness_core.skills import (
+        swap,
+    )  # only writers need it, and a question should not pay to load it
+
+    path = store.folder / notes.INDEX_NAME
+    stamp = utc_stamp(read_ns(clock=clock)).replace("-", "").replace(":", "")
+    name = f"{stamp}-{secrets.token_hex(4)}.txt"
+
+    def corner(kind: Standing) -> Path:
+        folder = index.KEPT if kind == "by_hand" else MAPS
+        with (
+            folders.opened(store) as top,
+            folders.corner(top, folder.rsplit("/", 1)[-1]),
+        ):
+            return store.folder / folder / name
+
+    aside = corner(was)
+    files.atomic_write(aside, data, mode=mode, replace=False)
+    try:
+        swap.exchange_back(aside, path)
+    except OSError as exc:
+        if exc.errno in _NO_EXCHANGE:
+            raise HarnessError("memory_replace_unsupported") from None
+        if exc.errno == errno.ENOENT:
+            raise HarnessError("memory_map_changed", paths=[path]) from None
+        # A failed sync comes after the exchange and does not undo it.
+        if _said(store, aside) == data:
+            raise HarnessError("memory_map_unwritable", paths=[path]) from None
+    came = _said(store, aside)
+    if (_kind(came) == "by_hand") != (was == "by_hand"):
+        # Somebody put another kind of file there in that moment.
+        right = corner(_kind(came))
+        os.rename(aside, right)
+        aside = right
+    return aside, came
+
+
+def write(
     config: paths.HarnessPaths,
-    store: stores.Store,
-    policy: MemoryPolicy,
+    writer: record.Writer,
     *,
     clock: Clock = SYSTEM,
-    locked: bool = False,
-) -> Written | None:
-    """Bring the map up to date after a command changed the store's notes. Nothing happens unless the workspace
-    opted in. Written under the store's lock: ``locked`` says the caller already holds it."""
-    if not policy.generated_map or not store.present:
-        return None
-    state = stores.state_dir(config, store)
-    with index.Index(
-        store.folder, state, max_note_bytes=policy.max_note_bytes
-    ) as cache:
+    only_ours: bool = False,
+) -> Written:
+    """Make the map from what is in the folder now and put it in place. The caller holds the store's lock (`writer`).
+
+    ``only_ours``: only in the place of a map exactly as it was generated, or of no file. What somebody else saved in
+    the same moment gets its place back."""
+    store = writer.store
+    if not store.rules.generated_map:
+        raise HarnessError("memory_map_not_opted_in")
+    path = store.folder / notes.INDEX_NAME
+    there, was = _there(store)
+    if was == "unreadable":
+        raise HarnessError("memory_map_unwritable", paths=[path])
+    if only_ours and was not in ("generated", "missing"):
+        return Written(False, was=was, failed=f"memory_map_{was}")
+    retired = writer.record.retired
+    with index.Index(config, store, retired=retired, clock=clock) as cache:
         cache.look()
-        text, named = build(cache, policy)
-    if locked:
-        return write(config, store, policy, text, named, clock=clock)
-    with files.exclusive_lock(state / stores.LOCK):
-        return write(config, store, policy, text, named, clock=clock)
+        text, named = build(cache, store.rules)
+    data = text.encode()
+    if there is None:
+        if not files.atomic_write(path, data, mode=_MODE, replace=False):
+            raise HarnessError("memory_map_changed", paths=[path])
+        return Written(True, named)
+    if there.data == data:
+        return Written(False, named)
+    aside, came = _exchange(store, data, was, there.info.st_mode & 0o777, clock)
+    kind = _kind(came)
+    if only_ours and kind != "generated":
+        # The two change places again. If somebody saved once more, that is what is beside now, and it is named.
+        from harness_core.skills import swap
+
+        swap.exchange_back(aside, path)
+        kept = aside if _said(store, aside) != data else None
+        return Written(False, kept=kept, was=kind, failed="memory_map_changed")
+    return Written(True, named, aside, kind)
 
 
 def follow(
-    config: paths.HarnessPaths,
-    store: stores.Store,
-    policy: MemoryPolicy,
-    *,
-    clock: Clock = SYSTEM,
-    locked: bool = False,
-) -> tuple[Written | None, str]:
-    """`regenerate` for a command that has done its own work by now: what became of the map, or why it could not
-    follow, as an error code. Such a command does not fail for it. One that did would be made again, and `add` would
-    find its own note in the way."""
+    config: paths.HarnessPaths, writer: record.Writer, *, clock: Clock = SYSTEM
+) -> Written | None:
+    """Bring the map up to date for a command that has done its own work by now, where the workspace has one: what became
+    of the map, or why it could not follow. Such a command does not fail for it. One that did would be made again, and
+    `add` would find its own note in the way."""
+    store = writer.store
+    if not store.rules.generated_map or store.scope != "project":
+        return None
     try:
-        return regenerate(config, store, policy, clock=clock, locked=locked), ""
+        return write(config, writer, clock=clock, only_ours=True)
     except HarnessError as exc:
-        return None, exc.code
+        return Written(False, failed=exc.code)
     except sqlite3.Error:
-        return None, "memory_cache_failed"
+        return Written(False, failed="memory_cache_failed")
     except OSError:
         # A full disk, or a folder that may not be written in.
-        return None, "memory_map_unwritable"
+        return Written(False, failed="memory_map_unwritable")
+
+
+def restore(store: stores.Store, *, clock: Clock = SYSTEM) -> Restored:
+    """Put the text of the latest index kept by hand back in place of the map. The caller holds the store's lock. Refused
+    when the file there now is kept by hand itself: it is the newer one."""
+    path = store.folder / notes.INDEX_NAME
+    latest: tuple[str, bytes] | None = None
+    with folders.opened(store) as top, folders.below(top, index.KEPT) as kept:
+        names = sorted(os.listdir(kept), reverse=True) if kept is not None else []
+        for name in names:
+            file = folders.read(top, f"{index.KEPT}/{name}", most=1 << 30)
+            # A command that was stopped before the exchange leaves its map here.
+            if file is not None and _kind(file.data) == "by_hand":
+                latest = name, file.data
+                break
+    if latest is None:
+        raise HarnessError("memory_map_no_history")
+    name, data = latest
+    source, until = store.folder / index.KEPT / name, day(name)
+    there, was = _there(store)
+    if was == "unreadable":
+        raise HarnessError("memory_map_unwritable", paths=[path])
+    if there is None:
+        if not files.atomic_write(path, data, mode=_MODE, replace=False):
+            raise HarnessError("memory_map_changed", paths=[path])
+        return Restored(source, until, None)
+    if there.data == data:
+        return Restored(source, until, None)
+    if was == "by_hand":
+        raise HarnessError("memory_map_not_generated", paths=[path])
+    aside, came = _exchange(store, data, was, there.info.st_mode & 0o777, clock)
+    return Restored(source, until, aside if _kind(came) != "generated" else None)
+
+
+def day(name: str) -> str:
+    """The day in the name of a kept file."""
+    return f"{name[:4]}-{name[4:6]}-{name[6:8]}"

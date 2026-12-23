@@ -6,11 +6,12 @@ enough), so the block is read line by line and whatever cannot be read is simply
 """
 
 import functools
+import hashlib
 import json
 import re
 import unicodedata
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
@@ -35,6 +36,15 @@ NOT_SHOWN: Final = (
 )
 """What stands in for a note's description when the line it comes from is a credential line."""
 
+MAP_MARK: Final = "<!-- harness-memory-map v1 sha256:"
+"""How a generated start map is known: this, the first sixteen characters of the SHA-256 of everything after the first
+line, and `` -->``. A map that somebody edited no longer matches."""
+_MAP_LINE: Final = re.compile(re.escape(MAP_MARK) + r"([0-9a-f]{16}) -->")
+_LABEL: Final = re.compile(r"^\W*(SUPERSEDED|OBSOLETE|RETIRED|ARCHIVED|DEPRECATED)\b")
+_STANDING: Final = re.compile(
+    r"\b(owner|ruling|rule|rules|never|always|must|policy|decision|constraint|standing|do not|don't)\b",
+    re.I,
+)
 _CREDENTIAL_WORDS: Final = re.compile(
     r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
 )
@@ -60,12 +70,21 @@ class Note:
     body: str
     modified: int | None
     """The note's own ``modified`` stamp in seconds since the epoch, when it has a readable one."""
-    supersedes: str
     link_count: int
-    targets: tuple[str, ...]
-    """What it links to: ``[[name]]`` slugs and the file names of Markdown links."""
     cites: tuple[str, ...]
     cites_total: int
+
+    @property
+    def labelled(self) -> bool:
+        """Its name, description or first heading starts with a word that says it is over, such as OBSOLETE."""
+        return any(
+            _LABEL.search(text) for text in (self.name, self.description, self.heading)
+        )
+
+    @property
+    def standing(self) -> bool:
+        """Its name or description has a word of a standing rule, such as "never" or "owner"."""
+        return bool(_STANDING.search(f"{self.name} {self.description}"))
 
 
 @functools.cache
@@ -75,13 +94,6 @@ def _token_shapes() -> leak.Ruleset:
     return leak.Ruleset.local(
         None, classes=frozenset(c for c in leak.ALL_CLASSES if c.startswith("token."))
     )
-
-
-def rule_id() -> str:
-    """Names the rule `credential_lines` goes by. A search cache built under another one is read again."""
-    from harness_core import credential_text
-
-    return credential_text.VERSION
 
 
 def token_shape_hits(text: str) -> list[leak.Hit]:
@@ -113,10 +125,13 @@ def credential_lines(text: str) -> frozenset[int]:
 
 
 def credential_named(rel: str) -> bool:
-    """A file whose name, or whose folder inside the store, suggests credentials. Such a file is never
-    opened, moved or shown by name. The name is judged by the words the first archive run used; a path with a
+    """A file whose name, or whose folder inside the store, suggests credentials or holds one. Such a file is never
+    opened or shown by name. The name is judged by a list of words and by the rule for a note's lines. A path with a
     folder in it is also put to the leak engine's own rules about where credentials live."""
     if _CREDENTIAL_WORDS.search(rel.rsplit("/", 1)[-1]):
+        return True
+    parts = {name.removesuffix(".md") for name in rel.split("/")}
+    if any(credential_lines(part) for part in {rel, *parts}):
         return True
     if "/" not in rel:
         return False
@@ -192,6 +207,32 @@ def _seconds(value: str) -> int | None:
     return int((stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp())
 
 
+def sealed(body: str) -> str:
+    """The text of a start map with the first line that marks it as generated."""
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    return f"{MAP_MARK}{digest} -->\n{body}"
+
+
+def is_generated(text: str) -> bool:
+    """Whether ``text`` is a start map exactly as it was generated."""
+    return text == sealed(text.partition("\n")[2])
+
+
+def is_edited(text: str) -> bool:
+    """Whether ``text`` began as a start map and was changed since: its mark is there, wherever it is now."""
+    return not is_generated(text) and any(
+        _MAP_LINE.fullmatch(line.rstrip("\r")) for line in text.split("\n")
+    )
+
+
+def links_in(text: str) -> set[str]:
+    """What a text links to: the paths of Markdown links and the names of ``[[links]]``."""
+    return {
+        *(target.removeprefix("./") for target in _MD_LINK.findall(text)),
+        *(name.strip() for name in _WIKI.findall(text)),
+    }
+
+
 def _cites(body: str) -> list[str]:
     text = _URL.sub(" ", body)
     found = [p[2:] if p.startswith("./") else p for p in _PATH.findall(text)]
@@ -238,8 +279,6 @@ def parse(text: str, *, stem: str) -> Note:
     heading = _HEADING.search(body)
     title = heading.group(1) if heading else ""
     first_line = next((ln.strip() for ln in body.split("\n") if ln.strip()), "")
-    wiki = [w.strip() for w in _WIKI.findall(body)]
-    linked = [target.rsplit("/", 1)[-1] for target in _MD_LINK.findall(body)]
     cited = _cites(body)
     return Note(
         name=top.get("name") or stem,
@@ -248,9 +287,50 @@ def parse(text: str, *, stem: str) -> Note:
         heading=title,
         body=body,
         modified=_seconds(nested.get("modified") or top.get("modified") or ""),
-        supersedes=nested.get("supersedes") or top.get("supersedes") or "",
-        link_count=len(wiki) + len(linked),
-        targets=tuple(dict.fromkeys([*wiki, *linked])),
+        link_count=len(_WIKI.findall(body)) + len(_MD_LINK.findall(body)),
         cites=tuple(cited[:MAX_CITES]),
         cites_total=len(cited),
+    )
+
+
+@dataclass(frozen=True)
+class Reading:
+    """A note as the harness uses it."""
+
+    note: Note
+    """The note without its hidden lines: all that is ever indexed or shown."""
+    hidden: tuple[int, ...]
+    """The 1-based numbers of the lines left out."""
+    labelled: bool
+    standing: bool
+    links: int
+    """These three come from the whole note, hidden lines too: they decide whether it may retire, and tell no text."""
+
+
+def read(text: str, *, file: str) -> Reading:
+    """Take out every line that `credential_lines` names, and the lines the name and the description come from where
+    the rule matches what would be shown of them. A quoted value can say with an escape what its line does not
+    say, and a name and a description are shown side by side."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    stem = file.removesuffix(".md")
+    whole = parse(text, stem=stem)
+    named, described = source_lines(text)
+    hidden = set(credential_lines(text))
+    if credential_lines(whole.name):
+        hidden.add(named)
+    name = stem if named in hidden else whole.name
+    if credential_lines(whole.description) or credential_lines(
+        f"{name}: {whole.description}"
+    ):
+        hidden.add(described)
+    hidden.discard(0)
+    note = whole
+    if hidden:
+        kept = enumerate(text.split("\n"), 1)
+        note = parse("\n".join("" if n in hidden else s for n, s in kept), stem=stem)
+    if described in hidden:
+        marker = NOT_SHOWN.format(line=described, file=file)
+        note = replace(note, description=marker)
+    return Reading(
+        note, tuple(sorted(hidden)), whole.labelled, whole.standing, whole.link_count
     )

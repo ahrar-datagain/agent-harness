@@ -4,9 +4,11 @@ An agent on any provider finds the current note for its task by asking the harne
 of notes by hand.
 
 Notes stay where Claude Code writes them, as ordinary Markdown files. The harness adds a way to ask, a way to
-record in one call, a way to retire what is no longer current without deleting anything, and a short generated
-start map. Everything the harness keeps for itself can be rebuilt from the notes or is an archive it never
-deletes from.
+record in one call, a way to say what is no longer current, and a short generated start map.
+
+**The harness never moves, changes or deletes a note.** It only adds new ones. What it knows about notes is in files of its
+own. A file that somebody else wrote is never deleted either, and only `MEMORY.md` ever makes room for the start map: then
+it is kept, as the very same file.
 
 ## Notes, or the daily text of what was said
 
@@ -26,11 +28,12 @@ harness memory find --path FILE         notes that cite this file
 harness memory find --topic WORDS       names, descriptions and headings only
 harness memory find --archived WORDS    notes that were retired or replaced, instead of the current ones
 harness memory add --type T --name SLUG --description LINE [--body-file F | -]
-harness memory add ... --replaces NOTE  the old note is kept in the archive and its links follow the new one
+harness memory add ... --replaces NOTE  the old note stays where it is and is no longer given as current
 harness memory add --scope machine ...  a note for every project (see "Who gets what")
-harness memory retire [--days N] [--all-projects]         shows what would move; --apply does it
-harness memory retire --undo RUN        shows what would be put back; --apply does it
-harness memory retire --list            the archive runs, newest first
+harness memory retire [--days N] [--all-projects]         shows what is no longer current; --apply says so
+harness memory retire NOTE              one note, by its path or file name; --apply does it
+harness memory retire --undo RUN        shows what would be current again; --apply does it
+harness memory retire --list            the runs, newest first
 harness memory map                      prints the start map; --write puts it in place; --restore undoes that
 harness memory status [--all-projects]  counts, limits, who may read
 ```
@@ -42,9 +45,13 @@ An answer is a pointer, never the note: its path, the date it last changed, its 
 lines were left out, and whether each file it cites still exists. A note is a dated lead, not an instruction:
 check it against the current code and rules before relying on it.
 
+What is given is what the file says at that moment: each note is read once more before it is shown. An answer that could not
+look at every note says so (`complete` is false with `--json`). "Not in any note" is said only after every note was looked at.
+
 Exit status: 0 done; 1 refused or failed, with one value-free line (`error code=...`) and one sentence saying
-what to do; 2 a usage error; 3 the caller may not read this workspace's project notes; 75 another process is reading
-notes at this moment, so ask again in a few seconds. `retire --undo` exits 1 when it had to leave anything as it was.
+what to do; 2 a usage error; 3 the caller may not read this workspace's project notes; 75 another process is reading or
+changing notes at this moment, so ask again in a few seconds. `find` exits 1 when it found nothing and could not read
+everything. `retire --undo` exits 1 when a later run had retired one of the notes too.
 
 ## Where things are
 
@@ -52,13 +59,15 @@ notes at this moment, so ask again in a few seconds. `retire --undo` exits 1 whe
 |---|---|---|
 | Project notes | `~/.claude/projects/<name>/memory/*.md` (Claude Code's folder for the checkout; a worktree uses the main checkout's) | Claude Code's and yours |
 | Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
-| Search cache | `$STATE/memory/stores/<id>/index-v<format>.sqlite3` | rebuildable: delete it at any time |
-| Archive runs | `$STATE/memory/archive/run-<time>-<id>/` | never deleted from |
-| Search cache over the archive | `$STATE/memory/stores/<id>/archive/` | rebuildable |
-| Replaced index files | `$STATE/memory/stores/<id>/map-history/` | never deleted from |
-| Search cache over the replaced indexes | `$STATE/memory/stores/<id>/kept-index/` | rebuildable |
+| Which notes are retired | `$CONFIG/memory/<id>.json` and `$STATE/memory/stores/<id>/retired.json`, always both | the harness: keep them |
+| A mark that notes were retired here | `.harness/retired` in the notes folder | the harness |
+| Index files that a start map took the place of | `.harness/kept/` in the notes folder | yours, never deleted |
+| Earlier start maps, edited ones too | `.harness/maps/` in the notes folder | never deleted |
+| Notes that a script moved out of their folders before this command existed | `$STATE/memory/archive/run-*/`, found with `--archived` | yours: only read |
+| Search cache | `$STATE/memory/stores/<id>/notes-<version>.sqlite3` | rebuildable: delete it at any time |
 
-`$STATE` is `~/.local/state/agent-harness` unless `XDG_STATE_HOME` says otherwise. A workspace with several
+`$STATE` is `~/.local/state/agent-harness` and `$CONFIG` is `~/.config/agent-harness`, unless `XDG_STATE_HOME` or
+`XDG_CONFIG_HOME` says otherwise. A workspace with several
 repositories has one store per repository; results say which.
 
 ## Who gets what
@@ -99,7 +108,7 @@ repositories has one store per repository; results say which.
 - The harness never sends a note anywhere. It runs no model and makes no network call. What a provider does
   with a pointer it was given, or with a note it then opens, is that provider's business: the reader rule
   decides who is handed project notes by this command, not who can read files on the machine.
-- A file whose name suggests credentials is never opened, moved or shown by name. `status` counts them.
+- A file whose name suggests credentials, or holds one, is never opened or shown by name. `status` counts them.
 - The search cache holds the words of your notes, never a credential line, in a folder only you can read
   (mode 0700), on this machine only.
 
@@ -123,7 +132,8 @@ costs one line in a search, and the note itself still has it. The name alone hid
 monthly", "the tests pass" and "the auth flow" stay searchable.
 
 Where a note's description would have come from such a line, a marker naming the note and the line number stands in
-its place. `find` says how many lines of a note were left out. `status` gives the total per store. `add` refuses a
+its place. The rule also looks at what would be shown: a name and a description that only together say a credential, or a
+quoted value that says with an escape what its line does not. `find` says how many lines of a note were left out. `status` gives the total per store. `add` refuses a
 note that holds a token the leak rules know, and accepts the others while telling you which lines will not be
 searchable.
 
@@ -132,18 +142,21 @@ out (0.45%), in about 210 notes. About ten notes show the marker instead of a de
 ordinary sentences of the form "the token is expired". That is deliberate: a tighter form would bring most of them back,
 and would index a password that is an ordinary word, which would then be served to every provider.
 
-A cache records the version of the rule it was built under and reads every note again when the rule changes.
+A cache belongs to the version of the rule and of the code that made it. Another version starts another cache and answers
+nothing from the old one, which goes a day after its last use.
 
 ## Recording a note
 
-`add` writes one file in the format Claude Code writes (`name`, `description`, `metadata.type`,
+`add` writes one new file in the format Claude Code writes (`name`, `description`, `metadata.type`,
 `metadata.modified`), only if no file has that name. Nobody adds an index line. The next question finds it.
 
-`--replaces NOTE` publishes the new note and moves the old one into an archive run. The old note leaves its
-name by one rename (under the same name the two files change places in one step), so what is kept is what
-stood there at that instant: a save another session made a moment before is kept, never overwritten. Links to
-the old note, in the index file and in other notes, are pointed at the new one. `retire --undo RUN` brings the
-old note back and takes those link edits back; the new note stays beside it.
+`--replaces NOTE` says that the new note takes over from another one. The old note stays where it is and leaves ordinary
+answers. First the harness writes down that it is replaced and by what, then the new note. That counts only once the new
+note is there with that content, so a command that is stopped anywhere leaves one of the two current, never none. If
+somebody saves the old note in the same moment, what they saved is current too, and `add` says so. Lines of `MEMORY.md`
+that lead to the old note are named, and nobody changes them for you.
+
+A note is never replaced under its own name: give the new one a name of its own.
 
 Refused, with nothing written: a project with no notes folder (the harness does not invent one Claude will
 never read; use `--scope machine`), a notes folder that nobody can place, a token-shaped value, a
@@ -151,30 +164,36 @@ credential-looking or reserved name, a note over `max_note_bytes`.
 
 ## Retiring notes
 
-What moves, when a note matches one rule and no keep rule:
+A retired note stays where it is, unchanged, and is no longer given as current. `find --archived` finds it. What the harness
+writes down is the note's path and what it said at that moment. So a note that anybody saves again is current again.
+
+`retire` chooses a note that matches one rule and no keep rule:
 
 - **status**: the note's type is `project` and its file was last written more than N days (default 60) before
-  the newest note in the same folder. Age is measured against the project's own last activity, so a project
+  the newest current note in the same folder. Age is measured against the project's own last activity, so a project
   that has been idle keeps its latest state. Age is the file's time, not the `modified` field.
 - **labelled**: its name, description or first heading starts with SUPERSEDED, OBSOLETE, RETIRED, ARCHIVED or
   DEPRECATED.
 
-What stays: the index file; a list note (ten or more links); a status note whose name or description carries a
-standing-rule word (owner, ruling, rule, never, always, must, policy, decision, constraint, standing, "do
-not"); every other type unless labelled; a credential-named file; a note that changed while the run was
-looking; and a note that a current ordinary note links to, with whatever that note links to. The last rule is
-there because a link to a note that is gone reads as "not written yet" and invites writing it again. Such a
-note goes in a later run, once the notes that link to it have gone. A list note that has lost most of its
-lines is an ordinary note from then on.
+What stays: a list note (ten or more links); a status note whose name or description carries a standing-rule word (owner,
+ruling, rule, never, always, must, policy, decision, constraint, standing, "do not"); every other type unless labelled;
+and a credential-named file. This is judged by the whole note, also by lines that are never shown. A link from another note
+keeps nothing, because the link still leads to the note. `retire NOTE` retires the one you name, whatever the rules say.
 
-A run records every move before the first note moves. Lines in the index file and in list notes that pointed
-only at moved notes are dropped; other links to them become plain words, "Title (archived)". Each edited file
-is kept whole in the run first. A file someone else saved while the run was working is left as they saved it
-and named in the output.
+**The first run in a project** belongs to somebody who knows the project and has read the list. `retire` alone shows it and
+changes nothing.
 
-Undo puts a run back, newest step first. A note goes back only to a free name; an edited file goes back only
-if nobody has edited it since. Everything it leaves is named with the reason, and the exit status is 1.
-Nothing is ever deleted from a run.
+**Undo** makes the notes of a run current again, where that run is still the reason. A note that was saved since is current
+anyway. One that a later run retired too stays retired, and both are named.
+
+**What this does not do.** Whoever searches the folder by hand still sees a retired note, without a mark. And if somebody
+edits a retired note in place, what it said before is gone, as with any file: the harness promises only that it loses nothing
+itself.
+
+**The list is kept twice**, in the harness's state and in its configuration, and either of the two is enough. `status` and
+`harness doctor` say when one is missing. If both are gone, the mark in the notes folder shows that there was one: every
+answer then says that old notes may be among the current ones, and nothing is retired until a person says
+`harness memory retire --start-anew --apply`.
 
 ## The start map
 
@@ -195,33 +214,31 @@ It replaces a hand-written `MEMORY.md` only when the workspace opts in. In steps
    map_bytes = 2048        # 512 to 20000
    ```
 
-3. **Write it.** `harness memory map --write` puts it in place. The old index is kept, byte for byte.
+3. **Write it.** `harness memory map --write` puts it in place. The old index is kept.
 
-Then `add`, `retire` (and its undo) and `map --write` keep it current: written in one step under the store's
-lock, only when its text differs, with one line on standard error saying so. `find` and `status` never write it. If
-the map cannot follow, the command says so and does not fail: the note is recorded. A map is never written over its
-budget: the lines that say how to ask fit the smallest budget, and entries are added only while they fit. Writing it
-reads the cache's list of notes once (three statements at any size).
+Then `add` and `retire` (and its undo) keep it current, **as long as nobody edits it**, with one line on standard error saying
+so. `find` and `status` never write it. Claude Code tells its sessions to add a line to `MEMORY.md`, so a map does get edited.
+It is then left alone and is out of date, and each `add` and `retire` says so. Put what no note says into a note, and run
+`map --write`: it takes the place of any file and names where that one is kept. If the map cannot follow for another reason,
+the command says so and does not fail: the note is recorded.
 
-**Nothing anybody wrote is lost.** What stood there is copied to `map-history/` first, named by its content:
+A map is never written over its budget: the lines that say how to ask fit the smallest budget, and entries are added only
+while they fit. Writing it reads the cache's list of notes once (three statements at any size).
 
-- an index kept by hand, as `<sha256>.md`;
-- a map somebody edited, as `<sha256>.map.md`. Claude Code tells its sessions to add a line to `MEMORY.md`, so this
-  happens. The command names the kept file. What such a line says and no note does belongs into a note.
+**Nothing anybody wrote is lost.** The new map is written into `.harness/` in the notes folder, and the two files change places
+in one step. What stood there is not copied. It is the same file under another name, so a program that still has it open
+saves into it. An index kept by hand is in `.harness/kept/`, a map in `.harness/maps/`, each with the time in its name. None of
+them is ever deleted.
 
 **The replaced index is still found.** Such an index often says things that no note says. When it has the words of a
 question, `find` says so in one line after the results, with the day until which it was kept and the path. It never
 takes one of the places of the notes. Move what is still true into notes, and the line is no longer needed.
 
-**Going back:** set `generated_map` to `false`, then run `harness memory map --restore`. It returns the last index that
-was kept by hand, never an edited map, and says from which day it is. Notes recorded since are not in it. An edited map
-that stands there is kept first. An index kept by hand since is left alone. A file saved by someone else in the same
-moment is left as they saved it, and the command says so.
+**Going back:** set `generated_map` to `false`, then run `harness memory map --restore`. It returns the text of the last index
+that was kept by hand, never a map, and says from which day it is. Notes recorded since are not in it. An index kept by hand
+since is left alone.
 
-`map --write` without the opt-in is refused. A generated map is never edited line by line: where one stands,
-the link upkeep of `add --replaces` and `retire` leaves it to be written again.
-
-Without the opt-in nothing writes `MEMORY.md` except the upkeep of links described above, and `status` shows
+`map --write` without the opt-in is refused, and then nothing the harness does writes `MEMORY.md`. `status` shows
 each index file's size against Claude Code's limits (20,000 bytes, 150 lines) with a warning from 80%.
 
 ## What other commands say
@@ -231,60 +248,57 @@ print what they always printed.
 
 - `harness brief` and a handoff: one line on how to ask and record. A session hears it at its start, also when the
   brief would otherwise have nothing to say.
-- `harness gc`: how many notes could be retired, and a file that a stopped command left beside the notes. This is
-  advice. It changes no exit status, and `--fix` does nothing about it.
-- `harness doctor`: one row with the number of notes, and what the index file needs, if anything.
+- `harness gc`: how many notes could be retired. This is advice. It changes no exit status, and `--fix` does nothing about
+  it.
+- `harness doctor`: one row with the number of notes, and what the index file and the list of retired notes need, if anything.
 
 ## What it costs
 
-Measured with the real module on synthetic notes, on a machine under heavy load (load average 20 to 40), so
-read them as upper bounds.
+Measured on 23 December 2026 with the real module on synthetic notes of 50 lines, on a busy machine (load average about 20), so
+read the times as upper bounds. The counts are exact.
 
-| Notes in one store | 1 | 1,000 | 100,000 |
-|---|---:|---:|---:|
-| First build of the cache | 0.1 s | 3.7 s | minutes |
-| A question on an unchanged folder: the check | 0.03 ms | 0.05 ms | 0.06 ms |
-| ... a rare word | 0.3 ms | 0.4 ms | 0.5 ms |
-| ... a common word | | | 5.5 ms |
-| ... `--path` | | | 12 ms |
-| A question after one outside change | 43 ms | 386 ms | 4.6 s |
-| Planning a retirement | 0.3 ms | 26 ms | 2.1 s |
+| One folder of notes | 1 note | 1,000 notes | Statements | Files opened |
+|---|---:|---:|---:|---:|
+| First build of the cache | 0.1 s | 3.0 s | 13, then 6 more per further 400 notes | every note once |
+| A question, unchanged folder: a rare word | 3 ms | 3 ms | 9 | 11 |
+| ... a word that every note has | 5 ms | 3 ms | 8 or 9 | 11 to 15 |
+| ... `--path` | 3 ms | 3 ms | 7 | 11 |
+| ... with `--fresh` | 8 ms | 34 ms | 15 | 13 |
+| ... after one outside change | 68 ms | 47 ms | 21 | 14 |
+| `retire`: look and choose | 3 ms | 20 ms | 1 for the choice | 7 |
+| `retire --apply`: write it down | 17 ms | 84 ms | 0 | about 30 |
 
 The whole `harness memory find` command, including starting Python, is about 0.3 to 0.7 s.
 
-A first build reads every line under the credential rule, so it grows with the lines. The 1,000 notes above have 50
-lines each and make a cache of 7 MB. On one working machine the 1,623 notes in 19 folders took 5.8 s together, and
-the slowest folder 2.8 s.
-
-- An unchanged folder costs one `stat` per directory and no file read: Claude's tools save by rename, which
-  changes the folder's time. A program that appends to a note in place is noticed after `refresh_seconds`
-  (default 300), with `--fresh`, or when that note is about to be returned.
-- Statements never grow with the number of notes, only with the number of changed notes (one batch per 400). A
-  `find` is 8 statements at 1 and at 1,000 notes, and 9 when it also answers from a replaced index. The files it opens
-  are the same number too. Planning a retirement is two statements at any size.
-- `gc`, `retire`, `map` and `add` look at the size and time of every note once. `brief` and a handoff read only the
-  policy, and `doctor` lists the folder.
+- **The counts do not grow with the number of notes.** A question opens each note that it gives once more, so it opens up to
+  `--limit` files besides those of the folder and of the list of retired notes.
+- An unchanged folder costs one `stat` per directory and no listing: Claude's tools save by rename, which changes the folder's
+  time. A program that appends to a note in place is noticed after `refresh_seconds` (default 300), with `--fresh`, or when
+  that note is about to be given.
+- `gc`, `retire` and `map`, and `add` where a map is kept, look at the size and time of every note once. `brief` and a handoff
+  read only the policy, and `doctor` lists the folder.
 - A word found in more than one note in eight is left out of the match and reported, because ranking has to
   visit every note that holds it.
-- A retirement or its undo is one rename per note (about 1 ms each: 10,000 notes moved in 6 s and put back in
-  10 s) and one sync of the record per store.
-- The first limit to be reached is the first build of a very large store: it is one transaction, so a store of
-  100,000 notes takes minutes before its first answer. Nothing measured is close to that.
-- `--archived` keeps one cache per store over the archive folder. Its check is one `stat` per run folder, so
-  it grows with the number of runs (every replacement is a run): negligible at thousands, worth compacting
-  runs if a machine ever reaches hundreds of thousands.
+- The list of retired notes is read whole for each question and written whole for each run. It takes about 180 bytes per
+  note, in each of its two files. At 1,000 retired notes that is 180 KB and part of the times above; it is the first thing to
+  look at if a folder ever retires tens of thousands.
+- The first limit to be reached is the first build of a very large folder: it is one transaction and reads every line under
+  the credential rule. It takes about 3 ms per note, so 100,000 notes would take minutes before their first answer.
+- Whose a folder is costs one listing per level of the checkout's path (4 listings and 1 ms on one machine), whatever the number
+  of projects. `--all-projects` over 79 folders took 129 ms.
+- `--archived` also keeps one cache for each run of the old archive that has notes of the project, until those notes are back.
 
 ## When something is missing
 
 - No search cache support on this machine (SQLite older than 3.43, or built without FTS5): `find` says so by
   name. The notes are still ordinary files: read the folder `status` names.
 - No Claude folder for the project: `find` and `status` say so and create nothing.
-- Another process is reading the notes for the first time: `find` waits up to five seconds, then gives what it has from
-  other stores, says that the answer is not complete and exits with 75. Later readings are answered from the last
-  finished one. `map` and `retire` act on all notes, so they always wait for the newest reading or exit with 75. A
-  `retire` over several folders does the others, tells what it did and names the one it did not look at.
-- A damaged cache is rebuilt from the notes, and the command says it did. A cache from a newer build is left
-  alone and refused, never overwritten.
+- Another process is reading the notes: `find` waits up to five seconds, then gives what is known from the last finished
+  reading, says that the answer is not complete and exits with 75. `map` and `retire` act on all notes, so they always wait
+  for the newest reading or exit with 75. A `retire` over several folders does the others, tells what it did and names the
+  one it did not look at.
+- A damaged cache is rebuilt from the notes, and the command says it did.
+- A newer build of the harness wrote which notes are retired: this one says so and does nothing there.
 - The harness missing altogether: nothing in a note or in `MEMORY.md` depends on it. A generated map says how
   to ask; with no harness, list the folder.
 

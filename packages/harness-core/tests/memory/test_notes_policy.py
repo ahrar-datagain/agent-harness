@@ -108,14 +108,13 @@ def test_the_lines_a_name_and_description_come_from(
 def test_links_and_cited_files() -> None:
     note = notes.parse(NESTED, stem="s")
     assert note.link_count == 2
-    assert set(note.targets) == {"release-steps", "gate-notes.md"}
     assert note.cites == ("packages/core/cache.py", "src/old/cache.py")
     text = (
         "[[a|label]] [[b#part]] [x](<c d.md>) https://example.test/docs/page.html "
         "`settings.toml` ./tools/run.sh ~/notes/todo.txt and/or"
     )
     other = notes.parse(text, stem="s")
-    assert set(other.targets) == {"a", "b"}
+    assert other.link_count == 2
     assert other.cites == ("tools/run.sh", "~/notes/todo.txt", "settings.toml")
 
 

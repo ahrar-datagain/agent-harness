@@ -42,11 +42,17 @@ UNCLEAR: Final = {
     "link": "the folder, or one above it, is a link",
     "owner": "the folder belongs to another user of this machine",
     "not_folder": "there is something else in place of the folder",
+    "closed": "this user has no right to open the folder",
     "moved": "a setting of Claude Code keeps this project's notes in another folder (autoMemoryDirectory)",
     "renamed": "this session's notes have a folder name of its own choice (CLAUDE_CODE_PROJECT_DIR_NAME)",
 }
-"""Why nobody can say whose notes a folder holds. Each of these is refused for every caller."""
-_UNSAFE: Final = {"symlink": "link", "owner": "owner", "not_dir": "not_folder"}
+"""Why nobody can say whose notes a folder holds, or read them. Each of these is refused for every caller."""
+_UNSAFE: Final = {
+    "symlink": "link",
+    "owner": "owner",
+    "not_dir": "not_folder",
+    "EACCES": "closed",
+}
 
 
 @dataclass(frozen=True)
@@ -54,7 +60,7 @@ class Store:
     scope: str
     """``project`` or ``machine``."""
     folder: Path
-    """Where the notes are. No name on it below Claude's own folder is a link."""
+    """Where the notes are."""
     present: bool
     checkout: Path | None = None
     """The checkout of this workspace whose notes these are."""
@@ -63,7 +69,9 @@ class Store:
     foreign: bool = False
     """Another project's."""
     unclear: str = ""
-    """A key of `UNCLEAR`: nobody can say whose these notes are, so nobody gets them."""
+    """A key of `UNCLEAR`: nobody gets these notes."""
+    base: Path | None = None
+    """No name on the way from here down to ``folder`` may be a link. Without it only ``folder`` itself may not."""
 
     @property
     def id(self) -> str:
@@ -138,7 +146,8 @@ def _place(
             with files.open_dir_below(folder, base=root) as opened:
                 present = opened is not None
         except HarnessError as exc:
-            unclear = _UNSAFE.get(str(exc.detail.get("reason", "")), "")
+            why = exc.detail.get("reason") or exc.detail.get("errno")
+            unclear = _UNSAFE.get(str(why), "")
             if not unclear:
                 raise
     # This checkout's rules first. Those of another project with the same folder can only take readers away.
@@ -160,6 +169,7 @@ def _place(
         ),
         foreign=checkout is None,
         unclear=unclear,
+        base=root,
     )
 
 
@@ -258,7 +268,11 @@ def machine_store(
     folder = config.memory_dir / "machine" / "notes"
     with files.open_dir_below(folder, base=config.state) as opened:
         return Store(
-            "machine", folder, opened is not None, rules=policy or MemoryPolicy()
+            "machine",
+            folder,
+            opened is not None,
+            rules=policy or MemoryPolicy(),
+            base=config.state,
         )
 
 

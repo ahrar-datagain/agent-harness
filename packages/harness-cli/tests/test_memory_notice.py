@@ -12,7 +12,7 @@ import pytest
 import harness_cli
 from harness_cli import onboarding
 from harness_core import context_pack, gc, paths, radar
-from harness_core.memory import index, notes, notice, startmap, stores
+from harness_core.memory import index, notes, notice, record, retire, stores
 
 DAY = 86_400
 T0 = 1_700_000_000
@@ -178,7 +178,8 @@ def test_where_the_table_is_set_each_says_its_one_thing(
     again, out = swept(capsys)
     added = [line for line in out.splitlines() if line not in was.splitlines()]
     assert again == code and added == [
-        f"  Notes: 1 could be retired, reversibly. `harness memory retire` shows them: {folder}"
+        "  Notes: 1 could be retired. They stay where they are. `harness memory retire` shows them: "
+        f"{folder}"
     ]
     # Under --fix it stays advice.
     assert "1 could be retired" in swept(capsys, "--fix")[1]
@@ -186,20 +187,28 @@ def test_where_the_table_is_set_each_says_its_one_thing(
     assert json.loads(swept(capsys, "--json")[1])["notes"] == added
 
 
-def test_a_file_that_a_stopped_command_left_is_named_and_a_fresh_one_is_not(
-    repo: Repo,
-) -> None:
+def test_doctor_says_when_the_list_of_retired_notes_is_not_whole(repo: Repo) -> None:
     checkout, folder = repo("work/app")
     (checkout / ".harness.toml").write_text(SET)
-    left = folder / (".plan.md.replaced-" + "0a" * 8)
-    fresh = folder / (".plan.md.replaced-" + "0b" * 8)
-    for file in (left, fresh):
-        file.write_text("the note as it stood\n")
-    os.utime(left, (T0, T0))
-    (only,) = notice.tidy(paths.resolve(), checkout, "claude")
-    assert only.left_behind == (left,)
-    lines = notice.tidy_lines([only])
-    assert any(str(left) in line for line in lines) and left.exists() and fresh.exists()
+    config = paths.resolve()
+    (store,) = stores.project_stores(config, checkout)
+    with record.writing(config, store) as writer:
+        retire.apply(writer, "run-1", [retire.one(store, "where-it-stood")])
+    # What is retired is not to be retired, and is still a note.
+    assert notice.tidy(config, checkout, "claude") == []
+    health = notice.health(config, checkout, "claude")
+    assert health == notice.Health(True, "Notes: 2 in 1 folder.")
+    first = config.config / "memory" / f"{store.id}.json"
+    second = config.memory_dir / "stores" / store.id / "retired.json"
+    first.unlink()
+    health = notice.health(config, checkout, "claude")
+    assert health is not None and not health.good
+    assert "One of the two lists of retired notes is gone" in health.message
+    second.unlink()
+    health = notice.health(config, checkout, "claude")
+    assert health is not None and not health.good
+    assert "Which notes were retired is not known any more" in health.message
+    assert "retire --start-anew" in health.next and str(folder) in health.message
 
 
 def test_who_does_not_get_the_notes_hears_nothing_from_them(repo: Repo) -> None:
@@ -290,7 +299,7 @@ def test_doctor_says_what_the_index_file_is(repo: Repo, kind: str, words: str) -
     checkout, folder = repo("work/app")
     (checkout / ".harness.toml").write_text("[memory]\ngenerated_map = true\n")
     path = folder / notes.INDEX_NAME
-    sealed = startmap.sealed("the map\n")
+    sealed = notes.sealed("the map\n")
     if kind == "link":
         path.symlink_to(folder / "where-it-stands.md")
     elif kind != "missing":
