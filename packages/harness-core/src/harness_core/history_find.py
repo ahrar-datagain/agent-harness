@@ -1,7 +1,8 @@
 """Find in the daily text what was said, word for word, and say how the text stands.
 
-Nothing is shown without the list of known secrets, and every word goes through it once more: a run that ended early can
-have left one in a file. Each answer says up to when the text goes and what could not be read."""
+Nothing is shown without the list of known secrets, and every word goes through it once more, as whole pieces and before
+anything is shortened. If that list or what is forgotten changed while this looked, it looks again. Each answer says up to
+when the text goes and what could not be read."""
 
 import os
 import re
@@ -15,12 +16,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
+from harness_core import history_night
 from harness_core.errors import HarnessError
-from harness_core.history_days import UNREAD, VIEWS, Damaged, Days, folder_of
+from harness_core.history_days import VIEW, Damaged, Days, day_of, folder_of
 from harness_core.history_known import Known, Redactor
-from harness_core.history_state import look, settings
-from harness_core.history_text import Entry, clock_of
-from harness_core.history_views import label
+from harness_core.history_state import Settings, State, look, settings
+from harness_core.history_text import NAMELESS, Doc, Entry, changed, clock_of, label
 
 __all__ = ["CONTENT_NOTE", "Hit", "Page", "find", "status"]
 
@@ -53,16 +54,11 @@ class Page(NamedTuple):
     unread: Mapping[str, int] = MappingProxyType({})
 
 
-def _day_of(root: Path, path: Path) -> date:
-    year, month, day = path.relative_to(root).parts[:3]
-    return date(int(year), int(month), int(day))
-
-
 def _days_of(root: Path) -> list[date]:
     found: list[date] = []
     for path in root.glob("[0-9]*/[0-9]*/[0-9]*"):
         try:
-            found.append(_day_of(root, path / "x"))
+            found.append(date(*map(int, path.parts[-3:])))
         except ValueError:
             continue
     return sorted(found)
@@ -117,8 +113,10 @@ def candidates(root: Path, days: Iterable[date], words: str) -> Iterator[Path]:
     longest = max(_flat(words).split(), key=len, default="")
     for day in days:
         for path in sorted(folder_of(root, day).glob("*.txt")):
-            words = _fold(path.read_bytes().decode("utf-8", "replace"))
-            if path.name not in VIEWS and longest in words:
+            if path.name != VIEW and (
+                not longest
+                or longest in _fold(path.read_bytes().decode("utf-8", "replace"))
+            ):
                 yield path
 
 
@@ -131,82 +129,128 @@ def find(
     limit: int = 20,
 ) -> Page:
     """Messages that hold every one of ``words``, newest first. A word may be a phrase; case and line breaks do not
-    matter. A thread whose title matches is one hit. ``owner`` takes only what the owner typed."""
+    matter. A thread whose title matches is one hit. ``owner`` takes only what the owner typed, and needs no words."""
     terms = [term for term in map(_flat, words) if term]
-    if not terms:
+    if not terms and not owner:
         raise HarnessError("history_words_missing")
     config = settings()
     if not config.may_read():
         raise HarnessError("history_not_for_caller")
-    if (state := look(config)) is None:
-        return Page([], False)
-    redact = Redactor(Known(config.secrets, state.secrets))
-    unread = {redact(name): n for name, n in state.unread.values()}
-    text = Days(config.root, config.zone)
-    days = [d for d in _days_of(config.root) if since is None or d >= since]
-    by_day: defaultdict[date, list[Path]] = defaultdict(list)
-    for path in candidates(config.root, days, " ".join(terms)):
-        # A command to forget that ended early leaves files to the next run.
-        if path.stem[11:] not in state.forgotten:
-            by_day[_day_of(config.root, path)].append(path)
-    only = _flat(project or "")
+    look_for = _Search(config, terms, owner, _flat(project or ""), limit)
+    before = _standing(config)
+    for _ in range(2):
+        if before is None:
+            return Page([], False)
+        page = look_for.page(*before, since)
+        after = _standing(config)
+        if after and _answers(*before) == _answers(*after):
+            return page
+        before = after
+    raise HarnessError("history_changing")
 
-    def matches(words: str) -> bool:
+
+def _standing(config: Settings) -> tuple[State, Known] | None:
+    state = look(config)
+    return (state, Known(config.secrets, state.secrets)) if state else None
+
+
+def _answers(state: State, known: Known) -> tuple[object, ...]:
+    """What decides whether something may be shown."""
+    return known.which(), state.forgotten.keys()
+
+
+class _Search(NamedTuple):
+    config: Settings
+    terms: list[str]
+    owner: bool
+    project: str
+    limit: int
+
+    def page(self, state: State, known: Known, since: date | None) -> Page:
+        config, redact = self.config, Redactor(known)
+        text = Days(config.root, config.zone)
+        days = [d for d in _days_of(config.root) if since is None or d >= since]
+        by_day: defaultdict[date, list[Path]] = defaultdict(list)
+        for path in candidates(config.root, days, " ".join(self.terms)):
+            # A command to forget that ended early leaves files to the next run.
+            if path.stem[11:] not in state.forgotten:
+                by_day[day_of(path)].append(path)
+        found: list[tuple[float, Path, Doc | None, Entry | None]] = []
+        titles: set[str] = set()
+        for day in sorted(by_day, reverse=True):
+            of_day: list[tuple[float, Path, Doc | None, Entry | None]] = []
+            for path in by_day[day]:
+                try:
+                    doc = text.read(path)
+                except FileNotFoundError:
+                    # Forgotten at this moment.
+                    continue
+                except Damaged:
+                    # A damaged file is still text: say where it is instead of leaving it out.
+                    of_day.append((0.0, path, None, None))
+                    continue
+                name = label(doc)
+                if self.project not in _flat(
+                    f"{doc.about.get('project', '')} / {name}"
+                ):
+                    continue
+                if (
+                    not self.owner
+                    and path.stem[11:] not in titles
+                    and name == doc.title != NAMELESS
+                    and self._in(name)
+                ):
+                    titles.add(path.stem[11:])
+                    of_day.append((doc.entries[0].at.timestamp(), path, doc, None))
+                of_day += [
+                    (e.at.timestamp(), path, doc, e)
+                    for e in doc.entries
+                    if (e.who == "Owner" or not self.owner) and self._in(e.text)
+                ]
+            # By the moment and not by what a clock showed: when it is set back, an hour comes twice.
+            found += sorted(of_day, key=lambda one: one[0], reverse=True)
+            if len(found) > self.limit:
+                break
+        hits = [
+            _hit(path, doc, e, redact, state) for _, path, doc, e in found[: self.limit]
+        ]
+        unread = {redact(name): n for name, n in state.unread.values()}
+        return Page(hits, len(found) > self.limit, state.run.get("good"), unread)
+
+    def _in(self, words: str) -> bool:
         flat = _flat(words)
-        return all(term in flat for term in terms)
+        return all(term in flat for term in self.terms)
 
-    hits: list[Hit] = []
-    titles: set[str] = set()
-    for day in sorted(by_day, reverse=True):
-        found: list[tuple[float, Hit]] = []
 
-        def hit(e: Entry, who: str, words: str, line: int, *rest: Any) -> None:
-            said = Hit(str(day), clock_of(e.at), who, redact(words), line, *rest)
-            found.append((e.at.timestamp(), said))
-
-        for path in by_day[day]:
-            try:
-                doc = text.read(path, day)
-            except FileNotFoundError:
-                # Forgotten at this moment.
-                continue
-            except Damaged:
-                # A damaged file is still text: say where it is instead of leaving it out.
-                found.append((0.0, Hit(str(day), "", "Damaged", "", 1, path, "", "")))
-                continue
-            title, thread = label(doc), doc.about.get("thread", "")
-            place = f"{doc.about.get('project', '')} / {title}"
-            if only not in _flat(place):
-                continue
-            missing = doc.about.get(UNREAD, "")
-            unread_here = int(missing) if missing.isdecimal() else 0
-            rest = path, redact(place), redact(thread), unread_here
-            named = title == doc.title and not owner and matches(title)
-            if named and thread not in titles:
-                titles.add(thread)
-                hit(doc.entries[0], "Title", title, 1, *rest)
-            for e in doc.entries:
-                if (e.who == "Owner" or not owner) and matches(e.text):
-                    hit(e, e.who, e.text, e.line, *rest)
-        # By the moment and not by what a clock showed: when it is set back, an hour comes twice.
-        found.sort(key=lambda one: one[0], reverse=True)
-        hits += [one for _, one in found]
-        if len(hits) > limit:
-            break
-    good = state.run.get("good")
-    return Page(hits[:limit], len(hits) > limit, good, unread)
+def _hit(
+    path: Path, doc: Doc | None, e: Entry | None, redact: Redactor, state: State
+) -> Hit:
+    """One hit without secrets. ``e`` is the piece, or nothing if the title is meant."""
+    day = str(day_of(path))
+    if doc is None:
+        return Hit(day, "", "Damaged", "", 1, path, "", "")
+    first = next((x for x in doc.entries if x.who != "Agent"), doc.entries[0])
+    head = changed(Doc(doc.title, doc.about, [first]), redact)
+    place = f"{head.about.get('project', '')} / {label(head)}"
+    unread = state.unread.get(path.stem[11:], ("", 0))[1]
+    rest = path, place, head.about.get("thread", ""), unread
+    if e is None:
+        return Hit(day, clock_of(doc.entries[0].at), "Title", head.title, 1, *rest)
+    return Hit(day, clock_of(e.at), e.who, redact(e.text), e.line, *rest)
 
 
 def status() -> dict[str, Any]:
-    """Where the text is, which days it covers and how the last run went."""
+    """Where the text is, which days it covers and how the last run went, all from one look at the state."""
     config = settings()
-    state, days = look(config), _days_of(config.root)
+    standing, days = _standing(config), _days_of(config.root)
+    state = standing[0] if standing else None
     found: dict[str, Any] = {"dir": str(config.root), "time_zone": config.zone.key}
     found |= {"days": len(days), "run": state.run if state else {}}
+    found["health"] = history_night.judge(config, state).what
     if days:
         found |= {"first": str(days[0]), "newest": str(days[-1])}
-    if state:
-        known = Known(config.secrets, state.secrets)
+    if standing:
+        state, known = standing
         redact = Redactor(known)
         found["unread"] = {redact(name): n for name, n in state.unread.values()}
         found |= {"damaged": state.damaged, "forgotten": len(state.forgotten)}

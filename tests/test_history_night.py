@@ -25,7 +25,6 @@ from harness_core import (
     history_night,
     history_state,
     history_t3,
-    history_views,
     paths,
     radar,
 )
@@ -93,7 +92,7 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, t3_tables: str) -> Des
     stamp = (NIGHT - 24 * HOUR).timestamp()
     os.utime(found.settings, (stamp, stamp))
     quick = partial(files.atomic_write, durable=False)
-    for module in (history, history_days, history_views, history_state, history_known):
+    for module in (history_days, history_state, history_known):
         monkeypatch.setattr(module, "atomic_write", quick)
     monkeypatch.setenv("PATH", f"{found.bin}:{os.environ['PATH']}")
     with closing(sqlite3.connect(found.db)) as db:

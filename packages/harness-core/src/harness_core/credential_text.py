@@ -24,7 +24,7 @@ from typing import Final, NamedTuple
 from harness_core.leak import Ruleset
 from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
 
-__all__ = ["VERSION", "Found", "find", "note"]
+__all__ = ["NOTE", "VERSION", "Found", "find", "note"]
 
 VERSION: Final = hashlib.sha256(
     Path(__file__).read_bytes() + str(BUILTIN_DIGEST).encode()
@@ -51,14 +51,14 @@ def note(kind: str) -> str:
     return f"[{kind} removed]"
 
 
-_NOTE: Final = re.compile(r"\[[a-z0-9 ]{1,40} removed\]")
+NOTE: Final = re.compile(r"\[[a-z0-9 ]{1,40} removed\]")
 
 
 def find(text: str) -> list[Found]:
     """Every credential in ``text``, by place. Places can overlap."""
     if " removed]" in text:
         # No shape goes over so many line ends, and what stands before a note does not end its line. Places stay.
-        text = _NOTE.sub(lambda m: "\v" + "\n" * (len(m[0]) - 1), text)
+        text = NOTE.sub(lambda m: "\v" + "\n" * (len(m[0]) - 1), text)
     low = text.lower()
     if len(low) != len(text):
         # One letter of Turkish becomes two characters. Places in both texts must agree.

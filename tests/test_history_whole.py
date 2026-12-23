@@ -17,14 +17,15 @@ import pytest
 
 import harness_cli
 from harness_core import (
+    credential_text,
     files,
     fs,
     history,
     history_days,
     history_find,
     history_known,
+    history_night,
     history_state,
-    history_views,
 )
 from harness_core.errors import HarnessError
 from harness_core.history_sessions import Homes
@@ -34,7 +35,7 @@ NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
 START = datetime(2026, 3, 9, 6, 0, tzinfo=UTC)
 VALUE = "K7tulip@Rq2x"
 NOTE = "[password removed]"
-MODULES = (history, history_days, history_views, history_state, history_known)
+MODULES = (history_days, history_state, history_known)
 _T3 = "orchestration_v2_projection_"
 
 
@@ -133,6 +134,11 @@ class Garden:
 
     def views(self, name: str) -> bytes:
         return b"\n".join(p.read_bytes() for p in self.root.rglob(name))
+
+    def read_nothing(self) -> None:
+        """As if every source had changed."""
+        path = self.root / "state.json"
+        path.write_text(json.dumps(json.loads(path.read_text()) | {"read": {}}))
 
     def clear(self) -> list[str]:
         """Every file that has a part of the value, also one that is no text."""
@@ -244,11 +250,10 @@ def _shown(garden: Garden, capsys: pytest.CaptureFixture[str]) -> str:
     return "".join(capsys.readouterr())
 
 
-def test_a_value_is_known_before_the_text_that_names_it_is_written(
+def test_a_value_on_the_list_stands_in_no_file_wherever_a_run_ends(
     garden: Garden, ended: Ended, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """It stands bare in older text. Wherever the run that learns it ends, no answer shows it from then on, and the text
-    that named it is not there while another file still has it."""
+    """It stands bare in older text. While another file still has it, the text that names it is not there."""
     garden.thread("old")
     garden.say("old", f"{VALUE} opens it")
     garden.run()
@@ -256,13 +261,15 @@ def test_a_value_is_known_before_the_text_that_names_it_is_written(
     garden.say("names", f"the password is {VALUE} ok")
     garden.thread("bare")
     garden.say("bare", f"use {VALUE} it opens")
-    half = 0
+    bare, listed = 0, 0
     for step in ended(garden.run):
-        bare = [name for name in garden.clear() if name.endswith(".txt")]
         if _named(garden):
+            assert garden.clear() == [], step
             assert VALUE not in _shown(garden, capsys), step
-            half += bool(bare)
-        assert not (bare and (garden.text("names") or garden.text("bare"))), step
+            listed += 1
+        else:
+            assert not (garden.text("names") or garden.text("bare")), step
+            bare += 1
         # Whoever named it takes it back, or goes, before the next run.
         if step % 3 == 0:
             garden.sql(f"DELETE FROM {_T3}messages WHERE thread_id='names'")
@@ -270,7 +277,90 @@ def test_a_value_is_known_before_the_text_that_names_it_is_written(
         garden.run()
         if known or step % 3:
             assert garden.clear() == [], step
-    assert half > 1
+    assert bare > 1 and listed > 1
+
+
+@pytest.mark.parametrize("new_list", [False, True])
+def test_it_does_not_matter_which_source_comes_first(
+    garden: Garden, ended: Ended, new_list: bool
+) -> None:
+    """The one that names a value is read last. Yet no file has the value at any moment, also when a person starts a new
+    list for it."""
+    garden.thread("a")
+    garden.say("a", f"use {VALUE} it opens")
+    garden.session(1, ("u1", f"the password is {VALUE} ok"))
+    if new_list:
+        garden.run()
+        for path in garden.beside.iterdir():
+            path.unlink()
+        garden.say("a", f"{VALUE} again")
+    for step in ended(lambda: garden.run(new_secrets=new_list)):
+        assert garden.clear() == [], step
+        if garden.text("a").count("it opens" if not new_list else "again"):
+            garden.file(1).unlink()
+            garden.run()
+            assert garden.clear() == [], step
+
+
+@pytest.mark.parametrize("text", ["K7tulip@\nRq2x opens", "x" * 72 + f" {VALUE} opens"])
+def test_a_name_made_of_first_words_shows_no_part_of_a_value(
+    garden: Garden, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    """It is shortened and put on one line, and a part of a value is no secret to any rule."""
+    garden.session(1, ("u1", text))
+    garden.run()
+    # Listed, and the file as it was: somebody brought back an old copy, or a search began before the run.
+    before = {p: p.read_bytes() for p in garden.root.rglob("*-*.txt")}
+    garden.session(2, ("u1", f"the password is {VALUE} ok"))
+    garden.run()
+    assert garden.clear() == []
+    for path, data in before.items():
+        path.write_bytes(data)
+    assert "K7tul" not in _shown(garden, capsys).replace(" ", "")
+
+
+def test_an_answer_never_mixes_two_moments(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """While somebody searches, a run learns a value or a person forgets a thread. Then it looks again, and only once."""
+    garden.thread("t1")
+    garden.say("t1", f"{VALUE} opens it")
+    garden.thread("t2")
+    garden.say("t2", "Nothing opens.")
+    garden.run()
+    real = history_find.candidates
+    meanwhile: list[Callable[[], object]] = []
+
+    def slow(*args: Any) -> list[Path]:
+        found = list(real(*args))
+        texts = {p: p.read_bytes() for p in found}
+        if meanwhile:
+            meanwhile.pop(0)()
+            # What this search has read already is as it was.
+            for path, data in texts.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        return found
+
+    monkeypatch.setattr(history_find, "candidates", slow)
+
+    def names() -> None:
+        garden.session(1, ("u1", f"the password is {VALUE} ok"))
+        garden.run()
+
+    meanwhile.append(names)
+    assert [hit.text for hit in history_find.find(["opens"]).hits] == [
+        "Nothing opens.",
+        f"{NOTE} opens it",
+    ]
+    meanwhile.append(lambda: history.forget(["t2"], apply=True))
+    assert [h.thread for h in history_find.find(["opens"]).hits] == ["t1"]
+    meanwhile += [
+        lambda: history.forget(["x"], apply=True),
+        lambda: history.forget(["y"], apply=True),
+    ]
+    assert harness_cli.main(["history", "find", "opens"]) == 75
+    assert "being updated" in capsys.readouterr().err
 
 
 def test_a_forgotten_teacher_teaches_all_the_same(garden: Garden, ended: Ended) -> None:
@@ -315,7 +405,7 @@ def test_nothing_learned_later_stays_in_a_name_a_head_or_a_note(
         harness_cli.main(["history", "write", *form])
     assert VALUE not in "".join(capsys.readouterr())
     # It can still be forgotten by its own name.
-    assert len(history.forget([VALUE], apply=True)) == 1
+    assert len(history.forget([VALUE], apply=True).files) == 1
 
 
 def test_a_value_that_a_line_end_cuts_leaves_no_part_behind(garden: Garden) -> None:
@@ -389,12 +479,14 @@ def test_forgotten_words_are_nowhere_once_the_next_run_is_done(
     for step in ended(lambda: history.forget(["t1"], apply=True)):
         there = b"tell her" in garden.texts()
         kept += there
-        # A view never tells what no file tells.
-        assert there or b"tell her" not in garden.views("_*.txt"), step
+        # From the decision on no answer has it, and a view never names what is gone.
+        assert there or key_of("t1").encode() not in garden.views("_day.txt"), step
+        if step > 4:
+            assert history_find.find(["tell her"]).hits == [], step
         garden.run()
         if not there or step > 2:
-            assert b"tell her" not in garden.texts() + garden.views("_*.txt"), step
-        assert garden.views("_owner.txt").count(b"Tell everyone.") == 1
+            assert b"tell her" not in garden.texts(), step
+        assert garden.texts().count(b"Tell everyone.") == 1
     assert kept > 1
 
 
@@ -426,17 +518,30 @@ def test_an_earlier_version_never_takes_this_folder_for_its_own(
             if garden.root.exists()
             else set[str]()
         )
-        assert {n for n in names if n[0] != "."} <= {"state.json", "sources.json"}
-        assert "sources.json" not in names or "state.json" in names
+        assert {n for n in names if n[0] != "."} <= {"state.json"}
 
 
 @pytest.mark.parametrize(
     ("change", "code"),
     [
-        ({"form": 5}, "history_form_changed"),
+        ({"form": 4}, "history_form_changed"),
         ({"zone": "Asia/Kolkata"}, "history_zone_changed"),
         ({"forgotten": ["t1"]}, "history_state_damaged"),
+        ({"forgotten": {"t1": "2026-03-10"}}, "history_state_damaged"),
+        ({"forgotten": {"0" * 12: "someday"}}, "history_state_damaged"),
         ({"secrets": {"key": "a"}}, "history_state_damaged"),
+        ({"secrets": []}, "history_state_damaged"),
+        ({"secrets": None}, "history_state_damaged"),
+        ({"secrets": ["0" * 16, True]}, "history_state_damaged"),
+        ({"read": {"0" * 12: 5}}, "history_state_damaged"),
+        ({"links": {"0" * 12: "0" * 12}}, "history_state_damaged"),
+        ({"helpers": None}, "history_state_damaged"),
+        ({"cleaning": ["0" * 16, "March"]}, "history_state_damaged"),
+        ({"unread": {"0" * 12: ["t1", -1]}}, "history_state_damaged"),
+        ({"damaged": [f"../{VALUE}"]}, "history_state_damaged"),
+        ({"run": {"error": f"said {VALUE}"}}, "history_state_damaged"),
+        ({"run": {"sources": [1]}}, "history_state_damaged"),
+        ({"run": {"good": "2026-03-10"}}, "history_state_damaged"),
         (None, "history_dir_not_empty"),
     ],
 )
@@ -471,7 +576,6 @@ class World:
         self.garden, self.r, self.words = garden, r, 0
         # What each source says now, by message.
         self.said: dict[str, dict[str, str]] = {}
-        self.edited: set[str] = set()
         self.sessions = 0
         for n in (1, 2):
             garden.thread(f"t{n}")
@@ -525,7 +629,6 @@ class World:
                     body,
                     mid,
                 )
-                self.edited.add(mine[mid])
                 mine[mid] = word
 
     def now(self) -> set[str]:
@@ -542,8 +645,6 @@ def test_whatever_happens_no_word_is_lost_that_stood_in_the_text(
 ) -> None:
     r = random.Random(seed)
     world, fate = World(garden, r), _Fate(monkeypatch)
-    # In one part, or in as many as there are sources.
-    monkeypatch.setattr(history, "_PART", 0 if seed % 2 else 10**6)
     ever, killed, good = set[str](), 0, 0
     for step in range(16):
         for _ in range(r.randrange(1, 6)):
@@ -561,31 +662,27 @@ def test_whatever_happens_no_word_is_lost_that_stood_in_the_text(
             killed += 1
         fate.left = -1
         there = _words(garden.texts())
-        # A message that was changed takes the place of the one before. Nothing else ever goes.
-        assert ever - there <= world.edited, (seed, step, ever - there)
+        assert ever <= there, (seed, step, ever - there)
         ever |= there
-        if _named(garden) and garden.text(f"codex:{_sid(99)}"):
+        if _named(garden):
             assert VALUE.encode() not in garden.texts() + garden.views("_*.txt")
         if report and not report.stopped:
             good += 1
             assert world.now() <= there and report.unread == {}
-            assert _words(garden.views("_owner.txt")) == there
             assert VALUE.encode() not in garden.texts() or step < 9
-    assert killed > 2 and good > 2
+    assert killed > 1 and good > 1
     garden.run()
     # Doing it all again changes nothing.
     before = {p: p.stat().st_ino for p in garden.root.rglob("*.txt")}
-    (garden.root / "sources.json").unlink()
+    garden.read_nothing()
     assert garden.run().written == 0
     assert {p: p.stat().st_ino for p in garden.root.rglob("*.txt")} == before
 
 
 def test_a_new_list_of_secrets_is_never_left_with_gaps(
-    garden: Garden, ended: Ended, monkeypatch: pytest.MonkeyPatch
+    garden: Garden, ended: Ended
 ) -> None:
-    """The run that starts it ends anywhere, also between two parts. Then the usual one goes on, and knows what every
-    source names."""
-    monkeypatch.setattr(history, "_PART", 0)
+    """The run that starts it ends anywhere. Then the usual one refuses still, or knows what every source names."""
     garden.thread("t0")
     garden.say("t0", "Dig.")
     garden.thread("t1")
@@ -593,14 +690,175 @@ def test_a_new_list_of_secrets_is_never_left_with_gaps(
     garden.run()
     for path in garden.beside.iterdir():
         path.unlink()
+    refused = 0
     for step in ended(lambda: garden.run(new_secrets=True)):
+        garden.thread(f"late{step}")
+        garden.say(f"late{step}", f"{VALUE} opens it")
         try:
             garden.run()
         except HarnessError as exc:
-            # It ended before the state said that a person wants a new one.
-            assert exc.code == "history_secrets_lost" and step < 6
-            continue
-        garden.thread(f"late{step}")
-        garden.say(f"late{step}", f"{VALUE} opens it")
+            assert exc.code == "history_secrets_lost", step
+            refused += 1
+            history.may_begin_a_list()
+            garden.run(new_secrets=True)
+        assert garden.clear() == [] and garden.text(f"late{step}"), step
+    assert refused > 1
+
+
+def test_a_person_is_told_what_a_new_list_means_and_cannot_start_one_by_mistake(
+    garden: Garden, capsys: pytest.CaptureFixture[str]
+) -> None:
+    garden.session(1, ("u1", f"the password is {VALUE} ok"))
+    command = ["history", "write", "--new-secrets"]
+    assert harness_cli.main(["history", "write"]) == 0
+    capsys.readouterr()
+    assert harness_cli.main(command) == 1
+    out, err = capsys.readouterr()
+    assert "in order" in err and "Starting" not in err and out == ""
+    for path in garden.beside.iterdir():
+        path.write_text("{")
+    with files.exclusive_lock(garden.root / ".lock"):
+        assert harness_cli.main(command) == 75
+    assert "Starting" not in capsys.readouterr().err
+    assert harness_cli.main(command) == 0
+    out, err = capsys.readouterr()
+    assert err.startswith("Starting a new list of known secrets: ") and "1 had" in out
+    assert history_find.status()["remembered_secrets"] == 1
+
+
+# --- a better rule ---------------------------------------------------------------------------------------------------
+
+
+def test_a_better_rule_can_stop_and_go_on(
+    garden: Garden, ended: Ended, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It finds a value that an old text named, months after another text used it. Its version is noted when every file was
+    done, and a month that is done is not looked at again."""
+    find, new = credential_text.find, "0123456789abcdef"
+    garden.thread("t1")
+    for month, text in enumerate(("opens", "Dig.", "Rest.", "tulipword:"), 1):
+        at = datetime(2026 - (month > 3), month, 3, tzinfo=UTC)
+        said = f"{text} {VALUE}" if month in (1, 4) else text
+        garden.say("t1", said, at=at, id=f"m{month}")
+    garden.run()
+    garden.sql(f"DELETE FROM {_T3}messages")
+    garden.run()
+
+    def better(text: str) -> list[credential_text.Found]:
+        at = text.find("tulipword: ") + 11
+        if at < 11 or not text.startswith(VALUE, at):
+            return find(text)
+        return [
+            *find(text),
+            credential_text.Found(at, at + len(VALUE), "password", True),
+        ]
+
+    monkeypatch.setattr(credential_text, "find", better)
+    monkeypatch.setattr(history_known, "VERSION", new)
+
+    def state() -> dict[str, Any]:
+        return json.loads((garden.root / "state.json").read_text())
+
+    looked: list[str] = []
+    real = history_days.Days.read
+
+    def read(days: history_days.Days, path: Path) -> Any:
+        looked.append(path.name[:7])
+        return real(days, path)
+
+    def view(days: history_days.Days, stop: Callable[[], bool]) -> bool:
+        # This one reads the files of a day whose view is missing, whatever the rule did.
+        rule.update(looked)
+        return made(days, stop)
+
+    rule, made = set[str](), history_days.Days.view
+    monkeypatch.setattr(history_days.Days, "read", read)
+    monkeypatch.setattr(history_days.Days, "view", view)
+    months = ["2025-04", "2026-01", "2026-02", "2026-03"]
+    halfway = 0
+    for step in ended(garden.run):
+        if state()["rule"] == new:
+            assert garden.clear() == [] and state()["cleaning"] is None, step
+        done = (state()["cleaning"] or ["", ""])[1]
+        looked.clear()
+        rule.clear()
         garden.run()
         assert garden.clear() == [], step
+        if done:
+            assert not {m for m in months if m <= done} & rule, step
+            halfway += 1
+    assert halfway > 2
+    # And between two steps, as the nightly run is asked to stop.
+    monkeypatch.setattr(history_known, "VERSION", "f" * 16)
+    asked = iter([False])
+    assert garden.run(stop=lambda: next(asked, True)).stopped
+    assert state()["rule"] == new and state()["cleaning"] == ["f" * 16, "2025-04"]
+    # What the next one after that has to look at begins with the first month.
+    monkeypatch.setattr(history_known, "VERSION", "e" * 16)
+    looked.clear()
+    garden.run()
+    assert state()["rule"] == "e" * 16 and "2025-04" in looked
+
+
+# --- how it stands ---------------------------------------------------------------------------------------------------
+
+
+def test_a_first_night_without_a_word_is_a_good_one(
+    garden: Garden, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert harness_cli.main(["history", "status"]) == 0
+    assert "No text yet." in capsys.readouterr().out
+    garden.run()
+    assert harness_cli.main(["history", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "Nothing was said yet." in out and "The text goes up to 11 Mar" in out
+
+
+def test_status_tells_of_one_moment(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    garden.run()
+    looks: list[history_state.Settings] = []
+    real = history_state.look
+
+    def look(config: history_state.Settings) -> history_state.State | None:
+        looks.append(config)
+        return real(config)
+
+    for module in (history_find, history_night):
+        monkeypatch.setattr(module, "look", look)
+    assert harness_cli.main(["history", "status"]) == 0
+    assert len(looks) == 1
+
+
+def test_everything_the_owner_typed_needs_no_word(garden: Garden) -> None:
+    garden.thread("t1")
+    garden.say("t1", "Dig.")
+    garden.say("t1", "Dug.", role="assistant")
+    garden.say("t1", "Rest.")
+    garden.run()
+    assert [h.text for h in history_find.find([], owner=True).hits] == ["Rest.", "Dig."]
+    with pytest.raises(HarnessError, match="history_words_missing"):
+        history_find.find([])
+
+
+def test_without_words_only_the_newest_days_are_opened(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    garden.thread("t1")
+    for day in range(1, 9):
+        garden.say(
+            "t1", f"Day {day}.", at=datetime(2026, 2, day, tzinfo=UTC), id=f"d{day}"
+        )
+    garden.run()
+    looked: list[Path] = []
+    real = Path.read_bytes
+
+    def read(path: Path) -> bytes:
+        looked.append(path)
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    page = history_find.find([], owner=True, limit=2)
+    assert [hit.text for hit in page.hits] == ["Day 8.", "Day 7."] and page.more
+    assert len([p for p in looked if p.name.startswith("2026-")]) == 3

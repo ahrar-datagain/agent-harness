@@ -150,9 +150,9 @@ def _info(path: Path) -> os.stat_result | None:
 
 
 def mark(source: Source) -> list[list[int]]:
-    """The revision of a session's files."""
+    """The revision of a session's files. The time of the change cannot be set back, as the other one can."""
     found = [info for path in source.files if (info := _info(path))]
-    return [[i.st_ino, i.st_size, i.st_mtime_ns] for i in found]
+    return [[i.st_ino, i.st_size, i.st_mtime_ns, i.st_ctime_ns] for i in found]
 
 
 def _codex_names(path: Path) -> dict[str, str]:
@@ -172,12 +172,14 @@ def _codex_names(path: Path) -> dict[str, str]:
 
 
 def read(source: Source) -> Session:
-    """What the files of a session hold beside the words T3 has."""
+    """What the files of a session hold beside the words T3 has. ``FileNotFoundError`` if one of them went just now."""
     session = Session(source.title)
     take = _codex if source.id.startswith("codex:") else _claude
     for path in source.files:
         try:
             take(path, session)
+        except FileNotFoundError:
+            raise
         except OSError, ValueError, EOFError, LookupError, TypeError, zstd.ZstdError:
             session.unread += 1
     return session

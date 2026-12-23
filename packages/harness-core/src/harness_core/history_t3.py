@@ -19,13 +19,14 @@ from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 from harness_core import history_rules, t3_runs
 from harness_core.errors import HarnessError
 from harness_core.history_text import (
+    STILL_OPEN,
     Entry,
     Said,
     answer_text,
@@ -40,6 +41,7 @@ from harness_core.history_text import (
 __all__ = [
     "ATTACHMENT_ONLY",
     "batches",
+    "children",
     "known_sessions",
     "read",
     "revisions",
@@ -50,7 +52,6 @@ ATTACHMENT_ONLY: Final = (
     "[User attached one or more files without additional text. "
     "Respond using the conversation context and the attached files.]"
 )
-STILL_OPEN: Final = "T3 was still writing this when it was read"
 _SUBAGENT_ANSWER: Final = "answered in a subagent thread; T3 does not record by whom"
 # How much one read takes: threads and messages in them.
 _THREADS_AT_ONCE: Final = 100
@@ -182,6 +183,8 @@ _SESSIONS: Final = f"""
       FROM {_PROVIDERS} s LEFT JOIN {_THREADS} t ON t.thread_id = s.thread_id
 """
 
+_CHILDREN: Final = f"SELECT t.thread_id, {_json('t', 'lineage.parentThreadId', 'lineage.relationshipToParent')} FROM {_THREADS} t"
+
 
 def _decode(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
@@ -241,6 +244,17 @@ def known_sessions() -> dict[str, dict[str, bool]]:
     for native, tid, gone in _ask(_SESSIONS):
         if native:
             found[native][tid] = bool(gone)
+    return found
+
+
+def children(relation: Literal["subagent", "fork"] = "subagent") -> dict[str, str]:
+    """The threads that worked for another one, or were forked off it, each with that one. Deleted ones too. T3 does not
+    note which thread started another that stands by itself."""
+    found: dict[str, str] = {}
+    for tid, raw in _ask(_CHILDREN):
+        parent, how = json.loads(raw) if raw else (None, None)
+        if parent and how == relation:
+            found[tid] = parent
     return found
 
 

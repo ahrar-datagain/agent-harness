@@ -6,10 +6,11 @@ days. Its text stays.
 
 ```sh
 harness history find "whole phrase" word    # messages that hold all of it, newest first
-harness history find word --owner --since 30d --project NAME
+harness history find word --since 30d --project NAME
+harness history find --owner --since 1d     # everything the owner typed; words are optional here
 harness history status                      # up to when the text goes, and what could not be read
 harness history write                       # bring it up to date now
-harness history forget THREAD...            # lists the files; --apply removes them for good
+harness history forget THREAD...            # says what would go; --apply removes it for good
 harness history nightly                     # shows the timer; --apply writes it, --remove ends it
 ```
 
@@ -52,35 +53,45 @@ person again. Without the nightly run nothing is said, and nothing to an agent t
 | --- | --- |
 | `2026/12/22/2026-12-22-<id>.txt` | What one thread or session said on that day |
 | `2026/12/22/_day.txt` | The conversations of that day: time, title, project and file |
-| `2026/12/22/_owner.txt` | Only what a person typed |
-| `state.json` | What was forgotten, how the last run went, and which sources have entries that could not be read |
-| `sources.json` | What was read, and when it last changed. If it is lost, everything is read again |
+| `state.json` | What was read, what belongs together, what was forgotten, how the last run went, and which sources have entries that could not be read |
 
 Each file begins with its title, project, source, the time it was read, and how many entries could not be
 understood. File names hold no title, so no secret can get into a name.
+
+If `state.json` is damaged, nothing is written and nothing is shown: it says what must never be written
+again. Bring back a good copy, or choose a new `dir` and write the text again.
 
 Any tool can search the tree, for example `rg -i "two words" ~/.local/state/agent-harness/history-text`.
 Prefer `harness history find`: it says up to when the text goes and which sources have gaps.
 
 ## One night
 
-1. **Look.** The run lists all threads and sessions and reads those that changed.
-2. **Learn.** It stores the secrets it finds in them and replaces them in all text that is there.
-3. **Write.** Only then it writes what it read.
+1. **Look.** The run lists all threads and sessions, and takes those that changed.
+2. **Learn.** It reads them once and keeps only the secrets they name. It takes these out of every file
+   there is, and then puts them on the list of known secrets.
+3. **Write.** It reads them a second time and adds what the files lack.
 
-A conversation that changed is written again. A message takes the place of the one before by its id. **A
-message that the source has no more stays**, so a source that got shorter takes nothing out of the text.
+**A file is only ever added to.** A message stays in the day where it was first written, also when its
+source has it no more. If its words changed, the later ones stand beside the first and say so. Only a
+message that T3 was still writing is replaced, by its finished form.
 
-When a source is gone, its text stays and says since when. A message that T3 is still writing is taken as
-it stands, with a note, and replaced the next night.
+When a source is gone, its text stays and says since when. A run that ends anywhere does no harm: the
+next one does that part again. Two runs never work at the same time.
 
-A run that ends anywhere does no harm: the next one does that part again. Two runs never work at the same
-time.
+## What is not promised
+
+- **A file that somebody changes, or brings back from an old copy.** If its form is broken, it is named,
+  its source is read again every night, and no night counts as good until the file is whole again or gone.
+  If only words were changed, nobody notices. An old copy can hold a secret again. `find` does not show it.
+- **An older version of the harness that is pointed to the same folder on purpose.** It does not know this
+  form.
+- **A run that is cut off while it takes a new secret out of the files.** The next run learns it again,
+  unless the only source that named it is gone by then.
 
 ## When something could not be read
 
 A broken line or a kind of entry that this version does not know is counted. The count stands in the head
-of the file, in `status`, and in **every** answer of `find`, also beside a hit: "approved" can be found
+of its files, in `status`, and in **every** answer of `find`, also beside a hit: "approved" can be found
 while the later "withdrawn" could not be read.
 
 ## Is it kept up?
@@ -126,10 +137,14 @@ The list of known secrets lies by itself in `history-secrets/` in the harness's 
 holds a random key and a keyed fingerprint of each value, never a value. **Whoever has this file can still
 test guesses.** It never leaves this machine.
 
-If the list is missing, damaged or older than the text, **nothing is written and nothing is shown**: a
-password whose source is gone could come back in the clear. Bring back a good copy. If there is none,
-`harness history write --new-secrets` starts a new list and reads every source again. The text that is
-there stays clean. What only a source had named that is gone is not known any more.
+**A secret on this list stands in no file.** If the list is missing, damaged, older than the text or
+another one, **nothing is written and nothing is shown**: a password whose source is gone could come back
+in the clear. Bring back a good copy. If there is none, `harness history write --new-secrets` starts a new
+list and reads every source again. The text that is there stays clean. What only a source had named that is
+gone is not known any more.
+
+When a new version of the harness knows more kinds of secrets, the next run goes through all files once, a
+month at a time.
 
 ## What goes in
 
@@ -141,7 +156,7 @@ there stays clean. What only a source had named that is gone is not known any mo
 | Proposed plans, requests for a secret or a link (never the secret) | A report that repeats a message word for word |
 | Reports of subagents that no message repeats | Names of changed files. Git has them |
 
-Agents also write in the user's role. `_owner.txt` therefore goes by the creator that T3 names, not by the
+Agents also write in the user's role. "Owner" therefore goes by the creator that T3 names, not by the
 role. In a subagent's thread T3 marks every answer as the user's, even if an agent gave it. Such an answer
 says so.
 
@@ -156,15 +171,22 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 - lines that somebody typed outside T3 in a session of T3. Claude marks them. Codex does not, so in a
   session that T3 began they are missing.
 
-A message that T3's thread or the session above a fork already has under the same id is not written again.
-Without the same id it stands twice. A session that T3 ran without a thread is left out, and `status`
+A message that T3's thread or the session above a fork already has, with the same id, speaker and words, is
+not written again. Otherwise it stands twice. A session that T3 ran without a thread is left out, and `status`
 counts it. A thread deleted in T3 does not come back through its session.
 
 ## Forgetting
 
-`harness history forget THREAD... --apply` removes a conversation from every day and from the views: the
-thread, its sessions and their helpers, also those that T3 links to it only later. Nothing writes it
-again. Without `--apply` it only lists the files. T3, Codex and Claude keep what they have.
+`harness history forget THREAD...` says how many conversations and days would go, and names them. With
+`--apply` they are removed from every day, and nothing writes them again. T3, Codex and Claude keep what
+they have.
+
+Everything of the same conversation goes along: the thread, its sessions, and the helpers of all of them at
+any depth, because their briefs repeat its words. That holds for what T3 links only later, and for what it
+no longer links. For a thread that led many others this can be hundreds, so look at the names first.
+
+A thread that was forked off in T3 has no words of the other. It is named and stays. T3 does not note which
+thread started another one that stands by itself, so nobody can name those.
 
 ## This, T3's own search, or notes
 
@@ -178,8 +200,8 @@ again. Without `--apply` it only lists the files. T3, Codex and Claude keep what
 ## Cost
 
 T3 is asked once for all revisions, and changed threads are read in groups of at most 100 with a fixed
-number of statements per group. No statement stays open while files are written, so T3's log does not grow.
-About 50 million characters are held in memory at a time.
+number of statements per group, twice. No statement stays open while files are written, so T3's log does
+not grow. One group is held in memory at a time.
 
 `find` needs no index. With [ripgrep](https://github.com/BurntSushi/ripgrep) it goes through all files once.
 Without it the results are the same and take longer. Case does not matter, and neither does how a letter

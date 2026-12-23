@@ -7,10 +7,11 @@ import sqlite3
 from collections.abc import Generator, Iterator
 from compression import zstd
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -26,12 +27,11 @@ from harness_core import (
     history_state,
     history_t3,
     history_text,
-    history_views,
     t3_runs,
 )
 from harness_core.history_sessions import Homes
 
-VIEW, OWNER = history_days.VIEWS
+VIEW = history_days.VIEW
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
 DAY = "2026-03-10"
 DDL = """
@@ -179,8 +179,17 @@ class Desk:
         return path.read_text() if path.exists() else ""
 
     def owner(self, day: str = DAY) -> str:
-        path = self.root.joinpath(*day.split("-"), OWNER)
-        return path.read_text() if path.exists() else ""
+        """What the owner typed on a day."""
+        zone, said = ZoneInfo("UTC"), list[str]()
+        for path in self.root.joinpath(*day.split("-")).glob(f"{day}-*.txt"):
+            doc = history_text.parse(path.read_bytes(), date.fromisoformat(day), zone)
+            said += [e.text for e in doc.entries if e.who == "Owner"]
+        return "\n".join(said)
+
+    def read_nothing(self) -> None:
+        """As if every source had changed."""
+        path = self.root / "state.json"
+        path.write_text(json.dumps(json.loads(path.read_text()) | {"read": {}}))
 
 
 def _row(row: dict[str, Any]) -> bytes:
@@ -222,7 +231,7 @@ def desk(
     found = Desk(tmp_path)
     found.db.parent.mkdir(parents=True)
     quick = partial(files.atomic_write, durable=False)
-    for module in (history, history_days, history_views, history_state, history_known):
+    for module in (history_days, history_state, history_known):
         monkeypatch.setattr(module, "atomic_write", quick)
     with closing(sqlite3.connect(found.db)) as db:
         db.execute("PRAGMA journal_mode=WAL")
@@ -263,7 +272,7 @@ def test_a_codex_session_becomes_a_file_per_day(desk: Desk, packed: bool) -> Non
     # It is called by its first words where it is shown, and nowhere else.
     view = desk.file(sid).with_name(VIEW).read_text()
     assert '"Sort the seeds. [attached: tray.png]" (seed-box, 3 pieces)' in view
-    assert 'in: seed-box / "Sort the seeds.' in desk.owner()
+    assert "Sort the seeds." in desk.owner()
     assert "agent: codex/gpt-x\n" in text
     assert " Owner (2 lines, " in text and "[attached: tray.png]" in text
     assert "Sorted by month." in text and " Plan (1 line, " in text
@@ -454,7 +463,7 @@ def test_a_claude_session_and_its_subagent(desk: Desk) -> None:
     assert text.startswith("# Bed one\n")
     assert f"\nproject: seed-box\nthread: {sid}\nagent: claudeAgent/claude-x\n" in text
     assert "Dig the bed." in desk.owner() and "Look.\n[attached: image]" in desk.owner()
-    assert desk.owner().count("\n## ") == 2
+    assert text.count(" Owner (") == 2
     assert " Brief (1 line, " in text and "ready when you are" in text
     for word in (
         "noise",
@@ -549,9 +558,26 @@ def test_only_the_same_id_is_the_same_message(desk: Desk) -> None:
     for _ in range(2):
         desk.run()
         assert _count(desk, "Yes") == _count(desk, "Go on.") == 2
-        (desk.root / "sources.json").unlink()
+        desk.read_nothing()
     text = desk.text(f"codex:{_sid(1)}")
     assert "t3 thread: t1\n" in text and history_text.key_of("msg_2") not in text
+    # It has no name, and nobody finds it by the words that say so.
+    assert history_find.find(["without a name"]).hits == []
+
+
+def test_two_accounts_of_one_message_both_stand(desk: Desk) -> None:
+    """The same id is no proof of the same words, and either can be the one that counts."""
+    desk.t3("t1", _sid(1))
+    _native(desk, "t1", "msg_1", "approved")
+    _native(desk, "t1", "msg_2", "Two  blanks\nare no other words.")
+    desk.codex(
+        1,
+        _item("AgentMessage", "withdrawn", id="msg_1"),
+        _item("AgentMessage", "Two blanks are no other words.", id="msg_2"),
+    )
+    desk.run()
+    assert _count(desk, "approved") == _count(desk, "withdrawn") == 1
+    assert "blanks" not in desk.text(f"codex:{_sid(1)}")
 
 
 def _everything(desk: Desk) -> str:
@@ -570,12 +596,12 @@ def test_what_was_deleted_or_forgotten_does_not_come_back(desk: Desk) -> None:
     desk.run()
     # A thread's session goes with it, and the thread with its session.
     for name in ("t2", f"codex:{_sid(2)}"):
-        assert len(history.forget([name], apply=False)) == 2
-    assert len(history.forget(["t2"], apply=True)) == 2
-    assert len(history.forget([f"codex:{_sid(3)}", "t4"], apply=True)) == 2
+        assert len(history.forget([name], apply=False).files) == 2
+    assert len(history.forget(["t2"], apply=True).files) == 2
+    assert len(history.forget([f"codex:{_sid(3)}", "t4"], apply=True).files) == 2
     for n in (1, 2, 3, 4):
         desk.codex(n, _item("AgentMessage", f"Grown {n}."))
-    (desk.root / "sources.json").unlink()
+    desk.read_nothing()
     desk.run()
     for word in (
         "Deleted in T3.",
@@ -598,9 +624,14 @@ def test_what_t3_links_later_goes_with_what_was_forgotten(desk: Desk) -> None:
     desk.run()
     desk.t3("t1", _sid(1), "Do not tell her.")
     desk.run()
-    assert len(history.forget(["t1"], apply=False)) == 3
-    assert len(history.forget(["t1"], apply=True)) == 3
+    assert len(history.forget(["t1"], apply=False).files) == 3
+    assert len(history.forget(["t1"], apply=True).files) == 3
     assert "tell her" not in _everything(desk)
+    # No run was between the link and the one who forgets.
+    desk.claude(3, _user("Nor him."))
+    desk.run()
+    desk.t3("t3", _sid(3))
+    assert len(history.forget(["t3"], apply=True).files) == 1
     desk.t3("t2", _sid(9))
     history.forget(["t2"], apply=True)
     desk.sql(
@@ -612,14 +643,87 @@ def test_what_t3_links_later_goes_with_what_was_forgotten(desk: Desk) -> None:
     assert "Tell nobody." not in _everything(desk)
 
 
-def test_a_link_that_t3_has_lost_still_counts(desk: Desk) -> None:
+@pytest.mark.parametrize(
+    "since", ["at once", "after a run", "after all was read again"]
+)
+def test_a_link_that_t3_has_lost_still_counts(desk: Desk, since: str) -> None:
     desk.t3("t1", _sid(1), "In T3.")
     desk.claude(1, _user("In a terminal."))
+    desk.claude(1, _agent("Helped."), agent="a1")
     desk.run()
     desk.sql("DELETE FROM orchestration_v2_projection_provider_threads")
-    assert len(history.forget(["t1"], apply=True)) == 2
+    if since != "at once":
+        desk.claude(1, _user("Later."))
+        desk.run()
+    if since == "after all was read again":
+        desk.read_nothing()
+        desk.run()
+    assert len(history.forget(["t1"], apply=True).files) == 3
     desk.run()
-    assert "In a terminal." not in _everything(desk)
+    assert _texts(desk) == []
+
+
+def _texts(desk: Desk) -> list[str]:
+    return [p.name for p in desk.root.rglob("*.txt")]
+
+
+def test_helpers_go_with_the_one_they_worked_for(desk: Desk) -> None:
+    """In each program, at any depth. What was only forked off in T3 has no words of the other: it is named and stays."""
+    desk.t3("top", _sid(1), "Go.")
+    for tid, parent, how in (
+        ("helper", "top", "subagent"),
+        ("deep", "helper", "subagent"),
+        ("fork", "top", "fork"),
+        ("other", "", ""),
+    ):
+        desk.t3(tid, f"n-{tid}", f"By {tid}.")
+        body = {"lineage": {"parentThreadId": parent, "relationshipToParent": how}}
+        desk.sql(
+            "UPDATE orchestration_v2_projection_threads SET title=?, payload_json=? WHERE thread_id=?",
+            f"Bed {tid}",
+            json.dumps(body),
+            tid,
+        )
+    desk.codex(1, _item("AgentMessage", "In a terminal."))
+    desk.codex(2, _item("AgentMessage", "Codex helped."), parent_thread_id=_sid(1))
+    desk.codex(3, _item("AgentMessage", "Copied."), forked_from_id=_sid(1))
+    desk.codex(4, _item("AgentMessage", "Alone."))
+    desk.run()
+    going = history.forget(["top"], apply=False)
+    assert len(going.files) == len(going.names) == 6
+    assert "Allotment / Bed deep" in going.names
+    assert going.beside == ["Allotment / Bed fork"]
+    # A helper whose thread T3 deleted, and one that was read before it had said anything.
+    desk.sql(
+        "UPDATE orchestration_v2_projection_threads SET deleted_at='x' WHERE thread_id='helper'"
+    )
+    history.forget(["top"], apply=True)
+    desk.codex(5, _item("AgentMessage", "Late help."), parent_thread_id=_sid(1))
+    desk.t3("late", "n-late", "Late too.")
+    desk.sql(
+        "UPDATE orchestration_v2_projection_threads SET payload_json=? WHERE thread_id='late'",
+        json.dumps(
+            {"lineage": {"parentThreadId": "deep", "relationshipToParent": "subagent"}}
+        ),
+    )
+    desk.run()
+    left = [w for w in ("By fork.", "By other.", "Alone.") if _count(desk, w) == 1]
+    assert len(left) == 3 and len([n for n in _texts(desk) if n != VIEW]) == 3
+
+
+def test_the_command_says_what_would_go_before_it_goes(
+    desk: Desk, capsys: pytest.CaptureFixture[str]
+) -> None:
+    desk.t3("t1", _sid(1), "Do not tell her.")
+    desk.claude(1, _user("In a terminal.", timestamp="2026-01-05T10:00:00.000Z"))
+    desk.run()
+    assert harness_cli.main(["history", "forget", "t1"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("2 conversations with 2 files on 2 days would go")
+    assert lines[1:] == ["  Allotment / In T3", '  seed-box / "In a terminal."']
+    assert harness_cli.main(["history", "forget", "t1", "--apply"]) == 0
+    assert "Removed 2 files on 2 days." in capsys.readouterr().out
+    assert _texts(desk) == [VIEW] or _texts(desk) == []
 
 
 def test_a_helper_is_forgotten_alone(desk: Desk) -> None:
@@ -627,11 +731,11 @@ def test_a_helper_is_forgotten_alone(desk: Desk) -> None:
     for name in ("a1", "a2"):
         desk.claude(1, _agent(f"Dug by {name}."), agent=name)
     desk.run()
-    assert len(history.forget([f"claude:{_sid(1)}/agent-a1"], apply=True)) == 1
+    assert len(history.forget([f"claude:{_sid(1)}/agent-a1"], apply=True).files) == 1
     desk.run()
     assert _count(desk, "Dig.") == _count(desk, "Dug by a2.") == 1
     assert "Dug by a1." not in _everything(desk)
-    assert len(history.forget([f"claude:{_sid(1)}"], apply=True)) == 2
+    assert len(history.forget([f"claude:{_sid(1)}"], apply=True).files) == 2
 
 
 def _count(desk: Desk, words: str) -> int:
@@ -738,6 +842,35 @@ def test_a_file_that_vanishes_or_has_a_wrong_time_stops_nothing(
     assert report.unread == {f"claude:{_sid(2)}": 2, f"codex:{_sid(3)}": 1}
 
 
+@pytest.mark.parametrize("what", ["goes", "grows"])
+def test_a_file_that_goes_between_learning_and_writing_changes_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Claude deletes when it likes, and a session goes on while it is read. What it names only then goes out of all other
+    files first."""
+    desk.claude(1, _user("First."), {"type": "ai-title", "aiTitle": "Seeds"})
+    desk.codex(2, _item("UserMessage", f"{VALUE} opens it"))
+    desk.run()
+    path = desk.claude(1, _user("Second."))
+    learn = getattr(history, "_Run")._learn
+
+    def then(run: Any, jobs: Any) -> None:
+        learn(run, jobs)
+        if what == "goes":
+            path.unlink()
+        else:
+            desk.claude(1, _user(f"the password is {VALUE} ok"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(getattr(history, "_Run"), "_learn", then)
+        report = desk.run()
+    text = desk.text(f"claude:{_sid(1)}")
+    assert text.startswith("# Seeds\n") and "First." in text
+    assert ("Second." in text) is (what == "grows") and report.unread == {}
+    assert bool(_in_the_clear(desk)) is (what == "goes")
+    assert desk.run().gone == (what == "goes")
+
+
 def test_a_file_that_was_read_may_go_or_be_packed(desk: Desk) -> None:
     desk.codex(1, _item("AgentMessage", "One."))
     path = desk.codex(2, _item("AgentMessage", "Two."))
@@ -751,15 +884,18 @@ def test_a_file_that_was_read_may_go_or_be_packed(desk: Desk) -> None:
     assert _count(desk, "One.") == _count(desk, "Two.") == 1
 
 
-@pytest.mark.parametrize("how", ["shorter", "longer", "same size and time"])
+@pytest.mark.parametrize("how", ["shorter", "longer", "same size and time", "in place"])
 def test_a_replaced_file_is_read_again(desk: Desk, how: str) -> None:
     path = desk.claude(1, _user("By T3. " * 90, entrypoint="t3-code"))
     desk.t3("t1", _sid(1))
     desk.run()
     before = path.stat()
-    path.rename(path.with_suffix(".old"))
+    if how == "in place":
+        path.write_bytes(b"")
+    else:
+        path.rename(path.with_suffix(".old"))
     desk.claude(1, _user("By hand. " * (200 if how == "longer" else 1)))
-    if how == "same size and time":
+    if how in ("same size and time", "in place"):
         with path.open("ab") as out:
             out.write(b" " * (before.st_size - path.stat().st_size - 1) + b"\n")
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
@@ -787,7 +923,8 @@ def test_unchanged_files_are_not_opened_again(
     assert opened == []
     desk.codex(2, _item("UserMessage", "Task 2."), _item("AgentMessage", "Done."))
     desk.run()
-    assert opened == [f"codex:{_sid(2)}"]
+    # Once to learn, once to write.
+    assert opened == [f"codex:{_sid(2)}"] * 2
     assert "Done." in desk.text(f"codex:{_sid(2)}")
 
 
@@ -808,31 +945,63 @@ def test_statements_do_not_grow_with_sessions(
 
     monkeypatch.setattr(t3_runs, "table_reader", traced)
     assert desk.run().written == sessions
-    # T3's threads, and all sessions T3 knows.
-    assert len(asked) == 2
+    # T3's threads, what belongs together, and all sessions T3 knows.
+    assert len(asked) == 3
 
 
 def test_a_stop_between_two_files_loses_nothing(desk: Desk) -> None:
     for n in range(1, 5):
         desk.codex(n, _item("UserMessage", f"Task {n}."))
-    asked = iter([False, False])
+    asked = iter([False] * 6)
     first = desk.run(stop=lambda: next(asked, True))
     assert first.stopped and first.written == 2
-    assert desk.owner() == "" and _count(desk, "Task 2.") == 1
+    assert _count(desk, "Task 2.") == 1 and VIEW not in _texts(desk)
     second = desk.run()
     assert not second.stopped and (second.read, second.written) == (2, 2)
     assert "Task 1." in desk.owner() and "Task 4." in desk.owner()
+    assert VIEW in _texts(desk)
 
 
-def test_a_text_changed_by_hand_is_left_alone_and_said(desk: Desk) -> None:
-    desk.codex(1, _item("UserMessage", "Count the pots."), originator="x")
+def test_a_text_changed_by_hand_is_left_alone_and_said_until_it_is_back(
+    desk: Desk, capsys: pytest.CaptureFixture[str]
+) -> None:
+    desk.codex(1, _item("UserMessage", "approved"), originator="x")
+    desk.codex(2, _item("UserMessage", "Count the pots."))
     desk.run()
     path = desk.file(f"codex:{_sid(1)}")
-    # Other words, and another number of lines than the head says.
-    path.write_text(path.read_text().replace("pots", "pans\n"))
-    desk.codex(1, _item("AgentMessage", "Nine."), originator="x")
-    assert desk.run().damaged == [str(path.relative_to(desk.root))]
-    assert "pans" in path.read_text() and "Nine." not in path.read_text()
+    before = path.read_bytes()
+    path.write_bytes(before.replace(b"approved", b"approved\n\n"))
+    desk.codex(1, _item("UserMessage", "approved"), originator="x")
+    desk.codex(1, _item("UserMessage", "withdrawn"), originator="x")
+    name = str(path.relative_to(desk.root))
+    # The night is no good one, for as long as it takes.
+    for _ in range(2):
+        report = desk.run(now=NOW + timedelta(days=1))
+        assert report.damaged == [name] and "withdrawn" not in path.read_text()
+        state = history_find.status()
+        assert state["damaged"] == [name] and state["run"]["good"][:10] == "2026-03-11"
+        assert "changed 1 file of the text" in state["health"]
+    assert harness_cli.main(["history", "find", "approved"]) == 0
+    assert name in capsys.readouterr().out
+    path.write_bytes(before)
+    assert desk.run(now=NOW + timedelta(days=1)).damaged == []
+    assert "withdrawn" in path.read_text()
+    assert history_find.status()["run"]["good"][:10] == "2026-03-12"
+
+
+def test_a_file_that_a_new_secret_finds_damaged_is_not_forgotten(desk: Desk) -> None:
+    """Nothing of its source had changed. It counts as unread from then on, and the file is named until it is back."""
+    _spread(desk)
+    desk.run()
+    path = desk.file(f"codex:{_sid(1)}", "2026-02-01")
+    before = path.read_bytes()
+    path.write_bytes(before.replace(b"again", b"again\n"))
+    desk.claude(3, _user(f"the password is {VALUE} ok"))
+    name = str(path.relative_to(desk.root))
+    for _ in range(2):
+        assert desk.run().damaged == [name]
+    path.write_bytes(before)
+    assert desk.run().damaged == [] and _in_the_clear(desk) == []
 
 
 def test_secrets_are_replaced_here_too(desk: Desk) -> None:
@@ -872,8 +1041,8 @@ def test_a_secret_named_once_is_replaced_in_all_that_was_written_before(
 ) -> None:
     _spread(desk)
     desk.run()
-    # Three texts, the view that calls the session by its first words, and two owner's views.
-    assert len(_in_the_clear(desk)) == 7
+    # Three texts, and two views that call a session by its first words.
+    assert len(_in_the_clear(desk)) == 5
     desk.claude(3, _user(f"the password is {VALUE} ok"))
     report = desk.run()
     assert (report.learned, report.cleaned) == (1, 3)
@@ -892,7 +1061,7 @@ def test_a_secret_named_once_is_replaced_in_all_that_was_written_before(
     # What comes later, or is read from its source once more, stays clean and changes nothing.
     desk.claude(4, _user(f"{VALUE} it is"))
     assert desk.run().learned == 0 and _in_the_clear(desk) == []
-    (desk.root / "sources.json").unlink()
+    desk.read_nothing()
     again = desk.run()
     assert (again.written, again.cleaned, again.learned) == (0, 0, 0)
     assert _in_the_clear(desk) == []
@@ -904,42 +1073,38 @@ def test_a_run_that_learns_nothing_reads_no_old_text(
     _spread(desk)
     desk.claude(3, _user(f"the password is {VALUE} ok"))
     desk.run()
-    monkeypatch.setattr(history_days.Days, "clean", None)
+    monkeypatch.setattr(history_known, "holds", None)
+    monkeypatch.setattr(history_days.Days, "change", None)
     desk.claude(3, _user("Water the beds."))
     assert desk.run().read == 1
 
 
 def test_a_stop_at_any_step_is_made_good(desk: Desk, tmp_path: Path) -> None:
-    """Whatever a run was doing: no file holds the value beside the text that named it, and no answer shows it."""
+    """Whatever a run was doing: a value on the list stands in no file, and the text that named it is not there before."""
     _spread(desk)
     desk.run()
     desk.claude(3, _user(f"the password is {VALUE} ok"))
     state = tmp_path / "state"
     shutil.copytree(state, tmp_path / "before")
-    end, half = 0, 0
+    end, half, listed = 0, 0, 0
     while True:
         asked = iter(range(1000))
         if not desk.run(stop=lambda: next(asked) >= end).stopped:
             break
-        if desk.text(f"claude:{_sid(3)}"):
-            assert _in_the_clear(desk) == []
-        half += (
-            len(history_find.status()) > 5
-            and history_find.status()["remembered_secrets"] == 1
-            and bool(_in_the_clear(desk))
-        )
-        shown = history_find.find(["box"]).hits
+        bare = _in_the_clear(desk)
         if history_find.status()["remembered_secrets"]:
-            assert [hit.text for hit in shown] == [
-                "Use [password removed] for the box."
-            ]
+            assert bare == []
+            listed += 1
+        else:
+            assert not desk.text(f"claude:{_sid(3)}")
+            half += len(bare) < 5
         desk.run()
         assert _in_the_clear(desk) == []
         shutil.rmtree(state)
         shutil.copytree(tmp_path / "before", state)
         end += 1
-    # Some of these stops came after the value was learned and before all text was clean.
-    assert half >= 1 and end >= 4
+    # Some of these stops came while the files were being cleaned, and some after that.
+    assert half >= 1 and listed >= 1 and end >= 6
 
 
 def test_a_better_rule_reaches_text_whose_source_is_gone(
@@ -965,7 +1130,7 @@ def test_a_better_rule_reaches_text_whose_source_is_gone(
         return find(text) + more
 
     monkeypatch.setattr(credential_text, "find", better)
-    monkeypatch.setattr(history_known, "VERSION", "better")
+    monkeypatch.setattr(history_known, "VERSION", "0123456789abcdef")
     report = desk.run()
     assert report.read == 0 and report.cleaned == 3
     for path in desk.root.rglob("*"):
@@ -973,19 +1138,6 @@ def test_a_better_rule_reaches_text_whose_source_is_gone(
         assert path.is_dir() or b"sunflower" not in path.read_bytes()
     assert _count(desk, "The word is [password removed].") == 1
     assert desk.run().written == 0
-
-
-def test_a_secret_is_replaced_also_in_a_file_that_was_changed_by_hand(
-    desk: Desk,
-) -> None:
-    _spread(desk)
-    desk.run()
-    path = desk.file(f"codex:{_sid(1)}", "2026-02-01")
-    path.write_text(path.read_text().replace("again", "AGAIN\n"))
-    desk.claude(3, _user(f"the password is {VALUE} ok"))
-    report = desk.run()
-    assert report.damaged == [str(path.relative_to(desk.root))]
-    assert "[password removed] AGAIN" in path.read_text() and _in_the_clear(desk) == []
 
 
 def test_without_the_two_programs_nothing_is_missed(desk: Desk) -> None:
@@ -1028,7 +1180,7 @@ def test_a_signal_stops_the_run_between_two_steps(
     assert "Stopped as asked" in capsys.readouterr().out
     assert signal.getsignal(signal.SIGTERM) is before
     assert harness_cli.main(["history", "write"]) == 0
-    assert "3 threads and sessions. 2 had changed" in capsys.readouterr().out
+    assert "3 threads and sessions. 3 had changed" in capsys.readouterr().out
 
 
 def test_folders_become_project_names() -> None:
@@ -1050,3 +1202,23 @@ def test_both_sides_can_say_the_same(desk: Desk) -> None:
     text = desk.text(f"codex:{_sid(1)}")
     assert text.count("\necho\n") == 2
     assert text.count(" Owner (") == text.count(" Agent (") == 1
+
+
+def test_no_more_than_one_source_is_held_at_a_time(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+
+    for n in range(20):
+        desk.codex(n, _item("UserMessage", f"Task {n}."))
+    held: list[int] = []
+    real = history_days.Days.add
+
+    def counted(*args: Any) -> Any:
+        held.append(sum(isinstance(x, history_text.Said) for x in gc.get_objects()))
+        return real(*args)
+
+    monkeypatch.setattr(history_days.Days, "add", counted)
+    desk.run()
+    # As it was read and without its secrets, and the one before until its name is given away.
+    assert len(held) == 20 and max(held) <= 4
