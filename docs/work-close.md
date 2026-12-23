@@ -371,6 +371,9 @@ decision, the store itself holds every program to a rule, whatever its version:
   removes by the clock. After the clock has stepped back, that would take a rejection or a failure and
   leave the pass before it, which would count again. Its removal now passes over such a row and ends
   as before. The row goes with the ones before it.
+- **Walkthrough and screenshot verdicts keep their order.** After the first write by this version,
+  the store numbers verdicts from every version as they arrive and preserves the rejection a surviving
+  pass must answer, even if an older version removes the picture or closes without checking that order.
 - **Where the settings require a deployment, an item is closed as done or landed only by a version that
   asks for it.** The first hand-in, landing or close of this version marks the workspace. An older
   version's `harness work done` then ends with `error code=internal_error class=IntegrityError` and the

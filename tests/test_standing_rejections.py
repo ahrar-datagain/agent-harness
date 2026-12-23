@@ -4,8 +4,10 @@ import hashlib
 import json
 import sqlite3
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -248,7 +250,7 @@ def test_a_pass_from_before_the_independence_checks_clears_nothing(
 
 
 @pytest.mark.parametrize("kind", ["evaluate", "visual"])
-def test_within_one_second_the_verdict_on_the_later_capture_is_the_newer_one(
+def test_within_one_second_the_verdict_written_last_wins(
     cfg: paths.HarnessPaths, ws: Path, kind: str
 ) -> None:
     fp = _live(ws, ["app.py"])
@@ -258,40 +260,140 @@ def test_within_one_second_the_verdict_on_the_later_capture_is_the_newer_one(
     _judge(cfg, ws, kind, fp, "fail", 100, rec=first)
     _judge(cfg, ws, kind, fp, "pass", 100, rec=second)
     assert not _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
-    # The other way round: a pass, then a rejection of a later capture in that second.
+    # A pass on the earlier capture can also be the later verdict.
     third = _capture(cfg, ws, kind, fp, 12)
     fourth = _capture(cfg, ws, kind, fp, 13)
     _judge(cfg, ws, kind, fp, "fail", 500, rec=fourth)
     _judge(cfg, ws, kind, fp, "pass", 500, rec=third)
+    assert not _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    # And a rejection of an earlier capture can be the last word.
+    older = _capture(cfg, ws, kind, fp, 14)
+    newer = _capture(cfg, ws, kind, fp, 15)
+    _judge(cfg, ws, kind, fp, "pass", 500, rec=newer)
+    _judge(cfg, ws, kind, fp, "fail", 500, rec=older)
     assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_clock_stepping_back_leaves_a_rejection_standing(
+def test_the_clock_stepping_back_does_not_hide_a_later_pass(
     cfg: paths.HarnessPaths, ws: Path, kind: str
 ) -> None:
     fp = _live(ws, ["app.py"])
     _judge(cfg, ws, kind, fp, "fail", 2000)
     # The machine's clock steps back, and the pass that follows is stamped earlier.
     _judge(cfg, ws, kind, fp, "pass", 1000)
-    # A capture's verdict is ordered by its recorded time: the pass sorts older and the
-    # rejection stands. A code review keeps the order it was written in, so it clears.
-    assert _on(cfg, ws, fp, kind).stands is (kind != "review")  # type: ignore[union-attr]
+    assert not _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_rejection_stamped_before_the_pass_it_follows_is_ordered_by_its_stamp(
+def test_a_rejection_stamped_before_the_pass_it_follows_still_stands(
     cfg: paths.HarnessPaths, ws: Path, kind: str
 ) -> None:
-    # The known limit of ordering capture verdicts by time, stated in the hand-back:
-    # a pass, the clock steps back, then a rejection.
     fp = _live(ws, ["app.py"])
     _judge(cfg, ws, kind, fp, "pass", 2000)
     rejected = _judge(cfg, ws, kind, fp, "fail", 1000)
     seen = _on(cfg, ws, fp, kind)
     assert seen and seen.rejected_id == _id(rejected)
-    # Only a code review, ordered as written, still has the rejection standing.
-    assert seen.stands is (kind == "review")
+    assert seen.stands
+
+
+@pytest.mark.parametrize("kind", ["evaluate", "visual"])
+def test_legacy_verdicts_keep_their_order_once_across_two_upgraders(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    first = _capture(cfg, ws, kind, fp, 100)
+    second = _capture(cfg, ws, kind, fp, 200)
+    _judge(cfg, ws, kind, fp, "fail", 300, rec=second)
+    _judge(cfg, ws, kind, fp, "pass", 300, rec=first)
+    # Before numbering, a tied second went by capture order.
+    with receipts.open_db(cfg, ws, write=True) as db:
+        receipts.take_rules_out(db, receipts.RULES)
+        db.execute("DROP TABLE capture_verdicts")
+    old = _on(cfg, ws, fp, kind)
+    assert old and old.stands
+    with pytest.raises(RuntimeError), receipts.open_db(cfg, ws, write=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM capture_verdicts").fetchone()[0] == 2
+        raise RuntimeError("interrupted upgrade")
+    with receipts.open_db(cfg, ws) as db:
+        assert not db.execute("PRAGMA table_info(capture_verdicts)").fetchall()
+    start = Barrier(2, timeout=30)
+
+    def upgrade() -> list[tuple[int, str]]:
+        start.wait()
+        with receipts.open_db(cfg, ws, write=True) as db:
+            return [
+                (r[0], r[1])
+                for r in db.execute(
+                    "SELECT seq, receipt_id FROM capture_verdicts ORDER BY seq"
+                )
+            ]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(upgrade) for _ in range(2)]
+        for job in jobs:
+            assert job.result() == [(1, _id(first)), (2, _id(second))]
+    assert _on(cfg, ws, fp, kind) == old
+    later = _judge(cfg, ws, kind, fp, "pass", 10)
+    cleared = _on(cfg, ws, fp, kind)
+    assert cleared and not cleared.stands and cleared.passed_id == _id(later)
+
+
+@pytest.mark.parametrize("kind", ["evaluate", "visual"])
+def test_lost_verdict_write_rolls_back_the_assignment_and_capture(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    row = _capture(cfg, ws, kind, fp, 100)
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute("""CREATE TRIGGER skip_verdict BEFORE INSERT ON capture_verdicts
+                      BEGIN SELECT RAISE(IGNORE); END""")
+    with pytest.raises(HarnessError) as error:
+        _judge(cfg, ws, kind, fp, "fail", 200, rec=row)
+    assert error.value.code == "review_verdict_not_recorded"
+    with receipts.open_db(cfg, ws) as db:
+        assert (
+            db.execute("SELECT state FROM review_dispatches").fetchone()[0]
+            == "dispatched"
+        )
+        capture = "walkthrough" if kind == "evaluate" else "visual"
+        assert (
+            db.execute(f"SELECT review_verdict FROM {capture}_receipts").fetchone()[0]
+            == "pending"
+        )
+    assert _on(cfg, ws, fp, kind) is None
+
+
+@pytest.mark.parametrize("kind", ["evaluate", "visual"])
+def test_pruning_keeps_the_assignment_that_can_clear_a_rejection(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    clearing = _capture(cfg, ws, kind, fp, 10)
+    rejected = _capture(cfg, ws, kind, fp, 20)
+    _judge(cfg, ws, kind, fp, "pass", 30)
+    _judge(cfg, ws, kind, fp, "fail", 40, rec=rejected)
+    _judge(cfg, ws, kind, fp, "pass", 35, rec=clearing)
+    before = _on(cfg, ws, fp, kind)
+    assert before and not before.stands and before.passed_id == _id(clearing)
+    capture = "walkthrough" if kind == "evaluate" else "visual"
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(f"DELETE FROM {capture}_receipts WHERE created_at<30")
+        db.execute("DELETE FROM review_dispatches")
+    assert _on(cfg, ws, fp, kind) == before
+    own = receipts.tree_verdicts(
+        cfg, ws, fp.repo_trees, producers=_produced_by(EVALUATOR.thread_id)
+    )[kind, fp.repo]
+    assert own.stands and own.rejected_id == _id(rejected) and not own.passed_id
+    with receipts.open_db(cfg, ws, write=True) as db:
+        greatest = db.execute("SELECT MAX(seq) FROM capture_verdicts").fetchone()[0]
+        db.execute(f"DELETE FROM {capture}_receipts")
+        db.execute("DELETE FROM review_dispatches")
+        assert not db.execute("SELECT 1 FROM capture_verdicts").fetchone()
+        assert not db.execute("SELECT 1 FROM review_dispatches").fetchone()
+    _judge(cfg, ws, kind, fp, "fail", 1)
+    with receipts.open_db(cfg, ws) as db:
+        assert db.execute("SELECT seq FROM capture_verdicts").fetchone()[0] > greatest
 
 
 def _test_item(
@@ -1201,12 +1303,14 @@ def test_a_rejection_is_not_removed_before_the_pass_it_followed(
 
 @pytest.mark.parametrize("limit", ["days", "number"])
 @pytest.mark.parametrize("kind", ["evaluate", "visual"])
-def test_a_rejected_capture_is_not_removed_while_a_pass_on_its_tree_stays(
+@pytest.mark.parametrize("old_first", [False, True])
+def test_a_rejected_capture_can_go_but_its_verdict_stays_for_the_pass(
     cfg: paths.HarnessPaths,
     ws: Path,
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
     limit: str,
+    old_first: bool,
 ) -> None:
     table, key, prune = (
         ("visual_receipts", "visual_id", receipts._prune_visual_receipts)  # pyright: ignore[reportPrivateUsage]
@@ -1220,7 +1324,24 @@ def test_a_rejected_capture_is_not_removed_while_a_pass_on_its_tree_stays(
 
     def left(day: int) -> list[str]:
         with receipts.open_db(cfg, ws, write=True) as db:
-            prune(db, cfg, ws, now=day * DAY)
+            for old in (old_first, not old_first):
+                if old:
+                    # The older build removed the expired/overflow rows in this statement.
+                    if limit == "days" or day == 72:
+                        stale = db.execute(
+                            f"SELECT {key} FROM {table} WHERE created_at < ?",
+                            ((day - receipts.RETENTION_DAYS) * DAY,),
+                        ).fetchall()
+                    else:
+                        stale = db.execute(
+                            f"SELECT {key} FROM {table} ORDER BY created_at DESC LIMIT -1 OFFSET 1"
+                        ).fetchall()
+                    db.execute(
+                        f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))",
+                        (json.dumps([r[0] for r in stale]),),
+                    )
+                else:
+                    prune(db, cfg, ws, now=day * DAY)
             rows = db.execute(f"SELECT {key} FROM {table} ORDER BY created_at")
             return [r[key] for r in rows]
 
@@ -1242,12 +1363,14 @@ def test_a_rejected_capture_is_not_removed_while_a_pass_on_its_tree_stays(
         now = 44
         for name in ("MAX_VISUAL_RECEIPTS", "MAX_WALKTHROUGH_RECEIPTS"):
             monkeypatch.setattr(receipts, name, 1)
-    # Of all that is past its limit, only the newest rejection beside that pass is kept.
-    assert left(now) == [_id(first), _id(second)]
-    assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
-    # It is kept as long as the pass is, and goes with it.
+    assert left(now) == [_id(second)]
+    seen = _on(cfg, ws, fp, kind)
+    assert seen and seen.stands and seen.rejected_id == _id(first)
+    assert seen.passed_id == _id(second)
+    assert _on(cfg, ws, alone, kind) is None
     monkeypatch.undo()
     assert left(72) == []
+    assert _on(cfg, ws, fp, kind) is None
 
 
 def test_reviews_go_after_their_days_and_take_their_repositories_along(

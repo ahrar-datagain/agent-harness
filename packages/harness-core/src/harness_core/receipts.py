@@ -451,6 +451,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 "CREATE INDEX IF NOT EXISTS review_verdicts_joined ON review_receipts("
                 "repo, tree_sha, verdict, cross_provider) WHERE by_repository=0"
             )
+            _number_capture_verdicts(conn)
             put_rules_in(conn, RULES)
             try:
                 os.chmod(path, 0o600)
@@ -3239,6 +3240,8 @@ def create_review_dispatch(
         conn.execute(
             """DELETE FROM review_dispatches WHERE rowid IN (
                  SELECT rowid FROM review_dispatches WHERE created_at < ?
+                   AND NOT EXISTS (SELECT 1 FROM capture_verdicts v
+                                    WHERE v.dispatch_id=review_dispatches.dispatch_id)
                  ORDER BY created_at LIMIT ?)""",
             (ts - RETENTION_DAYS * 86_400, _PRUNE_STRIDE),
         )
@@ -3857,28 +3860,10 @@ def _active_protected_receipt_ids(
 
 
 def _delete_captures(conn: sqlite3.Connection, kind: str, stale: Iterable[str]) -> None:
-    """Delete these captures' rows, except a rejection that a remaining pass has to be compared with.
-
-    A capture is judged by the time of its verdict and removed by the time it was taken.
-    An older picture that was rejected last would go before a newer one that had passed,
-    and that pass would count again. So the newest rejection on a tree stays as long as a
-    pass on that tree does, and goes with the last of them. It is one row for each tree
-    with a pass, so there are never more of them than passes, and those have their limit.
-    Its pictures are removed all the same: a rejection is read from its row.
-    """
+    """The store keeps verdicts independently of these rows, including for older callers."""
     v = _VERDICT_TABLES[kind]
-    newest = ", ".join(f"f.{column} DESC" for column in v.order)
     conn.execute(
-        f"""DELETE FROM {v.table} WHERE {v.key} IN (SELECT value FROM json_each(?1))
-              AND {v.key} NOT IN (SELECT held FROM (
-                SELECT (SELECT f.{v.key} FROM {v.table} f
-                         WHERE f.repo=p.repo AND f.tree_sha=p.tree_sha
-                           AND f.{v.verdict}='fail'
-                         ORDER BY {newest} LIMIT 1) AS held
-                  FROM {v.table} p
-                 WHERE p.{v.verdict}='pass'
-                   AND p.{v.key} NOT IN (SELECT value FROM json_each(?1))
-                 GROUP BY p.repo, p.tree_sha) WHERE held IS NOT NULL)""",
+        f"DELETE FROM {v.table} WHERE {v.key} IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(stale)),),
     )
 
@@ -4395,6 +4380,12 @@ def _record_capture_review(
                 receipt_id,
             ),
         )
+        if not conn.execute(
+            """SELECT 1 FROM capture_verdicts
+               WHERE kind=? AND receipt_id=? AND review_verdict=?""",
+            ("evaluate" if walkthrough else "visual", receipt_id, verdict),
+        ).fetchone():
+            raise HarnessError("review_verdict_not_recorded", detail=detail)
         return decode(conn.execute(select, (receipt_id,)).fetchone())
 
 
@@ -4713,7 +4704,7 @@ class _VerdictTable(NamedTuple):
     verdict: str
     summary: str
     rejecting: tuple[str, ...]
-    # Oldest first: when the verdict was recorded, then the order of the captures.
+    # Oldest first. For captures this is the fallback before the store numbered verdicts.
     order: tuple[str, ...]
     # What ties a recorded pass to the assignment it was given under.
     assigned: str
@@ -4756,6 +4747,85 @@ _ON_TREE: Final = (
 _TREES: Final = ":trees"
 _COVERS: Final = "covers_item_files"
 _JUDGES: Final = "independent_of_item"
+
+_CAPTURE_FIELDS: Final = (
+    "repo, tree_sha, review_verdict, cross_provider, dispatch_id, manifest_sha, "
+    "reviewer_provider, review_summary"
+)
+
+
+def _capture_rules() -> dict[str, str]:
+    """An old writer updates the same column, and an old cleaner deletes the same row."""
+    rules = {
+        "keep_capture_assignment": """BEFORE DELETE ON review_dispatches
+            WHEN EXISTS (SELECT 1 FROM capture_verdicts WHERE dispatch_id=OLD.dispatch_id)
+            BEGIN SELECT RAISE(IGNORE); END"""
+    }
+    for kind in ("visual", "evaluate"):
+        v = _VERDICT_TABLES[kind]
+        fields = ", ".join("NEW." + f for f in _CAPTURE_FIELDS.split(", "))
+        for action, event in (
+            ("insert", "INSERT"),
+            ("update", "UPDATE OF review_verdict"),
+        ):
+            rules[f"{kind}_verdict_{action}"] = f"""AFTER {event} ON {v.table}
+                WHEN NEW.review_verdict IN ('pass','fail')
+                BEGIN
+                  INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
+                  VALUES ('{kind}', NEW.{v.key}, {fields});
+                END"""
+        # A remaining pass needs the last rejection and the passes after it.
+        # Which of those passes can clear it depends on the item's producers.
+        same = f"kind='{kind}' AND repo=OLD.repo AND tree_sha=OLD.tree_sha"
+        rules[f"{kind}_verdict_prune"] = f"""AFTER DELETE ON {v.table}
+            WHEN OLD.review_verdict IN ('pass','fail')
+            BEGIN
+              UPDATE capture_verdicts SET detached=1
+                WHERE kind='{kind}' AND receipt_id=OLD.{v.key};
+              DELETE FROM capture_verdicts WHERE {same} AND detached=1 AND seq < COALESCE(
+                CASE WHEN EXISTS (SELECT 1 FROM capture_verdicts WHERE {same}
+                                  AND review_verdict='pass' AND detached=0)
+                     THEN (SELECT seq FROM capture_verdicts WHERE {same}
+                            AND review_verdict='fail' ORDER BY seq DESC LIMIT 1)
+                END, 9223372036854775807);
+            END"""
+    return rules
+
+
+RULES.update(_capture_rules())
+
+
+def _number_capture_verdicts(conn: sqlite3.Connection) -> None:
+    """Install under BEGIN IMMEDIATE. Only the original order is known for legacy rows."""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='keep_capture_assignment'"
+    ).fetchone():
+        return
+    conn.execute("""CREATE TABLE IF NOT EXISTS capture_verdicts(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, receipt_id TEXT NOT NULL,
+        repo TEXT NOT NULL, tree_sha TEXT NOT NULL, review_verdict TEXT NOT NULL,
+        cross_provider INTEGER NOT NULL, dispatch_id TEXT NOT NULL, manifest_sha TEXT NOT NULL,
+        reviewer_provider TEXT NOT NULL, review_summary TEXT NOT NULL,
+        detached INTEGER NOT NULL DEFAULT 0, UNIQUE(kind, receipt_id)
+    ) STRICT""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS capture_verdict_order
+        ON capture_verdicts(kind,repo,tree_sha,review_verdict,cross_provider,seq)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS capture_assignment
+        ON capture_verdicts(dispatch_id)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS capture_detached
+        ON capture_verdicts(kind,repo,tree_sha,detached,seq)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS capture_rejected
+        ON capture_verdicts(kind,repo,tree_sha,seq) WHERE review_verdict='fail'""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS capture_live_pass
+        ON capture_verdicts(kind,repo,tree_sha) WHERE review_verdict='pass' AND detached=0""")
+    for kind in ("visual", "evaluate"):
+        v = _VERDICT_TABLES[kind]
+        # harness: allow-loop-io One migration per capture table, including reinstallation.
+        conn.execute(f"""INSERT INTO capture_verdicts(kind, receipt_id, {_CAPTURE_FIELDS})
+            SELECT '{kind}', {v.key}, {_CAPTURE_FIELDS} FROM {v.table} c
+            WHERE review_verdict IN ('pass','fail') AND NOT EXISTS (
+              SELECT 1 FROM capture_verdicts WHERE kind='{kind}' AND receipt_id=c.{v.key})
+            ORDER BY {", ".join(v.order)}""")
 
 
 def _judging(
@@ -4852,6 +4922,7 @@ def _tree_verdicts_sql(
     judged: bool = False,
     by_repository: bool = False,
     of_files: bool = False,
+    numbered: bool = False,
 ) -> str:
     """One kind's newest rejection and newest assigned pass for every tree asked about.
 
@@ -4878,6 +4949,14 @@ def _tree_verdicts_sql(
     v = _VERDICT_TABLES[kind]
     each = by_repository and kind == "review"
     joined = " AND w.by_repository=0" if each else ""
+    if numbered and kind != "review":
+        joined = f" AND w.kind='{kind}'"
+        v = v._replace(
+            table="capture_verdicts",
+            key="receipt_id",
+            order=("seq",),
+            assigned=v.assigned.replace(f"w.{v.key}", "w.receipt_id"),
+        )
     newest = ", ".join(f"{column} DESC" for column in v.order)
     # One seek per rejecting verdict, assigned and not, then the newest of those.
     seeks = " UNION ALL ".join(
@@ -4980,7 +5059,7 @@ def _tree_verdicts_sql(
                  {evaluated}
             FROM json_each({_TREES}) t
             LEFT JOIN {v.table} f ON f.rowid=(
-                 SELECT rowid FROM ({seeks}) ORDER BY {newest} LIMIT 1)
+                 SELECT {v.order[-1]} FROM ({seeks}) ORDER BY {newest} LIMIT 1)
             LEFT JOIN {v.table} p ON p.rowid=({counted()}){covered_by}
            WHERE f.rowid IS NOT NULL OR p.rowid IS NOT NULL"""
 
@@ -4996,8 +5075,8 @@ def tree_verdicts(
     """By kind and repository: the newest rejection on each tree, and whether it stands.
 
     A rejection stands until a newer pass of the same kind is recorded on the same tree
-    against a completed assignment under this build's checks. Verdicts are ordered by
-    when they were recorded and, within one second, by the order of their captures.
+    against a completed assignment under this build's checks. The store numbers verdicts
+    when they are given. Captures predating numbering keep their former order.
     It is evidence about the tree: whose item it was recorded for plays no part.
 
     `producers` are the producers of the item being decided. A pass counts for that
@@ -5076,6 +5155,7 @@ def tree_verdicts(
                         producers is not None,
                         "review_trees" in tables and "by_repository" in review_columns,
                         files is not None,
+                        "capture_verdicts" in tables,
                     )
                     for kind in kinds
                 ),
