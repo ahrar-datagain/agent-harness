@@ -68,7 +68,7 @@ harness roster back INSTANCE/MODEL --by lead --reason "what went wrong"
 harness roster allow INSTANCE/MODEL --by lead --reason "why again"
 harness roster pin INSTANCE/MODEL --by owner --reason "why"
 harness roster release INSTANCE/LINE --by owner --reason "why"
-harness roster noted INSTANCE/MODEL
+harness roster noted MARK
 harness roster rebuild --by lead --reason "what was wrong"
 ```
 
@@ -108,17 +108,27 @@ read, what does not need another version still works.
 
 Nothing is sent. Every session start has one line for each version that the rule put
 into use, sent back or found ready beside a person's choice, and for each one that
-stands in because T3 dropped another. It says what changed, why, and the command that
-takes it back, and asks the session to tell its user. `versions` and doctor show the
-same line.
+came into use because T3 dropped another or offered it again. It says in the past tense
+what happened and why, then what is in use now, and then the commands that work. The
+session is asked to tell its user. What is in use now comes from the same function that
+everybody asks, so it is right also before a session has recorded what T3 dropped a
+minute ago. `versions` and doctor show the same line, and doctor shows it beside
+anything that is wrong with the record.
 
 It stays until a person decides anything about that model line, for at most seven days.
 Only the outcome is said: a version that was put into use and sent back before anybody
-answered is one line. `noted` takes the line away and changes nothing else. If that note
-is lost, the line comes back for the rest of its days.
+answered is one line. One that waits for a person has a line of its own, and only while
+it can be used. If a clean mark is taken back, the line goes, and it comes back as a new
+one when the version is ready again. While nobody can ask the runs, the line says so and
+offers no switch.
 
-If no sync has worked for a day, the session start says that no version is judged and
-what settles it. A version that does not work and stays is named until it is settled.
+`noted` takes a line away and changes nothing else. Every change has a mark of its own,
+and the line shows the command with it. So an old command takes no newer line away. If
+that note is lost, the line comes back for the rest of its days.
+
+If no sync has read everything for more than a day, the session start says that no
+version is judged and what settles it. A single page of a longer sync does not count. A
+version that does not work and stays is named until it is settled.
 
 ### How a line begins
 

@@ -65,6 +65,14 @@ class Choice(NamedTuple):
     pinned: bool = False
 
 
+class Event(NamedTuple):
+    """A step, and which version was in effect before and after it."""
+
+    step: Step
+    before: str
+    after: str
+
+
 @dataclass
 class State:
     """What the steps of one line add up to. Only `_fold` changes one, and it has its own copy."""
@@ -78,7 +86,9 @@ class State:
     known: dict[str, float] = field(default_factory=dict[str, float])
     # When a person allowed it again. What it did badly counts from then on, else always.
     allowed: dict[str, float] = field(default_factory=dict[str, float])
-    ready: str | None = None  # it was said that this one passed and waits for a person
+    moved: Event | None = None  # the last thing that the rule changed
+    ready: Event | None = None  # this one passed and waits for a person
+    answered: int = 0  # the last change that a person made. All before it is answered
     trouble: Choice | None = None  # does not work here, and nor is leaving it
     paused: str = ""  # why nobody but a person can say what is in effect
 
@@ -94,6 +104,11 @@ class State:
     @property
     def pinned(self) -> bool:
         return self.held is not None and self.held.pinned
+
+    @property
+    def waits(self) -> str:
+        """The version that is recorded as ready. Whether it still is, the runs say."""
+        return about(self.ready.step) if self.ready else ""
 
     def holder(self, model: str | None) -> str:
         """Who chose this version and has not let go of it, or an empty text."""
@@ -192,6 +207,7 @@ def _fold(state: State, step: Step) -> State:
         known=dict(state.known),
         allowed=dict(state.allowed),
         paused="" if person else state.paused,
+        answered=step["n"] if person else state.answered,
     )
     choice = Choice(model, step["n"], at, by, step["reason"], person, kind == "pin")
     if model:
@@ -214,8 +230,6 @@ def _fold(state: State, step: Step) -> State:
     elif kind == "allow":
         new.sent_back.pop(model, None)
         new.known[model] = new.allowed[model] = at
-    elif kind == "ready":
-        new.ready = model
     elif kind == "trouble":
         new.trouble = choice
     elif kind == "ask":
@@ -228,9 +242,13 @@ def _fold(state: State, step: Step) -> State:
         or (kind in _MOVES and state.trouble.model != new.serving)
     ):
         new.trouble = None
-    if kind in ("release", "unready") or (
-        state.ready == (before if kind == "back" else model)
-        and kind in ("use", "pin", "back")
+    event = Event(step, state.serving, new.serving)
+    if not person and kind in ("use", "back", "stand_in"):
+        new.moved = event
+    if kind == "ready":
+        new.ready = event
+    elif kind in ("release", "unready") or (
+        kind in ("use", "pin", "back") and state.waits == about(step)
     ):
         new.ready = None
     return new
@@ -408,15 +426,13 @@ class Writer:
 
 @contextmanager
 def _locked(wait: float) -> Generator[None]:
-    try:
-        for path in places():
-            files.ensure_private_dir(path.parent)
-        with files.exclusive_lock(version_files.lock(), timeout_s=wait):
-            yield
-    except HarnessError as exc:
-        if exc.code == "file_permission_denied":
-            raise HarnessError("line_versions_readonly") from None
-        raise
+    # Asked of the folders. A file that cannot be opened has a name of its own (`load`).
+    if not all(files.may_write(path.with_suffix(".lock")) for path in places()):
+        raise HarnessError("line_versions_readonly")
+    for path in places():
+        files.ensure_private_dir(path.parent)
+    with files.exclusive_lock(version_files.lock(), timeout_s=wait):
+        yield
 
 
 @contextmanager

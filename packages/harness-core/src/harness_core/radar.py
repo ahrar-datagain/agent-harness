@@ -1666,7 +1666,8 @@ def _model_reminders(config: paths.HarnessPaths) -> list[str]:
         # one, as a test asks for, must neither read nor write it.
         return []
     snapshot = catalog.Catalog()
-    if snapshot.problem:
+    record = snapshot.record
+    if snapshot.problem and not (record.steps or record.health):
         # No T3 here, or settings it cannot use. `harness roster` explains that.
         return []
     try:

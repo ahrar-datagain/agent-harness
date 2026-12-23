@@ -517,22 +517,24 @@ def line_versions_check() -> Check:
     """Tell when a person has to look after the record of the model versions in use."""
     record = line_versions.load()
     code = "t3.line_versions"
-    if notes := record.notes():
-        # What a person has to do stands in the note. All else a look completes.
-        remedy = "" if record.health else "Run harness roster upgrade."
-        return Check("t3", code, "you", " ".join(notes), remedy)
-    paused = {k: s.paused for k, s in record.lines.items() if s.paused}
-    if paused:
-        text = " ".join(f"{'/'.join(key)}: {why}" for key, why in paused.items())
-        return Check("t3", code, "you", text, "harness roster versions shows the rest.")
+    wrong = record.notes()
+    # What a person has to do stands in the note. All else a look completes.
+    remedy = "Run harness roster upgrade." if wrong and not record.health else ""
+    wrong += [
+        f"{'/'.join(key)} gives no version. {state.paused}"
+        for key, state in sorted(record.lines.items())
+        if state.paused
+    ]
     snapshot = catalog.Catalog()
+    news: list[str] = []
     try:
         news = version_news.lines(version_trials.view(snapshot))
     except HarnessError as exc:
-        text = f"Model versions were not judged ({exc.code})."
-        return Check("t3", code, "you", text, "harness roster versions says why.")
-    if news:
-        return Check("t3", code, "you", " ".join(news), note=True)
+        wrong.append(f"Model versions were not judged ({exc.code}).")
+        remedy = remedy or "harness roster versions says why."
+    if said := [*wrong, *news]:
+        # One line with trouble does not keep the news about another one back.
+        return Check("t3", code, "you", " ".join(said), remedy, note=not wrong)
     tried = [k for k, s in record.lines.items() if s.trial(snapshot.listed(*k))]
     return Check(
         "t3",

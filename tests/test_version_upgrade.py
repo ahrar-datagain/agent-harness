@@ -917,7 +917,7 @@ def test_undo_of_what_the_rule_did_names_the_model(
 def _changed(tmp_path: Path) -> bool:
     """The session start says that B is in use now, and nothing else about versions."""
     (line,) = _brief(tmp_path)
-    return line.startswith("Model version changed") and f"{B} (north) is in use" in line
+    return line.startswith("Model version changed") and f"In use now: {B}." in line
 
 
 def _brief(tmp_path: Path) -> list[str]:
@@ -1366,6 +1366,30 @@ def test_a_session_that_may_only_read(
     read_only(True)
     assert _changed(tmp_path)
     assert host.model() == B and steps()[-1]["step"] == "use"
+
+
+def test_a_disk_that_is_mounted_read_only(
+    host: Host, ledger: Ledger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folders are open to us, and no lock can be taken in them all the same."""
+    from harness_core import files
+
+    ledger.add(B, hours=1, clean=True)
+    at(host, 25)
+
+    def refused(*_: Any, **__: Any) -> Any:
+        raise HarnessError("state_lock_failed", detail={"errno": "EROFS"})
+
+    def never(_: Path) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "may_write", never)
+        patch.setattr(files, "exclusive_lock", refused)
+        (line,) = _brief(tmp_path)
+        assert f"{A} stays in use. All conditions are met." in line
+        assert host.refused_to_write("back", B) == "readonly"
+    assert _changed(tmp_path)
 
 
 def test_a_session_start_does_not_wait_for_a_sync(

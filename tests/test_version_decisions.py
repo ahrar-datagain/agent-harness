@@ -282,7 +282,7 @@ def test_ready_ends_with_the_mark_and_is_said_anew(
     assert shown() is True
     selection.handback("r1", clean=False)
     # Nobody has to take a step first.
-    assert shown() is False and state().ready == B
+    assert shown() is False and state().waits == B
     assert advance(host, 25) == [("unready", B, "conditions_lost")]
     assert advance(host, 26) == [] and shown() is False
     selection.handback("r1", clean=True)
@@ -291,7 +291,7 @@ def test_ready_ends_with_the_mark_and_is_said_anew(
     # While nobody can ask the runs nobody knows, and nothing is concluded from that.
     synced(host, pending=1)
     assert shown() is None
-    assert version_trials.advance(host.catalog()).steps == [] and state().ready == B
+    assert version_trials.advance(host.catalog()).steps == [] and state().waits == B
 
 
 def test_the_counts_come_from_the_same_reading_as_the_rest(

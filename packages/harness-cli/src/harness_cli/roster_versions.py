@@ -49,7 +49,7 @@ _HINTS = {
     "line_versions_readonly": "This session may not write one of the two folders with the model versions. Run it in one that may.",
     "line_versions_not_written": "The step stands in neither file. Look at the disk and run it again.",
     "line_versions_sound": "The record of versions is in order. Nothing was changed.",
-    "version_news_none": "No line about this version is shown. Nothing was changed.",
+    "version_news_none": "No line with this mark is shown now. A newer one has another mark. Nothing was changed.",
     "selection_readonly": "This session may not write the harness state. Run it in one that may.",
     "selection_locked": "Another session is writing to the ledger. Try again.",
     "state_lock_busy": "Another session is writing to the record of versions. Try again.",
@@ -83,13 +83,14 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         sub.add_argument("--json", action="store_true")
         if name in ("versions", "upgrade"):
             continue
+        if name == "noted":
+            sub.add_argument("marks", metavar="MARK", nargs="+")
+            continue
         if name != "rebuild":
             whole = name == "release"
             sub.add_argument(
                 "target", metavar="INSTANCE/LINE" if whole else "INSTANCE/MODEL"
             )
-        if name == "noted":
-            continue
         sub.add_argument("--by", required=True, choices=line_versions.PEOPLE)
         sub.add_argument(
             "--reason", required=True, help="Why, in the words of who decided."
@@ -342,7 +343,7 @@ def run(argv: Sequence[str]) -> int:
             status = int(not result["settled"])
         elif args.action == "noted":
             look = version_trials.view(snapshot)
-            result = {"noted": version_news.note(look, args.target)}
+            result = {"noted": version_news.note(look, args.marks)}
             show = _show_noted
         elif args.action == "rebuild":
             result = _rebuild(snapshot, args.by, args.reason)

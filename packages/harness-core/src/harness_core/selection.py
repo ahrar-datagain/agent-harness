@@ -34,7 +34,7 @@ CREATE TABLE state(
  refresh INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 1,
  migration INTEGER, synced REAL, retired_at REAL NOT NULL DEFAULT 0,
  retired_key TEXT NOT NULL DEFAULT '', rows_not_accepted INTEGER NOT NULL DEFAULT 0,
- stop_rules TEXT NOT NULL DEFAULT ''
+ stop_rules TEXT NOT NULL DEFAULT '',complete REAL
 ) STRICT;
 CREATE TABLE runs(
  run_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL,
@@ -536,9 +536,13 @@ def _record_failure(code: str, now: float) -> None:
 
 
 def _last_sync(db: sqlite3.Connection, end: float) -> dict[str, Any] | None:
-    state = db.execute("SELECT synced FROM state").fetchone()
-    if state is None or state[0] is None:
+    """The age is that of the last sync that read everything. One page of many is no sync."""
+    state = db.execute("SELECT * FROM state").fetchone()
+    if state is None or state["synced"] is None:
         return None
+    since = state["synced"]
+    if state["pending"] and "complete" in state.keys():
+        since = state["complete"] or since
     # A sync that works deletes it. An older harness leaves it, and is then later.
     failure = (
         db.execute(
@@ -548,7 +552,7 @@ def _last_sync(db: sqlite3.Connection, end: float) -> dict[str, Any] | None:
         else None
     )
     return {
-        "age_seconds": max(0, int(end - state["synced"])),
+        "age_seconds": max(0, int(end - since)),
         "error": failure[0] if failure else None,
     }
 
@@ -594,6 +598,8 @@ def _sync(size: int, now: float) -> dict[str, Any]:
             db.execute(
                 "ALTER TABLE state ADD COLUMN stop_rules TEXT NOT NULL DEFAULT ''"
             )
+        if "complete" not in state.keys():
+            db.execute("ALTER TABLE state ADD COLUMN complete REAL")
         db.execute("""CREATE TABLE IF NOT EXISTS refused(
           run_id TEXT PRIMARY KEY,found_thread TEXT,found_ordinal INTEGER,
           differs TEXT NOT NULL,seen REAL) STRICT""")
@@ -648,7 +654,8 @@ def _sync(size: int, now: float) -> dict[str, Any]:
         if recheck:
             selection_facts.settle(db, due)
         db.execute(
-            """UPDATE state SET high=?,before=?,refresh=?,pending=?,migration=?,synced=?,rows_not_accepted=?,stop_rules=?""",
+            """UPDATE state SET high=?,before=?,refresh=?,pending=?4,migration=?,synced=?6,rows_not_accepted=?,stop_rules=?,
+              complete=iif(?4,complete,?6)""",
             (
                 page.high,
                 page.before,
