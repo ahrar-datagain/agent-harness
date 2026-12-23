@@ -12,7 +12,7 @@ import os
 import random
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -68,6 +68,8 @@ class Day:
         self.before = 0
         # What was published by then. Once it was opened again, what was then and there.
         self.then: list[str] = []
+        # The commit that each close before that was about. Empty where nobody knows it.
+        self.ended: list[str] = []
         # Where the harness was told of the item: folder and branch.
         self.known: set[tuple[Path, str]] = set()
         # The last hand-in: where from, its commit where nothing was uncommitted, and what
@@ -303,6 +305,7 @@ class Day:
         self.known.add((folder, self.branch(folder)))
         if self.closed:
             # What was said of it before is of a time that is over.
+            self.ended.append(self.judged())
             self.closed, self.handed = False, None
             self.meant = self.given = ""
             self.then = [self.head(folder), self.head(self.root)]
@@ -385,6 +388,7 @@ class Day:
             db.execute("DROP TABLE IF EXISTS landed")
         self.starts, self.handed, self.became = [], None, {}
         self.then, self.meant, self.given = [], "", ""
+        self.ended = ["" for _ in self.ended]
         return True
 
     def submit(self, name: str) -> bool:
@@ -523,9 +527,9 @@ class Day:
     def _own(self, held: Slots) -> Slots:
         return {at: mark for at, mark in held.items() if at[0] == "item"}
 
-    def _untouched(self, commit: str) -> bool:
-        """Whether this commit has the item's file as it was when the item was started."""
-        there = [*self.starts, *self.then]
+    def _untouched(self, commit: str, by: Sequence[str] = ()) -> bool:
+        """Whether this commit has the item's file as it was when the item was started, or as `by` has it."""
+        there = by or [*self.starts, *self.then]
         own, *before = map(self._own, self.slots(commit, *there))
         return own in before or any(self.has(start, commit) for start in there)
 
@@ -535,7 +539,8 @@ class Day:
             (wrote,) = db.execute(
                 "SELECT meta_json FROM work_events WHERE kind='land' ORDER BY id DESC"
             ).fetchone()
-        return json.loads(wrote)["basis"]["commits"].get("root", "")
+        basis = json.loads(wrote).get("basis", {})
+        return basis.get("commits", {}).get("root", "")
 
     def _closed(self, here: Path, said: str, named: str) -> None:
         if "[CLOSED-UNVERIFIED]" in said:
@@ -546,7 +551,9 @@ class Day:
         meant = named or self.meant or lies
         if (judged := self.judged()) not in (meant, self.became.get(meant)):
             raise Wrong("the last word counts", f"{judged} for {meant}\n{said}")
-        old = self.opened_again and judged and self._untouched(judged)
+        # A fix from before the ticket is one of this round. What closed an earlier one is not.
+        ended = self.ended if all(self.ended) else ()
+        old = self.opened_again and judged and self._untouched(judged, ended)
         if old and self.certified(said):
             line, there = self.slots(self.line, judged)
             for at, mark in self._own(line).items():
@@ -1112,6 +1119,19 @@ ORDINARY: dict[str, tuple[list[Event], Event, list[str] | None, bool]] = {
     "squashed, closed from the branch": (SQUASHED, ("done", "root"), [], True),
     "squashed, closed from the line": (
         [*SQUASHED, ("switch", "root", "main"), ("pull", "root")],
+        ("done", "root"),
+        [],
+        True,
+    ),
+    "the fix first, then the ticket again, and a peer goes on": (
+        [
+            *ALL_PUSHED,
+            ("shut", "root"),
+            ("commit", "root", "item", "2"),
+            ("publish", "root", "push"),
+            ("again", "root"),
+            ("peer", "item", "3"),
+        ],
         ("done", "root"),
         [],
         True,

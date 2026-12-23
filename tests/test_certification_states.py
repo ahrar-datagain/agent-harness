@@ -6097,18 +6097,21 @@ def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_cert
     assert closed["ok"] and closed["certified"], closed["reasons"]
 
 
-def _second_round(day: _Day, *, fixed_in: Path) -> str:
-    """The first round is certified in the root, and the item is opened again. Then it is fixed."""
+def _second_round(day: _Day, *, fixed_in: Path, fixed_first: bool = False) -> str:
+    """The first round is certified in the root. The item is opened again for a fix, or after it."""
     day.begins(day.root)
     day.changes(4, "the first round")
     day.proves(day.root)
     assert day.closes()["certified"]
     first = _head(day.root)
     _git(day.task / "api", "merge", "-q", "--ff-only", first)
+    if fixed_first:
+        _write(fixed_in / "api", 4, "the fix")
     day.begins(day.root)
     if fixed_in == day.task:
         day.begins(day.task)
-    _write(fixed_in / "api", 4, "the fix")
+    if not fixed_first:
+        _write(fixed_in / "api", 4, "the fix")
     return first
 
 
@@ -6150,13 +6153,39 @@ def test_a_second_round_that_is_tidied_up_is_not_certified_by_the_commit_of_the_
     assert done["ok"] and done["certified"], done["reasons"]
 
 
-@pytest.mark.parametrize("later", [False, True], ids=["alone", "a peer went on"])
-def test_a_second_round_in_the_root_is_certified_whoever_goes_on_with_the_file(
-    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, later: bool
+def test_a_third_round_is_not_certified_by_the_commit_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path
 ) -> None:
-    """What was tested and reviewed is of this round. What comes after it is as good or bad as in the first."""
+    """Nobody ever updated the root. Its tests ran again, and its review of the first round still stands."""
     day = _Day(cfg, group, tmp_path / "task")
-    _second_round(day, fixed_in=group)
+    _second_round(day, fixed_in=day.task)
+    _pushed(day.task / "api")
+    day.hands_in()
+    assert day.closes()["certified"]
+    day.begins(day.root)
+    day.begins(day.task)
+    day.edits(4, "the next fix")
+    _pushed(day.task / "api")
+    _tidied(day)
+    ran = work.verify_work(cfg, group, WRITER, work_id=day.wid, use_cache=False)
+    assert ran["ok"]
+    closed = day.closes()
+    assert closed["ok"] and not closed["certified"]
+    [why, *_] = [w for w in _why(closed["decision"]) if "has newer changes" in w]
+    assert _git(group / "api", "rev-parse", "--short=12", ORIGIN) in why
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["alone", "a peer went on"])
+@pytest.mark.parametrize("first", ["the ticket", "the fix"])
+def test_a_second_round_in_the_root_is_certified_whoever_goes_on_with_the_file(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, later: bool, first: str
+) -> None:
+    """What was tested and reviewed is of this round. What comes after it is as good or bad as in the first.
+
+    M-39: often the fix comes first, and then the ticket. So the opening finds it there.
+    """
+    day = _Day(cfg, group, tmp_path / "task")
+    _second_round(day, fixed_in=group, fixed_first=first == "the fix")
     _pushed(group / "api")
     day.proves(group)
     if later:

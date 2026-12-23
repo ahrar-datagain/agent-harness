@@ -2274,6 +2274,9 @@ def test_history_cost_follows_unshared_work(
         ("that and another file since", True),
         ("where nobody wrote down what was there", True),
         ("a fix of this round", False),
+        ("a fix from before the opening", False),
+        ("a fix from before it, by what one of two closes wrote", True),
+        ("a fix from before it, and Git has no more what was closed", True),
     ],
 )
 def test_only_what_is_from_before_an_opening_is_asked_for_newer_changes_on_the_line(
@@ -2288,11 +2291,16 @@ def test_only_what_is_from_before_an_opening_is_asked_for_newer_changes_on_the_l
     git(root, "switch", "-q", "main")
     older = change(root, "first round")
     opened = change(root, "first round, better")
-    said = work_scope.Said(again=True, there={"repo": [opened]})
+    ended = [older] if "before" in judged else [older, opened]
+    if "one of two" in judged:
+        ended = [older, ""]
+    elif "no more" in judged:
+        ended = ["1" * 40]
+    said = work_scope.Said(again=True, there={"repo": [opened]}, ended={"repo": ended})
     commit = older if "older" in judged else opened
     if "another file" in judged:
         commit = change(root, "other", "other")
-    elif "fix" in judged:
+    elif "of this round" in judged:
         commit = change(root, "second round")
     elif "nobody" in judged:
         said = work_scope.Said(again=True, older=True)

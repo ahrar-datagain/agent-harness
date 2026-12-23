@@ -70,7 +70,8 @@ class Said(NamedTuple):
     `again` says that the item was closed before. So what landed for it can be of that time,
     and so can the commits in its binding where an older version opened it again (`older`):
     that one left them there. `there` has the commits that were checked out when it was
-    opened again, by repository. What they have is not the work of this round.
+    opened again, by repository. What they have is not the work of this round. `ended` has
+    what each close before that judged there. It is empty where an older version closed it.
     """
 
     handed_in: Mapping[str, str] = {}
@@ -78,6 +79,7 @@ class Said(NamedTuple):
     again: bool = False
     older: bool = False
     there: Mapping[str, Sequence[str]] = {}
+    ended: Mapping[str, Sequence[str]] = {}
 
 
 NOTHING_SAID = Said()
@@ -780,10 +782,12 @@ class _Comparisons:
         tips: set[str],
         starts: Sequence[str],
         there: Sequence[str],
+        ended: Sequence[str] = (),
     ) -> None:
         self.repo, self.files = repo, files
+        self.ended, self.opened = ended, there
         self.trees: dict[str, str] = {}
-        asked = {*tips, *targets, *starts, *there} - {""}
+        asked = {*tips, *targets, *starts, *there, *ended} - {""}
         parity.reached(repo, next(iter(targets)), asked, trees=self.trees)
         if not targets <= self.trees.keys():
             raise HarnessError("parity_scan_failed")
@@ -934,10 +938,24 @@ class _Comparisons:
 
         For an item that was opened again, also as they were then.
         """
+        return self._as_in(self.there, commit)
+
+    def _as_in(self, heads: Sequence[str], commit: str) -> bool:
         return any(
-            self.history.holds(start, commit) or self.same(start, commit)
-            for start in dict.fromkeys(self.there)
+            self.history.holds(head, commit) or self.same(head, commit)
+            for head in dict.fromkeys(heads)
         )
+
+    def of_an_earlier_round(self, commit: str) -> bool:
+        """Whether a close before the item was opened again judged this, or something later.
+
+        What was proved then is about these very files. A fix can be made before the item is
+        opened again, and is of the new round all the same. Where nobody wrote down what a
+        close judged, what was there at the opening answers. Without that it can be.
+        """
+        if self.ended and all(end in self.trees for end in self.ended):
+            return self._as_in(self.ended, commit)
+        return not self.opened or self.before_the_work(commit)
 
 
 def check_submission(
@@ -1133,6 +1151,7 @@ def _member_issues(
     fixed: str,
     starts: Sequence[str],
     there: Sequence[str],
+    ended: Sequence[str],
     files: Sequence[str],
     given: Mapping[str, str],
     named: bool,
@@ -1211,6 +1230,7 @@ def _member_issues(
         | ({line} if again else set()),
         starts,
         there,
+        ended,
     )
     if named and saved_tree == checks.trees[judged] and fixed not in checks.trees:
         # This is what was handed in, and Git has that commit no more.
@@ -1314,8 +1334,7 @@ def _member_issues(
     if (
         again
         and line
-        # The installed version did not write down what was there when it opened it again.
-        and (not there or before_the_work(judged))
+        and checks.of_an_earlier_round(judged)
         and checks.own(newer := checks.ask(judged, line, since=True))
     ):
         # What was proved of an earlier round is about these very files, whoever chose them.
@@ -1741,6 +1760,7 @@ def close_projection(
                 fixed=fixed.get(name, ""),
                 starts=(starts or {}).get(name, ()),
                 there=said.there.get(name, ()),
+                ended=said.ended.get(name, ()),
                 elsewhere=elsewhere,
                 saved_tree=said.handed_in.get(name),
                 again=said.again,

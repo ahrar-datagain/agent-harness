@@ -78,9 +78,9 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   judged, so nothing is lost. Or something there is not published, and nobody said whether it is the
   item's: publish what belongs to it, or without a remote bring it into one checkout and name its commit.
   Or the last hand-in names no commit, and nothing shows that it was the same: hand the item in again
-  from a folder that has the commit. Or the item was opened again, what is judged is from before
-  that, and the published line has newer changes of its files. A closed item takes no new run, so
-  open it again, update the folder and hand it in from there. For `source_gone` its branch or
+  from a folder that has the commit. Or the item was opened again, what is judged is what an earlier
+  round ended with, and the published line has newer changes of its files. A closed item takes no new
+  run, so open it again, update the folder and hand it in from there. For `source_gone` its branch or
   folder is gone, and nobody can say whether that work is in what is judged. Bring all of it into one
   checkout and hand the item in from it, or close by its commit. Both say which work is meant.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that

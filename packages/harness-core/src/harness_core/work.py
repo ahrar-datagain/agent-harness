@@ -3985,6 +3985,8 @@ def _said(
     """
     handed: dict[str, Any] = {}
     said, closed = work_scope.NOTHING_SAID, False
+    scope = cast(work_scope.Scope, item.get("scope") or {})
+    ended: dict[str, tuple[str, ...]] = {}
     for event in conn.execute(
         "SELECT kind, meta_json FROM work_events WHERE work_id=? AND kind IN"
         " ('start', 'submit', 'applied', 'land', 'closed_unverified') ORDER BY id",
@@ -3999,6 +4001,7 @@ def _said(
                 again=True,
                 older="opened_again" not in meta,
                 there={**said.there, **meta.get("heads", {})},
+                ended=ended,
             )
         elif event["kind"] in ("submit", "applied"):
             handed = meta if event["kind"] == "submit" else handed
@@ -4006,15 +4009,16 @@ def _said(
                 # An older version writes neither, and leaves the old commit in the binding.
                 said = said._replace(older=False)
         else:
-            closed = True
-            said = said._replace(named=meta.get("basis", {}).get("named", {}))
+            closed, basis = True, meta.get("basis", {})
+            judged = basis.get("commits", {})
+            ended = {k: (*ended.get(k, ()), judged.get(k, "")) for k in scope}
+            said = said._replace(named=basis.get("named", {}))
     if not handed:
         return said
     if (trees := handed.get("trees")) is None:
         run = receipts.get_receipt(config, ws, str(handed.get("receipt_id", ""))) or {}
         trees = {
-            name: run["tree_sha"] if run.get("repo") == name else ""
-            for name in cast(work_scope.Scope, item.get("scope") or {})
+            name: run["tree_sha"] if run.get("repo") == name else "" for name in scope
         }
     return said._replace(handed_in=trees)
 
