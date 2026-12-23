@@ -26,7 +26,6 @@ from harness_core.leak.repository import offline
 DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
 _SLUG_RE: Final = re.compile(r"[^a-z0-9]+")
-_NUMERIC_REV_RE: Final = re.compile(r"^(\d+)")
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS resource_locks(
@@ -396,17 +395,30 @@ def allocate_migration(
     chain_reserved: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Atomically reserve the next monotonic Alembic revision number and linear parent."""
-    repo, repo_key, vdir = _resolve_migration_repo(workspace, repo_rel, versions_dir)
-    resolved_base = resolve_default_base_ref(repo, base_ref)
-    disk_graph = sensors.parse_alembic_dir(vdir)
-    ref_revs, ref_heads = git_alembic_graph_at_ref(repo, versions_dir, resolved_base)
+    """Atomically reserve the next free number, the one that `migration status` names, and its parent.
 
-    all_numeric: list[tuple[int, int]] = []
-    for rev in (*disk_graph.revisions.keys(), *ref_revs.keys()):
-        m = _NUMERIC_REV_RE.match(rev)
-        if m:
-            all_numeric.append((int(m.group(1)), len(m.group(1))))
+    What lies on branches and in worktrees is read before the transaction. Who asks at the same moment is told apart in
+    it, by the reservations."""
+    from harness_core import migration_map, migration_view
+
+    repo, repo_key, _ = _resolve_migration_repo(workspace, repo_rel, versions_dir)
+    versions_dir = Path(versions_dir).as_posix()
+    # It decides by the settings, so where nobody knows which ones hold it is refused.
+    settings = migration_map.settings_of(workspace)
+    main = radar.canonical_workspace(repo)
+    maps = migration_map.read(
+        config, radar.canonical_workspace(workspace), main, also=versions_dir
+    )
+    found = next(m for m in maps if m["folder"] == versions_dir)
+    about = {"repo": repo_key, "versions_dir": versions_dir}
+    if not found["next"]:
+        return {"ok": False, **about, "reason": "revisions_are_not_numbered"}
+    line = found["lines"][-1]
+    resolved_base = base_ref or line["ref"]
+    ref_heads = tuple(line["heads"])
+    if base_ref:
+        _, ref_heads = git_alembic_graph_at_ref(repo, versions_dir, base_ref)
+    own = migration_view.last_of(found, migration_view.place_of(found, str(repo)))
 
     ts = int(time.time()) if now is None else now
     checkout = radar.checkout_label(workspace)
@@ -424,27 +436,15 @@ def allocate_migration(
             "SELECT revision FROM migration_slots WHERE repo = ?",
             (repo_key,),
         ).fetchall()
-        for row in all_repo_slots:
-            m = _NUMERIC_REV_RE.match(str(row["revision"]))
-            if m:
-                all_numeric.append((int(m.group(1)), len(m.group(1))))
-
-        max_num = max((n for n, _ in all_numeric), default=0)
-        width = max((w for _, w in all_numeric), default=4)
-        next_rev = str(max_num + 1).zfill(width)
-
+        taken = [str(row["revision"]) for row in all_repo_slots]
+        next_rev = migration_map.free(settings, found, taken)
         if chain_reserved and active:
             parent_rev = str(active[-1]["revision"])
-        elif len(ref_heads) == 1:
-            parent_rev = ref_heads[0]
-        elif len(disk_graph.heads) == 1:
-            parent_rev = disk_graph.heads[0]
+        elif own and not base_ref:
+            # One's own branch already has some, and the new one follows them.
+            parent_rev = own
         else:
-            parent_rev = (
-                ref_heads[-1]
-                if ref_heads
-                else (disk_graph.heads[-1] if disk_graph.heads else "")
-            )
+            parent_rev = ref_heads[-1] if ref_heads else ""
 
         conn.execute(
             """INSERT INTO migration_slots(
@@ -474,13 +474,16 @@ def allocate_migration(
             for r in active
         ]
 
+    after = migration_map.free(settings, found, [*taken, next_rev])
+    migration_view.moved_on(
+        migration_view.store(config.state, parity.store(main)), versions_dir, after
+    )
     filename = (
         f"{next_rev}_{clean_slug}.py" if clean_slug else f"{next_rev}_migration.py"
     )
     return {
         "ok": True,
-        "repo": repo_key,
-        "versions_dir": versions_dir,
+        **about,
         "base_ref": resolved_base,
         "base_heads": list(ref_heads),
         "revision": next_rev,

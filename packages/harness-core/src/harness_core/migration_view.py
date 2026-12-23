@@ -11,7 +11,7 @@ import re
 import time
 from collections import defaultdict
 from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -74,9 +74,11 @@ def opened(at: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]:
         yield db if db.execute(made).fetchone()[0] == 2 else None
 
 
-def kept(db: sqlite3.Connection, name: str = "maps") -> Row:
-    row = db.execute("SELECT said FROM kept WHERE name = ?", (name,)).fetchone()
-    return json.loads(row[0]) if row else {}
+def kept(db: sqlite3.Connection, *names: str) -> Row:
+    ask = "SELECT name, said FROM kept WHERE name IN (SELECT value FROM json_each(?))"
+    return {
+        name: json.loads(said) for name, said in db.execute(ask, (json.dumps(names),))
+    }
 
 
 def listed(names: Sequence[str], most: int = 3) -> str:
@@ -103,8 +105,37 @@ def place_of(m: Row, folder: str) -> str:
     return max(inside, default=(0, ""))[1]
 
 
-def four(m: Row, place: str, me: Collection[str]) -> Row:
-    """Before mine, mine, after mine, next free. And what does not fit together with others here."""
+def part(m: Row, place: str) -> Row:
+    """What of the map one branch or worktree is told. The rest a turn need not read."""
+    here = [r for r in m["migrations"] if place and place in r["places"]]
+    numbers = {r["number"] for r in here}
+    above = {parent for r in here for parent in r["parents"]}
+    near = [
+        r
+        for r in m["migrations"]
+        if r["number"] in above or (r["places"] and numbers & {*r["parents"]})
+    ]
+    same = ("folder", "at", "lines", "next", "reserved", "writing", "went")
+    return {k: m[k] for k in same} | dict(
+        migrations=here + [r for r in near if r not in here],
+        warnings=[
+            w for w in _sorted(m) if place and place in (*w["places"], w.get("owner"))
+        ],
+        dropped=[
+            d
+            for d in m["dropped"]
+            if place
+            and (
+                d["place"] == place or any(n.endswith(f" on {place}") for n in d["now"])
+            )
+        ],
+        places={place: m["places"][place]} if place else {},
+    )
+
+
+def four(m: Row, me: Collection[str]) -> Row:
+    """Before mine, mine, after mine, next free, and what does not fit together with others. From one part of the map."""
+    place = next(iter(m["places"]), "")
     rows = [r for r in m["migrations"] if r["places"]]
     here = [r for r in rows if place in r["places"]]
     # In a checkout that several share, whoever is named for a file has it.
@@ -123,13 +154,6 @@ def four(m: Row, place: str, me: Collection[str]) -> Row:
     where = {r["number"]: r["owner"] or listed(r["places"], 1) for r in rows}
     where |= {r["number"]: r["where"] for r in m["migrations"] if not r["places"]}
     after = [r for r in rows if r not in here and numbers & {*r["parents"]}]
-    about = [w for w in _sorted(m) if place and place in (*w["places"], w.get("owner"))]
-    gone = [
-        d
-        for d in m["dropped"]
-        if place
-        and (d["place"] == place or any(n.endswith(f" on {place}") for n in d["now"]))
-    ]
     return dict(
         before=[
             f"{n} ({where.get(n, 'nowhere')})"
@@ -144,9 +168,9 @@ def four(m: Row, place: str, me: Collection[str]) -> Row:
         others=_chain(others),
         after=[f"{r['number']} ({where[r['number']]})" for r in after],
         next=m["next"] or "not numbered here",
-        red=[say(w, place) for w in about if w["red"]],
-        plain=[say(w, place) for w in about if not w["red"]]
-        + [*map(say_dropped, gone)],
+        red=[say(w, place) for w in m["warnings"] if w["red"]],
+        plain=[say(w, place) for w in m["warnings"] if not w["red"]]
+        + [*map(say_dropped, m["dropped"])],
     )
 
 
@@ -169,6 +193,22 @@ def _chain(rows: Sequence[Row]) -> list[str]:
         found.append(ready)
         del left[ready]
     return found
+
+
+def last_of(m: Row, place: str) -> str:
+    """The migration that a new one on this branch has to follow, if the branch has any that is not out already."""
+    rows = [r for r in m["migrations"] if place in r["places"] and not r["out"]]
+    return _chain(rows)[-1] if rows else ""
+
+
+def moved_on(at: Path, folder: str, number: str) -> None:
+    """A number was given out: whoever reads what is kept sees the one after it, before the map is read again."""
+    import sqlite3
+
+    # Where the store is busy the next reading brings it.
+    with suppress(OSError, sqlite3.Error), writing(at.parent.parent, at, 1) as db:
+        told = json.dumps(kept(db, "next").get("next", {}) | {folder: number})
+        db.execute("UPDATE kept SET said = ? WHERE name = 'next'", (told,))
 
 
 def say(w: Row, place: str = "") -> str:
@@ -196,13 +236,14 @@ def say(w: Row, place: str = "") -> str:
             what = f"is {w['to']} by now" if w["to"] else "is on no line and no branch"
             return f"{name} on {on} follows {w['parent']}, which {what}"
         case "older":
-            if not w["newest"]:
-                return f"{name} has several states and nobody can say which is the newest: {on}"
-            newest = "yours" if place in w["newest"] else listed(w["newest"], 1)
-            by = ", by date" if w["by_date"] else ""
+            newer = (
+                "yours"
+                if w["by"] == place
+                else w["by"] or "one from a branch that is deleted"
+            )
             if w["parents"] is not None:
-                return f"{name} on {on} follows another parent than {newest} ({listed(w['parents'])}{by})"
-            return f"{name} on {on} is older than {newest}{by}"
+                return f"{name} on {on} follows another parent than {newer} ({listed(w['parents'])})"
+            return f"{name} on {on} is older than {newer}"
         case kind:
             does = "written" if kind == "function" else "changed"
             what = f"{kind}{'s' * (len(w['names']) > 1)} {listed(w['names'])}"
@@ -226,6 +267,7 @@ def say_dropped(d: Row) -> str:
 
 def in_line(mine: Row, m: Row) -> str:
     """The four things in one line."""
+    parts = [("none of yours, last", _ends(m)), ("being written", listed(m["writing"]))]
     if mine["mine"] or mine["others"] or mine["reserved"]:
         parts = [
             ("before yours", ", ".join(mine["before"])),
@@ -234,11 +276,6 @@ def in_line(mine: Row, m: Row) -> str:
             ("on your branch from others", " > ".join(mine["others"])),
             ("after yours", listed(mine["after"])),
         ]
-    else:
-        writes = [
-            f"{r['number']} ({r['owner']})" for r in m["migrations"] if r.get("loose")
-        ]
-        parts = [("none of yours, last", _ends(m)), ("being written", listed(writes))]
     return " · ".join(
         [*(f"{a} {b}" for a, b in parts if b), f"next free {mine['next']}"]
     )
@@ -252,76 +289,70 @@ def _ends(m: Row) -> str:
 
 def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     """The map as text. For an agent what concerns it, and with `whole` everything."""
-    mine = four(m, place, me)
+    own = part(m, place)
+    mine = four(own, me)
     rows = [r for r in m["migrations"] if r["places"]]
     red = [w for w in _sorted(m) if w["red"]]
     refs = ", ".join(line["ref"] for line in m["lines"])
     out = [
         f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · next free {mine['next']}"
     ]
-    out.append(f"You ({place or 'on no branch here'}): {in_line(mine, m)}")
+    out.append(f"You ({place or 'on no branch here'}): {in_line(mine, own)}")
     if not whole:
-        out += [
-            *(f"  RED {text}" for text in mine["red"]),
-            *(f"  {text}" for text in mine["plain"]),
+        out += [f"  RED {text}" for text in mine["red"]] + [
+            f"  {text}" for text in mine["plain"]
         ]
         counts = f"{len(red)} red, {len(rows)} open, {len(m['unread'])} not read"
         return "\n".join(
             [*out, f"In the whole repository: {counts}. `--all` shows them."]
         )
-
-    def block(title: str, texts: Sequence[str]) -> None:
-        out.extend(
-            [f"{title} ({len(texts)})", *(f"  {text}" for text in texts)]
-            if texts
-            else []
-        )
-
-    several = [say(w) for w in red if w["kind"] in ("clash", "numbers", "function")]
-    takes = {
+    texts = {
         "out": "take out {number}, it is {to} on the line",
         "changed": "{number} has other content than on the line",
         "parent": "{number} follows {parent}, which is {to}",
+        "older": "{number} (newer: {by})",
     }
-    one = [
-        (w, takes[w["kind"]].format(**w | {"to": w["to"] or "nowhere"}))
-        for w in red
-        if w["kind"] in takes
+    # What goes wrong when branches are joined, old copies, and those on branches that nobody works in.
+    blocks: list[dict[str, list[str]]] = [
+        defaultdict(list),
+        defaultdict(list),
+        defaultdict(list),
     ]
-    old = [
-        (
-            w,
-            f"{w['number']} (newer on {listed(w['newest'], 1) or 'nobody knows which'})",
-        )
-        for w in red
-        if w["kind"] == "older"
-    ]
-    block("RED, goes wrong when branches are joined", several + _by_place(one))
-    block("RED, old copies", _by_place(old))
+    for w in red:
+        words = {"to": "nowhere", "by": "a branch that is deleted"} | {
+            k: v for k, v in w.items() if v
+        }
+        for p in w["places"] if w["kind"] in texts else ():
+            idle = w["kind"] == "older" and m["places"][p]["idle"]
+            blocks[idle + (w["kind"] == "older")][p].append(
+                texts[w["kind"]].format(**words)
+            )
+    wrong, old, left = [[f"{p}: {' · '.join(b[p])}" for p in sorted(b)] for b in blocks]
+    old += [f"and {len(left)} branches nobody works in"] if left else []
     plain = [say(w) for w in _sorted(m) if not w["red"] and w["kind"] != "own"]
-    block("Also", plain + [*map(say_dropped, m["dropped"])])
-    block(
-        "Open",
-        [_open(r) for number in _chain(rows) for r in rows if r["number"] == number],
-    )
-    slots = [(s, s["now"] and f"is {s['now']}" or "no file yet") for s in m["reserved"]]
-    block(
-        "Reserved",
-        [
+    slots = [
+        (s, f"is {s['now']}" if s["now"] else "no file yet") for s in m["reserved"]
+    ]
+    for title, said in {
+        "RED, goes wrong when branches are joined": [
+            say(w) for w in red if w["kind"] not in texts
+        ]
+        + wrong,
+        "RED, old copies": old,
+        "Also": plain + [say_dropped(d) for d in m["dropped"]],
+        "Open": [
+            _open(r) for number in _chain(rows) for r in rows if r["number"] == number
+        ],
+        "Reserved": [
             f"{s['revision']} {s['slug']} · {now} · {s['owner_thread']}"
             for s, now in slots
         ],
-    )
-    block("Not read", m["unread"])
+        "Not read": m["unread"],
+    }.items():
+        out += (
+            [f"{title} ({len(said)})", *(f"  {text}" for text in said)] if said else []
+        )
     return "\n".join(out)
-
-
-def _by_place(said: Sequence[tuple[Row, str]]) -> list[str]:
-    found: dict[str, list[str]] = defaultdict(list)
-    for w, text in said:
-        for place in w["places"]:
-            found[place].append(text)
-    return [f"{place}: {' · '.join(texts)}" for place, texts in sorted(found.items())]
 
 
 def _open(r: Row) -> str:
@@ -401,17 +432,34 @@ def _note(state: Path, file: Path, who: str, news: Row, now: float, gap: float) 
         return False
 
 
-def _changed_since(m: Row, place: str) -> list[str]:
+def _changed_since(m: Row) -> list[str]:
     """Migrations that were written into one's own folder after the map was read."""
-    at = Path(m["places"][place]["checkout"] if place else "/nowhere", m["folder"])
-    names = [n for n in os.listdir(at) if n.endswith(".py")] if at.is_dir() else []
-    published = {(r["number"], r["name"]) for r in m["migrations"] if not r["places"]}
-    own = [
-        n
-        for n in names
-        if (n[:-3].partition("_")[0], n[:-3].partition("_")[2]) not in published
-    ]
-    return sorted(n for n in own if (at / n).stat().st_ctime > m["at"])
+    at = Path(
+        next((p["checkout"] for p in m["places"].values()), "") or "/nowhere",
+        m["folder"],
+    )
+    if not at.is_dir():
+        return []
+    # New files change the folder. The others are looked at one by one.
+    new = at.stat().st_mtime > m["at"]
+    names = (
+        os.listdir(at) if new else [r["file"] for r in m["migrations"] if r["places"]]
+    )
+    files_ = [at / name for name in sorted(names) if name.endswith(".py")]
+    return [f.name for f in files_ if f.is_file() and f.stat().st_ctime > m["at"]]
+
+
+def _told(
+    state: Path, at: Path, git: Path, who: str = ""
+) -> tuple[list[Row] | None, Row]:
+    """What is kept for one checkout, and what this agent has read of it. None where nobody has read a map."""
+    mine = f"at:{at.resolve()}"
+    with opened(store(state, git), 0.1) as db:
+        found = kept(db, mine, "at:", "next", who) if db else {}
+    parts: list[Row] | None = found.get(mine, found.get("at:"))
+    for m in parts or ():
+        m["next"] = found["next"][m["folder"]]
+    return parts, found.get(who, {})
 
 
 def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
@@ -419,36 +467,31 @@ def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
     who = "seen:" + min(me, default="")
     out: list[str] = []
     for at, git in checkouts(folder):
-        file = store(state, git)
-        found: Row = {}
-        seen: Row = {}
-        with opened(file, 0.1) as db:
-            if db:
-                found, seen = kept(db), kept(db, who)
-            elif not any((at / name).is_dir() for name in FOLDERS):
-                continue
-        maps: list[Row] = found.get("maps", [])
+        parts, seen = _told(state, at, git, who)
+        if parts is None and not any((at / name).is_dir() for name in FOLDERS):
+            continue
         news: Row = {}
         gap = FRESH_S
-        for m in maps if not found.get("quiet") else ():
-            place = place_of(m, str(at.resolve()))
-            news[m["folder"]], said = _tell(m, place, me, seen.get(m["folder"]), now)
-            if changed := _changed_since(m, place):
+        for m in parts or ():
+            news[m["folder"]], said = _tell(m, me, seen.get(m["folder"]), now)
+            if changed := _changed_since(m):
                 gap = CHANGED_S
                 said = said or [f"Migrations: next free {m['next']}"]
                 said[-1] += f" · changed here since then, being read: {listed(changed)}"
             out += said
-        due = not maps or now - maps[0]["at"] > gap or gap == CHANGED_S
-        if (due or news != seen) and _note(state, file, who, news, now, gap * due):
+        due = not parts or now - parts[0]["at"] > gap or gap == CHANGED_S
+        if (due or news != seen) and _note(
+            state, store(state, git), who, news, now, gap * due
+        ):
             _begin(at)
     return "\n".join(out[:3])
 
 
 def _tell(
-    m: Row, place: str, me: Collection[str], seen: Row | None, now: float
+    m: Row, me: Collection[str], seen: Row | None, now: float
 ) -> tuple[Row, list[str]]:
     """What to remember, and the lines: all of them if something is new, otherwise one."""
-    mine = four(m, place, me)
+    mine = four(m, me)
     own = any(mine[key] for key in ("mine", "others", "reserved", "red", "plain"))
     state = (
         {**mine, "ends": _ends(m)} if own else {"next": mine["next"], "ends": _ends(m)}
@@ -470,18 +513,8 @@ def _tell(
 def _news(m: Row, seen: Row, state: Row) -> str:
     """What is different from the last turn, in one breath."""
     old, new = seen["next"], state["next"]
-    to = [
-        r["owner"] or listed(r["places"], 1)
-        for r in m["migrations"]
-        if r["number"] == old and r["places"]
-    ]
-    to += [slot["owner_thread"] for slot in m["reserved"] if slot["revision"] == old]
-    said = [
-        f"{old} went to {to[0]}, next free is now {new}"
-        if to
-        else f"next free is now {new}"
-    ]
-    said = said if old != new else []
+    went = f"{old} went to {to}, " if (to := m["went"].get(old)) else ""
+    said = [f"{went}next free is now {new}"] if old != new else []
     said += [
         f"{n} now follows yours"
         for n in state["after"]
@@ -505,13 +538,10 @@ def forget(state: Path, folder: Path, me: Collection[str]) -> None:
 
 def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
     """The same lines for whoever asks for them, from what is kept. None if nobody has read a map here."""
-    found: list[Row] = []
-    for at, git in checkouts(folder):
-        with opened(store(state, git)) as db:
-            maps: list[Row] = kept(db).get("maps", []) if db else []
-            found += [{**m, "place": place_of(m, str(at.resolve()))} for m in maps]
-    said = [_tell(m, m["place"], me, None, time.time())[1] for m in found]
-    return [line for lines in said for line in lines][:3] if found else None
+    found = [_told(state, at, git)[0] for at, git in checkouts(folder)]
+    said = [_tell(m, me, None, time.time())[1] for parts in found for m in parts or ()]
+    known = any(parts is not None for parts in found)
+    return [line for lines in said for line in lines][:3] if known else None
 
 
 def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:

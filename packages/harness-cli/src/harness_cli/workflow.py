@@ -853,6 +853,11 @@ def run_migration(argv: Sequence[str]) -> int:
         )
         if as_json:
             print(json.dumps(res, indent=2))
+        elif not res["ok"]:
+            print(
+                f"{res['repo']}/{res['versions_dir']} has IDs and no numbers, so nothing was reserved."
+                " Alembic makes the ID itself."
+            )
         else:
             print(
                 f"Allocated migration {res['revision']} (down_revision={res['down_revision'] or 'None'}, "
@@ -864,7 +869,7 @@ def run_migration(argv: Sequence[str]) -> int:
                     f"Note: {len(others)} other active reservation(s) exist; "
                     "Lead will serialize & re-chain cleanly at land time via 'harness land'."
                 )
-        return 0
+        return 0 if res["ok"] else 3
 
     if action in ("release", "mark-landed"):
         target_status = "landed" if action == "mark-landed" else "released"
