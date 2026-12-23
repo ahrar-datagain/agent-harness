@@ -139,11 +139,12 @@ the outcome is said: a version that passed and then failed is one line.
 What is wrong is said for as long as it lasts:
 
 - a version that failed and is used all the same. If a person chose it after that, they
-  knew, so it is said only once it has failed again,
+  knew, so it is said only once it has failed again, and no longer if that is corrected,
 - a choice that T3 does not list,
-- a version that T3 calls old and that stays in use, because no writing goes to its line by
-  itself, so the newer one gets no trial. A writer that somebody starts on the newer one is
-  what helps, and the line names it,
+- a version that T3 calls old and that stays in use, because no writing goes to the newer
+  one by itself. Either none goes to the line, or the newer one does not offer the effort
+  that writing asks for. A writer that somebody starts on it is what helps, and the line
+  names it,
 - a line with every version left.
 
 `noted` takes a line away and changes nothing else. The line shows the command with a mark
@@ -171,13 +172,14 @@ by, and taking one back never touches the other.
    Hand-ins without a mark are named, with the command. A missing mark is unknown, never
    clean, and the version stays on trial.
 
-**Or it was at work here before the record of its line began.** That is asked once, by the
-first look that can judge the line, of each version that is not newer than the one in use
-then: what a person chose, else the newest that T3 lists. One finished run is enough. So
-several versions can pass at once there, and the newest of them is used, even if it has one
-run here and an older one a hundred. That is what the line gave before too. After that look
-nobody passes in this way any more, whatever happens to the other versions. If the run that
-showed it is corrected, another one from before that look can take its place.
+**Or it was at work here before the record of its line began.** That is asked once, by
+the first look that has something of the line to judge, of each version that is not
+newer than the one in use then: the one that the line would give if no person had chosen
+any. One finished run is enough. So several versions can pass at once there, and the
+newest of them is used, even if it has one run here and an older one a hundred. That is
+what the line gave before too. After that look nobody passes in this way any more,
+whatever happens to the other versions. If the run that showed it is corrected, another
+one from before that look can take its place.
 
 **A version fails** when it plainly does not work here:
 

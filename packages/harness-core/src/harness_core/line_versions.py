@@ -175,6 +175,11 @@ class Line:
         failed = self.versions[model].failed
         return bool(failed and failed.at <= self.chosen(model, now))
 
+    @cached_property
+    def unchosen(self) -> Line:
+        """The line as it would be if nobody had chosen a version."""
+        return Line(self.versions, tuple(w for w in self.words if w.word not in CHOOSE))
+
     def names(self, listed: Listed | None) -> dict[str, bool]:
         """What T3 lists, and whether it calls it old. If its list cannot be read, the last
         one that could be read counts."""
@@ -243,7 +248,7 @@ class Line:
         gone = before and before.by in (by, "owner") and not chosen
         if gone or not (known or model in names):
             return "never_here"
-        alone = self.after(Word(0, model, word, by, "", ""), 0).answer(listed)
+        alone = self.after(Word(0, model, word, by, "", ""), 0, listed).answer(listed)
         return None if alone.model else "nothing_left"
 
     def so_already(self, word: str, model: str, by: str, now: float) -> bool:
@@ -254,23 +259,35 @@ class Line:
         unknown = known and known.failed and not self.knew(model, now)
         return bool(said and not unknown)
 
-    def after(self, word: Word, last: float) -> Line:
+    def after(self, word: Word, last: float, listed: Listed | None) -> Line:
         """The line once this was said. Only `allow` changes what is known of a version: it
         begins anew, in its place among the untried too. A choice changes nothing, so a
         release leaves nothing of it behind. `last` is the end of its newest run: a clock that
         was put back must not bring back what is forgiven."""
         versions, known = dict(self.versions), self.versions.get(word.model)
+        seen = known.offered if known else offered(self.names(listed), word.model)
         if word.word == "allow":
             last_place = max((v.place for v in versions.values()), default=0)
             versions[word.model] = Version(
-                offered=known.offered if known else "no",  # the next look says it
+                offered=seen,
                 place=last_place and last_place + 1,
                 begun=word.at,
                 forgiven=max(word.at, last),
             )
         elif word.word in CHOOSE and not known:
-            versions[word.model] = Version(begun=word.at)
+            versions[word.model] = Version(offered=seen, begun=word.at)
         return Line(versions, (*self.words, word))
+
+
+def offered(names: Mapping[str, bool], model: str) -> str:
+    """What a list says of a version, as its row has it."""
+    return "no" if model not in names else "old" if names[model] else "yes"
+
+
+def two_readings(key: Key, model: str, names: Mapping[str, bool]) -> bool:
+    """A version that is called like its line, beside others. Nobody can tell which one a
+    command means, and no other name of it does better."""
+    return model == key[1] and model in names and len(names) > 1
 
 
 # --- the record -----------------------------------------------------------------------
@@ -470,8 +487,6 @@ def meant(record: Record, snapshot: Catalog, word: str, target: str) -> tuple[Ke
         raise HarnessError("line_versions_unknown_line")
     if word == "release":
         return key, known.choice.model if known and known.choice else name
-    names = (known or Line()).names(listed)
-    if name == key[1] and name in names and len(names) > 1:
-        # A version that is called like its line. Nobody can tell which one is meant.
+    if two_readings(key, name, (known or Line()).names(listed)):
         raise HarnessError("line_versions_two_readings")
     return key, name

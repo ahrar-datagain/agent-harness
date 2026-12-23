@@ -526,7 +526,8 @@ def test_the_state_of_the_sync_is_read_again_under_the_lock(
 
     monkeypatch.setattr(line_versions, "write", late)
     found = version_trials.advance(host.catalog())
-    assert found.changes == [] and found.stopped == {"code": "sync_pending"}
+    assert found.changes == [] and found.stopped
+    assert found.stopped["code"] == "sync_pending"
     assert host.model() == A
 
 
@@ -992,6 +993,46 @@ def test_a_word_judges_nothing_from_runs_that_we_call_unreadable(
         db.execute("DROP TABLE IF EXISTS sync_failure")
     found = {(c.what, c.model) for c in version_trials.advance(host.catalog()).changes}
     assert ("not failed", A) in found and ("listed", "sky-1.4-astra") in found
+
+
+@pytest.mark.parametrize(
+    ("change", "fails", "says"),
+    [
+        ({"pending": 1}, True, "not read in completely, and the last sync failed (x)"),
+        (
+            {"pending": 1, "hours": 25},
+            False,
+            "not read in completely, for 25h 0m now.",
+        ),
+        # As the build before this one left it, without the new index.
+        ({"stop_rules": "2", "hours": 25}, False, "completely, for 25h 0m now."),
+        (
+            {"stop_rules": "2"},
+            True,
+            "not read in completely, and the last sync failed (x)",
+        ),
+        ({"hours": -1}, True, "lies in the future"),
+    ],
+)
+def test_what_makes_the_runs_unreadable_comes_before_what_makes_them_old(
+    host: Host, ledger: Ledger, change: Row, fails: bool, says: str
+) -> None:
+    """A page that is missing can hold the correction of what looks like a failure."""
+    breaks(ledger, B, 1, 2)
+    at(host, 30, A, B, C)
+    synced(host, **change)
+    if "stop_rules" in change:
+        with selection.store(write=True) as db:
+            db.execute("DROP INDEX silent")
+    if fails:
+        selection._record_failure(  # pyright: ignore[reportPrivateUsage]
+            "x", host.now.timestamp() + 7200
+        )
+    before = state().versions
+    done = host.say("back", C)
+    assert done.found == [] and state().versions == before
+    assert done.trouble.startswith("Runs that are not read in yet were not asked.")
+    assert says in done.trouble
 
 
 @pytest.mark.parametrize("first", ["judged", "not judged"])
@@ -2405,3 +2446,71 @@ def test_a_choice_says_what_stays_on_record(
     # What answers after a release, and why, is said as before.
     done = cli(capsys, "release", "north/sky-astra", *by)
     assert (done["in_use"], done["why"], done["stays"]) == (A, "passed", "")
+
+
+def test_a_session_that_may_not_write_is_shown_no_command_that_writes(
+    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.say("use", B)
+    breaks(ledger, B, 1, 2)
+    assert advance(host, 3) == BROKE
+    (line,) = said(host)
+    assert "harness roster noted" in line and "harness roster back" in line
+    monkeypatch.setattr(line_versions, "may_write", lambda: False)
+    (line,) = said(host)
+    assert f"{B} is used, although" in line and "harness roster" not in line
+
+
+def test_no_command_names_a_version_that_is_called_like_its_line(
+    host: Host, ledger: Ledger
+) -> None:
+    """Each of them would be refused, because nobody can tell which one is meant."""
+    same = "sky-astra"
+    advance(host, 0, A, same)
+    breaks(ledger, same, 1, 2)
+    found = look(host, 3, A, same)
+    assert [(c.model, c.what) for c in found.changes if c.what == "failed"] == [
+        (same, "failed")
+    ]
+    (line,) = version_news.lines(found)
+    assert f"north/{same}, because it broke" in line and "roster noted" in line
+    for word in ("use", "pin", "back", "allow"):
+        assert found.command(LINE, word, same) == "" and f"roster {word}" not in line
+    # Alone in its line it is no question.
+    alone = look(host, 4, same)
+    assert alone.command(LINE, "allow", same)
+
+
+def test_a_version_that_lacks_the_effort_of_writing_is_tried_by_hand(
+    host: Host, ledger: Ledger
+) -> None:
+    """The writing that goes to its line passes it by, as if none went there."""
+    deep = {"type": "select", "id": "effort", "options": [{"id": "deep"}]}
+    other: Row = {"slug": B, "capabilities": {"optionDescriptors": [deep]}}
+    advance(host, 1, A, other)
+    lacks = (
+        f"{B} is on trial and does not offer the effort xhigh, so {A} does this work."
+    )
+    hand = (
+        f"Start a writer with delegate_task on providerInstanceId north and model {B}."
+    )
+    (line,) = said(host)
+    assert f"{lacks} {hand}" in line and "roster advise" not in line
+    # T3 calls the one in use old, and only a person can do something about it.
+    advance(host, 2, {"slug": A, "isLegacy": True}, other)
+    old, _ = said(host)
+    assert f"T3 calls {A} old. It stays in use, because {B} passes" in old
+    assert hand in old and f"harness roster use north/{B} --by lead" in old
+
+
+def test_what_t3_calls_old_is_written_as_old_also_by_a_word(
+    host: Host, bare: Ledger
+) -> None:
+    old: Row = {"slug": A, "isLegacy": True}
+    host.lists(old, B)
+    synced(host, pending=1)
+    host.say("use", A)
+    assert state().versions[A].offered == "old"
+    host.say("release", "sky-astra")
+    host.lists(old, B, status="error")
+    assert state().names(None) == {A: True}

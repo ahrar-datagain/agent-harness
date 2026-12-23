@@ -428,6 +428,25 @@ def test_a_look_at_no_list_is_not_the_first_one(story: Story) -> None:
     assert story.say("release", "v2").gives() == ("v1", "passed")
 
 
+def test_a_look_that_has_nothing_to_judge_is_not_the_first_one(story: Story) -> None:
+    story.list("v1", "v2").run("a", "v1", "fin", -10)
+    synced(story.host, hours=-30)
+    story.host.say("back", name("v2"))
+    # For a moment T3 lists only what a person left.
+    story.list("v2").look(0).list("v1", "v2").look(10)
+    assert story.gives() == ("v1", "passed")
+
+
+def test_a_word_before_the_first_look_narrows_nothing(story: Story) -> None:
+    """Both did work here before. Without the word the line would have given v2."""
+    story.list("v1", "v2").run("a", "v1", "fin", -20).run("b", "v2", "fin", -10)
+    synced(story.host, hours=-30)
+    story.host.say("use", name("v1"))
+    assert story.look(0).gives() == ("v1", "chosen")
+    assert story.fact("v1", "passed") and story.fact("v2", "passed")
+    assert story.say("release", "v1", 10).look(20).gives() == ("v2", "passed")
+
+
 # --- `use` and `pin` choose, `allow` forgives, `release` takes back the choice ----------
 
 
@@ -481,6 +500,20 @@ def test_one_look_finds_both_that_a_run_was_wrong_and_that_it_failed_again(
     assert "is used, although" in story.alarm()
 
 
+def test_the_alarm_ends_when_only_what_the_person_knew_is_left(story: Story) -> None:
+    _v1_failed(story).say("use", "v1", 9360)
+    story.run("z", "v1", "broke", 9500).run("zz", "v1", "broke", 9700).look(9800)
+    assert "is used, although" in story.alarm()
+    story.corrected("z").look(9900)
+    # It did fail before the word, so that stays on record.
+    left = story.fact("v1", "failed")
+    assert left and {run for run, _ in left.runs} == {story.runs["x"], story.runs["y"]}
+    assert story.gives() == ("v1", "chosen") and story.alarm() == ""
+    # One more is again two since the word.
+    story.run("zzz", "v1", "broke", 9950).look(9990)
+    assert "is used, although" in story.alarm()
+
+
 def test_a_choice_by_a_clock_that_was_ahead_hides_no_failure(two: Story) -> None:
     two.run("x", "v2", "broke", 20).run("y", "v2", "broke", 30).look(40)
     two.say("use", "v2", 30 * DAY).look(50)
@@ -524,7 +557,7 @@ def test_an_old_version_that_only_a_writer_could_replace_is_named(
     assert f"T3 calls {name('v1')} old. It stays in use, because {new} passes" in said
     assert f"delegate_task on providerInstanceId north and model {new}." in said
     assert f"harness roster use north/{new} --by lead" in said
-    assert "no writing goes to this line by itself" in doctor().message
+    assert "no writing goes to it by itself" in doctor().message
     # Once it has handed something in, the line about its trial says what to do.
     story.run("b", "v2", "fixed", 20)
     assert story.look(30).alarm() == ""

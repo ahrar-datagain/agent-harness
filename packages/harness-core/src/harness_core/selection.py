@@ -869,14 +869,16 @@ def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
     last = _last_sync(db, now)
     if state is None or last is None:
         return {"code": "no_sync"}
-    if last["error"]:
-        return {"code": "sync_failed", **last}
+    # What makes the record unreadable comes first. One that failed to be renewed, or that is
+    # only old, is still whole, and a person's word may ask it for a new failure.
     if state["synced"] > now:
         return {"code": "sync_ahead"}
-    if last["age_seconds"] > MAX_SYNC_AGE:
-        return {"code": "sync_old", "age_seconds": last["age_seconds"]}
     if state["pending"] or not _follows_rules(state):
-        return {"code": "sync_pending"}
+        return {"code": "sync_pending", **last}
+    if last["error"]:
+        return {"code": "sync_failed", **last}
+    if last["age_seconds"] > MAX_SYNC_AGE:
+        return {"code": "sync_old", **last}
     return None
 
 

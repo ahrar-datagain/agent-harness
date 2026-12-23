@@ -429,6 +429,7 @@ def test_what_was_found_is_said_also_if_nobody_asks_for_the_line_any_more(
         ({"hours": -1}, "lies in the future"),
         ({"synced": None}, "never read in"),
         ({"pending": 1}, ""),
+        ({"pending": 1, "hours": 25}, "not read in completely, for 25h 0m now."),
     ],
 )
 def test_when_no_sync_has_worked_for_a_day_the_session_start_says_so(
@@ -456,8 +457,9 @@ def test_a_page_of_a_sync_is_no_sync(
     host.say("pin", A, "owner")
     host.now = NOW + timedelta(hours=25)
     host.lists(A, B)
-    says = "The last sync of our own runs was 25h 0m ago."
-    assert says in _brief(tmp_path)
+    old = "The last sync of our own runs was 25h 0m ago."
+    says = "Our own runs are not read in completely, for 25h 0m now."
+    assert old in _brief(tmp_path)
     for i in range(3):
         run_in_t3(store, f"job{i}-1", A, A, [A], hours=i + 1)
     assert selection.sync(size=1)["more"]
@@ -488,7 +490,7 @@ def test_a_first_sync_that_never_ends_is_as_old_as_its_beginning(
     assert "is judged now" not in _brief(tmp_path)
     host.now = NOW + timedelta(hours=25)
     host.lists(A, B)
-    says = "The last sync of our own runs was 25h 0m ago."
+    says = "Our own runs are not read in completely, for 25h 0m now."
     assert says in _brief(tmp_path)
     assert selection.sync(size=1)["more"] and says in _brief(tmp_path)
     selection.drain()
