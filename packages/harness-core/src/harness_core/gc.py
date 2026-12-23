@@ -379,16 +379,22 @@ def _landed(
             held = None
         for b, commits in asked:
             if held is None or held & commits:
+                path = b["path"] if os.path.lexists(b["path"] or "") else ""
+                try:
+                    # Git removes none of these, and commits can be there alone.
+                    stores = path and parity.holds_submodules(Path(path))
+                except parity.UnsafeCheckout:
+                    stores = True
                 found.append(
                     {
                         "repo": name,
                         "branch": b["branch"],
                         "oid": b["oid"],
-                        "path": b["path"] or "",
+                        "path": path,
                         "landed_as": sorted(held & commits) if held else [],
-                        "command": removal(
-                            root, b["branch"], b["oid"], b["path"] or ""
-                        ),
+                        "command": ""
+                        if stores
+                        else removal(root, b["branch"], b["oid"], path),
                     }
                 )
     return found
@@ -1146,9 +1152,13 @@ def format_gc_text(report: dict[str, Any]) -> str:
             for b in kept:
                 known = ", ".join(x[:12] for x in b["landed_as"])
                 as_what = f"landed as {known}" if known else "Git could not say as what"
-                lines.append(
-                    f"    - {b['repo']}: {b['branch']} ({as_what}): `{b['command']}`"
+                how = (
+                    f"`{b['command']}`"
+                    if b["command"]
+                    else f"look at {b['path']!r} with checkout-audit. No command removes"
+                    " it safely, for example because of submodules with stores of their own"
                 )
+                lines.append(f"    - {b['repo']}: {b['branch']} ({as_what}): {how}")
         lines.extend(cleanup_details(wb))
     if report["cleaned"]:
         lines.append("  Cleaned:")

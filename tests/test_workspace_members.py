@@ -116,6 +116,8 @@ def test_a_root_with_another_repository_below_it_is_landed_in(
     task = topic(root)
     if shape != "clone":
         git(task, "submodule", "update", "-q", "--init")
+        # So it comes in as another commit.
+        commit(root, "own.py", "X = 1")
     # Neither the branch nor its folder needs the name of the repository.
     preview = land.land_branch(cfg, root, ACTOR, str(task))
     assert preview["verdict"] == "READY" and preview["repo"] == "root", preview
@@ -127,14 +129,21 @@ def test_a_root_with_another_repository_below_it_is_landed_in(
         # Commits can be in the submodule of that checkout alone. Git keeps it.
         remove = shlex.join(["git", "-C", str(root), "worktree", "remove", "--force"])
         said = report["apply_error"]
-        assert not report["ok"] and said == (
-            f"Applied locally. The source is still here: {str(task)!r} has submodules"
-            " with stores of their own, and Git removes no such checkout by itself. Push"
-            f" the commits that are only there, then run `{remove} {task}`. Run the same"
-            " landing again to finish it. That removes nothing more. If nobody uses it,"
-            f" `{gc.removal(root, 'topic', git(root, 'rev-parse', 'topic'), str(task))}`"
-            " removes it, with the files that Git ignores in there."
+        way = (
+            f"{str(task)!r} has submodules with stores of their own, and Git removes no"
+            " such checkout by itself. Push the commits that are only there, then run"
+            f" `{remove} {task}`."
         )
+        assert not report["ok"] and said == (
+            f"Applied locally. The source is still here: {way} Run the same landing"
+            " again to finish it. That removes nothing more."
+        )
+        report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
+        assert report["warnings"] == [f"Still here: the checkout {str(task)!r}. {way}"]
+        listed = gc.run_gc(cfg, root, include_worktrees=True, include_branches=True)
+        (row,) = listed["worktrees_and_branches"]["landed_branches"]
+        assert (row["branch"], row["command"]) == ("topic", "")
+        assert f"look at {str(task)!r} with checkout-audit" in gc.format_gc_text(listed)
         subprocess.run(shlex.split(said.split("`")[1]), check=True, timeout=20)
         report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
         (left,) = report["warnings"]
@@ -432,10 +441,14 @@ def test_a_linked_checkout_as_the_workspace_means_its_repository(
     if source == "another":
         assert status == 0 and not task.exists()
         return
-    # Whoever named it can be in it. It goes with the same command from another place.
+    # Whoever named it can be in it. A later try finishes the landing and leaves it.
     assert status == 3 and f"'{task}' is the folder this command" in out
     assert harness_cli.main(["land", "topic", "--apply", "--workspace", str(root)]) == 0
-    assert not task.exists()
+    out = capsys.readouterr().out
+    assert f"Still here: the checkout '{task}' and the branch 'topic'." in out
+    assert task.is_dir()
+    subprocess.run(["sh", "-c", out.split("`")[1]], check=True, timeout=20)
+    assert not task.exists() and not git(root, "branch", "--list", "topic")
 
 
 def test_a_plain_folder_asks_for_the_name_and_says_which_there_are(

@@ -23,8 +23,11 @@ import json
 import sqlite3
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
 from typing import Any, cast
 
+from harness_core import parity
+from harness_core.errors import HarnessError
 from harness_core.leak.repository import oid
 
 # How many rows a repository keeps, about half a kilobyte each. Older ones go, except
@@ -133,6 +136,40 @@ class Records:
         for landing in self.landed:
             if not set(names).isdisjoint(landing.names):
                 yield landing
+
+
+class SeveralResults(HarnessError):
+    """The root holds several results of one source, and none of them came first."""
+
+    def __init__(self, landing: Landing, commits: Sequence[str]) -> None:
+        super().__init__("several_results")
+        self.landing, self.commits = landing, list(commits)
+
+
+def counting(
+    repo: Path, head: str, rows: Sequence[Landing], item: str = ""
+) -> Landing | None:
+    """The one of these attempts that counts: the root holds what it was about to make.
+
+    Of several sources the one of the asked item is meant, or else the latest. Where the
+    root holds several results of one source, the first in its history is the landing: an
+    older version adds a double after it. Where none is the first, nobody can tell. Three
+    questions to Git at most, whatever the number of rows.
+    """
+    held = parity.reached(repo, head, {x.commit for x in rows})
+    rows = [x for x in rows if x.commit in held]
+    own = [x for x in rows if item and x.work_id == item]
+    if not (meant := next(iter([*own, *rows]), None)):
+        return None
+    rows = [x for x in rows if x.source_oid == meant.source_oid]
+    results = sorted({x.commit for x in rows})
+    if results[1:]:
+        asked = ("merge-base", "--octopus", *results)
+        first = parity.read(repo, *asked, missing=True).decode("ascii").strip()
+        if first not in results:
+            raise SeveralResults(meant, results)
+        rows = [x for x in rows if x.commit == first]
+    return next((x for x in rows if x in own), rows[0])
 
 
 def _tables(db: sqlite3.Connection) -> set[str]:

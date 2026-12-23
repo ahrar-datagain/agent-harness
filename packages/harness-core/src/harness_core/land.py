@@ -1324,31 +1324,17 @@ def _root_holds(repo: Path, tip: str) -> tuple[bool | None, str]:
 def _counting(
     repo: Path, head: str, rows: Sequence[landings.Landing], work_id: str = ""
 ) -> landings.Landing | None:
-    """The one of these attempts that counts: the root holds what it was about to make.
-
-    Of several sources the one of the asked item is meant, or else the latest. Where the
-    root holds several results of one source, the first in its history is the landing: an
-    older version adds a double after it. Where none is the first, nobody can tell.
-    """
-    held = parity.reached(repo, head, {x.commit for x in rows})
-    rows = [x for x in rows if x.commit in held]
-    own = [x for x in rows if work_id and x.work_id == work_id]
-    if not (meant := next(iter([*own, *rows]), None)):
-        return None
-    rows = [x for x in rows if x.source_oid == meant.source_oid]
-    results = sorted({x.commit for x in rows})
-    if results[1:]:
-        first = _run_git(repo, ["merge-base", "--octopus", *results]).stdout.strip()
-        if first not in results:
-            raise Refused(
-                "several_results",
-                f"{meant.source} ({meant.source_oid[:12]}) was landed as"
-                f" {' and as '.join(x[:12] for x in results)}, and the root holds them on"
-                " two sides of a merge. Nothing says which one is meant, so nothing was"
-                f" changed. {_in(repo, 'log', '--no-walk', *results)} shows them.",
-            )
-        rows = [x for x in rows if x.commit == first]
-    return next((x for x in rows if x in own), rows[0])
+    """`landings.counting`, with a refusal where nobody can tell which result is meant."""
+    try:
+        return landings.counting(repo, head, rows, work_id)
+    except landings.SeveralResults as exc:
+        raise Refused(
+            exc.code,
+            f"{exc.landing.source} ({exc.landing.source_oid[:12]}) was landed as"
+            f" {' and as '.join(x[:12] for x in exc.commits)}, and the root holds them on"
+            " two sides of a merge. Nothing says which one is meant, so nothing was"
+            f" changed. {_in(repo, 'log', '--no-walk', *exc.commits)} shows them.",
+        ) from None
 
 
 def _few(shown: list[str]) -> str:
@@ -1990,6 +1976,15 @@ def interrupted(move: Move) -> dict[str, Any]:
     return said
 
 
+def _with_stores(repo: Path, where: str) -> str:
+    """How a checkout goes whose submodules have commits that can be nowhere else."""
+    remove = _in(repo, "worktree", "remove", "--force", where)
+    return (
+        f"{where!r} has submodules with stores of their own, and Git removes no such"
+        f" checkout by itself. Push the commits that are only there, then run {remove}."
+    )
+
+
 def _why_kept(repo: Path, report: dict[str, Any]) -> str:
     """The first thing that kept a source, and the way on."""
     kept = [*report["skipped_worktrees"], *report["skipped_branches"]]
@@ -2020,12 +2015,7 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
     if row.get("retained_paths"):
         return f"{where!r} holds files outside Git: {_named(row['retained_paths'])}."
     if reason == "holds_submodules":
-        remove = ["git", "-C", str(repo), "worktree", "remove", "--force", where]
-        return (
-            f"{where!r} has submodules with stores of their own, and Git removes no such"
-            " checkout by itself. Push the commits that are only there, then run"
-            f" `{shlex.join(remove)}`."
-        )
+        return _with_stores(repo, where)
     if reason == "busy_worktree":
         return f"{where!r} has a Git operation in progress."
     if reason == "source_advanced":
@@ -2072,6 +2062,11 @@ def _left_over(
     if source:
         place = str(source["path"] or "")
         place = place if _is_there(place) else ""
+        try:
+            if place and parity.holds_submodules(Path(place)):
+                return f"the checkout {place!r}", _with_stores(repo, place)
+        except parity.UnsafeCheckout:
+            return f"the checkout {place!r}", "Review it with checkout-audit."
         command = gc.removal(repo, landing.branch, landing.source_oid, place)
         return (
             (f"the checkout {place!r} and " if place else "")
@@ -2138,6 +2133,7 @@ def _clean_up(
         left = f"The task folder {_named(folder)} is still here{why}"
     if left:
         _, way = _left_over(config, ws, repo, after, landing)
+        way = "" if way in left else way
         left += " Run the same landing again to finish it. That removes nothing more."
         return after, report, f"{left} {way}".rstrip()
     if moved := _changed_refs(after):

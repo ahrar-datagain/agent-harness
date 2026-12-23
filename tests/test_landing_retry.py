@@ -1227,7 +1227,7 @@ def test_only_a_landing_on_the_same_line_is_one_to_come_back_to(
     held = git(root, "rev-parse", "HEAD")
     item = an_item(cfg, root, "Waits")
     row = landings.Landing(
-        *("before", held, "c" * 40, ["before"], [], held, line, item),
+        *("before", held, "c" * 40, ["before"], list[str](), held, line, item),
         applied=True,
     )
     with radar.open_db(cfg, root, write=True) as db:
