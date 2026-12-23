@@ -99,9 +99,13 @@ Its remote tip and local tracking ref must agree. Fetch first if instructed.
 Run `harness candidate refresh` after publication or a competing advance.
 Refresh drops a member only when all its release commits are on the published
 lines. It keeps held members. A rewritten or missing base requires inspection.
-Before retiring a published member, the command records the original tip
-and its exact release commit in the shared landing history. This includes
-unchanged IDs. A later change to the same file does not erase the mapping.
+Before retiring a published member, the command records each source commit
+it supplied and the Release commit that carried it. An ordinary landing
+covers the history leading to it. A combined publication can leave out a
+held parent, so only its recorded IDs count. A subsequent hand-in can
+bring the missing changes when that parent leaves, whether the hand-in
+came before or after withdrawal. The reply names those commits and who
+restored them. A later change to the same file does not erase the mapping.
 It counts while Git still finds the release commit on the line. It grants no
 permission to remove branches, clean up a checkout or finish a local landing.
 

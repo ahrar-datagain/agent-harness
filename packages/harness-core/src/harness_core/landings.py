@@ -68,13 +68,26 @@ class Landing:
 
 @dataclass(frozen=True)
 class Published:
-    """A source commit and what stands for it on a line, by whichever way it came there."""
+    """Evidence for exactly one source commit, never its omitted ancestors."""
 
     source_oid: str
     commit: str
     # The commit before the first of its own, and the line it was published on.
     onto: str = ""
     line: str = ""
+
+
+def coverage(order: Sequence[str], rows: Sequence[Landing | Published]) -> set[str]:
+    """Only a landing on the target proves a prefix. A publication proves one ID."""
+    whole = {row.source_oid for row in rows if isinstance(row, Landing)}
+    end = max((i + 1 for i, commit in enumerate(order) if commit in whole), default=0)
+    return {*order[:end], *(row.source_oid for row in rows)}
+
+
+def gap(order: Sequence[str], known: Collection[str]) -> list[str]:
+    """The unproven commits before the last proven one, in source order."""
+    end = max((i for i, commit in enumerate(order) if commit in known), default=0)
+    return [commit for commit in order[:end] if commit not in known]
 
 
 _FIELDS = fields(Landing)
@@ -195,6 +208,7 @@ def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
     # A build between two versions kept one row for each source, in the second one.
     for table in ("landed", "landings"):
         if table in tables:
+            # harness: allow-loop-io two fixed schema versions, each a single query for every repository
             rows += db.execute(
                 f"SELECT repo,row FROM {table}"
                 " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
@@ -277,8 +291,10 @@ def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> No
         (repo, json.dumps(rows)),
     )
     db.execute(
-        "DELETE FROM published WHERE repo=?1 AND id NOT IN"
-        " (SELECT id FROM published WHERE repo=?1 ORDER BY id DESC LIMIT ?2)",
+        # Keep whole releases. Expiring half of a publication invents a gap.
+        "DELETE FROM published WHERE repo=?1 AND (commit_oid,line) NOT IN"
+        " (SELECT commit_oid,line FROM published WHERE repo=?1"
+        " GROUP BY commit_oid,line ORDER BY max(id) DESC LIMIT ?2)",
         (repo, KEPT),
     )
 

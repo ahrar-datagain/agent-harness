@@ -2123,3 +2123,101 @@ def test_seeded_candidate_walk(
     git(repo, "merge", "--ff-only", advance)
     git(repo, "update-ref", LINE, advance)
     check_fresh(step(writer, "status"))
+
+
+@pytest.mark.parametrize(
+    "order", ["withdraw-first", "continue-first", "new-unit", "reverted"]
+)
+def test_a_publication_gap_never_hides_the_excluded_parent(
+    repo: Path, capsys: pytest.CaptureFixture[str], order: str
+) -> None:
+    from harness_core import landings, radar
+
+    missing = topic(repo, "a", "a", "withheld")
+    accept(repo, capsys, "a")
+    first = topic(repo, "b", "b", "published", missing)
+    last = topic(repo, "b", "b1", "also published", first)
+    accept(repo, capsys, "b")
+    published = ask(repo, capsys, "hold", "a", "--reason", "review")["release"]["repo"]
+    assert git(repo, "ls-tree", "--name-only", published) == "b\nb1"
+    git(repo, "merge", "--ff-only", published)
+    if order == "reverted":
+        git(repo, "rm", "--", "b")
+        git(repo, "commit", "-qm", "take one published change back")
+    git(repo, "update-ref", LINE, "main")
+    remaining = ask(repo, capsys, "refresh")
+    assert [m["unit"] for m in remaining["members"]] == ["a"]
+    if order != "continue-first":
+        ask(repo, capsys, "withdraw", "a")
+    unit = "c" if order == "new-unit" else "b"
+    topic(repo, unit, "b2", "continuation", last)
+    result = accept(repo, capsys, unit)
+    if order == "continue-first":
+        assert (
+            "a"
+            not in git(
+                repo, "ls-tree", "--name-only", result["release"]["repo"]
+            ).splitlines()
+        )
+        result = ask(repo, capsys, "withdraw", "a")
+    expected = {"a", "b1", "b2"}
+    if order != "reverted":
+        expected.add("b")
+    for line in ("testing", "release"):
+        assert (
+            set(git(repo, "ls-tree", "--name-only", result[line]["repo"]).splitlines())
+            == expected
+        )
+    assert missing in result["members"][0]["sources"]["repo"]["commits"]
+    assert any(
+        row["unit"] == unit and row["commit"] == missing
+        for row in result["restored_commits"]
+    )
+    with radar.open_db(paths.resolve(), repo) as db:
+        assert db is not None
+        rows = landings.read(db, ["repo"])["repo"].published
+    assert {row.source_oid for row in rows} == {first, last}
+    assert ask(repo, capsys, "refresh")["release"] == result["release"]
+    refusal = accept(repo, capsys, "a", ok=False)
+    assert refusal["code"] == "candidate_no_change" and unit in refusal["message"]
+
+
+def test_only_landing_evidence_covers_a_preceding_commit(repo: Path) -> None:
+    from harness_core import land, landings
+
+    before = topic(repo, "a", "a", "unpublished")
+    after = topic(repo, "b", "b", "published", before)
+    last = topic(repo, "c", "c", "later", after)
+    target = topic(repo, "p", "b", "published")
+    pair = landings.Published(after, target)
+    actual = landings.Landing("b", target, after, ["b"], applied=True)
+    assert [c for c, _ in land.plan(repo, target, last, landed=[actual]).fresh] == [
+        last
+    ]
+    partial = land.plan(repo, target, last, landed=[pair])
+    assert [c for c, _ in partial.fresh] == [before, last]
+    assert partial.there == [after]
+    assert (
+        git(repo, "ls-tree", "--name-only", land.prepare(repo, partial)[0]) == "a\nb\nc"
+    )
+
+
+def test_publication_pruning_keeps_each_result_whole(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import landings, radar
+
+    monkeypatch.setattr(landings, "KEPT", 1)
+    counts: list[int] = []
+    with radar.open_db(paths.resolve(), repo, write=True) as db:
+        statements: list[str] = []
+        db.set_trace_callback(statements.append)
+        for size in (1, 1000):
+            tip = f"{size + 1000:040x}"
+            rows = [landings.Published(f"{n + 1:040x}", tip) for n in range(size)]
+            statements.clear()
+            landings.publish(db, "repo", rows)
+            result = landings.read(db, ["repo"])["repo"]
+            counts.append(len(statements))
+            assert result.published == rows[::-1]
+    assert counts[0] == counts[1]

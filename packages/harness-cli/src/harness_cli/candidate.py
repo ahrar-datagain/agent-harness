@@ -149,6 +149,10 @@ def _render(result: dict[str, Any]) -> str:
         lines.append("Back on Build on · " + ", ".join(result["restored"]))
     if "resumed" in result:
         lines.append(result["resumed"])
+    for row in result.get("restored_commits", []):
+        lines.append(
+            f"  {row['repo']} · {row['unit']} restores {row['commit']}, omitted by the earlier publication."
+        )
     for change in result.get("transfers", []):
         lines.append(
             f"  {change['repo']} · {change['commit']} comes with {change['unit']} now, {change['former']} no longer supplies it."

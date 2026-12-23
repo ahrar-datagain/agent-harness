@@ -513,7 +513,10 @@ def _ancestry(
     records: list[landings.Landing | landings.Published],
 ) -> tuple[Graph, set[str]]:
     """One walk over all live ranges. Never try to open an obsolete end."""
-    mapped = [r for r in records if r.source_oid in heads]
+    # The next source can continue beyond a previously published unit.
+    mapped = [
+        r for r in records if r.source_oid in heads or isinstance(r, landings.Published)
+    ]
     targets = {oid(r.commit) for r in mapped} - heads
     if targets:
         # Old ledger targets can have been garbage collected.
@@ -542,7 +545,7 @@ def _remaining(
     graphs: dict[str, Graph],
     published: dict[str, set[str]],
 ) -> tuple[list[Member], dict[str, list[landings.Published]]]:
-    """An exact release or its proven mapping also covers the preceding prefix."""
+    """A confirmed release covers the units on that line, each by its exact IDs."""
     included = [
         m for m in old.members if not (m.hold or m.needs or m.blocked or m.adds_nothing)
     ]
@@ -550,26 +553,32 @@ def _remaining(
         if tracked[key] != old.lines[key] or old.base[key] in graphs[key]:
             raise HarnessError("candidate_base_rewritten")
     covered: set[str] = set()
+    previous = {k: set(ids) for k, ids in old.published.items()}
+    contributions: dict[tuple[str, str], list[str]] = {}
     for member in reversed(included):
         for key, s in member.sources.items():
-            if s.release in published[key]:
+            if s.release not in graphs[key] or (
+                s.release != s.tip and s.release in published[key]
+            ):
                 covered.add(key)
-            if key in covered or s.tip in published[key]:
-                published[key].update(s.commits)
+            if key in covered:
+                contributions[member.unit, key] = [
+                    c for c in s.own if c not in previous.get(key, ())
+                ]
     onto = old.base.copy()
     pairs: dict[str, list[landings.Published]] = {}
     retired: set[str] = set()
     for member in included:
         for key, s in member.sources.items():
-            if s.release != onto[key] and s.release not in graphs[key]:
-                pairs.setdefault(key, []).append(
-                    landings.Published(s.tip, s.release, onto[key], tracked[key])
-                )
+            rows = [
+                landings.Published(c, s.release, onto[key], tracked[key])
+                for c in contributions.get((member.unit, key), ())
+            ]
+            published[key].update(landings.coverage(s.commits, rows))
+            if rows and s.release != onto[key] and s.release not in graphs[key]:
+                pairs.setdefault(key, []).extend(rows)
             onto[key] = s.release
-        if all(
-            s.tip in published[k] or s.release in published[k]
-            for k, s in member.sources.items()
-        ):
+        if all(set(s.commits) <= published[k] for k, s in member.sources.items()):
             retired.add(member.unit)
     return [m for m in old.members if m.unit not in retired], pairs
 
@@ -614,6 +623,8 @@ def _start(
     commits: list[str] = []
     incoming: set[str] = set()
     shared = False
+    published = set(current.published.get(key, ()))
+    crossed_publication = False
     commit = tip
     while commit in graph:
         parents = graph[commit]
@@ -636,10 +647,14 @@ def _start(
                     "candidate_no_change", f"These commits came in with {supplier}."
                 )
             shared = True
-        if owner and owner != unit:
+        # A published descendant does not prove that the branch below it
+        # shipped too. Keep this gap even if its supplier is still on hold.
+        if commit in published:
+            crossed_publication = True
+        if owner and owner != unit and not crossed_publication:
             parent, origin = commit, owner
             break
-        if prior and commit == prior.parent:
+        if prior and commit == prior.parent and not crossed_publication:
             parent, origin = commit, prior.origin
             break
         if not shared:
@@ -1062,7 +1077,19 @@ def run(
     owners, ends = _intake(existing)
     members, notes = _members(
         graphs,
-        replace(old, members=existing, base=bases),
+        replace(
+            old,
+            members=existing,
+            base=bases,
+            published={
+                k: [
+                    p.source_oid
+                    for p in rows
+                    if isinstance(p, landings.Published) and p.commit in published[k]
+                ]
+                for k, rows in history.items()
+            },
+        ),
         action,
         unit,
         owner,
@@ -1149,4 +1176,17 @@ def run(
     ]
     if changed:
         answer["transfers"] = changed
+    previously = {
+        (m.unit, k): set(s.own) for m in existing for k, s in m.sources.items()
+    }
+    restored_ids = [
+        dict(unit=m.unit, repo=k, commit=c)
+        for m in prepared.members
+        if not m.blocked
+        for k, s in m.sources.items()
+        for c in landings.gap(s.own, published[k])
+        if c not in previously.get((m.unit, k), ())
+    ]
+    if restored_ids:
+        answer["restored_commits"] = restored_ids
     return answer
