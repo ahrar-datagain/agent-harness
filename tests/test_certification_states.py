@@ -4474,7 +4474,10 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
         _review(cfg, group, ["web/b.txt"], int(time.time()) + 1)
     typed = shlex.split(close)
     if code == "parity_ahead":
-        assert typed == ["harness", *asked, *(["--json"] if as_json else [])]
+        # By its commit: the name of the source can mean another one by then.
+        again = ["harness", "land", source, "--apply", *(["--json"] if as_json else [])]
+        again += [f"--work={wid}", "--repo=api", f"--workspace={group}"]
+        assert typed == again
         assert "push origin" in lines[3]
         _git(group / "api", "update-ref", "refs/remotes/origin/main", landed)
     else:
@@ -4859,11 +4862,14 @@ def test_the_close_that_a_landing_prints_names_the_repository_it_landed_in(
         cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH
     )["item"]["id"]
     capsys.readouterr()
+    source = _git(api, "rev-parse", "feat").strip()
     typed = ["land", "feat", "--repo", "api", "--apply", "--work", wid, *here, "--json"]
     assert harness_cli.main(typed) == 3
     waiting = json.loads(capsys.readouterr().out)["work_update"]
     retry = shlex.split(waiting["next_command"])
-    assert waiting["code"] == "parity_ahead" and retry == ["harness", *typed]
+    assert waiting["code"] == "parity_ahead"
+    assert retry[:5] == ["harness", "land", source, "--apply", "--json"]
+    assert retry[5:] == [f"--work={wid}", "--repo=api", f"--workspace={group}"]
     landed = _head(group)
     # It is pushed, and the other repository has fetched the same commit.
     _pushed(api)
