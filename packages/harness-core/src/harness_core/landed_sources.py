@@ -28,8 +28,6 @@ _UNSAID = "Git could not say whether the root has all of it."
 _UNASKED = {
     "external_merge_driver": "This repository has a merge driver of its own. It is not run"
     " for a list, so nobody can tell from here whether the root still has all of it.",
-    "scratch_missing": f"There is no {str(merge_preview.SCRATCH_ROOT)!r} on this machine to"
-    " ask Git in, so nobody can tell from here whether the root still has all of it.",
 }
 _OLDER = (
     "An older version landed it and did not write down where that began, so nobody can"
@@ -257,7 +255,8 @@ def _lost(
         if all(x.tree == trees[head] for x in found):
             said[name] = ""
         elif error := next((x.error for x in found if x.error), ""):
-            said[name] = _UNASKED.get(error, _UNSAID)
+            why = _UNASKED.get(error) or merge_preview.no_scratch(error)
+            said[name] = why or _UNSAID
         elif any(x.tree not in ("", trees[head]) for x in found):
             said[name] = (
                 "The root does not have all of it any more: a later commit took back or"

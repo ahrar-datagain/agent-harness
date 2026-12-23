@@ -1,13 +1,21 @@
 """Terminal work decisions on local temporary repositories, without remote ticket calls."""
 
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from harness_core import colophon_tickets, paths, radar, telemetry, work
+from harness_core import (
+    colophon_tickets,
+    merge_preview,
+    paths,
+    radar,
+    telemetry,
+    work,
+)
 from harness_core.leak.repository import git
 
 LINE = "refs/remotes/origin/main"
@@ -1294,6 +1302,67 @@ def test_wrong_folder_cannot_replace_the_work_at_submission(
     item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
     assert item["scope"]["repo"][0]["commit"] == tip
     assert not work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+def no_shared_memory(at: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """As on a Mac: no `/dev/shm`, and a link on the way to the temporary folder."""
+    folder = at / "private/temporary"
+    folder.mkdir(parents=True)
+    (at / "var").symlink_to(at / "private")
+    monkeypatch.setattr(merge_preview, "SCRATCH_ROOT", at / "missing")
+    monkeypatch.setattr(tempfile, "tempdir", str(at / "var/temporary"))
+    return folder
+
+
+def test_without_shared_memory_a_hand_in_and_a_close_compare_as_ever(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = no_shared_memory(tmp_path, monkeypatch)
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    linked = tmp_path / "second area"
+    git(root, "worktree", "add", "-qb", "feature", str(linked))
+    tip = change(linked, "only there")
+    with patch.object(merge_preview, "compare", wraps=merge_preview.compare) as asked:
+        assert work.submit_work(
+            config,
+            linked,
+            WRITER,
+            work_id=wid,
+            raw_paths=["item"],
+            publish_comment=False,
+        )["ok"]
+        refused = work.done_work(config, root, WRITER, work_id=wid)
+        assert "parity_item_unpublished" in str(refused["reasons"]), refused
+        git(root, "update-ref", LINE, tip)
+        assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    assert any(call.args[1] for call in asked.call_args_list)
+    assert not list(folder.iterdir())
+
+
+def test_a_close_names_the_folder_that_it_cannot_compare_in(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is wrong with the repository then, so nobody is sent to look there."""
+    root = remote(tmp_path)
+    linked = tmp_path / "second area"
+    git(root, "worktree", "add", "-qb", "feature", str(linked))
+    wid = start(config, linked, "item")
+    change(linked, "only there")
+    no_shared_memory(tmp_path, monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    refused = work.done_work(config, root, WRITER, work_id=wid)
+    (said,) = [r for r in refused["reasons"] if "parity_scan_failed" in r]
+    assert f"no folder to compare in (tried: {str(root)!r})" in said
+    assert not refused["ok"] and "fsck" not in said
+    with pytest.raises(work.LocalRefusal) as stopped:
+        work.submit_work(
+            *(config, root, WRITER),
+            work_id=wid,
+            raw_paths=["item"],
+            publish_comment=False,
+        )
+    assert "no folder to compare in" in stopped.value.said
 
 
 def test_separate_sources_for_the_same_item_require_a_hand_in(

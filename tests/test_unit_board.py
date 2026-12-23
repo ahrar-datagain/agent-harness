@@ -696,6 +696,29 @@ def test_preview_teardown(
         assert Path(marker.read_text().strip()).parent == scratch
 
 
+def test_a_group_that_has_ended_is_no_failure_on_a_mac(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS answers EPERM for it, where Linux says that there is no such process."""
+    import os
+    import sys
+
+    from harness_core import _preview_worker
+
+    def ended(_group: int, _signal: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "killpg", ended)
+    asked = ["worker", str(os.getppid()), "workspace", "10", str(tmp_path), "version"]
+    monkeypatch.setattr(sys, "argv", asked)
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        assert _preview_worker.main() == 0
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
 @pytest.mark.parametrize("interrupt", [signal.SIGKILL, signal.SIGTERM, signal.SIGINT])
 def test_killed_caller(
@@ -787,14 +810,14 @@ def test_killed_caller(
 def test_no_scratch_keeps_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from harness_core import parity
+    from harness_core import merge_preview, parity
 
     repo = init(tmp_path / "repo")
     git(repo, "branch", "unit")
     original = parity.checked_path
 
     def missing(path: Path, *, allow_missing: bool = False) -> Path:
-        if path == Path("/dev/shm"):
+        if path == merge_preview.scratch_root():
             raise FileNotFoundError
         return original(path, allow_missing=allow_missing)
 
