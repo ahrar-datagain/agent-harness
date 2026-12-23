@@ -127,77 +127,143 @@ def command(step: Row) -> list[str]:
     return [*step["command"], *step.get("must_pass", [])]
 
 
-def _tests(step: Row, seen: Row, tools: Row) -> bool:
+def _parts(seen: Row, limit: int) -> str:
+    count = seen.get("of", 0)
+    if not 0 < count <= limit:
+        return f"Expected 1 to {limit} parts, saw {count}."
+    parts = sorted(seen.get("parts", []), key=lambda p: p["part"])
+    for i, p in enumerate(parts, 1):
+        if p["part"] != i:
+            return f"Expected part {i} of {count}, saw part {p['part']}."
+    if len(parts) < count:
+        return f"Expected part {len(parts) + 1} of {count}, but it is missing."
+    if len(parts) > count:
+        return f"Expected {count} parts, saw {len(parts)}."
+    if seen["rest"] != []:
+        return f"Expected one result per test, but {seen['rest'][0]} has none."
+    for p in parts:
+        if p["outcome"] != "finished":
+            return f"Expected part {p['part']} to finish, saw {p['outcome']}."
+        if p["exit_code"] != 0 or p["failed"] != 0:
+            return f"Expected part {p['part']} to pass, saw exit {p['exit_code']} and {p['failed']} failures."
+    total = sum(p["tests"] for p in parts)
+    if total != seen["tests"]:
+        return f"Collected {seen['tests']} tests, but parts reported {total}."
+    return ""
+
+
+def _tests(step: Row, seen: Row, tools: Row) -> str:
     versions = seen["runtimes"]
     for name, prefix in step.get("runtimes", {}).items():
         actual = versions.get(name, [])
         if len(actual) != 1 or not (actual[0] + ".").startswith(prefix + "."):
-            return False
-    if any(
-        versions.get(k.rsplit("-", 1)[0]) != [v.removeprefix("v")]
-        for k, v in tools.items()
-    ):
-        return False
-    if "parts" in step:
-        parts = seen.get("parts", [])
-        if not (
-            0 < len(parts) == seen.get("of") <= step["parts"]
-            and seen["rest"] == []
-            and sorted(p["part"] for p in parts) == list(range(1, len(parts) + 1))
-            and all(
-                p["outcome"] == "finished" and p["exit_code"] == p["failed"] == 0
-                for p in parts
-            )
-            and sum(p["tests"] for p in parts) == seen["tests"]
-        ):
-            return False
-    if ids := step.get("must_pass"):
-        if seen["names"] != digest(sorted(ids)) or seen["passed"] != len(ids):
-            return False
-    return (
-        seen["passed"] > 0
-        and not seen["failed"]
-        and not seen["wrong"]
-        and set(seen["skipped_names"]) <= set(step.get("allow_skips", ()))
-        and set(step.get("allow_skips", ())) <= set(seen.get("collected_names", ()))
-    )
+            return f"Expected {name} {prefix}, saw {', '.join(actual) or 'no version'}."
+    for tool, version in tools.items():
+        name = tool.rsplit("-", 1)[0]
+        if versions.get(name) != [version.removeprefix("v")]:
+            found = ", ".join(versions.get(name, ())) or "no version"
+            return f"Selected {name} {version}, but tests saw {found}."
+    if "parts" in step and (issue := _parts(seen, step["parts"])):
+        return issue
+    ids = step.get("must_pass", [])
+    allowed = set(step.get("allow_skips", ()))
+    if extra := set(seen["skipped_names"]) - allowed:
+        return f"Expected {min(extra)!r} to run, but it was skipped."
+    collected = set(seen.get("collected_names", ()))
+    mismatch = bool(ids) and seen["names"] != digest(sorted(ids))
+    if missing := (set(ids) if mismatch else allowed) - collected:
+        return f"Expected {min(missing)!r}, but it was not collected."
+    if mismatch:
+        if extra := collected - set(ids):
+            return f"Collected {min(extra)!r} outside the required set."
+        return "Expected exactly the required tests, but the reported IDs differ."
+    if ids and seen["passed"] != len(ids):
+        return f"Expected {len(ids)} passes, saw {seen['passed']}."
+    if seen["passed"] <= 0 or seen["failed"] or seen["wrong"]:
+        return f"Expected passing tests, saw {seen['passed']} passes, {seen['failed']} failures and {len(seen['wrong'])} reporting errors."
+    return ""
+
+
+def _argv_difference(label: str, expected: list[str], actual: list[str]) -> str:
+    for i, (wanted, found) in enumerate(zip(expected, actual), 1):
+        if wanted != found:
+            if wanted.startswith("/") or found.startswith("/"):
+                return f"The {label} path at argument {i} differs from the plan."
+            return f"Expected {label} argument {i} to be {wanted!r}, saw {found!r}."
+    return f"Expected {len(expected)} {label} arguments, saw {len(actual)}."
+
+
+def _reason(step: Row, target: Row, machine: str, code: int, report: Row) -> str:
+    done = report["outcome"] == "finished"
+    changes = report["changed"] if done else report.get("changed", ())
+    for side, path in changes:
+        if side != "only in the folder":
+            return f"Expected unchanged tracked files, saw {path!r} ({side})."
+    if not done:
+        why = report.get("reason") or report["outcome"]
+        if report["outcome"] == "report_unreadable":
+            return f"Expected a readable report, saw {why}."
+        seen: Row = report.get("tests") or {}
+        if why == "part_missing" and (issue := _parts(seen, step["parts"])):
+            return issue
+        if why == "tests" and seen.get("wrong"):
+            fault, name = seen["wrong"][0]
+            return f"Expected one result per test, saw {fault} for {name}."
+        if str(why).startswith("tool_") and "tool" in step:
+            return f"Expected {step['tool']} on {machine}, saw {why.replace('_', ' ')}."
+        if why == "prepare_timed_out":
+            return "Expected preparation to finish, but it timed out."
+        if str(why).startswith("prepare_"):
+            last = report["prepare"][-1]["exit_code"] if report.get("prepare") else None
+            return f"Expected preparation exit 0, saw {last if last is not None else 'no exit code'}."
+        return f"Expected a finished run, saw {str(why).replace('_', ' ')}."
+    if report["exit_code"] != code:
+        return f"Runner exited with {code}, but the report says {report['exit_code']}."
+    if not report["ended"]:
+        return "Expected every process to exit, but shutdown was not confirmed."
+    if not report["looked"]:
+        return "Expected a file comparison, but the machine did not confirm one."
+    if not report["run"]:
+        return "Expected a run ID, but the report had none."
+    tests = step.get("scope", "command") != "command"
+    proof = "tests" if tests else "exit_code"
+    identity = dict(machine=machine, commit=target["commit"], tree=target["tree"])
+    for field, want in dict(identity, proof=proof).items():
+        if report[field] != want:
+            return f"Expected {field} {want}, saw {report[field]}."
+    if report["command"] != command(step):
+        return _argv_difference("command", command(step), report["command"])
+    setup = report["prepare"]
+    count = int("prepare" in step)
+    if len(setup) != count:
+        return f"Expected a preparation count of {count}, saw {len(setup)}."
+    for p in setup:
+        if p["argv"] != step["prepare"]:
+            return _argv_difference("preparation", step["prepare"], p["argv"])
+        if p["exit_code"] != 0:
+            return f"Expected preparation exit 0, saw {p['exit_code']}."
+    tools = report["tools"]
+    if set(tools) != ({step["tool"]} if "tool" in step else set()):
+        return f"Expected {step.get('tool', 'no tool')}, saw {', '.join(tools) or 'no tool'}."
+    for k, v in tools.items():
+        if v.removeprefix("v").split(".")[0] != k.rsplit("-", 1)[1]:
+            return f"Expected {k}, saw version {v}."
+    return _tests(step, report["tests"], tools) if tests and not code else ""
 
 
 def judge(step: Row, target: Row, machine: str, code: int, report: Row) -> Row:
     state = "unconfirmed"
     seen: Row = report.get("tests") or {}
     prepared: list[Row] = []
-    tests = step.get("scope", "command") != "command"
     try:
-        tools, setup = report["tools"], report["prepare"]
+        setup = report.get("prepare", ())
         prepared = [dict(exit_code=p["exit_code"], ran_s=p["ran_s"]) for p in setup]
-        expected = [step["prepare"]] if "prepare" in step else []
-        if (
-            report["outcome"] == "finished"
-            and report["exit_code"] == code
-            and report["ended"]
-            and report["looked"]
-            and report["run"]
-            and report["machine"] == machine
-            and report["commit"] == target["commit"]
-            and report["tree"] == target["tree"]
-            and report["command"] == command(step)
-            and [p["argv"] for p in setup] == expected
-            and all(p["exit_code"] == 0 for p in setup)
-            and set(tools) == ({step["tool"]} if "tool" in step else set())
-            and all(
-                v.removeprefix("v").split(".")[0] == k.rsplit("-", 1)[1]
-                for k, v in tools.items()
-            )
-            and all(side == "only in the folder" for side, _ in report["changed"])
-            and report["proof"] == ("tests" if tests else "exit_code")
-        ):
-            if code:
-                state = "failed"
-            elif not tests or _tests(step, seen, tools):
-                state = "passed"
-    except AttributeError, KeyError, TypeError, ValueError:
-        state = "unconfirmed"
+        message = _reason(step, target, machine, code, report)
+        if not message:
+            state = "failed" if code else "passed"
+            message = f"Expected exit 0, saw {code}." if code else ""
+    except AttributeError, KeyError, TypeError, ValueError, IndexError:
+        message = "Expected a complete report, but a field is missing or malformed."
     return dict(
         name=step["name"],
         machine=machine,
@@ -205,6 +271,7 @@ def judge(step: Row, target: Row, machine: str, code: int, report: Row) -> Row:
         tool=step.get("tool"),
         step=digest(step),
         state=state,
+        message=" ".join(message.splitlines()),
         **{k: report.get(k) for k in _RUN},
         tests={k: seen[k] for k in _TESTS if k in seen},
     )
@@ -219,6 +286,7 @@ def _state(states: list[str], complete: bool = True) -> str:
 def status(store: Store, record: Row, run: candidate_runs.Request | None = None) -> Row:
     plans: Row = {}
     identities: Row = {}
+    revised: dict[tuple[str, str], set[str]] = {}
     for label in ("release", "testing"):
         if label == "testing" and record[label] == record["release"]:
             identities[label] = identities["release"]
@@ -230,7 +298,11 @@ def status(store: Store, record: Row, run: candidate_runs.Request | None = None)
                 plans[key] = approved(repo, base)
             plan = plans[key]
             try:
-                changed = plan != approved(repo, tip)
+                proposal = approved(repo, tip)
+                changed = plan != proposal
+                if changed:
+                    proposed = set(map(digest, proposal))
+                    revised[key, tip] = set(map(digest, plan)) - proposed
             except HarnessError:
                 changed = True
             tree = receipts.git_tree_sha_for_commit(repo, tip, must_answer=True)
@@ -255,7 +327,14 @@ def status(store: Store, record: Row, run: candidate_runs.Request | None = None)
             raise HarnessError("candidate_changed")
         group: Row = {}
         for key, plan in plans.items():
-            jobs: list[Row] = row.get("jobs", {}).get(key, [])
+            jobs: list[Row] = [dict(j) for j in row.get("jobs", {}).get(key, [])]
+            for job in jobs:
+                if job["state"] == "passed":
+                    continue
+                job.setdefault("message", "The earlier run saved no explanation.")
+                if job["step"] in revised.get((key, record[label][key]), ()):
+                    hint = "This candidate changes this step. Publish the plan first, then the rename."
+                    job["advice"] = (job.get("advice", "") + " " + hint).strip()
             exceptions = (s["platform_only"] for s in plan if "platform_only" in s)
             matched = [j["step"] for j in jobs] == list(map(digest, plan))
             complete = bool(row.get("finished_at")) and matched

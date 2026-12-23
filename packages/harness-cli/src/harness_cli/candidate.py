@@ -38,8 +38,9 @@ def _details(result: dict[str, Any]) -> list[str]:
         lines.append(f"  {test} · {source}")
     for job in result["jobs"]:
         tool = f" · {job['tool']}" if job["tool"] else ""
+        detail = job.get("message") or job["outcome"]
         lines.append(
-            f"  {job['name']} · {job['machine']}{tool} · {job['state']} · {job['outcome']}"
+            f"  {job['name']} · {job['machine']}{tool} · {job['state']} · {detail}"
         )
         if job.get("advice"):
             lines.append("  " + job["advice"])

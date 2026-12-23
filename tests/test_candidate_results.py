@@ -85,6 +85,7 @@ must_pass = ["tests/test_a.py::test_needed"]
 """
 RUN = ("run", "release", "--on", "here")
 ACCEPT = ("accept", "a", "--owner", "writer", "--source", "feature")
+RENAME = "This candidate changes this step. Publish the plan first, then the rename."
 
 
 def publish(repo: Path, text: str = PLAN) -> None:
@@ -268,7 +269,8 @@ def test_attempt_uses_published_plan_and_check_never_runs(
         harness_cli.main(["candidate", "check", "release", "--workspace", str(repo)])
         == 0
     )
-    assert "plan changes" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "plan changes" in shown and RENAME not in shown
     assert len(machine.calls) == 3
     ask(repo, capsys, "hold", "a", "--reason", "pending")
     ask(repo, capsys, "check", "testing", ok=False)
@@ -293,9 +295,66 @@ def test_failed_retry_and_reader_refusals_do_not_restore_a_pass(
     machine.bad_read = "unknown_schema"
     result = ask(repo, capsys, *RUN, ok=False)
     assert result["release_state"] == "unconfirmed"
+    assert "unknown_schema" in result["checks"]["release"]["repo"]["jobs"][0]["message"]
     assert ask(repo, capsys, "check", "release", ok=False)["checks"] == result["checks"]
     assert len(machine.calls) == 5
     assert all(not f.parent.exists() for f in machine.files)
+
+
+@pytest.mark.parametrize("change", ["different", "removed", "unrelated", "missing ID"])
+def test_explain_the_first_failure_and_only_advise_on_a_changed_step(
+    repo: Path,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    publish(repo)
+    if change == "different":
+        proposal = PLAN.replace("a file", "renamed file")
+    elif change == "removed":
+        proposal = PLAN[PLAN.index("[[candidate.steps]]", 5) :]
+    else:
+        proposal = PLAN.replace("test_needed", "test_renamed")
+    git(repo, "switch", "-q", "feature")
+    (repo / ".harness.toml").write_text(proposal)
+    git(repo, "commit", "-qam", "edit the plan")
+    git(repo, "switch", "-q", "main")
+    ask(repo, capsys, *ACCEPT)
+    if change == "missing ID":
+
+        def renamed(path: Path) -> Row:
+            row = machine.read(path)
+            if seen := row["tests"]:
+                names = ["tests/test_a.py::test_renamed", "tests/test_b.py::test_ok"]
+                seen.update(
+                    collected_names=names, names=candidate_results.digest(names)
+                )
+            return row
+
+        monkeypatch.setattr(results, "read_report", renamed)
+    else:
+        machine.returncode = 4
+        machine.overrides = {"exit_code": 4}
+    out = ask(repo, capsys, *RUN, ok=False)
+    job = out["checks"]["release"]["repo"]["jobs"][-1]
+    if change == "missing ID":
+        assert job["state"] == "unconfirmed"
+        assert "tests/test_a.py::test_needed" in job["message"]
+        assert "not collected" in job["message"]
+    else:
+        assert job["state"] == "failed"
+        assert "exit" in job["message"].lower() and "4" in job["message"]
+    assert (RENAME in job.get("advice", "")) == (change != "unrelated")
+    for action in (("status",), ("check", "release")):
+        saved = ask(repo, capsys, *action, ok=action[0] == "status")
+        assert saved["checks"] == out["checks"]
+        assert harness_cli.main(["candidate", *action, "--workspace", str(repo)]) == (
+            0 if action[0] == "status" else 3
+        )
+        shown = capsys.readouterr().out
+        assert job["message"] in shown
+        assert shown.count(RENAME) == int(change != "unrelated")
 
 
 def test_sibling_missing_a_plan_blocks_the_group(
@@ -330,6 +389,38 @@ def test_sibling_missing_a_plan_blocks_the_group(
     out = ask(group, capsys, *RUN, ok=False)
     assert "no plan" in out["checks"]["release"]["other"]["message"].lower()
     assert not machine.calls
+
+
+def test_publish_the_plan_then_rename_the_file(
+    repo: Path,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (repo / "a file").write_text("original")
+    git(repo, "add", "--", "a file")
+    git(repo, "commit", "-qm", "original file")
+    publish(repo)
+    git(repo, "switch", "-qc", "plan-only")
+    (repo / ".harness.toml").write_text(PLAN.replace("a file", "renamed file"))
+    git(repo, "commit", "-qam", "publish the new name")
+    git(repo, "switch", "-q", "main")
+    ask(repo, capsys, "accept", "plan", "--owner", "writer", "--source", "plan-only")
+    first = ask(repo, capsys, *RUN)
+    tip = first["release"]["repo"]
+    assert machine.calls[0][-2:] == ["inspect", "a file"]
+    assert git(repo, "show", tip + ":a file") == "original"
+    git(repo, "merge", "--ff-only", tip)
+    git(repo, "update-ref", "refs/remotes/origin/main", tip)
+    ask(repo, capsys, "refresh")
+    git(repo, "switch", "-qc", "rename")
+    git(repo, "mv", "a file", "renamed file")
+    git(repo, "commit", "-qm", "rename the file")
+    git(repo, "switch", "-q", "main")
+    ask(repo, capsys, "accept", "file", "--owner", "writer", "--source", "rename")
+    machine.calls.clear()
+    second = ask(repo, capsys, *RUN)
+    assert machine.calls[0][-2:] == ["inspect", "renamed file"]
+    assert git(repo, "show", second["release"]["repo"] + ":renamed file") == "original"
 
 
 def test_only_the_expected_complete_run_counts() -> None:
@@ -378,9 +469,82 @@ def test_only_the_expected_complete_run_counts() -> None:
     )
 
     def state(report: Row) -> str:
-        return candidate_results.judge(step, target, "here", 0, report)["state"]
+        job = candidate_results.judge(step, target, "here", 0, report)
+        assert bool(job["message"]) == (job["state"] != "passed")
+        return job["state"]
+
+    def why(report: Row) -> str:
+        job = candidate_results.judge(step, target, "here", 0, report)
+        assert job["state"] == "unconfirmed"
+        return job["message"]
 
     assert state(base) == "passed"
+    assert (
+        "part 2" in why(dict(base, tests=dict(seen, parts=seen["parts"][:1]))).lower()
+    )
+    assert (
+        "part 2"
+        in why(dict(base, tests=dict(seen, parts=[seen["parts"][0]] * 2))).lower()
+    )
+    lost = dict(seen, parts=seen["parts"][:1], runtimes={}, rest=["needed"])
+    incomplete = why(
+        dict(base, outcome="incomplete", reason="part_missing", tests=lost)
+    )
+    assert "part 2" in incomplete.lower()
+    gap = dict(seen, wrong=[["no result", "test_left_out"]])
+    assert "test_left_out" in why(
+        dict(base, outcome="incomplete", reason="tests", tests=gap)
+    )
+    skipped = why(dict(base, tests=dict(seen, skipped_names=["test_extra"])))
+    assert "test_extra" in skipped and "skip" in skipped.lower()
+    unusual = why(dict(base, tests=dict(seen, skipped_names=["case[one\ntwo]"])))
+    assert len(unusual.splitlines()) == 1 and "case[one\\ntwo]" in unusual
+    timeout = why(
+        dict(
+            base,
+            outcome="not_started",
+            reason="prepare_timed_out",
+            prepare=[dict(base["prepare"][0], exit_code=None)],
+        )
+    )
+    assert "timed out" in timeout
+    wrong_version = why(dict(base, tools={"node-22": "24.5.0"}))
+    assert "node-22" in wrong_version and "24.5.0" in wrong_version
+    drift = why(dict(base, tools={"node-22": "22.4.0"}))
+    assert "22.1.0" in drift and "22.4.0" in drift
+    changed = why(
+        dict(
+            base,
+            outcome="incomplete",
+            reason="content_changed",
+            changed=[["only in the folder", "generated"], ["differs", "tracked.py"]],
+        )
+    )
+    assert "tracked.py" in changed and "generated" not in changed
+    setup = why(
+        dict(base, prepare=[dict(base["prepare"][0], argv=["setup", "replacement"])])
+    )
+    assert (
+        "preparation" in setup.lower()
+        and "one argument" in setup
+        and "replacement" in setup
+    )
+    private = why(
+        dict(
+            base, prepare=[dict(base["prepare"][0], argv=["setup", "/private/folder"])]
+        )
+    )
+    assert "path" in private and "/private/folder" not in private
+    step["runtimes"]["uv"] = "0.13.7"
+    many = dict(
+        seen,
+        runtimes=dict(seen["runtimes"], uv=["0.14.1"]),
+        skipped_names=["also_skipped"],
+    )
+    first = why(dict(base, tests=many))
+    assert all(v in first for v in ("uv", "0.13.7", "0.14.1"))
+    assert "also_skipped" not in first
+    del step["runtimes"]["uv"]
     proof = candidate_results.judge(step, target, "here", 0, base)
     assert proof["prepare"] == [dict(exit_code=0, ran_s=1.5)]
     assert state(dict(base, removed=False)) == "passed"
@@ -520,6 +684,22 @@ def test_stale_evidence_never_follows_the_tree_alone(
             candidate_results.status(store, record)["release_state"] == "unconfirmed"
         ), field
 
+    older = copy.deepcopy(saved)
+    old_job = older["release"]["jobs"]["repo"][0]
+    old_job.pop("message")
+    old_job["state"] = "unconfirmed"
+
+    def previous_attempt(_store: object) -> Row:
+        return older
+
+    monkeypatch.setattr(candidate_runs, "latest", previous_attempt)
+    checked = candidate_results.status(store, record)
+    assert checked["release_state"] == "unconfirmed"
+    assert (
+        "no explanation" in checked["checks"]["release"]["repo"]["jobs"][0]["message"]
+    )
+    assert "message" not in old_job
+
 
 def test_our_published_checklist_and_all_listed_exceptions_are_accounted_for() -> None:
     root = Path(__file__).resolve().parents[1]
@@ -652,6 +832,8 @@ def test_history_preparation_gets_a_non_tip_commit_without_touching_refs(
     resolved = shlex.split(first[first.index("--prepare") + 1])
     assert resolved == local
     job = refused["checks"]["release"]["repo"]["jobs"][0]
+    assert "prepar" in job["message"].lower()
+    assert str(repo) not in json.dumps(job)
     assert job["prepare"] == [dict(exit_code=None, ran_s=90.0)]
     machine.overrides = {}
     passed = ask(repo, capsys, "run", "release", "--on", "other")

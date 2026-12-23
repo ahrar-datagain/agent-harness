@@ -92,9 +92,9 @@ def _step(repo: Path, step: Row, target: Row, machine: str) -> Row:
         try:
             report = cast(Row, reader(path))
         except HarnessError as exc:
-            report = {"outcome": exc.code}
+            report = {"outcome": exc.code, "reason": exc.detail.get("reason")}
         job = policy.judge(step, target, machine, code, report)
-        if report.get("reason") == "prepare_failed":
+        if report.get("reason") in ("prepare_failed", "prepare_timed_out"):
             job["advice"] = step.get("prepare_hint", "Preparation failed.")
         return job
 

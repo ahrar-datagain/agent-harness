@@ -217,7 +217,9 @@ other release checks, publish only the exact Release commits that passed.
 
 Each participating repository supplies its steps in the **published**
 `.harness.toml`. A proposed change to the plan is reported, and takes effect
-after publication. A missing plan or a legacy list of check names leaves the
+after publication. To rename a test or file named in the published plan, publish
+the plan change alone under the old checks, then publish the rename immediately
+under the new checks. A missing plan or a legacy list of check names leaves the
 result unconfirmed. Here is a small example.
 
 ```toml
