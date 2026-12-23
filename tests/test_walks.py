@@ -16,6 +16,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -89,7 +90,7 @@ WEBM = b"\x1aE\xdf\xa3" + b"\x42\x82\x84webm" + bytes(60)
 PAGE = (
     '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>An invented walk</title>\n'
     '<link rel="stylesheet" href="walk.css">\n</head>\n<body>\n<img src="pictures/01_garden_1440.png">\n'
-    '<img src="./02%20garden.png"><a href="https://example.com/">out</a>\n'
+    '<img src="./02-garden.png"><a href="https://example.com/">out</a>\n'
     '<video src="walk.mp4"></video><a href="walk.webm">the other form</a>\n</body>\n</html>\n'
 )
 PROGRAM = """#!{python}
@@ -327,7 +328,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = unquote(at.path)
         colophon.at(f"GET {path}")
         if not path.startswith("/api/v1/"):
-            return self.reader(path)
+            return self.reader(at.path)
         for end, (status, body) in colophon.replies.items():
             if path.endswith(end):
                 return self.reply(status, body)
@@ -370,6 +371,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(200, json.dumps(data).encode())
 
     def reader(self, path: str) -> None:
+        """What a browser gets. Unlike the API, Colophon looks up the address here as it was sent, `%20` and all."""
         slug, _, name = path.lstrip("/").partition("/")
         site = self.server.sites[slug]
         if self.server.door:
@@ -380,10 +382,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name not in files and "_redirects" in files:
             for line in files["_redirects"].decode().splitlines():
                 source, target, status = line.split()
-                if unquote(source) == f"/{name}":
+                if source == f"/{name}":
                     query = urlsplit(self.path).query
                     return self.reply(int(status), b"", Location=f"{target}?{query}")
-        data = files[name or "index.html"]
+        data = files.get(name or "index.html")
+        if data is None:
+            return self.reply(404, b"")
         if not name:
             data = data.replace(b"</body>", cloudflare() + b"</body>")
         self.reply(200, data, X_Robots_Tag="noindex, nofollow")
@@ -401,7 +405,7 @@ class Here:
         for name, data in {
             "index.html": PAGE.encode(),
             "walk.css": b"img{max-width:100%}\n",
-            "02 garden.png": png(2),
+            "02-garden.png": png(2),
             "pictures/01_garden_1440.png": png(1),
             "walk.mp4": MP4,
             "walk.webm": WEBM,
@@ -513,7 +517,7 @@ def test_every_file_comes_back_before_one_may_be_deleted(here: Here) -> None:
         "Not checked: what pictures and recordings show, what is said in them",
         "Sent: version 1, ",
         "Read back: 6 of 6 files are there, unchanged.",
-        "Signed out: index.html, 02 garden.png, walk.mp4 refused.",
+        "Signed out: index.html, 02-garden.png, walk.mp4 refused.",
         "May be deleted here: 6 of 6 files",
         "Nothing was deleted.",
     ):
@@ -531,7 +535,7 @@ def test_the_status_never_repeats_an_old_list_of_what_may_be_deleted(
     here: Here,
 ) -> None:
     code, said = here.run()
-    (here.folder / "02 garden.png").write_bytes(png(9))
+    (here.folder / "02-garden.png").write_bytes(png(9))
     (here.folder / "walk.mp4").unlink()
     shown = _status(here)
     assert code == 0 and "May be deleted here: 6 of 6" in said
@@ -813,6 +817,7 @@ def _many_files(folder: Path) -> None:
         (folder / f"{one}.css").touch()
 
 
+BUCKET = '[walks]\nrecordings = "bucket"\n'
 SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
 _LEFTOVER = _both(
     _write("old.png", PNG),
@@ -888,7 +893,11 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
     (_body("<img src='http://localhost:3000/a.png'>"), "something from localhost"),
     (_body("<img src='//cdn.example/a.png?key=1'>"), "something from cdn.example. A"),
     (_body("<img srcset='walk.css 1x, https://a.example/b.png 2x'>"), "from a.example"),
-    (_body("<video poster='data:image/png;base64,AA=='></video>"), "from data:"),
+    (
+        _body("<video poster='data:image/png;base64,AA=='></video>"),
+        "holds a file inside",
+    ),
+    (_style("p{background:url(data:image/png;base64,AA==)}"), "text (data:), which"),
     (_body("<p style='background:url(https://a.example/b.png)'>"), "from a.example"),
     (_body("<style>p{background:url(b.png)}</style>"), "index.html: names b.png"),
     (
@@ -906,7 +915,7 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
         "names b.png, which",
     ),
     (_body("<p style='background:src(\"//a.example/b\")'>"), "from a.example"),
-    (_body("<img srcset='02%20garden.png\n1x,\tb.png 2x'>"), "names b.png, which is"),
+    (_body("<img srcset='02-garden.png\n1x,\tb.png 2x'>"), "names b.png, which is"),
     (_style("p{background:url( 'b.png' )}"), "walk.css: names b.png, which is not in"),
     # A picture goes out with its pixels, their colours, its size and time, and nothing else.
     *(
@@ -941,7 +950,7 @@ UNCLEAN: list[tuple[Callable[[Path], object], str]] = [
     ),
     (
         _as_picture("jpg", jpg((0xFFFE, b"x"))),
-        "(FFFE). Take that out: mogrify -strip a.jpg",
+        "(FFFE). Take that out with ImageMagick (on a Mac: brew install imagemagick): mogrify -strip",
     ),
     *(
         (_as_picture(kind, data), f"a.{kind}: is damaged or cut off. Save it again.")
@@ -973,12 +982,71 @@ def test_nothing_leaves_a_folder_that_is_not_a_clean_walk(
     assert SECRET not in said and _copies() == []
 
 
+@pytest.mark.parametrize("where", ["page", "bucket"])
+@pytest.mark.parametrize(
+    ("name", "good"),
+    [
+        ("My Garden.png", "My-Garden.png"),
+        ("Garden walk 14 Dec — Café [QA].mp4", "Garden-walk-14-Dec-Cafe-QA.mp4"),
+        ("a(1).webm", "a-1.webm"),
+        ("a%20b.png", "a-20b.png"),
+        ("a#b?.png", "a-b.png"),
+        ("a\\b.png", "a-b.png"),
+        ("a\nb.png", "a-b.png"),
+        ("Сад.png", "file.png"),
+        (os.fsdecode(b"a\xffb.png"), "a-b.png"),
+        ("my pictures/a.png", "my-pictures"),
+        ("v1.2 final/a.png", "v1.2-final"),
+    ],
+)
+def test_a_name_that_a_browser_would_change_gets_another_one_that_shows(
+    here: Here, where: str, name: str, good: str
+) -> None:
+    """Colophon looks for `a%20b.png` where the file is `a b.png`: 404, seen there on 12/23/2026."""
+    if where == "bucket":
+        (here.workspace / ".harness.toml").write_text(BUCKET)
+    data = {"png": PNG, "mp4": MP4, "webm": WEBM}[name.rpartition(".")[2]]
+    _write(name, data)(here.folder)
+    code, said = here.run(*OPEN)
+    first = name.partition("/")[0]
+    shown = first if first.isprintable() else ascii(first)
+    assert code == 3 and f"NOT SENT. {shown}: would not show on the page" in said
+    assert f"Call it {good}, also where a page names it." in said
+    assert not here.colophon.calls and not here.colophon.ran
+    (here.folder / first).rename(here.folder / good)
+    _body(f'<a href="{"/".join([good, *name.split("/")[1:]])}">x</a>')(here.folder)
+    code, said = here.run(*OPEN)
+    assert code == 0 and "May be deleted here: 7 of 7 files" in said, said
+
+
+def test_no_two_files_get_the_same_name_and_none_that_another_one_has(
+    here: Here,
+) -> None:
+    for name in ("a b.png", "a—b.png", "a-b.png", "a-b-2.png"):
+        _write(name, PNG)(here.folder)
+    said = here.run()[1]
+    assert re.findall(r"Call it (\S+),", said) == ["a-b-3.png", "a-b-4.png"]
+
+
+def test_a_page_names_a_file_as_it_is_called(here: Here) -> None:
+    _page("./02-garden.png", "./02%2Dgarden.png")(here.folder)
+    code, said = here.run()
+    assert code == 3 and "names ./02%2Dgarden.png, which is not in" in said
+
+
+def test_the_line_that_mends_a_picture_works_from_where_one_stands(here: Here) -> None:
+    _write("pictures/a.jpg", jpg((0xFFFE, b"x")))(here.folder)
+    _body('<img src="pictures/a.jpg">')(here.folder)
+    way = shlex.join(["mogrify", "-strip", str(here.folder / "pictures/a.jpg")])
+    assert here.run()[1].count(f"): {way}\n") == 1
+
+
 @pytest.mark.parametrize(
     "change",
     [
         _body("<code>&lt;img src=&quot;other.png&quot;&gt;</code>"),
         _body("<!-- <img src='old.png'> <script></script> -->"),
-        _body("<img data-src='lazy.png' src='02 garden.png'>"),
+        _body("<img data-src='lazy.png' src='02-garden.png'>"),
         _body("<a href='#top'>up</a> <a href='?a=1'>x</a> <a href='walk.css#a'>x</a>"),
         _body("<a href='https://a.example/b?c'>x</a> <a href='tel:1'>x</a>"),
         _body("<a href='mailto:a@example.com'>a@example.com</a>"),
@@ -993,10 +1061,10 @@ def test_nothing_leaves_a_folder_that_is_not_a_clean_walk(
         _style(
             "p::after{content:'https://a.example/b.png'} p{width:calc(1px * (2 + 3))}"
         ),
-        _style("p{background:image-set('02%20garden.png' type('image/png') 1x)}"),
-        _body("<img srcset='02%20garden.png\n2x,\n  pictures/01_garden_1440.png\t3x'>"),
-        _body("<img srcset='02%20garden.png, pictures/01_garden_1440.png 2x,'>"),
-        _style("/* url(old.png) */ p{background:url('02%20garden.png')}"),
+        _style("p{background:image-set('02-garden.png' type('image/png') 1x)}"),
+        _body("<img srcset='02-garden.png\n2x,\n  pictures/01_garden_1440.png\t3x'>"),
+        _body("<img srcset='02-garden.png, pictures/01_garden_1440.png 2x,'>"),
+        _style("/* url(old.png) */ p{background:url('02-garden.png')}"),
         _as_picture("png", png(0, *(_chunk(k, b"x") for k in COLOURS))),
         _as_picture(
             "jpg", jpg((0xFFE0, JFIF), (0xFFE2, b"ICC_PROFILE\0x"), (0xFFEE, ADOBE))
@@ -1059,7 +1127,7 @@ def test_a_number_that_is_no_date_is_fine(subject: str) -> None:
     ("name", "stored"),
     [
         ("walk.css", b"img{max-width:10.%}\n"),
-        ("02 garden.png", png(3)),
+        ("02-garden.png", png(3)),
         ("walk.webm", None),
         ("index.html", PAGE.encode() + b" "),
     ],
@@ -1176,7 +1244,7 @@ def test_a_walk_for_stakeholders_opens_for_everyone_and_says_who_looked(
     assert code == 0, said
     assert here.colophon.sites["walk-garden"]["visibility"] == "unlisted"
     assert "cannot be taken back singly" in said and "Not checked: what pictu" in said
-    assert "Signed out: index.html, 02 garden.png, walk.mp4 open." in said
+    assert "Signed out: index.html, 02-garden.png, walk.mp4 open." in said
     assert (
         "data of: nobody, all invented. Every one looked at by: the gardener." in said
     )
@@ -1213,8 +1281,32 @@ def test_an_address_of_somebody_else_is_left_alone(here: Here) -> None:
         code == 3
         and "nothing shows that this project published it: Somebody's page, private"
         in said
+        and "delete the site" not in said
     )
     assert not here.colophon.ran
+
+
+def test_an_upload_that_arrives_late_leaves_a_way_back_to_this_subject(
+    here: Here,
+) -> None:
+    here.colophon.answer = {"refused": True, "exit": 1, "err": "could not reach it"}
+    assert here.run()[0] == 3
+    here.colophon.answer = {}
+
+    def arrive(now: str) -> None:
+        if now.startswith("before") and not here.colophon.sites:
+            here.colophon.store("walk-garden", "", "private", here.local())
+
+    here.colophon.at = arrive
+    way = "delete the site at Colophon and run the same command again."
+    for why in ("Somebody made this address anew", "This address exists, and nothing"):
+        code, said = here.run()
+        assert code == 3 and why in said and way in said
+        assert "May be deleted" not in said
+    here.colophon.at = lambda now: None
+    del here.colophon.sites["walk-garden"]
+    code, said = here.run()
+    assert code == 0 and here.arrived(), said
 
 
 def test_a_site_deleted_while_we_look_does_not_come_back_open(here: Here) -> None:
@@ -1593,7 +1685,7 @@ VTT = "WEBVTT\n\n1\n00:00.000 --> 00:02.000\nThis is Acorn\n\n2\n00:02.000 --> 0
         _body("<p><b>Acorn</b> Gardens</p>"),
         _body("<p>Acorn<b>Gardens</b></p>"),
         _body("<p>Acorn&#10;<!-- x -->Gardens</p>"),
-        _body("<img src='02%20garden.png' alt='Acorn\nGardens'>"),
+        _body("<img src='02-garden.png' alt='Acorn\nGardens'>"),
         _page("An invented walk", "Acorn\nGardens"),
         _style("p::after{content:'Acorn'\n'Gardens'}\n/* Acorn\n   Gardens */"),
         _both(_write("a.vtt", f"{VTT}Gardens".encode()), _body("<track src='a.vtt'>")),
@@ -1713,7 +1805,7 @@ def test_an_open_page_shows_no_address_that_is_rewritten_on_its_way(here: Here) 
         _body(more)(here.folder)
         code, said = here.run(*OPEN)
         assert code == 3 and "index.html: shows an e-mail address." in said
-    _body("<img src='02%20garden.png' alt='a@2x.png'>")(here.folder)
+    _body("<img src='02-garden.png' alt='a@2x.png'>")(here.folder)
     assert here.run(*OPEN)[0] == 0
 
 
@@ -1854,8 +1946,7 @@ def test_what_became_a_link_meanwhile_is_not_ours_to_call_deletable(here: Here) 
 @pytest.fixture
 def there(here: Here) -> Here:
     """The same project, which keeps the recordings of its walks in the owner's bucket."""
-    policy = '[walks]\nrecordings = "bucket"\n'
-    (here.workspace / ".harness.toml").write_text(policy)
+    (here.workspace / ".harness.toml").write_text(BUCKET)
     return here
 
 
@@ -1896,11 +1987,12 @@ def test_recordings_go_into_the_bucket_and_the_page_stays_as_it_is(
         "walk-garden (new). Recordings: into your bucket.",
         "Changes: 6 added, 0 changed, 0 removed",
         "Read back: 6 of 6 files are there, unchanged.",
-        "Signed out: index.html, 02 garden.png, walk.mp4, walk.webm "
+        "Signed out: index.html, 02-garden.png, walk.mp4, walk.webm "
         + ("open." if given else "refused."),
         "May be deleted here: 6 of 6 files",
     ):
         assert part in said
+    assert "The only copy of these recordings is then the one in your bucket" in said
     assert there.local() == before and _copies() == []
     code, said = there.run(*given)
     assert code == 0 and "Already there: version 1" in said and "0 added, 0 ch" in said
@@ -1911,6 +2003,7 @@ def test_recordings_go_into_the_bucket_and_the_page_stays_as_it_is(
 def test_without_the_setting_recordings_stay_with_the_page(here: Here) -> None:
     code, said = here.run()
     assert code == 0 and "(new). Recordings: to Colophon, with the page." in said
+    assert "The only copy" not in said
     assert here.arrived() and not here.colophon.bucket and not _ran(here, "storage")
 
 
@@ -2226,17 +2319,6 @@ def test_nothing_is_deletable_before_every_recording_is_proven(
     }[what] in said
 
 
-def test_a_recording_has_a_name_that_every_address_can_hold(there: Here) -> None:
-    _both(_write("a(1).mp4", MP4), _body("<a href='a(1).mp4'>x</a>"))(there.folder)
-    code, said = there.run()
-    assert code == 3 and "a(1).mp4: the name of a recording has only" in said
-    (there.folder / "a(1).mp4").rename(there.folder / "My Walk 2.mp4")
-    _page("walk.mp4", "My%20Walk%202.mp4")(there.folder)
-    (there.folder / "walk.mp4").unlink()
-    code, said = there.run(*OPEN)
-    assert code == 0 and "My Walk 2.mp4, walk.webm open." in said, said
-
-
 def test_a_wrong_setting_stops_with_its_name(here: Here) -> None:
     policy = here.workspace / ".harness.toml"
     for text, says in (
@@ -2401,7 +2483,8 @@ def test_a_recording_is_due_when_no_version_that_stays_shows_it(there: Here) -> 
     there.colophon.later = timedelta(days=15)
     code, said = _due(there)
     assert code == 0 and "recording walk.mp4, " in said
-    assert first["walk.mp4"]["id"] in said and second["walk.mp4"]["id"] not in said
+    assert f"its site is media-{first['walk.mp4']['id']}\n" in said
+    assert second["walk.mp4"]["id"] not in said
     assert first["walk.webm"]["id"] not in said  # Version 2 shows the same one.
     # Version 3 shows the first one again. It is the same recording, so it stays.
     (there.folder / "walk.mp4").write_bytes(MP4)

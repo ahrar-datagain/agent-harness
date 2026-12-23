@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from harness_core import walk_folder
+
 HERE = Path(__file__).resolve().parents[1] / "skills" / "walkthrough" / "scripts"
 BROWSER = runpy.run_path(str(HERE / "browser_choice.py"))
 DELIVERY = runpy.run_path(str(HERE / "delivery.py"))
@@ -284,14 +286,15 @@ def test_wrong_state_cannot_start_local_scenario(
 
 
 def test_title_uses_actual_roles_and_local_capture_time() -> None:
-    title = DELIVERY["title"]
+    title, file_name = DELIVERY["title"], DELIVERY["file_name"]
     stamp = datetime(2026, 1, 1, 23, 59, tzinfo=UTC)
-    assert (
-        title(
-            "Export", "QA", ["Operator", "Reviewer", "Operator"], stamp, "Asia/Kolkata"
-        )
-        == "Export walk 02 Jan 2026 05-29-00 IST — Operator + Reviewer [QA].mp4"
+    text = title(
+        "Export", "QA", ["Operator", "Reviewer", "Operator"], stamp, "Asia/Kolkata"
     )
+    assert text == "Export walk 02 Jan 2026 05-29-00 IST — Operator + Reviewer [QA]"
+    name = "export-walk-02-jan-2026-05-29-00-ist-operator-reviewer-qa"
+    assert file_name(text) == f"{name}.mp4"
+    assert file_name(text, end="-step-000001.png") == f"{name}-step-000001.png"
     for role in ["", "a/b", "a\nb", "a:b", "../path"]:
         with pytest.raises(ValueError):
             title("Export", "QA", [role], stamp, "UTC")
@@ -299,6 +302,26 @@ def test_title_uses_actual_roles_and_local_capture_time() -> None:
         title("Export", "QA", [], stamp, "UTC")
     with pytest.raises(ValueError):
         title("Export", "QA", ["Operator"], stamp.replace(tzinfo=None), "UTC")
+
+
+def test_the_helper_names_a_recording_so_that_a_page_can_show_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    role = "Überprüfer Käthe & Söhne #1 (100%)"
+    given = ["title", "--workflow", "Export", "--environment", "QA", "--role", role]
+    given += ["--started", "2026-12-14T09:30:12+00:00", "--zone", "America/Sao_Paulo"]
+    monkeypatch.setattr(sys, "argv", ["delivery.py", *given])
+    assert DELIVERY["main"]() == 0
+    title, name = capsys.readouterr().out.splitlines()
+    text = f"Export walk 14 Dec 2026 06-30-12 -03 — {role} [QA]"
+    assert title == f"Title on the page: {text}"
+    name = name.removeprefix("Name of the file: ")
+    # The command that publishes a walk has the last word on names.
+    (tmp_path / name).write_bytes(b"\0\0\0\x20ftypisom" + bytes(60))
+    page = f'<head></head><h1>{text}</h1><video src="{name}"></video>'
+    (tmp_path / "index.html").write_text(page)
+    walk = walk_folder.take(tmp_path, tmp_path.parent / "copy" / "site", everyone=True)
+    assert walk.files.keys() == {"index.html", name}
 
 
 def fixture(tmp_path: Path) -> tuple[list[Path], dict[str, Any]]:

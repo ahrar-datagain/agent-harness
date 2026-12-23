@@ -8,6 +8,7 @@ import json
 import re
 import stat
 import sys
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -35,7 +36,14 @@ def title(
     local = started.astimezone(ZoneInfo(zone))
     stamp = f"{local.day:02} {MONTHS[local.month - 1]} {local:%Y %H-%M-%S %Z}"
     names = " + ".join(dict.fromkeys(label(name) for name in roles))
-    return f"{label(workflow)} walk {stamp} — {names} [{label(environment)}].mp4"
+    return f"{label(workflow)} walk {stamp} — {names} [{label(environment)}]"
+
+
+def file_name(title: str, end: str = ".mp4") -> str:
+    """A name for a file with this title. Every page can link to it: letters a to z, digits and `-` only."""
+    signs = unicodedata.normalize("NFKD", title.lower())
+    words = "".join(sign for sign in signs if not unicodedata.combining(sign))
+    return re.sub(r"[^a-z0-9]+", "-", words).strip("-") + end
 
 
 def file_record(path: Path) -> dict[str, Any]:
@@ -154,15 +162,10 @@ def main() -> int:
     args = cli.parse_args()
     try:
         if args.action == "title":
-            print(
-                title(
-                    args.workflow,
-                    args.environment,
-                    args.role,
-                    datetime.fromisoformat(args.started),
-                    args.zone,
-                )
-            )
+            started = datetime.fromisoformat(args.started)
+            text = title(args.workflow, args.environment, args.role, started, args.zone)
+            print(f"Title on the page: {text}")
+            print(f"Name of the file: {file_name(text)}")
         else:
             listing = json.load(sys.stdin, object_pairs_hook=unique)
             print(json.dumps(verify(args.files, listing, args.account, args.folder)))

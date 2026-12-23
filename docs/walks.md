@@ -113,6 +113,9 @@ again. A page that anyone with the link can open has no such limit.
 - Colophon cannot delete in the bucket. Without its site nobody can open the file through Colophon any more, but it
   stays in the bucket until its owner removes it there.
 - If the owner presses **Disconnect here**, no recording plays any more, and connecting again does not bring them back.
+  Once the local files are deleted, the bucket has the only copy. The command says so below its list.
+- The bucket itself must not be readable from outside. Whoever can read it sees every recording, also those of a private
+  walk. The command cannot check this.
 
 ## Which old walks may go
 
@@ -142,23 +145,30 @@ team makes none of the stakeholders due.
 A correction counts as a newer walk. The version with the mistake is due after 14 days too.
 
 **Deleting is for good.** Whoever removed the local files after a proven run has no other copy. Colophon has no command yet
-that deletes a single version, or a recording in the bucket.
+that deletes a single version, or the file of a recording in the bucket. The site of a recording, `media-` and its
+number, can be deleted at Colophon. After that nobody can open the recording there.
 
 ## What it checks
 
 1. **Before anything leaves.** One finding is enough: nothing is sent, and the message names the file.
-   - The folder has an `index.html`, and it holds only html, css, png, jpg, webp, mp4, webm and vtt. The content fits
-     the ending. No links in the file system, no names that start with a dot.
+   - The folder has an `index.html`, and it holds only html, css, png, jpg, jpeg, webp, mp4, webm and vtt. The content
+     fits the ending. No links in the file system, no names that start with a dot, and no file or folder called
+     `node_modules`, `__pycache__`, `_v` or `_media`.
+   - **Names of files and folders have only the letters a to z, large or small, digits and `. _ -`.** A browser asks for
+     `a b.png` as `a%20b.png`, and Colophon looks for a file of exactly that name. The file would arrive and never show.
+     For any other name the command proposes one that no file here has yet. Change it on the page too.
    - Every file that a page names is there, and **every file in the folder can be reached from `index.html`**, as a
      picture, a recording or a link, over other pages too. A file that nobody gets to is refused, because it may be a
      leftover.
    - A page holds all it shows. No scripts, forms or frames, nothing loaded from another address, nothing from
      `file:`, and no link to an address that only this machine or its network knows. A plain link to another page is
-     fine.
+     fine. A picture written into the page or a style sheet itself (`data:`) is refused too, because nobody could check
+     it. Save it as a file.
    - The text files, the file names, the title and the subject pass the leak rules.
    - A picture holds its pixels, their colours, its size and time, and nothing else. Words, a place, or a second picture
-     that an editor or a phone put into the file keep it here. `mogrify -strip FILE` takes them out. A screenshot from
-     Chrome has none of them.
+     that an editor or a phone put into the file keep it here. Every screenshot made with macOS holds such words, one
+     from Chrome does not. `mogrify -strip FILE` takes them out. It comes with ImageMagick (on a Mac: `brew install
+     imagemagick`).
    - No file is over 100 MB, no walk over 1 GB or 2,000 files.
 
    The command works on a private copy, so a file that changes meanwhile does not go out unchecked.
@@ -182,6 +192,10 @@ costs no second publish and no second site.
 If Colophon holds a version back, the command says so and which version is live. It does not send again: somebody has
 to let that version through at Colophon. A version that Colophon rejected never goes live, so only a changed walk is
 sent after it.
+
+An upload that was cut off can still arrive while the next run is sending. Then the address holds the walk twice, and
+the command does not take it for ours any more. Somebody looks at its versions. If each of them is this walk, they
+delete the site at Colophon and run the same command again.
 
 Ctrl-C, `kill` and a closed terminal end the upload and remove the private copy. After `kill -9`, or when the machine
 stops, the copy stays in `~/.local/state/agent-harness/walks/SUBJECT` until the same subject is published again, and an

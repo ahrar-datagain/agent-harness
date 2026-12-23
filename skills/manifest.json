@@ -326,9 +326,9 @@
         "sha256": "1033cbab3e09710bd8d84fa07cf7d879009abfb4c1eb8a5eb840394a7927c618"
       },
       {
-        "bytes": 7482,
+        "bytes": 8398,
         "path": "references/deliver.md",
-        "sha256": "a500078986c0770e224afafa64d999262f99fdc497d6b2c345cbe9ae6642ca90"
+        "sha256": "1861374c2e9e23a7250aa7ed0f72ccbd8b1a25fd0fe28e7444e8e43bca7d68b5"
       },
       {
         "bytes": 677,
@@ -381,9 +381,9 @@
         "sha256": "1addf0ce658784c838ec8545f43450534aa607dc957c7fa8d06ff8a13ec583a7"
       },
       {
-        "bytes": 6195,
+        "bytes": 6559,
         "path": "scripts/delivery.py",
-        "sha256": "63713bc1998520e8e7b659903f857a3bb31777ac11d3c9ab309fee7d45d172d4"
+        "sha256": "700107cfb7a1a88eea7715dd71331c21f3aad1610d7cd089ec4fce3ccabc3f15"
       },
       {
         "bytes": 13525,
@@ -391,9 +391,9 @@
         "sha256": "3f91abbb1ff930d21c7e2292ab2685063e9ebca670c33d329fc741d01b0b48c6"
       },
       {
-        "bytes": 15786,
+        "bytes": 15855,
         "path": "scripts/record.py",
-        "sha256": "3ee1c71d94d4631d992009547b2be7cd418cb84d4f81ca98533024b461310d70"
+        "sha256": "71275a40f1ad3180a446cbfa61eb7cbfb5fa8e0d20609446bef4cb580c3d6464"
       }
     ],
     "workflow-ux": [

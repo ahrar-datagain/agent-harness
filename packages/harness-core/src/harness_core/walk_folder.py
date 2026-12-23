@@ -15,11 +15,12 @@ import posixpath
 import re
 import shlex
 import struct
+import unicodedata
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Final
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from harness_core.errors import HarnessError
 from harness_core.leak import media
@@ -35,6 +36,9 @@ MAX_FILE, MAX_WALK, MAX_FILES = 100 * MIB, 1024 * MIB, 2000
 # Colophon checks so many addresses of other sites in one publish, and each recording is one.
 MAX_RECORDINGS: Final = 100
 _TOO_BIG: Final = "has more than 100 MB. Cut it into parts or encode it smaller."
+# A browser asks for any other sign in a code of its own, such as %20 for a space. Colophon looks for a file by
+# what the browser sent, so such a file would arrive and never show.
+_NAME: Final = re.compile(r"[A-Za-z0-9._-]+")
 _NEVER: Final = "script form base iframe frame object embed applet".split()
 _ADDRESSES: Final = "src href poster background xlink:href".split()
 # What a style sheet is read by: a string, a bare url(...), the start and end of a function, and @import.
@@ -186,6 +190,12 @@ class _Page(HTMLParser):
         if is_link and parts.scheme == "mailto":
             self.mail = text
             return
+        if parts.scheme == "data":
+            self.wrong.append(
+                "holds a file inside its own text (data:), which nobody could check. Leave it out, or save it as "
+                "a file of the walk and name that."
+            )
+            return
         # The host is enough to find it. A whole address can hold a sign-in.
         where = host or f"{parts.scheme}:"
         self.wrong.append(
@@ -225,35 +235,53 @@ def _beside(data: bytes) -> str:
     return "something behind its end" if at < len(data) else ""
 
 
-def _picture(name: str, data: bytes) -> str:
+def _picture(path: Path, data: bytes) -> str:
     """Why a picture does not go out, or an empty string."""
     try:
         beside = _beside(data)
     except struct.error, ValueError:
         return "is damaged or cut off. Save it again."
-    way_out = f"Take that out: mogrify -strip {shlex.quote(name)}"
+    way_out = (
+        "Take that out with ImageMagick (on a Mac: brew install imagemagick): "
+        f"mogrify -strip {shlex.quote(str(path))}"
+    )
     return beside and f"holds more than the picture one sees ({beside}). {way_out}"
 
 
-def _unfit(path: Path, name: str) -> str:
+def _other_name(path: Path, given: set[Path]) -> str:
+    """A name like this one that may go out. No file has it yet, and it was not ``given`` to another one."""
+    end = "" if path.is_dir() else path.suffix
+    # An accent stands behind its letter here, and goes.
+    signs = unicodedata.normalize("NFKD", path.name.removesuffix(end))
+    words = "".join(sign for sign in signs if not unicodedata.combining(sign))
+    stem = re.sub(r"[^A-Za-z0-9._]+", "-", words).strip("-.") or "file"
+    other, number = path.with_name(stem + end), 1
+    while other in given or other.exists():
+        number += 1
+        other = path.with_name(f"{stem}-{number}{end}")
+    given.add(other)
+    return other.name
+
+
+def _unfit(path: Path, name: str, given: set[Path]) -> str:
     """Why this entry of the folder does not go out, or an empty string."""
     if path.is_symlink():
         return "is a link. Put the file itself there."
     # Colophon's program leaves some of these out without a word, and its server never shows others.
     never = ("node_modules", "__pycache__", "_v", "_media")
-    if (
-        any(part.startswith(".") or part in never for part in name.split("/"))
-        or not name.isprintable()
-        or "\\" in name
-    ):
+    if any(part.startswith(".") or part in never for part in name.split("/")):
         return "a file or folder of this name never goes out."
-    if path.is_dir():
-        return "" if os.access(path, os.R_OK | os.X_OK) else "cannot be read."
-    if not path.is_file() or media.suffix(name) not in KINDS:
+    is_folder = path.is_dir()
+    if not is_folder and not (path.is_file() and media.suffix(name) in KINDS):
         return f"this kind never goes out. A walk holds {', '.join(KINDS)}."
-    if not os.access(path, os.R_OK):
+    if not os.access(path, os.R_OK | (os.X_OK if is_folder else 0)):
         return "cannot be read."
-    return _TOO_BIG if path.stat().st_size > MAX_FILE else ""
+    if not _NAME.fullmatch(path.name):
+        return (
+            "would not show on the page under this name. A name has only the letters a to z, digits and . _ - "
+            f"in it. Call it {_other_name(path, given)}, also where a page names it."
+        )
+    return "" if is_folder or path.stat().st_size <= MAX_FILE else _TOO_BIG
 
 
 def _copy(source: Path, target: Path) -> tuple[tuple[int, str], str]:
@@ -281,10 +309,11 @@ def take(
     """Copy a folder that may go out, or stop with everything that is wrong with it."""
     names: list[str] = []
     wrong: list[str] = []
+    given: set[Path] = set()
     for path in sorted(folder.rglob("*")):
         name = path.relative_to(folder).as_posix()
-        if why := _unfit(path, name):
-            wrong.append(f"{name}: {why}")
+        if why := _unfit(path, name, given):
+            wrong.append(f"{name if name.isprintable() else ascii(name)}: {why}")
         elif path.is_file():
             names.append(name)
     total = sum((folder / name).stat().st_size for name in names)
@@ -300,11 +329,6 @@ def take(
         wrong.append(
             f"The limit is {MAX_RECORDINGS} recordings a walk. Make two walks of it."
         )
-    wrong += [
-        f"{name}: the name of a recording has only the letters a to z, digits, spaces and . _ -"
-        for name in apart
-        if not re.fullmatch(r"[A-Za-z0-9 ._/-]+", name)
-    ]
     if "index.html" not in names:
         wrong.append("The folder has no page. A walk needs an index.html.")
     if wrong:
@@ -317,7 +341,7 @@ def take(
         if total > MAX_WALK:
             raise Stop("The folder grew over 1 GB while it was copied.")
         if not why and media.suffix(name) in PICTURES:
-            why = _picture(name, (copy / name).read_bytes())
+            why = _picture(folder / name, (copy / name).read_bytes())
         if why:
             wrong.append(f"{name}: {why}")
     pages = {
@@ -369,9 +393,7 @@ def _read(walk: Walk, name: str, everyone: bool) -> _Page:
             )
     walk.words[name + ONE_LINE] = "\n".join(" ".join(one.split()) for one in seen)
     for named in page.names:
-        file = posixpath.normpath(
-            posixpath.join(posixpath.dirname(name), unquote(named))
-        )
+        file = posixpath.normpath(posixpath.join(posixpath.dirname(name), named))
         found = {file, posixpath.normpath(f"{file}/index.html")} & walk.files.keys()
         page.shown |= found
         if not found:

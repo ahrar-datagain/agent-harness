@@ -18,7 +18,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 from harness_core import colophon_tickets, leak
 from harness_core.errors import HarnessError, render
@@ -183,8 +183,7 @@ class Recordings:
     def write(self, copy: Path) -> tuple[int, str]:
         """Put what leads from the place of each recording to where it is into the walk's copy."""
         lines = "".join(
-            f"/{name.replace(' ', '%20')} {file['url']} 302\n"
-            for name, file in sorted(self.known.items())
+            f"/{name} {file['url']} 302\n" for name, file in sorted(self.known.items())
         ).encode()
         (copy / LINES).write_bytes(lines)
         return len(lines), hashlib.sha256(lines).hexdigest()
@@ -236,4 +235,4 @@ def stored(service: Service, numbers: set[str]) -> dict[str, dict[str, Any]]:
 def read_lines(text: str) -> dict[str, str]:
     """The recordings a version of a walk leads to, by their place in it."""
     rows = [line.split() for line in text.splitlines()]
-    return {unquote(row[0]).lstrip("/"): row[1] for row in rows}
+    return {row[0].lstrip("/"): row[1] for row in rows}

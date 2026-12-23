@@ -150,14 +150,14 @@ class Recorder:
         name = delivery["label"](action)
         shot = None
         if screenshot:
-            prefix = delivery["title"](
+            title = delivery["title"](
                 self.args.workflow,
                 self.args.environment,
                 [self.roles[-1]],
                 self.started,
                 self.args.zone,
             )
-            shot = f"{prefix[:-4]} step-{len(self.events):06d}.png"
+            shot = delivery["file_name"](title, end=f"-step-{len(self.events):06d}.png")
             self.page.screenshot(path=self.args.out / shot)
         self.note("step", action=name, role=self.roles[-1], screenshot=shot)
 
@@ -270,14 +270,14 @@ class Recorder:
         if complete:
             if not any(row["kind"] == "step" for row in self.events):
                 raise ValueError("no verified checkpoint")
-            name = delivery["title"](
+            metadata["title"] = delivery["title"](
                 self.args.workflow,
                 self.args.environment,
                 self.roles,
                 self.started,
                 self.args.zone,
             )
-            destination = self.args.out / name
+            destination = self.args.out / delivery["file_name"](metadata["title"])
             if destination.exists():
                 raise FileExistsError
             self.movie.rename(destination)

@@ -81,6 +81,11 @@ _UNSURE: Final = re.compile(
     r"\d{3}\b|could not |publish failed|no answer|the answer|.*may have been added",
     re.I,
 )
+# An upload goes on for a while after `kill -9`, and can land while the next run is sending.
+_ARRIVED_LATE: Final = (
+    "But if every version there is this walk of yours, an earlier run was cut off and arrived late: "
+    "delete the site at Colophon and run the same command again."
+)
 # What Cloudflare puts into every open page, new each time: one script, right before the end of the page.
 _CLOUDFLARE: Final = re.compile(
     rb"<script>\(function\(\)\{[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/"
@@ -331,7 +336,7 @@ class Service:
         def same(name: str) -> bool:
             if media.suffix(name) != "html" and there[name] != sent[name][0]:
                 return False
-            path = f"sites/{site_id}/files/{quote(name)}"
+            path = f"sites/{site_id}/files/{name}"
             return self.read(path, name, sent[name], site_id)
 
         version, there = sizes()
@@ -575,14 +580,14 @@ def _our_site(
         return None
     newest = site["versions"][0] if site["versions"] else {"status": "none"}
     if last is None or not _is_ours(service, last, site):
+        way = "Take another subject."
+        if last and newest["status"] in ("held", "draft"):
+            way = "If that is your own first send, somebody has to let it through at Colophon first."
+        elif last:
+            way = f"Take another subject. {_ARRIVED_LATE}"
         raise Stop(
             f"This address exists, and nothing shows that this project published it: {site['name']}, "
-            f"{site['visibility']}, {len(site['versions'])} versions, the newest {newest['status']}. "
-            + (
-                "If that is your own first send, somebody has to let it through at Colophon first."
-                if last and newest["status"] in ("held", "draft")
-                else "Take another subject."
-            )
+            f"{site['visibility']}, {len(site['versions'])} versions, the newest {newest['status']}. {way}"
         )
     if site["visibility"] != access:
         raise Stop(
@@ -604,7 +609,7 @@ def _try_doors(
     for kinds in (PICTURES, RECORDINGS):
         tried += [name for name in pages if media.suffix(name) in kinds][:1]
     for name in tried:
-        url = f"{site['url']}{'' if name == 'index.html' else quote(name)}"
+        url = f"{site['url']}{'' if name == 'index.html' else name}"
         service.door(url, name, pages[name], site["id"], everyone)
     # Those in the bucket were tried at their own addresses. Here it is the way to them.
     home: str = site["url"]
@@ -614,7 +619,7 @@ def _try_doors(
             raise Stop(
                 f"{name} is at another host than its walk. Whoever signs in for the walk could not play it."
             )
-        if everyone and service.leads_to(f"{home}{quote(name)}") != url:
+        if everyone and service.leads_to(f"{home}{name}") != url:
             raise Stop(
                 f"Signed out, {name} of this walk does not lead to its recording."
             )
@@ -735,7 +740,7 @@ def _run(
             if not is_same:
                 raise Stop(
                     "Somebody made this address anew while the walk was sent. The walk may now be a version "
-                    "of a page of theirs. Have this address checked now."
+                    f"of a page of theirs. Have this address checked now. {_ARRIVED_LATE}"
                 )
             if site["visibility"] != access:
                 raise Stop(
@@ -774,6 +779,11 @@ def _run(
     else:
         told.append(f"May be deleted here: {len(free)} of {len(walk.files)} files")
         told += [f"  {path}" for path in free]
+        if recordings.sent and any(media.suffix(one) in RECORDINGS for one in free):
+            told.append(
+                "The only copy of these recordings is then the one in your bucket. After Disconnect at Colophon "
+                "no walk plays them again."
+            )
     told.append(
         f"Nothing was deleted. Record: harness ui status --receipt walk-{call.subject}"
     )

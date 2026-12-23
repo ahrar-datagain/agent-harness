@@ -17,11 +17,16 @@ from the actual capture record. Example inputs here are fictional.
 python3 -I -B scripts/delivery.py title --workflow "Export" --environment QA --started "2026-12-14T09:30:12+00:00" --zone UTC --role "Client Admin" --role "System Admin" --role "Internal Manager"
 ```
 
-The example yields `Export walk 14 Dec 2026 09-30-12 UTC — Client Admin + System Admin + Internal Manager [QA].mp4`.
+The example prints two lines:
 
-This names the recording. A page keeps the name of its subject for good, with
-no date in it. Time, zone, roles and environment stand at the top of the page
-and in the names of its recordings.
+```text
+Title on the page: Export walk 14 Dec 2026 09-30-12 UTC — Client Admin + System Admin + Internal Manager [QA]
+Name of the file: export-walk-14-dec-2026-09-30-12-utc-client-admin-system-admin-internal-manager-qa.mp4
+```
+
+Write the title above the recording on the page, and call the file by its
+name. A file with a space or a “—” in its name never shows on a page. A page
+keeps the name of its subject for good, with no date in it.
 
 Do not claim an unavailable role. Label partial takes before delivery.
 Keep screenshots requested for key decisions alongside the relevant
@@ -84,6 +89,9 @@ harness ui publish FOLDER --subject NAME
 5. `NOT FINISHED`: the walk may be there or still arrive. Delete nothing. Run
    the same line again.
 6. `NOT SENT`: nothing left. Mend what the message names and run it again.
+7. `harness ui publish --due` names what is older than 14 days and has a newer
+   walk. It only reads. A page published by hand or under another NAME is
+   never named.
 
 - **NAME** is the subject, without a date, and stays for good. A new walk of
   the same subject is a new version.
@@ -93,8 +101,18 @@ harness ui publish FOLDER --subject NAME
   100 MB a file and 1 GB a walk. The page shows or links every file. What no
   page names is refused. So are scripts, forms, frames and anything loaded
   from another address. Put only what is for the reader there.
-- **Pictures:** the command cannot see what they show. It refuses one that says
-  where it was taken or holds a second one. `mogrify -strip FILE` mends it.
+- **Names of files and folders:** only the letters a to z, digits and `. _ -`.
+  For any other the command proposes one. Change it on the page too.
+- **Recordings:** give each one a still picture (`poster`) and this sentence
+  below it: If this video does not play, reload the page. If it still does not,
+  a newer walkthrough has replaced it.
+- **Pictures:** the command cannot see what they show. It refuses one whose file
+  holds words, a place or a second picture beside the pixels. Every screenshot
+  made with macOS does. The message has the line that mends it. A screenshot
+  from Chrome has none of that.
+
+A project can keep its recordings in the owner's own bucket. The line `Goes to`
+says so, and nothing else changes for you.
 
 All details are in `docs/walks.md` of the harness checkout.
 

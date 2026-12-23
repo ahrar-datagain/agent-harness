@@ -105,7 +105,7 @@ def lines(found: Sequence[Mapping[str, Any]]) -> Generator[str]:
             for this in one["versions"]
         ]
         due += [
-            f"  recording {this['name']}, {day(this['published'])}, {this['id']}"
+            f"  recording {this['name']}, {day(this['published'])}, its site is media-{this['id']}"
             for this in one["recordings"]
         ]
         if due:
@@ -118,5 +118,6 @@ def lines(found: Sequence[Mapping[str, Any]]) -> Generator[str]:
     if any(one["versions"] or one["recordings"] for one in found):
         yield (
             "Due means: older than 14 days, and a newer walk is live and proven. Nothing was deleted. "
-            "Colophon has no command yet that deletes a single version, or a recording in the bucket."
+            "Colophon has no command yet that deletes a single version, or the file of a recording in the "
+            "bucket. The site of a recording can be deleted there, and then nobody can open it any more."
         )
