@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import harness_cli
+from harness_core import content, room, trip
 from harness_core.errors import HarnessError
 from harness_core.run_service import UserServices
 
@@ -20,6 +21,27 @@ while [ "$1" != "--" ]; do shift; done
 [ "$2" = alias ] || {{ echo "no such machine" >&2; exit 255; }}
 cd {base}/there && HOME={base}/there exec sh -c "$3"
 """
+
+
+ROOM = "\n".join(
+    [
+        "[room]",
+        *("cores = 2", "memory_gb = 2", "disk_gb = 2"),
+        *(f'{name} = "off"' for name in room.SETTINGS[3:-2]),
+        *('pause_file = "~/check-room/pause"', "end = true", ""),
+    ]
+)
+
+
+# A machine that is always idle. Otherwise a test would wait until this one has an idle core.
+QUIET = (
+    "import time; room.read_machine=lambda _folder,runs,**_: room.Reading(time.monotonic(),"
+    "time.monotonic()*9,9,99<<30,0.0,99<<30,{run.unit:0 for run in runs})"
+)
+
+
+def as_they_lie(_folder: Path, _names: object) -> bool:
+    return True
 
 
 def _manager() -> bool:
@@ -48,7 +70,7 @@ def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     repo = tmp_path / "home/code"
     settings = ".config/agent-harness/host.toml"
     for home, text in (
-        ("there", "[room]\ncores = 2\nmemory_gb = 2\ndisk_gb = 2\n"),
+        ("there", ROOM),
         (
             "home",
             f'[machines.big]\nssh = "alias"\nfolder = "ours"\npython = "{sys.executable}"\n'
@@ -63,6 +85,13 @@ def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "x")
     monkeypatch.chdir(repo)
+    # The files of this checkout go there as they lie, committed or not. And this test may itself be in a run.
+    monkeypatch.setattr(content, "committed", as_they_lie)
+    monkeypatch.setattr(trip, "outside", lambda: None)
+    last = "sys.exit(trip.serve"
+    more = f"from harness_core import room; room.outside=lambda: None\n{QUIET}\n{last}"
+    start = trip._START.replace(last, more)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(trip, "_START", start)
     return tmp_path
 
 

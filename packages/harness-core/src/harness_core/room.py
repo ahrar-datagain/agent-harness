@@ -13,41 +13,60 @@ import os
 import re
 import secrets
 import sys
-import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, cast
 
 from harness_core import files, host, paths
 from harness_core.errors import HarnessError
 from harness_core.run_service import (
     GIB,
     START_S,
+    Ask,
     Outcome,
+    Purpose,
     Run,
     Services,
     Size,
     Started,
+    Stop,
     UserServices,
     begin,
-    directly,
     elapsed,
     follow,
-    inside,
+    nothing,
+    outside,
     sweep,
-    umask,
     unheld,
 )
 
-type Purpose = Literal["release", "hand-in", "check"]
 PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check")
 WINDOW_S: Final = 0.5
 STALE_S: Final = 10.0
 USER_SLICE: Final = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
+OFF: Final = "off"
+# All of them have to be there. Those for which a machine wants no limit are "off". The last one is only a mark: without
+# it the file was cut off, perhaps in the middle of the number before it.
+SETTINGS: Final = (
+    "cores",
+    "memory_gb",
+    "disk_gb",
+    "max_load",
+    "keep_idle_cores",
+    "max_disk_wait",
+    "keep_free_memory_gb",
+    "keep_free_disk_gb",
+    "only_on_cpus",
+    "pause_file",
+    "end",
+)
+# Some of a core is always at work, also on a machine with nothing to do. So much counts as idle for whoever needs all.
+NOISE: Final = 0.5
+_ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
 _TICKET: Final = re.compile(r"([012])-(\d{12})-[0-9a-f]{16}")
@@ -59,14 +78,13 @@ class Ceiling:
     """What this machine gives to all runs together. It belongs to the machine, never to a caller."""
 
     size: Size
-    pause: Path
-    configured: bool
-    max_load: float | None = None
+    pause: Path | None
+    max_load: float = math.inf
     keep_memory: int = 0
     keep_disk: int = 0
     only_on: str = ""
     keep_idle: float = 0
-    disk_wait: float | None = None
+    disk_wait: float = math.inf
 
 
 @dataclass(frozen=True)
@@ -94,86 +112,143 @@ def cpu_ids(text: str) -> frozenset[int]:
     return frozenset(found)
 
 
+def _limit(room: Mapping[str, Any], key: str, least: float, most: float) -> float:
+    """One number, or infinity for a limit that nobody wants."""
+    if room[key] == OFF and key not in ("cores", "memory_gb", "disk_gb"):
+        return math.inf
+    value: Any = room[key]
+    good = type(value) is int or (type(value) is float and key != "cores")
+    if not good or not least <= value <= most:
+        raise _wrong(key, "out_of_range")
+    return value
+
+
+def _wrong(key: str, reason: str, **more: str) -> HarnessError:
+    detail = {"key": key, "reason": reason, **more}
+    return HarnessError("room_settings_invalid", detail=detail)
+
+
 def ceiling(config: paths.HarnessPaths) -> Ceiling:
-    """Read `[room]` in host.toml. Without it a quarter of the machine is given, so no setting is needed."""
-    cpus = os.cpu_count() or 1
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    """Read `[room]` in host.toml. Without it nothing runs, and every setting has to be there.
+
+    So a file that was cut off, or a name with a slip in it, is a refusal and never a wider limit.
+    """
+    row = host.settings(config).get("room")
+    if row is None:
+        raise HarnessError("room_not_set")
+    if not isinstance(row, dict):
+        raise _wrong("room", "not_a_table")
+    room = cast(dict[str, Any], row)
+    if room.keys() - {*SETTINGS}:
+        raise _wrong("unknown_setting", "unknown_setting")
+    for key in SETTINGS:
+        if key not in room:
+            raise _wrong(key, "missing")
+    if room["end"] is not True or [*room][-1] != "end":
+        raise _wrong("end", "not_true_or_not_last")
+    online, memory = _online(), _memory() / GIB
+    space = 1_000_000  # Work may lie on any file system. That one is looked at when a run asks.
+    size = Size(
+        int(_limit(room, "cores", 1, len(online))),
+        int(_limit(room, "memory_gb", 1, memory) * GIB),
+        int(_limit(room, "disk_gb", 0, space) * GIB),
+    )
+    load = _limit(room, "max_load", 1, 1_000_000)
+    disk_wait = _limit(room, "max_disk_wait", 1, 100)
+    kept = {
+        key: 0.0 if (value := _limit(room, key, 0, most)) == math.inf else value
+        for key, most in (
+            ("keep_free_memory_gb", memory),
+            ("keep_free_disk_gb", space),
+            ("keep_idle_cores", len(online)),
+        )
+    }
+    if disk_wait != math.inf and not _DISK_WAIT.exists():
+        # Never a limit that is set and not looked at.
+        raise _wrong("max_disk_wait", "not_measured_by_this_kernel")
+    place, only_on = room["pause_file"], room["only_on_cpus"]
+    if type(place) is not str or not (
+        place == OFF or (place.startswith(("/", "~/")) and place.isprintable())
+    ):
+        raise _wrong("pause_file", "no_path")
+    cpus = online
+    if only_on != OFF:
+        cpus = cpu_ids(only_on) if type(only_on) is str else frozenset[int]()
+        if len(cpus) < size.cores or not cpus <= online:
+            raise _wrong("only_on_cpus", "out_of_range")
+    # A run of the full size has to be able to start when nobody else is there. Otherwise it would wait for ever.
+    for key, other, never in (
+        ("memory_gb", "keep_free_memory_gb", room["memory_gb"] + kept["keep_free_memory_gb"] > memory),
+        ("cores", "keep_idle_cores", size.cores + kept["keep_idle_cores"] > len(cpus)),
+        ("cores", "max_load", size.cores + NOISE > load),
+    ):  # fmt: skip
+        if never:
+            raise _wrong(key, "never_met", **{"with": other})
+    pause = None
+    if place != OFF:
+        pause = config.home / place[2:] if place.startswith("~/") else Path(place)
+    return Ceiling(
+        size,
+        pause,
+        max_load=load,
+        keep_memory=int(kept["keep_free_memory_gb"] * GIB),
+        keep_disk=int(kept["keep_free_disk_gb"] * GIB),
+        only_on="" if only_on == OFF else only_on,
+        keep_idle=kept["keep_idle_cores"],
+        disk_wait=disk_wait,
+    )
+
+
+def proposal(config: paths.HarnessPaths) -> str:
+    """The lines for a machine that has none. They give a quarter of it."""
     state = config.state
     disk = os.statvfs(next(at for at in (state, *state.parents) if at.exists()))
-    space = 1_000_000  # Work may lie on another file system. That one is looked at when a run asks.
-    pause = config.home / "check-room/pause"
-    doc = host.settings(config)
-    if "room" not in doc:
-        size = Size(max(1, cpus // 4), memory // 4, disk.f_bavail * disk.f_frsize // 4)
-        return Ceiling(size, pause, configured=False)
-    row = doc["room"]
-    numbers = {
-        "cores": (1, cpus),
-        "memory_gb": (1, memory / GIB),
-        "disk_gb": (0, space),
-        "max_load": (1, 1_000_000),
-        "keep_free_memory_gb": (0, memory / GIB),
-        "keep_free_disk_gb": (0, space),
-        "keep_idle_cores": (0, cpus),
-        "max_disk_wait": (1, 100),
+    given: dict[str, object] = {
+        "cores": max(1, len(_online()) // 4),
+        "memory_gb": max(1, _memory() // GIB // 4),
+        "disk_gb": disk.f_bavail * disk.f_frsize // GIB // 4,
+        "pause_file": "~/check-room/pause",
+        "end": True,
     }
-    if not isinstance(row, dict):
-        raise HarnessError("room_settings_invalid", detail={"key": "room"})
-    room = cast(dict[str, Any], row)
-    for key in room:
-        if key not in numbers and key not in ("pause_file", "only_on_cpus"):
-            raise HarnessError(
-                "room_settings_invalid", detail={"key": "unknown_setting"}
-            )
-    for key, (least, most) in numbers.items():
-        value = room.get(key)
-        if value is None:
-            if key in ("cores", "memory_gb", "disk_gb"):
-                raise HarnessError(
-                    "room_settings_invalid", detail={"key": key, "reason": "missing"}
-                )
-            continue
-        whole = type(value) is int or (type(value) is float and key != "cores")
-        if not whole or not least <= value <= most:
-            raise HarnessError(
-                "room_settings_invalid", detail={"key": key, "reason": "out_of_range"}
-            )
-    if "max_disk_wait" in room and not _DISK_WAIT.exists():
-        # Never a limit that is set and not looked at.
-        why = {"key": "max_disk_wait", "reason": "not_measured_by_this_kernel"}
-        raise HarnessError("room_settings_invalid", detail=why)
-    if "pause_file" in room:
-        text = room["pause_file"]
-        good = type(text) is str and text.startswith(("/", "~/"))
-        if not good or not text.isprintable():
-            raise HarnessError("room_settings_invalid", detail={"key": "pause_file"})
-        pause = config.home / text[2:] if text.startswith("~/") else Path(text)
-    only_on = room.get("only_on_cpus", "")
-    if "only_on_cpus" in room:
-        ids = cpu_ids(only_on) if type(only_on) is str else frozenset[int]()
-        if len(ids) < room["cores"] or max(ids) >= cpus:
-            raise HarnessError("room_settings_invalid", detail={"key": "only_on_cpus"})
-        cpus = len(ids)
-    # A run of the full size has to be able to start when nobody else is there. Otherwise it would wait for ever.
-    for part, kept, most in (
-        ("memory_gb", "keep_free_memory_gb", numbers["memory_gb"][1]),
-        ("cores", "keep_idle_cores", cpus),
-        ("cores", "", room.get("max_load", math.inf)),
-    ):
-        if room[part] + room.get(kept, 0) > most:
-            why = {"key": part, "with": kept or "max_load", "reason": "never_met"}
-            raise HarnessError("room_settings_invalid", detail=why)
-    return Ceiling(
-        Size(room["cores"], int(room["memory_gb"] * GIB), int(room["disk_gb"] * GIB)),
-        pause,
-        configured=True,
-        max_load=room.get("max_load"),
-        keep_memory=int(room.get("keep_free_memory_gb", 0) * GIB),
-        keep_disk=int(room.get("keep_free_disk_gb", 0) * GIB),
-        only_on=only_on,
-        keep_idle=room.get("keep_idle_cores", 0),
-        disk_wait=room.get("max_disk_wait"),
-    )
+    rows = [f"{key} = {json.dumps(given.get(key, OFF))}" for key in SETTINGS]
+    return "\n".join(["[room]", *rows]) + "\n"
+
+
+def set_up(config: paths.HarnessPaths) -> None:
+    """Add those lines to host.toml: a new file, then its name. So nobody ever reads half of it."""
+    if "room" in host.settings(config):
+        raise HarnessError("room_set_already")
+    before = host.read(config.host_toml) or b""
+    if before and not before.endswith(b"\n"):
+        before += b"\n"
+    config.host_toml.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    files.atomic_write(config.host_toml, before + proposal(config).encode())
+
+
+def look(config: paths.HarnessPaths) -> dict[str, Any]:
+    """What `harness machines` shows of the machine it runs on."""
+    try:
+        return Room(config).view()
+    except HarnessError as error:
+        if error.code != "room_not_set":
+            raise
+        return {"not_set": proposal(config)}
+
+
+def _online() -> frozenset[int]:
+    """The processors of this machine by their numbers, which may have gaps."""
+    try:
+        return cpu_ids(_ONLINE.read_text().strip()) or frozenset(range(_count()))
+    except OSError:
+        return frozenset(range(_count()))
+
+
+def _count() -> int:
+    return os.cpu_count() or 1
+
+
+def _memory() -> int:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 
 
 def idle_ticks(stat: str, only: frozenset[int]) -> int:
@@ -241,19 +316,18 @@ def obstacle(
     # Also what runs on another file system were promised: two that look different can share their free space.
     if now.disk - sum(run.size.disk for run in held) - ask.disk < limits.keep_disk:
         return "disk_in_use"
-    if limits.max_load is not None:
-        # The one-minute load has seen a run of this age only in part.
-        unseen = sum(run.size.cores * math.exp(-run.age / 60) for run in held)
-        if now.load + unseen + ask.cores > limits.max_load:
-            return "load_limit"
-    if limits.disk_wait is not None and now.disk_wait > limits.disk_wait:
+    # The one-minute load has seen a run of this age only in part.
+    unseen = sum(run.size.cores * math.exp(-run.age / 60) for run in held)
+    if now.load + unseen + ask.cores > limits.max_load:
+        return "load_limit"
+    if now.disk_wait > limits.disk_wait:
         return "disk_wait_limit"
     if limits.keep_idle:
         if minute is None:
             return "minute_unknown"
         # The last minute has seen a run of this age only in part.
         unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
-        if minute - unseen - ask.cores < limits.keep_idle:
+        if minute - unseen < min(ask.cores + limits.keep_idle, now.cpus - NOISE):
             return "idle_limit"
     span = now.at - before.at
     if not WINDOW_S <= span <= STALE_S:
@@ -263,7 +337,7 @@ def obstacle(
         used = now.usage.get(run.unit, 0) - before.usage.get(run.unit, 0)
         rate = used / 1e9 / span if run.unit in before.usage else 0.0
         expected += max(0.0, run.size.cores - rate)
-    if idle_cores(before, now) - expected < ask.cores:
+    if idle_cores(before, now) - expected < min(ask.cores, now.cpus - NOISE):
         return "cores_in_use"
     return ""
 
@@ -303,6 +377,7 @@ class Room:
             files.ensure_private_dir(self.folder / name, base=config.state)
         self.runs = self.folder / "runs"
         self.config, self.given = config, (services, read)
+        self.unsettled: HarnessError | None = None
         self.settle()
 
     def settle(self) -> None:
@@ -317,10 +392,11 @@ class Room:
         self.services: Services = services or UserServices(self.folder, self.cpus)
         self.read = read or partial(read_machine, cpus=self.cpus)
 
-    def _possible(self, size: Size, cwd: Path) -> None:
+    def _possible(self, ask: Ask) -> None:
         """Refuse what this machine could never give, so that nobody waits for it."""
-        if not cwd.is_dir():
-            raise HarnessError("room_no_such_folder", paths=[cwd])
+        size, folder = ask.size, ask.folder
+        if not folder.is_dir():
+            raise HarnessError("room_no_such_folder", paths=[folder])
         most = self.limits.size
         if (
             size.cores > most.cores
@@ -328,11 +404,11 @@ class Room:
             or size.disk > most.disk
         ):
             raise HarnessError("room_too_large", detail={**most.shown()})
-        if size.cores > len(self.cpus):
+        if size.cores + self.limits.keep_idle > len(self.cpus):
             # None at all when the caller and the machine exclude each other.
             why = {"cores": size.cores, "processors": len(self.cpus)}
             raise HarnessError("room_too_few_processors", detail=why)
-        disk = os.statvfs(cwd)
+        disk = os.statvfs(folder)
         if size.disk + self.limits.keep_disk > disk.f_blocks * disk.f_frsize:
             why = {"disk_gb": round(disk.f_blocks * disk.f_frsize / GIB, 2)}
             raise HarnessError("room_disk_never_enough", detail=why)
@@ -348,6 +424,9 @@ class Room:
     def _pause(self) -> Generator[bool]:
         """Whether no other project holds our starts. The file stays locked until the start is over."""
         path = self.limits.pause
+        if path is None:
+            yield True
+            return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -372,24 +451,6 @@ class Room:
             yield True
         finally:
             os.close(fd)
-
-    def await_pause(
-        self, wait: float, stop: threading.Event, tell: Callable[[str], None]
-    ) -> Outcome | None:
-        """Wait until no other project holds our starts, before anything of ours begins here. None means go on."""
-        asked = time.monotonic()
-        while True:
-            self.settle()
-            with self._pause() as free:
-                if free:
-                    return None
-            if stop.is_set():
-                return Outcome("cancelled", waited_s=elapsed(asked))
-            left = asked + wait - time.monotonic()
-            if left <= 0:
-                return Outcome("no_room", reason="paused", waited_s=elapsed(asked))
-            tell("paused")
-            stop.wait(min(1.0, left))
 
     def _minute(self, now: Reading) -> float | None:
         """Cores idle on average over the last minute, from what callers have seen. Only under the gate.
@@ -437,8 +498,10 @@ class Room:
         try:
             yield path
         finally:
-            path.unlink(missing_ok=True)
-            os.close(fd)
+            try:
+                path.unlink(missing_ok=True)
+            finally:
+                os.close(fd)  # Whoever looks next clears a place that nobody holds.
 
     def _ahead(self, mine: Path) -> Path | None:
         """The nearest living caller before this one. Dead ones are cleared. Only under the gate."""
@@ -458,97 +521,104 @@ class Room:
 
     def run(
         self,
-        argv: Sequence[str],
+        ask: Ask,
         *,
-        size: Size,
-        purpose: Purpose,
-        limit: float,
-        wait: float,
-        label: str = "",
-        cwd: Path,
-        env: Mapping[str, str],
-        cancelled: threading.Event | None = None,
+        stop: Stop | None = None,
         tell: Callable[[str], None] = lambda _reason: None,
+        begun: Callable[[], None] = lambda: None,
     ) -> Outcome:
+        """Wait for a place, then run. `begun` is called right after the one moment."""
+        outside()
+        work, argv = ask.work, ask.work.command.argv
         if not argv or not all(argv[:1]) or any("\0" in word for word in argv):
             raise HarnessError("room_command_invalid")
-        if not _LABEL.fullmatch(label):
+        if not _LABEL.fullmatch(ask.label):
             raise HarnessError("room_label_invalid")
-        if not (math.isfinite(limit) and limit > 0 and wait >= 0):
+        if not (math.isfinite(work.longest) and work.limit > 0 and ask.wait >= 0):
             raise HarnessError("room_time_invalid")
-        self._possible(size, cwd)
-        stop = cancelled or threading.Event()
-        if inside(self.services.place):
-            return directly(argv, limit, cwd, env, stop)
+        self._possible(ask)
+        stop, asked = stop or Stop(), time.monotonic()
+        held: list[Started] = []
+        try:
+            never = self._line(ask, stop, tell, held)
+        except Exception:
+            if not held:
+                raise
+            # The moment has passed. A place or a lock that could not be given back is cleared by the next caller.
+            never = None
+        if never is not None:
+            return never
+        waited = elapsed(asked)
+        if not held[0].refused:
+            try:
+                begun()
+            except Exception:
+                stop.set()  # Nobody is there any more to whom it matters.
+        return follow(self.services, self.runs, held[0], stop, waited=waited)
+
+    def _line(
+        self, ask: Ask, stop: Stop, tell: Callable[[str], None], held: list[Started]
+    ) -> Outcome | None:
+        """Wait in line until a service of ours is in `held`, or say why there is none."""
         # The first look is taken on joining the line, so the front need not start by measuring.
         # Without a manager this also refuses at once, before anybody waits.
-        before = self.read(cwd, self.services.runs())
-        job = {
-            "argv": list(argv),
-            "cwd": str(cwd),
-            "env": dict(env),
-            "umask": umask(),
-            "limit": limit,
-        }
-        asked = time.monotonic()
-        started: Started | None = None
-        reason = ""
-        with self._ticket(purpose) as ticket:
-            while started is None:
+        before = self.read(ask.folder, self.services.runs())
+        asked, late, self.unsettled = time.monotonic(), False, None
+        with self._ticket(ask.purpose) as ticket:
+            while True:
                 if stop.is_set():
-                    return Outcome("cancelled", waited_s=elapsed(asked))
+                    return nothing("cancelled", waited=elapsed(asked))
                 with self._gate():
                     ahead = self._ahead(ticket)
                     if ahead is None:
-                        reason, before, started = self._front(
-                            job, size, purpose, label, stop, before
-                        )
+                        reason, before = self._front(before, ask, stop, held)
                     else:
                         reason = "in_line"
-                if started is not None:
-                    break
+                if held:
+                    return None
                 if stop.is_set():
                     continue
-                left = asked + wait - time.monotonic()
-                if reason != "measuring" and left <= 0:
-                    return Outcome("no_room", reason=reason, waited_s=elapsed(asked))
+                left = asked + ask.wait - time.monotonic()
+                if left <= 0 and (reason != "measuring" or late):
+                    if self.unsettled is not None and reason == "settings_invalid":
+                        raise self.unsettled
+                    return nothing("no_room", reason, elapsed(asked))
+                # One look may still be finished when the patience has ended, but not one after another.
+                late = left <= 0
                 tell(reason)
                 if ahead is not None:
                     _until_gone(ahead, left, stop)
                 else:
                     stop.wait(WINDOW_S if reason == "measuring" else min(1.0, left))
-        return follow(self.services, self.runs, started, stop, waited=elapsed(asked))
 
     def _front(
-        self,
-        job: Mapping[str, Any],
-        size: Size,
-        purpose: Purpose,
-        label: str,
-        stop: threading.Event,
-        before: Reading,
-    ) -> tuple[str, Reading, Started | None]:
+        self, before: Reading, ask: Ask, stop: Stop, held: list[Started]
+    ) -> tuple[str, Reading]:
         """One decision of the first in line, under the gate: with what this machine says now, not when it began to wait."""
-        cwd, cpus = Path(job["cwd"]), self.cpus
-        self.settle()
-        self._possible(size, cwd)
+        cpus = self.cpus
+        try:
+            self.settle()
+        except HarnessError as error:
+            # Somebody may just be writing the file. It is a refusal when the patience ends.
+            self.unsettled = error
+            return "settings_invalid", before
+        self._possible(ask)
         with self._pause() as free:
             if not free:
-                return "paused", before, None
+                return "paused", before
             runs = self.services.runs()
-            now = self.read(cwd, runs)
+            now = self.read(ask.folder, runs)
             if self.cpus != cpus:
                 # The first look was at other processors.
-                return "measuring", now, None
+                return "measuring", now
             minute = self._minute(now) if self.limits.keep_idle else None
-            reason = obstacle(size, self.limits, runs, before, now, minute)
+            reason = obstacle(ask.size, self.limits, runs, before, now, minute)
             if now.at - before.at >= WINDOW_S:
                 before = now
-            if reason or stop.is_set():
-                return reason, before, None
-            sweep(self.services, self.runs, runs)
-            asked = (job, size, purpose, label, stop)
-            return "", before, begin(self.services, self.runs, *asked)
+            if not reason and not stop.is_set():
+                sweep(self.services, self.runs, runs)
+                held.append(begin(self.services, self.runs, ask, stop))
+            return reason, before
 
     def view(self) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""
@@ -568,7 +638,6 @@ class Room:
         known = {run.name for run in held}
         return {
             "ceiling": self.limits.size.shown(),
-            "configured": self.limits.configured,
             "only_on_cpus": self.limits.only_on,
             "against_sessions": against_sessions(USER_SLICE),
             "taken": {
@@ -605,7 +674,7 @@ class Room:
         }
 
 
-def _until_gone(path: Path, left: float, stop: threading.Event) -> None:
+def _until_gone(path: Path, left: float, stop: Stop) -> None:
     """Watch one caller, not the line. Whoever wakes decides again from the start."""
     until = time.monotonic() + left
     while time.monotonic() < until and not stop.wait(0.25):

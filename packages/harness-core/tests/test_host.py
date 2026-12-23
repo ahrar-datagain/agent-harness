@@ -26,7 +26,9 @@ def test_every_known_part_may_stand_beside_the_others(
     assert host.settings(config) == {}
     config.host_toml.write_text('[report]\nto = "~/project"\n')
     assert host.settings(config) == {"report": {"to": "~/project"}}
-    assert not room.ceiling(config).configured and machines.load(config) == {}
+    assert machines.load(config) == {}
+    with pytest.raises(HarnessError, match="room_not_set"):
+        room.ceiling(config)
 
 
 @pytest.mark.parametrize(
@@ -42,7 +44,7 @@ def test_every_known_part_may_stand_beside_the_others(
 def test_an_unknown_part_is_refused_by_every_reader(
     config: paths.HarnessPaths, text: str, reason: str
 ) -> None:
-    """It used to give the larger defaults without a word."""
+    """A part with a slip in its name would not hold, without a word."""
     config.host_toml.write_bytes(text.encode("latin-1"))
     for read in (room.ceiling, machines.load, room.Room):
         with pytest.raises(HarnessError) as error:

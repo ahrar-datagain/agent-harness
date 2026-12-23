@@ -14,7 +14,7 @@ from harness_core.errors import HarnessError
 from harness_core.run_service import Outcome
 from harness_core.trip import Machine
 
-_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 HERE: Final = "here"
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.
@@ -41,7 +41,7 @@ def load(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
         raise HarnessError("machine_settings_invalid", detail={"key": "machines"})
     machines = cast(dict[str, Any], found)
     for name, row in machines.items():
-        if not _NAME.fullmatch(name) or name == HERE or not isinstance(row, dict):
+        if not NAME.fullmatch(name) or name == HERE or not isinstance(row, dict):
             raise HarnessError("machine_settings_invalid", detail={"key": "name"})
         values = cast(dict[str, Any], row)
         wrong = values.keys() ^ {*_TEXTS, "checkouts"}

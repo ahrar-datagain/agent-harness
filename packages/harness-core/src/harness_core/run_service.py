@@ -1,11 +1,14 @@
 """What holds a run and what ends it: one transient systemd service of the user per run.
 
 Everything a run starts is inside its service, also a process that opens a session of its own. The service
-ends when its supervisor ends, and the supervisor lives only as long as its caller gives signs of life. The
-service manager is the only record of the runs. Nothing here keeps a list that could disagree with it.
+ends when its supervisor ends, and the supervisor lives only as long as its caller gives signs of life.
 
-A run counts until nothing of it is alive. An exited supervisor or a released lock is no proof of that.
-Containers, browsers and services that something else manages are outside of it.
+There is one moment of no return: the last byte of the job. Before it, that a command has not begun is a fact. After it
+only the supervisor knows, and where it says nothing the run is lost. Whether everything has ended, and whether the
+folder is gone, are two facts of their own. Each is true only when somebody saw it.
+
+A run counts until nothing of it is alive. An exited supervisor, a released lock or a manager that lists nothing is no
+proof of that. Containers, browsers and services that something else manages are outside of it.
 """
 
 import errno
@@ -16,21 +19,22 @@ import math
 import os
 import re
 import secrets
+import select
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
-from harness_core import fs
+from harness_core import _directories, fs
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
-from harness_core.skills import tree
 
+type Purpose = Literal["release", "hand-in", "check"]
 type Ending = Literal[
     "finished",
     "no_room",
@@ -48,8 +52,14 @@ SILENCE_S: Final = 30
 START_S: Final = 20.0
 STOP_S: Final = 10
 _UNIT: Final = re.compile(r"harness-run-([0-9a-f]{8})-([0-9a-f]{16})\.service")
-_MOVING: Final = threading.Lock()
-_RECORD: Final = ("outcome", "exit_code", "reason", "ran_s")
+_CGROUPS: Final = "/sys/fs/cgroup"
+_RECORD: Final = (
+    "outcome",
+    "exit_code",
+    "reason",
+    "ran_s",
+    "looked",
+)  # And whether more follows: "over".
 _NAME: Final = re.compile(r"[0-9a-f]{16}")
 _LIVE: Final = frozenset(
     ("active", "activating", "deactivating", "reloading", "refreshing", "maintenance")
@@ -102,26 +112,116 @@ class Run:
 
 
 @dataclass(frozen=True)
+class Step:
+    name: str
+    argv: Sequence[str]
+    cwd: Path
+    env: Mapping[str, str]
+
+    def row(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "argv": [*self.argv],
+            "cwd": str(self.cwd),
+            "env": dict(self.env),
+        }
+
+
+@dataclass(frozen=True)
+class Work:
+    """What one service does: steps that have to succeed first, the command, and a look at what it left."""
+
+    command: Step
+    limit: float
+    before: tuple[Step, ...] = ()
+    before_s: float = 0.0
+    after: tuple[Step, ...] = ()
+    after_s: float = 0.0
+
+    @property
+    def longest(self) -> float:
+        return self.before_s + self.limit + self.after_s
+
+    def job(self) -> bytes:
+        """In one line, without its end."""
+        row = {
+            "umask": umask(),
+            "before": [step.row() for step in self.before],
+            "before_s": self.before_s,
+            "command": self.command.row(),
+            "limit": self.limit,
+            "after": [step.row() for step in self.after],
+            "after_s": self.after_s,
+        }
+        return json.dumps(row).encode()
+
+
+@dataclass(frozen=True)
+class Ask:
+    """What somebody wants room for. The free disk is looked at in `folder`."""
+
+    work: Work
+    folder: Path
+    size: Size
+    purpose: Purpose = "check"
+    wait: float = 3600.0
+    label: str = ""
+
+
+@dataclass(frozen=True)
 class Outcome:
+    """How the command ended. Beside it, each true only if somebody saw it: nothing of it is alive (`ended`), its folder
+    is gone (`removed`), and what it left was looked at to the end (`looked`)."""
+
     outcome: Ending
     exit_code: int | None = None
     reason: str = ""
     waited_s: float = 0.0
     ran_s: float = 0.0
     run: str = ""
-    ended: bool = True
+    ended: bool = False
+    removed: bool = False
+    looked: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def nothing(ending: Ending, reason: str = "", waited: float = 0.0) -> Outcome:
+    """Nothing was ever made, so nothing can be left."""
+    return Outcome(ending, reason=reason, waited_s=waited, ended=True, removed=True)
+
+
+class Stop:
+    """A wish to stop, and a turn for what has to happen before it or not at all."""
+
+    def __init__(self) -> None:
+        self._event, self._turn = threading.Event(), threading.Lock()
+
+    def set(self) -> None:
+        with self._turn:
+            self._event.set()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._event.wait(timeout)
+
+    def before(self, act: Callable[[], object]) -> bool:
+        """Do this if nobody wants to stop. Nobody can come in between, so it must never block."""
+        with self._turn:
+            if self._event.is_set():
+                return False
+            act()
+            return True
 
 
 class Services(Protocol):
     @property
     def place(self) -> str: ...
     def runs(self) -> list[Run]: ...
-    def start(
-        self, unit: str, size: Size, purpose: str, label: str, limit: float
-    ) -> subprocess.Popen[bytes]: ...
+    def start(self, unit: str, ask: Ask, folder: Path) -> subprocess.Popen[bytes]: ...
     def stop(self, unit: str) -> None: ...
     def forget(self, units: Sequence[str]) -> None: ...
 
@@ -181,23 +281,21 @@ class UserServices:
         )
         return [run for block in blocks if block and (run := _run(block, now))]
 
-    def start(
-        self, unit: str, size: Size, purpose: str, label: str, limit: float
-    ) -> subprocess.Popen[bytes]:
+    def start(self, unit: str, ask: Ask, folder: Path) -> subprocess.Popen[bytes]:
+        """`folder` is the run's own. There it finds nothing and leaves its record."""
+        size = ask.size
         note = {
             "v": 1,
             "cores": size.cores,
             "memory": size.memory,
             "disk": size.disk,
-            "for": purpose,
-            "label": label,
+            "for": ask.purpose,
+            "label": ask.label,
         }
         settings: dict[str, object] = {
             # AllowedCPUs= is accepted and does nothing: a user's manager has no say over that controller.
             "CPUAffinity": ",".join(map(str, sorted(self.cpus))),
             "KillMode": "control-group",
-            # A run inside this one makes a group of its own in there.
-            "Delegate": "yes",
             "OOMPolicy": "kill",
             "MemoryMax": size.memory,
             "MemorySwapMax": 0,
@@ -208,7 +306,7 @@ class UserServices:
             "WatchdogSec": SILENCE_S,
             "WatchdogSignal": "SIGKILL",
             # The supervisor keeps the limit. This is the last stop behind it.
-            "RuntimeMaxSec": math.ceil(limit) + SILENCE_S,
+            "RuntimeMaxSec": math.ceil(ask.work.longest) + SILENCE_S + 3 * STOP_S,
             # The caller gives up first, and says why. This one is for a caller that is gone.
             "TimeoutStartSec": math.ceil(START_S) + STOP_S,
             "TimeoutStopSec": STOP_S,
@@ -228,10 +326,15 @@ class UserServices:
             sys.executable,
             "-I",
             str(Path(__file__).with_name("_room_worker.py")),
+            str(folder),
         ]
         try:
             return subprocess.Popen(
-                command, env=self.env, stdin=subprocess.PIPE, start_new_session=True
+                command,
+                env=self.env,
+                stdin=subprocess.PIPE,
+                bufsize=0,
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise HarnessError(
@@ -256,7 +359,7 @@ def _populated(group: str) -> bool:
     if not group:
         return False
     try:
-        events = Path("/sys/fs/cgroup" + group, "cgroup.events").read_text()
+        events = Path(_CGROUPS + group, "cgroup.events").read_text()
     except FileNotFoundError:
         return False
     except OSError as error:
@@ -294,96 +397,94 @@ def _run(row: Mapping[str, str], now: float) -> Run | None:
 
 
 class _Life(threading.Thread):
-    """Give the supervisor its job, then a sign of life every few seconds until told to stop."""
+    """A sign of life every few seconds, from the last byte of the job until told to stop. It alone closes the pipe."""
 
-    def __init__(self, pipe: Any, job: bytes, every: float) -> None:
+    def __init__(self, pipe: Any, every: float) -> None:
         super().__init__(daemon=True)
-        self.pipe, self.job, self.every = pipe, job, every
-        self.over = threading.Event()
+        self.pipe, self.every = pipe, every
+        self.go, self.over = threading.Event(), threading.Event()
 
     def run(self) -> None:
-        try:
-            self.pipe.write(self.job + b"\n")
-            self.pipe.flush()
-            while not self.over.wait(self.every):
-                self.pipe.write(b".")
-                self.pipe.flush()  # harness: allow-loop-io one byte every few seconds, the beat itself
-        except OSError, ValueError:
-            pass  # The service is gone. The caller learns that from its process.
-        try:
+        self.go.wait()
+        while not self.over.wait(self.every):
+            try:
+                os.write(self.pipe.fileno(), b".")
+            except BlockingIOError:
+                continue  # It is full of signs that nobody has read yet.
+            except OSError:
+                break  # The service is gone. The caller learns that from its process.
+        with suppress(OSError):
             self.pipe.close()
-        except OSError:
-            pass
-
-    def end(self) -> None:
-        self.over.set()
 
 
-@dataclass(frozen=True)
+@dataclass
 class Started:
     unit: str
     name: str
     info: os.stat_result
     fd: int
     process: subprocess.Popen[bytes]
-    life: _Life | None
+    life: _Life
     refused: str
     until: float
 
     def let_go(self) -> None:
-        """Say no more, or never have said anything. The supervisor then ends, and with it all of the run."""
-        if self.life is not None:
-            self.life.end()
-        elif self.process.stdin is not None:
-            self.process.stdin.close()
+        """Say no more. The supervisor then ends, and with it all of the run."""
+        self.life.over.set()
+        self.life.go.set()
 
 
-def begin(
-    services: Services,
-    runs: Path,
-    job: Mapping[str, Any],
-    size: Size,
-    purpose: str,
-    label: str,
-    stop: threading.Event,
-) -> Started:
-    """Create the run's folder and service, then hand the job over. Only from then on can the command have begun.
+def begin(services: Services, runs: Path, ask: Ask, stop: Stop) -> Started:
+    """Create the run's folder and service, then hand the job over. Its last byte is the moment of no return.
 
-    The service starts without a job. It gets one when the manager lists it as active, so whoever asks next counts it
-    already. A caller that dies or is cancelled before that leaves a service with nothing to run.
+    The service starts without a job. The last byte is written when the manager lists the service as active, so whoever
+    asks next counts it already. Until then every failure, and every wish to stop, leaves a service with nothing to run.
     """
     name = secrets.token_hex(8)
     unit = f"harness-run-{services.place}-{name}.service"
     folder = runs / name
     folder.mkdir(mode=0o700)
-    fd = os.open(folder, tree.DIR | os.O_CLOEXEC)
-    process = life = None
+    fd = os.open(folder, _directories.DIR | os.O_CLOEXEC)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        info = os.fstat(fd)
-        body = json.dumps({**job, "result": str(folder / "result.json")}).encode()
-        process = services.start(unit, size, purpose, label, job["limit"])
-        refused = _refused(services, unit, process, stop)
-        if not refused:
-            life = _Life(process.stdin, body, BEAT_S)
-            life.start()
+        info, body = os.fstat(fd), ask.work.job()
+        process = services.start(unit, ask, folder)
     except BaseException:
-        if process is not None and process.stdin is not None:
-            process.stdin.close()
         os.close(fd)
         raise
+    assert process.stdin is not None
+    pipe = process.stdin.fileno()
+    os.set_blocking(pipe, False)
+    life = _Life(process.stdin, BEAT_S)
+    life.start()
     # The manager's own last stop, and the time it gives a run to end.
-    until = time.monotonic() + job["limit"] + SILENCE_S + 2 * STOP_S
-    return Started(unit, name, info, fd, process, life, refused, until)
+    until = time.monotonic() + ask.work.longest + 2 * SILENCE_S + 5 * STOP_S
+    started = Started(unit, name, info, fd, process, life, "", until)
+    try:
+        started.refused = (
+            _listed(services, unit, process, stop)
+            or _send(pipe, body, stop)
+            or ("" if stop.before(lambda: os.write(pipe, b"\n")) else "cancelled")
+        )
+    except OSError as error:
+        # The last byte is not written, so nothing can have begun.
+        started.refused = type(error).__name__
+    except BaseException:
+        started.let_go()
+        os.close(fd)
+        raise
+    if not started.refused:
+        life.go.set()
+    return started
 
 
-def _refused(
+def _listed(
     services: Services,
     unit: str,
     process: subprocess.Popen[bytes],
-    stop: threading.Event,
+    stop: Stop,
 ) -> str:
-    """Wait until the manager lists the service as active. Otherwise the reason why it gets no job."""
+    """Wait until the manager lists the service as active. Otherwise the reason why not."""
     until = time.monotonic() + START_S
     while process.poll() is None:
         if stop.is_set():
@@ -392,73 +493,87 @@ def _refused(
             return "no_start_in_time"
         try:
             run = find(services, unit)
-            if run is not None and run.state == "active":
-                # The last look before the job is handed over.
-                return "cancelled" if stop.is_set() else ""
         except HarnessError:
-            pass  # One look without an answer is no reason to give up.
+            run = None  # One look without an answer is no reason to give up.
+        if run is not None and run.state == "active":
+            return ""
         time.sleep(0.02)
     return "service_refused"
 
 
+def _send(pipe: int, body: bytes, stop: Stop) -> str:
+    """The job without its last byte, in pieces that never block."""
+    until, rest = time.monotonic() + START_S, memoryview(body)
+    while rest:
+        if stop.is_set():
+            return "cancelled"
+        if time.monotonic() > until:
+            return "no_start_in_time"
+        if select.select([], [pipe], [], 0.2)[1]:
+            rest = rest[os.write(pipe, rest[: select.PIPE_BUF]) :]
+    return ""
+
+
 def follow(
-    services: Services,
-    runs: Path,
-    run: Started,
-    stop: threading.Event,
-    *,
-    waited: float = 0.0,
+    services: Services, runs: Path, run: Started, stop: Stop, *, waited: float = 0.0
 ) -> Outcome:
-    """Wait for the end, then ask the manager what is left before anything is said or removed."""
+    """Wait for the end, then say what is known. No error leaves this: it is told beside what is known."""
+    trouble, mine, ended, removed = "", None, False, False
     try:
-        if run.refused:
-            run.let_go()
-            run.process.kill()
-        until, over = run.until, False
-        while True:
-            try:
-                run.process.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                if stop.is_set():
-                    run.let_go()
-                if not over and (stop.is_set() or _record(run.fd) is not None):
-                    over, until = True, min(until, time.monotonic() + 2 * STOP_S)
-                if time.monotonic() > until:
-                    # systemd-run only tells us of the end. It hangs, and the manager itself is asked below.
-                    finish_group(run.process)
-                    break
-        run.let_go()
-        mine, ended = _left(services, run.unit)
-        result = _outcome(_record(run.fd), mine, run, stop.is_set())
-        outcome = Outcome(**result, waited_s=waited, run=run.name, ended=ended)
-        if ended:
-            try:
-                with fs.SafeDir.open(runs, root=runs) as area:
-                    area.remove_tree(run.name, run.info)
-            except HarnessError, OSError:
-                pass  # The result stands. `harness machines` lists what is left.
-        return outcome
+        _wait(run, stop)
+        mine, ended = _left(services, run)
+    except Exception as error:
+        trouble = type(error).__name__
     finally:
         run.let_go()
+    said = _outcome(_record(run.fd), mine, run, stop.is_set(), trouble)
+    if ended or run.refused:
+        # A service that comes late finds no folder then, and ends.
+        with suppress(HarnessError, OSError):
+            with fs.SafeDir.open(runs, root=runs) as area:
+                area.remove_tree(run.name, run.info)
+            removed = True
+    with suppress(OSError):
         os.close(run.fd)
+    return replace(said, waited_s=waited, run=run.name, ended=ended, removed=removed)
 
 
-def _left(services: Services, unit: str) -> tuple[Run | None, bool]:
+def _wait(run: Started, stop: Stop) -> None:
+    """Until systemd-run is over, which only tells us of the end. If it hangs, the record and the manager still do."""
+    if run.refused:
+        run.let_go()
+        run.process.kill()
+    until, over = run.until, False
+    while True:
+        try:
+            run.process.wait(timeout=0.2)
+            return
+        except subprocess.TimeoutExpired:
+            if stop.is_set():
+                run.let_go()
+            said = _record(run.fd)
+            if not over and (stop.is_set() or (said is not None and said["over"])):
+                over, until = True, min(until, time.monotonic() + 2 * STOP_S)
+            if time.monotonic() > until:
+                finish_group(run.process)
+                return
+
+
+def _left(services: Services, run: Started) -> tuple[Run | None, bool]:
     """The manager's last word on a run, and whether nothing of it is alive. No answer is never a yes."""
     mine = None
     try:
-        mine = find(services, unit)
+        mine = find(services, run.unit)
         if mine is not None and mine.alive:
             # systemd-run went away before the run did.
-            services.stop(unit)
-            mine = find(services, unit)
-        if mine is None or mine.alive:
-            return mine, mine is None
-        services.forget([unit])
+            services.stop(run.unit)
+            mine = find(services, run.unit) or replace(mine, alive=False)
+        if mine is not None and not mine.alive:
+            services.forget([run.unit])
     except HarnessError:
-        pass
-    return mine, mine is not None and not mine.alive
+        return mine, False
+    # Not listed any more is over. Not listed yet is not.
+    return mine, not mine.alive if mine is not None else not run.refused
 
 
 def find(services: Services, unit: str) -> Run | None:
@@ -501,31 +616,35 @@ def _outcome(
     record: Mapping[str, Any] | None,
     mine: Run | None,
     run: Started,
-    cancelled: bool,
-) -> dict[str, Any]:
-    """What is proven. Only a job that was never handed over is known not to have begun, and only the supervisor's
-    own record says how one ended. What the manager does not show proves nothing."""
+    stopped: bool,
+    trouble: str,
+) -> Outcome:
+    """What is proven. That a command has not begun is known if the last byte was not written, or if the supervisor says
+    so. How one ended is known from the supervisor, and from two words of the manager, which end the supervisor too."""
+    if run.refused == "cancelled":
+        return Outcome("cancelled")
     if run.refused:
-        if cancelled:
-            return {"outcome": "cancelled"}
-        return {"outcome": "not_started", "reason": run.refused}
-    if record is not None and record["outcome"] == "cancelled" and not cancelled:
-        return {"outcome": "lost", "reason": "caller_gave_up"}
+        return Outcome("not_started", reason=run.refused)
     if record is not None:
-        return dict(record)
+        said = Outcome(**{key: record[key] for key in _RECORD})
+        if said.outcome != "cancelled" or stopped:
+            return said
+        early = said.reason == "before_the_command"
+        return Outcome("not_started" if early else "lost", reason="caller_gave_up")
     result = mine.result if mine is not None else ""
     if result == "oom-kill":
-        return {"outcome": "out_of_memory"}
+        return Outcome("out_of_memory")
     if result == "timeout":
-        return {"outcome": "timed_out", "reason": "last_stop"}
-    if cancelled:
-        return {"outcome": "cancelled"}
+        return Outcome("timed_out", reason="last_stop")
+    if stopped:
+        return Outcome("cancelled")
     # The manager calls it a success when the supervisor ended by itself. That says nothing of the command.
-    reason = "no_result" if result in ("", "success") else result
-    return {"outcome": "lost", "reason": reason}
+    why = "no_result" if result in ("", "success") else result
+    return Outcome("lost", reason=trouble or why)
 
 
 def _record(fd: int) -> dict[str, Any] | None:
+    """What the supervisor wrote. It takes the space for it at the start, so an empty one is no record."""
     try:
         with open(
             os.open(
@@ -534,7 +653,7 @@ def _record(fd: int) -> dict[str, Any] | None:
             encoding="utf-8",
         ) as stream:
             row = json.load(stream)
-            return {key: row[key] for key in _RECORD}
+            return {key: row[key] for key in (*_RECORD, "over")}
     except OSError, ValueError, KeyError, TypeError:
         return None
 
@@ -569,92 +688,19 @@ def umask() -> int:
     return 0o077
 
 
-def _own_group() -> str:
-    return Path("/proc/self/cgroup").read_text().strip().rsplit("::", 1)[-1]
+def outside() -> None:
+    """Refuse a run inside a run. The outer one holds a place, and everything in it, already.
 
-
-def inside(place: str) -> bool:
-    """Whether this process already belongs to a run of this room. A second place would wait for the first."""
-    return any(match[1] == place for match in _UNIT.finditer(_own_group()))
-
-
-def directly(
-    argv: Sequence[str],
-    limit: float,
-    cwd: Path,
-    env: Mapping[str, str],
-    stop: threading.Event,
-) -> Outcome:
-    """A command of a run that starts through this program again.
-
-    It gets a control group of its own inside that of the outer run. So the limits of the outer one hold for it, and
-    at its end everything it started is ended, also what opened a session of its own.
+    The name of the service tells, whatever home a command has been given. Where it cannot be told, nothing starts.
     """
-    start = time.monotonic()
-    here = Path("/sys/fs/cgroup" + _own_group())
-    group = here / f"inner-{secrets.token_hex(8)}"
     try:
-        group.mkdir()
-        (group / "cgroup.kill").stat()
-        _move(here)
-        with _MOVING:
-            # A process is born in the group of its parent. So this one goes there for that moment.
-            _move(group)
-            try:
-                child = subprocess.Popen(
-                    argv,
-                    cwd=cwd,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-            except OSError as error:
-                child = type(error).__name__
-            finally:
-                _move(here)
+        text = Path("/proc/self/cgroup").read_text()
     except OSError:
-        _emptied(group)
-        way = "call_the_command_without_the_inner_harness_run"
-        raise HarnessError("room_no_inner_run", detail={"instead": way}) from None
-    if isinstance(child, str):
-        _emptied(group)
-        return Outcome("not_started", reason=child)
-    ending: Ending = "finished"
-    ended = False
-    try:
-        while True:
-            try:
-                child.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                if stop.is_set() or time.monotonic() - start >= limit:
-                    ending = "cancelled" if stop.is_set() else "timed_out"
-                    break
-    finally:
-        ended = _emptied(group)
-        finish_group(child)
-    return Outcome(
-        ending,
-        child.returncode if ending == "finished" else None,
-        reason="inside_a_run",
-        ran_s=elapsed(start),
-        ended=ended,
-    )
-
-
-def _move(group: Path) -> None:
-    (group / "cgroup.procs").write_text("0")
-
-
-def _emptied(group: Path) -> bool:
-    """End everything in the group. Only an empty one is over."""
-    until = time.monotonic() + STOP_S
-    with suppress(OSError):
-        (group / "cgroup.kill").write_text("1")
-    while _populated(str(group).removeprefix("/sys/fs/cgroup")):
-        if time.monotonic() > until:
-            return False
-        time.sleep(0.01)
-    with suppress(OSError):
-        group.rmdir()
-    return True
+        text = ""
+    rows = [line[3:] for line in text.splitlines() if line.startswith("0::")]
+    group = rows[0] if rows else ""
+    if _UNIT.search(group):
+        way = {"instead": "call_the_command_itself"}
+        raise HarnessError("room_run_inside_a_run", detail=way)
+    if group in ("", "/") or "/.." in group:
+        raise HarnessError("room_group_unknown")

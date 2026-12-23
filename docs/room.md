@@ -5,6 +5,7 @@ share a machine need not ask each other for a turn. `harness machines` shows
 who has room, who waits and what is idle.
 
 ```sh
+harness machines --set-up      # once on each machine, see "What a machine gives"
 harness run --cores 4 --memory 6 --disk 2 --limit 20m --for hand-in -- uv run pytest -q
 harness machines
 ```
@@ -27,10 +28,12 @@ one it refuses with `room_no_manager` and starts nothing.
 
 The command gets your folder, environment, file mode mask and the processors you
 are kept to, for example by `taskset`. It gets no input.
-Its output goes where yours goes. A command that calls `harness run` again
-keeps the room it has, under its own time limit. When that inner run is over,
-everything it started is ended, as with any other run. Only if the inner
-`harness run` itself is killed does the outer run end what is left of it.
+Its output goes where yours goes.
+
+**`harness run` inside a run is refused.** The outer run already holds the place
+and everything the command starts, so call the inner command itself. The name of
+the service gives it away, whatever `HOME` the command has been given. Where the
+service cannot be told, as in some containers, nothing starts.
 
 ## How it ends
 
@@ -42,7 +45,7 @@ everything it started is ended, as with any other run. Only if the inner
 | 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C. | No result. |
 | 137 | `out_of_memory` | Ended because it needed more than `--memory`. | Fails, or runs again with more memory. |
 | 70 | `lost` | It may have run in part and there is no result. | **No result, neither passed nor failed.** Start it again. |
-| 70 | `not_started` | The command never began: it was never handed over, or could not be started. | No result. Correct what `reason` names. |
+| 70 | `not_started` | It is certain that the command never began. | No result. Correct what `reason` names. |
 | 70 | `incomplete` | Only with `--tests`: the run proves nothing, whatever pytest returned. | Never passes. Look at the named tests or files. |
 | 70 | `refused` | The request or the settings are wrong, or no manager answers. | No result. Correct the request. |
 
@@ -50,32 +53,54 @@ everything it started is ended, as with any other run. Only if the inner
 words which of the four it was. A command can return any of these numbers too,
 so a gate reads `outcome` in `--report`. Nothing is repeated on its own.
 
+The report keeps three more facts apart from how the command ended. Each is
+true only if somebody saw it.
+
+| In the report | True means |
+| --- | --- |
+| `ended` | Nothing that the run started is alive. |
+| `removed` | Its folder is gone. |
+| `looked` | With `--on`: what the command left was compared with the commit, to the end. |
+
 ## What a machine gives
 
-The limit belongs to the machine. No caller can raise it. Without settings,
-all runs together get a quarter of the cores, memory and free disk space.
-Change that in `host.toml` in the user's harness config folder
-(`~/.config/agent-harness` unless you moved it):
+The limit belongs to the machine, and no caller can raise it. **Until a machine
+has said what runs may take, nothing runs there.** `harness machines` then shows
+the lines for `host.toml` in the user's harness config folder
+(`~/.config/agent-harness` unless you moved it), filled in with a quarter of that
+machine. `harness machines --set-up` adds them.
 
 ```toml
 [room]
 cores = 12
 memory_gb = 48
 disk_gb = 100
-max_load = 28              # optional: no start that would go beyond this load; not less than `cores`
-keep_idle_cores = 4        # optional: leave this many cores idle, on average over the last minute
-max_disk_wait = 10         # optional: no start while somebody waits for the disk in more than 10 % of the last minute
-keep_free_memory_gb = 26   # optional: always leave this much to others
-keep_free_disk_gb = 50     # optional
-only_on_cpus = "20-31"     # optional: runs stay on these processors, at least as many as `cores`
-pause_file = "~/check-room/pause"   # optional, this is the default
+max_load = 28              # no start that would go beyond this load; at least `cores` and a half
+keep_idle_cores = 4        # leave this many cores idle, on average over the last minute
+max_disk_wait = 10         # no start while somebody waits for the disk in more than 10 % of the last minute
+keep_free_memory_gb = 26   # always leave this much to others
+keep_free_disk_gb = 50
+only_on_cpus = "20-31"     # runs stay on these processors, at least as many as `cores`
+pause_file = "~/check-room/pause"
+end = true                 # the last line. Without it the file was cut off
 ```
+
+**All of them have to be there.** For a limit that you do not want, write `"off"`.
+So a line that is missing, or has a slip in its name, stops every start. It never
+means a wider limit.
+
+**Change the file in one step.** Write a new one beside it, then give it the name:
+`cp host.toml new.toml`, edit `new.toml`, `mv new.toml host.toml`. If you save it
+in place, somebody may read half of it. That half is refused, and whoever waits
+at that moment goes on waiting.
 
 A start needs all of this at the same moment: nobody ahead in line, no pause,
 enough of the machine's limit left, and enough memory, disk and idle cores
-right now. A run counts with its full size from its start to the end of its
-last process. That errs on the full side. A run that needs many cores waits
-at the front of its line until enough others are through.
+right now. Some of a core is always busy, so whoever asks for all cores may start
+when all but half a core are idle. A run counts with its full size from its start to the end
+of its last process. That errs on the full side. A run that needs many cores
+waits at the front of its line until enough others are through. `--wait` holds
+for all of that together.
 
 **Processors.** A run stays on the processors its caller is kept to, and with
 `only_on_cpus` on those that are in both. Idle cores are counted on the same
@@ -100,7 +125,7 @@ A wrong setting stops every start with `room_settings_invalid`. That includes
 settings that are possible one by one and never together, such as `memory_gb`
 plus `keep_free_memory_gb` beyond what the machine has: a run of the full size
 would wait for ever. The file may hold only parts that the harness knows, so a
-misspelled `[rooom]` stops every start too. It does not mean the defaults.
+misspelled `[rooom]` stops every start too.
 
 ## Let another project go first
 
@@ -128,34 +153,40 @@ The command runs at the top of the checkout, on exactly the commit you name with
 not travel. What the command prints comes back, all of it on standard output.
 Files that it writes there do not.
 
-1. The other machine gets this harness and asks whether its own pause is free.
-   While another project holds it, nothing else goes there. That waiting counts.
-2. The content of the commit goes there: folders and files, no history, no
-   author. Every file is compared with the commit as raw bytes, with its
-   executable bit and link target. A difference is named with its side, and
-   nothing runs.
-3. With a `uv.lock`, the environment is built outside the source. A stale lock
-   file is refused.
-4. The command takes its place in **that** machine's room, by that machine's
-   `[room]`. It gets a new, empty home and a short, fixed environment.
+1. The part of this harness that the other machine needs goes there: some 15
+   files, by name, as they are committed or released. If you have changed one of
+   them, the trip is refused.
+2. The command takes its place in **that** machine's room, by that machine's
+   `[room]`. Until it has one, nothing else goes there.
+3. The content of the commit goes there: folders and files, no history, no
+   author. The place is held while it travels.
+4. All that follows is one run there, with its limits and its end: unpack, build
+   the environment, compare, the command, compare again. What a step leaves
+   running is ended before the next one. Everything before the command has ten
+   minutes together, and what comes after it two. `--limit` is for the command.
+   - With a `uv.lock`, the environment is built outside the source. A stale lock
+     file is refused.
+   - Every file is compared with the commit as raw bytes, with its executable bit
+     and link target. A difference is named with its side, and the command does
+     not run. New files are named and allowed, because a build may make some.
+   - The command gets a new, empty home and a short, fixed environment.
 5. The folder there is removed, and with it one for temporary files in `/tmp`,
    where paths stay short enough for sockets. Only downloaded packages stay, up
    to 3 GB.
 
 **`--tests`** is for a pytest run that has to prove something. It is believed only
-if every test found has exactly one result and the command left the content as it
-was. Otherwise the outcome is `incomplete`. `--report` has the counts, the names
-that did not pass, and a digest of all names and results.
+if every test found has a name of its own and exactly one result, and the command
+left the content as it was. Otherwise the outcome is `incomplete`. A test that
+failed makes it exit 1, also when the command itself returned 0. `--report` has
+the counts, the names that did not pass, and a digest of all names and results.
 
 A run spread over several processes by `pytest-xdist` always ends as
 `incomplete`: its main process sees the results, but not which tests were found.
 Add `-n 0` at the end of the command, which also undoes an `-n` in the project's
 settings. For more speed, start several runs, each with its own test files.
 
-**When the connection drops, the run ends.** Its answer is `lost`, or
-`not_started` if the command cannot have run yet. `lost` is neither passed nor
-failed: ask again. Nothing is repeated on its own. `harness machines` shows how
-the trips of the last 30 days ended.
+**When the connection drops, the run ends.** Nothing is repeated on its own.
+`harness machines` shows how the trips of the last 30 days ended.
 
 ### What cannot travel
 
@@ -192,10 +223,31 @@ Each run is one transient service of your user service manager. Everything it
 starts is inside, also a process that opens a session of its own. All of it is
 ended when the command ends, at a limit, or when `harness run` ends. A
 caller that is stopped or hangs for 30 seconds loses its run, because it no
-longer says that it is there. The service starts empty and gets its command only
-when the manager lists it, so a caller that dies before leaves nothing that could
-still begin. The service manager is the only record of runs,
-so there is no list to repair after a crash.
+longer says that it is there. The service manager is the only record of runs,
+so there is no list to repair after a crash. If that manager itself ends or
+crashes, systemd ends every run with it, and the answer is `lost`.
+
+### One moment decides
+
+The service starts empty and gets its command only when the manager lists it.
+**The last byte of that command is the moment of no return.** For another machine
+it is the end of the content. Before it, "not started" is a fact. After it, only
+an answer says how it ended. Without one it is `lost`. `lost` is neither passed
+nor failed: ask again.
+
+| When | You cancel | The caller is killed, or the line breaks | Something fails |
+| --- | --- | --- | --- |
+| It waits for a place | `cancelled` | Nothing began. It leaves the line. With `--on`: `not_started` | `no_room` when the patience ends |
+| The service starts, the content travels | `cancelled` | Nothing began, the service ends. With `--on`: `not_started` | `not_started` |
+| **The last byte** | It is not sent. Once it is, the row below holds | `lost` if nobody knows whether it arrived | `not_started` if it could not be written |
+| Build and compare there | `cancelled` | `lost` | `not_started`, with the step |
+| The command runs | `cancelled` | All of it ends. With `--on`: `lost` | as recorded there, else `lost` |
+| A look at what it left | as the command ended, `looked` is false | With `--on`: `lost` | as the command ended, `looked` is false |
+| The answer has arrived | as it says | as it says, `removed` is false | as it says, `removed` is false |
+
+If this machine sleeps, a run on it goes on when it wakes, and the time between
+does not count. With `--on`, the other machine hears nothing in the meantime. After
+30 seconds it ends the run, and the answer is `lost`.
 
 Know these limits:
 
@@ -223,8 +275,12 @@ Know these limits:
 | `room_too_few_processors` | You are kept to fewer processors than you ask for. Ask for fewer cores, or start it without `taskset`. With `processors=0`, `only_on_cpus` and your own processors exclude each other. |
 | `room_disk_never_enough` | The whole file system is smaller than what you ask for plus `keep_free_disk_gb`. Start it in a folder on a larger one. |
 | `room_no_such_folder` | The folder to start in is gone. |
-| `room_no_inner_run` | A run inside a run could not get a group of its own. Call the command itself there, without `harness run`. The outer run holds it. |
-| `room_settings_invalid` | Correct the named setting in `host.toml`. With `reason=never_met`, `with` names the other setting it cannot go together with. |
+| `room_not_set` | This machine has not said what runs may take. `harness machines --set-up`, or add the lines it shows. On another machine, do it there. |
+| `room_set_already` | `host.toml` has a `[room]`. Change it there. |
+| `room_run_inside_a_run` | Call the command itself. The run around it holds its place already. |
+| `room_group_unknown` | It cannot be told whether this is a run already, as in some containers. Start it outside. |
+| `trip_code_changed` | You have changed a file of the harness that would go there. Commit it, or use an installed release. |
+| `room_settings_invalid` | Correct the named setting in `host.toml`. `missing`: write it, or `"off"`. With `reason=never_met`, `with` names the other setting it cannot go together with. |
 | `host_settings_invalid` | `host.toml` has a part that nobody knows (`known` lists them), or is not TOML. |
 | `room_pause_unreadable` | Correct the pause file or its folder. |
 | `room_run_unreadable` | A run was started by another version of the harness. Wait for it to end. |

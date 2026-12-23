@@ -5,7 +5,7 @@ import os
 import signal
 import subprocess
 import sys
-import threading
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,22 @@ import harness_cli
 from harness_cli import room as cli
 from harness_core import paths, room
 from harness_core.errors import HarnessError
-from harness_core.run_service import GIB, Outcome, Size, UserServices
+from harness_core.run_service import GIB, Ask, Outcome, Size, Stop, UserServices
+
+ROOM = "\n".join(
+    [
+        "[room]",
+        *("cores = 1", "memory_gb = 1", "disk_gb = 1"),
+        *(f'{name} = "off"' for name in room.SETTINGS[3:-2]),
+        *('pause_file = "~/check-room/pause"', "end = true", ""),
+    ]
+)
+over = partial(Outcome, ended=True)
+# A machine that is always idle. Otherwise a test would wait until this one has an idle core.
+QUIET = (
+    "import time; room.read_machine=lambda _folder,runs,**_: room.Reading(time.monotonic(),"
+    "time.monotonic()*9,9,99<<30,0.0,99<<30,{run.unit:0 for run in runs})"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -25,9 +40,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(room, "outside", lambda: None)
     folder = tmp_path / ".config/agent-harness"
     folder.mkdir(parents=True)
-    (folder / "host.toml").write_text("[room]\ncores = 1\nmemory_gb = 1\ndisk_gb = 1\n")
+    (folder / "host.toml").write_text(ROOM)
     return tmp_path
 
 
@@ -48,58 +64,62 @@ class Seen:
     def __init__(
         self, monkeypatch: pytest.MonkeyPatch, answer: Outcome | HarnessError
     ) -> None:
-        self.argv: list[str] = []
-        self.asked: dict[str, Any] = {}
+        self.asked: Ask | None = None
         self.answer = answer
         monkeypatch.setattr(room.Room, "__init__", lambda *_: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
         monkeypatch.setattr(room.Room, "run", self.run)
 
-    def run(self, argv: list[str], **asked: Any) -> Outcome:
-        self.argv, self.asked = argv, asked
+    def run(self, asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+        self.asked = asked
         for reason in ("in_line", "in_line", "measuring", "cores_taken"):
-            asked["tell"](reason)
+            tell(reason)
         if isinstance(self.answer, HarnessError):
             raise self.answer
         return self.answer
 
 
 def test_what_is_typed_is_what_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = Seen(monkeypatch, Outcome("finished", 0))
+    seen = Seen(monkeypatch, over("finished", 0))
     line = (
         "run --cores 6 --memory 12.5 --disk 0 --for hand-in --limit 5m --wait 2h --label a/b "
         "-- tool --cores 9 -- x"
     )
     assert harness_cli.main(line.split()) == 0
-    assert seen.argv == ["tool", "--cores", "9", "--", "x"]
-    asked = seen.asked
-    assert asked["size"] == Size(6, int(12.5 * GIB), 0)
-    assert (asked["purpose"], asked["limit"], asked["wait"], asked["label"]) == (
+    assert seen.asked is not None
+    asked, work = seen.asked, seen.asked.work
+    assert (work.before, work.after) == ((), ())
+    assert work.command.argv == ["tool", "--cores", "9", "--", "x"]
+    assert asked.size == Size(6, int(12.5 * GIB), 0)
+    assert (asked.purpose, work.limit, asked.wait, asked.label) == (
         "hand-in",
         300,
         7200,
         "a/b",
     )
-    assert asked["cwd"] == Path.cwd() and asked["env"] == dict(os.environ)
+    assert work.command.cwd == asked.folder == Path.cwd()
+    assert work.command.env == dict(os.environ)
 
 
 @pytest.mark.parametrize(
     ("done", "code", "said"),
     [
-        (Outcome("finished", 0), 0, ""),
-        (Outcome("finished", 3), 3, ""),
-        (Outcome("finished", -9), 137, ""),
-        (Outcome("no_room", reason="paused"), 75, "another project holds"),
-        (Outcome("timed_out"), 124, "time limit"),
-        (Outcome("cancelled"), 130, "cancelled"),
-        (Outcome("out_of_memory"), 137, "--memory"),
+        (over("finished", 0), 0, ""),
+        (over("finished", 3), 3, ""),
+        (over("finished", -9), 137, ""),
+        (over("no_room", reason="paused"), 75, "another project holds"),
+        (over("no_room", reason="settings_invalid"), 75, "host.toml is not valid"),
+        (over("timed_out"), 124, "time limit"),
+        (over("cancelled"), 130, "cancelled"),
+        (over("out_of_memory"), 137, "--memory"),
         (
-            Outcome("lost", reason="no_result"),
+            over("lost", reason="no_result"),
             70,
             "lost: no result, neither passed nor failed. Start it again",
         ),
-        (Outcome("incomplete", reason="tests"), 70, "exactly one result"),
-        (Outcome("not_started", reason="FileNotFoundError"), 70, "FileNotFoundError"),
-        (Outcome("finished", 0, ended=False), 0, "still alive"),
+        (over("incomplete", reason="tests"), 70, "exactly one result"),
+        (over("incomplete", reason="not_looked_at"), 70, "nobody could look"),
+        (over("not_started", reason="FileNotFoundError"), 70, "FileNotFoundError"),
+        (Outcome("finished", 0), 0, "nobody has seen the end"),
         (HarnessError("room_too_large"), 70, "room_too_large"),
     ],
 )
@@ -149,6 +169,11 @@ def test_every_ending_is_known_to_the_command() -> None:
         "run --limit 5m --cores many -- x",
         "run --limit 5m --for fun -- x",
         "run --lim 5m -- x",
+        "run --limit 5m --report new --cores 0 -- x",
+        "run --limit 5m --report new --memory 0 -- x",
+        "run --limit 5m --report new --on= -- x",
+        "run --limit 5m --on= -- x",
+        "run --limit 5m --on -x -- x",
         "run --limit 5m --report here -- x",
     ],
 )
@@ -157,24 +182,29 @@ def test_a_wrong_line_starts_nothing(
 ) -> None:
     seen = Seen(monkeypatch, Outcome("finished", 0))
     (home / "here").write_text("someone's file")
-    assert harness_cli.main(line.split()) == 2 and seen.asked == {}
+    before = signal.getsignal(signal.SIGTERM)
+    assert harness_cli.main(line.split()) == 2 and seen.asked is None
+    assert not (home / "new").exists()
+    assert signal.getsignal(signal.SIGTERM) is before
     assert (home / "here").read_text() == "someone's file"
 
 
+@pytest.mark.parametrize("which", ["the event", "the turn"])
 def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, which: str
 ) -> None:
-    """The signal comes while this very thread holds the lock of the event that says stop."""
+    """The signal comes while this very thread holds a lock that whoever says stop has to take."""
     seen: list[bool] = []
 
-    def run(_self: object, _argv: list[str], **asked: Any) -> Outcome:
-        stop: threading.Event = asked["cancelled"]
-        with stop._cond:  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+    def run(_self: object, _asked: Ask, *, stop: Stop, tell: Any) -> Outcome:
+        event: Any = stop._event  # pyright: ignore[reportPrivateUsage]
+        turn: Any = stop._turn  # pyright: ignore[reportPrivateUsage]
+        with event._cond if which == "the event" else turn:
             os.kill(os.getpid(), signal.SIGTERM)
         seen.append(stop.wait(10))
-        return Outcome("cancelled")
+        return over("cancelled")
 
-    Seen(monkeypatch, Outcome("cancelled"))
+    Seen(monkeypatch, over("cancelled"))
     monkeypatch.setattr(room.Room, "run", run)
     before = signal.getsignal(signal.SIGTERM)
     assert harness_cli.main(["run", "--limit", "9s", "--", "x"]) == 130
@@ -184,7 +214,12 @@ def test_a_signal_never_waits_for_a_lock_of_the_code_it_interrupts(
 @real
 def test_a_real_run_and_what_the_others_see(home: Path) -> None:
     """One runs, one waits behind it, the machine shows both, and an end signal ends all of it."""
-    harness = [sys.executable, "-c", "import harness_cli; raise SystemExit(harness_cli.main())"]  # fmt: skip
+    # This test may itself be in a run, and those two are processes of their own.
+    start = (
+        "import harness_cli; from harness_core import room; room.outside=lambda: None\n"
+        f"{QUIET}\nraise SystemExit(harness_cli.main())"
+    )
+    harness = [sys.executable, "-c", start]
     ask = ["run", "--memory", "0.5", "--disk", "0", "--limit", "1m", "--label", "first"]
     first = subprocess.Popen(
         [*harness, *ask, "--", "sh", "-c", "echo up; sleep 50"],
@@ -226,7 +261,7 @@ def test_a_real_run_and_what_the_others_see(home: Path) -> None:
 @real
 @pytest.mark.parametrize(
     ("weight", "setting", "said"),
-    [("1000", "", True), ("100", "", False), ("1000", 'only_on_cpus = "0"\n', False)],
+    [("1000", "off", True), ("100", "off", False), ("1000", "0", False)],
 )
 def test_a_machine_where_runs_push_logins_aside_says_so(
     monkeypatch: pytest.MonkeyPatch,
@@ -240,21 +275,33 @@ def test_a_machine_where_runs_push_logins_aside_says_so(
     manager.mkdir(parents=True)
     (manager / "cpu.weight").write_text(weight)
     monkeypatch.setattr(room, "USER_SLICE", home / "slice")
-    with (home / ".config/agent-harness/host.toml").open("a") as stream:
-        stream.write(setting)
+    text = ROOM.replace('only_on_cpus = "off"', f'only_on_cpus = "{setting}"')
+    (home / ".config/agent-harness/host.toml").write_text(text)
     assert harness_cli.main(["machines"]) == 0
     out = capsys.readouterr().out
     assert ("10 times as much" in out and "Set only_on_cpus" in out) is said
 
 
 @real
-def test_the_machine_without_settings(
+def test_a_machine_is_set_up_with_one_command(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (home / ".config/agent-harness/host.toml").unlink()
+    """Until then nothing runs, and every way to ask says what is missing."""
+    settings = home / ".config/agent-harness/host.toml"
+    settings.write_text('[report]\nto = "~/project"')
+    assert harness_cli.main(["run", "--limit", "9s", "--", "true"]) == 70
+    assert "--set-up adds them" in capsys.readouterr().err
     assert harness_cli.main(["machines"]) == 0
-    out = capsys.readouterr().out
-    assert "default, no [room] in host.toml" in out and "Waiting: nobody" in out
+    shown = capsys.readouterr().out
+    lines = shown[shown.index("[room]") :].strip()
+    assert "Nothing runs here yet" in shown
     assert harness_cli.main(["machines", "--json"]) == 0
-    row = json.loads(capsys.readouterr().out)
-    assert row["schema"] == 1 and row["machines"][0]["name"] == "here"
+    row = json.loads(capsys.readouterr().out)["machines"][0]
+    assert row["name"] == "here" and row["not_set"].strip() == lines
+    assert settings.read_text() == '[report]\nto = "~/project"'
+    assert harness_cli.main(["machines", "--set-up"]) == 0
+    out = capsys.readouterr().out
+    assert "Room for runs: 0 of" in out and "Waiting: nobody" in out
+    assert settings.read_text() == f'[report]\nto = "~/project"\n{lines}\n'
+    assert harness_cli.main(["machines", "--set-up"]) == 1
+    assert "room_set_already" in capsys.readouterr().err

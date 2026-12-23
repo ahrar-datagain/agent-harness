@@ -18,7 +18,7 @@ from harness_core import content, files, paths, room, trip
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
-from harness_core.run_service import GIB, Outcome, Size
+from harness_core.run_service import GIB, Ask, Outcome, Size, Step, Stop, Work
 
 _WHY = {
     "in_line": "others are before this one",
@@ -33,11 +33,17 @@ _WHY = {
     "disk_wait_limit": "too much waiting for the disk in the last minute",
     "idle_limit": "too few cores were idle over the last minute",
     "minute_unknown": "the last minute is not measured yet",
+    "settings_invalid": "host.toml is not valid at this moment",
 }
-_INCOMPLETE = {
+_ENDED = {
+    "measuring": "what is idle was not measured in that time",
     "tests": "not every test has exactly one result",
     "content_changed": "the command changed files of the commit",
-    "not_readable_after": "its folder could not be read afterwards",
+    "not_looked_at": "nobody could look at what it left",
+    "connection_closed": "the connection broke",
+    "connection_silent": "the other end gave no sign of life",
+    "content_differs": "what arrived, or what the build made of it, is not the commit",
+    "room_not_set": "that machine has no [room] yet, see `harness machines`",
 }
 _SAID = {
     "no_room": "not run: no room in the time given",
@@ -80,6 +86,25 @@ def _bytes(text: str) -> int:
     return int(float(text) * GIB)
 
 
+def _memory(text: str) -> int:
+    if not (value := _bytes(text)):
+        raise argparse.ArgumentTypeError("a run needs some memory")
+    return value
+
+
+def _cores(text: str) -> int:
+    if not text.isdecimal() or not (value := int(text)):
+        raise argparse.ArgumentTypeError("write a number of cores from 1")
+    return value
+
+
+def _machine(text: str) -> str:
+    """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
+    if not machines_.NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError("name a [machines.NAME] of host.toml")
+    return text
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness run",
@@ -90,8 +115,8 @@ def _parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     parser.add_argument("--limit", type=_limit, required=True, metavar="TIME")
-    parser.add_argument("--cores", type=int, default=1)
-    parser.add_argument("--memory", type=_bytes, default=2 * GIB, metavar="GB")
+    parser.add_argument("--cores", type=_cores, default=1)
+    parser.add_argument("--memory", type=_memory, default=2 * GIB, metavar="GB")
     parser.add_argument("--disk", type=_bytes, default=GIB, metavar="GB")
     parser.add_argument("--for", dest="purpose", choices=room.PURPOSES, default="check")
     parser.add_argument(
@@ -105,7 +130,9 @@ def _parser() -> argparse.ArgumentParser:
         "on another machine",
         "The command runs at the top of the checkout, on exactly what is committed.",
     )
-    there.add_argument("--on", metavar="MACHINE", help="a [machines.NAME] of host.toml")
+    there.add_argument(
+        "--on", type=_machine, metavar="MACHINE", help="a [machines.NAME] of host.toml"
+    )
     there.add_argument("--commit", metavar="REV", help="default HEAD")
     there.add_argument(
         "--tests",
@@ -133,7 +160,7 @@ def run(argv: Sequence[str]) -> int:
         command = command[1:]
     if not command:
         parser.error("name a command after --")
-    if args.on is None and (args.commit or args.tests):
+    if args.on is None and (args.commit is not None or args.tests):
         parser.error("--commit and --tests go with --on")
     if args.report is not None:
         # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
@@ -141,7 +168,7 @@ def run(argv: Sequence[str]) -> int:
             args.report.touch(mode=0o600, exist_ok=False)
         except OSError as error:
             parser.error(f"--report needs a new file ({type(error).__name__})")
-    stop = threading.Event()
+    stop, size = Stop(), Size(args.cores, args.memory, args.disk)
 
     def cancel(_number: int, _frame: FrameType | None) -> None:
         # Setting it here could wait for a lock that the interrupted code itself holds.
@@ -159,31 +186,27 @@ def run(argv: Sequence[str]) -> int:
             _say(f"waiting: {_WHY[reason]}")
             last = reason
 
-    size = Size(args.cores, args.memory, args.disk)
     more: dict[str, Any] = {}
     try:
-        if args.on:
+        if args.on is not None:
             done, more = _travel(args, command, size, stop, tell)
         else:
-            done = room.Room(paths.resolve()).run(
-                command,
-                size=size,
-                purpose=args.purpose,
-                limit=args.limit,
-                wait=args.wait,
-                label=args.label,
-                cwd=Path.cwd(),
-                env=dict(os.environ),
-                cancelled=stop,
-                tell=tell,
-            )
+            here = Path.cwd()
+            step = Step("command", command, here, dict(os.environ))
+            work = Work(step, args.limit)
+            ask = Ask(work, here, size, args.purpose, args.wait, args.label)
+            done = room.Room(paths.resolve()).run(ask, stop=stop, tell=tell)
     except HarnessError as error:
         _report(args.report, {"outcome": "refused", "reason": error.code})
         roots = None
-        if args.on:
+        if args.on is not None:
             with suppress(HarnessError):
                 roots = (Root("checkout", str(content.top(Path.cwd()))),)
         _say(f"refused: {render(error, roots=roots)}")
+        if error.code == "room_not_set":
+            _say(
+                "this machine has not said what runs may take. `harness machines` shows the lines, --set-up adds them"
+            )
         return REFUSED
     finally:
         for number, handler in before.items():
@@ -196,7 +219,7 @@ def _travel(
     args: argparse.Namespace,
     command: list[str],
     size: Size,
-    stop: threading.Event,
+    stop: Stop,
     tell: Callable[[str], None],
 ) -> tuple[Outcome, dict[str, Any]]:
     """Run it on the other machine, and say what a reader of the exit code alone would miss."""
@@ -217,7 +240,7 @@ def _travel(
         wait=args.wait,
         label=args.label,
         tests=args.tests,
-        cancelled=stop,
+        stop=stop,
         tell=tell,
     )
     machines_.note(config, repo, came.outcome)
@@ -230,7 +253,9 @@ def _travel(
     if came.tests:
         counts = ", ".join(f"{came.tests[end]} {end}" for end in ENDS)
         _say(f"{came.tests['tests']} tests found: {counts}")
-    if not came.removed:
+    if came.outcome.reason == "tests_failed":
+        _say("a test has failed, though the command returned 0. So this returns 1")
+    if not came.outcome.removed:
         _say("no word that its folder there was removed. The next run there clears it.")
     return came.outcome, {
         "machine": args.on,
@@ -238,18 +263,19 @@ def _travel(
         "tree": tree,
         "command": command,
         "changed": came.changed,
-        "removed": came.removed,
         "tests": came.tests,
     }
 
 
 def _finish(done: Outcome) -> int:
-    if not done.ended:
-        _say("something of this run is still alive, so its room stays taken")
+    if not done.ended and done.outcome != "not_started":
+        _say(
+            "nobody has seen the end of all that it started. What still runs keeps its place"
+        )
     if done.outcome == "finished":
         code = done.exit_code or 0
         return 128 - code if code < 0 else code
-    why = {**_WHY, **_INCOMPLETE}.get(done.reason, done.reason)
+    why = {**_WHY, **_ENDED}.get(done.reason, done.reason)
     detail = f" ({why})" if why else ""
     _say(_SAID[done.outcome] + detail)
     return _EXIT[done.outcome]
@@ -262,12 +288,19 @@ def machines(argv: Sequence[str]) -> int:
         allow_abbrev=False,
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--set-up",
+        action="store_true",
+        help="give runs a quarter of this machine: adds [room] to host.toml, in one step",
+    )
     args = parser.parse_args(argv)
     config = paths.resolve()
+    if args.set_up:
+        room.set_up(config)
     others = machines_.load(config)
     with ThreadPoolExecutor(len(others) + 1) as pool:
         asked = {name: pool.submit(_look, row) for name, row in others.items()}
-        views = {machines_.HERE: room.Room(config).view()}
+        views = {machines_.HERE: room.look(config)}
         views |= {name: answer.result() for name, answer in asked.items()}
     ends = machines_.ends(config)
     if args.json:
@@ -279,6 +312,9 @@ def machines(argv: Sequence[str]) -> int:
             print(f"--- {name}")
         if "unreachable" in view:
             print(f"No answer: {view['unreachable']}")
+        elif "not_set" in view:
+            print("Nothing runs here yet. Its host.toml needs all of these lines:\n")
+            print(view["not_set"])
         else:
             _show(view)
     if ends:
@@ -298,11 +334,10 @@ def _show(view: Mapping[str, Any]) -> None:
     most, taken, now = view["ceiling"], view["taken"], view["machine"]
     only = view["only_on_cpus"]
     where = f"Processors {only}, for runs" if only else "The machine"
-    origin = "" if view["configured"] else " (default, no [room] in host.toml)"
     print(
         f"Room for runs: {taken['cores']} of {most['cores']} cores, "
         f"{taken['memory_gb']:g} of {most['memory_gb']:g} GB memory, "
-        f"{taken['disk_gb']:g} of {most['disk_gb']:g} GB disk taken{origin}"
+        f"{taken['disk_gb']:g} of {most['disk_gb']:g} GB disk taken"
     )
     print(
         f"{where}: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
