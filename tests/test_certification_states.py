@@ -1255,13 +1255,14 @@ VERSION = f"{APP}/stage/version"
     [
         (VERSION, VERSION, ""),
         (VERSION, f"{APP}/test/version", "deployment_source_mismatch"),
+        (f"{VERSION};env=a", f"{VERSION};env=b", "deployment_source_mismatch"),
         (VERSION, "", "deployment_source_mismatch"),
         (VERSION, None, "deployment_source_unrecorded"),
         ("", "", ""),
         ("", VERSION, "deployment_source_unnamed"),
         ("", None, "deployment_source_unrecorded"),
     ],
-    ids=["same", "other", "pages", "old", "neither", "typed", "old_neither"],
+    ids=["same", "other", "matrix", "pages", "old", "neither", "typed", "old_neither"],
 )
 def test_a_revision_counts_only_from_the_address_the_settings_name_for_it(
     cfg: paths.HarnessPaths,

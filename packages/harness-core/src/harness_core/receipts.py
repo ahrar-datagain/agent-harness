@@ -6221,7 +6221,8 @@ def _deployment_source_reasons(
 
     def place(url: str) -> tuple[object, ...]:
         parsed = urlparse(url.strip())
-        return _normalized_http_origin(url), parsed.path or "/", parsed.query
+        path = parsed.path or "/"
+        return _normalized_http_origin(url), path, parsed.params, parsed.query
 
     read = cast(str | None, record.get("version_url"))
     if read is None:
