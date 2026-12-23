@@ -9,6 +9,7 @@ import json
 import os
 import re
 import time
+from collections import defaultdict
 from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -28,7 +29,14 @@ CREATE TABLE IF NOT EXISTS kept(
   name TEXT PRIMARY KEY, at REAL NOT NULL, said TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 """
-_ORDER: Final = "clash out changed older numbers parent function table".split()
+FOLDERS: Final = ("alembic/versions", "migrations/versions")
+"""Where a repository that nobody has read yet can have migrations. The same as in `sensors`, which a turn need not load."""
+FRESH_S: Final = 60
+CHANGED_S: Final = 10
+LIMIT_S: Final = 0.5
+MORE: Final = "see `harness migration status`"
+# First what goes wrong when branches are joined, then copies that are old, then what is only good to know.
+_ORDER: Final = "clash own numbers function out changed parent older table".split()
 
 
 def store(state: Path, git: Path) -> Path:
@@ -44,7 +52,6 @@ def writing(state: Path, at: Path, wait: float = 5) -> Generator[sqlite3.Connect
         files.open_sqlite(at, write=True, timeout=wait, isolation_level=None)
     ) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=NORMAL")
         db.executescript(_DDL)
         at.chmod(0o600)
         db.execute("BEGIN IMMEDIATE")
@@ -58,11 +65,13 @@ def writing(state: Path, at: Path, wait: float = 5) -> Generator[sqlite3.Connect
 
 @contextmanager
 def opened(at: Path, wait: float = 1) -> Generator[sqlite3.Connection | None]:
+    """What is kept, or nothing: also where whoever made the file was ended before anything was in it."""
     if not at.is_file():
         yield None
         return
     with closing(files.open_sqlite(at, timeout=wait)) as db:
-        yield db
+        made = "SELECT count(*) FROM sqlite_schema WHERE name IN ('facts', 'kept')"
+        yield db if db.execute(made).fetchone()[0] == 2 else None
 
 
 def kept(db: sqlite3.Connection, name: str = "maps") -> Row:
@@ -76,10 +85,6 @@ def listed(names: Sequence[str], most: int = 3) -> str:
     return ", ".join(names[:most]) + more
 
 
-def when(stamp: float) -> str:
-    return time.strftime("%d %b %H:%M", time.localtime(stamp)).lstrip("0")
-
-
 def order(revision: str) -> tuple[int, str]:
     digits = re.match("[0-9]*", revision)
     return (len(digits[0]) if digits else 0, revision)
@@ -87,73 +92,67 @@ def order(revision: str) -> tuple[int, str]:
 
 def place_of(m: Row, folder: str) -> str:
     """The branch or worktree that a folder lies in."""
-    found = [
-        (len(p["checkout"]), name)
-        for name, p in m["places"].items()
-        if p["checkout"] and Path(folder).is_relative_to(p["checkout"])
+    places = [
+        (len(p["checkout"]), name) for name, p in m["places"].items() if p["checkout"]
     ]
-    return max(found, default=(0, ""))[1]
-
-
-def _where(m: Row, number: str) -> str:
-    """A number together with where it is."""
-    rows = [r for r in m["migrations"] if r["number"] == number]
-    if not rows:
-        return f"{number} (nowhere)"
-    row = next((r for r in rows if not r["places"]), rows[0])
-    return f"{number} ({row.get('owner') or listed(row['places'], 1) or row['where']})"
+    inside = [
+        (n, p)
+        for n, p in places
+        if Path(folder).is_relative_to(m["places"][p]["checkout"])
+    ]
+    return max(inside, default=(0, ""))[1]
 
 
 def four(m: Row, place: str, me: Collection[str]) -> Row:
     """Before mine, mine, after mine, next free. And what does not fit together with others here."""
-    here = [r for r in m["migrations"] if place in r["places"]]
+    rows = [r for r in m["migrations"] if r["places"]]
+    here = [r for r in rows if place in r["places"]]
     # In a checkout that several share, whoever is named for a file has it.
-    shared = place and m["places"][place]["branch"] in _line_names(m)
+    shared = place and m["places"][place]["branch"] in {
+        n["ref"].rpartition("/")[2] for n in m["lines"]
+    }
     mine = [
         r
         for r in here
         if r["owner"] == place
-        and (not shared or not r["threads"] or set(me) & {*r["threads"]})
+        and not (shared and r["threads"] and not {*me} & {*r["threads"]})
     ]
-    carried = [r for r in here if r not in mine]
-    rows = mine or carried
-    numbers = {r["number"] for r in rows}
-    parents = {parent for r in rows for parent in r["parents"]}
-    after = [
-        r
-        for r in m["migrations"]
-        if r["places"] and r["number"] not in numbers and numbers & {*r["parents"]}
+    others = [r for r in here if r not in mine]
+    numbers = {r["number"] for r in mine or others}
+    parents = {parent for r in mine or others for parent in r["parents"]}
+    where = {r["number"]: r["owner"] or listed(r["places"], 1) for r in rows}
+    where |= {r["number"]: r["where"] for r in m["migrations"] if not r["places"]}
+    after = [r for r in rows if r not in here and numbers & {*r["parents"]}]
+    about = [w for w in _sorted(m) if place and place in (*w["places"], w.get("owner"))]
+    gone = [
+        d
+        for d in m["dropped"]
+        if place
+        and (d["place"] == place or any(n.endswith(f" on {place}") for n in d["now"]))
     ]
-    waiting = [s["number"] for s in m["reserved"] if s["thread"] in me and not s["now"]]
     return dict(
-        before=[_where(m, n) for n in sorted(parents - numbers, key=order)],
-        mine=_chain(mine),
-        reserved=waiting,
-        carried=_chain(carried),
-        after=[_where(m, r["number"]) for r in after],
-        next=m["next"]["number"] or m["next"]["why"],
-        red=[say(w, place) for w in _of(m, place) if w["red"]],
-        plain=[say(w, place) for w in _of(m, place) if not w["red"]]
-        + [
-            say_dropped(d)
-            for d in m["dropped"]
-            if place and (d["place"] == place or place in [n["at"] for n in d["now"]])
+        before=[
+            f"{n} ({where.get(n, 'nowhere')})"
+            for n in sorted(parents - numbers, key=order)
         ],
+        mine=_chain(mine),
+        reserved=[
+            s["revision"]
+            for s in m["reserved"]
+            if s["owner_thread"] in me and not s["now"]
+        ],
+        others=_chain(others),
+        after=[f"{r['number']} ({where[r['number']]})" for r in after],
+        next=m["next"] or "not numbered here",
+        red=[say(w, place) for w in about if w["red"]],
+        plain=[say(w, place) for w in about if not w["red"]]
+        + [*map(say_dropped, gone)],
     )
 
 
-def _line_names(m: Row) -> set[str]:
-    return {line["ref"].rpartition("/")[2] for line in m["lines"]}
-
-
-def _of(m: Row, place: str) -> list[Row]:
+def _sorted(m: Row) -> list[Row]:
     return sorted(
-        (
-            w
-            for w in m["warnings"]
-            if place and place in w["places"] or w.get("owner") == place != ""
-        ),
-        key=lambda w: (_ORDER.index(w["kind"]), order(w["number"])),
+        m["warnings"], key=lambda w: (_ORDER.index(w["kind"]), order(w["number"]))
     )
 
 
@@ -174,120 +173,167 @@ def _chain(rows: Sequence[Row]) -> list[str]:
 
 def say(w: Row, place: str = "") -> str:
     """One sentence about what does not fit. With a place it speaks to whoever works there."""
-    number, name = w["number"], w["name"] and f" {w['name']}"
-    others = [p for p in w["places"] if p != place]
-    here = "your branch" if place in w["places"] and place else ""
-    at = " and ".join(filter(None, [here, listed(others)]))
+    number, name = w["number"], f"{w['number']} {w['name']}".strip()
+    here = place in w["places"]
+    on = "your branch" if here else listed([p for p in w["places"] if p != place])
     match w["kind"]:
         case "clash":
-            sides = " and ".join(
-                f"{s['name'] or 'without a name'} ({s['at']})" for s in w["sides"]
-            )
-            return f"{number} is two different migrations: {sides}"
-        case "out":
-            end = ". Take yours out" if here else ""
-            return f"{number}{name} is on the line as {w['to']} ({w['where']}), and still on {at}{end}"
-        case "changed":
-            return f"{number}{name} is on the line ({w['where']}), and {at} has other content under it"
-        case "older":
-            if w["unsure"]:
-                return f"{number}{name} has two states and nobody can say which is newer: {at}"
-            newest = (
-                "yours" if w["owner"] == place and place else w["owner"] or "the newest"
-            )
-            by = "" if w["proven"] else ", by date"
-            what = (
-                f"follows another parent than {newest} ({listed(w['parent']) or 'none'}{by})"
-                if w["parent_only"]
-                else f"is older than {newest}{by}"
-            )
-            return f"{number}{name} on {at} {what}"
+            return f"{number} is two different migrations: {' and '.join(w['sides'])}"
+        case "own":
+            return f"you have two migrations under {number}, give one another number: {' and '.join(w['sides'])}"
         case "numbers":
-            pairs = ", ".join(
-                f"{n} ({a})" for n, a in zip(w["numbers"], w["at"], strict=True)
-            )
-            return (
-                f"one migration under {len(w['numbers'])} numbers: {pairs}"
+            many = (
+                f"{len(w['numbers'])} numbers"
                 if w["red"]
-                else f"{name.strip()} got its number: {pairs}"
+                else "its number and its placeholder"
             )
+            return f"{w['name'] or 'one migration'} is there under {many}: {', '.join(w['numbers'])}"
+        case "out":
+            return f"{name} on {on} is on the line as {w['to']} ({w['where']}), take it out"
+        case "changed":
+            return f"{name} is on the line ({w['where']}), and {on} has other content under it"
         case "parent":
             what = f"is {w['to']} by now" if w["to"] else "is on no line and no branch"
-            return f"{number}{name} follows {w['parent']}, which {what}"
+            return f"{name} on {on} follows {w['parent']}, which {what}"
+        case "older":
+            if not w["newest"]:
+                return f"{name} has several states and nobody can say which is the newest: {on}"
+            newest = "yours" if place in w["newest"] else listed(w["newest"], 1)
+            by = ", by date" if w["by_date"] else ""
+            if w["parents"] is not None:
+                return f"{name} on {on} follows another parent than {newest} ({listed(w['parents'])}{by})"
+            return f"{name} on {on} is older than {newest}{by}"
         case kind:
-            what = "written" if kind == "function" else "changed"
-            many = "s" if len(w["names"]) > 1 else ""
-            verb = "are" if many else "is"
-            end = ", and they do not follow each other"
-            return f"{kind}{many} {listed(w['names'])} {verb} {what} by {listed(w['who'], 6)}{end}"
+            does = "written" if kind == "function" else "changed"
+            what = f"{kind}{'s' * (len(w['names']) > 1)} {listed(w['names'])}"
+            verb = "are" if len(w["names"]) > 1 else "is"
+            others = [
+                who for who in w["who"] if not (here and who.endswith(f"({place})"))
+            ]
+            also = "also " if here else ""
+            return f"{what} {verb} {also}{does} by {listed(others, 6)}, and nobody follows the other"
 
 
 def say_dropped(d: Row) -> str:
-    now = " and ".join(f"{n['number']} on {n['at']}" for n in d["now"])
     gone = (
         f"was on {d['place']}, which is deleted"
         if d["deleted"]
         else f"is no longer on {d['place']}"
     )
-    what = f"{d['number']} {d['name']}".strip()
-    return f"{what} {gone}, {'it is ' + now if now else 'and is on no branch'}"
+    now = f"it is {' and '.join(d['now'])}" if d["now"] else "and is on no branch"
+    return f"{d['number']} {d['name']}".strip() + f" {gone}, {now}"
 
 
-def render(m: Row, place: str, me: Collection[str]) -> str:
-    """The whole map as text: first whoever asks, then what is red, then everything that is open."""
-    out: list[str] = []
-    ends = " · ".join(
-        f"{line['label']} {listed(line['heads']) or 'nothing'} ({line['ref']})"
-        for line in m["lines"]
+def in_line(mine: Row, m: Row) -> str:
+    """The four things in one line."""
+    if mine["mine"] or mine["others"] or mine["reserved"]:
+        parts = [
+            ("before yours", ", ".join(mine["before"])),
+            ("yours", " > ".join(mine["mine"])),
+            ("reserved by you", ", ".join(mine["reserved"])),
+            ("on your branch from others", " > ".join(mine["others"])),
+            ("after yours", listed(mine["after"])),
+        ]
+    else:
+        writes = [
+            f"{r['number']} ({r['owner']})" for r in m["migrations"] if r.get("loose")
+        ]
+        parts = [("none of yours, last", _ends(m)), ("being written", listed(writes))]
+    return " · ".join(
+        [*(f"{a} {b}" for a, b in parts if b), f"next free {mine['next']}"]
     )
-    out.append(
-        f"{m['repo']} · {m['folder']} · {ends or 'no line'} · next free {_free(m)}"
+
+
+def _ends(m: Row) -> str:
+    return ", ".join(
+        f"{line['label']} {listed(line['heads']) or 'nothing'}" for line in m["lines"]
     )
+
+
+def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
+    """The map as text. For an agent what concerns it, and with `whole` everything."""
     mine = four(m, place, me)
-    out.append(f"You ({place or 'on no branch here'}): {in_line(mine, m)}")
-    for title, red in (("RED", True), ("Also", False)):
-        said = [
-            say(w)
-            for w in sorted(m["warnings"], key=lambda w: _ORDER.index(w["kind"]))
-            if w["red"] == red
-        ]
-        said += [say_dropped(d) for d in m["dropped"]] if not red else []
-        if said:
-            out += [f"{title} ({len(said)})", *(f"  {text}" for text in said)]
     rows = [r for r in m["migrations"] if r["places"]]
-    out.append(f"Open ({len(rows)})")
-    for number in _chain(rows):
-        out += ["  " + _open_line(r) for r in rows if r["number"] == number]
-    if m["reserved"]:
-        out.append(f"Reserved ({len(m['reserved'])})")
-        for slot in m["reserved"]:
-            now = slot["now"]
-            became = f"is {now['number']} ({now['at']})" if now else "no file yet"
-            out.append(
-                f"  {slot['number']} {slot['name']} · {became} · {slot['thread']} · {when(slot['at'])}"
-            )
-    if m["unread"]:
+    red = [w for w in _sorted(m) if w["red"]]
+    refs = ", ".join(line["ref"] for line in m["lines"])
+    out = [
+        f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · next free {mine['next']}"
+    ]
+    out.append(f"You ({place or 'on no branch here'}): {in_line(mine, m)}")
+    if not whole:
         out += [
-            f"Not read ({len(m['unread'])})",
-            *(f"  {text}" for text in m["unread"]),
+            *(f"  RED {text}" for text in mine["red"]),
+            *(f"  {text}" for text in mine["plain"]),
         ]
+        counts = f"{len(red)} red, {len(rows)} open, {len(m['unread'])} not read"
+        return "\n".join(
+            [*out, f"In the whole repository: {counts}. `--all` shows them."]
+        )
+
+    def block(title: str, texts: Sequence[str]) -> None:
+        out.extend(
+            [f"{title} ({len(texts)})", *(f"  {text}" for text in texts)]
+            if texts
+            else []
+        )
+
+    several = [say(w) for w in red if w["kind"] in ("clash", "numbers", "function")]
+    takes = {
+        "out": "take out {number}, it is {to} on the line",
+        "changed": "{number} has other content than on the line",
+        "parent": "{number} follows {parent}, which is {to}",
+    }
+    one = [
+        (w, takes[w["kind"]].format(**w | {"to": w["to"] or "nowhere"}))
+        for w in red
+        if w["kind"] in takes
+    ]
+    old = [
+        (
+            w,
+            f"{w['number']} (newer on {listed(w['newest'], 1) or 'nobody knows which'})",
+        )
+        for w in red
+        if w["kind"] == "older"
+    ]
+    block("RED, goes wrong when branches are joined", several + _by_place(one))
+    block("RED, old copies", _by_place(old))
+    plain = [say(w) for w in _sorted(m) if not w["red"] and w["kind"] != "own"]
+    block("Also", plain + [*map(say_dropped, m["dropped"])])
+    block(
+        "Open",
+        [_open(r) for number in _chain(rows) for r in rows if r["number"] == number],
+    )
+    slots = [(s, s["now"] and f"is {s['now']}" or "no file yet") for s in m["reserved"]]
+    block(
+        "Reserved",
+        [
+            f"{s['revision']} {s['slug']} · {now} · {s['owner_thread']}"
+            for s, now in slots
+        ],
+    )
+    block("Not read", m["unread"])
     return "\n".join(out)
 
 
-def _free(m: Row) -> str:
-    return m["next"]["number"] or m["next"]["why"]
+def _by_place(said: Sequence[tuple[Row, str]]) -> list[str]:
+    found: dict[str, list[str]] = defaultdict(list)
+    for w, text in said:
+        for place in w["places"]:
+            found[place].append(text)
+    return [f"{place}: {' · '.join(texts)}" for place, texts in sorted(found.items())]
 
 
-def _open_line(r: Row) -> str:
-    others = [p for p in r["places"] if p != r["owner"]]
+def _open(r: Row) -> str:
+    changed = time.strftime("%d %b %H:%M", time.localtime(r["written"])).lstrip("0")
     parts = [
-        f"{r['number']}{' (placeholder)' if r['placeholder'] else ''} {r['name']}".rstrip(),
+        f"{r['number']}{' (placeholder)' * r['placeholder']} {r['name']}".rstrip(),
         f"follows {listed(r['parents']) or 'nothing'}",
-        f"on {r['owner'] or 'nobody knows whose branch'}"
-        + (f", copies on {listed(others)}" if others else ""),
+        f"of {r['owner'] or 'nobody knows whom'}",
+        f"on {listed(r['places'])}" if r["places"] != [r["owner"]] else "",
         r["unit"],
         listed(r["threads"], 2),
-        f"changed {when(r['written'])}" if r["written"] else "",
+        f"changed {changed}",
         f"not committed on {listed(r['loose'])}" if r["loose"] else "",
         f"tables {listed(r['tables'], 5)}" if r["tables"] else "",
         f"functions {listed(r['functions'], 5)}" if r["functions"] else "",
@@ -295,28 +341,209 @@ def _open_line(r: Row) -> str:
     return " · ".join(filter(None, parts))
 
 
-def in_line(mine: Mapping[str, Any], m: Row) -> str:
-    """The four things in one line."""
-    if not mine["mine"] and not mine["carried"] and not mine["reserved"]:
-        ends = ", ".join(
-            f"{line['label']} {listed(line['heads'])}" for line in m["lines"]
-        )
-        open_ones = [r for r in m["migrations"] if r["places"] and r["loose"]]
-        writing = listed([f"{r['number']} ({r['owner']})" for r in open_ones])
-        parts = [
-            f"none of yours · last {ends}",
-            f"being written {writing}" if writing else "",
-        ]
-    else:
-        parts = [
-            f"before yours {', '.join(mine['before'])}" if mine["before"] else "",
-            f"yours {' > '.join(mine['mine'])}" if mine["mine"] else "",
-            f"reserved by you {', '.join(mine['reserved'])}"
-            if mine["reserved"]
-            else "",
-            f"on your branch from others {' > '.join(mine['carried'])}"
-            if mine["carried"]
-            else "",
-            f"after yours {listed(mine['after'])}" if mine["after"] else "",
-        ]
-    return " · ".join([*filter(None, parts), f"next free {mine['next']}"])
+def checkouts(folder: Path) -> list[tuple[Path, Path]]:
+    """The checkouts that a folder lies in or holds, each with its Git folder. Read from files, without Git."""
+
+    def found(at: Path) -> list[tuple[Path, Path]]:
+        dot = at / ".git"
+        try:
+            if not dot.is_dir():
+                slot = at / dot.read_text().removeprefix("gitdir:").strip()
+                shared = slot / "commondir"
+                dot = slot / shared.read_text().strip() if shared.exists() else slot
+            return [(at, dot.resolve(strict=True))]
+        except OSError:
+            return []
+
+    if not folder.is_dir():
+        return []
+    for at in (folder, *folder.parents):
+        if os.path.lexists(at / ".git"):
+            return found(at)
+    return [
+        one
+        for name in sorted(os.listdir(folder))
+        if name[0] != "."
+        for one in found(folder / name)
+    ]
+
+
+def _begin(folder: Path) -> None:
+    """Read the map again in the background. Whoever started it does not wait."""
+    import subprocess
+    import sys
+
+    load = "import sys; sys.path.append(sys.argv[1]); from harness_core.migration_map import reader; reader()"
+    python = [sys.executable, "-I", "-S", "-B", "-c", load]
+    away = subprocess.DEVNULL
+    subprocess.Popen(
+        [*python, str(Path(__file__).parents[1]), str(folder)],
+        **dict.fromkeys(("stdin", "stdout", "stderr"), away),
+        cwd="/",
+        start_new_session=True,
+    )
+
+
+def _note(state: Path, file: Path, who: str, news: Row, now: float, gap: float) -> bool:
+    """Keep what this agent has read, and say whether it is the one to start the reader.
+
+    Of many turns at one moment one gets that, and their clocks can differ a little. Where the store is busy nothing is
+    kept: then the next turn says everything once more."""
+    import sqlite3
+
+    keep = "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3"
+    try:
+        with writing(state, file, 0.1) as db:
+            db.execute(keep, (who, now, json.dumps(news)))
+            first = f"{keep} WHERE at NOT BETWEEN ?2 - ?4 AND ?2 + ?4"
+            return bool(gap and db.execute(first, ("asked", now, "{}", gap)).rowcount)
+    except sqlite3.OperationalError:
+        return False
+
+
+def _changed_since(m: Row, place: str) -> list[str]:
+    """Migrations that were written into one's own folder after the map was read."""
+    at = Path(m["places"][place]["checkout"] if place else "/nowhere", m["folder"])
+    names = [n for n in os.listdir(at) if n.endswith(".py")] if at.is_dir() else []
+    published = {(r["number"], r["name"]) for r in m["migrations"] if not r["places"]}
+    own = [
+        n
+        for n in names
+        if (n[:-3].partition("_")[0], n[:-3].partition("_")[2]) not in published
+    ]
+    return sorted(n for n in own if (at / n).stat().st_ctime > m["at"])
+
+
+def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
+    """What an agent reads at the start of a turn: at most three lines, and nothing where there are no migrations."""
+    who = "seen:" + min(me, default="")
+    out: list[str] = []
+    for at, git in checkouts(folder):
+        file = store(state, git)
+        found: Row = {}
+        seen: Row = {}
+        with opened(file, 0.1) as db:
+            if db:
+                found, seen = kept(db), kept(db, who)
+            elif not any((at / name).is_dir() for name in FOLDERS):
+                continue
+        maps: list[Row] = found.get("maps", [])
+        news: Row = {}
+        gap = FRESH_S
+        for m in maps if not found.get("quiet") else ():
+            place = place_of(m, str(at.resolve()))
+            news[m["folder"]], said = _tell(m, place, me, seen.get(m["folder"]), now)
+            if changed := _changed_since(m, place):
+                gap = CHANGED_S
+                said = said or [f"Migrations: next free {m['next']}"]
+                said[-1] += f" · changed here since then, being read: {listed(changed)}"
+            out += said
+        due = not maps or now - maps[0]["at"] > gap or gap == CHANGED_S
+        if (due or news != seen) and _note(state, file, who, news, now, gap * due):
+            _begin(at)
+    return "\n".join(out[:3])
+
+
+def _tell(
+    m: Row, place: str, me: Collection[str], seen: Row | None, now: float
+) -> tuple[Row, list[str]]:
+    """What to remember, and the lines: all of them if something is new, otherwise one."""
+    mine = four(m, place, me)
+    own = any(mine[key] for key in ("mine", "others", "reserved", "red", "plain"))
+    state = (
+        {**mine, "ends": _ends(m)} if own else {"next": mine["next"], "ends": _ends(m)}
+    )
+    text = f"Migrations: {in_line(mine, m)}"
+    if state == seen:
+        red = f" · RED: {len(mine['red'])} open, {MORE}" if mine["red"] else ""
+        return state, [text + red] if own else []
+    minutes = int(max(0, now - m["at"])) // 60
+    out = [f"{text} · read {f'{minutes} min ago' if minutes else 'just now'}"]
+    if seen and own and (news := _news(m, seen, state)):
+        out.insert(0, f"Migrations, since your last turn: {news}")
+    if said := mine["red"] or mine["plain"]:
+        more = f" · {len(said) - 2} more, {MORE}" if len(said) > 2 else ""
+        out.append(("RED: " if mine["red"] else "Also: ") + " · ".join(said[:2]) + more)
+    return state, out
+
+
+def _news(m: Row, seen: Row, state: Row) -> str:
+    """What is different from the last turn, in one breath."""
+    old, new = seen["next"], state["next"]
+    to = [
+        r["owner"] or listed(r["places"], 1)
+        for r in m["migrations"]
+        if r["number"] == old and r["places"]
+    ]
+    to += [slot["owner_thread"] for slot in m["reserved"] if slot["revision"] == old]
+    said = [
+        f"{old} went to {to[0]}, next free is now {new}"
+        if to
+        else f"next free is now {new}"
+    ]
+    said = said if old != new else []
+    said += [
+        f"{n} now follows yours"
+        for n in state["after"]
+        if n not in seen.get("after", [])
+    ]
+    said += [f"the line is at {state['ends']}"] if seen["ends"] != state["ends"] else []
+    done = len({*seen.get("red", [])} - {*state["red"]})
+    return " · ".join(said + ([f"{done} red solved or changed"] if done else []))
+
+
+def forget(state: Path, folder: Path, me: Collection[str]) -> None:
+    """A session that starts, or that lost its context, has not seen anything yet."""
+    for _, git in checkouts(folder):
+        if (file := store(state, git)).is_file():
+            with writing(state, file, 0.1) as db:
+                # harness: allow-loop-io the few repositories of one workspace, each with a store of its own
+                db.execute(
+                    "DELETE FROM kept WHERE name = ?", ("seen:" + min(me, default=""),)
+                )
+
+
+def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
+    """The same lines for whoever asks for them, from what is kept. None if nobody has read a map here."""
+    found: list[Row] = []
+    for at, git in checkouts(folder):
+        with opened(store(state, git)) as db:
+            maps: list[Row] = kept(db).get("maps", []) if db else []
+            found += [{**m, "place": place_of(m, str(at.resolve()))} for m in maps]
+    said = [_tell(m, m["place"], me, None, time.time())[1] for m in found]
+    return [line for lines in said for line in lines][:3] if found else None
+
+
+def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
+    """For a hook. Whatever goes wrong or takes long here, the turn goes on without this text."""
+    begins = event == "SessionStart"
+    first = event == "PreInvocation" and payload.get("invocationNum") == 0
+    folder = payload.get("cwd")
+    if (
+        not (begins or first or event == "UserPromptSubmit")
+        or not isinstance(folder, str)
+        or not folder
+    ):
+        return ""
+    import signal
+    import sys
+
+    from harness_core.actor import actor_ids, current_actor
+
+    def late(*_: object) -> None:
+        raise TimeoutError
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, LIMIT_S)
+    try:
+        session = payload.get("conversationId") or payload.get("session_id")
+        me = actor_ids(current_actor(session_id=session))
+        if begins:
+            forget(state, Path(folder), me)
+        return "" if begins else turn(state, Path(folder), me, time.time())
+    except Exception as exc:
+        print(f"Migrations not shown ({type(exc).__name__}).", file=sys.stderr)
+        return ""
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)

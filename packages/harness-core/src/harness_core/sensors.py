@@ -746,44 +746,44 @@ def migration_folder(path: str) -> str:
     return folder if tuple(folder.split("/")[-2:]) in MIGRATION_FOLDERS else ""
 
 
+ALEMBIC_NAMES: Final = ("revision", "down_revision")
+
+
+def alembic_name(node: ast.stmt) -> str:
+    """What a statement gives a value to, where that is one plain name."""
+    targets = node.targets if isinstance(node, ast.Assign) else []
+    targets = [node.target] if isinstance(node, ast.AnnAssign) else targets
+    only = targets[0] if len(targets) == 1 else None
+    return only.id if isinstance(only, ast.Name) else ""
+
+
 def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
     """Revision and parents as an Alembic migration names them, and what of it cannot be read.
 
     A parent that is computed looks like no parent otherwise, and that is another thing.
     """
     rev: str | None = None
-    downs: list[str] = []
-    unread = {"revision": "", "down_revision": ""}
+    downs: tuple[str, ...] = ()
+    unread = dict.fromkeys(ALEMBIC_NAMES, "")
     for node in tree.body:
-        target_name: str | None = None
-        value: ast.expr | None = None
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-        ):
-            target_name = node.targets[0].id
-            value = node.value
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            target_name = node.target.id
-            value = node.value
-        if target_name not in unread or value is None:
+        name = alembic_name(node)
+        value = getattr(node, "value", None)
+        if name not in unread or value is None:
             continue
-        unread[target_name] = ""
-        if target_name == "revision":
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                rev = value.value.strip()
-            else:
-                unread[target_name] = "its number is computed"
+        several = isinstance(value, (ast.Tuple, ast.List))
+        parts = value.elts if several else [value]
+        plain = [p.value for p in parts if isinstance(p, ast.Constant)]
+        texts = [text.strip() for text in plain if isinstance(text, str)]
+        unread[name] = ""
+        if name == "revision":
+            rev = texts[0] if texts and not several else rev
+            unread[name] = "" if texts else "its number is computed"
             continue
-        parts = value.elts if isinstance(value, (ast.Tuple, ast.List)) else [value]
-        named = [p.value for p in parts if isinstance(p, ast.Constant)]
-        texts = [text.strip() for text in named if isinstance(text, str)]
-        if len(named) < len(parts):
-            unread[target_name] = "its parent is computed"
-        if texts or isinstance(value, (ast.Tuple, ast.List)):
-            downs = [text for text in texts if text]
-    return rev, tuple(downs), unread["revision"] or unread["down_revision"]
+        if len(plain) < len(parts):
+            unread[name] = "its parent is computed"
+        if texts or several:
+            downs = tuple(filter(None, texts))
+    return rev, downs, unread["revision"] or unread["down_revision"]
 
 
 def parse_alembic_source(

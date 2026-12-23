@@ -2,18 +2,25 @@
 
 import json
 import os
+import shutil
 import subprocess
+import sys
+import time
 from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from harness_core import (
+    files,
     migration_map,
     migration_view,
+    parity,
     paths,
     radar,
+    sensors,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -128,7 +135,7 @@ def test_before_mine_mine_after_mine_and_next_free(world: World) -> None:
     assert (mine["after"], mine["next"]) == (["1160 (two)"], "1161")
     theirs = world.four("two")
     # What was taken over is not one's own.
-    assert theirs["mine"] == ["1160"] and theirs["carried"] == ["1158", "1159"]
+    assert theirs["mine"] == ["1160"] and theirs["others"] == ["1158", "1159"]
     assert theirs["before"] == ["1159 (one)"]
     nobody = world.four("main")
     assert not nobody["mine"] and nobody["next"] == "1161" and not world.said()
@@ -175,7 +182,7 @@ def test_one_that_is_on_the_line_under_another_number(world: World) -> None:
     world.add(world.repo, "1158_busy", "UPDATE jobs SET a = 2")
     world.publish("qa")
     assert world.said(place="late", red=True) == [
-        "1157 busy is on the line as 1158 (QA), and still on your branch. Take yours out"
+        "1157 busy on your branch is on the line as 1158 (QA), take it out"
     ]
     assert len(world.said()) == 1
 
@@ -221,9 +228,11 @@ def test_a_placeholder_never_counts_and_its_number_is_no_mistake(world: World) -
     world.git("mv", f"{FOLDER}/9405_linked.py", f"{FOLDER}/1158_linked.py", at=joined)
     world.add(joined, "1158_linked", "ALTER TABLE bills ADD COLUMN a bigint")
     found = world.map()
-    assert found["next"]["number"] == "1159"
+    assert found["next"] == "1159"
     assert open_rows(found)["9405"]["placeholder"] and not world.said(red=True)
-    assert world.said() == ["linked got its number: 1158 (joined), 9405 (one)"]
+    assert world.said() == [
+        "linked is there under its number and its placeholder: 1158 (joined), 9405 (one)"
+    ]
     world.publish("qa", "joined")
     assert [w["kind"] for w in world.map()["warnings"]] == ["out"]
 
@@ -243,7 +252,7 @@ def test_two_real_numbers_for_one_migration_are_red(world: World) -> None:
     world.add(one, "1158_same", "CREATE TABLE bills (id int)")
     world.add(two, "1159_other_name", "CREATE TABLE bills (id int)")
     assert world.said(red=True) == [
-        "one migration under 2 numbers: 1158 (one), 1159 (two)"
+        "same is there under 2 numbers: 1158 (one), 1159 (two)"
     ]
 
 
@@ -253,11 +262,14 @@ def test_a_parent_that_is_nowhere_and_one_that_has_its_number(world: World) -> N
     world.add(two, "9400_base", "CREATE TABLE b (id int)")
     world.add(two, "9401_next", "CREATE TABLE c (id int)", parent="9400")
     assert world.said(red=True) == [
-        "9301 lost follows 9300, which is on no line and no branch"
+        "9301 lost on one follows 9300, which is on no line and no branch"
     ]
     world.add(world.repo, "1158_base", "CREATE TABLE b (id int)")
     world.publish("qa")
-    assert "9401 next follows 9400, which is 1158 by now" in world.said(red=True)
+    assert world.said(red=True)[1:] == [
+        "9301 lost on one follows 9300, which is on no line and no branch",
+        "9401 next on two follows 9400, which is 1158 by now",
+    ]
 
 
 def test_one_function_is_red_and_one_table_is_only_said(world: World) -> None:
@@ -271,8 +283,8 @@ def test_one_function_is_red_and_one_table_is_only_said(world: World) -> None:
     world.add(two, "9003_c", make.format("public.total"), "DELETE FROM bills")
     who = "9001 (one), 9002 (one), 9003 (two)"
     assert world.said() == [
-        f"function total is written by {who}, and they do not follow each other",
-        "table bills is changed by 9001 (one), 9003 (two), and they do not follow each other",
+        f"function total is written by {who}, and nobody follows the other",
+        "table bills is changed by 9001 (one), 9003 (two), and nobody follows the other",
     ]
     assert [w["red"] for w in world.map()["warnings"]] == [True, False]
     # The line goes on with a function that a branch replaces too, from before.
@@ -293,7 +305,7 @@ def test_what_a_branch_had_at_the_last_look(world: World) -> None:
         "1158 waiting is no longer on joined, and is on no branch"
     ]
     # Its number was seen, so it is not given out again.
-    assert found["next"]["number"] == "1159"
+    assert found["next"] == "1159"
     world.add(unit, "9684_waiting", "CREATE INDEX w ON bills (a)")
     said = "1158 waiting is no longer on joined, it is 9684 on unit"
     assert world.four("unit")["plain"] == [said] and world.four("joined")["plain"] == [
@@ -314,8 +326,8 @@ def test_a_deleted_branch_is_said_once_it_is_nowhere_else(world: World) -> None:
     assert [migration_view.say_dropped(d) for d in found["dropped"]] == [
         "1158 gone was on gone, which is deleted, and is on no branch"
     ]
-    assert found["next"]["number"] == "1159"
-    assert world.map(fresh=True)["next"]["number"] == "1158"
+    assert found["next"] == "1159"
+    assert world.map(fresh=True)["next"] == "1158"
 
 
 def test_files_in_no_commit_and_a_detached_worktree(world: World) -> None:
@@ -333,7 +345,131 @@ def test_files_in_no_commit_and_a_detached_worktree(world: World) -> None:
     assert open_rows(world.map())["1158"]["loose"] == ["one"]
     world.git("checkout", "-q", "--detach", at=one)
     row = open_rows(world.map())["1158"]
-    assert row["loose"] == ["folder one"] and row["places"] == ["folder one", "one"]
+    assert row["loose"] == ["trees/one"] and row["places"] == ["one", "trees/one"]
+
+
+def test_only_what_is_on_no_line_is_read_and_only_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In 80 worktrees with 600 migrations each, all of them would be 48,000 files."""
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1")
+    new = world.write("1159_b", text("1159", "1158", "UPDATE a SET b = 2"), one)
+    # A published one that somebody changes without a commit is not seen. The docs say so.
+    world.write("1156_second", text("1156", "1155", "CREATE TABLE other (a int)"), one)
+    read: list[str] = []
+    real = Path.read_bytes
+
+    def noted(self: Path) -> bytes:
+        read.extend([self.name] if self.suffix == ".py" else [])
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", noted)
+    assert set(open_rows(world.map())) == {"1158", "1159"}
+    assert read == ["1158_a.py", "1159_b.py"]
+    world.map()
+    assert len(read) == 2
+    new.write_text(text("1159", "1158", "UPDATE a SET b = 30"))
+    world.map()
+    assert read[2:] == ["1159_b.py"]
+
+
+def test_the_owner_is_who_brought_it_in_and_never_a_joining_line(world: World) -> None:
+    unit, joined = world.branch("unit"), world.branch("joined")
+    world.add(unit, "9405_linked", "ALTER TABLE bills ADD COLUMN a int")
+    world.git("merge", "-q", "--no-ff", "-m", "join", "unit", at=joined)
+    world.add(joined, "9405_linked", "ALTER TABLE bills ADD COLUMN a bigint")
+    row = open_rows(world.map())["9405"]
+    assert (row["owner"], row["newest"]) == ("unit", ["joined"])
+    assert world.four("unit")["red"] == [
+        "9405 linked on your branch is older than joined"
+    ]
+    # The unit goes on by itself, and is rebased.
+    world.add(unit, "9406_more", "ALTER TABLE bills ADD COLUMN b int", parent="9405")
+    world.add(world.repo, "1158_line", "CREATE TABLE line (id int)")
+    world.publish("qa")
+    world.git("rebase", "-q", "origin/qa", at=unit)
+    assert {r["owner"] for r in open_rows(world.map()).values()} == {"unit"}
+    world.git("worktree", "remove", "--force", str(unit))
+    world.git("branch", "-D", "unit")
+    assert open_rows(world.map())["9405"]["owner"] == ""
+
+
+def test_one_agent_with_two_under_one_placeholder_hears_it_alone(world: World) -> None:
+    at = world.branch("first")
+    world.add(at, "9682_sites", "CREATE TABLE sites (id int)")
+    world.git("checkout", "-q", "-b", "second", "origin/qa", at=at)
+    world.add(at, "9682_offices", "CREATE TABLE offices (id int)")
+    said = "you have two migrations under 9682, give one another number: "
+    assert world.four("second")["plain"] == [
+        said + "sites (first) and offices (second)"
+    ]
+    assert not world.said(red=True)
+    assert said not in migration_view.render(world.map(), "", [], whole=True)
+
+
+def test_a_parent_that_the_line_itself_gave_another_number(world: World) -> None:
+    """Nobody carries 9310 any more. The line's own history knows what became of it."""
+    late, joined = world.branch("late"), world.branch("joined")
+    world.add(joined, "9310_dismissal", "ALTER TABLE a ADD COLUMN b int")
+    world.git(
+        "mv", f"{FOLDER}/9310_dismissal.py", f"{FOLDER}/1158_dismissal.py", at=joined
+    )
+    world.add(joined, "1158_dismissal", "ALTER TABLE a ADD COLUMN b int")
+    world.git("merge", "-q", "--no-ff", "-m", "join", "joined")
+    world.publish("qa")
+    world.git("worktree", "remove", "--force", str(joined))
+    world.git("branch", "-D", "joined")
+    world.add(late, "9654_text", "UPDATE b SET c = 1", parent="9310")
+    for _ in range(2):
+        assert world.said(red=True) == [
+            "9654 text on late follows 9310, which is 1158 by now"
+        ]
+
+
+def test_a_computed_name_is_no_table(world: World) -> None:
+    one = world.branch("one")
+    lines = (
+        "op.execute(f'DELETE FROM public.{name}')",
+        "op.execute('DELETE FROM public.' + name)",
+        "op.execute('DROP TABLE %s' % name)",
+        "op.execute('CREATE FUNCTION public.{}() RETURNS int'.format(name))",
+        "op.create_index('i', table, ['a'])",
+        "op.execute('UPDATE real SET a = 1')",
+    )
+    body = text("1158", "1157").replace(
+        "    pass\n", "".join(f"    {x}\n" for x in lines)
+    )
+    world.write("1158_a", body, one)
+    found = world.map()
+    row = open_rows(found)["1158"]
+    assert (row["tables"], row["functions"]) == (["real"], [])
+    assert found["computed"] == ["1158_a.py on one"] and not found["unread"]
+
+
+def test_an_agent_sees_its_own_and_the_lead_sees_all(world: World) -> None:
+    units = [world.branch(name) for name in ("one", "two", "three")]
+    for number in ("9001", "9002"):
+        world.add(units[0], f"{number}_n{number}", f"UPDATE t{number} SET a = 1")
+    for at in units[1:]:
+        world.git("merge", "-q", "one", at=at)
+        world.git("commit", "-q", "--allow-empty", "-m", "more", at=at)
+    for number in ("9001", "9002"):
+        world.add(units[0], f"{number}_n{number}", f"UPDATE t{number} SET a = 2")
+    world.add(units[1], "9003_mine", "UPDATE x SET a = 1", parent="9000")
+    world.add(world.branch("else"), "9004_e", "UPDATE y SET a = 1", parent="9009")
+    found = world.map()
+    own = migration_view.render(found, "two", [])
+    assert "9001 n9001 on your branch is older than one" in own and "9009" not in own
+    assert own.endswith("4 red, 4 open, 0 not read. `--all` shows them.")
+    whole = migration_view.render(found, "two", [], whole=True)
+    # One line for each branch, and first what goes wrong at the next join.
+    assert "three: 9001 (newer on one) · 9002 (newer on one)" in whole
+    wrong, old = (
+        whole.index("9004 follows 9009, which is nowhere"),
+        whole.index("newer on"),
+    )
+    assert wrong < old
 
 
 def test_only_a_comment_is_changed_and_not_committed(world: World) -> None:
@@ -356,7 +492,7 @@ def test_a_file_that_git_lacks_is_said_and_read_once_it_is_there(world: World) -
     oid = world.git("rev-parse", f"one:{FOLDER}/1158_a.py")
     blob = world.repo / ".git/objects" / oid[:2] / oid[2:]
     blob.rename(world.base / "away")
-    assert "1158_a.py on one: Git does not have it" in world.map()["unread"]
+    assert "1158_a.py: Git does not have it, on one" in world.map()["unread"]
     (world.base / "away").rename(blob)
     found = world.map()
     assert not found["unread"] and open_rows(found)["1158"]["parents"] == ["1157"]
@@ -383,9 +519,8 @@ def test_what_cannot_be_read_is_said(world: World) -> None:
     assert said == [
         "the worktree of main is not there",
         f"no folder {FOLDER} on empty",
-        "1158_half.py on one: it cannot be parsed",
-        "1159_computed.py on one: its parent is computed",
-        "1160_named.py on two: the name of a table or function is computed",
+        "1158_half.py: it cannot be parsed, on one",
+        "1159_computed.py: its parent is computed, on one",
     ]
     assert open_rows(world.map())["1158"]["places"] == ["one"]
 
@@ -440,9 +575,9 @@ def test_a_number_seen_under_other_settings_does_not_count(
     world.add(world.branch("one"), "9405_linked", "UPDATE a SET b = 1")
     policy = world.repo / ".harness.toml"
     policy.unlink()
-    assert world.map()["next"]["number"] == "9406"
+    assert world.map()["next"] == "9406"
     policy.write_text(POLICY)
-    assert world.map()["next"]["number"] == "1158"
+    assert world.map()["next"] == "1158"
     # In doubt about the settings the map is shown and not kept.
     world.add(world.branch("two"), "1158_new", "UPDATE b SET b = 1")
 
@@ -451,11 +586,11 @@ def test_a_number_seen_under_other_settings_does_not_count(
 
     monkeypatch.setattr(workspace_policy, "doubt", doubt)
     found = world.map()
-    assert found["next"]["number"] == "1159" and "not kept" in found["unread"][-1]
+    assert found["next"] == "1159" and "not kept" in found["unread"][-1]
     monkeypatch.undo()
     world.git("worktree", "remove", "--force", str(world.base / "trees/two"))
     world.git("branch", "-D", "two")
-    assert world.map()["next"]["number"] == "1158"
+    assert world.map()["next"] == "1158"
 
 
 def test_another_project_with_other_lines_and_folders(world: World) -> None:
@@ -469,7 +604,7 @@ def test_another_project_with_other_lines_and_folders(world: World) -> None:
     maps = migration_map.of_workspace(world.config, world.repo)
     assert [m["folder"] for m in maps] == [FOLDER, "db/steps"]
     # Nothing is a placeholder here unless the project says so.
-    assert maps[1]["next"]["number"] == "9002"
+    assert maps[1]["next"] == "9002"
     assert maps[0]["lines"][0]["ref"] == "origin/release"
 
 
@@ -509,6 +644,246 @@ def test_as_many_git_calls_for_200_branches_as_for_one(
     assert counts[0] == counts[1] <= 6, calls
 
 
+# --- at the start of a turn -------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def begun(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Which readers were started. None of them runs."""
+    found: list[Path] = []
+    monkeypatch.setattr(migration_view, "_begin", found.append)
+    return found
+
+
+def turn(world: World, at: Path, who: str = "me", later: float = 0) -> list[str]:
+    now = time.time() + later
+    return migration_view.turn(world.config.state, at, [who], now).splitlines()
+
+
+def test_full_at_the_first_turn_and_when_something_changed(
+    world: World, begun: list[Path]
+) -> None:
+    one, two = world.branch("one"), world.branch("two")
+    world.add(one, "1158_mine", "CREATE FUNCTION f() RETURNS int")
+    world.map()
+    assert turn(world, one) == [
+        "Migrations: before yours 1157 (QA) · yours 1158 · next free 1159 · read just now"
+    ]
+    short = "Migrations: before yours 1157 (QA) · yours 1158 · next free 1159"
+    assert turn(world, one) == turn(world, one) == [short]
+    world.add(two, "1159_other", "CREATE FUNCTION f() RETURNS text")
+    world.map()
+    assert turn(world, one) == [
+        "Migrations, since your last turn: 1159 went to two, next free is now 1160",
+        "Migrations: before yours 1157 (QA) · yours 1158 · next free 1160 · read just now",
+        "RED: function f is also written by 1159 (two), and nobody follows the other",
+    ]
+    assert turn(world, one) == [
+        short.replace("1159", "1160") + " · RED: 1 open, see `harness migration status`"
+    ]
+    # Whoever has none hears of it once, and again when the line or the next number moves.
+    for _ in range(2):
+        world.map()
+        heard = turn(world, world.repo)
+        assert len(heard) == (_ == 0)
+    world.add(two, "1160_more", "UPDATE t SET a = 1", parent="1159")
+    world.map()
+    assert "next free 1161" in turn(world, world.repo)[0]
+    # A session that lost its context starts again.
+    migration_view.forget(world.config.state, one, ["me"])
+    assert len(turn(world, one)) == 2 and not begun
+
+
+def test_a_turn_asks_git_nothing_and_leaves_at_once_without_migrations(
+    world: World, begun: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    plain = tmp_path / "plain"
+    (plain / ".git").mkdir(parents=True)
+    group = tmp_path / "group"
+    (group / "docs").mkdir(parents=True)
+    world.map()
+
+    def never(*args: Any, **more: Any) -> None:
+        raise AssertionError(args)
+
+    monkeypatch.setattr(subprocess, "Popen", never)
+    state = world.config.state
+    before = sorted(state.rglob("*"))
+    for at in (plain, group, tmp_path / "deleted"):
+        assert migration_view.turn(state, at, ["me"], 0) == ""
+    assert sorted(state.rglob("*")) == before
+    assert turn(world, world.repo)
+    # The names a turn looks for are the ones the map knows.
+    assert migration_view.FOLDERS == tuple(map("/".join, sensors.MIGRATION_FOLDERS))
+
+
+def test_the_folder_of_an_agent_is_deleted(world: World, begun: list[Path]) -> None:
+    """Its thread goes on for a while. It hears nothing, and nothing goes wrong."""
+    one, two = world.branch("one"), world.branch("two")
+    world.add(one, "1158_mine", "CREATE TABLE a (id int)")
+    world.map()
+    assert turn(world, one)
+    shutil.rmtree(one)
+    assert turn(world, one) == []
+    # Only its folder of migrations: then the branch still has them.
+    world.add(two, "1159_two", "CREATE TABLE b (id int)")
+    shutil.rmtree(two / "alembic")
+    world.map()
+    assert "yours 1159" in "\n".join(turn(world, two))
+    # The folder is there, and Git has forgotten the worktree.
+    shutil.rmtree(world.repo / ".git/worktrees/two")
+    assert turn(world, two) == []
+
+
+def test_one_reader_for_twenty_turns_at_once(world: World, begun: list[Path]) -> None:
+    one = world.branch("one")
+    world.map()
+
+    def one_turn(number: int) -> bool:
+        return bool(turn(world, one, f"t{number}", 61))
+
+    with ThreadPoolExecutor(20) as pool:
+        assert all(pool.map(one_turn, range(20)))
+    assert begun == [one]
+    turn(world, one, later=100)
+    assert len(begun) == 1
+    turn(world, one, later=122)
+    assert len(begun) == 2
+
+
+def test_a_busy_or_broken_store_does_not_cost_the_text(
+    world: World, begun: list[Path]
+) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_mine", "CREATE TABLE a (id int)")
+    world.map()
+    state = world.config.state
+    file = migration_view.store(state, world.repo / ".git")
+    with migration_view.writing(state, file):
+        for _ in range(2):
+            assert "read just now" in turn(world, one)[0]
+    assert len(turn(world, one)) == len(turn(world, one)) == 1
+    # Whoever made the file was ended before anything was in it.
+    file.write_bytes(b"")
+    for end in ("-wal", "-shm"):
+        Path(f"{file}{end}").unlink(missing_ok=True)
+    assert turn(world, one) == [] and world.map()["next"] == "1159"
+    file.write_bytes(b"this is no database" * 100)
+    broken = world.map()["unread"]
+    assert "what was kept (DatabaseError)" in broken[0]
+    assert "could not be kept" in broken[-1]
+    assert not world.map(fresh=True)["unread"] and not world.map()["unread"]
+
+
+def test_what_was_written_here_since_then_is_named(
+    world: World, begun: list[Path]
+) -> None:
+    one = world.branch("one")
+    world.map()
+    time.sleep(0.02)
+    world.write("1158_new", text("1158", "1157"), one)
+    assert turn(world, one)[-1].endswith(
+        "changed here since then, being read: 1158_new.py"
+    )
+    assert begun == [one]
+
+
+def run_reader(world: World, at: Path) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [
+            *(sys.executable, "-c"),
+            "from harness_core.migration_map import reader; reader()",
+            *("lib", str(at)),
+        ],
+        env=os.environ | {"HOME": str(world.base / "home")},
+        stderr=subprocess.PIPE,
+    )
+
+
+def test_the_reader_reads_and_one_that_was_ended_leaves_no_harm(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_mine", "CREATE TABLE a (id int)")
+    file = migration_view.store(world.config.state, world.repo / ".git")
+    for wait in (0.0, 0.2, 0.4):
+        ended = run_reader(world, one)
+        time.sleep(wait)
+        ended.kill()
+        ended.communicate()
+    whole = run_reader(world, one)
+    assert whole.communicate(timeout=30)[1] == b"" and whole.returncode == 0
+    with migration_view.opened(file) as db:
+        assert db is not None
+        (kept,) = migration_view.kept(db)["maps"]
+    assert kept["next"] == "1159"
+    # While one reads, another one leaves at once.
+    with files.exclusive_lock(file.with_suffix(".lock")):
+        second = run_reader(world, one)
+        assert second.communicate(timeout=30)[1] == b"" and second.returncode == 0
+
+
+def test_the_history_is_rewritten_while_it_is_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_mine", "CREATE TABLE a (id int)")
+    ask = parity.worktrees
+    times: list[int] = []
+
+    def rewritten(repo: Path) -> list[dict[str, str]]:
+        found = ask(repo)
+        if not times:
+            times.append(1)
+            world.git("reset", "-q", "--hard", "origin/qa", at=one)
+            world.add(one, "1158_mine", "CREATE TABLE b (id int)")
+            world.git("reflog", "expire", "--expire=now", "--all")
+            world.git("gc", "-q", "--prune=now")
+        return found
+
+    monkeypatch.setattr(parity, "worktrees", rewritten)
+    row = open_rows(world.map())["1158"]
+    assert row["tables"] == ["b"] and times == [1]
+
+
+def test_nothing_that_goes_wrong_ends_a_turn(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.map()
+    state = world.config.state
+    payload = {"cwd": str(world.repo), "session_id": "me"}
+    ask = "UserPromptSubmit"
+    assert migration_view.at_event(ask, payload, state).startswith("Migrations:")
+    for bad in ({}, {"cwd": 3}, {"cwd": ""}, {"cwd": "/nowhere"}):
+        assert migration_view.at_event(ask, bad, state) == ""
+
+    def slow(*_: object) -> str:
+        time.sleep(5)
+        return "late"
+
+    monkeypatch.setattr(migration_view, "turn", slow)
+    began = time.monotonic()
+    assert migration_view.at_event(ask, payload, state) == ""
+    assert time.monotonic() - began < 2
+    monkeypatch.undo()
+    file = migration_view.store(state, world.repo / ".git")
+    file.write_bytes(b"this is no database" * 100)
+    assert migration_view.at_event(ask, payload, state) == ""
+    err = capsys.readouterr().err
+    assert "TimeoutError" in err and "DatabaseError" in err
+
+
+def test_brief_and_radar_show_it_too(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_mine", "CREATE TABLE a (id int)")
+    world.map()
+    line = "Migrations: before yours 1157 (QA) · yours 1158 · next free 1159"
+    said, data = radar.build_brief(world.config, one, shm_root=world.base / "none")
+    assert line in said and line in radar.format_radar_text(data)
+    begins, _ = radar.build_brief(
+        world.config, one, advisory=True, shm_root=world.base / "none"
+    )
+    assert line not in begins
+
+
 def test_the_command_shows_it_as_text_and_as_json(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -519,9 +894,9 @@ def test_the_command_shows_it_as_text_and_as_json(
     monkeypatch.chdir(one)
     assert harness_cli.main(["migration", "status"]) == 0
     out = capsys.readouterr().out
-    assert "live 1156 (origin/main) · QA 1157 (origin/qa) · next free 1159" in out
+    assert "live 1156, QA 1157 (origin/main, origin/qa) · next free 1159" in out
     assert "You (one): before yours 1157 (QA) · yours 1158 · next free 1159" in out
     assert harness_cli.main(["migration", "status", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["migrations"] == [] and data["maps"][0]["next"]["number"] == "1159"
+    assert data["migrations"] == [] and data["maps"][0]["next"] == "1159"
     assert radar.workspace_id(one) == radar.workspace_id(world.repo)

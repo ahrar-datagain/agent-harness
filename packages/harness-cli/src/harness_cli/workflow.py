@@ -773,7 +773,12 @@ def run_migration(argv: Sequence[str]) -> int:
         "status",
         aliases=("list",),
         parents=[sub_common],
-        help="Show every migration on the lines, in every branch and worktree, and the next free number.",
+        help="Show before yours, yours, after yours, the next free number and what does not fit.",
+    )
+    status.add_argument(
+        "--all",
+        action="store_true",
+        help="Show every migration of every branch and worktree, not only what concerns you.",
     )
     status.add_argument(
         "--fresh",
@@ -898,7 +903,8 @@ def run_migration(argv: Sequence[str]) -> int:
     here = Path.cwd() if opts.workspace is None else ws
     for m in maps:
         place = migration_view.place_of(m, str(here.resolve()))
-        print(migration_view.render(m, place, radar.actor_ids(actor)))
+        whole = getattr(opts, "all", False)
+        print(migration_view.render(m, place, radar.actor_ids(actor), whole))
     if not maps:
         print(f"migrations ({ws.name}): no folder of migrations here")
     return 0

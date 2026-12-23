@@ -386,6 +386,13 @@ def hook() -> None:
     ):
         print("Scale Architect could not read this event or session.", file=sys.stderr)
         message = ""
+    if isinstance(data, dict):
+        # This process runs at every turn anyway, so it brings the migrations along.
+        from harness_core import migration_view
+
+        payload = cast(dict[str, Any], data)
+        said = migration_view.at_event(event, payload, Path(sys.argv[3]).parent)
+        message = "\n\n".join(filter(None, (message, said)))
     if message or acp:
         from harness_core import inbox
 

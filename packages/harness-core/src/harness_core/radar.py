@@ -1574,6 +1574,7 @@ def snapshot(
         else []
     )
     from harness_core import locks as locks_mod
+    from harness_core import migration_view
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
@@ -1650,6 +1651,9 @@ def snapshot(
         "collisions": collisions,
         "locks": active_locks,
         "migrations": active_migrations,
+        "migration_lines": migration_view.brief(
+            config.state, ws, owner_ids(self_thread or "")
+        ),
         "alembic_warnings": alembic_warnings,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1736,7 +1740,9 @@ def format_radar_text(data: dict[str, Any]) -> str:
         ]
         lines.append("Locks: " + ", ".join(bits))
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
-    if active_migs:
+    if (seen := data.get("migration_lines")) is not None:
+        lines.extend(seen)
+    elif active_migs:
         bits = [
             f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
             for m in active_migs[:5]
@@ -1951,7 +1957,10 @@ def build_brief(
             for lk in active_locks[:3]
         )
         lines.append(f"Active locks: {lk_str}.")
-    if active_migs:
+    if (seen := data.get("migration_lines")) is not None:
+        # At the start of a session the text of the first turn brings them.
+        lines.extend(() if advisory else seen)
+    elif active_migs:
         mg_str = ", ".join(
             f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
             for m in active_migs[:3]
