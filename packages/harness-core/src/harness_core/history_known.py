@@ -7,9 +7,9 @@ What is remembered of a value is a keyed fingerprint (HMAC-SHA256), its length a
 file can still test a guess, so a short password is not safe from them. It therefore gets the protection of the text
 itself, and it never leaves this machine.
 
-**A value on this list stands in no file of the text.** What was learned goes out of the files first, and onto the list
-after that (`history`). So nobody has to note how far that went: a run that ends in between leaves the value unlisted, and
-the next one learns it again.
+**A value is on this list before anything else happens with the text that named it.** So no answer shows it from then on,
+and nobody has to learn it again. After that it is taken out of the files. The text's state says of how many values all files
+are clean (`history`), and a run that finds more on the list first cleans them all.
 
 The list cannot be made again from the text, which only has the notes, and a source that named a value can be gone. So it
 lies by itself, outside the folder of the text, whose state says which list belongs to it (`Which`). Without that one
@@ -94,7 +94,7 @@ def value_of(kind: str, found: str) -> str:
 
 
 class Which(NamedTuple):
-    """Which list belongs to a text: an id made from its key, and how many values it had at least."""
+    """Which list belongs to a text: an id made from its key and its first ``values``, in the order they were learned."""
 
     id: str
     values: int
@@ -123,8 +123,7 @@ class Known:
         try:
             if path.exists() and not fresh:
                 self._load(cast(dict[str, Any], read_state(path)))
-            have = self.which()
-            if which and (have.id != which.id or have.values < which.values):
+            if which and self.which(which.values) != which:
                 raise ValueError
         except HarnessError, AttributeError, KeyError, TypeError, ValueError:
             raise HarnessError("history_secrets_lost", paths=[path]) from None
@@ -146,10 +145,10 @@ class Known:
         said = json.dumps([*self._values.items()]).encode()
         return hmac.digest(self._key, said, "sha256").hex()
 
-    def which(self) -> Which:
-        return Which(
-            hashlib.sha256(b"list " + self._key).hexdigest()[:16], len(self._values)
-        )
+    def which(self, first: int | None = None) -> Which:
+        names = [*self._values][:first]
+        said = hmac.digest(self._key, " ".join(names).encode(), "sha256")
+        return Which(said.hex()[:16], len(names))
 
     def __len__(self) -> int:
         return len(self._values)
@@ -171,7 +170,7 @@ class Known:
         return bool(self._new)
 
     def use(self) -> frozenset[str]:
-        """Replace from now on what was learned. Returns the new values, which exist only in memory."""
+        """Replace from now on what was learned. Returns the new values, which exist only in memory. `save` follows at once."""
         new, self._new = self._new, {}
         for value, kind in new.items():
             self._values[self._print(value)] = _Value(len(value), kind)
@@ -179,11 +178,15 @@ class Known:
         return frozenset(new)
 
     def save(self) -> Which:
-        """Put what is used onto the list, once it stands in no file any more."""
+        """Put what is used onto the list."""
         if self._stored != len(self._values):
             values = [(name, *value) for name, value in self._values.items()]
             said = {"key": self._key.hex(), "values": values, "seal": self._seal()}
             ensure_private_dir(self.path.parent)
+            beside = self.path.with_suffix(".lost")
+            if self._stored is None and self.path.exists() and not beside.exists():
+                # A person starts a new one. The damaged one stays beside it.
+                self.path.replace(beside)
             atomic_write(self.path, json.dumps(said).encode())
             self._stored = len(self._values)
         return self.which()

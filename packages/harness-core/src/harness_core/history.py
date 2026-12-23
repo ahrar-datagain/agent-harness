@@ -4,21 +4,24 @@
 does not know (`history_sessions`), and adds what its day files lack (`history_days`). `history_rules` says what counts as
 said, and `history_known` what a secret is.
 
-**One run goes through the changed sources twice.** First it only learns: the secrets they name, and what belongs together.
-No text is kept in memory for that. What was learned is taken out of all files there are, and then put on the list of
-known secrets. After that it reads again, and writes. So a value on the list stands in no file, wherever a run ends.
+**What holds, wherever a run ends:**
 
-A source is noted as read after all it said is on the disk. A run that ends anywhere leaves the rest to the next one, which
-does the same work again and changes nothing twice. The text does not promise to be complete: it says from which source it
-comes, when it was read, and how many entries could not be understood.
+1. No answer shows a value that is on the list of known secrets. It is on the disk there before anything else happens with
+   the text that named it, and every answer goes through it.
+2. After a run that ended well no file of ours has it: new values are taken out of all files before the state says so.
+3. A run that was cut off is noticed, and the next one finishes it. If the list has more values than the state says all
+   files are clean of, every file is cleaned first.
+4. No word goes silently. Files are only added to, a source is noted as read after all it said is on the disk, and what is
+   missing or damaged is named.
+
+The text does not promise to be complete: it says from which source it comes, when it was read, and how many entries could
+not be understood.
 """
 
 import json
 import re
-from collections import defaultdict
 from collections.abc import (
     Callable,
-    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -33,8 +36,8 @@ from typing import Final, NamedTuple
 
 from harness_core import history_known, history_rules, history_sessions, history_t3
 from harness_core.errors import HarnessError
-from harness_core.files import ensure_private_dir
-from harness_core.history_days import Damaged, Days, same
+from harness_core.files import ensure_private_dir, sweep_stale_temps
+from harness_core.history_days import NAME, UNREADABLE, Damaged, Days, bytes_of, same
 from harness_core.history_known import Known, Redactor
 from harness_core.history_sessions import Homes, Source
 from harness_core.history_state import GONE, Settings, State, at_work, look, settings
@@ -106,7 +109,7 @@ def write(
     """Bring the text up to what T3 and the sessions in ``homes`` hold. ``stop`` is asked between two short steps.
 
     ``new_secrets`` starts a new list of known secrets, after a person saw that the old one is lost. Every source is read
-    again for it, and it is stored once all of them were."""
+    once more only to learn from it. Until that is done the new list does not count, and nothing is written or shown."""
     config = settings()
     now = (datetime.now(UTC) if now is None else now).astimezone(config.zone)
     with _open(config, new_secrets) as (days, state):
@@ -120,13 +123,17 @@ def write(
                 None if new_secrets else state.secrets,
                 fresh=new_secrets,
             )
-            if new_secrets:
-                state.read = {}
-            report = _Run(days, state, known, now, stop).whole(homes)
+            run = _Run(days, state, known, now, stop)
+            _tidy(config, days)
+            report = run.whole(homes, fresh=new_secrets)
         except Exception as exc:
             code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
             with suppress(HarnessError, OSError):
+                _note_damage(days, state)
                 state.run |= {"ended": stamp, "error": code}
+                if isinstance(exc, HarnessError) and code == UNREADABLE:
+                    where = Path(exc.raw_paths[0]).relative_to(config.root)
+                    state.run["where"] = str(where)
                 state.save()
             raise
         counts = {
@@ -140,6 +147,17 @@ def write(
 
 class _Stopped(Exception):
     pass
+
+
+def _tidy(config: Settings, days: Days) -> None:
+    """Remove what a killed run left half written: it can hold words. Only what carries the name of a file of ours."""
+    # This says so by name if a folder cannot be looked into.
+    days.walk()
+    names = {config.root: "state.json", config.secrets.parent: config.secrets.name}
+    for folder, name in names.items():
+        sweep_stale_temps(folder, min_age_s=0, of=re.compile(re.escape(name)))
+    for folder in days.folders():
+        sweep_stale_temps(folder, min_age_s=0, of=NAME)
 
 
 @dataclass(slots=True)
@@ -160,6 +178,15 @@ class _Job:
         return key_of(self.name)
 
 
+def _note_damage(days: Days, state: State) -> None:
+    """Whatever is stored says which files were found damaged. Another run may have no reason to look at them again. The
+    source of such a file counts as not read until somebody has looked at it."""
+    for path in days.damaged:
+        state.read.pop(path.stem[11:], None)
+    names = (str(path.relative_to(days.root)) for path in days.damaged)
+    state.damaged = sorted({*state.damaged, *names})
+
+
 class _Run:
     def __init__(
         self,
@@ -171,33 +198,42 @@ class _Run:
     ) -> None:
         self.days, self.state, self.known = days, state, known
         self.now, self.stop = now, stop
-        self.redact = Redactor(known)
         self.report = Report()
         self.here: set[str] = set()
         self.threads: dict[str, dict[str, bool]] = {}
+        # The files of every source, as this run leaves them.
+        self.files: dict[str, dict[date, Path]] = {}
+        # What this run learned. It is on the list, and may still stand in files.
+        self.new: set[str] = set()
+        # Whether the state on the disk lacks a link.
+        self.linked = False
 
-    def whole(self, homes: Homes) -> Report:
+    def whole(self, homes: Homes, fresh: bool) -> Report:
         report, state, root = self.report, self.state, self.days.root
         try:
-            for path in map(root.joinpath, state.damaged):
-                # Somebody may have brought it back.
-                if path.exists():
-                    self._clean(path)
-            self._better_rule()
-            jobs = self._changed(homes)
-            self._learn(jobs)
-            self._write(jobs)
+            if fresh:
+                self._begin_a_list(homes)
+            self._clean_all()
+            for job, said in self._read(self._changed(homes)):
+                self._write(job, said)
             self._gone()
+            self._take_out()
         except _Stopped:
             report.stopped = True
-        if not self.days.view(self.stop):
-            report.stopped = True
         report.sources, report.written = len(self.here), self.days.written
-        report.gone = sum(rev == GONE for rev in state.read.values())
-        report.alone, report.unread = len(state.alone), dict(state.unread.values())
+        report.gone = sum(rev.startswith(GONE) for rev in state.read.values())
+        report.alone = len(state.alone)
+        report.unread = {self.redact(name): n for name, n in state.unread.values()}
+        if not report.stopped:
+            # Every file that was damaged before has been looked at again.
+            state.damaged = []
+        _note_damage(self.days, state)
         report.damaged = sorted(str(p.relative_to(root)) for p in self.days.damaged)
-        state.damaged = report.damaged
         return report
+
+    def _save(self) -> None:
+        _note_damage(self.days, self.state)
+        self.state.save()
 
     def _pause(self) -> None:
         if self.stop():
@@ -205,74 +241,78 @@ class _Run:
 
     # --- secrets --------------------------------------------------------------------------------------------------------
 
-    def _doc(self, doc: Doc) -> Doc:
-        return changed(doc, self.redact)
+    def redact(self, text: str) -> str:
+        """``text`` without secrets. A new one is on the list, on the disk, before this returns."""
+        done = Redactor(self.known)(text)
+        if not self.known.learning:
+            return done
+        self.new |= self.known.use()
+        self.known.save()
+        return self.redact(text)
 
-    def _clean(self, path: Path) -> bool:
-        """Replace secrets in one file. One that something else changed is named and stays, and its source counts as not
-        read until somebody has looked at it."""
-        try:
-            return self.days.change(path, self._doc)
-        except Damaged:
-            self.state.read.pop(path.stem[11:], None)
-            return False
+    def _clean[T: (Doc, Said)](self, what: T) -> T:
+        """The same without secrets, also where its first words have what only its last ones name."""
+        while True:
+            n = len(self.known)
+            done = changed(what, self.redact)
+            if len(self.known) == n:
+                return done
 
-    def _protect(self, teachers: Collection[Path] = ()) -> None:
-        """Take what was learned out of every file, and only then put it on the list. So the list has nothing that a file
-        still has, and a run that ends in between learns it again. If files of ours are the ``teachers``, they come last."""
-        while values := self.known.use():
-            forms = [value.encode() for value in values]
-            files = [p for days in self.days.walk().values() for p in days.values()]
-            for path in sorted(files, key=lambda path: path in teachers):
-                self._pause()
-                if history_known.holds(path.read_bytes(), forms):
-                    self.report.cleaned += self._clean(path)
-            unread = self.state.unread
-            unread |= {key: (self.redact(name), n) for key, (name, n) in unread.items()}
-            self.report.learned += len(values)
-        which = self.known.save()
-        if which != self.state.secrets:
-            self.state.secrets = which
-            self.state.save()
+    def _change(self, path: Path) -> None:
+        self._pause()
+        self.report.cleaned += self.days.change(path, self.redact)
 
-    def _better_rule(self) -> None:
-        """When the rule for secrets has changed, every file goes through it once, a month at a time: learn from all of its
-        files, protect the whole text, then change them. A run that ends goes on with the next month."""
-        state, version = self.state, history_known.VERSION
-        if state.rule == version:
+    def _names(self) -> None:
+        unread = self.state.unread
+        unread |= {key: (self.redact(name), n) for key, (name, n) in unread.items()}
+
+    def _files(self) -> list[Path]:
+        return [path for days in self.days.walk().values() for path in days.values()]
+
+    def _clean_all(self) -> None:
+        """Finish what a run before this one began, or let a better rule go through all files. Nobody notes how far this got:
+        it takes minutes, and doing it again changes nothing."""
+        state, version, n = self.state, history_known.VERSION, len(self.known)
+        if state.secrets.values < n or state.rule != version:
+            for path in self._files():
+                self._change(path)
+            self._names()
+            state.secrets, state.rule = self.known.which(n), version
+            self._save()
             return
-        at, done = state.cleaning or ("", "")
-        months: defaultdict[str, list[Path]] = defaultdict(list)
-        for files in self.days.walk().values():
-            for day, path in files.items():
-                months[f"{day:%Y-%m}"].append(path)
-        for month, paths in sorted(months.items()):
-            if at == version and month <= done:
-                continue
-            held = set[Path]()
-            for path in paths:
-                self._pause()
-                try:
-                    doc = self.days.read(path)
-                except Damaged:
-                    state.read.pop(path.stem[11:], None)
-                    continue
-                if self._doc(doc) != doc:
-                    held.add(path)
-            self._protect(held)
-            for path in sorted(held):
-                self._pause()
-                self.report.cleaned += self._clean(path)
-            state.cleaning = version, month
-            state.save()
-        state.rule, state.cleaning = version, None
-        state.save()
+        for path in map(self.days.root.joinpath, state.damaged):
+            # Somebody may have brought it back.
+            if path.exists():
+                self._change(path)
+
+    def _take_out(self) -> None:
+        """Take what this run learned out of all files. The state that the run ends with says so."""
+        self._names()
+        while new := self.new:
+            self.new = set()
+            self.report.learned += len(new)
+            forms = [value.encode() for value in new]
+            for path in self._files():
+                if history_known.holds(bytes_of(path), forms):
+                    self._change(path)
+            self._names()
+        self.state.secrets = self.known.which()
+
+    def _begin_a_list(self, homes: Homes) -> None:
+        """Learn from every source before the new list counts. Otherwise a source could be written before the one that names
+        its secrets is read, and its clean pieces would stand there a second time."""
+        self.state.read = {}
+        for _, said in self._read(self._changed(homes)):
+            changed(said, self.redact)
+        self.known.save()
+        self.state.secrets = self.known.which(0)
+        self._save()
 
     # --- what has to be read ------------------------------------------------------------------------------------------
 
     def _changed(self, homes: Homes) -> list[_Job]:
-        """Every source that is not as it was read. What was forgotten is removed here, with everything that belongs to it
-        by now."""
+        """Every source that is not as it was read, or that lacks a file. What was forgotten is removed here, with everything
+        that belongs to it by now."""
         state = self.state
         self.threads = history_t3.known_sessions()
         for child, parent in history_t3.children().items():
@@ -292,101 +332,121 @@ class _Run:
             rev = _revision([history_sessions.mark(source), sorted(links.items())])
             jobs.append(_Job(sid, rev, source, live))
         self.here |= {job.key for job in jobs}
+        self.files = self.days.walk()
         self._forget()
-        return [job for job in jobs if state.read.get(job.key) != job.rev]
+
+        def as_read(job: _Job) -> str:
+            return f"{job.rev} {len(self.files.get(job.key, {}))}"
+
+        return [job for job in jobs if state.read.get(job.key) != as_read(job)]
 
     def _forget(self) -> None:
-        state = self.state
+        """Remove what belongs to something forgotten."""
+        state, files = self.state, self.files
         found = _family(state.forgotten, _linked(state, self.threads), state.helpers)
         for key in found - state.forgotten.keys():
             state.forgotten[key] = str(self.now.date())
-        files = self.days.walk()
+        # First the decision, then the files.
+        self._save()
         for key in state.forgotten.keys() & (files.keys() | state.read.keys()):
-            self.days.forget(files.get(key, {}).values())
+            self.days.forget(files.pop(key, {}).values())
             _drop(state, key)
 
-    def _read(self, jobs: Iterable[_Job]) -> Iterator[tuple[_Job, Said]]:
-        """What the sources say now, without what was forgotten. One that is no longer there is left to the next run."""
-        jobs = [job for job in jobs if job.key not in self.state.forgotten]
+    def _read(self, jobs: Sequence[_Job]) -> Iterator[tuple[_Job, Said]]:
+        """What the sources say now, one after the other, without what was forgotten."""
         threads = {job.name: job for job in jobs if job.source is None}
-        for group in history_t3.batches(threads):
+        for group in history_t3.batches(threads.keys() - self._forgotten(threads)):
             self._pause()
             for tid, said in history_t3.read(group, self.days.zone).items():
                 yield threads[tid], said
         for job in jobs:
-            if job.source is None:
+            if job.source is None or self._forgotten([job.name]):
                 continue
             self._pause()
             try:
                 session = history_sessions.read(job.source)
             except FileNotFoundError:
+                # It was there a moment ago, and nobody has read what it said last.
+                self.state.read.pop(job.key, None)
+                self.state.unread[job.key] = (self.redact(job.name), 1)
                 continue
             job.alone = session.by_t3 and not job.threads
             fork = session.forked_from
             job.above = [*job.threads]
             if fork:
                 job.above += (fork, *self.threads.get(fork.partition(":")[2], {}))
-            _note(self.state.helpers, job.name, filter(None, (session.parent, fork)))
+            whom = [*filter(None, (session.parent, fork))]
+            if _note(self.state.helpers, job.name, whom):
+                self.linked = True
+                if not self.state.forgotten.keys().isdisjoint(map(key_of, whom)):
+                    self._forget()
+                    continue
             yield job, session.said(job.source, self.days.zone, job.threads)
 
-    # --- learning, then writing ---------------------------------------------------------------------------------------
+    def _forgotten(self, names: Iterable[str]) -> set[str]:
+        return {name for name in names if key_of(name) in self.state.forgotten}
 
-    def _learn(self, jobs: Sequence[_Job]) -> None:
-        for _, said in self._read(jobs):
-            changed(said, self.redact)
-        self._protect()
-        # What belongs to something forgotten can show only now.
-        self._forget()
+    # --- writing --------------------------------------------------------------------------------------------------------
 
-    def _write(self, jobs: Sequence[_Job]) -> None:
-        state, files = self.state, self.days.walk()
-        for job, raw in self._read(jobs):
-            # A source can have grown since it was learned from.
-            while (said := changed(raw, self.redact)) and self.known.learning:
-                self._protect()
-            if job.above:
-                told = self._told(files.get(key_of(above), {}) for above in job.above)
-                said.entries = [e for e in said.entries if same(e) not in told]
-            key = job.key
-            try:
-                files[key] = self.days.add(said, files.get(key, {}), self.now)
-            except Damaged:
-                # It is named in the report. The source is read again until somebody has looked at the file.
-                state.read.pop(key, None)
-                continue
-            _drop(state, key)
-            state.read[key] = job.rev
-            if said.unread:
-                state.unread[key] = (said.about["thread"], said.unread)
-            if job.alone:
-                state.alone.append(key)
-            self.report.read += 1
-            if self.report.read % _NOTED_AT_ONCE == 0:
-                state.save()
+    def _write(self, job: _Job, raw: Said) -> None:
+        state, key, said = self.state, job.key, self._clean(raw)
+        if job.above:
+            told = self._told(job.above)
+            said.entries = [e for e in said.entries if same(e) not in told]
+        if self.linked:
+            # Whose helper it is has to be known before anybody can find it.
+            self._save()
+            self.linked = False
+        try:
+            files = self.days.add(said, self.files.get(key, {}), self.now, self._known)
+        except Damaged:
+            return
+        _drop(state, key)
+        self.files[key] = files
+        state.read[key] = f"{job.rev} {len(files)}"
+        if said.unread:
+            state.unread[key] = (said.about["thread"], said.unread)
+        if job.alone:
+            state.alone.append(key)
+        self.report.read += 1
+        if self.report.read % _NOTED_AT_ONCE == 0:
+            self._save()
 
-    def _told(self, above: Iterable[Mapping[date, Path]]) -> set[tuple[str, str, str]]:
+    def _told(self, above: Iterable[str]) -> set[tuple[str, str, str]]:
         """The pieces that stand in these texts: T3's thread of a session, or the session it was forked from."""
         found: set[tuple[str, str, str]] = set()
-        for path in (path for files in above for path in files.values()):
+        texts = (self.files.get(key_of(name), {}) for name in above)
+        for path in (path for files in texts for path in files.values()):
             with suppress(Damaged):
-                found.update(map(same, self.days.read(path).entries))
+                found.update(map(same, self._known(self.days.read(path)).entries))
         return found
 
+    def _known(self, doc: Doc) -> Doc:
+        """A file as it will be. What this run learned can still stand in it, and is a note already in what is compared
+        with it."""
+        return self._clean(doc) if self.new else doc
+
     def _gone(self) -> None:
-        """A source that is no more: its text stays and says so."""
-        state, files = self.state, self.days.walk()
-        for key in state.read.keys() - self.here - files.keys():
-            _drop(state, key)
-        for key in files.keys() - self.here:
-            if state.read.get(key) == GONE:
+        """A source that is no more: its text stays and says so. If somebody removed files of it, nobody can write them
+        again, and that is said."""
+        state, files = self.state, self.files
+        for key in (state.read.keys() | files.keys()) - self.here:
+            there = files.get(key, {})
+            rev, _, had = state.read.get(key, " 0").partition(" ")
+            if rev == GONE and int(had) == len(there):
                 continue
             self._pause()
             try:
-                for path in files[key].values():
+                for path in there.values():
                     self.days.gone(path, self.now.date())
             except Damaged:
                 continue
-            state.read[key] = GONE
+            if (lost := int(had) - len(there)) > 0:
+                state.unread[key] = (key, lost)
+            if had == "0" and not there:
+                _drop(state, key)
+            else:
+                state.read[key] = f"{GONE} {len(there)}"
 
 
 def _revision(of: object) -> str:
@@ -404,12 +464,16 @@ def _drop(state: State, key: str) -> None:
 
 # The app copies a thread as a link: its scheme, the environment, then the thread.
 _LINK: Final = re.compile("t3-thread:" + r"//v2/[^/]+/")
+# What names a source whose files are all gone.
+_KEY: Final = re.compile(r"[0-9a-f]{12}")
 
 
-def _note(table: dict[str, list[str]], name: str, others: Iterable[str]) -> None:
-    """Note what belongs to a source. What was noted once stays, also when nobody else knows of it any more."""
+def _note(table: dict[str, list[str]], name: str, others: Iterable[str]) -> bool:
+    """Note what belongs to a source, and say whether that was new. What was noted once stays, also when nobody else knows
+    of it any more."""
     if more := {key_of(other) for other in others} - {*table.get(key_of(name), [])}:
         table.setdefault(key_of(name), []).extend(sorted(more))
+    return bool(more)
 
 
 def _linked(state: State, threads: Mapping[str, Mapping[str, bool]]) -> list[set[str]]:
@@ -453,7 +517,8 @@ def forget(threads: Sequence[str], *, apply: bool) -> Going:
     conversation goes with it, also what T3 links to it later. A source can be forgotten before anything of it was
     written. Without ``apply`` only say what would go."""
     config = settings()
-    keys = {key_of(_LINK.sub("", thread.strip())) for thread in threads}
+    names_ = (_LINK.sub("", thread.strip()) for thread in threads)
+    keys = {name if _KEY.fullmatch(name) else key_of(name) for name in names_}
     sessions, children = history_t3.known_sessions(), history_t3.children()
     days = Days(config.root, config.zone)
 
@@ -490,6 +555,7 @@ def forget(threads: Sequence[str], *, apply: bool) -> Going:
         for key in family:
             _drop(state, key)
         state.save()
+        _tidy(config, days)
         days.forget(files)
         return Going(files, [], [])
 

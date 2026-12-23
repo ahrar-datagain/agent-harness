@@ -30,8 +30,6 @@ from harness_core.errors import HarnessError
 from harness_core.history_sessions import Homes
 from harness_core.history_text import key_of, parse
 
-VIEW = history_days.VIEW
-
 UTC_ZONE = ZoneInfo("UTC")
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
 YESTERDAY = "2026-03-10"
@@ -141,16 +139,17 @@ class Host:
         """What the owner typed on a day, with what is noted of each piece."""
         docs = [
             parse(text.encode(), date.fromisoformat(day), UTC_ZONE)
-            for name, text in self.files(day).items()
-            if name != VIEW
+            for text in self.files(day).values()
         ]
         said = [e for doc in docs for e in doc.entries if e.who == "Owner"]
         return "".join(f"## {e.about}\n{e.text}\n" for e in said)
 
     def read_nothing(self) -> None:
         """As if every source had changed."""
-        path = self.root / "state.json"
-        path.write_text(json.dumps(json.loads(path.read_text()) | {"read": {}}))
+        state = history_state.look(history_state.settings())
+        assert state
+        state.read = {}
+        state.save()
 
     def only(self, day: str = YESTERDAY) -> str:
         found = [v for k, v in self.files(day).items() if k[0] != "_"]
@@ -194,7 +193,7 @@ def test_a_day_becomes_one_file_per_thread(host: Host) -> None:
     report = host.run()
     assert (report.sources, report.read, report.written) == (2, 2, 2)
     names = {host.file(tid).name for tid in ("t1", "t2")}
-    assert host.files().keys() == {VIEW, *names}
+    assert host.files().keys() == names
     text = host.file("t1").read_text()
     head, _, _ = text.partition("\n\n")
     assert head.splitlines() == [
@@ -210,16 +209,6 @@ def test_a_day_becomes_one_file_per_thread(host: Host) -> None:
     ]
     assert "## 09:05:01 Owner (1 line, " in text
     assert "By the fence.\nThey need sun.\n" in text and " Agent (2 lines, " in text
-    view = host.files()[VIEW]
-    assert view.startswith("# Tuesday 10 March 2026\n")
-    first, second = view.splitlines()[3:]
-    assert (
-        first
-        == f"- 09:05:01 Plan the garden (Allotment, 2 pieces): {host.file('t1').name}"
-    )
-    assert second.endswith(
-        f"Mend the roof (Boat shed, 1 piece): {host.file('t2').name}"
-    )
     for path in host.root.parent.rglob("*"):
         mode = stat.S_IMODE(path.stat().st_mode)
         assert mode == (0o700 if path.is_dir() else 0o600), path
@@ -239,7 +228,7 @@ def test_the_second_run_changes_nothing(host: Host) -> None:
     host.say("t1", "Water at dusk.")
     host.run()
     before = _everything(host.root)
-    assert len(before) == 2
+    assert len(before) == 1
     report = host.run(NOW + timedelta(days=1))
     assert (report.written, report.read) == (0, 0) and _everything(host.root) == before
     # What was read is a note that only saves work.
@@ -260,7 +249,6 @@ def test_a_new_title_reaches_every_day(host: Host) -> None:
     assert host.run().written == 2 and list(host.files()) == names
     for day in ("2026-03-09", YESTERDAY):
         assert host.only(day).startswith("# Seeds for spring\n")
-        assert "Seeds for spring (Kitchen garden" in host.files(day)[VIEW]
 
 
 # --- a later run never makes a day shorter -------------------------------------------------------------------------
@@ -296,7 +284,7 @@ def test_a_whole_day_survives_deleted_threads(host: Host) -> None:
         db.commit()
     host.run()
     before = host.files()
-    assert len(before) == 121
+    assert len(before) == 120
     assert "".join(before.values()).count("\nsecond line\n") == 13_200
     with closing(sqlite3.connect(host.path)) as db:
         db.execute(
@@ -651,15 +639,16 @@ def test_an_id_that_is_given_out_again_loses_nothing(host: Host) -> None:
     assert host.only().count("\ntwo\n") == 3 and host.only().count("\n## ") == 4
 
 
-def test_a_file_that_is_gone_is_written_again_with_the_next_change(host: Host) -> None:
+def test_a_file_that_is_gone_is_written_again(host: Host) -> None:
     host.thread("t1")
-    host.say("t1", "Buy twine.")
-    host.run()
-    host.file("t1").unlink()
-    assert host.run().written == 0
+    host.say("t1", "Buy twine.", at="2026-03-09T10:00:00.000Z")
     host.say("t1", "Buy canes.")
     host.run()
-    assert "Buy twine." in host.only() and "Buy canes." in host.only()
+    path = host.file("t1")
+    before = path.read_bytes()
+    path.unlink()
+    assert host.run().written == 1 and path.read_bytes() == before
+    assert host.run().read == 0
 
 
 # --- time ----------------------------------------------------------------------------------------------------------
@@ -776,48 +765,12 @@ def test_a_run_stops_between_two_steps_and_the_next_one_goes_on(
         host.say(f"t{n}", f"note {n}")
     asked = iter([False])
     first = host.run(stop=lambda: next(asked, True))
-    # It had not learned from all of them yet, so nothing is written.
-    assert first.stopped and (first.read, first.written) == (0, 0)
-    asked = iter([False] * 4)
-    second = host.run(stop=lambda: next(asked, True))
-    assert second.stopped and second.read == 2
+    assert first.stopped and first.read == 2
     assert "good" not in history_find.status()["run"]
-    third = host.run()
-    assert not third.stopped and third.read == 3
+    second = host.run()
+    assert not second.stopped and second.read == 3
     assert history_find.status()["run"]["good"] == "2026-03-11T01:00:00+00:00"
     assert "".join(host.files().values()).count("\nnote ") == 5
-
-
-def test_a_view_that_is_gone_is_made_again(host: Host) -> None:
-    host.thread("t1")
-    host.say("t1", "Dig here.")
-    host.run()
-    path = host.file("t1").with_name(VIEW)
-    before = path.read_bytes()
-    path.unlink()
-    host.run()
-    assert path.read_bytes() == before
-
-
-def test_views_are_right_wherever_a_run_ends(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """They go before a file of their day changes, so one that is there never tells of another text."""
-    host.thread("t1")
-    host.say("t1", "Dig here.")
-    host.run()
-    host.say("t1", "And here.")
-
-    def dies(*_: Any) -> None:
-        raise SystemExit
-
-    with monkeypatch.context() as patch:
-        patch.setattr(history_days.Days, "view", dies)
-        with pytest.raises(SystemExit):
-            host.run()
-    assert "And here." in host.only() and VIEW not in host.files()
-    # The run died before it noted anything, so it is read again and found complete.
-    assert (host.run().read, "2 pieces" in host.files()[VIEW]) == (1, True)
 
 
 def test_a_restored_store_is_another_revision(host: Host) -> None:
@@ -890,11 +843,11 @@ def test_statements_do_not_grow_with_threads(
     monkeypatch.setattr(t3_runs, "table_reader", traced)
     report = host.run()
     assert report.read == threads
-    # The sessions of all, what belongs together, the threads there are, and per 500 their revisions. Then twice, to learn
-    # and to write: their sizes, and six statements for each group of a hundred.
+    # The sessions of all, what belongs together, the threads there are, per 500 their revisions, then their sizes, and six
+    # statements for each group of a hundred.
     groups = 1 if threads == 1 else 10
     lists = 3 + (1 if threads == 1 else 2)
-    assert len(seen) == lists + 2 * ((1 if threads == 1 else 2) + 6 * groups)
+    assert len(seen) == lists + (1 if threads == 1 else 2) + 6 * groups
     seen.clear()
     assert host.run().read == 0
     assert len(seen) == lists
@@ -902,7 +855,7 @@ def test_statements_do_not_grow_with_threads(
     host.say("t0", "one more")
     seen.clear()
     assert host.run().read == 1
-    assert len(seen) == lists + 2 * (1 + 6)
+    assert len(seen) == lists + 1 + 6
 
 
 def test_nothing_is_written_while_a_read_is_open(
@@ -934,7 +887,10 @@ def test_nothing_is_written_while_a_read_is_open(
 
         monkeypatch.setattr(history_days.Days, name, watched)
     host.run()
-    assert len(touched) > 5 and set(touched) == {0}
+    for n in range(3):
+        host.say(f"t{n}", f"more {n}")
+    host.run()
+    assert len(touched) == 9 and set(touched) == {0}
 
 
 # --- secrets -------------------------------------------------------------------------------------------------------
@@ -1055,7 +1011,7 @@ def test_another_folder(host: Host, tmp_path: Path) -> None:
     host.thread("t1")
     host.say("t1", "Dig here.")
     host.run()
-    assert len(list((tmp_path / "kept").rglob("*.txt"))) == 2
+    assert len(list((tmp_path / "kept").rglob("*.txt"))) == 1
     assert not host.root.exists()
 
 
@@ -1231,8 +1187,8 @@ def test_both_ways_of_searching_agree_on_every_letter(
 
 def test_ripgrep_passes_on_only_what_can_hold_the_words(searchable: Host) -> None:
     """With "ignore case" for the signs that become plain letters, every file with an "s" or a "k" once came through."""
-    days = [date(2026, 3, 9), date(2026, 3, 10)]
-    found = [*history_find.candidates(searchable.root, days, "roof")]
+    files = sorted(searchable.root.rglob("2026-*.txt"))
+    found = [*history_find.candidates(searchable.root, files, "roof")]
     assert found == [searchable.file("t2")]
 
 

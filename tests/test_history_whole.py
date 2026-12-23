@@ -1,17 +1,20 @@
-"""Whole runs, whatever their sources do and wherever they end: what is known as a secret stands in no file and no answer,
-and no word goes that once stood in the text. Every name and word here is invented."""
+"""Whole runs, whatever their sources do and wherever they are killed. What the text promises (`history`) is checked after
+each cut and after the next run. Every name and word here is invented."""
 
 import json
+import os
 import random
 import re
 import shutil
+import signal
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -19,7 +22,6 @@ import harness_cli
 from harness_core import (
     credential_text,
     files,
-    fs,
     history,
     history_days,
     history_find,
@@ -128,17 +130,18 @@ class Garden:
 
     def texts(self) -> bytes:
         """All day files, read without any code of the text's own."""
-        return b"\n".join(
-            p.read_bytes() for p in self.root.rglob("*.txt") if p.name[0] != "_"
-        )
+        return b"\n".join(p.read_bytes() for p in self.root.rglob("*.txt"))
 
-    def views(self, name: str) -> bytes:
-        return b"\n".join(p.read_bytes() for p in self.root.rglob(name))
+    def state(self) -> history_state.State:
+        state = history_state.look(history_state.settings())
+        assert state
+        return state
 
     def read_nothing(self) -> None:
         """As if every source had changed."""
-        path = self.root / "state.json"
-        path.write_text(json.dumps(json.loads(path.read_text()) | {"read": {}}))
+        state = self.state()
+        state.read = {}
+        state.save()
 
     def clear(self) -> list[str]:
         """Every file that has a part of the value, also one that is no text."""
@@ -174,67 +177,110 @@ def garden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, t3_tables: str) -> G
     return found
 
 
-class _Killed(BaseException):
-    """What a kill is to a run: nobody catches it, and nothing after it happens."""
+# --- a run that is killed ------------------------------------------------------------------------------------------
 
 
-class _Fate:
-    """Ends a run right before or after the n-th thing that reaches the disk or leaves it."""
+class Cut(NamedTuple):
+    """Where it was killed: what had reached the disk before, the write or removal it was at, and whether that one was
+    still under way. ``last`` is empty if it came to its end."""
 
-    def __init__(self, patch: pytest.MonkeyPatch) -> None:
-        self.left, self.before = -1, True
-        for module in MODULES:
-            patch.setattr(module, "atomic_write", self._ends(module.atomic_write))
-        patch.setattr(fs.FileRemoval, "apply", self._ends(fs.FileRemoval.apply))
+    before: list[str]
+    last: str = ""
+    inside: bool = False
 
-    def _ends(self, act: Callable[..., Any]) -> Callable[..., Any]:
-        def ends(*args: Any, **how: Any) -> Any:
-            self.left -= 1
-            if self.left == 0 and self.before:
-                raise _Killed
-            done = act(*args, **how)
-            if self.left == 0:
-                raise _Killed
-            return done
-
-        return ends
+    def done(self, step: str) -> int:
+        """How often this had reached the disk."""
+        return self.before.count(step) + (self.last == step and not self.inside)
 
 
-@pytest.fixture
-def ended(
-    garden: Garden, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[Callable[[], object]], Iterator[int]]:
-    """Do something again and again from the same state, ended at each of its steps in turn, and once to its end."""
-    fate = _Fate(monkeypatch)
+class Cuts:
+    """Runs something in a process of its own, and kills that one as the system would."""
 
-    def each(act: Callable[[], object]) -> Iterator[int]:
+    def __init__(self, garden: Garden) -> None:
+        self.garden, self.steps = garden, garden.root.parents[2] / "steps"
+
+    def name(self, file: str) -> str:
+        """``S`` is the state, ``L`` the list of known secrets, and a day file goes by its source."""
+        names = [f"t{n}" for n in range(9)]
+        known = {
+            key_of(x): x for x in [*names, *(f"codex:{_sid(n)}" for n in range(9))]
+        }
+        known = {
+            key: re.sub(r"codex:[0-9-]+(.)", r"s\1", x) for key, x in known.items()
+        }
+        known[key_of(VALUE)] = "odd"
+        if file == "state.json":
+            return "S"
+        if m := re.fullmatch(r"\d{4}-(\d\d-\d\d)-([0-9a-f]{12})\.txt", file):
+            return f"{known.get(m[2], m[2])} {m[1]}"
+        return "L" if file.endswith(".json") else file
+
+    def at(self, last: int, inside: bool, act: Callable[[], object]) -> Cut:
+        """Kill it at its step ``last``: inside a write, when the new file lies complete beside the old one, or right after
+        it. A step 0 lets it live."""
+        self.steps.write_text("")
+        if (pid := os.fork()) == 0:
+            code = 1
+            try:
+                self._watch(last, inside)
+                act()
+                code = 0
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        steps = [
+            ("-" if x[0] == "-" else "") + self.name(x.lstrip("-"))
+            for x in self.steps.read_text().split()
+        ]
+        if os.WIFSIGNALED(status):
+            assert os.WTERMSIG(status) == signal.SIGKILL and len(steps) == last
+            return Cut(steps[:-1], steps[-1], inside)
+        assert os.WEXITSTATUS(status) == 0, steps
+        return Cut(steps)
+
+    def _watch(self, last: int, inside: bool) -> None:
+        """Only in that other process, which ends right after."""
+        steps = os.open(self.steps, os.O_WRONLY | os.O_APPEND)
+        done = 0
+
+        def step(real: Callable[..., None], mark: str) -> Callable[..., None]:
+            def stepping(*args: Any, **how: Any) -> None:
+                nonlocal done
+                done += 1
+                os.write(steps, f"{mark}{Path(args[-1]).name}\n".encode())
+                if done == last and inside:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                real(*args, **how)
+                if done == last:
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+            return stepping
+
+        os.replace, os.unlink = step(os.replace, ""), step(os.unlink, "-")
+
+    def every(self, act: Callable[[], object]) -> Iterator[Cut]:
+        """Do it again and again from the same state, killed inside and right after each step in turn, and once to its end."""
+        garden = self.garden
         folders = (garden.root.parent, garden.db.parent, garden.homes.codex)
         kept = [(f, f.with_name(f"{f.name}-kept")) for f in folders if f.exists()]
         for folder, copy in kept:
             shutil.copytree(folder, copy)
-        for last in range(1, 400):
-            fate.left, fate.before = (last + 1) // 2, bool(last % 2)
-            try:
-                act()
-                done = True
-            except _Killed:
-                done = False
-            fate.left = -1
-            yield 0 if done else last
-            if done:
-                return
+        for last in range(2, 400):
+            cut = self.at(last // 2, not last % 2, act)
+            yield cut
             for folder, copy in kept:
                 shutil.rmtree(folder)
                 shutil.copytree(copy, folder)
+            if not cut.last:
+                for _, copy in kept:
+                    shutil.rmtree(copy)
+                return
         raise AssertionError("it never came to its end")
 
-    return each
 
-
-type Ended = Callable[[Callable[[], object]], Iterator[int]]
-
-
-# --- secrets -------------------------------------------------------------------------------------------------------
+@pytest.fixture
+def cuts(garden: Garden) -> Cuts:
+    return Cuts(garden)
 
 
 def _named(garden: Garden) -> bool:
@@ -245,61 +291,187 @@ def _named(garden: Garden) -> bool:
 
 
 def _shown(garden: Garden, capsys: pytest.CaptureFixture[str]) -> str:
+    """Everything the commands say, also what would go if somebody forgot something."""
+    capsys.readouterr()
     for words in (["find", "opens"], ["find", "opens", "--json"], ["status"]):
-        harness_cli.main(["history", *words])
+        assert harness_cli.main(["history", *words]) == 0
+    assert harness_cli.main(["history", "forget", "t1", f"codex:{_sid(1)}"]) == 0
     return "".join(capsys.readouterr())
 
 
-def test_a_value_on_the_list_stands_in_no_file_wherever_a_run_ends(
-    garden: Garden, ended: Ended, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """It stands bare in older text. While another file still has it, the text that names it is not there."""
-    garden.thread("old")
-    garden.say("old", f"{VALUE} opens it")
+_WORD = re.compile(rb"\bw\d+\b")
+
+
+def _words(garden: Garden) -> Counter[str]:
+    return Counter(w.decode() for w in _WORD.findall(garden.texts()))
+
+
+def _left_over(garden: Garden) -> list[str]:
+    return [p.name for p in garden.root.parent.rglob("*.tmp")]
+
+
+# --- every row of the map -------------------------------------------------------------------------------------------
+#
+# The steps of a run stand here in full, as S (the state), L (the list) and the day files by their source. Each case kills
+# the run inside and after every one of them.
+
+
+def _old_text(garden: Garden) -> None:
+    """What stood there before: a thread and a session with the bare value, and a source whose very name is the value and
+    that has an entry nobody can read."""
+    garden.thread("t1")
+    garden.say("t1", f"w1 {VALUE} opens it")
+    garden.session(1, ("u1", f"{VALUE} opens w2"))
+    garden.thread(VALUE)
+    garden.say(VALUE, "w3 opens")
+    garden.sql(
+        f"INSERT INTO {_T3}messages VALUES('x',?,'r','user',0,'2026-03-09T06:00:00.000Z',NULL,'{{')",
+        VALUE,
+    )
     garden.run()
-    garden.thread("names")
-    garden.say("names", f"the password is {VALUE} ok")
-    garden.thread("bare")
-    garden.say("bare", f"use {VALUE} it opens")
-    bare, listed = 0, 0
-    for step in ended(garden.run):
-        if _named(garden):
-            assert garden.clear() == [], step
-            assert VALUE not in _shown(garden, capsys), step
-            listed += 1
-        else:
-            assert not (garden.text("names") or garden.text("bare")), step
-            bare += 1
-        # Whoever named it takes it back, or goes, before the next run.
-        if step % 3 == 0:
-            garden.sql(f"DELETE FROM {_T3}messages WHERE thread_id='names'")
-        known = _named(garden)
-        garden.run()
-        if known or step % 3:
-            assert garden.clear() == [], step
-    assert bare > 1 and listed > 1
+    assert len(garden.clear()) == 4
 
 
-@pytest.mark.parametrize("new_list", [False, True])
-def test_it_does_not_matter_which_source_comes_first(
-    garden: Garden, ended: Ended, new_list: bool
+def _new_text(garden: Garden) -> None:
+    """The value once more, then a session that names it, and one after that."""
+    garden.thread("t2")
+    garden.say("t2", f"w4 {VALUE} opens")
+    garden.session(2, ("u1", f"w5 the password is {VALUE} ok"))
+    garden.session(3, ("u1", "w6 opens"))
+
+
+def _damage(path: Path) -> bytes:
+    """Something else cuts the value in two and adds a line. Returns the file as it has to be once the value is out."""
+    data = path.read_bytes().replace(VALUE.encode(), b"K7tulip\r\n@Rq2x")
+    path.write_bytes(data + b"added by hand\n")
+    return path.read_bytes().replace(b"K7tulip\r\n@Rq2x", NOTE.encode())
+
+
+@pytest.mark.parametrize(
+    ("case", "goes"),
+    [("learns", False), ("learns", True), ("finishes", True)]
+    + [("damaged", False), ("better rule", False)],
+)
+def test_a_run_is_killed_at_any_step_while_a_value_becomes_known(
+    garden: Garden,
+    cuts: Cuts,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    goes: bool,
 ) -> None:
-    """The one that names a value is read last. Yet no file has the value at any moment, also when a person starts a new
-    list for it."""
-    garden.thread("a")
-    garden.say("a", f"use {VALUE} it opens")
-    garden.session(1, ("u1", f"the password is {VALUE} ok"))
-    if new_list:
+    """``finishes``: the run before this one was killed right after the value was on the list. ``damaged``: then something else
+    also changed a file that has the value. ``better rule``: a later version finds the value in an old text, whose source is
+    long gone. With ``goes`` the source that named the value is no more when the next run comes."""
+    _old_text(garden)
+    before, damaged, clean = _words(garden), "", b""
+    if case == "better rule":
+        garden.thread("t3")
+        garden.say("t3", f"w7 tulipword: {VALUE}")
         garden.run()
-        for path in garden.beside.iterdir():
-            path.unlink()
-        garden.say("a", f"{VALUE} again")
-    for step in ended(lambda: garden.run(new_secrets=new_list)):
-        assert garden.clear() == [], step
-        if garden.text("a").count("it opens" if not new_list else "again"):
-            garden.file(1).unlink()
-            garden.run()
-            assert garden.clear() == [], step
+        garden.sql(f"DELETE FROM {_T3}threads WHERE thread_id='t3'")
+        garden.run()
+        _better_rule(monkeypatch)
+        before["w7"] = 1
+        new = list[str]()
+        steps = "S L t3 S S s1 t1 odd S"
+    else:
+        _new_text(garden)
+        new = ["w4", "w5", "w6"]
+        steps = "S S t2 L s2 s3 s1 t1 odd t2 S"
+        if case != "learns":
+            assert cuts.at(4, False, garden.run).last == "L"
+            steps = "S s1 t1 odd t2 S S s2 s3 S"
+        if case == "damaged":
+            path = garden.root / "2026/03/09" / f"2026-03-09-{key_of('t1')}.txt"
+            clean, damaged = _damage(path), str(path.relative_to(garden.root))
+    yesterday = history_night.health(NOW + timedelta(hours=1)).state
+    cut = None
+    for cut in cuts.every(garden.run):
+        named, lost = _named(garden), False
+        assert named or not cut.done("L"), cut
+        # 1. No answer shows a value that is on the list.
+        assert not named or VALUE not in _shown(garden, capsys), cut
+        # 4. No word is gone.
+        assert _words(garden) >= before, cut
+        # 3. It is noticed, from the moment it said that it began until it says that it ended.
+        health = history_night.health(NOW + timedelta(hours=1)).state
+        if cut.done("S") in range(1, steps.count("S")):
+            assert health == "died", cut
+        elif not cut.done("S"):
+            assert health == yesterday, cut
+        else:
+            assert health == ("failed" if damaged else "good"), cut
+        assert bool(_left_over(garden)) == cut.inside, cut
+        said = Counter(before)
+        said.update(new)
+        if goes:
+            garden.file(2).unlink()
+            # What nobody has read or learned nobody can know.
+            lost = not named
+            said -= Counter([] if garden.text(f"codex:{_sid(2)}") else ["w5"])
+        report = garden.run(now=NOW + timedelta(hours=2))
+        # The next run finishes it.
+        assert not report.stopped and _left_over(garden) == [], cut
+        assert report.damaged == [damaged] * bool(damaged), cut
+        run = garden.state().run
+        assert (run["good"] == run["ended"]) is not bool(damaged), cut
+        # 2. No file of ours has the value.
+        assert lost or garden.clear() == [], cut
+        assert _words(garden) == said, cut
+        assert lost or VALUE not in _shown(garden, capsys), cut
+        if damaged:
+            assert (garden.root / damaged).read_bytes() == clean, cut
+        else:
+            again = garden.run()
+            assert (again.read, again.written, again.unread) == (0, 0, report.unread)
+    # The files of a day stand in the order of their names, which are no words.
+    assert cut and " ".join(cut.before).replace(" 03-09", "") == steps
+
+
+def test_a_run_is_killed_at_any_step_while_a_helper_becomes_known(
+    garden: Garden, cuts: Cuts
+) -> None:
+    """Whoever forgets a session forgets its helpers. Which ones those are is known before the text of a helper is there."""
+    garden.session(1, ("u1", "w1 begins"))
+    garden.run()
+    garden.session(
+        2,
+        ("u1", "w2 helps"),
+        parent_thread_id=_sid(1),
+    )
+    garden.session(3, ("u1", "w3 is alone"))
+    helped, cut = 0, None
+    for cut in cuts.every(garden.run):
+        helped += bool(garden.text(f"codex:{_sid(2)}"))
+        # Nobody can read again whose helper it was.
+        garden.file(2).unlink()
+        history.forget([f"codex:{_sid(1)}"], apply=True)
+        assert history_find.find(["helps"]).hits == [], cut
+        garden.run()
+        assert _words(garden) == Counter(["w3"]), cut
+    assert cut and " ".join(cut.before) == "S S S s2 03-09 s3 03-09 S" and helped > 2
+
+
+def test_a_command_to_forget_is_killed_at_any_step(garden: Garden, cuts: Cuts) -> None:
+    garden.thread("t1")
+    garden.say("t1", "w1 Do not tell her.")
+    garden.say("t1", "w2 Not today.", at=START + timedelta(days=1), id="later")
+    garden.thread("t2")
+    garden.say("t2", "w3 Tell everyone.")
+    garden.run()
+    cut = None
+    for cut in cuts.every(lambda: history.forget(["t1"], apply=True)):
+        decided = "S" in cut.before or (cut.last == "S" and not cut.inside)
+        # From the decision on no answer has it, whatever is still there.
+        assert bool(history_find.find(["w1"]).hits) is not decided, cut
+        garden.run()
+        assert ("w1" in _words(garden)) is ("w2" in _words(garden)) is not decided, cut
+        assert _words(garden)["w3"] == 1 and _left_over(garden) == [], cut
+    assert cut and cut.before == ["S", "-t1 03-09", "-t1 03-10"]
+
+
+# --- secrets -------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("text", ["K7tulip@\nRq2x opens", "x" * 72 + f" {VALUE} opens"])
@@ -363,16 +535,100 @@ def test_an_answer_never_mixes_two_moments(
     assert "being updated" in capsys.readouterr().err
 
 
-def test_a_forgotten_teacher_teaches_all_the_same(garden: Garden, ended: Ended) -> None:
-    garden.thread("old")
-    garden.say("old", f"{VALUE} opens it")
-    garden.thread("names")
-    garden.say("names", f"the password is {VALUE} ok")
-    for step in ended(garden.run):
+def test_an_answer_says_that_a_run_is_writing(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Some of it is newer than the rest then. It still comes: a first run can take an hour."""
+    garden.thread("t1")
+    garden.say("t1", "One opens.")
+    garden.run()
+    says = "The text is being written at this moment"
+    assert not history_find.find(["opens"]).updating
+    assert harness_cli.main(["history", "find", "opens"]) == 0
+    assert says not in capsys.readouterr().out
+    with files.exclusive_lock(garden.root / ".lock"):
+        assert harness_cli.main(["history", "find", "opens"]) == 0
+        out = capsys.readouterr().out
+        assert says in out and "One opens." in out
+    # One that began and ended while this looked.
+    real = history_find.candidates
+
+    def slow(*args: Any) -> list[Path]:
+        garden.run(now=NOW + timedelta(hours=1))
+        return list(real(*args))
+
+    monkeypatch.setattr(history_find, "candidates", slow)
+    assert harness_cli.main(["history", "find", "opens", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["updating"] is True
+
+
+def test_a_hit_says_what_could_not_be_read_before_the_state_knows(
+    garden: Garden, cuts: Cuts
+) -> None:
+    path = garden.session(1, ("u1", "One opens."))
+    with path.open("ab") as out:
+        out.write(b"torn\n")
+    assert cuts.at(6, False, garden.run).last.startswith("s1")
+    assert garden.state().unread == {}
+    assert [hit.unread for hit in history_find.find(["opens"]).hits] == [1]
+
+
+def test_a_file_of_the_text_that_is_missing_is_written_again_or_named(
+    garden: Garden,
+) -> None:
+    for n in (1, 2):
+        garden.thread(f"t{n}")
+        for day in range(2):
+            at = START + timedelta(days=day)
+            garden.say(f"t{n}", f"w{n}{day}", at=at, id=f"{n}-{day}")
+    garden.run()
+    before = garden.texts()
+    folder = garden.root / "2026/03/10"
+    (folder / f"2026-03-10-{key_of('t1')}.txt").unlink()
+    report = garden.run()
+    assert (report.read, report.written, report.unread) == (1, 1, {})
+    assert garden.texts() == before
+    # Nobody can write it again if its source is gone, before or after.
+    garden.sql(f"DELETE FROM {_T3}threads WHERE thread_id='t1'")
+    (folder / f"2026-03-10-{key_of('t1')}.txt").unlink()
+    assert garden.run().unread == {key_of("t1"): 1}
+    garden.sql(f"DELETE FROM {_T3}threads WHERE thread_id='t2'")
+    assert garden.run().unread == {key_of("t1"): 1}
+    (folder / f"2026-03-10-{key_of('t2')}.txt").unlink()
+    for _ in range(2):
+        assert garden.run().unread == {key_of("t1"): 1, key_of("t2"): 1}
+    assert history_find.status()["unread"] == {key_of("t1"): 1, key_of("t2"): 1}
+
+
+def test_nothing_stands_twice_when_a_value_becomes_known_on_the_way(
+    garden: Garden,
+) -> None:
+    """Files that this run adds to have it still, and what is compared with them has the note."""
+    garden.thread("t1")
+    garden.say("t1", f"w1 {VALUE} opens")
+    garden.session(1, ("u1", f"w2 {VALUE} opens"))
+    garden.run()
+    # The same source names it after it used it once more, another one goes on, and a third one repeats the second.
+    garden.say("t1", f"w3 {VALUE} opens")
+    garden.say("t1", f"w4 the password is {VALUE} ok")
+    garden.session(1, ("u2", "w5 opens"))
+    said = ("u1", f"w2 {VALUE} opens"), ("u3", "w6 opens")
+    garden.session(2, *said, forked_from_id=_sid(1))
+    garden.run()
+    assert _words(garden) == Counter(["w1", "w2", "w3", "w4", "w5", "w6"])
+    assert garden.clear() == [] and b"other words" not in garden.texts()
+
+
+def test_a_forgotten_teacher_teaches_all_the_same(garden: Garden, cuts: Cuts) -> None:
+    garden.thread("t1")
+    garden.say("t1", f"{VALUE} opens it")
+    garden.thread("t2")
+    garden.say("t2", f"the password is {VALUE} ok")
+    for cut in cuts.every(garden.run):
         if _named(garden):
-            history.forget(["names"], apply=True)
+            history.forget(["t2"], apply=True)
             garden.run()
-            assert garden.clear() == [] and not garden.text("names"), step
+            assert garden.clear() == [] and not garden.text("t2"), cut
 
 
 def test_nothing_learned_later_stays_in_a_name_a_head_or_a_note(
@@ -414,7 +670,8 @@ def test_a_value_that_a_line_end_cuts_leaves_no_part_behind(garden: Garden) -> N
     garden.session(2, ("u1", f"the password is {VALUE} ok"))
     garden.run()
     assert garden.clear() == []
-    assert f'"{NOTE} opens it"'.encode() in garden.views("_day.txt")
+    (hit,) = history_find.find(["opens"]).hits
+    assert hit.where == f'seed-box / "{NOTE} opens it"'
 
 
 def test_a_value_cleans_the_text_of_sources_that_are_gone(garden: Garden) -> None:
@@ -467,29 +724,6 @@ def test_without_the_known_secrets_nothing_is_written_and_nothing_shown(
 # --- forgetting and the folder ---------------------------------------------------------------------------------------
 
 
-def test_forgotten_words_are_nowhere_once_the_next_run_is_done(
-    garden: Garden, ended: Ended
-) -> None:
-    garden.thread("t1")
-    garden.say("t1", "Do not tell her.")
-    garden.thread("t2")
-    garden.say("t2", "Tell everyone.")
-    garden.run()
-    kept = 0
-    for step in ended(lambda: history.forget(["t1"], apply=True)):
-        there = b"tell her" in garden.texts()
-        kept += there
-        # From the decision on no answer has it, and a view never names what is gone.
-        assert there or key_of("t1").encode() not in garden.views("_day.txt"), step
-        if step > 4:
-            assert history_find.find(["tell her"]).hits == [], step
-        garden.run()
-        if not there or step > 2:
-            assert b"tell her" not in garden.texts(), step
-        assert garden.texts().count(b"Tell everyone.") == 1
-    assert kept > 1
-
-
 def test_two_runs_never_work_at_the_same_time(garden: Garden) -> None:
     garden.thread("t1")
     garden.say("t1", "Dig.")
@@ -508,11 +742,11 @@ def test_two_runs_never_work_at_the_same_time(garden: Garden) -> None:
 
 
 def test_an_earlier_version_never_takes_this_folder_for_its_own(
-    garden: Garden, ended: Ended
+    garden: Garden, cuts: Cuts
 ) -> None:
     """Those looked in another place, and refused a folder with anything in it that they do not know."""
     assert garden.root.name == "history-text"
-    for _ in ended(garden.run):
+    for _ in cuts.every(garden.run):
         names = (
             {p.name for p in garden.root.iterdir()}
             if garden.root.exists()
@@ -524,49 +758,91 @@ def test_an_earlier_version_never_takes_this_folder_for_its_own(
 @pytest.mark.parametrize(
     ("change", "code"),
     [
+        # Another version may seal another state in another way. That is not a damaged one.
+        ({"form": 6, "seal": "0", "state": []}, "history_form_changed"),
         ({"form": 4}, "history_form_changed"),
         ({"zone": "Asia/Kolkata"}, "history_zone_changed"),
-        ({"forgotten": ["t1"]}, "history_state_damaged"),
-        ({"forgotten": {"t1": "2026-03-10"}}, "history_state_damaged"),
-        ({"forgotten": {"0" * 12: "someday"}}, "history_state_damaged"),
-        ({"secrets": {"key": "a"}}, "history_state_damaged"),
-        ({"secrets": []}, "history_state_damaged"),
-        ({"secrets": None}, "history_state_damaged"),
-        ({"secrets": ["0" * 16, True]}, "history_state_damaged"),
-        ({"read": {"0" * 12: 5}}, "history_state_damaged"),
-        ({"links": {"0" * 12: "0" * 12}}, "history_state_damaged"),
-        ({"helpers": None}, "history_state_damaged"),
-        ({"cleaning": ["0" * 16, "March"]}, "history_state_damaged"),
-        ({"unread": {"0" * 12: ["t1", -1]}}, "history_state_damaged"),
-        ({"damaged": [f"../{VALUE}"]}, "history_state_damaged"),
-        ({"run": {"error": f"said {VALUE}"}}, "history_state_damaged"),
-        ({"run": {"sources": [1]}}, "history_state_damaged"),
-        ({"run": {"good": "2026-03-10"}}, "history_state_damaged"),
+        ({"seal": "0" * 64}, "history_state_damaged"),
+        ({"seal": None}, "history_state_damaged"),
+        ({"state": None}, "history_state_damaged"),
+        ({"forgotten": {}}, "history_state_damaged"),
+        ({"more": 1}, "history_state_damaged"),
+        ({"beside": 1}, "history_state_damaged"),
+        ("[]", "history_state_damaged"),
+        ("{}", "history_state_damaged"),
+        ("{", "history_state_damaged"),
         (None, "history_dir_not_empty"),
     ],
 )
 def test_a_folder_whose_state_is_not_understood_is_left_alone(
-    garden: Garden, change: dict[str, Any] | None, code: str
+    garden: Garden,
+    capsys: pytest.CaptureFixture[str],
+    change: dict[str, Any] | str | None,
+    code: str,
 ) -> None:
     garden.thread("t1")
     garden.say("t1", "Dig.")
     garden.run()
+    history.forget(["t2"], apply=True)
     path = garden.root / "state.json"
+    whole = json.loads(path.read_text())
+    if isinstance(change, dict):
+        # Any name that the file itself does not have goes into the state inside it.
+        there = change.keys() <= {*whole, "beside"}
+        (whole if there else whole["state"]).update(change)
+        change = json.dumps(whole)
     if change is None:
         path.unlink()
     else:
-        path.write_text(json.dumps(json.loads(path.read_text()) | change))
+        path.write_text(change)
     garden.say("t1", "Rest.")
     before = {p: p.read_bytes() for p in garden.root.rglob("*") if p.is_file()}
-    for act in (garden.run, lambda: history_find.find(["dig"])):
-        with pytest.raises(HarnessError, match=code):
-            act()
+    says = {
+        "history_state_damaged": "Bring back a good copy.",
+        "history_form_changed": "Use that version",
+    }
+    for words in (["write"], ["find", "dig"], ["status"], ["forget", "t1", "--apply"]):
+        assert harness_cli.main(["history", *words]) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and err.startswith(f"{code}: ") and says.get(code, "") in err
     assert {p: p.read_bytes() for p in garden.root.rglob("*") if p.is_file()} == before
 
 
-# --- any order of changes, ended anywhere --------------------------------------------------------------------------
+def test_a_run_clears_what_a_killed_one_left_and_nothing_else(garden: Garden) -> None:
+    """It can hold words and values. What only looks like ours is somebody else's."""
+    garden.thread("t1")
+    garden.say("t1", "Dig.")
+    garden.run()
+    folder, end = garden.root / "2026/03/09", f"{'a1' * 8}.tmp"
+    text, (known,) = f"2026-03-09-{key_of('t1')}.txt", garden.beside.iterdir()
+    ours = [garden.root / f".state.json.{end}", garden.beside / f".{known.name}.{end}"]
+    ours += [folder / f".{text}.{end}"]
+    foreign = [
+        folder / f".letter.txt.{end}",
+        folder / f".{text}.bak.{end}",
+        folder / f".{text}.tmp",
+        folder / f"{text}.{end}",
+        folder / f".state.json.{end}",
+        folder.parent / f".{text}.{end}",
+        garden.root / f".{text}.{end}",
+        garden.beside / f".state.json.{end}",
+        # The list of another text, which may be written at this moment.
+        garden.beside / f".{'0' * 12}.json.{end}",
+        garden.root.parent / f".state.json.{end}",
+    ]
+    for path in (*ours, *foreign):
+        path.write_text(VALUE)
+    link, inner = folder / f".{text}.{'b2' * 8}.tmp", folder / f".{text}.{'c3' * 8}.tmp"
+    link.symlink_to(foreign[0])
+    inner.mkdir()
+    (inner / "letter.txt").write_text("mine")
+    garden.run()
+    assert [p for p in ours if p.exists()] == []
+    assert {p.read_text() for p in foreign} == {VALUE} and link.is_symlink()
+    assert (inner / "letter.txt").read_text() == "mine"
 
-_WORD = re.compile(rb"\bw\d+\b")
+
+# --- any order of changes, ended anywhere --------------------------------------------------------------------------
 
 
 class World:
@@ -635,41 +911,43 @@ class World:
         return {word for said in self.said.values() for word in said.values()}
 
 
-def _words(data: bytes) -> set[str]:
-    return {w.decode() for w in _WORD.findall(data)}
-
-
 @pytest.mark.parametrize("seed", range(12))
 def test_whatever_happens_no_word_is_lost_that_stood_in_the_text(
-    garden: Garden, monkeypatch: pytest.MonkeyPatch, seed: int
+    garden: Garden, cuts: Cuts, capsys: pytest.CaptureFixture[str], seed: int
 ) -> None:
     r = random.Random(seed)
-    world, fate = World(garden, r), _Fate(monkeypatch)
+    world = World(garden, r)
     ever, killed, good = set[str](), 0, 0
     for step in range(16):
         for _ in range(r.randrange(1, 6)):
             world.change()
-        if step == 9:
+        if step == 9 and seed % 2:
             garden.session(99, ("u1", f"the password is {VALUE} ok"))
-        fate.left = r.choice([-1, r.randrange(1, 40), r.randrange(1, 12)])
-        fate.before = r.random() < 0.5
-        ask = iter(range(10**6))
-        end = r.choice([10**6, 10**6, r.randrange(12)])
-        report = None
-        try:
-            report = garden.run(stop=lambda ask=ask, end=end: next(ask) >= end)
-        except _Killed:
-            killed += 1
-        fate.left = -1
-        there = _words(garden.texts())
+        elif step == 9:
+            garden.thread("t0")
+            garden.say("t0", f"the password is {VALUE} ok", id="names")
+        end = r.choice([0, 0, r.randrange(1, 14), r.randrange(1, 7)])
+        if end:
+            died = bool(cuts.at(end, r.random() < 0.5, garden.run).last)
+            killed += died
+            whole = not died
+        else:
+            ask, most = iter(range(10**6)), r.choice([10**6, r.randrange(12)])
+            whole = not garden.run(
+                stop=lambda ask=ask, most=most: next(ask) >= most
+            ).stopped
+        count = _words(garden)
+        there = {*count}
+        assert set(count.values()) <= {1}, (seed, step)
         assert ever <= there, (seed, step, ever - there)
         ever |= there
-        if _named(garden):
-            assert VALUE.encode() not in garden.texts() + garden.views("_*.txt")
-        if report and not report.stopped:
+        if garden.root.exists() and _named(garden):
+            assert VALUE not in _shown(garden, capsys), (seed, step)
+            assert not whole or garden.clear() == [], (seed, step)
+        if whole:
             good += 1
-            assert world.now() <= there and report.unread == {}
-            assert VALUE.encode() not in garden.texts() or step < 9
+            assert world.now() <= there and garden.state().unread == {}
+            assert step < 9 or _named(garden)
     assert killed > 1 and good > 1
     garden.run()
     # Doing it all again changes nothing.
@@ -679,29 +957,34 @@ def test_whatever_happens_no_word_is_lost_that_stood_in_the_text(
     assert {p: p.stat().st_ino for p in garden.root.rglob("*.txt")} == before
 
 
+@pytest.mark.parametrize("how", ["gone", "damaged"])
 def test_a_new_list_of_secrets_is_never_left_with_gaps(
-    garden: Garden, ended: Ended
+    garden: Garden, cuts: Cuts, how: str
 ) -> None:
-    """The run that starts it ends anywhere. Then the usual one refuses still, or knows what every source names."""
+    """The run that starts it is killed anywhere. Then the usual one refuses still, or knows what every source names."""
     garden.thread("t0")
     garden.say("t0", "Dig.")
     garden.thread("t1")
     garden.say("t1", f"the password is {VALUE} ok")
     garden.run()
-    for path in garden.beside.iterdir():
-        path.unlink()
+    (path,) = garden.beside.iterdir()
+    path.unlink() if how == "gone" else path.write_text("{")
     refused = 0
-    for step in ended(lambda: garden.run(new_secrets=True)):
-        garden.thread(f"late{step}")
-        garden.say(f"late{step}", f"{VALUE} opens it")
+    for cut in cuts.every(lambda: garden.run(new_secrets=True)):
+        garden.thread("t2")
+        garden.say("t2", f"{VALUE} opens it")
         try:
             garden.run()
         except HarnessError as exc:
-            assert exc.code == "history_secrets_lost", step
+            assert exc.code == "history_secrets_lost", cut
             refused += 1
             history.may_begin_a_list()
             garden.run(new_secrets=True)
-        assert garden.clear() == [] and garden.text(f"late{step}"), step
+        assert garden.clear() == [] and garden.text("t2"), cut
+        assert garden.texts().count(b"password is") == 1, cut
+        if how == "damaged":
+            # It stays, for whoever wants to look at it.
+            assert path.with_suffix(".lost").read_text() == "{", cut
     assert refused > 1
 
 
@@ -729,75 +1012,40 @@ def test_a_person_is_told_what_a_new_list_means_and_cannot_start_one_by_mistake(
 # --- a better rule ---------------------------------------------------------------------------------------------------
 
 
-def test_a_better_rule_can_stop_and_go_on(
-    garden: Garden, ended: Ended, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """It finds a value that an old text named, months after another text used it. Its version is noted when every file was
-    done, and a month that is done is not looked at again."""
-    find, new = credential_text.find, "0123456789abcdef"
-    garden.thread("t1")
-    for month, text in enumerate(("opens", "Dig.", "Rest.", "tulipword:"), 1):
-        at = datetime(2026 - (month > 3), month, 3, tzinfo=UTC)
-        said = f"{text} {VALUE}" if month in (1, 4) else text
-        garden.say("t1", said, at=at, id=f"m{month}")
-    garden.run()
-    garden.sql(f"DELETE FROM {_T3}messages")
-    garden.run()
+def _better_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later version that finds the value after a word it did not know before."""
+    find = credential_text.find
 
     def better(text: str) -> list[credential_text.Found]:
         at = text.find("tulipword: ") + 11
         if at < 11 or not text.startswith(VALUE, at):
             return find(text)
-        return [
-            *find(text),
-            credential_text.Found(at, at + len(VALUE), "password", True),
-        ]
+        end = at + len(VALUE)
+        return [*find(text), credential_text.Found(at, end, "password", True)]
 
     monkeypatch.setattr(credential_text, "find", better)
-    monkeypatch.setattr(history_known, "VERSION", new)
+    monkeypatch.setattr(history_known, "VERSION", "0123456789abcdef")
 
-    def state() -> dict[str, Any]:
-        return json.loads((garden.root / "state.json").read_text())
 
-    looked: list[str] = []
-    real = history_days.Days.read
-
-    def read(days: history_days.Days, path: Path) -> Any:
-        looked.append(path.name[:7])
-        return real(days, path)
-
-    def view(days: history_days.Days, stop: Callable[[], bool]) -> bool:
-        # This one reads the files of a day whose view is missing, whatever the rule did.
-        rule.update(looked)
-        return made(days, stop)
-
-    rule, made = set[str](), history_days.Days.view
-    monkeypatch.setattr(history_days.Days, "read", read)
-    monkeypatch.setattr(history_days.Days, "view", view)
-    months = ["2025-04", "2026-01", "2026-02", "2026-03"]
-    halfway = 0
-    for step in ended(garden.run):
-        if state()["rule"] == new:
-            assert garden.clear() == [] and state()["cleaning"] is None, step
-        done = (state()["cleaning"] or ["", ""])[1]
-        looked.clear()
-        rule.clear()
-        garden.run()
-        assert garden.clear() == [], step
-        if done:
-            assert not {m for m in months if m <= done} & rule, step
-            halfway += 1
-    assert halfway > 2
-    # And between two steps, as the nightly run is asked to stop.
-    monkeypatch.setattr(history_known, "VERSION", "f" * 16)
-    asked = iter([False])
-    assert garden.run(stop=lambda: next(asked, True)).stopped
-    assert state()["rule"] == new and state()["cleaning"] == ["f" * 16, "2025-04"]
-    # What the next one after that has to look at begins with the first month.
-    monkeypatch.setattr(history_known, "VERSION", "e" * 16)
-    looked.clear()
+def test_a_better_rule_can_be_stopped_and_starts_again(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its version is noted when every file was done."""
+    garden.thread("t1")
+    for day in range(1, 5):
+        said = f"tulipword: {VALUE}" if day == 2 else f"Dig {day}. {VALUE}"
+        at = datetime(2026, 2, day, tzinfo=UTC)
+        garden.say("t1", said, at=at, id=f"d{day}")
     garden.run()
-    assert state()["rule"] == "e" * 16 and "2025-04" in looked
+    garden.sql(f"DELETE FROM {_T3}messages")
+    old = garden.state().rule
+    _better_rule(monkeypatch)
+    asked = iter([False] * 3)
+    assert garden.run(stop=lambda: next(asked, True)).stopped
+    assert garden.state().rule == old and garden.clear()
+    assert VALUE not in str(history_find.find(["dig"]).hits)
+    assert not garden.run().stopped
+    assert garden.state().rule == history_known.VERSION and garden.clear() == []
 
 
 # --- how it stands ---------------------------------------------------------------------------------------------------

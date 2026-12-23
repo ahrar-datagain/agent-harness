@@ -6,16 +6,13 @@ another time, changes its words or has it no more. Changed words stand beside th
 end between any two files: the next one adds what is missing, and nothing had to go from one file to another. Only what
 T3 was still writing gives way to its finished form.
 
-`_day.txt` names the files of a day for the eye. It goes before any file of its day changes and is made again at the end,
-so one that is there is right.
-
 Whoever changes something does so inside `alone`, which holds the one lock of the folder.
 """
 
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -24,24 +21,37 @@ from zoneinfo import ZoneInfo
 
 from harness_core import fs
 from harness_core.credential_text import NOTE
+from harness_core.errors import HarnessError
 from harness_core.files import atomic_write, ensure_private_dir, exclusive_lock
 from harness_core.history_text import (
     STILL_OPEN,
     Doc,
     Entry,
     Said,
-    clock_of,
+    changed,
     key_of,
-    label,
     parse,
     render,
 )
 
-__all__ = ["LOCK", "VIEW", "Damaged", "Days", "day_of", "folder_of", "same"]
+__all__ = [
+    "LOCK",
+    "NAME",
+    "UNREAD",
+    "UNREADABLE",
+    "Damaged",
+    "Days",
+    "bytes_of",
+    "day_of",
+    "folder_of",
+    "same",
+]
 
 LOCK: Final = ".lock"
-VIEW: Final = "_day.txt"
-_NAME: Final = re.compile(r"(\d{4}-\d\d-\d\d)-([0-9a-f]{12})\.txt")
+UNREAD: Final = "not understood"
+# A folder or a file of the text cannot be opened. What it holds could be neither cleaned nor found, so everything stops.
+UNREADABLE: Final = "history_text_unreadable"
+NAME: Final = re.compile(r"(\d{4}-\d\d-\d\d)-([0-9a-f]{12})\.txt")
 _NOTE: Final = "for reading and searching. Something can be missing here. The source has the last word."
 _GONE: Final = "; gone since "
 _CHANGED: Final = "an earlier piece with this id has other words"
@@ -86,33 +96,52 @@ class Days:
     def path(self, day: date, key: str) -> Path:
         return folder_of(self.root, day) / f"{day}-{key}.txt"
 
+    def folders(self) -> list[Path]:
+        """The folder of every day."""
+        found = [self.root] if self.root.is_dir() else []
+        for digits in (4, 2, 2):
+            found = [
+                p
+                for folder in found
+                for p in _inside(folder)
+                if p.name.isdecimal() and len(p.name) == digits
+            ]
+        return found
+
     def walk(self) -> dict[str, dict[date, Path]]:
         """The files of every source, by the key in their names. It looks into none of them."""
         found: defaultdict[str, dict[date, Path]] = defaultdict(dict)
-        for path in sorted(self.root.glob("[0-9]*/[0-9]*/[0-9]*/*.txt")):
-            if m := _NAME.fullmatch(path.name):
-                day = date.fromisoformat(m[1])
-                if path == self.path(day, m[2]):
-                    found[m[2]][day] = path
+        for path in (p for folder in self.folders() for p in _inside(folder)):
+            if m := NAME.fullmatch(path.name):
+                with suppress(ValueError):
+                    day = date.fromisoformat(m[1])
+                    if path == self.path(day, m[2]):
+                        found[m[2]][day] = path
         return found
 
     def read(self, path: Path) -> Doc:
+        data = bytes_of(path)
         try:
-            return parse(path.read_bytes(), day_of(path), self.zone)
+            return parse(data, day_of(path), self.zone)
         except ValueError:
             self.damaged.add(path)
             raise Damaged from None
 
     def add(
-        self, said: Said, files: Mapping[date, Path], now: datetime
+        self,
+        said: Said,
+        files: Mapping[date, Path],
+        now: datetime,
+        by: Callable[[Doc], Doc],
     ) -> dict[date, Path]:
-        """Add what a source says now and ``files``, those it has, lack. Returns the files it has then. If one of them is
-        damaged, none is changed."""
+        """Add what a source says now and ``files``, those it has, lack. ``by`` takes the secrets out of them first.
+        Returns the files it has then. If one of them is damaged, none is changed."""
         docs = {day: self.read(path) for day, path in files.items()}
         before = {day: render(doc) for day, doc in docs.items()}
+        docs = {day: by(doc) for day, doc in docs.items()}
         _join([e for _, doc in sorted(docs.items()) for e in doc.entries], said, docs)
         there = dict(files)
-        unread = {"not understood": str(said.unread)} if said.unread else {}
+        unread = {UNREAD: str(said.unread)} if said.unread else {}
         for day, doc in sorted(docs.items()):
             about = {"note": _NOTE, **said.about, **unread}
             about |= {"day": f"{day} {self.zone.key}"}
@@ -134,63 +163,52 @@ class Days:
             doc.about["source"] = f"{source}{_GONE}{since}"
             self._write(path, render(doc))
 
-    def change(self, path: Path, by: Callable[[Doc], Doc]) -> bool:
-        """Write a file again with what ``by`` makes of it. Returns whether that was another text."""
-        doc = self.read(path)
-        if (data := render(by(doc))) == render(doc):
+    def change(self, path: Path, by: Callable[[str], str]) -> bool:
+        """Take the secrets out of a file with ``by``. Returns whether it had any. In a file that something else changed,
+        nothing else changes here either."""
+        data = bytes_of(path)
+        try:
+            new = render(changed(self.read(path), by))
+        except Damaged:
+            new = by(data.decode("utf-8", "surrogateescape"))
+            new = new.encode("utf-8", "surrogateescape")
+        if new == data:
             return False
-        self._write(path, data)
+        self._write(path, new)
         return True
 
     def _write(self, path: Path, data: bytes) -> None:
-        self._open(path)
+        self._held()
         ensure_private_dir(path.parent, base=self.root)
         atomic_write(path, data)
         self.written += 1
 
-    def _open(self, path: Path) -> None:
-        """Before a file changes, the view of its day goes."""
+    def _held(self) -> None:
         if not self._alone:
             raise RuntimeError("the folder is not held")
-        self._remove(path.with_name(VIEW))
-
-    def _remove(self, path: Path) -> None:
-        if plan := fs.plan_removal(path, root=self.root):
-            plan.apply()
 
     def forget(self, files: Iterable[Path]) -> None:
+        self._held()
         for path in files:
-            self._open(path)
-            self._remove(path)
-
-    def view(self, stop: Callable[[], bool]) -> bool:
-        """Make the view of every day that lacks one. Returns whether all were made."""
-        found: defaultdict[date, list[Path]] = defaultdict(list)
-        for files in self.walk().values():
-            for day, path in files.items():
-                found[day].append(path)
-        for day, paths in sorted(found.items()):
-            view = folder_of(self.root, day) / VIEW
-            if view.exists():
-                continue
-            if stop():
-                return False
-            lines: list[tuple[datetime, str]] = []
-            for path in paths:
-                try:
-                    lines.append(_line(path.name, self.read(path)))
-                except Damaged:
-                    continue
-            head = f"# {day:%A} {day.day} {day:%B} {day.year}\nday: {day} {self.zone.key}\n\n"
-            whole = head + "".join(line for _, line in sorted(lines))
-            atomic_write(view, whole.encode("utf-8", "replace"))
-        return True
+            if plan := fs.plan_removal(path, root=self.root):
+                plan.apply()
 
 
-def _line(name: str, doc: Doc) -> tuple[datetime, str]:
-    first, n = doc.entries[0], len(doc.entries)
-    about = f"{doc.about.get('project', '')}, {n} {'piece' if n == 1 else 'pieces'}"
-    return first.at, f"- {clock_of(first.at)} {label(doc)} ({about}): {name}\n"
+def bytes_of(path: Path) -> bytes:
+    """What a file of the text holds. ``FileNotFoundError`` if somebody forgot it just now."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise HarnessError(UNREADABLE, paths=[path]) from None
+
+
+def _inside(folder: Path) -> list[Path]:
+    try:
+        return sorted(folder.iterdir())
+    except OSError:
+        raise HarnessError(UNREADABLE, paths=[folder]) from None
 
 
 def _join(there: list[Entry], said: Said, docs: dict[date, Doc]) -> None:

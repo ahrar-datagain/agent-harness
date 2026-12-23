@@ -14,6 +14,7 @@ from pathlib import Path
 from harness_cli.discovery import agent_home
 from harness_core import history, history_find, history_night
 from harness_core.errors import HarnessError
+from harness_core.history_days import UNREADABLE
 from harness_core.history_sessions import Homes
 from harness_core.history_state import settings
 
@@ -38,8 +39,11 @@ _HINTS = {
     "one with dir in history.toml. Nothing was changed.",
     "history_form_changed": "This text has the form of another version of the harness. Nothing was changed. Use that version, or "
     "choose a new dir and write it again.",
-    "history_state_damaged": "state.json in the text's folder is damaged. It says which threads must never be written again, so "
-    "nothing was written. Bring back a good copy of it, or choose a new dir and write the text again.",
+    "history_state_damaged": "state.json in the text's folder is damaged, or something else changed it. It says what must never be "
+    "written again, so nothing was written and nothing is shown. Bring back a good copy. If there is none, choose a new dir in "
+    "history.toml, name there with `harness history forget` what was forgotten here, and then write the text again.",
+    UNREADABLE: "This folder or file of the text cannot be read, so what it holds would be missing without a word. "
+    "Give its owner the right to read it, and run the command again.",
     "history_secrets_lost": "The list of known secrets is missing, damaged or older than the text. So nothing was written and nothing "
     "is shown. Bring back a good copy. If there is none, `harness history write --new-secrets` starts a new "
     "one and reads every source again. What only a source had named that is gone is not known any more.",
@@ -218,6 +222,7 @@ def _find(args: argparse.Namespace) -> int:
             "note": history_find.CONTENT_NOTE,
             "good": page.good,
             "more": page.more,
+            "updating": page.updating,
         }
         print(json.dumps({**found, "unread": dict(page.unread), "hits": hits}))
         return 0
@@ -238,6 +243,10 @@ def _find(args: argparse.Namespace) -> int:
             "Nothing found. That does not prove that nothing was said. What a project knows or has decided: harness memory find."
         )
     print(_night(page.good))
+    if page.updating:
+        print(
+            "The text is being written at this moment, so some of it is newer than the rest. Ask again later."
+        )
     for text in _unread(page.unread, 5):
         print(text)
     return 0
@@ -326,4 +335,7 @@ def run(argv: Sequence[str]) -> int:
         if exc.code not in _HINTS:
             raise
         print(f"{exc.code}: {_HINTS[exc.code]}", file=sys.stderr)
+        if exc.code == UNREADABLE:
+            where = Path(exc.raw_paths[0]).relative_to(settings().root)
+            print(f"  {where}", file=sys.stderr)
         return _AGAIN if exc.code in (*history.BUSY, "history_changing") else 1

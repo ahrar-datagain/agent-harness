@@ -31,7 +31,6 @@ from harness_core import (
 )
 from harness_core.history_sessions import Homes
 
-VIEW = history_days.VIEW
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
 DAY = "2026-03-10"
 DDL = """
@@ -188,8 +187,10 @@ class Desk:
 
     def read_nothing(self) -> None:
         """As if every source had changed."""
-        path = self.root / "state.json"
-        path.write_text(json.dumps(json.loads(path.read_text()) | {"read": {}}))
+        state = history_state.look(history_state.settings())
+        assert state
+        state.read = {}
+        state.save()
 
 
 def _row(row: dict[str, Any]) -> bytes:
@@ -270,8 +271,9 @@ def test_a_codex_session_becomes_a_file_per_day(desk: Desk, packed: bool) -> Non
     assert f"\nproject: seed-box\nthread: {sid}\n" in text
     assert "\nsource: Codex, " in text and f"-{_sid(1)}.jsonl" in text
     # It is called by its first words where it is shown, and nowhere else.
-    view = desk.file(sid).with_name(VIEW).read_text()
-    assert '"Sort the seeds. [attached: tray.png]" (seed-box, 3 pieces)' in view
+    assert [hit.where for hit in history_find.find(["by month"]).hits] == [
+        'seed-box / "Sort the seeds. [attached: tray.png]"'
+    ]
     assert "Sort the seeds." in desk.owner()
     assert "agent: codex/gpt-x\n" in text
     assert " Owner (2 lines, " in text and "[attached: tray.png]" in text
@@ -708,7 +710,7 @@ def test_helpers_go_with_the_one_they_worked_for(desk: Desk) -> None:
     )
     desk.run()
     left = [w for w in ("By fork.", "By other.", "Alone.") if _count(desk, w) == 1]
-    assert len(left) == 3 and len([n for n in _texts(desk) if n != VIEW]) == 3
+    assert len(left) == 3 and len(_texts(desk)) == 3
 
 
 def test_the_command_says_what_would_go_before_it_goes(
@@ -723,7 +725,7 @@ def test_the_command_says_what_would_go_before_it_goes(
     assert lines[1:] == ["  Allotment / In T3", '  seed-box / "In a terminal."']
     assert harness_cli.main(["history", "forget", "t1", "--apply"]) == 0
     assert "Removed 2 files on 2 days." in capsys.readouterr().out
-    assert _texts(desk) == [VIEW] or _texts(desk) == []
+    assert _texts(desk) == []
 
 
 def test_a_helper_is_forgotten_alone(desk: Desk) -> None:
@@ -741,9 +743,7 @@ def test_a_helper_is_forgotten_alone(desk: Desk) -> None:
 def _count(desk: Desk, words: str) -> int:
     """How often a piece stands in the threads' files."""
     return sum(
-        path.read_text().count(f"\n{words}\n")
-        for path in desk.root.glob("[0-9]*/*/*/*.txt")
-        if path.name[0] != "_"
+        path.read_text().count(f"\n{words}\n") for path in desk.root.rglob("*.txt")
     )
 
 
@@ -843,32 +843,36 @@ def test_a_file_that_vanishes_or_has_a_wrong_time_stops_nothing(
 
 
 @pytest.mark.parametrize("what", ["goes", "grows"])
-def test_a_file_that_goes_between_learning_and_writing_changes_nothing(
+def test_a_file_that_goes_or_grows_just_before_it_is_read(
     desk: Desk, monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
-    """Claude deletes when it likes, and a session goes on while it is read. What it names only then goes out of all other
-    files first."""
+    """Claude deletes when it likes, and a session goes on while it is read. What it says only then counts too, and what
+    nobody could read is named."""
     desk.claude(1, _user("First."), {"type": "ai-title", "aiTitle": "Seeds"})
     desk.codex(2, _item("UserMessage", f"{VALUE} opens it"))
     desk.run()
-    path = desk.claude(1, _user("Second."))
-    learn = getattr(history, "_Run")._learn
+    path, sid = desk.claude(1, _user("Second.")), f"claude:{_sid(1)}"
+    real = history_sessions.read
 
-    def then(run: Any, jobs: Any) -> None:
-        learn(run, jobs)
+    def then(*args: Any) -> Any:
         if what == "goes":
             path.unlink()
         else:
             desk.claude(1, _user(f"the password is {VALUE} ok"))
+        return real(*args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(getattr(history, "_Run"), "_learn", then)
+        patch.setattr(history_sessions, "read", then)
         report = desk.run()
-    text = desk.text(f"claude:{_sid(1)}")
+    text = desk.text(sid)
     assert text.startswith("# Seeds\n") and "First." in text
-    assert ("Second." in text) is (what == "grows") and report.unread == {}
+    assert ("Second." in text) is (what == "grows")
+    assert report.unread == ({sid: 1} if what == "goes" else {})
     assert bool(_in_the_clear(desk)) is (what == "goes")
-    assert desk.run().gone == (what == "goes")
+    # A hit says so too. The file itself was written before and knows nothing of it.
+    assert [hit.unread for hit in history_find.find(["first"]).hits] == [what == "goes"]
+    again = desk.run()
+    assert (again.gone, again.unread) == (what == "goes", report.unread)
 
 
 def test_a_file_that_was_read_may_go_or_be_packed(desk: Desk) -> None:
@@ -923,8 +927,7 @@ def test_unchanged_files_are_not_opened_again(
     assert opened == []
     desk.codex(2, _item("UserMessage", "Task 2."), _item("AgentMessage", "Done."))
     desk.run()
-    # Once to learn, once to write.
-    assert opened == [f"codex:{_sid(2)}"] * 2
+    assert opened == [f"codex:{_sid(2)}"]
     assert "Done." in desk.text(f"codex:{_sid(2)}")
 
 
@@ -952,14 +955,13 @@ def test_statements_do_not_grow_with_sessions(
 def test_a_stop_between_two_files_loses_nothing(desk: Desk) -> None:
     for n in range(1, 5):
         desk.codex(n, _item("UserMessage", f"Task {n}."))
-    asked = iter([False] * 6)
+    asked = iter([False] * 2)
     first = desk.run(stop=lambda: next(asked, True))
     assert first.stopped and first.written == 2
-    assert _count(desk, "Task 2.") == 1 and VIEW not in _texts(desk)
+    assert _count(desk, "Task 2.") == 1 and len(_texts(desk)) == 2
     second = desk.run()
     assert not second.stopped and (second.read, second.written) == (2, 2)
     assert "Task 1." in desk.owner() and "Task 4." in desk.owner()
-    assert VIEW in _texts(desk)
 
 
 def test_a_text_changed_by_hand_is_left_alone_and_said_until_it_is_back(
@@ -990,18 +992,23 @@ def test_a_text_changed_by_hand_is_left_alone_and_said_until_it_is_back(
 
 
 def test_a_file_that_a_new_secret_finds_damaged_is_not_forgotten(desk: Desk) -> None:
-    """Nothing of its source had changed. It counts as unread from then on, and the file is named until it is back."""
+    """Nothing of its source had changed. It counts as unread from then on, and the file is named until it is back. Whoever
+    brings back an old copy gets what was said since."""
     _spread(desk)
     desk.run()
     path = desk.file(f"codex:{_sid(1)}", "2026-02-01")
-    before = path.read_bytes()
-    path.write_bytes(before.replace(b"again", b"again\n"))
+    old = path.read_bytes()
+    said = _item("UserMessage", f"{VALUE} again", id="i1", day="2026-02-01")
+    desk.codex(1, said, _item("UserMessage", "And later.", day="2026-02-01"))
+    desk.run()
+    path.write_bytes(path.read_bytes().replace(b"again", b"again\n"))
     desk.claude(3, _user(f"the password is {VALUE} ok"))
     name = str(path.relative_to(desk.root))
     for _ in range(2):
-        assert desk.run().damaged == [name]
-    path.write_bytes(before)
+        assert desk.run().damaged == [name] and _in_the_clear(desk) == []
+    path.write_bytes(old)
     assert desk.run().damaged == [] and _in_the_clear(desk) == []
+    assert "And later." in path.read_text()
 
 
 def test_secrets_are_replaced_here_too(desk: Desk) -> None:
@@ -1041,16 +1048,15 @@ def test_a_secret_named_once_is_replaced_in_all_that_was_written_before(
 ) -> None:
     _spread(desk)
     desk.run()
-    # Three texts, and two views that call a session by its first words.
-    assert len(_in_the_clear(desk)) == 5
+    assert len(_in_the_clear(desk)) == 3
     desk.claude(3, _user(f"the password is {VALUE} ok"))
     report = desk.run()
     assert (report.learned, report.cleaned) == (1, 3)
     assert _in_the_clear(desk) == []
     note = "[password removed]"
     assert f"Use {note} for the box." in desk.text("t3-a")
-    view = desk.file(f"codex:{_sid(1)}", "2026-02-01").with_name(VIEW)
-    assert f'"{note} again" (seed-box, 1 piece)' in view.read_text()
+    (hit,) = history_find.find(["again"]).hits
+    assert hit.where == f'seed-box / "{note} again"'
     assert f"kim:{note}@seed" in desk.owner("2026-01-05")
     assert "Water the beds." in desk.owner("2026-01-05")
     assert (
@@ -1080,7 +1086,7 @@ def test_a_run_that_learns_nothing_reads_no_old_text(
 
 
 def test_a_stop_at_any_step_is_made_good(desk: Desk, tmp_path: Path) -> None:
-    """Whatever a run was doing: a value on the list stands in no file, and the text that named it is not there before."""
+    """Whatever a run was doing: once a value is on the list no answer has it, and the next run takes it out of the files."""
     _spread(desk)
     desk.run()
     desk.claude(3, _user(f"the password is {VALUE} ok"))
@@ -1093,18 +1099,23 @@ def test_a_stop_at_any_step_is_made_good(desk: Desk, tmp_path: Path) -> None:
             break
         bare = _in_the_clear(desk)
         if history_find.status()["remembered_secrets"]:
-            assert bare == []
+            hits = [
+                hit
+                for word in ("box", "again")
+                for hit in history_find.find([word]).hits
+            ]
+            assert len(hits) == 2 and VALUE not in str(hits)
             listed += 1
+            half += 0 < len(bare) < 3
         else:
-            assert not desk.text(f"claude:{_sid(3)}")
-            half += len(bare) < 5
-        desk.run()
-        assert _in_the_clear(desk) == []
+            assert not desk.text(f"claude:{_sid(3)}") and len(bare) == 3
+        report = desk.run()
+        assert _in_the_clear(desk) == [] and not report.stopped
         shutil.rmtree(state)
         shutil.copytree(tmp_path / "before", state)
         end += 1
-    # Some of these stops came while the files were being cleaned, and some after that.
-    assert half >= 1 and listed >= 1 and end >= 6
+    # Some of these stops came while the files were being cleaned.
+    assert half >= 1 and listed > half and end >= 4
 
 
 def test_a_better_rule_reaches_text_whose_source_is_gone(
@@ -1180,7 +1191,8 @@ def test_a_signal_stops_the_run_between_two_steps(
     assert "Stopped as asked" in capsys.readouterr().out
     assert signal.getsignal(signal.SIGTERM) is before
     assert harness_cli.main(["history", "write"]) == 0
-    assert "3 threads and sessions. 3 had changed" in capsys.readouterr().out
+    # What the stopped one had written is not read again.
+    assert "3 threads and sessions. 2 had changed" in capsys.readouterr().out
 
 
 def test_folders_become_project_names() -> None:

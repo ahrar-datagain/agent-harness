@@ -209,7 +209,7 @@ def test_a_damaged_list_is_refused_whether_or_not_a_text_needs_it(
     assert Known(path, fresh.which()).which() == fresh.which()
 
 
-@pytest.mark.parametrize("change", ["gone", "older", "another"])
+@pytest.mark.parametrize("change", ["gone", "older", "another", "went another way"])
 def test_a_list_that_does_not_belong_to_this_text_is_refused(
     tmp_path: Path, change: str
 ) -> None:
@@ -220,10 +220,16 @@ def test_a_list_that_does_not_belong_to_this_text_is_refused(
     which = known.save()
     assert Known(path, which).clean(VALUE) == NOTE
     path.unlink()
-    if change == "older":
+    if change in ("older", "went another way"):
         path.write_bytes(before)
     elif change == "another":
         _known(tmp_path, VALUE, "Rose7@Lq5z")
+    if change == "went another way":
+        # As many values, with the same key. One of them is not the one that the files are clean of.
+        old = Known(path)
+        old.learn("password", "Lily8@Mw3y")
+        old.use()
+        assert old.save().values == which.values
     with pytest.raises(HarnessError, match="history_secrets_lost"):
         Known(path, which)
 
@@ -235,7 +241,7 @@ def test_a_list_that_knows_more_fits(tmp_path: Path) -> None:
     known.use()
     known.save()
     more = Known(known.path, before)
-    assert more.which() == (before.id, 2) and len(more) == 2
+    assert more.which(1) == before and more.which().values == len(more) == 2
 
 
 def test_a_set_that_cannot_be_read_is_refused(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from typing import Final, Literal, NamedTuple
 from harness_core import history, paths
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
+from harness_core.history_days import UNREADABLE
 from harness_core.history_state import Settings, State, at_work, look, settings
 from harness_core.installation import runs_from_installed
 from harness_core.user_timer import (
@@ -113,13 +114,16 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
     if began and not ended:
         what = f"The run of {shown(began)} never finished."
         return Health("died", what, whole, asks)
+    if began and error == UNREADABLE:
+        what = f"{run.get('where')} in the folder of the text cannot be read, so the run stopped. Its owner needs the right to read it. Then run `harness history write`."
+        return Health("failed", what, whole, asks=True)
     if began and error and error not in history.BUSY:
         what = f"The run of {shown(began)} ended with {error}."
         return Health("failed", what, whole, asks)
     if state and state.damaged:
         n = len(state.damaged)
-        what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing."
-        return Health("failed", what, whole, asks)
+        what = f"Something else changed {n} file{'s'[: n > 1]} of the text, so what was said there since is missing. Bring each back, or remove it to have it written again."
+        return Health("failed", what, whole, asks=True)
     if good is None or now - good > _LATE:
         since = f"since {shown(good)}" if good else "yet"
         what = f"No run was started {since}. Is the timer on?"
@@ -161,7 +165,7 @@ def line(*, now: datetime | None = None) -> str:
     if not found.bad:
         return text
     if found.asks:
-        return f"{text} {found.what} This is not the first night. Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
+        return f"{text} {found.what} Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
     return f"{text} {found.what} The next run tries again."
 
 

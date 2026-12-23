@@ -10,7 +10,8 @@ import shutil
 import subprocess
 import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
@@ -18,9 +19,9 @@ from typing import Any, Final, NamedTuple
 
 from harness_core import history_night
 from harness_core.errors import HarnessError
-from harness_core.history_days import VIEW, Damaged, Days, day_of, folder_of
+from harness_core.history_days import UNREAD, Damaged, Days, bytes_of, day_of
 from harness_core.history_known import Known, Redactor
-from harness_core.history_state import Settings, State, look, settings
+from harness_core.history_state import Settings, State, at_work, look, settings
 from harness_core.history_text import NAMELESS, Doc, Entry, changed, clock_of, label
 
 __all__ = ["CONTENT_NOTE", "Hit", "Page", "find", "status"]
@@ -52,16 +53,8 @@ class Page(NamedTuple):
     more: bool
     good: str | None = None
     unread: Mapping[str, int] = MappingProxyType({})
-
-
-def _days_of(root: Path) -> list[date]:
-    found: list[date] = []
-    for path in root.glob("[0-9]*/[0-9]*/[0-9]*"):
-        try:
-            found.append(date(*map(int, path.parts[-3:])))
-        except ValueError:
-            continue
-    return sorted(found)
+    # Whether a run was writing meanwhile. Then some of it is newer than the rest, and what is new can have gaps not told yet.
+    updating: bool = False
 
 
 def _fold(text: str) -> str:
@@ -81,8 +74,8 @@ _BECOME_PLAIN: Final = "ßẞİŉſẚ\u037e\u1fef\u212aﬀﬁﬂﬃﬄﬅﬆ"
 _PLAIN: Final = re.compile(r"[\x21-\x7e]+")
 
 
-def candidates(root: Path, days: Iterable[date], words: str) -> Iterator[Path]:
-    """Day files that can hold ``words``. It names some that do not, and misses none.
+def candidates(root: Path, files: Sequence[Path], words: str) -> Iterator[Path]:
+    """Those of ``files`` that can hold ``words``. It names some that do not, and misses none.
 
     ripgrep looks once through all files, for the longest plain part of the words in any case, and for the few signs that a
     plain letter can come from. Words without a plain part are looked for here."""
@@ -105,18 +98,15 @@ def candidates(root: Path, days: Iterable[date], words: str) -> Iterator[Path]:
             timeout=120,
         )
         if done.returncode in (0, 1):
-            wanted = {str(folder_of(root, day)) for day in days}
-            for name in map(os.fsdecode, done.stdout.splitlines()):
-                if os.path.dirname(name) in wanted:
-                    yield Path(name)
+            found = {*map(os.fsdecode, done.stdout.splitlines())}
+            yield from (path for path in files if str(path) in found)
             return
     longest = max(_flat(words).split(), key=len, default="")
-    for day in days:
-        for path in sorted(folder_of(root, day).glob("*.txt")):
-            if path.name != VIEW and (
-                not longest
-                or longest in _fold(path.read_bytes().decode("utf-8", "replace"))
-            ):
+    for path in files:
+        # One can be forgotten at this moment.
+        with suppress(FileNotFoundError):
+            text = longest and _fold(bytes_of(path).decode("utf-8", "replace"))
+            if longest in text:
                 yield path
 
 
@@ -137,14 +127,15 @@ def find(
     if not config.may_read():
         raise HarnessError("history_not_for_caller")
     look_for = _Search(config, terms, owner, _flat(project or ""), limit)
-    before = _standing(config)
+    writing, before = at_work(config), _standing(config)
     for _ in range(2):
         if before is None:
             return Page([], False)
         page = look_for.page(*before, since)
         after = _standing(config)
         if after and _answers(*before) == _answers(*after):
-            return page
+            writing |= at_work(config) or before[0].run != after[0].run
+            return page._replace(updating=writing)
         before = after
     raise HarnessError("history_changing")
 
@@ -169,12 +160,16 @@ class _Search(NamedTuple):
     def page(self, state: State, known: Known, since: date | None) -> Page:
         config, redact = self.config, Redactor(known)
         text = Days(config.root, config.zone)
-        days = [d for d in _days_of(config.root) if since is None or d >= since]
+        # A command to forget that ended early leaves files to the next run.
+        files = [
+            path
+            for key, days in text.walk().items()
+            for day, path in days.items()
+            if key not in state.forgotten and (since is None or day >= since)
+        ]
         by_day: defaultdict[date, list[Path]] = defaultdict(list)
-        for path in candidates(config.root, days, " ".join(self.terms)):
-            # A command to forget that ended early leaves files to the next run.
-            if path.stem[11:] not in state.forgotten:
-                by_day[day_of(path)].append(path)
+        for path in candidates(config.root, sorted(files), " ".join(self.terms)):
+            by_day[day_of(path)].append(path)
         found: list[tuple[float, Path, Doc | None, Entry | None]] = []
         titles: set[str] = set()
         for day in sorted(by_day, reverse=True):
@@ -232,7 +227,9 @@ def _hit(
     first = next((x for x in doc.entries if x.who != "Agent"), doc.entries[0])
     head = changed(Doc(doc.title, doc.about, [first]), redact)
     place = f"{head.about.get('project', '')} / {label(head)}"
+    noted = doc.about.get(UNREAD, "")
     unread = state.unread.get(path.stem[11:], ("", 0))[1]
+    unread = max(unread, int(noted) if noted.isdecimal() else 0)
     rest = path, place, head.about.get("thread", ""), unread
     if e is None:
         return Hit(day, clock_of(doc.entries[0].at), "Title", head.title, 1, *rest)
@@ -242,7 +239,8 @@ def _hit(
 def status() -> dict[str, Any]:
     """Where the text is, which days it covers and how the last run went, all from one look at the state."""
     config = settings()
-    standing, days = _standing(config), _days_of(config.root)
+    standing, there = _standing(config), Days(config.root, config.zone).walk()
+    days = sorted({day for files in there.values() for day in files})
     state = standing[0] if standing else None
     found: dict[str, Any] = {"dir": str(config.root), "time_zone": config.zone.key}
     found |= {"days": len(days), "run": state.run if state else {}}
