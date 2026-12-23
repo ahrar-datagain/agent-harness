@@ -6036,7 +6036,6 @@ def test_published_work_stays_published_when_the_same_line_changes_again(
         ("only a part", "commit"),
         ("taken back in the folder", "done"),
         ("taken back on the line", "done"),
-        ("taken back on the line", "commit"),
         ("a state from before the start", "done"),
         ("a neighbour in the same file", "commit"),
     ],
@@ -6070,7 +6069,7 @@ def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_cert
     if by == "commit":
         day.hands_in()
     if way in ("taken back on the line", "a neighbour in the same file"):
-        day.publishes(tip, "merge" if by == "commit" and "back" in way else "squash")
+        day.publishes(tip)
     if way == "taken back on the line":
         day.changes(4, "4")
     if way in ("only a part", "taken back on the line", "a neighbour in the same file"):
@@ -6086,20 +6085,99 @@ def test_what_git_cannot_merge_holds_the_close_and_the_command_leads_to_the_cert
     rows = (group / "api/a.txt").read_text().splitlines()
     rows[4] = wanted
     rows[7] = "more of it" if way == "only a part" else rows[7]
-    if way == "taken back on the line" and by == "commit":
-        # The line has the very commit, so the folder only follows it.
-        _git(api, "merge", "-q", line)
-    else:
-        _joined(api, line, "\n".join(rows) + "\n")
+    _joined(api, line, "\n".join(rows) + "\n")
     day.hands_in()
-    [close] = re.findall("close with `([^`]*)`", issue["message"])
-    assert close.startswith("harness work land DEMO-1 ") and line in close
+    *close, last = re.findall("close with `([^`]*)`", issue["message"])
+    assert last == "harness work done"
+    # A line from before the start cannot have had the work.
+    assert len(close) == ("before" not in way)
+    assert all(c.startswith("harness work land DEMO-1 ") and line in c for c in close)
     news = (api / "a.txt").read_text() != (group / "api/a.txt").read_text()
     if news:
         assert not day.closes(line)["ok"]
         _pushed(api)
     closed = day.closes("" if news else line)
     assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+@pytest.mark.parametrize("by", ["the published commit", "the line"])
+def test_a_hand_in_that_the_line_has_had_is_closed_by_its_own_commit(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, by: str
+) -> None:
+    """The line took it back and changed the same lines. A merge there puts that over the work."""
+    day = _Day(cfg, group, tmp_path / "task")
+    api = day.task / "api"
+    day.begins(day.task)
+    tip = day.edits(4, "the work")
+    day.hands_in()
+    day.publishes(tip, "merge")
+    day.changes(4, "4")
+    day.changes(4, "changed again")
+    line = _head(group)
+    day.proves(group)
+    held = day.closes(line)
+    assert not held["ok"]
+    [issue] = held["decision"]["parity"]["issues"]
+    assert "could not merge" not in issue["message"]
+    assert f"{line} has had {tip}, and took it back" in issue["message"]
+    assert f"--sha {tip}" in issue["next_command"]
+    [merge] = re.findall("`(git [^`]*)` puts the version of", issue["message"])
+    assert shlex.split(merge) == ["git", "-C", str(api), "merge", line]
+    if by == "the line":
+        _git(api, *shlex.split(merge)[3:])
+        assert _head(day.task) == line
+        day.hands_in()
+    else:
+        # The last run was on the line, so the close asks for one on this commit.
+        asked = f"with api at {tip[:12]} checked out"
+        assert asked in str(day.closes(tip)["reasons"])
+        day.proves(day.task)
+    closed = day.closes(line if by == "the line" else tip)
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+
+
+def _joined(repo: Path, line: str, text: str) -> None:
+    """A merge that stops at a conflict, and is finished by somebody who knows both sides."""
+    with pytest.raises(subprocess.CalledProcessError) as stopped:
+        _git(repo, "merge", line)
+    assert stopped.value.returncode == 1 and "CONFLICT" in stopped.value.stdout
+    (repo / "a.txt").write_text(text)
+    _git(repo, "commit", "-qam", "joined")
+    assert _git(repo, "rev-parse", "HEAD^2") == line
+
+
+def test_the_printed_merge_leads_to_the_close_by_the_commit_that_is_deployed(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The line had the work already. The merge is in no line, and is deployed nowhere."""
+    here = _at_the_command_line(monkeypatch, group)
+    _deployed_in_stage(group)
+    day = _Day(cfg, group, tmp_path / "task")
+    day.begins(day.task)
+    day.changes(7, "a neighbour's")
+    tip = day.edits(4, "the work")
+    day.hands_in()
+    day.publishes(tip)
+    day.changes(4, "changed again")
+    line, now = _head(group), int(time.time())
+    day.proves(group)
+    _evaluated(cfg, group, _walked(cfg, group, day.wid, line, now), now)
+    asked = ["work", "land", day.wid, "--sha", line, "--repo", "api", *here]
+    assert harness_cli.main(asked) == 3
+    said = capsys.readouterr().out
+    assert f"git -C {day.task / 'api'} merge {line}" in said
+    [close] = set(re.findall("close with `(harness work land [^`]*)`", said))
+    _joined(day.task / "api", line, (group / "api/a.txt").read_text())
+    day.hands_in()
+    # A close that names nothing means the merge.
+    assert "deployment_" in str(day.closes()["reasons"])
+    capsys.readouterr()
+    assert harness_cli.main(shlex.split(close)[1:]) == 0
+    assert "OK [CERTIFIED]" in capsys.readouterr().out
 
 
 def _second_round(day: _Day, *, fixed_in: Path, fixed_first: bool = False) -> str:
@@ -6263,50 +6341,6 @@ def test_a_round_that_nobody_published_holds_the_close_where_the_line_has_more(
     held = day.closes()
     assert not held["ok"], _why(held["decision"])
     assert "parity_item_unpublished" in "".join(held["reasons"])
-
-
-def _joined(repo: Path, line: str, text: str) -> None:
-    """A merge that stops at a conflict, and is finished by somebody who knows both sides."""
-    with pytest.raises(subprocess.CalledProcessError) as stopped:
-        _git(repo, "merge", line)
-    assert stopped.value.returncode == 1 and "CONFLICT" in stopped.value.stdout
-    (repo / "a.txt").write_text(text)
-    _git(repo, "commit", "-qam", "joined")
-    assert _git(repo, "rev-parse", "HEAD^2") == line
-
-
-def test_the_printed_merge_leads_to_the_close_by_the_commit_that_is_deployed(
-    cfg: paths.HarnessPaths,
-    group: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The line had the work already. The merge is in no line, and is deployed nowhere."""
-    here = _at_the_command_line(monkeypatch, group)
-    _deployed_in_stage(group)
-    day = _Day(cfg, group, tmp_path / "task")
-    day.begins(day.task)
-    day.changes(7, "a neighbour's")
-    tip = day.edits(4, "the work")
-    day.hands_in()
-    day.publishes(tip)
-    day.changes(4, "changed again")
-    line, now = _head(group), int(time.time())
-    day.proves(group)
-    _evaluated(cfg, group, _walked(cfg, group, day.wid, line, now), now)
-    asked = ["work", "land", day.wid, "--sha", line, "--repo", "api", *here]
-    assert harness_cli.main(asked) == 3
-    said = capsys.readouterr().out
-    assert f"git -C {day.task / 'api'} merge {line}" in said
-    [close] = set(re.findall("close with `([^`]*)`", said))
-    _joined(day.task / "api", line, (group / "api/a.txt").read_text())
-    day.hands_in()
-    # A close that names nothing means the merge.
-    assert "deployment_" in str(day.closes()["reasons"])
-    capsys.readouterr()
-    assert harness_cli.main(shlex.split(close)[1:]) == 0
-    assert "OK [CERTIFIED]" in capsys.readouterr().out
 
 
 def test_work_from_behind_the_line_is_certified_once_it_joined_it(
