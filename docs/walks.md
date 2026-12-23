@@ -59,8 +59,9 @@ that the page arrived as it was sent. The command refuses such a page.
 1. **Before anything leaves.** One finding is enough: nothing is sent, and the message names the file.
    - The folder has an `index.html`, and it holds only html, css, png, jpg, webp, mp4, webm and vtt. The content fits
      the ending. No links in the file system, no names that start with a dot.
-   - Every file that a page names is there, and **every file in the folder is named by a page**, as a picture, a
-     recording or a link. A file that no page names is refused, because it may be a leftover.
+   - Every file that a page names is there, and **every file in the folder can be reached from `index.html`**, as a
+     picture, a recording or a link, over other pages too. A file that nobody gets to is refused, because it may be a
+     leftover.
    - A page holds all it shows. No scripts, forms or frames, nothing loaded from another address, nothing from
      `localhost` or `file:`. A plain link to another page is fine.
    - The text files, the file names and what a picture says about itself pass the leak rules. A picture that says where

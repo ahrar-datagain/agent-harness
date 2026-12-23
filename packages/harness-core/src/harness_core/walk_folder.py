@@ -36,10 +36,15 @@ MAX_FILE, MAX_WALK, MAX_FILES = 100 * MIB, 1024 * MIB, 2000
 _TOO_BIG: Final = "has more than 100 MB. Cut it into parts or encode it smaller."
 _NEVER: Final = "script form base iframe frame object embed applet".split()
 _ADDRESSES: Final = "src href poster background xlink:href".split()
+# What a style sheet is read by: a string, a bare url(...), the start and end of a function, and @import.
+# Nothing in it looks further than the next sign of its kind, so a large file takes no longer than its size.
 _CSS: Final = re.compile(
-    r"url\(\s*([\"']?)(.*?)\1\s*\)|@import\s+([\"'])(.*?)\3", re.S | re.I
+    r"""(["'])(?P<text>(?:\\.|(?!\1)[^\\\n])*)\1|\burl\(\s*(?P<bare>[^()"'\s]+)\s*\)"""
+    r"""|(?<![\w-])(?P<call>[\w-]*)\(|(?P<end>\))|(?P<word>@import\b|;)""",
+    re.S | re.I,
 )
-_MAIL: Final = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_LOADS: Final = "url src image image-set -webkit-image-set cross-fade".split()
+_MAIL: Final = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+")
 _JPEG_MARK: Final = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
 _PIXELS: Final = (
     *(b"IHDR", b"PLTE", b"IDAT", b"iCCP", b"fcTL", b"fdAT"),
@@ -99,8 +104,7 @@ class _Page(HTMLParser):
             elif name == "style":
                 self.css(value)
             elif name in ("srcset", "imagesrcset"):
-                for one in value.split(","):
-                    self.address(one.strip().partition(" ")[0], False)
+                self.srcset(value)
             elif name in _ADDRESSES:
                 self.address(value, name == "href" and tag in ("a", "area"))
 
@@ -114,9 +118,31 @@ class _Page(HTMLParser):
             self.title = self.title or " ".join(data.split())[:100]
         self.said.append(data)
 
+    def srcset(self, text: str) -> None:
+        """An address up to any white space, then its size up to the comma, then the next address."""
+        is_size = False
+        for word in text.split():
+            if is_size:
+                _, comma, word = word.partition(",")
+                is_size = not comma
+            if not is_size and (address := word.strip(",")):
+                self.address(address, False)
+                is_size = not word.endswith(",")
+
     def css(self, text: str) -> None:
+        calls: list[str] = []
+        imports = False
         for found in _CSS.finditer(re.sub(r"/\*.*?\*/", "", text, flags=re.S)):
-            self.address((found[2] or found[4] or "").strip(), False)
+            if found["bare"]:
+                self.address(found["bare"].strip(), False)
+            elif found["call"] is not None:
+                calls.append(found["call"].lower())
+            elif found["end"]:
+                del calls[-1:]
+            elif found["word"]:
+                imports = found["word"] != ";"
+            elif calls[-1] in _LOADS if calls else imports:
+                self.address(found["text"].strip(), False)
 
     def address(self, text: str, is_link: bool) -> None:
         try:
@@ -306,9 +332,14 @@ def take(folder: Path, copy: Path, everyone: bool) -> Walk:
     }
     for name, page in pages.items():
         wrong += [f"{name}: {why}" for why in dict.fromkeys(page.wrong)]
-    shown = {"index.html"}.union(*(page.shown for page in pages.values()))
+    # Along the links from the start, as a reader goes. Pages that only name each other are leftovers.
+    shown, ahead = {"index.html"}, ["index.html"]
+    while ahead:
+        if page := pages.get(ahead.pop()):
+            ahead += page.shown - shown
+            shown |= page.shown
     wrong += [
-        f"{name}: no page names this file. Show it on the page, link to it, or take it out."
+        f"{name}: nobody gets to this file from index.html. Show it on a page, link to it, or take it out."
         for name in names
         if name not in shown
     ]
