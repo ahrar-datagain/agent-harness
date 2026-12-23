@@ -410,6 +410,57 @@ def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(
     assert not git(ws / "api", "branch", "--list", "t3/topic")
 
 
+@pytest.mark.parametrize("then", ["free", "busy", "made again", "line missing"])
+def test_a_second_try_still_looks_after_what_was_kept_in_the_task_folder(
+    cfg: paths.HarnessPaths, tmp_path: Path, then: str
+) -> None:
+    ws = group(tmp_path / "group", "api", "web")
+    folder = cfg.home / ".t3/worktrees/project/t3-one"
+    folder.mkdir(parents=True)
+    for name in ("api", "web"):
+        git(ws / name, "remote", "add", "origin", str(tmp_path / "offline"))
+        git(ws / name, "update-ref", LINE, "HEAD")
+        git(ws / name, "worktree", "add", "-qb", "t3/topic", str(folder / name))
+    commit(folder / "api", "topic.py", "X = 1")
+    web = folder / "web"
+    lock = Path(git(web, "rev-parse", "--absolute-git-dir")) / "index.lock"
+    lock.touch()
+
+    def lands() -> dict[str, Any]:
+        return land.land_branch(cfg, ws, ACTOR, str(folder), repo_rel="api", apply=True)
+
+    first = lands()
+    assert first["applied"] and not first["ok"]
+    assert first["apply_error"] == (
+        f"Applied locally. The task folder '{folder}' is still here: '{web}' has a Git"
+        " operation in progress. Then run the same landing again."
+    )
+    assert not (folder / "api").exists() and web.is_dir()
+    if then != "busy":
+        lock.unlink()
+    if then == "made again":
+        git(ws / "web", "worktree", "remove", str(web))
+        git(ws / "web", "worktree", "add", "-q", str(web), "t3/topic")
+    if then == "line missing":
+        (ws / ".harness.toml").write_text('[parity.repos]\nweb = "origin/absent"\n')
+    for _ in range(2):
+        again = lands()
+        assert again["verdict"] == "ALREADY_APPLIED", again
+        if then == "free":
+            assert again["ok"] and not folder.exists()
+            assert not git(ws / "web", "branch", "--list", "t3/topic")
+            continue
+        # It is there, so each try says so, and only a busy one is left to wait for.
+        assert web.is_dir() and git(ws / "web", "branch", "--list", "t3/topic")
+        assert again["ok"] == (then != "busy"), again
+        said = [*again["warnings"], again["apply_error"]]
+        assert [x for x in said if str(folder) in x], again
+        if then == "busy":
+            assert again["apply_error"] == first["apply_error"].removeprefix(
+                "Applied locally. "
+            )
+
+
 def test_a_landing_asks_git_no_more_beside_fifty_repositories(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

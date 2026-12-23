@@ -979,6 +979,10 @@ def test_patch_failure_preserves_facts_and_limits_cleanup(
                 only_branch=name,
                 landed_branch_oid=expected,
                 landed_head_oid=head,
+                identities={
+                    str(topic): parity.registration(topic),
+                    "refs/heads/" + name: parity.branch_identity(repo, name),
+                },
             )
 
         stale = retire("alias", head)

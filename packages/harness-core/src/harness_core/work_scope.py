@@ -230,6 +230,8 @@ def _member_issues(
             current = head
         description = branch or "detached source"
         known = list(records.of([branch or checkout]))
+        # The name can have been given out again. The item's own landing says whose it is.
+        known = [r for r in known if r.work_id == wid] or known
         tips = {x for x in (current, pin) if x and x.strip("0")}
         if not tips:
             if len(known) == 1 and (

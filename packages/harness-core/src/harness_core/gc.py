@@ -17,6 +17,7 @@ import sqlite3
 import stat
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -238,22 +239,38 @@ def scan_merged_branches(workspace: Path) -> list[dict[str, Any]]:
     return _merged(parity.leftovers_snapshot(paths.resolve(), workspace))
 
 
-def _remove_registered(root: Path, path: Path, *, missing: bool) -> None:
+def _remove_registered(
+    root: Path,
+    path: Path,
+    *,
+    missing: bool,
+    slot: Path | None = None,
+    only: str | None = None,
+) -> None:
     """Pin the approved registration before scoped, non-forcing removal.
 
-    Git accepts a path, so a concurrent rename after the final check cannot be
-    excluded by a held directory handle. Never substitute global pruning.
+    `only` is the registration of the one checkout that may go. Git accepts a path, so a
+    concurrent rename after the final check cannot be excluded by a held directory
+    handle. Never substitute global pruning.
     """
+
+    def same() -> None:
+        now = parity.registered(slot) if slot else parity.registration(path)
+        if only is not None and now != only:
+            raise HarnessError("replaced" if only else "unrecorded")
+
     if missing:
         parity.checked_path(path, allow_missing=True)
         if os.path.lexists(path):
             raise parity.UnsafeCheckout(path)
+        same()
         parity.read(root, "worktree", "remove", "--", str(path))
         return
     with fs.SafeDir.open(path, root=path.parent) as held:
         parity.checked_checkout(path, main=root)
         if not os.path.samestat(os.fstat(held.fd), path.lstat()):
             raise parity.UnsafeCheckout(path)
+        same()
         parity.read(root, "worktree", "remove", "--", str(path))
 
 
@@ -285,7 +302,7 @@ def _task(
     return None
 
 
-def _sharing(
+def sharing(
     workspace: Path, target: Path, checkout: Path | None, config: paths.HarnessPaths
 ) -> list[Path]:
     """The repository of a source, and those with a checkout in the same task folder."""
@@ -321,10 +338,15 @@ def cleanup_worktrees_and_branches(
     only_branch: str = "",
     landed_branch_oid: str = "",
     landed_head_oid: str = "",
+    identities: Mapping[str, str] | None = None,
     config: paths.HarnessPaths | None = None,
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """General repairs require line ancestry. Apply can also prove one exact integrated source.
+
+    `identities` names the things of that source: the registration of each checkout by
+    its folder, and `parity.branch_identity` of the branch by its full name. What has
+    another identity right before its removal, or none here, was made by somebody else.
 
     An exact source is the business of its own repository. Another one has a part in it
     only where it has a checkout in the same task folder, and nothing that is wrong there
@@ -342,7 +364,7 @@ def cleanup_worktrees_and_branches(
             unit=parity.UnitRefs(
                 source="refs/heads/" + only_branch, checkout=only_worktree
             ),
-            only=_sharing(workspace, cast(Path, only_repo), only_worktree, cfg),
+            only=sharing(workspace, cast(Path, only_repo), only_worktree, cfg),
         )
     else:
         snap = parity.leftovers_snapshot(cfg, workspace)
@@ -372,13 +394,14 @@ def cleanup_worktrees_and_branches(
             report["stale_worktrees"] = parity.stale(snap)
         return report
     unproven: set[Path] = set()
+    known_things = identities or {}
     try:
         ws = radar.canonical_workspace(
             parity.checked_workspace(workspace, children=not exact)
         )
         target = parity.checked_path(only_repo) if only_repo else None
         if only_worktree:
-            parity.checked_path(only_worktree)
+            parity.checked_path(only_worktree, allow_missing=exact)
         if apply:
             # A caller may hold an old snapshot. Check the original spelling again.
             for repo in snap["repos"]:
@@ -572,7 +595,13 @@ def cleanup_worktrees_and_branches(
                                     project.check_folder(
                                         path.parent.name, task_plan[1].directory
                                     )
-                        _remove_registered(root, path, missing=missing)
+                        _remove_registered(
+                            root,
+                            path,
+                            missing=missing,
+                            slot=(registrations or {}).get(path) if missing else None,
+                            only=known_things.get(str(path), "") if exact else None,
+                        )
                         report["removed_worktrees"].append(
                             {**wt, "removed_ignored_dirs": contents[0]}
                         )
@@ -629,6 +658,12 @@ def cleanup_worktrees_and_branches(
                         parity.checked_path(
                             root / ".git" / part / item["branch"], allow_missing=True
                         )
+                    ref = "refs/heads/" + item["branch"]
+                    known_thing = known_things.get(ref)
+                    if landed and known_thing != parity.branch_identity(
+                        root, item["branch"]
+                    ):
+                        raise HarnessError("replaced" if known_thing else "unrecorded")
                 parity.read(root, "update-ref", "--stdin", data=os.fsencode(payload))
             except parity.UnsafeCheckout as exc:
                 report["issues"].append(exc.issue())

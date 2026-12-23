@@ -1,23 +1,30 @@
 """What the landings of a repository made of their sources.
 
-A record is written before the root moves and says only which commit a source became. It
-counts while the root holds that commit, and Git says whether it does. So a landing that
-was refused or killed before the root moved leaves a record that means nothing, and one
-that was killed after it leaves everything a later try needs.
+One row for each source commit, whatever it was called. It is written before the root
+moves and says which commit the source became. It counts while the root holds that commit,
+and Git says whether it does. So a landing that was refused or killed before the root
+moved leaves a row that means nothing, and one that was killed after it leaves everything
+a later try needs.
+
+A row also says what the landing may remove: the branch and the checkouts, each with its
+identity. What is made later under the same name is another thing, and no row speaks of it.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Collection, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, cast
 
+# How many rows a repository keeps, about half a kilobyte each. Older ones go, except
+# those that somebody can still come back to.
+KEPT = 500
 # The last landing alone, in the form that every older build reads.
 _LAST = "last_apply:"
-# For each local branch the landing it had last, and the one before it: that is the one
-# that counts when the last never reached the root.
+# What builds before the table wrote: for each branch the last landing and the one before.
 _SOURCES = "landed_sources:"
 
 
@@ -32,118 +39,180 @@ class Landing:
     registration: str = ""
     # Where the root was put on. The commits from there to `commit` are this landing.
     onto: str = ""
-
-    def row(self) -> list[object]:
-        """An older build reads the first four and leaves the rest."""
-        return [
-            *(self.source, self.commit, self.source_oid, self.names),
-            *(self.revisions, self.registration, self.onto),
-        ]
+    # The remote line that the root followed then. Empty where it followed none.
+    line: str = ""
+    # The item it was landed for, by its own ID. Empty without `--work`.
+    work_id: str = ""
+    # What it was landed from. Empty for a commit that was named by its ID.
+    branch: str = ""
+    checkout: str = ""
+    # Of the branch. Empty where Git had no log of it, or it is not known.
+    identity: str = ""
+    # The checkouts of other repositories in the same task folder, with their registrations.
+    beside: dict[str, str] = field(default_factory=dict[str, str])
 
 
 def _landing(row: object) -> Landing:
-    if not isinstance(row, list):
+    """From a row of the table, or from the list that an earlier build wrote."""
+    if isinstance(row, dict):
+        given = cast(dict[str, Any], row)
+        # What a later build adds is not known here, and changes nothing else.
+        found = Landing(**{f.name: given[f.name] for f in _FIELDS if f.name in given})
+    elif isinstance(row, list):
+        source, commit, oid, *rest = cast(list[Any], row)
+        # The oldest records end here, and name their source in one way only.
+        told: list[Any] = [*rest, *([source], [], "", "")[len(rest) :]]
+        names = list(told[0])
+        paths = [name for name in names if os.path.isabs(name)]
+        found = Landing(
+            *(source, commit, oid, names, list(told[1]), *told[2:4]),
+            branch=next((n for n in names if "refs/heads/" + n in names), ""),
+            # The task folder of a checkout is named too.
+            checkout=max(paths, key=len, default=""),
+        )
+    else:
         raise ValueError
-    source, commit, oid, *rest = cast(list[Any], row)
-    # The oldest records end here, and name their source in one way only.
-    told: list[Any] = [*rest, *([source], [], "", "")[len(rest) :]]
-    names, revisions, *more = told[:4]
-    found = Landing(source, commit, oid, list(names), list(revisions), *more)
-    if not all(
-        isinstance(text, str)
-        for text in (source, commit, oid, *more, *found.names, *found.revisions)
-    ):
+    texts: list[object] = [*found.names, *found.revisions]
+    texts += [*found.beside, *found.beside.values()]
+    texts += [x for x in asdict(found).values() if not isinstance(x, list | dict)]
+    if not all(isinstance(text, str) for text in texts):
         raise ValueError
     return found
+
+
+_FIELDS = fields(Landing)
 
 
 @dataclass
 class Records:
-    """The records of one repository. `damaged` says that one could not be read."""
+    """The landings of one repository. `damaged` says that one could not be read."""
 
-    sources: dict[str, list[Landing]] = field(default_factory=dict[str, list[Landing]])
-    last: Landing | None = None
+    # By the source commit, the latest first.
+    rows: dict[str, Landing] = field(default_factory=dict[str, Landing])
     damaged: bool = False
 
     def of(self, names: Collection[str]) -> Iterator[Landing]:
         """Each landing of a source with one of these names, the latest first."""
-        seen: set[str] = set()
-        # An older build writes only the last one, so where that is about this source
-        # nothing is later.
-        for landing in [
-            *([self.last] if self.last else []),
-            *(landing for rows in self.sources.values() for landing in rows),
-        ]:
-            if landing.commit not in seen and not set(names).isdisjoint(landing.names):
-                seen.add(landing.commit)
+        for landing in self.rows.values():
+            if not set(names).isdisjoint(landing.names):
                 yield landing
 
 
-def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
-    """The records of all these repositories, in one statement."""
-    found = {repo: Records() for repo in repos}
-    for key, raw in db.execute(
-        "SELECT key,value FROM meta WHERE key IN (SELECT value FROM json_each(?))",
-        (json.dumps([kind + repo for repo in repos for kind in (_SOURCES, _LAST)]),),
-    ):
-        kind = _LAST if key.startswith(_LAST) else _SOURCES
-        records = found[key.removeprefix(kind)]
+def _name(repo: str) -> str:
+    """What earlier builds called this repository. Two of them can have had one name."""
+    return repo.rpartition("/")[2]
+
+
+def _has_table(db: sqlite3.Connection) -> bool:
+    asked = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='landings'"
+    return db.execute(asked).fetchone() is not None
+
+
+def _earlier(
+    db: sqlite3.Connection, repos: Sequence[str]
+) -> dict[str, tuple[list[Landing], list[Landing], bool]]:
+    """What earlier builds wrote: the last landing, those of each branch, and any damage."""
+    raw = dict(
+        db.execute(
+            "SELECT key,value FROM meta WHERE key IN (SELECT value FROM json_each(?))",
+            (json.dumps([k + _name(r) for r in repos for k in (_LAST, _SOURCES)]),),
+        ).fetchall()
+    )
+    found: dict[str, tuple[list[Landing], list[Landing], bool]] = {}
+    for repo in repos:
+        last: list[Landing] = []
+        each: list[Landing] = []
+        damaged = False
         try:
-            value: Any = json.loads(raw)
-            if kind == _LAST:
-                records.last = _landing(value)
-            else:
-                records.sources = {
-                    name: [_landing(row) for row in rows]
-                    for name, rows in value.items()
-                }
+            if (text := raw.get(_LAST + _name(repo))) is not None:
+                last = [_landing(json.loads(text))]
+        except ValueError, TypeError:
+            damaged = True
+        try:
+            if (text := raw.get(_SOURCES + _name(repo))) is not None:
+                each = [
+                    _landing(row)
+                    for rows in json.loads(text).values()
+                    for row in reversed(rows)
+                ]
         except ValueError, TypeError, AttributeError:
-            records.damaged = True
+            damaged = True
+        found[repo] = last, each[::-1], damaged
     return found
 
 
-def remember(
-    db: sqlite3.Connection,
-    repo: str,
-    landing: Landing,
-    *,
-    branch: str,
-    branches: Collection[str],
-    before: Landing | None,
-) -> None:
+def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
+    """The records of all these repositories. The number of statements is always the same."""
+    found: dict[str, Records] = {repo: Records() for repo in repos}
+    rows: list[Any] = []
+    if _has_table(db):
+        rows = db.execute(
+            "SELECT repo,row FROM landings"
+            " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
+            (json.dumps(list(repos)),),
+        ).fetchall()
+    written: dict[str, list[Landing]] = {repo: [] for repo in repos}
+    for repo, raw in rows:
+        try:
+            written[repo].append(_landing(json.loads(raw)))
+        except ValueError, TypeError:
+            found[repo].damaged = True
+    for repo, (last, each, damaged) in _earlier(db, repos).items():
+        found[repo].damaged |= damaged
+        known = written[repo]
+        # An older build lands a source again that the root holds already, once the root
+        # has moved on. What it wrote about a source that has a row is that empty double.
+        told = {landing.source_oid for landing in (*known, *each)}
+        first = [landing for landing in last if landing.source_oid not in told]
+        for landing in (*first, *known, *each):
+            found[repo].rows.setdefault(landing.source_oid, landing)
+    return found
+
+
+def remember(db: sqlite3.Connection, repo: str, landing: Landing) -> None:
     """Write down what a source is about to become. Call it before the root moves.
 
-    Only the local branches there are now keep a record, so the records are never more
-    than the branches. A source that is not a branch, such as a commit ID, is in the last
-    record alone.
+    What earlier builds wrote for the branches moves into the table with it.
     """
-    rows = {
-        name: landings
-        for name, landings in read(db, [repo])[repo].sources.items()
-        if name in branches
-    }
-    if branch:
-        rows[branch] = [landing, *([before] if before else [])]
-    _write(db, repo, rows)
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS landings(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " repo TEXT NOT NULL, source_oid TEXT NOT NULL, row TEXT NOT NULL,"
+        " UNIQUE(repo, source_oid))"
+    )
+    last, each, _ = _earlier(db, [repo])[repo]
+    # The oldest first. What the table has already is the better row.
+    db.executemany(
+        "INSERT OR IGNORE INTO landings(repo,source_oid,row) VALUES(?,?,?)",
+        [(repo, x.source_oid, json.dumps(asdict(x))) for x in (*each[::-1], *last)],
+    )
+    db.execute("DELETE FROM meta WHERE key=?", (_SOURCES + _name(repo),))
+    db.execute(
+        "INSERT OR REPLACE INTO landings(repo,source_oid,row) VALUES(?,?,?)",
+        (repo, landing.source_oid, json.dumps(asdict(landing))),
+    )
+    first = [landing.source, landing.commit, landing.source_oid, landing.names]
     db.execute(
         "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
-        (_LAST + repo, json.dumps(landing.row())),
+        (_LAST + _name(repo), json.dumps(first)),
     )
 
 
-def forget(db: sqlite3.Connection, repo: str, branch: str) -> None:
-    """Drop what a branch became: what goes by its name now is something else."""
-    records = read(db, [repo])[repo]
-    _write(db, repo, {n: rows for n, rows in records.sources.items() if n != branch})
-    if records.last and branch in records.last.names:
-        db.execute("DELETE FROM meta WHERE key=?", (_LAST + repo,))
+def surplus(records: Records) -> list[Landing]:
+    """The landings before the latest `KEPT`. The caller says which of them can go."""
+    return list(records.rows.values())[KEPT:]
 
 
-def _write(db: sqlite3.Connection, repo: str, rows: dict[str, list[Landing]]) -> None:
+def drop(db: sqlite3.Connection, repo: str, sources: Collection[str]) -> None:
+    """Forget these source commits, and every row that cannot be read."""
+    unread: list[int] = []
+    rows = db.execute("SELECT id,row FROM landings WHERE repo=?", (repo,)).fetchall()
+    for at, raw in rows:
+        try:
+            if _landing(json.loads(raw)).source_oid in sources:
+                unread.append(at)
+        except ValueError, TypeError:
+            unread.append(at)
     db.execute(
-        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
-        (
-            _SOURCES + repo,
-            json.dumps({n: [x.row() for x in found] for n, found in rows.items()}),
-        ),
+        "DELETE FROM landings WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(unread),),
     )

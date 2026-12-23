@@ -608,8 +608,7 @@ def _landed(board: _Board, ws: Path, landed: dict[str, landings.Records]) -> Non
             (unit, landing.commit)
             for unit in board.units
             if head and unit.row["repo"] == name and unit.row.get("branch")
-            for landing in landed[name].of([unit.row["branch"]])
-            if landing.source_oid == unit.row.get("tip")
+            if (landing := landed[name].rows.get(unit.row.get("tip") or ""))
         ]
         away: set[str] = set()
         if elsewhere := sorted({commit for _, commit in found if commit != head}):

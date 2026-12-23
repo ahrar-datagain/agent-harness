@@ -16,6 +16,7 @@ import ast
 import errno
 import functools
 import io
+import json
 import os
 import re
 import shlex
@@ -24,10 +25,10 @@ import stat
 import subprocess
 import tarfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Concatenate, cast
+from typing import Any, Concatenate, NamedTuple, cast
 
 from harness_core import (
     consult,
@@ -279,8 +280,9 @@ def _having(
     with radar.open_db(config, ws) as db:
         if db is None:
             return [], unsure
-        records = landings.read(db, [repo.name for repo in repos])
-    had = [repo for repo in repos if any(records[repo.name].of(asked))]
+        keys = {repo: receipts.canonical_repo_key(repo, ws) for repo in repos}
+        records = landings.read(db, list(keys.values()))
+    had = [repo for repo in repos if any(records[keys[repo]].of(asked))]
     return had, [repo for repo in unsure if repo not in had]
 
 
@@ -696,8 +698,9 @@ def plan(
 
     It writes nothing but objects, so `repo` can be a bare one too. `base` is the parent
     of the first commit that belongs to the source, where that is known: what is before it
-    does not come along, and is not searched for. `landed` are earlier landings of the
-    source, the latest first. `called` says how the two are named in a refusal.
+    does not come along, and is not searched for. `landed` are earlier landings, of this
+    source or others: those of the commits that come in are left out where the target
+    holds what they became. `called` says how the two are named in a refusal.
     """
     source_label, target_ref = called[0] or source[:12], called[1] or target[:12]
     mb_p = _run_git(repo, ["merge-base", target, source])
@@ -760,10 +763,10 @@ def plan(
     last: landings.Landing | None = None
     if replayed:
         order = [commit for commit, _ in commits]
-        last = next(
-            (x for x in landed if x.source_oid in order and _counts(repo, target, x)),
-            None,
-        )
+        rows = {x.source_oid: x for x in landed}
+        came = [rows[commit] for commit in reversed(order) if commit in rows]
+        held = parity.reached(repo, target, {x.commit for x in came})
+        last = next((x for x in came if x.commit in held), None)
         if last:
             there = order[: order.index(last.source_oid) + 1]
             since = last.source_oid
@@ -1501,16 +1504,98 @@ def _spellings(
     return sorted(names)
 
 
-def _landed(
-    config: paths.HarnessPaths, ws: Path, repo: Path, head: str, names: set[str]
-) -> tuple[landings.Landing | None, bool]:
-    """The latest landing of a source that the root holds, and whether a record is damaged."""
+def _records(config: paths.HarnessPaths, ws: Path, repo_key: str) -> landings.Records:
     with radar.open_db(config, ws) as db:
         if db is None:
-            return None, False
-        records = landings.read(db, [repo.name])[repo.name]
-    latest = next((x for x in records.of(names) if _counts(repo, head, x)), None)
-    return latest, records.damaged
+            return landings.Records()
+        return landings.read(db, [repo_key])[repo_key]
+
+
+def _recalled(
+    repo: Path, records: landings.Records, head: str, names: set[str], work_id: str
+) -> landings.Landing | None:
+    """The landing behind a name that leads to no commit now, while the root holds it.
+
+    A name can have had several. The one of the asked item is meant, or else the latest.
+    """
+    rows = list(records.of(names))
+    held = parity.reached(repo, head, {x.commit for x in rows})
+    rows = [x for x in rows if x.commit in held]
+    own = [x for x in rows if work_id and x.work_id == work_id]
+    return next(iter([*own, *rows]), None)
+
+
+def _before(
+    repo: Path, records: landings.Records, source: str, target: str, names: set[str]
+) -> landings.Landing | None:
+    """The latest landing of a source that goes on from it, while the target holds it."""
+    rows = list(records.of(names))
+    own = parity.reached(repo, source, {x.source_oid for x in rows})
+    rows = [x for x in rows if x.source_oid in own]
+    held = parity.reached(repo, target, {x.commit for x in rows})
+    return next((x for x in rows if x.commit in held), None)
+
+
+def _write_down(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo_key: str,
+    landing: landings.Landing,
+    records: landings.Records,
+    state: dict[str, Any],
+) -> None:
+    """Record a landing before the root moves, and forget those nobody comes back to."""
+    old = landings.surplus(records)
+    there = {b["branch"] for b in state["branches"]}
+    old = [x for x in old if x.branch not in there and not _is_there(x.checkout)]
+    old = [x for x in old if x.source_oid != landing.source_oid]
+    waiting = _waiting(config, ws, {x.work_id for x in old if x.work_id})
+    with radar.open_db(config, ws, write=True) as db:
+        landings.remember(db, repo_key, landing)
+        if old or records.damaged:
+            gone = {x.source_oid for x in old if x.work_id not in waiting}
+            landings.drop(db, repo_key, gone)
+
+
+def _waiting(config: paths.HarnessPaths, ws: Path, asked: set[str]) -> set[str]:
+    """Which of these items are not closed. All of them where nobody can tell."""
+    if not asked:
+        return set()
+    try:
+        with work.open_db(config, ws) as db:
+            if db is None:
+                return asked
+            rows = db.execute(
+                "SELECT id,status FROM work_items"
+                " WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(asked)),),
+            ).fetchall()
+    except HarnessError, sqlite3.Error, OSError:
+        return asked
+    return {str(row["id"]) for row in rows if not work.is_closed(dict(row))}
+
+
+def _item_id(config: paths.HarnessPaths, ws: Path, named: str) -> str:
+    """The item behind the ID or the ticket that was typed. As typed where there is none."""
+    if not named:
+        return ""
+    try:
+        with work.open_db(config, ws) as db:
+            row = (
+                db
+                and db.execute(
+                    "SELECT id FROM work_items WHERE id=?1 OR colophon_key=?1"
+                    " ORDER BY id=?1 DESC, updated_at DESC LIMIT 1",
+                    (named,),
+                ).fetchone()
+            )
+    except HarnessError, sqlite3.Error, OSError:
+        return named
+    return str(row["id"]) if row else named
+
+
+def _is_there(checkout: str) -> bool:
+    return bool(checkout) and os.path.lexists(checkout)
 
 
 # Git's own sentence in the message of a revert, and for a merge the side that stayed.
@@ -1595,38 +1680,32 @@ def _taken_back(
     )
 
 
-def interrupted(
-    config: paths.HarnessPaths, workspace: Path, source: str, *, repo_rel: str = ""
-) -> dict[str, Any]:
-    """What is so after a landing was interrupted: whether the root holds this source.
+def interrupted(repo: Path, landing: landings.Landing) -> dict[str, Any]:
+    """Whether the root holds what an interrupted landing was about to put there.
 
-    The record is written before the root moves, so it and Git answer that wherever the
-    landing was. `applied` is None where they cannot. The same landing run again reads
-    the same two, and finishes.
+    It is asked about this very commit. The name of the source can mean another one by
+    now. `applied` is None where Git could not say. `source` is the word for the same
+    landing again: the ID of the commit, where the name has gone on without it.
     """
-    said: dict[str, Any] = {"ok": False, "code": "interrupted"}
-    said |= {"applied": None, "landed_sha": ""}
+    holds, _ = _root_holds(repo, landing.commit)
+    said: dict[str, Any] = {
+        "applied": holds,
+        "landed_sha": landing.commit if holds else "",
+        "source": landing.source,
+        "later": "",
+    }
     try:
-        ws = parity.checked_workspace(workspace, children=False)
-        repo, said["repo"] = _resolve_target_repo(config, ws, repo_rel, source)
-        head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
-        landed, damaged = _landed(config, ws, repo, head.decode().strip(), {source})
-        try:
-            tip = _resolve_source(repo, source)[0]
-        except HarnessError:
-            # The landing had removed it by then.
-            tip = landed.source_oid if landed else ""
-    except (
-        HarnessError,
-        OSError,
-        UnicodeError,
-        sqlite3.Error,
-        subprocess.SubprocessError,
-    ):
+        now = _resolve_source(repo, landing.source)[0]
+    except HarnessError, OSError, subprocess.SubprocessError:
+        # The landing had removed it by then, and its record knows the name.
         return said
-    if landed and landed.source_oid == tip:
-        return {**said, "applied": True, "landed_sha": landed.commit}
-    return {**said, "applied": None if damaged else False}
+    if now != landing.source_oid:
+        said["source"] = landing.source_oid
+        said["later"] = (
+            f"{landing.source} is at another commit since, {now[:12]}, which is not in"
+            " this landing."
+        )
+    return said
 
 
 def _why_kept(repo: Path, report: dict[str, Any]) -> str:
@@ -1639,6 +1718,8 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
             )
         return "Inspect with checkout-audit."
     row = kept[0]
+    # It can be the checkout of another repository in the same task folder.
+    repo = repo if row["repo"] == repo.name else repo.parent / row["repo"]
     where, reason = row.get("path") or row["branch"], row["skip_reason"]
     if row.get("locked"):
         unlock = shlex.join(["git", "-C", str(repo), "worktree", "unlock", where])
@@ -1662,11 +1743,17 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
             " checkout by itself. Push the commits that are only there, then run"
             f" `{shlex.join(remove)}`."
         )
-    said = {
-        "busy_worktree": "has a Git operation in progress",
-        "source_advanced": "is at another commit now",
-    }.get(reason, f"cannot be judged ({reason})")
-    return f"{where!r} {said}."
+    if reason == "busy_worktree":
+        return f"{where!r} has a Git operation in progress."
+    return f"{where!r} cannot be judged ({reason})."
+
+
+# Somebody made these after the landing, or went on in them. They are not its business.
+_ANOTHER = {
+    "replaced": "was made again after the landing",
+    "unrecorded": "is not in the record of the landing",
+    "source_advanced": "has new commits since, which are not landed",
+}
 
 
 def _clean_up(
@@ -1676,16 +1763,12 @@ def _clean_up(
     unit: parity.UnitRefs,
     state: dict[str, Any],
     edits: Edits,
-    branch: str,
-    oid: str,
+    landing: landings.Landing,
+    checkout: Path | None,
     warnings: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """Remove a source whose commit the root holds, and say what is left of it.
-
-    A landing and every later try of it do this, with the same guards and the same words.
-    """
-    source = next(b for b in state["branches"] if b["branch"] == branch)
-    checkout = Path(source["path"]) if source["path"] else None
+    """Remove a source whose commit the root holds, and say what is left of it."""
+    branch = landing.branch
     report = gc.cleanup_worktrees_and_branches(
         ws,
         config=config,
@@ -1695,8 +1778,13 @@ def _clean_up(
         only_repo=repo,
         only_worktree=checkout,
         only_branch=branch,
-        landed_branch_oid=oid,
+        landed_branch_oid=landing.source_oid,
         landed_head_oid=state["head_oid"],
+        identities={
+            **landing.beside,
+            **({str(checkout): landing.registration} if checkout else {}),
+            "refs/heads/" + branch: landing.identity,
+        },
     )
     # What was kept is in the answer, once. The rest of the report is for the reader.
     told: dict[str, Any] = {
@@ -1707,6 +1795,14 @@ def _clean_up(
     }
     warnings += gc.cleanup_details(told)
     after = _state(config, ws, repo, unit)
+    kept = [*report["skipped_worktrees"], *report["skipped_branches"]]
+    if another := next((x for x in kept if x["skip_reason"] in _ANOTHER), None):
+        thing = another.get("path") or another["branch"]
+        warnings.append(
+            f"{thing!r} {_ANOTHER[another['skip_reason']]}, so it stays."
+            " Review it with checkout-audit."
+        )
+        return after, report, _changed_refs(after)
     if any(b["branch"] == branch for b in after["branches"]) or (
         checkout and os.path.lexists(checkout)
     ):
@@ -1716,13 +1812,15 @@ def _clean_up(
             f"The source is still here: {_why_kept(repo, report)}"
             " Then run the same landing again.",
         )
-    if report["skipped_folders"]:
-        return (
-            after,
-            report,
-            f"The task folder {_named(report['skipped_folders'])} is still here."
-            " Review it with checkout-audit.",
+    if kept or report["skipped_folders"]:
+        # What is kept now belongs to another repository in the same task folder.
+        folder = report["skipped_folders"] or [str(Path(landing.checkout).parent)]
+        way = (
+            f": {_why_kept(repo, report)} Then run the same landing again."
+            if kept
+            else ". Review it with checkout-audit."
         )
+        return after, report, f"The task folder {_named(folder)} is still here{way}"
     if moved := _changed_refs(after):
         return after, report, moved
     if (
@@ -1735,7 +1833,62 @@ def _clean_up(
     return after, report, ""
 
 
-def _already_applied(
+class Things(NamedTuple):
+    """What a landing may remove, each with its identity. The names are those of the record."""
+
+    branch: str = ""
+    identity: str = ""
+    checkout: str = ""
+    registration: str = ""
+    beside: dict[str, str] = {}
+
+
+def _things(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo: Path,
+    source: dict[str, Any] | None,
+    checkout: Path | None,
+) -> Things:
+    """The branch and the checkouts of a source as they are when it is chosen."""
+    if source is None:
+        return Things()
+    branch = source["branch"]
+    beside: dict[str, str] = {}
+    for other in gc.sharing(ws, repo, checkout, config)[1:]:
+        path = cast(Path, checkout).parent / other.name
+        try:
+            beside[str(path)] = parity.registration(path)
+        except parity.UnsafeCheckout:
+            # It has no identity that anybody could compare, so it stays.
+            continue
+    return Things(
+        branch,
+        parity.branch_identity(repo, branch),
+        str(checkout or ""),
+        parity.registration(checkout) if checkout and _is_there(str(checkout)) else "",
+        beside,
+    )
+
+
+def _unrecorded(branch: str) -> str:
+    return (
+        f"No landing of {branch} is recorded here, so it stays. Review it with"
+        " checkout-audit."
+    )
+
+
+class Finished(NamedTuple):
+    """How it stands after a landing. `holds` is whether the root still has its commit."""
+
+    holds: bool | None
+    state: dict[str, Any]
+    cleanup: dict[str, Any] | None
+    # What is left to do before the landing is finished. Empty when nothing is.
+    left: str
+
+
+def _finish(
     config: paths.HarnessPaths,
     ws: Path,
     actor: radar.Actor,
@@ -1744,15 +1897,29 @@ def _already_applied(
     into: str,
     state: dict[str, Any],
     landing: landings.Landing,
-    source: dict[str, Any] | None,
-    decide: Callable[[str], dict[str, Any]] | None,
-) -> dict[str, Any]:
-    """Finish a landing whose commit the root holds. `source` is the branch to remove."""
+    warnings: list[str],
+    *,
+    cleanup: bool,
+    edits: Edits,
+    remark: str = "",
+    again: bool = False,
+) -> Finished:
+    """Everything that follows once the root holds a landing.
+
+    The first run and every later one do this, and nothing here is about the name of the
+    source: `landing` says what was landed and what may be removed for it. The root is
+    read again before anything is removed. `remark` is what the move itself had to say.
+    """
     report: dict[str, Any] | None = None
-    decision: dict[str, Any] | None = None
-    back = _taken_back(repo, state["head_oid"], landing)
-    warnings = [back] if back else []
+    unit = parity.UnitRefs(
+        source="refs/heads/" + landing.branch if landing.branch else landing.source,
+        checkout=Path(landing.checkout) if landing.checkout else None,
+        into=into,
+    )
+    left = remark
+    holds: bool | None = True
     try:
+        # Its migrations are on the root, whatever is left to do.
         locks.close_migration_slots(
             config,
             ws,
@@ -1762,46 +1929,144 @@ def _already_applied(
             status="landed",
             force=True,
         )
-        left = _root_error(repo, state) if source else ""
-        place = Path(source["path"]) if source and source["path"] else None
-        if (
-            source
-            and place
-            and os.path.lexists(place)
-            and parity.registration(place) != landing.registration
-        ):
-            # Somebody can be about to work there, or be reading.
-            with radar.open_db(config, ws, write=True) as db:
-                landings.forget(db, repo.name, source["branch"])
-            left = ""
-            warnings.append(
-                (
-                    f"{str(place)!r} is not the checkout that was landed"
-                    if landing.registration
-                    else f"The record does not say if {str(place)!r} was landed"
+        before, state = state, _state(config, ws, repo, unit)
+        holds, head = _root_holds(repo, landing.commit)
+        if not holds:
+            return Finished(holds, state, None, _left_it(repo, landing, head))
+        source = next(
+            (b for b in state["branches"] if b["branch"] == landing.branch), None
+        )
+        if left := left or _changed_refs(state):
+            if cleanup and source:
+                left += (
+                    " The source was not cleaned up. Then run the same landing again."
                 )
-                + f", so it and its branch {source['branch']!r} stay."
-                " Review them with checkout-audit."
+        elif not again and (
+            state["head_oid"] != landing.commit
+            or state["line_oid"] != before["line_oid"]
+            or not parity.checkout_idle(repo)
+            or not _preserved(repo, edits)
+        ):
+            left = (
+                "The root or its line changed after that. Inspect with checkout-audit."
             )
-        elif source and not left:
-            state, report, left = _clean_up(
-                config,
-                ws,
-                repo,
-                parity.UnitRefs(
-                    source="refs/heads/" + source["branch"],
-                    checkout=place,
-                    into=into,
-                ),
-                state,
-                _peer_edits(repo),
-                source["branch"],
-                landing.source_oid,
-                warnings,
-            )
+        elif cleanup and (owned := _owned(repo, landing, source, again, warnings)):
+            left = _root_error(repo, state)
+            if not left:
+                place = Path(source["path"]) if source and source["path"] else None
+                state, report, left = _clean_up(
+                    config,
+                    ws,
+                    repo,
+                    unit,
+                    state,
+                    edits,
+                    owned,
+                    place or (Path(owned.checkout) if owned.checkout else None),
+                    warnings,
+                )
     except Exception as exc:
         # The commit is on the root. An error that left here would hide that.
-        left = f"The landing stopped ({_reason(exc)}). Inspect with checkout-audit."
+        left = left or (
+            f"The landing stopped after that ({_reason(exc)})."
+            " Inspect with checkout-audit."
+        )
+    return Finished(holds, state, report, left)
+
+
+def _left_it(repo: Path, landing: landings.Landing, head: str) -> str:
+    """Why nothing is finished where the root has lost the commit, or nobody can tell."""
+    if not head:
+        look = _in(repo, "branch", "--contains", landing.commit)
+        return (
+            f"Git could not say whether the root still holds commit {landing.commit}."
+            f" {look} shows it. Nothing was removed. Then run the same landing again."
+        )
+    return (
+        f"The root was moved to {head[:12]} meanwhile, which does not hold commit"
+        f" {landing.commit}. Nothing was removed. Look at the root with checkout-audit"
+        " before you land this again."
+    )
+
+
+def _owned(
+    repo: Path,
+    landing: landings.Landing,
+    source: dict[str, Any] | None,
+    again: bool,
+    warnings: list[str],
+) -> landings.Landing | None:
+    """The landing with the identities of what may be removed for it, or None if nothing may.
+
+    `source` is what goes by the name of its branch now.
+    """
+    if source is None:
+        # The checkouts of other repositories in the task folder can be left.
+        return landing if any(map(_is_there, landing.beside)) else None
+    name = source["branch"]
+    if source["oid"] != landing.source_oid:
+        warnings.append(
+            f"Branch {name!r} has new commits since, which are not landed, so it stays."
+        )
+        return None
+    place = source["path"]
+    if _is_there(place):
+        if parity.registration(Path(place)) == landing.registration:
+            # Git gives up no branch that is checked out, so it is the same one too.
+            known = landing.identity or parity.branch_identity(repo, name)
+            return replace(landing, identity=known)
+        warnings.append(
+            (
+                f"{place!r} is not the checkout that was landed"
+                if landing.registration
+                else f"The record does not say if {place!r} was landed"
+            )
+            + f", so it and its branch {name!r} stay. Review them with checkout-audit."
+        )
+        return None
+    if again and not landing.identity:
+        remove = _in(repo, "update-ref", "-d", "refs/heads/" + name, source["oid"])
+        warnings.append(
+            f"The record does not say if branch {name!r} is the one that was landed, so"
+            f" it stays. If nobody works on it, {remove} removes it."
+        )
+        return None
+    if parity.branch_identity(repo, name) != landing.identity:
+        warnings.append(
+            f"Branch {name!r} was made again after the landing, so it stays."
+            " Review it with checkout-audit."
+        )
+        return None
+    return landing
+
+
+def _again(
+    config: paths.HarnessPaths,
+    ws: Path,
+    actor: radar.Actor,
+    repo: Path,
+    repo_key: str,
+    into: str,
+    state: dict[str, Any],
+    landing: landings.Landing,
+    *,
+    cleanup: bool,
+    decide: Callable[[str], dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """The answer for a source whose landing the root holds already: what was left is finished."""
+    decision: dict[str, Any] | None = None
+    back = _taken_back(repo, state["head_oid"], landing)
+    warnings = [back] if back else []
+    done = _finish(
+        *(config, ws, actor, repo, repo_key, into, state, landing, warnings),
+        cleanup=cleanup,
+        edits=_peer_edits(repo),
+        again=True,
+    )
+    if done.holds is None:
+        return {**_unknown(done.state, done.left), "candidate_sha": landing.commit}
+    if not done.holds:
+        return _result(done.state, "BLOCKED", done.left)
     if decide:
         try:
             decision = decide(landing.commit)
@@ -1810,11 +2075,11 @@ def _already_applied(
             # reads the item again, and says why it cannot.
             decision = None
     return {
-        **_result(state, "ALREADY_APPLIED", left),
+        **_result(done.state, "ALREADY_APPLIED", done.left),
         "repo": repo_key,
         "already_applied": True,
         "landed_sha": landing.commit,
-        "cleanup": report,
+        "cleanup": done.cleanup,
         "warnings": warnings,
         "completion_decision": decision,
     }
@@ -1847,8 +2112,13 @@ def land_branch(
     expected_deployment_id: str = "",
     ruleset: leak.Ruleset | None = None,
     range_check: Callable[[Repository, str], list[leak.Hit]] | None = None,
+    begun: Callable[[Path, str, landings.Landing], object] | None = None,
 ) -> dict[str, Any]:
-    """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree."""
+    """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree.
+
+    `begun` is told the repository, its key and the landing right before the root moves,
+    or before an earlier landing is finished. Whoever is interrupted later has to know.
+    """
     try:
         ws = parity.checked_workspace(workspace, children=False)
         repo, repo_key = _resolve_target_repo(config, ws, repo_rel, source)
@@ -1899,15 +2169,32 @@ def land_branch(
         if target_sha == state["head_oid"] and state["ahead"]:
             target_ref = "HEAD"
     asked = {source, os.path.abspath(source)}
+    records = _records(config, ws, repo_key)
+    item_id = _item_id(config, ws, work_id.strip())
+    decide = judged if work_id.strip() else None
+
+    def once_more(landing: landings.Landing, remove: bool) -> dict[str, Any]:
+        if begun:
+            begun(repo, repo_key, landing)
+        return _again(
+            *(config, ws, actor, repo, repo_key, into_ref, state, landing),
+            cleanup=remove,
+            decide=decide,
+        )
+
     try:
         source_sha, source_label, source_wt = _resolve_source(repo, source)
     except parity.UnsafeCheckout as exc:
         return unsafe_result(exc)
     except HarnessError:
         # A checkout or a branch that a landing removed. What it became says the rest.
-        gone = _landed(config, ws, repo, state["head_oid"], asked)[0] if apply else None
+        gone = (
+            _recalled(repo, records, state["head_oid"], asked, item_id)
+            if apply
+            else None
+        )
         rest = gone and next(
-            (b for b in state["branches"] if b["branch"] in gone.names), None
+            (b for b in state["branches"] if b["branch"] == gone.branch), None
         )
         # New commits on what is left of it were not landed. They need a name that is there.
         if gone is None or (rest and rest["oid"] != gone.source_oid):
@@ -1917,18 +2204,7 @@ def land_branch(
                     f" Its branch {rest['branch']!r} has new commits. Land that."
                 )
             raise why from None
-        return _already_applied(
-            config,
-            ws,
-            actor,
-            repo,
-            repo_key,
-            into_ref,
-            state,
-            gone,
-            rest if cleanup else None,
-            judged if work_id.strip() else None,
-        )
+        return once_more(gone, cleanup)
     local_source = next(
         (
             b
@@ -1955,27 +2231,21 @@ def land_branch(
             checkout=cleanup_wt,
             into=into_ref,
         )
-    landed, damaged = _landed(
-        config,
-        ws,
-        repo,
-        state["head_oid"],
-        asked | ({local_source["branch"]} if local_source else set()),
-    )
     if apply:
-        if landed and landed.source_oid == source_sha:
-            return _already_applied(
-                config,
-                ws,
-                actor,
-                repo,
-                repo_key,
-                into_ref,
-                state,
-                landed,
-                local_source if cleanup else None,
-                judged if work_id.strip() else None,
-            )
+        exact = records.rows.get(source_sha)
+        if exact and _counts(repo, state["head_oid"], exact):
+            # Another name of the same commit is no landing of what goes by that name.
+            other = local_source and local_source["branch"] != exact.branch
+            report = once_more(exact, cleanup and not other)
+            if other and cleanup and local_source and "warnings" in report:
+                name = local_source["branch"]
+                report["warnings"].append(
+                    _unrecorded(name)
+                    if exact.branch
+                    else f"The record does not say if branch {name!r} was landed, so it"
+                    " stays. Review it with checkout-audit."
+                )
+            return report
         # Preserve all proof diagnostics even if the cached line is unavailable.
         if state["line_oid"] and state["behind"] and into_ref == state["branch"]:
             target_sha = state["line_oid"]
@@ -1988,6 +2258,10 @@ def land_branch(
                 )
             # Inspect only committed content. A live worktree is not proof of that tree.
             source_wt = None
+    try:
+        things = _things(config, ws, repo, local_source, cleanup_wt)
+    except parity.UnsafeCheckout as exc:
+        return unsafe_result(exc)
     if apply and source_wt and source_wt == repo:
         return _result(
             state, "BLOCKED", "Cannot land the integration checkout onto itself."
@@ -1997,8 +2271,12 @@ def land_branch(
         repo,
         target_sha,
         source_sha,
-        landed=[landed] if landed else [],
+        landed=list(records.rows.values()),
         called=(source_label, target_ref),
+    )
+    landed = comes.landed or _before(
+        *(repo, records, source_sha, target_sha),
+        asked | ({local_source["branch"]} if local_source else set[str]()),
     )
     ahead, new = len(comes.commits), len(comes.fresh)
     changed_files, predicted_tree_sha = comes.files, comes.tree
@@ -2182,7 +2460,7 @@ def land_branch(
             f"{len(comes.there)} of the {ahead} incoming commits are on {target_ref} already"
             " and are not added again."
         )
-    if damaged:
+    if records.damaged:
         warnings.append(
             "The record of earlier landings here cannot be read, so it is left out."
             " The next landing writes a new one."
@@ -2419,6 +2697,7 @@ def land_branch(
         )
 
     applied = False
+    landing: landings.Landing | None = None
     rechained: list[dict[str, Any]] = []
     apply_error = ""
     remark = ""
@@ -2449,10 +2728,7 @@ def land_branch(
                     if not holds:
                         return _result(state, "BLOCKED", remark)
                     if cleanup and local_source and not local_source["protected"]:
-                        warnings.append(
-                            f"No landing of {source_label} is recorded here, so it"
-                            " stays. Review it with checkout-audit."
-                        )
+                        warnings.append(_unrecorded(source_label))
                 else:
                     original_edits = _peer_edits(repo)
                     candidate, candidate_tree = prepare(repo, comes)
@@ -2492,28 +2768,20 @@ def land_branch(
                                 ),
                                 "completion_decision": completion_decision,
                             }
-                    branch = local_source["branch"] if local_source else ""
-                    with radar.open_db(config, ws, write=True) as db:
-                        landings.remember(
-                            db,
-                            repo.name,
-                            landings.Landing(
-                                source,
-                                candidate,
-                                source_sha,
-                                _spellings(
-                                    config, ws, repo, source, branch, cleanup_wt
-                                ),
-                                [item["revision"] for item in migrations["added"]],
-                                parity.registration(cleanup_wt)
-                                if cleanup_wt and os.path.lexists(cleanup_wt)
-                                else "",
-                                target_sha,
-                            ),
-                            branch=branch,
-                            branches={b["branch"] for b in state["branches"]},
-                            before=landed,
-                        )
+                    landing = landings.Landing(
+                        source,
+                        candidate,
+                        source_sha,
+                        _spellings(config, ws, repo, source, things.branch, cleanup_wt),
+                        [item["revision"] for item in migrations["added"]],
+                        onto=target_sha,
+                        line=state["line"] or "",
+                        work_id=item_id,
+                        **things._asdict(),
+                    )
+                    _write_down(config, ws, repo_key, landing, records, state)
+                    if begun:
+                        begun(repo, repo_key, landing)
                     holds, remark = _advance(repo, state, candidate, original_edits)
                     if holds is None:
                         # The record is there. It counts once the root can be read.
@@ -2564,51 +2832,19 @@ def land_branch(
                 )
 
     cleanup_report: dict[str, Any] | None = None
-    if applied:
-        try:
-            # Their migrations are on the root, whatever is left to do.
-            locks.close_migration_slots(
-                config,
-                ws,
-                actor,
-                [item["revision"] for item in migrations["added"]],
-                repo_rel=repo_key,
-                status="landed",
-                force=True,
-            )
-            after = _state(config, ws, repo, unit)
-            moved = _changed_refs(after)
-            left = remark or moved
-            if left:
-                if cleanup and local_source:
-                    left += " The source was not cleaned up. Then run the same landing again."
-            elif (
-                after["head_oid"] != landed_sha
-                or after["line_oid"] != state["line_oid"]
-                or not parity.checkout_idle(repo)
-                or not _preserved(repo, original_edits)
-            ):
-                left = "The root or its line changed after that. Inspect with checkout-audit."
-            elif cleanup and local_source:
-                after, cleanup_report, left = _clean_up(
-                    config,
-                    ws,
-                    repo,
-                    unit,
-                    after,
-                    original_edits,
-                    local_source["branch"],
-                    source_sha,
-                    warnings,
-                )
-            state = after
-            apply_error = "Applied locally. " + left if left else ""
-        except Exception as exc:
-            # The commit is on the root. An error that left here would hide that.
-            apply_error = apply_error or (
-                f"Applied locally. The landing stopped after that ({_reason(exc)})."
-                " Inspect with checkout-audit."
-            )
+    if applied and landing:
+        done = _finish(
+            *(config, ws, actor, repo, repo_key, into_ref, state, landing, warnings),
+            cleanup=cleanup,
+            edits=original_edits,
+            remark=remark,
+        )
+        if done.holds is None:
+            return {**_unknown(done.state, done.left), "candidate_sha": landing.commit}
+        if not done.holds:
+            return _result(done.state, "BLOCKED", done.left)
+        state, cleanup_report = done.state, done.cleanup
+        apply_error = "Applied locally. " + done.left if done.left else ""
     elif apply and verdict == "UP_TO_DATE":
         state = _state(config, ws, repo, unit)
         if remark:

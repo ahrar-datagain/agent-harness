@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shlex
@@ -164,12 +165,42 @@ def registration(checkout: Path) -> str:
     Git writes the way back to a checkout when it registers or moves it, and leaves that
     file alone otherwise. A file number alone is given out again.
     """
-    back = _pointer(checkout / ".git", prefix="gitdir: ") / "gitdir"
+    return registered(_pointer(checkout / ".git", prefix="gitdir: "))
+
+
+def registered(slot: Path) -> str:
+    """The same for a checkout whose folder is gone, by what Git still has of it."""
+    back = slot / "gitdir"
     try:
         written = back.lstat()
     except OSError as exc:
         raise UnsafeCheckout(back) from exc
     return f"{written.st_ino}-{written.st_mtime_ns}"
+
+
+def store(repo: Path) -> Path:
+    """The folder where Git keeps what all checkouts of a repository share."""
+    found = radar.canonical_workspace(repo) / ".git"
+    if found.is_dir():
+        return found
+    asked = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(os.fsdecode(read(repo, *asked)).removesuffix("\n"))
+
+
+def branch_identity(repo: Path, branch: str) -> str:
+    """Names this branch, and none that is made under its name later.
+
+    The first line of its log says from what, by whom and in which second it was made.
+    The log goes with the branch. Empty where Git keeps none, or has shortened it to
+    nothing: then nobody can tell two branches of one name apart.
+    """
+    try:
+        with (store(repo) / "logs/refs/heads" / branch).open("rb") as log:
+            first = log.readline()
+    except FileNotFoundError, NotADirectoryError:
+        return ""
+    # Who made it is nobody's business.
+    return hashlib.sha256(first).hexdigest()[:32] if first else ""
 
 
 def holds_submodules(checkout: Path) -> bool:
@@ -300,18 +331,8 @@ def unreadable(repo: Path) -> str:
 
 
 def history_cut(repo: Path) -> bool:
-    """Whether the history here was fetched in part (a shallow clone), and so ends early.
-
-    The checkouts of a repository share its store. Git is asked only where that is not a
-    folder in the root checkout.
-    """
-    store = radar.canonical_workspace(repo) / ".git"
-    if store.is_dir():
-        return (store / "shallow").is_file()
-    answer = read(repo, "rev-parse", "--is-shallow-repository").strip()
-    if answer not in (b"true", b"false"):
-        raise HarnessError("parity_scan_failed")
-    return answer == b"true"
+    """Whether the history here was fetched in part (a shallow clone), and so ends early."""
+    return (store(repo) / "shallow").is_file()
 
 
 def members(workspace: Path) -> list[Path]:

@@ -19,6 +19,7 @@ from harness_core import (
     context_pack,
     evals_api,
     land,
+    landings,
     leak,
     locks,
     parity,
@@ -1190,24 +1191,55 @@ def _print_after_apply(report: Mapping[str, Any]) -> None:
         )
 
 
+def _named_by(typed: Sequence[str], source: str, instead: str) -> list[str]:
+    """The same landing with another word for its source."""
+    valued = ("--into", "--repo", "--work", "--workspace", "--env", "--expected-")
+    words = list(typed)
+    for at, word in enumerate(words):
+        option = words[at - 1] if at else ""
+        if word == source and not (
+            option.startswith("--") and any(option.startswith(v) for v in valued)
+        ):
+            words[at] = instead
+            break
+    return words
+
+
 def _print_interrupted(
-    config: paths.HarnessPaths,
     ws: Path,
     opts: argparse.Namespace,
     typed: Sequence[str],
     said: bool,
+    attempt: tuple[Path, str, landings.Landing] | None,
 ) -> None:
-    """What an interrupted landing left, and how to finish it. `said` is whether its first line is out."""
-    left = land.interrupted(config, ws, opts.source, repo_rel=opts.repo)
-    again = shlex.join(["harness", "land", *typed])
+    """What an interrupted landing left, and how to finish it.
+
+    `attempt` is what it was about to put on the root. Without one it had not come that
+    far. `said` is whether its first line is out.
+    """
+    left: dict[str, Any] = {"applied": False, "landed_sha": ""}
+    source, later = opts.source, ""
+    repo = opts.repo or ws.name
+    if attempt:
+        root, repo, landing = attempt
+        left = land.interrupted(root, landing)
+        source, later = left.pop("source"), left.pop("later")
+        if not left["applied"]:
+            source, later = opts.source, ""
+    again = shlex.join(["harness", "land", *_named_by(typed, opts.source, source)])
     if opts.json:
-        item = {"work_id": opts.work_id} if opts.work_id else {}
-        print(json.dumps({**left, **item, "next_command": again}), flush=True)
+        report = {"ok": False, "code": "interrupted", **left, "repo": repo}
+        report |= {"work_id": opts.work_id} if opts.work_id else {}
+        report |= {"later_commits": later} if later else {}
+        print(json.dumps({**report, "next_command": again}), flush=True)
         return
     if left["applied"] and not said:
-        print(_applied(left))
+        print(_applied({**left, "repo": repo}))
     print(
-        f"Interrupted after that. The same command finishes it: `{again}`."
+        f"Interrupted after that. {later} This finishes the landing without them:"
+        f" `{again}`."
+        if later
+        else f"Interrupted after that. The same command finishes it: `{again}`."
         if left["applied"] or said
         else "Interrupted. This landing has applied nothing."
         if left["applied"] is False
@@ -1398,6 +1430,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
         cli.error("--keep and --cleanup require --apply")
     actor = radar.current_actor()
+    attempts: list[tuple[Path, str, landings.Landing]] = []
     # Read before anything is applied: afterwards it could only fail too late.
     ruleset = scan.ruleset(ws) if opts.apply and opts.work_id else None
     said = False
@@ -1425,6 +1458,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             expected_backend_sha=opts.expected_backend_sha,
             expected_deployment_id=opts.expected_deployment_id,
             range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
+            begun=lambda at, key, what: attempts.append((at, key, what)),
         )
         if elsewhere := _judged_elsewhere(args_list, opts, report):
             report["reasons"].extend(elsewhere)
@@ -1457,7 +1491,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         if opts.apply:
             # Who read this can be gone by the same key press.
             with contextlib.suppress(OSError):
-                _print_interrupted(config, ws, opts, args_list, said)
+                attempt = attempts[-1] if attempts else None
+                _print_interrupted(ws, opts, args_list, said, attempt)
         raise
     if "source" not in report:
         if opts.json:

@@ -1499,6 +1499,8 @@ def test_what_a_source_takes_back_is_judged_like_all_that_changes_on_the_root(
     if more:
         # A receipt of a part of it is none.
         _run(linked, "service.py")
+    tip = git(linked, "rev-parse", "HEAD").decode().strip()
+    tip = git(linked, "rev-parse", "HEAD").decode().strip()
     git(repo, "worktree", "remove", "--force", str(linked))
     asked = land.land_branch(cfg, repo, actor, "topic", run_tests=True, apply=True)
     assert asked["verdict"] == "BLOCKED" and not asked["applied"], asked
@@ -1507,9 +1509,11 @@ def test_what_a_source_takes_back_is_judged_like_all_that_changes_on_the_root(
     git(repo, "worktree", "add", "-q", str(linked), "topic")
     (linked / ".venv").symlink_to(sys.prefix, target_is_directory=True)
     row = _run(linked, *comes)
-    report = land.land_branch(cfg, repo, actor, "topic", run_tests=True)
-    assert report["verdict"] == "READY", report["reasons"]
-    assert report["receipt"]["receipt_id"] == row["receipt_id"]
+    # What was landed before is known by its commit, whatever the source is called.
+    for source in ("topic", tip):
+        report = land.land_branch(cfg, repo, actor, source, run_tests=True)
+        assert report["verdict"] == "READY", report["reasons"]
+        assert report["receipt"]["receipt_id"] == row["receipt_id"]
 
 
 def test_plain_container_policy_overrides_member_replacing_f33(repo: Path) -> None:
