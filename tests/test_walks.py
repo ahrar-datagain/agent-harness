@@ -637,6 +637,11 @@ def _stopped(
     return started[0].returncode, said
 
 
+# Python's own library prints this about a half-built answer or socket, when a signal comes while it builds one.
+_NOT_OURS = re.compile(
+    r"^Exception ignored while finalizing file <.*?(?=^(?:Exception ignored|NOT ))",
+    re.M | re.S,
+)
 MOMENTS = [
     "GET /api/v1/whoami",
     "before the publish is stored",
@@ -672,7 +677,8 @@ def test_a_run_that_is_told_to_stop_ends_its_upload_and_clears_its_copy(
     # To this one process, as `timeout` and a task manager do it, not to all that it started.
     code, said = _stopped(here, moment, lambda pid: os.kill(pid, sign))
     assert code == 3 and "It was stopped." in said and _copies() == []
-    assert "May be deleted" not in said and "Traceback" not in said
+    assert "May be deleted" not in said
+    assert "Traceback" not in _NOT_OURS.sub("", said), said
     left = "NOT SENT" if moment == MOMENTS[0] else "NOT FINISHED"
     assert f"{left}. It was stopped." in said
     if moment in MOMENTS[:2]:
