@@ -393,7 +393,9 @@ def publish(call: Call) -> dict[str, Any]:
             say(f"And {len(said) - 20} more like these.")
         if sent:
             whom = "anyone with the link" if call.everyone else "the workspace"
-            say(f"It may be at Colophon already, or still arrive, open for {whom}.")
+            say(
+                f"It may be at Colophon already, or still arrive. It was meant for {whom}."
+            )
         elif last and last.get("state") != "proven":
             say(
                 "An earlier run was not finished, so the walk can be at Colophon all the same."
@@ -565,8 +567,8 @@ def _run(
         if site["visibility"] != access:
             raise Stop(
                 f"This address is {site['visibility']} now, and this walk is {access}. Either this workspace "
-                "limits who its pages can be shared with, or somebody changed the address meanwhile. Have it "
-                "checked now."
+                "limits who its pages can be shared with, or somebody changed the address meanwhile. Have this "
+                "address checked now."
             )
         _stop_if_held(site)
         now = service.live(site, walk.files)

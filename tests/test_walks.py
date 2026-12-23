@@ -1159,7 +1159,7 @@ def test_after_an_unclear_answer_nobody_is_told_that_nothing_left(
     assert (
         code == 3 and "NOT FINISHED. Colophon said: " in said and "NOT SENT" not in said
     )
-    assert "still arrive, open for anyone with the link" in said
+    assert "still arrive. It was meant for anyone with the link" in said
     # It arrives late, and the same command knows it.
     here.colophon.answer = {}
     here.colophon.store("walk-garden", "An invented walk", "unlisted", ours)
@@ -1612,6 +1612,7 @@ def test_an_address_that_is_opened_wider_meanwhile_is_never_called_private(
     code, said = here.run()
     assert code == 3 and "NOT FINISHED. " in said and "May be deleted" not in said
     assert "Have this address checked now." in said and "Link:" not in said
+    assert "open for the workspace" not in said
 
 
 def test_a_version_or_an_end_that_comes_meanwhile_frees_nothing(here: Here) -> None:
