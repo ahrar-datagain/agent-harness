@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 
 import harness_cli
-from harness_core import creds, files, paths, receipts, walks
+from harness_core import creds, files, gc, paths, receipts, walks
 
 KEY = "colo_test_" + "k" * 24
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452") + bytes(40)
@@ -83,6 +83,7 @@ class Colophon(http.server.ThreadingHTTPServer):
         self.at: Callable[[str], None] = lambda moment: None
         self.answer: dict[str, Any] = {}
         self.status = "active"
+        self.door: dict[str, Any] = {}
         self.busy = 0
 
     def store(self, slug: str, name: str, access: str, sent: dict[str, bytes]) -> None:
@@ -200,6 +201,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def reader(self, path: str) -> None:
         slug, _, name = path.lstrip("/").partition("/")
         site = self.server.sites[slug]
+        if self.server.door:
+            return self.reply(**self.server.door)
         if site["visibility"] == "private":
             return self.reply(302, b"", Location="https://app.example/gate?next=x")
         data = self.server.live(slug)[name or "index.html"]
@@ -588,8 +591,45 @@ def test_a_door_that_is_open_is_said_and_nothing_is_finished(here: Here) -> None
 
     here.colophon.at = unlock
     code, said = here.run()
-    assert code == 3 and "NOT FINISHED. Signed out, walk.mp4 is not refused" in said
-    assert "May be deleted" not in said
+    assert code == 3 and "May be deleted" not in said
+    assert "Signed out, walk.mp4 answers 200 and does not ask to sign in" in said
+
+
+GATE = "https://app.example/gate"
+
+
+@pytest.mark.parametrize(
+    ("given", "door", "says"),
+    [
+        ((), {"status": 403, "body": b"no"}, "answers 403 and does not ask"),
+        ((), {"status": 404, "body": b""}, "answers 404 and does not ask"),
+        ((), {"status": 302, "body": b"PNG", "Location": GATE}, "answers 302 and does"),
+        ((), {"status": 302, "body": b"", "Location": "/gate"}, "answers 302 and does"),
+        (OPEN, {"status": 403, "body": b"no"}, "index.html answers 403."),
+        (
+            OPEN,
+            {"status": 302, "body": b"", "Location": GATE},
+            "index.html answers 302.",
+        ),
+        (
+            OPEN,
+            {"status": 200, "body": b"x"},
+            "index.html does not keep search engines",
+        ),
+        (
+            OPEN,
+            {"status": 200, "body": b"Just a moment", "X_Robots_Tag": "noindex"},
+            "index.html is not the page of this walk.",
+        ),
+    ],
+)
+def test_the_door_says_what_was_seen_there_and_blames_no_key(
+    here: Here, given: tuple[str, ...], door: dict[str, Any], says: str
+) -> None:
+    here.colophon.door = door
+    code, said = here.run(*given)
+    assert code == 3 and "NOT FINISHED. Signed out, index.html" in said and says in said
+    assert "create-token" not in said and "May be deleted" not in said
 
 
 def test_a_walk_for_stakeholders_opens_for_everyone_and_says_who_looked(
@@ -687,6 +727,29 @@ def test_two_runs_of_one_walk_do_not_meet(here: Here) -> None:
     assert not here.colophon.calls
 
 
+def test_gc_names_the_copy_of_a_walk_cut_off_and_removes_it_after_14_days(
+    here: Here,
+) -> None:
+    config = paths.resolve()
+    copy = config.ensure_state_dir(_state() / "walk-garden")
+    (copy / "a.png").write_bytes(PNG)
+
+    def look(days: float, **how: bool) -> dict[str, Any]:
+        now = copy.stat().st_mtime + days * 86_400
+        shm = here.workspace.parent
+        return gc.run_gc(config, here.workspace, shm_root=shm, now=now, **how)
+
+    with files.exclusive_lock(_state() / "walk-garden.lock"):
+        assert look(20, apply=True, scratch=True)["scratch_items"] == []
+    assert str(copy) in gc.format_gc_text(look(1))
+    for days, how in ((13.9, {"apply": True, "scratch": True}), (15, {"apply": True})):
+        kept = look(days, **how)["scratch_items"]
+        assert [one["removed"] for one in kept] == [False] and copy.is_dir()
+    done = look(14.1, apply=True, scratch=True)
+    assert not copy.exists() and done["scratch_items"][0]["removed"]
+    assert any(str(copy) in line for line in done["cleaned"])
+
+
 def test_a_folder_that_changes_meanwhile_is_sent_as_it_was_checked(here: Here) -> None:
     was = (here.folder / "walk.css").read_bytes()
 
@@ -723,6 +786,7 @@ def test_without_a_working_key_nothing_leaves(here: Here, key: str) -> None:
     here.key = key
     code, said = here.run()
     assert code == 3 and "colophon create-token --name harness-walks" in said
+    assert ("Colophon answers 401 to the key" in said) == bool(key)
     assert "2>/dev/null" in said and not here.colophon.ran
 
 
