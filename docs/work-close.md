@@ -72,10 +72,17 @@ proves a criterion of an item there, it still counts after the files change, and
 verified at most.
 
 **The close is written for the version of the item that was judged.** When another command changes the
-item in that time, the close does nothing and says so (`work_item_changed`). The ticket call and the
-release of claims come after that write. The call waits in the item's queue until it went through, so
-`harness work sync` sends it when the command is cut off. When Colophon refuses it, the item is put back
-as it was.
+item in that time, the close does nothing and says so (`work_item_changed`). Right before the write
+everything is judged once more by the same function. When the files, the line, the settings or the
+evidence lead to something else by then, the close does nothing either (`close_changed_meanwhile`). A
+new pass or run that leaves the decision as it was changes nothing. Git and the store share no lock,
+so a moment stays open between that reading and the write. In a checkout with 50,000 files that second
+reading took about one second, with 100 files a tenth of one. The close keeps in the item's history
+what it was written for: the trees, commits and lines, the evaluation and the proof of each criterion.
+A hand-in is written only for the version of the item it was judged as. The ticket call and the
+release of claims come after the write. The call waits in the item's queue until it went through, so
+`harness work sync` sends it when the command is cut off. When Colophon refuses it, the item is put
+back as it was.
 
 ## A required walkthrough and a deployment
 

@@ -3634,6 +3634,22 @@ def submit_work(
             "consult_target": lc.get("consult_target"),
             "comment_posted": False,
         }
+    # The note above can have changed it. From here on nothing else may.
+    with open_db(config, ws, write=False) as conn:
+        assert conn is not None
+        item = _resolve_active_item(
+            conn, actor, str(item["id"]), allow_cross_thread=allow_cross_thread
+        )
+
+    def unchanged(row: sqlite3.Row | None) -> None:
+        """Refuse to send or store the hand-in of an item that is another one by now."""
+        if row is None or row["version"] != item["version"]:
+            raise LocalRefusal(
+                "work_item_changed",
+                f"Another command changed {item['id']} while this one was judging it, so"
+                " it is not handed in and nothing was sent. Run the same command again.",
+                detail={"work_id": str(item["id"])},
+            )
 
     # Always union submitted paths with all declared `item["files"]` so a subset `--files` flag
     # can never narrow away an edited declared file!
@@ -3695,6 +3711,10 @@ def submit_work(
 
     if unwritten:
         raise unwritten
+    read_version = "SELECT version FROM work_items WHERE id = ?"
+    with open_db(config, ws, write=False) as conn:
+        assert conn is not None
+        unchanged(conn.execute(read_version, (item["id"],)).fetchone())
     # Before anybody else hears of it. A ticket program that fails now loses nothing, and the repeat is no second first.
     noted = _note_hand_in(config, ws, actor, str(item["id"]), lc, ts)
 
@@ -3777,6 +3797,7 @@ def submit_work(
     model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
+        unchanged(conn.execute(read_version, (item["id"],)).fetchone())
         if required:
             _mark_required(conn, True)
         live, files, scope = _extend_scope(
@@ -4145,14 +4166,48 @@ def _to_close_again(
     )
 
 
-def _changed_meanwhile(work_id: str, again: str) -> LocalRefusal:
-    """The refusal of a command whose item was changed by another one while it was judged."""
+def _changed_meanwhile(
+    work_id: str, again: str, what: Sequence[str] = ()
+) -> LocalRefusal:
+    """The refusal of a close while whose judging the item was changed, or `what` it rests on (`_rests_on`)."""
+    said = " and ".join(what)
     return LocalRefusal(
-        "work_item_changed",
-        f"Another command changed {work_id} while this one was judging it, so nothing"
-        f" was closed, sent or released. Run the same command again: `{again}`.",
+        "close_changed_meanwhile" if what else "work_item_changed",
+        (
+            f"{said[0].upper()}{said[1:]} changed while {work_id} was being judged"
+            if what
+            else f"Another command changed {work_id} while this one was judging it"
+        )
+        + ", so nothing was closed, sent or released. Run the same command again:"
+        f" `{again}`.",
         detail={"work_id": work_id},
     )
+
+
+_EVIDENCE: Final = "the evidence or the settings"
+
+
+def _rests_on(subject: CloseSubject, decision: Mapping[str, Any]) -> dict[str, Any]:
+    """What a close is written for, by the name a person knows each part by.
+
+    A pass or a run that leaves the decision as it was is no change of it.
+    """
+    walked = cast(dict[str, Any], decision["evaluator_receipt"] or {})
+    return {
+        **{
+            f"what lies in {member}": (tree, subject.commits.get(member))
+            for member, tree in subject.trees.items()
+        },
+        **{
+            f"the line {member} was landed on": line
+            for member, line in subject.lines.items()
+        },
+        _EVIDENCE: (
+            decision["ok"],
+            decision["certified_eligible"],
+            walked.get("walkthrough_id"),
+        ),
+    }
 
 
 def _without_op(row: sqlite3.Row, op: Mapping[str, Any]) -> tuple[str, int]:
@@ -4303,14 +4358,35 @@ def land_work(
     settings_warning = _settings_warning(ws, item, ts)
     # The close is about every repository the item touches: the commit `--sha` gives the
     # ID of in the one that has it, and each other repository as it was handed in.
-    try:
-        subject = close_subject(
+    given_sha = landed_sha
+
+    def judge(at: int) -> tuple[CloseSubject, dict[str, Any]]:
+        """What would be closed, and the single shared decision about it, as everything is now."""
+        about = close_subject(config, ws, item, given_sha, repo=landed_repo)
+        return about, evaluate_completion_decision(
             config,
             ws,
-            item,
-            landed_sha,
-            repo=landed_repo,
+            actor,
+            work_id=str(item["id"]),
+            subject=about,
+            expected_environment=expected_environment,
+            expected_frontend_sha=expected_frontend_sha,
+            expected_backend_sha=expected_backend_sha,
+            expected_deployment_id=expected_deployment_id,
+            require_proof=require_proof,
+            require_walkthrough=require_walkthrough,
+            require_evaluator=require_evaluator,
+            closing=True,
+            call=call,
+            unverified_close=unverified_close,
+            on_screen=on_screen,
+            allow_cross_thread=allow_cross_thread,
+            now=at,
         )
+
+    # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
+    try:
+        subject, decision = judge(ts)
     except LocalRefusal as exc:
         raise LocalRefusal(
             exc.code,
@@ -4325,32 +4401,11 @@ def land_work(
     if subject.landed:
         # The full ID is what is recorded and commented, however much of it was typed.
         landed_sha = subject.commits.get(landed_repo_key, landed_sha)
-
-    # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
-    decision = evaluate_completion_decision(
-        config,
-        ws,
-        actor,
-        work_id=str(item["id"]),
-        subject=subject,
-        expected_environment=expected_environment,
-        expected_frontend_sha=expected_frontend_sha,
-        expected_backend_sha=expected_backend_sha,
-        expected_deployment_id=expected_deployment_id,
-        require_proof=require_proof,
-        require_walkthrough=require_walkthrough,
-        require_evaluator=require_evaluator,
-        closing=True,
-        call=call,
-        unverified_close=unverified_close,
-        on_screen=on_screen,
-        allow_cross_thread=allow_cross_thread,
-        now=ts,
-    )
     changed = _changed_meanwhile(str(item["id"]), call.command())
     # The subject was worked out from the first read, and the decision made its own.
     if decision["item_version"] != item["version"]:
         raise changed
+    rests_on = _rests_on(subject, decision)
     parity_codes: list[str] = []
     mandatory = False
     if decision["ok"] and not is_closed(item):
@@ -4510,6 +4565,21 @@ def land_work(
     }
     # Read strictly, so settings that require nothing any more take the mark away.
     required = ui_proof.deployments_required(ws, purpose="land")
+    # What was judged can have changed since: a file, a verdict, a run, the settings.
+    # So it is judged once more, last of all, and the close is written for that. Git and
+    # this store share no lock: between this reading and the write a moment stays.
+    closed, latest = judge(int(time.time()) if now is None else now)
+    if latest["item_version"] != item["version"]:
+        raise changed
+    now_on = _rests_on(closed, latest)
+    if moved := [
+        name
+        for name in {**rests_on, **now_on}
+        if rests_on.get(name) != now_on.get(name)
+    ]:
+        # For other files the evidence is another one too. That follows, and is no cause.
+        what = [name for name in moved if name != _EVIDENCE] or moved
+        raise _changed_meanwhile(str(item["id"]), call.command(), what)
     # The close is written first, and only for the version that was judged. The ticket
     # call is in the item's queue from then on. It is made, and the claims are released,
     # only after that: a close that lost a race has done nothing.
@@ -4561,6 +4631,15 @@ def land_work(
                     {
                         "certified": is_certified,
                         "close": call.command(),
+                        "basis": {
+                            "trees": closed.judged,
+                            "commits": closed.commits,
+                            "lines": closed.lines,
+                            "evaluation": latest["certification"]["basis"].get(
+                                "evaluation", {}
+                            ),
+                            "proof": latest["proof"],
+                        },
                         "deployment_matches": decision.get("deployment_matches", {}),
                         "evaluator_identity_source": identity_source,
                         "unverified_reason": unverified_reason.strip()
@@ -7256,6 +7335,8 @@ def _undecided(
         "satisfied_count": 0,
         "unresolved": [],
         "waivers_used": [],
+        "proof": {},
+        "evaluator_receipt": None,
         "verification_proof": {},
         "rejected_reviews": {},
         "main_folder": {},
@@ -8331,6 +8412,11 @@ def evaluate_completion_decision(
         "waivers_not_counted": waivers_not_counted,
         "evaluator_receipt": evaluator_receipt,
         "deployment_matches": matches,
+        "proof": {
+            code: str(attempt["evidence_ref"])
+            for code, attempt in latest_attempts.items()
+            if code in classes and code not in still_open and code not in active_waivers
+        },
         "files_not_tested": left_out,
         "tested_item_files": bool(files and tested)
         and not (left_out or never_tested or local_runs),

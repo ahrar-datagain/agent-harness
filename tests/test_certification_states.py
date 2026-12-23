@@ -5082,6 +5082,125 @@ def test_a_hand_in_judges_what_its_folder_has_and_says_what_is_left_for_the_clos
     )
 
 
+@pytest.mark.parametrize(
+    "meanwhile, says",
+    [
+        ("a commit", "What lies in api changed"),
+        ("an edit", "What lies in api changed"),
+        ("a rejection", "The evidence or the settings changed"),
+        ("a failed run", "The evidence or the settings changed"),
+        ("another pass", ""),
+        ("another repository", ""),
+    ],
+)
+def test_a_close_is_written_only_for_what_it_was_judged_by(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+    says: str,
+) -> None:
+    _second_member(group)
+    wid = _item_of(cfg, group, TARGET)
+    ran = _checked(cfg, group, wid)
+    now, api = int(time.time()), group / "api"
+    _review(cfg, group, TARGET, now)
+    trees = {"api": receipts.git_tree_sha_for_commit(api)}
+    judge = radar.Actor("another-evaluator", "claude", True)
+    asked = ui_proof.deployments_required
+
+    def then_it_changes(*given: Any, **named: Any) -> bool:
+        # Asked once, after the decision and before anything is written.
+        if meanwhile in ("a commit", "an edit"):
+            (api / "a.txt").write_text("changed meanwhile")
+        if meanwhile == "a commit":
+            _git(api, "commit", "-qam", "meanwhile")
+        if meanwhile == "a rejection":
+            _review(cfg, group, TARGET, now + 1, reviewer=judge, verdict="fail")
+        if meanwhile == "another pass":
+            _review(cfg, group, TARGET, now + 1, reviewer=judge)
+        if meanwhile == "another repository":
+            (group / "web/b.txt").write_text("changed meanwhile")
+        if meanwhile == "a failed run":
+            receipts.save_receipt(
+                cfg,
+                group,
+                judge,
+                fingerprint=receipts.compute_tree_fingerprint(group, TARGET),
+                targets=TARGET,
+                sensor_findings=[],
+                steps=[],
+                ok=False,
+                duration_ms=1.0,
+            )
+        return asked(*given, **named)
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    before = item()
+    monkeypatch.setattr(ui_proof, "deployments_required", then_it_changes)
+    if says:
+        with pytest.raises(work.LocalRefusal) as refused:
+            work.done_work(cfg, group, WRITER, work_id=wid)
+        assert refused.value.code == "close_changed_meanwhile"
+        assert refused.value.said == (
+            f"{says} while {wid} was being judged, so nothing was closed, sent or"
+            f" released. Run the same command again: `harness work done {wid}`."
+        )
+        assert item() == before
+        return
+    closed = work.done_work(cfg, group, WRITER, work_id=wid)
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+    # What it was closed for stays with it, whatever is changed later.
+    with work.open_db(cfg, group) as db:
+        (kept,) = db.execute(
+            "SELECT meta_json FROM work_events WHERE work_id=? AND kind='land'", (wid,)
+        ).fetchone()
+    basis = json.loads(kept)["basis"]
+    assert basis["trees"] == trees and basis["commits"] == {"api": _head(group)}
+    assert basis["proof"] == {"AC-1": ran["receipt_id"]}
+    assert basis["evaluation"]["id"]
+
+
+@pytest.mark.parametrize("judged", [False, True], ids=["no_contract", "contract"])
+def test_a_hand_in_is_written_only_for_the_item_it_was_judged_as(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch, judged: bool
+) -> None:
+    if judged:
+        wid = _item_of(cfg, group, TARGET)
+    else:
+        wid = work.start_work(
+            cfg, group, WRITER, title="Bare", offline=True, raw_files=TARGET
+        )["item"]["id"]
+    _checked(cfg, group, wid)
+    asked = ui_proof.deployments_required
+    changed: list[bool] = []
+
+    def then_it_grows(*given: Any, **named: Any) -> bool:
+        if not changed:
+            changed.append(True)
+            work.verify_work(cfg, group, WRITER, work_id=wid, raw_paths=["api/a"])
+        return asked(*given, **named)
+
+    def item() -> dict[str, Any]:
+        return work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
+
+    monkeypatch.setattr(ui_proof, "deployments_required", then_it_grows)
+    with pytest.raises(work.LocalRefusal) as refused:
+        work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)
+    assert refused.value.code == "work_item_changed"
+    assert "is not handed in and nothing was sent" in refused.value.said
+    assert item()["files"] == ["api/a", "api/a.txt"]
+    assert item()["status"] == "in_progress"
+    # The same command again is about the item as it is now. No test ran for its new file,
+    # which a contract asks for.
+    again = work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)
+    assert again["ok"] != judged
+    if judged:
+        assert "files_not_tested" in again["decision"]["reasons"][-1]
+
+
 def _handed_in(cfg: paths.HarnessPaths, group: Path, files: list[str]) -> str:
     """An item with a run, a pass by an independent reviewer and a hand-in, all of the commits checked out."""
     wid = _item_of(cfg, group, files)
