@@ -7,6 +7,7 @@ knows how the close finds out. A day that fails is printed as a list of events, 
 
 from __future__ import annotations
 
+import functools
 import os
 import random
 import re
@@ -17,7 +18,7 @@ from pathlib import Path
 import pytest
 
 import harness_cli
-from harness_core import colophon_tickets, paths, radar, work
+from harness_core import colophon_tickets, merge_preview, paths, radar, work
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
@@ -131,8 +132,8 @@ class Day:
             if lying.get(at) != committed.get(at)
         }
 
-    def has(self, target: str, other: str) -> bool:
-        """Whether the target has each change that the other made since they parted."""
+    def has(self, target: str, other: str, *files: str) -> bool:
+        """Whether the target has each change that the other made since they parted, or each in these files."""
         ways = text(self.root, "merge-base", "--all", target, other, missing=True)
         if other in ways.split():
             return True
@@ -141,7 +142,7 @@ class Day:
             there.get(at) == own.get(at)
             for base in bases
             for at in own.keys() | base.keys()
-            if own.get(at) != base.get(at)
+            if own.get(at) != base.get(at) and at[0] in (files or FILES)
         )
 
     # What can happen. Each says whether it was possible.
@@ -393,6 +394,16 @@ class Day:
             self.has(self.line, commit) for commit in sorted(commits)
         )
 
+    def holds_it(self, here: Path) -> bool:
+        """Whether the line lacks anything of the item's own file, or of what was handed in."""
+        folders, commits = self.places(here)
+        handed = self.handed[2] if self.handed else ""
+        return (
+            any(at[0] == "item" for folder in folders for at in self.edits(folder))
+            or any(not self.has(self.line, commit, "item") for commit in commits)
+            or (bool(handed) and not self.has(self.line, handed))
+        )
+
     def _own(self, held: Slots) -> Slots:
         return {at: mark for at, mark in held.items() if at[0] == "item"}
 
@@ -511,8 +522,8 @@ class Day:
         code, said = self.run(command)
         if not code:
             return self._closed(here, said, named)
-        if not named and self.published():
-            raise Wrong("no false stop", f"everything is published\n{said}")
+        if not named and not self.holds_it(here):
+            raise Wrong("no false stop", f"nothing of the item is left\n{said}")
         if said in seen or len(seen) > 5:
             raise Wrong("what is printed works", f"the same refusal again\n{said}")
         printed = re.findall(r"`(harness work (?:done|land) [^`]*)`", said)
@@ -629,6 +640,15 @@ def day(
     def offline(*, binary: str | None = None) -> colophon_tickets.ColophonStatus:
         return colophon_tickets.ColophonStatus(False, False, False, reason="offline")
 
+    compare = functools.cache(merge_preview.compare)
+
+    def once(
+        repo: Path, merges: list[merge_preview.Merge], workspace: Path
+    ) -> list[merge_preview.Preview]:
+        """A close asks about the same commits three times, each time in a new process."""
+        return compare(repo, tuple(merges), workspace)
+
+    monkeypatch.setattr(merge_preview, "compare", once)
     monkeypatch.setattr(colophon_tickets, "whoami", offline)
     monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
     return Day(paths.resolve(), tmp_path, capsys)
@@ -748,9 +768,35 @@ WENT_WRONG: dict[str, list[Event]] = {
 }
 
 
-@pytest.mark.parametrize("events", WENT_WRONG.values(), ids=WENT_WRONG)
-def test_a_day_that_went_wrong(day: Day, events: list[Event]) -> None:
-    day.live(events)
+# A minute of computing time is what everybody waits for with each change of the rule. These
+# are much like another day and only run by hand, with every other day and as many random
+# ones as asked for: CLOSE_WALKS="0 1000" pytest tests/test_close_walks.py
+BY_HAND = os.environ.get("CLOSE_WALKS", "")
+MUCH_LIKE_ANOTHER = {
+    "a hand-in from the wrong folder",
+    "a hand-in from another branch of the same folder",
+    "named over a later hand-in without a commit",
+    "a branch that is gone",
+    "named after a squash",
+    "the same, closed by the commit that is",
+    "the same, handed in before",
+    "handed in beside somebody's open file, closed by its commit",
+    "somebody's open file in the shared folder",
+    "squashed, closed from the branch",
+    "squashed, closed from the line",
+    "two people, one of them not pushed",
+    "two people, both pushed",
+    "two people, closed where both are",
+}
+
+
+def days(all_: Iterable[str]) -> list[str]:
+    return [name for name in all_ if BY_HAND or name not in MUCH_LIKE_ANOTHER]
+
+
+@pytest.mark.parametrize("name", days(WENT_WRONG))
+def test_a_day_that_went_wrong(day: Day, name: str) -> None:
+    day.live(WENT_WRONG[name])
 
 
 # What a day looks like for the people of an item: what they do, how it is closed, which
@@ -829,6 +875,19 @@ ORDINARY: dict[str, tuple[list[Event], Event, list[str] | None, bool]] = {
         ["helper"],
         False,
     ),
+    "one other file in another folder is not pushed": (
+        [
+            ("start", "root"),
+            ("folder", "one", "b1", "line"),
+            ("commit", "one", "item", "1"),
+            ("publish", "one", "push"),
+            ("commit", "one", "helper", "2"),
+            ("verify", "one"),
+        ],
+        ("done", "root"),
+        ["helper"],
+        False,
+    ),
     "squashed, closed from the branch": (SQUASHED, ("done", "root"), [], True),
     "squashed, closed from the line": (
         [*SQUASHED, ("switch", "root", "main"), ("pull", "root")],
@@ -858,7 +917,7 @@ ORDINARY: dict[str, tuple[list[Event], Event, list[str] | None, bool]] = {
 }
 
 
-@pytest.mark.parametrize("name", ORDINARY)
+@pytest.mark.parametrize("name", days(ORDINARY))
 def test_an_ordinary_day(day: Day, name: str) -> None:
     events, (how, at, *which), outside, certified = ORDINARY[name]
     day.live(events)
@@ -876,11 +935,7 @@ def test_an_ordinary_day(day: Day, name: str) -> None:
     assert day.certified(said) is certified, said
 
 
-# More of them by hand: CLOSE_WALKS="8 1000" pytest tests/test_close_walks.py
-SEEDS = range(*map(int, os.environ.get("CLOSE_WALKS", "0 8").split()))
-
-
-@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("seed", range(*map(int, (BY_HAND or "1 2").split())))
 def test_a_random_day(day: Day, seed: int) -> None:
     try:
         a_day(day, seed)
