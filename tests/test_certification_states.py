@@ -3999,12 +3999,14 @@ def test_a_landing_for_an_item_shows_a_review_by_its_own_producers_for_what_it_i
         assert shown(named) == (False, [said])
 
 
-@pytest.mark.parametrize("commit", ["HEAD", "f" * 40])
+@pytest.mark.parametrize("commit", ["HEAD", "another"])
 def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_settings_require(
     cfg: paths.HarnessPaths, group: Path, commit: str
 ) -> None:
     wid, deployed, _ = _walked_item(cfg, group, 1000, environment="stage")
-    named = {"api": deployed if commit == "HEAD" else commit}
+    # One with the same tree, which nobody deployed and no line has.
+    other = _git(group / "api", "commit-tree", "HEAD^{tree}", "-m", "another")
+    named = {"api": deployed if commit == "HEAD" else other}
     tree = receipts.git_tree_sha_for_commit(group / "api")
     judged = _landed(group, named["api"])
     # The settings require a deployment: it is one of the commit that names the tree.
@@ -5614,8 +5616,12 @@ def test_a_hand_in_of_one_repository_hands_in_the_others_as_they_are_too(
     assert any(r.startswith("evaluation_rejected:") for r in decided["reasons"])
 
 
+@pytest.mark.parametrize("deployed", [False, True], ids=["plain", "deployed"])
 def test_nothing_is_decided_where_the_commit_that_was_handed_in_is_gone(
-    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deployed: bool,
 ) -> None:
     api = group / "api"
     base = _head(group)
@@ -5637,6 +5643,14 @@ def test_nothing_is_decided_where_the_commit_that_was_handed_in_is_gone(
     _git(api, "reset", "-q", "--soft", base)
     _git(api, "commit", "-qm", "the same, made again")
     (api / ".git/objects" / lost[:2] / lost[2:]).unlink()
+    if deployed:
+        # Which lines have a commit is asked only of one that is here.
+        _follows(api, "main", "stage")
+        asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+        _settings(group, asks + 'require_deployed_on = ["origin/stage"]\n')
+        with pytest.raises(work.LocalRefusal) as refused:
+            _closed_on_screen(cfg, group, wid, lost)
+        assert refused.value.code == "invalid_landed_sha"
     for decided, kept in (
         (_decide(cfg, group, wid, now), ""),
         (_closed_on_screen(cfg, group, wid), " --keep-resources"),
@@ -5648,7 +5662,11 @@ def test_nothing_is_decided_where_the_commit_that_was_handed_in_is_gone(
             f" item by the commit that has the work: `harness work land {wid} --sha"
             f" <commit>{kept}`."
         ]
-    assert _closed_on_screen(cfg, group, wid, _head(group))["ok"]
+    closed = _closed_on_screen(cfg, group, wid, _head(group))
+    assert [r.split(":")[0] for r in closed["reasons"][:1]] == (
+        ["deployment_unproven"] if deployed else []
+    )
+    assert closed["ok"] != deployed
 
 
 @pytest.mark.parametrize("what", ["a file more", "the reviewer's own hand-in"])

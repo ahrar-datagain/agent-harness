@@ -431,7 +431,10 @@ def read(repo: Path, *args: str, data: bytes = b"", missing: bool = False) -> by
 
 
 def refs_with(repo: Path, commit: str, refs: Sequence[str]) -> list[str]:
-    """Which of these refs have this commit, in one read. A ref that is not here has nothing."""
+    """Which of these refs have this commit, in one read. A ref that is not here has nothing.
+
+    The caller has found the commit here. Git refuses one that is not, and so does this.
+    """
     asked = [ref for ref in refs if ref]
     if not asked:
         # Without a name Git would answer for every ref there is.
