@@ -565,25 +565,159 @@ def test_what_was_read_before_changes_nothing() -> None:
     assert [used(text) for text in _SAID] == [clean(text) for text in _SAID]
 
 
-def test_a_long_line_takes_no_longer_than_its_length_asks() -> None:
+@pytest.mark.parametrize("part", range(3))
+def test_a_long_line_takes_no_longer_than_its_length_asks(part: int) -> None:
     """Each shape on one line of 400,000 characters. With one search that starts again at every place it takes hours, so
     this runs beside the test and is ended."""
     code = """
-import random, string
+import random, string, sys
 from harness_core import credential_text
 r, n = random.Random(1), 400_000
 url = string.ascii_letters + string.digits + "-_"
 first = "-----BEGIN " + "PRIVATE KEY-----"
+part = slice(int(sys.argv[1]), None, 3)
 for piece in ("a-", "word ", "key=", "key: abcdef ", "code ", "login ", first, first + " " + "aB3" * 20 + r"\\n", "-", "|key",
               "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END"),
-              "token:\\n", "pin is\\n\\n", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d "):
+              "password ", "pw ", "password (x) ", "curl x ", "curl -u a:", "--pass ", "API Key\\n", "a a a password\\n",
+              "cookie: x ", "x Ab1!xyzq is the password ", "password Ab1!xyzq hai ", "postgres://a:" + "b@" * 60, "secret key",
+              "token:\\n", "pin is\\n\\n", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d ")[part]:
     credential_text.find(piece * (n // len(piece)))
-for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3")):
+for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3"))[part]:
     credential_text.find(start + rest * (n // len(rest)))
-for chars in (url, url[:-2] + "+/"):
+for chars in (url, url[:-2] + "+/")[part]:
     credential_text.find("".join(r.choices(chars, k=n)))
 """
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=240)
+    subprocess.run([sys.executable, "-c", code, str(part)], check=True, timeout=240)
+
+
+# --- as people type them -----------------------------------------------------------------------------------------------
+
+_HEX = "3f9a1c7e2b408a1d" * 2
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "postgres://app:{}@db.example.com/prod",
+        "sftp://kim:{}@files.example.com/up",
+        "ldap://kim:{}@people.example.com",
+        "password: ${}",
+        "the password is %{}",
+        "curl -u kim:{} https://a.example",
+        "curl -s --user 'kim:{}' https://a.example",
+        "mysql -u root -p{} seeds",
+        "mysql -h box -u root -p '{}' seeds",
+        "sshpass -p '{}' ssh kim@box",
+        "docker login -u kim -p {} box.example",
+        "redis-cli -h box -a {} ping",
+        "psql --password={} seeds",
+        'curl -H "Authorization: Token {}" https://a.example',
+        'curl -H "Authorization: ApiKey {}" https://a.example',
+        'curl -H "Cookie: lang=en; session_id={}" https://a.example',
+        "Email\nkim@example.com\nPassword\n{}\nSign in",
+        "Client Secret\n\n{}\nRotate",
+        "**API key (staging)**\n`{}`",
+        "{} is the password",
+        "'{}' is my new staging password",
+        "Use {} to log in.",
+        "try {} as the password",
+        "staging ka password {} hai",
+        "password `{}` rakha hai",
+        "pw: {}",
+        "root pw = {}",
+        "Password (staging): {}",
+        "Admin password - {}",
+        "ADMIN_PW={}",
+        "DB_PASS={}",
+    ],
+)
+def test_a_password_goes_in_the_forms_in_which_people_type_it(line: str) -> None:
+    for value in (VALUE, "P@ss" + "w0rd!2026"):
+        done = clean(line.format(value))
+        if value == VALUE or not re.search("(?i)token|key|secret|cookie", line):
+            # A token has eight letters and digits in a row. Not every password has.
+            assert value[-8:] not in done and "removed]" in done, line
+
+
+def test_what_is_all_letters_and_digits_goes_where_its_name_says_enough() -> None:
+    for name in ("ENCRYPTION_KEY=", "signing key: ", "SECRET_KEY=", "master_key: "):
+        assert _HEX not in clean(name + _HEX), name
+    assert "rosebud2026" not in clean("DB_PASS=" + "rosebud2026")
+    for text in ("TOTP: 482913", "Your verification code\n849 201\nIt expires"):
+        assert clean(text) != text
+    hook = (
+        "https://hooks.slack.com/services/"
+        + "T01234567/B01234567/X7k9mP2vQ8nR4wL1zC3bF6dA"
+    )
+    assert "X7k9" not in clean(hook)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "password: ${DB_PASSWORD}",
+        "password: $DB_PASSWORD",
+        "password: $env:DB_PASSWORD",
+        "password: $config.db.password",
+        "password: $(cat box.txt)",
+        "password: %DB_PASSWORD%",
+        "password: %(db_password)s",
+        "curl -u kim:$TOKEN https://a.example",
+        'curl -u "$USER:$PASS" https://a.example',
+        "mysql -u root -p seeds",
+        "sshpass -p $PASS ssh kim@box",
+        "ssh -p 2222 kim@box",
+        "docker run -p 8080:80 seeds",
+        "tar -a -cf out.tar in",
+        "git@github.com:kim/seeds.git",
+        "https://a.example/x@2026/list",
+        "key: " + _HEX,
+        "the pass: 3f9a1c7e is green",
+        "commit 3f9a1c7e2b40 is the first one",
+        "Password\nmust have eight characters",
+        "Token\nbudget for this run",
+        "Code\nreview is next",
+        "API key\nrotation-policy.md",
+        "use the button to log in",
+        "use kim@example.com to log in",
+        "the field is the password",
+        "Use plan-v2 to sign off",
+        "password field hai",
+        "the pw module",
+        "Password - at least eight characters",
+        "password (optional): text",
+        "database password (seeds, .env): rotate it today",
+        "passwords are `$2b$12` (cost 12)",
+        "password: $argon2id$v=19",
+        "lines of code: 3494",
+        "cookie: session cookies are cleared",
+    ],
+)
+def test_what_only_looks_like_these_forms_stays(line: str) -> None:
+    assert clean(line) == line
+
+
+@pytest.mark.parametrize(
+    ("asked", "kind"),
+    [
+        ("What is the admin password?", "password"),
+        ("Here is the staging password:", "password"),
+        ("password bhejo", "password"),
+        ("Send me the API key", "password"),
+        ("Please enter the OTP", "code"),
+        ("I sent you a verification code.", "code"),
+        ("The password is wrong, so I reset the whole box.", ""),
+        ("Where does the token budget come from in this plan?", ""),
+        # Only a bare number in the next message is taken for the answer.
+        ("What is the code?", "code"),
+        ("How many lines of code?", ""),
+        ("What was the exit code?", ""),
+        ("Fix the source code.", ""),
+        ("", ""),
+    ],
+)
+def test_a_message_can_end_by_asking_for_a_secret(asked: str, kind: str) -> None:
+    assert credential_text.asks(asked) == kind
 
 
 def _changed(module: object, tmp_path: Path) -> str:

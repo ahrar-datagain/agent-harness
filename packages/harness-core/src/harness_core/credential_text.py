@@ -24,7 +24,16 @@ from typing import Final, NamedTuple
 from harness_core.leak import Ruleset
 from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
 
-__all__ = ["NOTE", "VERSION", "Found", "find", "note"]
+__all__ = [
+    "NOTE",
+    "VERSION",
+    "Found",
+    "asks",
+    "find",
+    "is_answer",
+    "is_code",
+    "note",
+]
 
 VERSION: Final = hashlib.sha256(
     Path(__file__).read_bytes() + str(BUILTIN_DIGEST).encode()
@@ -73,7 +82,7 @@ def find(text: str) -> list[Found]:
         for start, end, pid in _tokens().spans(text, denylist=False)
     ]
     found += _keys(text)
-    for shape in (_stated, _near, _codes, _beside, _tables):
+    for shape in (_stated, _before, _flags, _near, _codes, _beside, _labels, _tables):
         found += shape(text, low)
     return sorted(found, key=lambda one: (one.start, -one.end))
 
@@ -205,7 +214,7 @@ def _parts(text: str, first: int, close: int) -> Iterator[Found]:
 _PASSWORD: Final = (
     r"(?:pass(?:word|wort|wd|phrase|code)|pwd|kennwort|contrase[nñ]a|mot de passe)"
 )
-_PASSWORDS: Final = ("pass", "pwd", "kennwort", "contrase", "mot de passe")
+_PASSWORDS: Final = ("pass", "pwd", "pw", "kennwort", "contrase", "mot de passe")
 """How each word of `_PASSWORD` begins."""
 # "is", "was", "=" and the same word in the other languages spoken here.
 _IS: Final = r"(?:is|was|are|hai|ist|es|est|to|=>|->|:=|[:=→])"
@@ -214,10 +223,13 @@ _LIMIT: Final = 128
 """A longer value is judged by its beginning, and goes whole."""
 _VALUE: Final = rf"[^\s\"`“”<>]{{3,{_LIMIT}}}"
 
+# "password (staging): …"
+_ASIDE: Final = r"(?:[ \t]{0,4}\([^()\n]{1,30}\))?"
+
 _STATED: Final = re.compile(
-    rf"(?i)(?<![\w/.-]){_PASSWORD}{_QUOTE}"
+    rf"(?i)(?<![\w/.-])(?:{_PASSWORD}|(?P<pw>pw)){_QUOTE}(?P<aside>{_ASIDE})"
     r"(?:[ \t]+(?:for|of|on|to|ka|ki)[ \t][^\n.!?:=]{1,40}?)?"
-    rf"[ \t]{{0,4}}{_IS}(?:[ \t]{{0,2}}[:=])?[ \t]{{0,4}}(?:(?:now|still|just|simply)[ \t]+)?{_QUOTE}(?P<v>{_VALUE})"
+    rf"[ \t]{{0,4}}(?:{_IS}|(?P<dash>[-–—](?=[ \t])))(?:[ \t]{{0,2}}[:=])?[ \t]{{0,4}}(?:(?:now|still|just|simply)[ \t]+)?{_QUOTE}(?P<v>{_VALUE})"
 )
 _NEAR: Final = re.compile(
     rf"(?i)(?<![\w/.-])(?:{_PASSWORD}s?|log(?:in|[ \t]in)|sign[ \t-]?in|credentials?|creds)(?![\w/-])"
@@ -238,7 +250,7 @@ _ORDINARY: Final = frozenset(
 )
 _ORDINARY_ENDING: Final = re.compile(r"[a-z]{2,}(?:ed|ing|ly|able|ible|ory)")
 _NOT_A_VALUE: Final = re.compile(
-    r"(?i)[*•.x_-]+|\$.*|%.*|\{.*|\[secret|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
+    r"(?i)[*•.x_-]+|\$[{(].*|\$(?:env:)?[a-z_]\w*(?:[/.:\[-].*)?\Z|\$(?:\d\w?|y|argon2\w{0,2})\$[\w=,$]{0,24}\Z|%[{(].*|%[a-z_]\w*%?\Z|\{.*|\[secret|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
 )
 _NUMBERISH: Final = re.compile(
     r"(?i)[#~v]?\d[\d.,:/x-]*(?:[a-z]{1,4}|%)?|[a-z]{1,4}-?\d{1,5}"
@@ -330,6 +342,9 @@ def _stated(text: str, low: str) -> Iterator[Found]:
         value = _clip(m["v"])
         if not _telling(value) or _described(text, start):
             continue
+        if (m["pw"] or m["dash"] or m["aside"]) and not _password(value):
+            # "pw" is also a name in programs, and after a dash or a bracket comes a remark.
+            continue
         done = _end(text, start, value, m.end("v"))
         yield Found(start, done, "password", True)
 
@@ -365,6 +380,63 @@ def _near(text: str, low: str) -> Iterator[Found]:
                 yield Found(word.start(), end, "possible password", True)
 
 
+_WORD_HERE: Final = rf"(?P<v>[^{_ENDS}]{{6,{_LIMIT}}}+)[\"'`*)]{{0,3}}[ \t]{{1,3}}"
+_IS_THE: Final = re.compile(
+    rf"(?i)(?<![^\s\"'`(*]){_WORD_HERE}(?:is|as)[ \t]{{1,3}}(?:the|my|our|your)[ \t]{{1,3}}(?:[\w-]{{1,30}}[ \t]{{1,3}}){{0,2}}\Z"
+)
+_TO_ENTER: Final = re.compile(
+    rf"(?i)\b(?:use|try|with|enter|type)[ \t]{{1,3}}[\"'`*(]{{0,3}}{_WORD_HERE}(?:to|for)[ \t]{{1,3}}\Z"
+)
+_HAI: Final = re.compile(
+    rf"(?i)(?<![\w/.-]){_PASSWORD}[ \t]{{1,3}}[\"'`*]{{0,3}}{_WORD_HERE}(?:hai|h|hain|tha|rakh\w{{0,4}}|use|laga\w{{0,3}})\b"
+)
+
+
+def _before(text: str, low: str) -> Iterator[Found]:
+    """A password that stands before what it is: "… is the password", "use … to log in", "password … hai"."""
+    for at in _places(low, *_PASSWORDS, "log", "sign"):
+        if _NEAR.match(text, at) is None:
+            continue
+        shape = _TO_ENTER if low.startswith(("log", "sign"), at) else _IS_THE
+        for m in (shape.search(text, max(0, at - 240), at), _HAI.match(text, at)):
+            if (
+                m
+                and _password(value := _clip(m["v"]))
+                and not _ADDRESS.fullmatch(value)
+                and not _VERSION.fullmatch(value)
+            ):
+                yield Found(m.start("v"), m.start("v") + len(value), "password", True)
+
+
+# --- a secret in a command or an address -------------------------------------------------------------------------------
+
+_LINE: Final = r"[^\n]{0,200}?[ \t]"
+_FLAGS: Final = {
+    word: re.compile(rf"(?i){shape}[\"']?(?P<v>[^\s\"']{{4}})")
+    for word, shape in {
+        "curl": rf"\bcurl\b{_LINE}(?:-u|--user)[ \t=]{{0,2}}[\"']?[^\s:\"']{{1,64}}:",
+        "wget": rf"\bwget\b{_LINE}--(?:http-)?password[ \t=]",
+        "mysql": rf"\bmysql\w{{0,10}}\b{_LINE}-p[ \t]?",
+        "mariadb": rf"\bmariadb\b{_LINE}-p[ \t]?",
+        "sshpass": r"\bsshpass[ \t]{1,3}-p[ \t]?",
+        "docker": rf"\bdocker[ \t]{{1,3}}login\b{_LINE}-p[ \t]?",
+        "redis-cli": rf"\bredis-cli\b{_LINE}-a[ \t]?",
+        "--pass": r"--pass(?:word|wd|phrase)?[ \t=]",
+        "hooks.slack.com": r"hooks\.slack\.com/services/T\w{6,20}/B\w{6,20}/",
+    }.items()
+}
+
+
+def _flags(text: str, low: str) -> Iterator[Found]:
+    """What a command gets as its password, and the address of a Slack hook, which is one by itself."""
+    for word, shape in _FLAGS.items():
+        for at in _places(low, word):
+            if m := shape.match(text, at):
+                start = m.start("v")
+                if end := _value(text, start, _password):
+                    yield Found(start, end, "password", True)
+
+
 # --- a value below its name --------------------------------------------------------------------------------------------
 
 _BELOW: Final = r"(?:[\\\"'`*_“”‘’)\] \t]{0,20}\r?\n[ \t]{0,40}(?:\r?\n[ \t]{0,40})?(?:[>+*-][ \t]{1,8})?(?:```\w{0,20}[ \t]{0,8}\r?\n[ \t]{0,40})?)?"
@@ -388,7 +460,7 @@ _GROUPS: Final = r"(?:\d{3}[ -]\d{3}(?: \d{3})?|\d{4} \d{4}|\d\d(?: \d\d){2,3})(
 """A code as it is written to be read aloud. Only a sign or "is" makes one of it: "code 200 404" is something else."""
 _GROUPED: Final = re.compile(_GROUPS)
 _CODE: Final = re.compile(
-    r"(?i)(?<!\w)(?:pin|otp|code)\b(?:[ \t]+(?:number|for[ \t][^\n.!?:=\d]{1,30}?))?"
+    r"(?i)(?<!\w)(?:pin|t?otp|code)\b(?:[ \t]+(?:number|for[ \t][^\n.!?:=\d]{1,30}?))?"
     rf"[ \t]{{0,3}}(?:(?P<is>is|was|hai|ist|[:=]){_BELOW})?[ \t]{{0,3}}[\"'`*]{{0,3}}"
     rf"(?P<v>(?(is){_GROUPS}|(?!))|\d{{4,8}}(?!\d))(?!(?:[^\W\d]|[.,/-])*+\d)"
 )
@@ -399,13 +471,13 @@ _CODE_BEFORE: Final = re.compile(
 _A_CODE: Final = re.compile(r"(?i)(?:pin|otp|code)\b")
 # "exit code 1234", "error code 10060", "zip code 90210" and the like are not secrets.
 _OTHER_CODE: Final = re.compile(
-    r"(?i)(?<![\w-])(?:area|country|dial|error|exit|http|postal|post|reason|response|result|return|source|status|zip)"
+    r"(?i)(?<![\w-])(?:area|country|dial|error|exit|http|lines? of|postal|post|reason|response|result|return|source|status|zip)"
     r"[ \t]{1,8}\Z"
 )
 
 
 def _codes(text: str, low: str) -> Iterator[Found]:
-    for at in _places(low, "pin", "otp", "code"):
+    for at in _places(low, "pin", "otp", "totp", "code"):
         if (
             (m := _CODE.match(text, at))
             and not _OTHER_CODE.search(text, max(0, at - 24), at)
@@ -431,10 +503,11 @@ _NAMES: Final = (
     ("contrase", "contrase[nñ]a"),
     ("mot de passe", "mot de passe"),
     ("pwd", _ALONE + "pwd"),
+    ("pw", _ALONE + "pw"),
     ("key", rf"(?:{_ALONE}|(?<=api)|(?<=private))keys?"),
     ("auth", _ALONE + "auth"),
 )
-_CLOSED: Final = r"[\\\"'`*_“”‘’)\]]{0,8}[ \t]{0,40}"
+_CLOSED: Final = rf"[\\\"'`*_“”‘’)\]]{{0,8}}{_ASIDE}[ \t]{{0,40}}"
 _OPEN: Final = r"[\\\"'`*_“”‘’(\[ \t]{0,40}(?=(?P<v>\S{4}))"
 _SIGN: Final = r"(?::=|=>|->|[:=→])"
 _BESIDE: Final = {
@@ -449,7 +522,15 @@ _BESIDE: Final = {
         + _OPEN
     )
     for stem, name in _NAMES
-} | {"bearer": re.compile(rf"(?i)\bbearer(?=[ \t]){_OPEN}")}
+} | {
+    "bearer": re.compile(rf"(?i)\bbearer(?=[ \t]){_OPEN}"),
+    "authorization": re.compile(
+        rf"(?i)authorization{_CLOSED}{_SIGN}[\\\"' \t]{{0,8}}(?:token|api-?key|key)(?=[ \t]){_OPEN}"
+    ),
+    "cookie": re.compile(
+        rf"(?i)cookie{_CLOSED}{_SIGN}[^\n]{{0,200}}?(?:sess|sid|token|auth)[\w.-]{{0,30}}={_OPEN}"
+    ),
+}
 """``password is …``, ``token: …``, ``API_KEY=…``, ``pwd: …``, ``auth: …``, ``bearer …``. A name with no value beside it
 is none: "the key point", "token budget", "the tests pass", "the auth flow"."""
 _SEGMENT: Final = re.compile(r"[A-Za-z0-9]{8,}")
@@ -494,7 +575,9 @@ def _beside(text: str, low: str) -> Iterator[Found]:
         for at in _places(low, stem):
             if at < done or (m := shape.match(text, at)) is None:
                 continue
-            short = _short(low, stem, at)
+            # "DB_PASS=…" is a setting, "pass: …" a test result.
+            setting = text.startswith(("_PASS", "_PW"), max(0, at - 1))
+            short = not setting and _short(low, stem, at)
             secret = _varied if short else _password if stem in _PASSWORDS else _dense
             start = m.start("v")
             end = 0 if _described(text, start) else _value(text, start, secret)
@@ -508,13 +591,68 @@ def _beside(text: str, low: str) -> Iterator[Found]:
                 yield Found(start, start + 4, "possible secret", False)
 
 
+_OWN_KEY: Final = re.compile(
+    r"(?:api|private|secret|encryption|signing|master)[ _-]?\Z"
+)
+
+
 def _short(low: str, stem: str, at: int) -> bool:
     """``key`` and ``pass`` by themselves, or at the end of a longer name, mostly stand for something else."""
     if stem == "pass":
         return not low.startswith(("passw", "passphrase"), at)
-    return stem == "key" and not low.endswith(
-        ("api", "api_", "api-", "private", "private_", "private-"), 0, at
-    )
+    return stem == "key" and _OWN_KEY.search(low, max(0, at - 12), at) is None
+
+
+_LABEL: Final = re.compile(
+    r"(?i)\n[\W_]{0,12}+(?:[\w'’-]{1,20}[ \t]{1,3}){0,3}?(?:"
+    r"(?P<pass>pass(?:word|phrase|code)|pwd|pw)|(?P<code>pin|t?otp|code)"
+    r"|(?:api|secret|private|access|encryption)[ _-]?key|(?:client|app|api)[ _-]?secret|(?:access|auth|api)[ _-]?token|secret|token)"
+    rf"{_ASIDE}[*_`\"' \t]{{0,8}}(?=\r?\n(?:[ \t]*\r?\n)?[ \t>*`\"'-]{{0,12}}(?P<v>\S))"
+)
+
+
+def _labels(text: str, low: str) -> Iterator[Found]:
+    """A name that is all of its line, with its value as all of the next one, as somebody copies it from a screen."""
+    if "\n" not in low:
+        return
+    # Each line is looked at from the line end before it. The first one gets one too.
+    for m in _LABEL.finditer("\n" + text):
+        start = m.start("v") - 1
+        if m["code"]:
+            code = _GROUPED.match(text, start) or _FOUR_TO_EIGHT.match(text, start)
+            end = code.end() if code else 0
+        else:
+            end = _value(text, start, _password if m["pass"] else _dense)
+        if end and _alone(text, start, end):
+            yield Found(start, end, "code" if m["code"] else "possible secret", True)
+
+
+# --- an answer ---------------------------------------------------------------------------------------------------------
+
+_FOUR_TO_EIGHT: Final = re.compile(r"\d{4,8}(?!\w)")
+_ASKS: Final = re.compile(
+    rf"(?i)(?:(?P<code>(?<!\w)(?:pin|t?otp|code))"
+    rf"|(?<![\w/.-])(?:{_PASSWORD}|pw|api[ -]?key|secret|token|credentials?))"
+    r"(?:[ \t]{1,3}[\w-]{1,15}){0,2}[\"'`*_)]{0,3}[ \t]{0,3}[:?.!…]{0,3}\Z"
+)
+
+
+def asks(text: str) -> str:
+    """Which kind of secret a message ends by asking for or announcing, or nothing. The next one can be just that."""
+    m = _ASKS.search(text := text.rstrip()[-120:])
+    if m is None or (m["code"] and _OTHER_CODE.search(text, 0, m.start())):
+        return ""
+    return "code" if m["code"] else "password"
+
+
+def is_code(text: str) -> bool:
+    return bool(_FOUR_TO_EIGHT.fullmatch(text) or _GROUPED.fullmatch(text))
+
+
+def is_answer(kind: str, text: str) -> bool:
+    """Whether a whole message can be what the one before `asks` for. "Where is the code?" is answered with a file or a
+    branch too."""
+    return _dense(text) if kind == "code" else _telling(text)
 
 
 # --- tables ------------------------------------------------------------------------------------------------------------
