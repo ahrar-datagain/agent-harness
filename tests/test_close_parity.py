@@ -1036,18 +1036,21 @@ LAST_SAID = {
         "commit, hand in, close, start, commit, land, commit",
         1,
     ),
-    # What is still open when this version comes.
+    # 6731eaba writes down no commit. It leaves the one that this version wrote.
     "handed in and landed under 6731eaba": (
         "commit, hand in, as 6731eaba, land as 6731eaba, commit",
         -1,
     ),
-    "landed under the 24th": ("commit, land, commit", 0),
-    "opened again under the 24th": (
-        "commit, land, close, start as the 24th, commit",
+    "opened again and handed in under 6731eaba": (
+        "commit, land, close, start as 6731eaba, commit, hand in as 6731eaba, commit",
         -1,
     ),
-    "opened again under the 24th and handed in": (
-        "commit, hand in, close, start as the 24th, commit, hand in, commit",
+    "opened again under 6731eaba, then handed in": (
+        "commit, hand in, close, start as 6731eaba, commit, hand in, commit",
+        1,
+    ),
+    "opened again under 6731eaba, then landed": (
+        "commit, hand in, close, start as 6731eaba, commit, land, commit",
         1,
     ),
 }
@@ -1083,18 +1086,12 @@ def test_a_close_judges_what_was_said_last(
             name = f"part {len(commits)}" if commits else "item"
             commits.append(change(root, "work", name))
             git(root, "update-ref", LINE, "HEAD")
-        elif step == "hand in":
+        elif step.startswith("hand in"):
             submit(config, root, wid)
         elif step in ("name", "close"):
             close(commits[-1] if step == "name" else "")
         elif step.startswith("start"):
             assert with_ticket(config, root) == wid
-            if step.endswith("the 24th"):
-                # It left the commits in the binding, and did not say what this start was.
-                stored(
-                    f"UPDATE work_items SET scope_json='{before}'",
-                    "UPDATE work_events SET meta_json=json_remove(meta_json,'$.opened_again')",
-                )
         elif step == "as 6731eaba":
             stored(
                 "UPDATE work_items SET scope_json=json_set(scope_json,'$.repo[0].commit','')",
@@ -1116,6 +1113,12 @@ def test_a_close_judges_what_was_said_last(
                 assert work.remember_integrated(
                     config, root, judged, repo="repo", source="main", commit=tip
                 )
+        if step.endswith("in as 6731eaba") or step == "start as 6731eaba":
+            stored(
+                f"UPDATE work_items SET scope_json='{before}'",
+                "UPDATE work_events SET meta_json='{}'"
+                " WHERE id=(SELECT max(id) FROM work_events)",
+            )
     assert commits.index(close()) == expected % len(commits)
 
 

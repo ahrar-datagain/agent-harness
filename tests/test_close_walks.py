@@ -315,7 +315,7 @@ class Day:
         with work.open_db(self.config, self.root) as db:
             scope, *kept = db.execute(f"SELECT {columns} FROM work_items").fetchone()
         self._begin(self.folders[name])
-        if by == "the 24th":
+        if by == "6731eaba":
             # It added this folder, left all the rest, and did not say what it opened.
             self.then = then
             with work.open_db(self.config, self.root, write=True) as db:
@@ -736,7 +736,7 @@ def something(rng: random.Random, day: Day) -> Event:
         ("shut", name, "line"): 0.3,
         ("both", name): 0.2,
         ("again", name): 0.4,
-        ("again", name, "the 24th"): 0.2,
+        ("again", name, "6731eaba"): 0.2,
     }
     return rng.choices([*chances], [*chances.values()])[0]
 
@@ -923,7 +923,7 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
     ],
-    "handed in and landed by the 24th, then opened again by it": [
+    "opened again by 6731eaba after a hand-in and a landing": [
         ("start", "root"),
         ("folder", "one", "b1", "line"),
         ("commit", "one", "item", "1"),
@@ -932,7 +932,7 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
         ("shut", "root"),
-        ("again", "root", "the 24th"),
+        ("again", "root", "6731eaba"),
         ("commit", "root", "item", "2"),
         ("publish", "root", "push"),
         ("done", "root"),
@@ -958,7 +958,7 @@ MUCH_LIKE_ANOTHER = {
     "a branch that is gone",
     "closed by a later commit, then by the hand-in before it",
     "handed in and landed by 6731eaba",
-    "handed in and landed by the 24th, then opened again by it",
+    "opened again by 6731eaba after a hand-in and a landing",
     "named after a squash",
     "the same, closed by the commit that is",
     "the same, handed in before",

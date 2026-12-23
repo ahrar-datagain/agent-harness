@@ -3987,7 +3987,7 @@ def _said(
     said, closed = work_scope.NOTHING_SAID, False
     for event in conn.execute(
         "SELECT kind, meta_json FROM work_events WHERE work_id=? AND kind IN"
-        " ('start', 'submit', 'land', 'closed_unverified') ORDER BY id",
+        " ('start', 'submit', 'applied', 'land', 'closed_unverified') ORDER BY id",
         (item["id"],),
     ):
         if event["kind"] == "start" and not closed:
@@ -4000,8 +4000,11 @@ def _said(
                 older="opened_again" not in meta,
                 there={**said.there, **meta.get("heads", {})},
             )
-        elif event["kind"] == "submit":
-            handed, said = meta, said._replace(older=False)
+        elif event["kind"] in ("submit", "applied"):
+            handed = meta if event["kind"] == "submit" else handed
+            if "trees" in meta or "repo" in meta:
+                # An older version writes neither, and leaves the old commit in the binding.
+                said = said._replace(older=False)
         else:
             closed = True
             said = said._replace(named=meta.get("basis", {}).get("named", {}))
@@ -4507,6 +4510,16 @@ def remember_integrated(
             )
             if not updated.rowcount:
                 raise HarnessError("work_item_changed", detail={"work_id": wid})
+            conn.execute(
+                "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)"
+                " VALUES(?, 'applied', ?, ?, ?)",
+                (
+                    wid,
+                    f"applied sha={commit}",
+                    json.dumps({"landed_sha": commit, "repo": repo}),
+                    int(time.time()),
+                ),
+            )
         return True
 
 
