@@ -42,7 +42,7 @@ def test_a_note_is_retired_and_taken_back_and_its_file_is_never_touched(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:
     path = store.folder / "plan.md"
-    before = (path.read_bytes(), path.stat())
+    before = (path.read_bytes(), folders.signature(path.stat()))
     was = sha(store, "plan.md")
     assert not retire.take(store, "plan.md", was) and not marks(store)
     for _ in range(2):
@@ -54,7 +54,7 @@ def test_a_note_is_retired_and_taken_back_and_its_file_is_never_touched(
         assert retire.take(store, "plan.md", was)
         assert not retire.take(store, "plan.md", was)
         assert past(config, store) == [] and not marks(store)
-    assert (path.read_bytes(), path.stat()) == before
+    assert (path.read_bytes(), folders.signature(path.stat())) == before
 
 
 def test_it_is_about_this_name_with_this_content_and_about_nothing_else(

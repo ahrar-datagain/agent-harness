@@ -108,7 +108,8 @@ class _Owners:
         return self._inside[where]
 
     def of(self, name: str) -> tuple[list[Path], bool]:
-        """Every main checkout, or folder outside git, that Claude Code calls by this name, and whether these are certainly
+        """Every checkout, or folder outside git, that Claude Code calls by this name, a linked worktree as its main
+        checkout, and whether these are certainly
         all: every folder on the way could be listed."""
         found: list[Path] = []
         certain = True
@@ -121,7 +122,7 @@ class _Owners:
                 elif rest.startswith(part + "-"):
                     pending.append((where / entry, rest[len(part) :]))
             certain = certain and where not in self._closed
-        return sorted(p for p in found if radar.canonical_workspace(p) == p), certain
+        return sorted({radar.canonical_workspace(path) for path in found}), certain
 
 
 def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:

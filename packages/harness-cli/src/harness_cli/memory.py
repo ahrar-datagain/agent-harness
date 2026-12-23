@@ -19,12 +19,11 @@ import os
 import shlex
 import stat
 import sys
-import time
 from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
-from harness_core import paths, radar, workspace_policy
+from harness_core import history_state, paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import (
     ask,
@@ -58,6 +57,9 @@ _HINTS: Final = {
         "The new note needs a name of its own: the old one stays where it is. Choose another --name."
     ),
     "memory_note_not_found": "No such note here. Name it by the path `harness memory find` printed, or by its file name.",
+    "memory_note_changed": (
+        "That note, or one beside it, was changed just now. Nothing was done. Look at it again, then repeat the command."
+    ),
     "memory_note_ambiguous": "More than one folder has a note of that name. Name it by the path `harness memory find` printed.",
     "memory_store_missing": (
         "Claude Code has no notes folder for this project yet (it makes one when it first saves a note here), and "
@@ -420,9 +422,9 @@ def _said_about(
     kept = [f.store.folder / notes.INDEX_NAME for f in looked if f.listing.index]
     if kept:
         out.append("kept by hand and not searched: " + ", ".join(map(str, kept)))
-    if not shown and not old and all(f.complete for f in looked):
+    if large := sum(f.unsearched for f in looked):
         out.append(
-            "what was said about it, word for word, may be in the daily text: harness history find WORDS"
+            f"over the size limit, so searched by name and description only: {large} note(s)"
         )
     unread = [f"{f.unreadable} in {f.store.folder}" for f in looked if f.unreadable]
     if args.scope != "machine":
@@ -433,6 +435,12 @@ def _said_about(
         )
     if not all(f.steady for f in looked):
         out.append(_CHANGING)
+    # Only where that search answers: the daily text is set up on this machine, and it is for whoever asks.
+    with contextlib.suppress(HarnessError):
+        if history_state.settings().may_read():
+            out.append(
+                "what was said about it, word for word, may be in the daily text: harness history find WORDS"
+            )
     return out
 
 
@@ -522,7 +530,7 @@ def _describe(folder: ask.Folder) -> dict[str, Any]:
         "bytes": sum(one.size for one in seen),
         "largest": max((one.size for one in seen), default=0),
         "limit_bytes": store.rules.max_note_bytes,
-        "not_searched": sum(not one.whole for one in seen),
+        "not_searched": folder.unsearched,
         "lines_left_out": sum(one.hidden for one in seen),
         "unreadable": folder.unreadable,
         "changing": not folder.steady,
@@ -743,7 +751,6 @@ def _add(args: argparse.Namespace) -> int:
             "scope": target.scope,
             "replaced": str(old) if old else None,
             "beside": beside,
-            "old_note_saved_meanwhile": written.saved_since,
             "index_lines_to_the_old_note": list(points),
             "lines_left_out": written.left_out,
         }
@@ -759,9 +766,9 @@ def _add(args: argparse.Namespace) -> int:
         lines.append(
             f"note: {', '.join(beside)} had already taken over from it. All of them are current"
         )
-    if written.saved_since:
+    if args.replaces and not old:
         lines.append(
-            "note: somebody saved the old note in the same moment. What they saved is current too"
+            "note: nothing was replaced: the old note was changed in the same moment, or is withheld"
         )
     lines += _points_said(target, points)
     if written.left_out:
@@ -797,27 +804,32 @@ def _retire(args: argparse.Namespace) -> int:
         return 3
     with _hinted(reach.config):
         store, rel = _named([*reach.given, reach.machine], args.note)
-        folder = ask.look(reach.config, store)
-        seen = next((one for one in folder.notes if one.rel == rel), None)
+        looked = ask.look(reach.config, store)
+        seen = next((one for one in looked.notes if one.rel == rel), None)
         if seen is None:
             raise HarnessError(
                 "memory_note_not_found", detail={"reason": "withheld_or_changing"}
             )
-        before = {one.rel for one in folder.notes if one.current}
-        change = retire.take if args.back else retire.put
-        changed = change(store, rel, seen.sha)
-    marks = dict(folder.listing.marks)
-    if args.back:
-        marks.pop(retire.mark(rel, seen.sha), None)
-    else:
-        marks.setdefault(retire.mark(rel, seen.sha), time.time_ns())
-    folder.settle(marks)
-    now = {one.rel for one in folder.notes if one.current}
-    again = [str(store.folder / one) for one in sorted(now - before - {rel})]
-    over = [str(store.folder / one) for one in sorted(before - now - {rel})]
+        sha = seen.sha
+        before = {(one.rel, one.sha): one.current for one in looked.notes}
+        change, undo = (
+            (retire.take, retire.put) if args.back else (retire.put, retire.take)
+        )
+        changed = change(store, rel, sha)
+        # What is said about it is what holds now, with whatever others did in the meantime.
+        looked = ask.look(reach.config, store)
+        now = {(one.rel, one.sha): one for one in looked.notes}
+        seen = now.get((rel, sha))
+        done = seen is not None and (seen.retired_at is None) is args.back
+        if seen is None or not done or not looked.steady:
+            if changed:
+                undo(store, rel, sha)
+            raise HarnessError("memory_note_changed")
+    others = [one for key, one in now.items() if key in before and one is not seen]
+    again = [str(o.path) for o in others if o.current and not before[o.rel, o.sha]]
+    over = [str(o.path) for o in others if not o.current and before[o.rel, o.sha]]
     points = () if args.back else retire.pointing(store, [rel])
     standing, said = _standing(seen)
-    saved = not retire.stands(store, rel, seen.sha)
     if args.json:
         document = {
             "path": str(seen.path),
@@ -825,7 +837,6 @@ def _retire(args: argparse.Namespace) -> int:
             "standing": standing,
             "current_again": again,
             "no_longer_current": over,
-            "saved_meanwhile": saved,
             "index_lines": list(points),
         }
         print(json.dumps(sharing.values(document), indent=1))
@@ -846,14 +857,7 @@ def _retire(args: argparse.Namespace) -> int:
     lines += [
         f"current again, because nothing takes its place now: {path}" for path in again
     ]
-    lines += [
-        f"no longer current, because this note took over from it: {path}"
-        for path in over
-    ]
-    if saved:
-        lines.append(
-            "note: somebody saved the note in the same moment. What they saved is current"
-        )
+    lines += [f"no longer current: {path}" for path in over]
     print("\n".join(map(sharing.line, [*lines, *_points_said(store, points)])))
     return 0
 

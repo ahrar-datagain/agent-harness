@@ -107,9 +107,7 @@ def pointing(store: stores.Store, rels: Sequence[str]) -> tuple[int, ...]:
             file = None
     if file is None or not wanted:
         return ()
-    text = file.data.decode("utf-8", errors="replace")
+    lines, _ = notes.visible(file.data.decode("utf-8", errors="replace"))
     return tuple(
-        number
-        for number, line in enumerate(text.split("\n"), 1)
-        if wanted & notes.links_in(line)
+        number for number, line in enumerate(lines, 1) if wanted & notes.links_in(line)
     )

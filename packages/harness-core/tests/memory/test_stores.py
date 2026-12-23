@@ -300,6 +300,25 @@ def test_a_file_among_the_notes_keeps_the_rules_of_its_project(
     assert stores.kept_by_harness(config, machine / "a.md")
 
 
+def test_a_linked_worktree_has_the_rules_of_its_main_checkout(
+    home: Path, tmp_path: Path
+) -> None:
+    """For a file in the folder that is named after it, and where another project has the same folder name."""
+    main = repo(tmp_path / "away" / "closed", "claude")
+    tree = tmp_path / "work" / "app" / "x"
+    tree.mkdir(parents=True)
+    (main / ".git" / "worktrees" / "x").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/x\n")
+    mine = repo(tmp_path / "work" / "app-x", "any")
+    folder = claude_folder(home, tree)
+    held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+    assert held is not None and stores.readers(held) == ("claude",)
+    assert stores.readers(found(mine)[0]) == ("claude",)
+    (main / ".harness.toml").write_text("[memory]\nproject_readers = []\n")
+    held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+    assert held is not None and stores.readers(held) == ()
+
+
 def test_notes_in_the_folder_of_a_linked_worktree_are_named(
     home: Path, tmp_path: Path
 ) -> None:

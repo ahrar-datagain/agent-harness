@@ -13,8 +13,9 @@ still hold. Only then does anybody ask something (`ask`).
 
 import contextlib
 import os
+import re
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -32,7 +33,7 @@ MOST_WORDS: Final = 200
 """Distinct words of one question. What SQLite needs for them grows with the square of their number."""
 _DAY_NS: Final = 86_400 * 1_000_000_000
 _COLUMNS: Final = ("name", "description", "heading", "body")
-_CLAIM: Final = " sha256:"
+_CLAIM: Final = re.compile(r"sha256:([0-9a-f]{64}) (.+)")
 
 
 @dataclass(eq=False)
@@ -92,26 +93,30 @@ class Folder:
 
     @property
     def unreadable(self) -> int:
-        return self.unread + self.listing.unreadable
+        return self.unread + self.listing.unreadable + self.listing.moving
+
+    @property
+    def unsearched(self) -> int:
+        """Notes whose text is over the size limit."""
+        return sum(not seen.whole for seen in self.notes)
 
     @property
     def complete(self) -> bool:
-        return self.steady and not self.unreadable
-
-    def settle(self, marks: Mapping[str, int] | None = None) -> None:
-        """Work out which notes still hold. ``marks``: as if these were the marks of retired notes."""
-        _settle(self, self.listing.marks if marks is None else marks)
+        """Every note was read, and all of it."""
+        return self.steady and not (self.unreadable or self.unsearched)
 
 
 def claim(rel: str, sha: str) -> str:
-    """How a note says, in its own frontmatter, which note it takes over from: that one's path and everything it says."""
-    return f"{rel}{_CLAIM}{sha}"
+    """How a note says, in its own frontmatter, which note it takes over from: that one's path and everything it says. The
+    digest comes first. After a name such as ``login.md`` it would look like that login's password."""
+    return f"sha256:{sha} {rel}"
 
 
-def _settle(folder: Folder, marks: Mapping[str, int]) -> None:
+def _settle(folder: Folder) -> None:
+    """Work out which notes still hold."""
     known = {seen.rel: seen for seen in folder.notes}
     for seen in folder.notes:
-        seen.retired_at = marks.get(retire.mark(seen.rel, seen.sha))
+        seen.retired_at = folder.listing.marks.get(retire.mark(seen.rel, seen.sha))
         seen.replaces, seen.unmet, seen.behind = None, "", 0
         seen.replaced_by, seen.outdated_by = [], []
     for seen in folder.notes:
@@ -119,13 +124,14 @@ def _settle(folder: Folder, marks: Mapping[str, int]) -> None:
         # newest of the three holds, not the oldest.
         if not seen.supersedes or seen.retired_at is not None:
             continue
-        rel, _, sha = seen.supersedes.rpartition(_CLAIM)
-        old = known.get(rel or sha)
+        said = _CLAIM.fullmatch(seen.supersedes)
+        sha, rel = said.groups() if said else ("", seen.supersedes)
+        old = known.get(rel)
         if old is not None and old is not seen and old.sha == sha:
             seen.replaces = old
             old.replaced_by.append(seen)
             continue
-        seen.unmet = rel or sha
+        seen.unmet = rel
         if old is not None and old is not seen:
             old.outdated_by.append(seen)
     if folder.store.scope != "project":
@@ -151,36 +157,31 @@ def look(
     """Read every note of a store, as one moment shows it.
 
     The folder is listed, the notes are read, and the folder is listed again. If the two lists are the same, everything in
-    them was there at the moment between. If not, what changed is read once more. After `TRIES` rounds the answer says that
-    the notes were changing."""
+    them was there at the moment between. If not, all of it is done once more. After `TRIES` rounds the answer says that the
+    notes were changing."""
     if not store.present:
         return Folder(store)
-    had: dict[tuple[str, folders.Signature], folders.File] = {}
-    most, steady = store.rules.max_note_bytes, False
+    most, found = store.rules.max_note_bytes, Folder(store, steady=False)
+    files: dict[str, folders.File | None] = {}
     with folders.opened(store) as top:
-        before = folders.listing(top)
         for _ in range(TRIES):
-            for rel, saved in before.notes.items():
-                if (rel, saved) in had:
-                    continue
+            files.clear()
+            found.listing = folders.listing(top)
+            # By name, so that the same notes are always told in the same order. A folder is listed in any order.
+            for rel in sorted(found.listing.notes):
                 try:
-                    file = folders.read(top, rel, most=most, head=notes.HEAD_BYTES)
+                    files[rel] = folders.read(
+                        top, rel, most=most, head=notes.HEAD_BYTES
+                    )
                 except OSError:
-                    continue  # it is there, and this user cannot read it
-                if file is not None:
-                    had[rel, saved] = file
-            after = folders.listing(top)
-            steady = before == after and not after.moving
-            if steady:
+                    files[rel] = None  # it is there, and this user cannot read it
+            found.steady = found.listing == folders.listing(top)
+            if found.steady:
                 break
-            before = after
-    found = Folder(store, listing=before, steady=steady)
-    found.unread = sum(saved not in had for saved in before.notes.items())
     screen = screen or sharing.Screen(config)
-    # By name, so that the same notes are always told in the same order. A folder is listed in any order.
-    for rel in sorted(before.notes):
-        file = had.get((rel, before.notes[rel]))
+    for rel, file in files.items():
         if file is None:
+            found.unread += 1
             continue
         text = file.data.decode("utf-8", errors="replace")
         read = notes.read(text, file=rel.rsplit("/", 1)[-1])
@@ -207,7 +208,7 @@ def look(
                 run,
             )
         )
-    found.settle()
+    _settle(found)
     return found
 
 
