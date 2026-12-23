@@ -1,6 +1,9 @@
 """Bindings must distinguish what a process observed from a contact hint."""
 
+import json
+import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -220,14 +223,182 @@ def test_neutral_snapshot_never_infers_self(
             isolated, repo, radar.Actor(tid, "codex", tid == "host"), ["path.md"]
         )
     neutral = radar.snapshot(isolated, repo, include_scratch=False)
-    assert len(neutral["collisions"]) == 1 and not any(
+    assert not neutral["collisions"] and not any(
         t["is_self"] for t in neutral["threads"]
     )
     own = radar.snapshot(isolated, repo, include_scratch=False, self_thread="host")
     assert (
-        len(own["threads"]) == 2 and own["claimed_count"] == 1 and not own["collisions"]
+        len(own["threads"]) == 1 and own["claimed_count"] == 1 and not own["collisions"]
     )
     assert "across 1 active thread" in radar.format_radar_text(own)
+
+
+@pytest.mark.parametrize("hook_first", [False, True])
+def test_one_claim_for_the_hook_and_its_command(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    hook_first: bool,
+) -> None:
+    import harness_cli
+
+    repo = tmp_path / "project"
+    repo.mkdir()
+    path = repo / "note.md"
+    path.touch()
+    host = "thread:one"
+
+    def edit() -> str:
+        return radar.context(
+            "PostToolUse",
+            dict(
+                hook_event_name="PostToolUse",
+                session_id="native",
+                cwd=str(repo),
+                tool_name="Edit",
+                tool_input={"file_path": str(path)},
+            ),
+            isolated.state / "radar",
+            config=isolated,
+        )
+
+    if hook_first:
+        assert not edit()
+    with monkeypatch.context() as cli:
+        cli.setenv("T3CODE_THREAD_ID", host)
+        cli.setenv("CODEX_THREAD_ID", "native")
+        _, collisions = radar.claim_paths(
+            isolated, repo, radar.current_actor(), [path], goal="Edit note"
+        )
+        assert not collisions
+    if not hook_first:
+        assert not edit()
+    native = radar.current_actor(session_id="native")
+    assert not radar.land_check(isolated, repo, native, [path])["collisions"]
+    text, report = radar.build_brief(isolated, repo, self_thread="observer")
+    assert "File collision" not in text and not report["collisions"]
+    (thread,) = report["threads"]
+    assert thread["thread_id"] == host and thread["goal"] == "Edit note"
+    assert not thread["is_self"] and thread["paths"] == [path.name]
+    assert (
+        harness_cli.main(
+            ["radar", "who", path.name, "--workspace", str(repo), "--json"]
+        )
+        == 0
+    )
+    (holder,) = json.loads(capsys.readouterr().out)["paths"][0]["holders"]
+    assert holder["thread_id"] == host
+    observer = radar.Actor("observer", "codex", False)
+    (collision,) = radar.land_check(isolated, repo, observer, [path])["collisions"]
+    assert [p["thread_id"] for p in collision["peers"]] == [host]
+    # Display links grant neither implicit targets nor release rights.
+    assert radar.actor_ids(native) == {"native"}
+    assert radar.release_paths(isolated, repo, "native") == 1
+    assert [r.thread_id for r in radar.active_claims(isolated, repo)[0]] == [host]
+
+
+@pytest.mark.parametrize("case", ["missing", "expired", "conflict", "other_scope"])
+def test_unconfirmed_claim_names_stay_distinct(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    repo = tmp_path / "project"
+    repo.mkdir()
+    with monkeypatch.context() as cli:
+        cli.setenv("T3CODE_THREAD_ID", "host")
+        if case != "missing":
+            cli.setenv("CODEX_THREAD_ID", "native")
+        radar.claim_paths(isolated, repo, radar.current_actor(), ["same"], now=10)
+        if case == "conflict":
+            cli.setenv("T3CODE_THREAD_ID", "second")
+            radar.remember_message_target(isolated, repo, radar.current_actor(), now=11)
+    if case == "other_scope":
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "another"))
+    now = 10 + radar.DEFAULT_LEASE_MINUTES * 60 if case == "expired" else 12
+    _, peers = radar.claim_paths(
+        isolated,
+        repo,
+        radar.current_actor(session_id="native"),
+        ["same"],
+        source="auto",
+        now=now,
+    )
+    assert [p.thread_id for p in peers] == ["host"]
+    view = radar.snapshot(isolated, repo, include_scratch=False, now=now)
+    assert len(view["collisions"][0]["holders"]) == 2
+
+
+def test_real_delegates_collide_once_per_path_at_both_sizes(
+    isolated: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "project"
+    repo.mkdir()
+    original = sqlite3.connect
+    statements: list[str] = []
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = original(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    hosts = ["thread:one", "thread:two"]
+    counts: list[int] = []
+    for n in (1, 1000):
+        names = [f"{n}-{i}.md" for i in range(n)]
+        for i, host in enumerate(hosts):
+            with monkeypatch.context() as cli:
+                cli.setenv("T3CODE_THREAD_ID", host)
+                cli.setenv("CODEX_THREAD_ID", f"session-{i}")
+                radar.claim_paths(isolated, repo, radar.current_actor(), names)
+            statements.clear()
+            _, peers = radar.claim_paths(
+                isolated,
+                repo,
+                radar.current_actor(session_id=f"session-{i}"),
+                names,
+                source="auto",
+            )
+            if i:
+                counts.append(len(statements))
+                assert [(p.path, p.thread_id) for p in peers] == [
+                    (name, hosts[0]) for name in sorted(names)
+                ]
+            else:
+                assert not peers
+    print("Paired claim SQL", counts)
+    assert counts[0] == counts[1] > 0
+    view = radar.snapshot(isolated, repo, include_scratch=False)
+    assert len(view["collisions"]) == 1001
+    assert all(
+        sorted(h["thread_id"] for h in c["holders"]) == hosts
+        for c in view["collisions"]
+    )
+
+
+def test_conflicting_command_does_not_hide_the_original_native_claim(
+    isolated: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "project"
+    repo.mkdir()
+    (repo / "note.md").touch()
+    monkeypatch.setenv("CODEX_THREAD_ID", "native")
+    radar.claim_paths(isolated, repo, radar.current_actor(), ["note.md"], source="auto")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:first")
+    radar.remember_message_target(isolated, repo, radar.current_actor())
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:second")
+    actor = radar.current_actor()
+    _, peers = radar.claim_paths(isolated, repo, actor, ["note.md"])
+    assert [p.thread_id for p in peers] == ["native"]
+    assert radar.land_check(isolated, repo, actor, ["note.md"])["collisions"]
+    view = radar.snapshot(
+        isolated, repo, self_thread=actor.thread_id, include_scratch=False
+    )
+    assert len(view["collisions"]) == 1
+    assert "across 2 active thread" in radar.format_radar_text(view)
 
 
 def test_shadow_lookup_is_scoped_indexed_and_read_only(
@@ -311,6 +482,13 @@ def test_contact_requires_one_live_direct_pairing(
         "session": "host",
         "sibling": "host",
         "host": "host",
+    }
+    # A shared message destination alone does not join different sessions.
+    visible = radar.snapshot(isolated, ws, now=12, include_scratch=False)
+    assert {h["thread_id"] for h in visible["collisions"][0]["holders"]} == {
+        "native",
+        "session",
+        "sibling",
     }
     assert contacts(10 + radar.DEFAULT_LEASE_MINUTES * 60)["native"] == ""
     other = tmp_path / "other"

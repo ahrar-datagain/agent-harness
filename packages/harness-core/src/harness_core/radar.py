@@ -21,7 +21,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Any, Final, cast
@@ -151,6 +151,34 @@ class ScratchWarning:
 def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[str]:
     """One path per logical claim even if both the CLI and a hook recorded it."""
     return sorted({c.path for c in claims if c.thread_id in owners})
+
+
+def reported_claims(
+    claims: Sequence[ClaimRecord], *, viewer: str = "", viewer_host: str = ""
+) -> tuple[list[ClaimRecord], str]:
+    """Compare only direct, live pairs for display. Keep the underlying claims separate."""
+    present = {c.thread_id for c in claims}
+    if viewer:
+        present.add(viewer)
+    links = {
+        c.thread_id: c.message_thread_id
+        for c in claims
+        if c.message_thread_id in present and c.message_thread_id != c.thread_id
+    }
+    if viewer_host in present and viewer:
+        links[viewer] = viewer_host
+    # Two sessions that can message the same host need not have run together.
+    counts = Counter(links.values())
+    names = {n: h for n, h in links.items() if counts[h] == 1 and h not in links}
+    if not names:
+        return list(claims), viewer
+    holders: dict[tuple[str, str], ClaimRecord] = {}
+    for c in claims:
+        label = names.get(c.thread_id, c.thread_id)
+        key = (c.path, label)
+        if key not in holders or c.thread_id == label:
+            holders[key] = c if c.thread_id == label else replace(c, thread_id=label)
+    return list(holders.values()), names.get(viewer, viewer)
 
 
 def _typed_host(thread_id: str) -> bool:
@@ -836,29 +864,19 @@ def claim_paths(
             (actor.thread_id, ts, ts, source, str(ws), payload),
         )
         rows = conn.execute(
-            """SELECT c.*, t.provider, t.goal
+            """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
                FROM claims c
                JOIN json_each(?) j ON j.value = c.path
                JOIN threads t ON t.thread_id = c.thread_id
-               WHERE c.thread_id NOT IN (SELECT value FROM json_each(?)) AND c.updated_at >= ?
+               LEFT JOIN meta m ON m.key='contact:'||c.thread_id AND m.value=c.thread_id
+               WHERE c.thread_id != ? AND c.updated_at >= ?
                ORDER BY c.path, c.updated_at DESC""",
-            (payload, json.dumps(sorted(actor_ids(actor))), cutoff),
+            (payload, actor.thread_id, cutoff),
         ).fetchall()
+        peers, contact = _claim_records(conn, rows, ts, actor.thread_id)
     _record_thread_workspace(config, actor.thread_id, ws)
-    collisions = [
-        ClaimRecord(
-            path=str(r["path"]),
-            thread_id=str(r["thread_id"]),
-            provider=str(r["provider"]),
-            goal=str(r["goal"]),
-            source=str(r["source"]),
-            claimed_at=int(r["claimed_at"]),
-            updated_at=int(r["updated_at"]),
-            checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
-        )
-        for r in rows
-    ]
-    return normalized, collisions
+    holders, me = reported_claims(peers, viewer=actor.thread_id, viewer_host=contact)
+    return normalized, [c for c in holders if c.thread_id != me]
 
 
 def release_paths(
@@ -953,12 +971,26 @@ def active_claims(
     include_expired: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any]]:
     """Read claims with display contacts only. A contact never grants ownership."""
+    claims, cfg, _ = _read_claims(
+        config, workspace, now=now, include_expired=include_expired
+    )
+    return claims, cfg
+
+
+def _read_claims(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    now: int | None,
+    include_expired: bool = False,
+    viewer: str = "",
+) -> tuple[list[ClaimRecord], dict[str, Any], str]:
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
         cfg = effective_settings(conn)
         if conn is None:
-            return [], cfg
+            return [], cfg, ""
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         rows = conn.execute(
             """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
@@ -969,12 +1001,27 @@ def active_claims(
                ORDER BY c.updated_at DESC, c.path, c.thread_id""",
             (0 if include_expired else cutoff,),
         ).fetchall()
-        native = {
-            r["thread_id"]
-            for r in rows
-            if not r["direct_contact"] and not _typed_host(r["thread_id"])
-        }
-        hints = shadow_links(conn, native, now=ts)
+        claims, contact = _claim_records(conn, rows, ts, viewer)
+    return claims, cfg, contact
+
+
+def _claim_records(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], ts: int, viewer: str
+) -> tuple[list[ClaimRecord], str]:
+    if not rows:
+        return [], ""
+    native = {
+        r["thread_id"]
+        for r in rows
+        if not r["direct_contact"] and not _typed_host(r["thread_id"])
+    }
+    if (
+        viewer
+        and not _typed_host(viewer)
+        and all(r["thread_id"] != viewer for r in rows)
+    ):
+        native.add(viewer)
+    hints = shadow_links(conn, native, now=ts)
     return [
         ClaimRecord(
             path=str(r["path"]),
@@ -992,7 +1039,7 @@ def active_claims(
             ),
         )
         for r in rows
-    ], cfg
+    ], hints.get(viewer, ("", ""))[1]
 
 
 def git_repo_status(
@@ -1343,7 +1390,9 @@ def snapshot(
     ts = int(time.time()) if now is None else now
     from harness_core import parity
 
-    records, cfg = active_claims(config, ws, now=ts, include_expired=True)
+    records, cfg, contact = _read_claims(
+        config, ws, now=ts, include_expired=True, viewer=self_thread or ""
+    )
     claims = [c for c in records if c.updated_at >= ts - int(cfg["lease_minutes"]) * 60]
     inventory = parity.leftovers_snapshot(
         config,
@@ -1378,15 +1427,13 @@ def snapshot(
             )
         )
 
-    owner = self_thread or ""
-    own_ids = owner_ids(owner) if owner else frozenset[str]()
+    visible, owner = reported_claims(
+        claims, viewer=self_thread or "", viewer_host=contact
+    )
     by_path: dict[str, dict[str, ClaimRecord]] = {}
     by_thread: dict[str, list[ClaimRecord]] = {}
-    for c in claims:
-        # Latest first. Count this actor once in a collision, but retain each
-        # original thread ID in the contact list for handoff lookup.
-        key = owner if c.thread_id in own_ids else c.thread_id
-        by_path.setdefault(c.path, {}).setdefault(key, c)
+    for c in visible:
+        by_path.setdefault(c.path, {}).setdefault(c.thread_id, c)
         by_thread.setdefault(c.thread_id, []).append(c)
 
     collisions: list[dict[str, Any]] = []
@@ -1429,7 +1476,7 @@ def snapshot(
                 "thread_id": tid,
                 "actor_ref": actor_ref(tid),
                 "message_thread_id": latest.message_thread_id or None,
-                "is_self": self_thread is not None and tid in own_ids,
+                "is_self": tid == owner,
                 "provider": latest.provider,
                 "goal": latest.goal,
                 "age_min": max(0, (ts - latest.updated_at) // 60),
@@ -1584,10 +1631,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
     else:
         lines.append("Repos: none detected")
     threads = cast(list[dict[str, Any]], data["threads"])
-    own_rows = sum(bool(t["is_self"]) for t in threads)
-    active = len(threads) - max(own_rows - 1, 0)
     lines.append(
-        f"Claims: {data['claimed_count']} files across {active} active thread(s); "
+        f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); "
         f"{data['unclaimed_dirty_count']} unclaimed dirty file(s)"
     )
     others = cast(dict[str, int], data["other_checkouts"])
@@ -1934,7 +1979,7 @@ def land_check(
     from harness_core import verify as verify_mod
 
     ws = workspace.resolve()
-    claims, cfg = active_claims(config, ws, now=now)
+    claims, cfg, contact = _read_claims(config, ws, now=now, viewer=actor.thread_id)
     own_ids = actor_ids(actor)
     if raw_paths:
         targets = sorted(
@@ -1944,8 +1989,12 @@ def land_check(
         targets = owned_paths(claims, own_ids)
 
     peer_map: dict[str, list[ClaimRecord]] = {}
-    for c in claims:
-        if c.thread_id not in own_ids:
+    visible, me = reported_claims(claims, viewer=actor.thread_id, viewer_host=contact)
+    # A directly observed native-only claim can be mine. Two separate holders
+    # that the comparison left apart still collide, even in my own check.
+    mine = {me} if any(c.thread_id == me for c in visible) else own_ids
+    for c in visible:
+        if c.thread_id not in mine:
             peer_map.setdefault(c.path, []).append(c)
 
     collisions: list[dict[str, Any]] = []

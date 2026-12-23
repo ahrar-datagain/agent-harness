@@ -330,8 +330,9 @@ def run_radar(argv: Sequence[str]) -> int:
     who_paths = list(getattr(opts, "paths", ()) or ())
     if action == "who" and who_paths:
         claims, _ = radar.active_claims(config, ws)
+        holders_by_actor, _ = radar.reported_claims(claims)
         by_path: dict[str, list[radar.ClaimRecord]] = {}
-        for c in claims:
+        for c in holders_by_actor:
             by_path.setdefault(c.path, []).append(c)
         results: list[dict[str, Any]] = []
         for raw in who_paths:
