@@ -1922,6 +1922,23 @@ def test_an_approver_whose_id_begins_with_anothers_and_a_colon_is_not_that_one(
     assert _not_counted(_decided(cfg, tmp_path, lead, wid))
 
 
+def test_a_close_releases_what_its_owner_claimed_under_every_id(
+    cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None
+) -> None:
+    (tmp_path / "a.py").write_text("X = 1\n")
+    alone = radar.Actor("native", "codex", True)
+    both = radar.Actor("host", "codex", True, observed=frozenset({"host", "native"}))
+    start: dict[str, Any] = dict(
+        title="Two IDs", ticket_key="DEMO-2", offline=True, raw_files=["a.py"]
+    )
+    wid = work.start_work(cfg, tmp_path, alone, **start)["item"]["id"]
+    work.start_work(cfg, tmp_path, both, **start)
+    # Somebody else's claim is theirs.
+    radar.claim_paths(cfg, tmp_path, radar.Actor("other", "claude", True), ["b.py"])
+    assert work.done_work(cfg, tmp_path, alone, work_id=wid)["ok"]
+    assert [c.thread_id for c in radar.active_claims(cfg, tmp_path)[0]] == ["other"]
+
+
 def test_the_decision_reads_the_same_however_many_waivers_are_not_counted(
     cfg: paths.HarnessPaths,
     tmp_path: Path,

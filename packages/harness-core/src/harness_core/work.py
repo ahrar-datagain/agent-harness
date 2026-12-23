@@ -4460,7 +4460,7 @@ def land_work(
             chosen=subject.chosen,
             landed=subject.landed,
             handed_in=submitted_trees,
-            can_publish=radar.owns_thread(actor, str(item.get("thread_id", ""))),
+            can_publish=not item["somebody_elses"],
             escape=call.unverified(),
         )
         mandatory = projection["mandatory"]
@@ -4751,18 +4751,27 @@ def land_work(
         or subject.trees
         or {subject.repo or str(item.get("repo") or "").strip()} - {""}
     )
-    released = (
-        _release_thread_resources(
-            config,
-            ws,
-            owner_thread,
-            cast(list[str], item["files"]),
-            repos=release_repos,
-            now=ts,
-        )
-        if release_resources and owner_thread
-        else {"radar_claims": 0, "locks": 0, "migrations": 0}
-    )
+    released = {"radar_claims": 0, "locks": 0, "migrations": 0}
+    if release_resources and owner_thread:
+        with open_db(config, ws) as conn:
+            assert conn is not None
+            # Under each ID it can have claimed something. Whoever gave the item away
+            # keeps what is theirs.
+            owners = conn.execute(
+                "SELECT thread_id FROM work_producers"
+                " WHERE work_id=? AND role='owner' AND displaced_at=0",
+                (item["id"],),
+            ).fetchall()
+        for owner in {owner_thread, *(str(row[0]) for row in owners)}:
+            of_this_id = _release_thread_resources(
+                config,
+                ws,
+                owner,
+                cast(list[str], item["files"]),
+                repos=release_repos,
+                now=ts,
+            )
+            released = {kind: n + of_this_id[kind] for kind, n in released.items()}
 
     telemetry.record(
         config,
