@@ -98,7 +98,20 @@ published base, run the displayed `git rebase` command on the writer’s
 branch in the named repository. Resolve the conflicts, finish the rebase
 and run `accept ... --again` with the current generation. A fresh hand-in of a
 withdrawn unit goes before its waiting dependants so they can be retried.
-A stale generation cannot overwrite a newer record.
+
+If the name changed, the candidate looks for a single waiting unit whose
+pinned parent commits the new source brings in across every repository.
+Only commits after the last commit owned by another unit count. A branch
+built on the waiting unit itself stays behind it. When the match succeeds,
+the reply names the returning unit, its old name and the unit that resumed.
+
+With no clear match, the order stays the same. Status prints two commands
+for each unit still waiting for a withdrawn parent. The first withdraws the
+waiting unit at the displayed generation. The second accepts its exact
+sources again, with the original owner and migration option. Review the
+changes first. A fresh hand-in can bring back withdrawn commits and clears
+the unit’s own hold. If the generation changes, read status again before
+using the commands.
 
 The canonical workspace work database owns one candidate row. Version 4
 retains old commit boundaries for active units without keeping old Git objects
