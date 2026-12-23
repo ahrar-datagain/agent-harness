@@ -1859,7 +1859,8 @@ def start_work(
     start_digest, _ = _observe_settings(ws)
     norm_files = work_scope.normalized(ws, raw_files)
     start_heads: work_scope.StartHeads = {}
-    binding = work_scope.bind(ws, norm_files, starts=start_heads)
+    start_lines: dict[str, str] = {}
+    binding = work_scope.bind(ws, norm_files, starts=start_heads, lines=start_lines)
     repo_name, branch_name = _current_git_context(ws)
     checkout = radar.checkout_label(ws)
 
@@ -2326,6 +2327,7 @@ def start_work(
                         "synced": synced,
                         "project_source": proj_source,
                         **({"heads": start_heads} if existing is None else {}),
+                        **({"lines": start_lines} if existing is None or again else {}),
                         # What was said before of where its work is ends with this (`_said`).
                         **({"opened_again": True} if again else {}),
                     }
@@ -3732,31 +3734,37 @@ def _note_hand_in(
 
 
 def _start_heads(conn: sqlite3.Connection, wid: str) -> work_scope.StartHeads:
-    """Only the first start counts. An old item has no comparison point."""
-    row = conn.execute(
-        "SELECT meta_json FROM work_events WHERE work_id=? AND kind='start' ORDER BY id LIMIT 1",
+    """What was there before the work: the commits of the first start, and what was published.
+
+    That is asked again each time the item is opened again, because what was published
+    before a new round is not the work of that round. An old item has no comparison point.
+    """
+    rows = conn.execute(
+        "SELECT meta_json FROM work_events WHERE work_id=? AND kind='start' ORDER BY id",
         (wid,),
-    ).fetchone()
-    if not row:
+    ).fetchall()
+    if not rows:
         return {}
     try:
-        event = json.loads(row["meta_json"])
-    except (ValueError, TypeError) as exc:
+        events: list[dict[str, Any]] = [json.loads(row["meta_json"]) for row in rows]
+        heads: work_scope.StartHeads = events[0].get("heads", {})
+        known_lines = (event["lines"] for event in reversed(events) if "lines" in event)
+        lines = next(known_lines, dict[str, str]())
+        there = {
+            name: list(dict.fromkeys([*found, lines.get(name, found[0])]))
+            for name, found in heads.items()
+            if found
+        }
+        known = all(
+            re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit)
+            for found in there.values()
+            for commit in found
+        )
+    except (ValueError, TypeError, AttributeError, KeyError) as exc:
         raise HarnessError("parity_scope_unknown") from exc
-    heads: object = (
-        cast(dict[str, object], event).get("heads", {})
-        if isinstance(event, dict)
-        else None
-    )
-    if not isinstance(heads, dict):
+    if not known:
         raise HarnessError("parity_scope_unknown")
-    for group in cast(dict[str, object], heads).values():
-        if not isinstance(group, list) or not all(
-            isinstance(oid, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", oid)
-            for oid in cast(list[object], group)
-        ):
-            raise HarnessError("parity_scope_unknown")
-    return cast(work_scope.StartHeads, heads)
+    return there
 
 
 def _said(

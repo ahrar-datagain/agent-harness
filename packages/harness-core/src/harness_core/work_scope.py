@@ -232,14 +232,27 @@ def _grouped(
 type StartHeads = dict[str, list[str]]
 
 
+def _line_now(ws: Path, main: Path, branch: str) -> str:
+    """The commit on the line of this repository, as of the last fetch or push. Empty without one."""
+    refs, upstreams = parity.ref_inventory(main)
+    override = parity.line_override(parity.policy(ws), main.name)
+    line, _ = parity.resolve_line(refs, upstreams, branch, override)
+    return refs.get(line or "", "")
+
+
 def bind(
     workspace: Path,
     files: Sequence[str],
     prior: Scope | None = None,
     *,
     starts: StartHeads | None = None,
+    lines: dict[str, str] | None = None,
 ) -> Scope:
-    """Retain earlier sources across retries, verification and checkout changes."""
+    """Retain earlier sources across retries, verification and checkout changes.
+
+    `starts` and `lines` are filled where they are given, by repository: with what is
+    checked out now, and with the commit on its line.
+    """
     ws = parity.checked_workspace(workspace)
     # A file in a submodule is a source of the repository that names it: that is landed.
     repos = {receipts.canonical_repo_key(repo, ws): repo for repo in parity.members(ws)}
@@ -268,6 +281,10 @@ def bind(
                     if t.get("HEAD", "").strip("0")
                 )
             )
+        if lines is not None and (
+            line := _line_now(ws, main, trees[0].get("branch", ""))
+        ):
+            lines[name] = line
         add_source(
             scope, name, str(repo), record.get("branch", "").removeprefix("refs/heads/")
         )

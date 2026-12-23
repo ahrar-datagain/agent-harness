@@ -57,6 +57,9 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   it. It says nothing about the age of proof. The first start keeps the root and starting
   folder commits for comparison. Resuming the item preserves them. Older rows without
   them stay readable. A branch left before any operation observed it cannot be attributed.
+  The start also keeps the commit on the line, and opening a closed item again keeps the new
+  one. What was published by then is not the work of this round. So it cannot be handed in,
+  or named with `--sha`, while a folder or branch of the item has later work on its files.
 - `parity_work_elsewhere` names what a close leaves outside: the place, the commit and the
   first few files. The work stays where it is
   ([which places, and what holds a close](parity.md#closing-a-work-item)). A commit which Git
