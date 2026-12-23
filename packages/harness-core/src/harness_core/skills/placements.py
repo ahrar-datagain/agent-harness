@@ -922,7 +922,7 @@ class _Survey:
 def _leads_nowhere(path: Path) -> bool:
     """True where a link on the way is there and what it names is not, as on a volume that is not mounted."""
     first = next((at for at in (path, *path.parents) if os.path.lexists(at)), path)
-    return first.is_symlink()
+    return first.is_symlink() and not first.exists()
 
 
 def inventory(
