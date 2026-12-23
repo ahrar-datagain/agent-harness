@@ -4,6 +4,7 @@ import argparse
 import fnmatch
 import re
 import shlex
+import shutil
 import sys
 from collections import Counter
 from collections.abc import Generator, Sequence
@@ -261,13 +262,31 @@ def _excluded_file(name: str, settings: list[str]) -> bool:
     return False
 
 
+def _shared_suite(p: OpenProject) -> tuple[tuple[str, ...], bool]:
+    """The command of the shared file, and whether its program is the one in the project's own `.venv`.
+
+    That file can say only `python`, and many machines have no program of this name outside an environment.
+    """
+    try:
+        return runner.resolve(p.argv), False
+    except HarnessError as exc:
+        if exc.code != "check_executable":
+            raise
+    own = str(p.repo.root / ".venv/bin/python")
+    if not shutil.which(own):
+        raise HarnessError("check_python")
+    return runner.resolve((own, *p.argv[1:])), True
+
+
 def approve(options: argparse.Namespace) -> int:
     p = open_project(approve=True)
     snap = workspace.snapshot(p.repo)
     if snap.dirty is not False:
         raise HarnessError("check_dirty")
     book = status.recorder(p)
-    argv = runner.resolve(p.argv or _private_command())
+    argv, own = (
+        _shared_suite(p) if p.argv else (runner.resolve(_private_command()), False)
+    )
     selected = bool(p.argv) and runner.direct(argv)
     names = tuple(options.env)
     runner.variables(names)
@@ -281,8 +300,11 @@ def approve(options: argparse.Namespace) -> int:
     label = status.short(p, snap.commit)
     command = " ".join(p.argv) if p.argv else "a private command"
     shown = status.visible(p, (argv[0],))[0]
+    if own:
+        shown = shown or ".venv/bin/python in this project"
     lines = [
         f"Proposed local check on {label} with {command}.",
+        *(["This terminal has no python on its path."] if own else []),
         f"Executable: {shown or 'private path'} (pinned locally).",
         f"Time budget: {budget} seconds. Change it with --timeout or the approval period with --days.",
         "Environment names: "
