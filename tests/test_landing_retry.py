@@ -2316,7 +2316,11 @@ def test_the_cost_of_the_list_does_not_grow(
 ) -> None:
     """Two more for six branches with six commits each than for one with one.
 
-    That is the second batch, for the single commits. The batches double in size.
+    That is the second batch, for the single commits. The batches double in size, as long
+    as there is time for it. A slow machine splits into more and smaller ones, and that is
+    wanted: a batch that is cut off answers for none of its branches. Each branch that is
+    reached gets the same answer. So the clock stands still here, or this would count how
+    fast the machine is.
     """
     git(root, "worktree", "remove", str(task(root)))
     git(root, "branch", "-D", "topic")
@@ -2334,7 +2338,10 @@ def test_the_cost_of_the_list_does_not_grow(
             found = landings.read(db, ["repo"])["repo"]
         snap = parity.leftovers_snapshot(cfg, root)
         (repo,) = snap["repos"]
-        with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+        with (
+            patch("harness_core.landed_sources.time.monotonic", lambda: 0.0),
+            patch("subprocess.Popen", wraps=subprocess.Popen) as started,
+        ):
             rows = landed_sources.look(repo, repo["branches"], found, [], root)
         assert len([r for r in rows if r.command]) == len(rows)
         counts.append(started.call_count)
