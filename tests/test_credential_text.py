@@ -1,6 +1,7 @@
 """The one rule for credentials in text. Every secret here is invented and put together at run time, so that no line of
 this file is itself shaped like one."""
 
+import base64
 import importlib.util
 import json
 import random
@@ -8,7 +9,9 @@ import re
 import string
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -571,7 +574,9 @@ def test_a_long_line_takes_no_longer_than_its_length_asks(part: int) -> None:
     this runs beside the test and is ended."""
     code = """
 import random, string, sys
-from harness_core import credential_text
+from pathlib import Path
+from harness_core import history_known
+look = history_known.Redactor(history_known.Known(Path("nowhere.json"))).spans
 r, n = random.Random(1), 400_000
 url = string.ascii_letters + string.digits + "-_"
 first = "-----BEGIN " + "PRIVATE KEY-----"
@@ -580,12 +585,12 @@ for piece in ("a-", "word ", "key=", "key: abcdef ", "code ", "login ", first, f
               "1", "passw", "password is ", "aB3" * 21 + r"\\n", "abcdefghijklmnopq " + first.replace("BEGIN", "END"),
               "password ", "pw ", "password (x) ", "curl x ", "curl -u a:", "--pass ", "API Key\\n", "a a a password\\n",
               "cookie: x ", "x Ab1!xyzq is the password ", "password Ab1!xyzq hai ", "postgres://a:" + "b@" * 60, "http://a:b", "secret key",
-              "token:\\n", "pin is\\n\\n", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d ")[part]:
-    credential_text.find(piece * (n // len(piece)))
+              "token:\\n", "pin is\\n\\n", "password=Ab1!xyzq ", "curl -u a:Ab1!xyzq ", "sftp://a:b#" + "c@" * 60, "sftp://a:b@c." + "d." * 60 + "!", "password is 'a b", "password is\\n> ", "| pin | 4829 |\\n", "| key |\\n|---|\\n", "login a@b.c.d ")[part]:
+    look(piece * (n // len(piece)))
 for start, rest in (("key", " "), ("password", "'"), ("aB3" * 6, "\\\\"), ("token=", "aB3"))[part]:
-    credential_text.find(start + rest * (n // len(rest)))
+    look(start + rest * (n // len(rest)))
 for chars in (url, url[:-2] + "+/")[part]:
-    credential_text.find("".join(r.choices(chars, k=n)))
+    look("".join(r.choices(chars, k=n)))
 """
     subprocess.run([sys.executable, "-c", code, str(part)], check=True, timeout=240)
 
@@ -658,6 +663,16 @@ def test_a_password_goes_in_the_forms_in_which_people_type_it(line: str) -> None
         ("ldaps://cn=kim,dc=a:", "Rq@2xTulip", "@people.example"),
         ("|postgres://app:", "P@ssw0rd!2026", "@db.example:5432|kim@a.example|"),
         ("[db](https://app:", "P@ssw0rd!2026", "@a.example)(mailto:kim@a.example)"),
+        # Any sign can be in it, whatever the scheme is.
+        ("sftp://kim:", "Rq#2xTulip!", "@files.example/up"),
+        ("ldap://kim:", "Rq(2)xTulip", "@people.example"),
+        ("imap://kim@a.example:", "Rq?2xTulip", "@mail.example:993"),
+        ("postgres://app:", "P@ss?w0rd!2026", "@db.prod.example:5432/prod"),
+        ("postgres://app:", "P@ss#w0rd!2026", "@db.prod.example/prod"),
+        ("postgres://app:", "P@ss{w0rd}[2026]", "@localhost:5432/prod"),
+        ("postgres://app:", "P@ssw0rd!2026", "@[2001:db8::1]:5432/db"),
+        ("postgres://app:", "Rq2x!Tulip", "@db:5432/prod"),
+        ("see postgres://app:", "Rq2x!Tulip", "@db.example."),
     ],
 )
 def test_a_password_in_an_address_goes_up_to_its_host(
@@ -668,7 +683,24 @@ def test_a_password_in_an_address_goes_up_to_its_host(
     assert done.endswith("[dsn secret removed]" + after[1:]) and password not in done
     assert not any(part in done for part in re.split("[@,:]", password) if part)
     known.use()
-    assert known.clean(f"use {password} ok") == "use [dsn secret removed] ok"
+    assert known.clean(f"use {password} ok") == "use [password removed] ok"
+
+
+@pytest.mark.parametrize("sign", [",", ";", ";mail=", "|"])
+def test_the_password_of_an_address_ends_before_what_follows_its_host(
+    sign: str, tmp_path: Path
+) -> None:
+    """An e-mail address right behind it has an ``@`` too. Both are hidden, and only the password is remembered."""
+    known = history_known.Known(tmp_path / "known.json")
+    text = f"postgres://app:P§ssw0rd!2026§db.example:5432{sign}kim§a.example"
+    text = text.replace("§", "@")
+    assert "w0rd" not in history_known.Redactor(known)(text)
+    assert known.use() == {"P@ss" + "w0rd!2026"}
+
+
+def test_what_only_looks_like_a_host_is_hidden_with_the_password() -> None:
+    text = "postgres://app:Rq2!§my.tulip,x9§db.example:5432/beds".replace("§", "@")
+    assert clean(text) == "[dsn secret removed]db.example:5432/beds"
 
 
 @pytest.mark.parametrize(
@@ -677,6 +709,8 @@ def test_a_password_in_an_address_goes_up_to_its_host(
         "https://a.example/x?mail=kim@a.example",
         "https://a.example:8080/x@2",
         "sftp://kim:${SFTP_PASS}@files.example/up",
+        "sftp://kim:$SFTP_PASS_1@files.example/up",
+        "postgres://kim:%DB_PASS_1%@db.example:5432/app",
         "docker://seeds:3.19@sha256:0123",
         "see https://a.example: write to kim@a.example",
     ],
@@ -764,24 +798,261 @@ def test_what_only_looks_like_these_forms_stays(line: str) -> None:
     assert clean(line) == line
 
 
-def test_what_a_guess_hides_is_unknown_to_the_next_message(tmp_path: Path) -> None:
-    """A wrong guess may cost one word in one message. Remembered, it would take that word out of the whole archive."""
-    said = [line.format(VALUE) for line in (*_AS_TYPED, *_GUESSED)]
-    guessed: list[str] = []
-    for n, text in enumerate(said):
-        kinds = {one.kind for one in credential_text.find(text) if one.sure}
-        known = history_known.Known(tmp_path / f"{n}.json")
-        redact = history_known.Redactor(known)
-        # A sign directly before it belongs to it.
-        value = next(iter(re.findall("[$%]" + VALUE, text)), VALUE)
-        assert VALUE not in redact(text), text
-        known.use()
-        if kinds <= {credential_text.GUESS}:
-            guessed.append(text)
-            assert len(known) == 0 and redact(value) == value, text
-        elif not re.search("(?i)token|key|secret|cookie", text):
-            assert redact(value) != value, text
-    assert guessed == [line.format(VALUE) for line in _GUESSED]
+# --- what a reader may look for elsewhere ------------------------------------------------------------------------------
+
+_TOKEN = "".join(_R.choices(string.ascii_letters + string.digits, k=22)) + "a7"
+_JWT = ".".join(
+    base64.urlsafe_b64encode(part.encode()).decode().rstrip("=")
+    for part in ('{"alg":"HS256"}', '{"sub":"kim"}', _TOKEN)
+)
+
+# Every rule that hides, by the name it has in the program: the lines whose value is remembered, and those in which it is
+# hidden and no more. <pw> and <token> are such that nothing but the place decides, and § stands for @.
+_DECIDED: dict[str, tuple[list[str], list[str]]] = {
+    "keys": ([], [KEY, _CUT, BODY[0] + "," + BODY[1], "LS0tLS1C" + "RUdJTi" + BODY[2]]),
+    # What has a form of its own is found by it wherever it stands. Nobody has to remember it.
+    "token.prefixed": ([], ["use kim" + "_live_<token>"]),
+    "token.anthropic": ([], ["use s" + "k-ant-<token>"]),
+    "token.openai": ([], ["use s" + "k-proj-<token>"]),
+    "token.github": ([], ["use gh" + "p_TOKENx7<token>"]),
+    "token.aws": ([], ["use AK" + "IA" + "Q7XW2RT9" * 2]),
+    "token.slack": ([], ["use xo" + "xb-<token>"]),
+    "token.stripe": ([], ["use s" + "k_live_<token>"]),
+    "token.google": ([], ["use AI" + "za" + (_TOKEN * 2)[:35]]),
+    "token.brave": ([], ["use BS" + "A<token>"]),
+    "token.pem": ([], [FIRST]),
+    "token.jwt": ([], [f"use {_JWT}"]),
+    "token.generic": (
+        ["api_key = '<token>'", "Authorization: Bearer <token>", "bearer <token>"],
+        ["api_key => '<token>'"],
+    ),
+    "token.dsn": (
+        ["postgres://kim:<pw>§db.example/x"],
+        [
+            "postgres://kim:<pw>§db",
+            "https://a.example:8080?to=Dev§b.example",
+            "https://a.example:443?pkg=§seeds",
+        ],
+    ),
+    "addresses": (
+        ["sftp://kim:<pw>§files.example/up"],
+        ["https://a.example:8443,Kim_1§b.example", "sftp://a.example:22;Kim_1§b.co"],
+    ),
+    "stated": (
+        [
+            "password: <pw>",
+            "the password is <pw>",
+            "the password was: '<pw>'",
+            "pwd = <pw>",
+        ]
+        + ["Password hai <pw>", '{"password": "<pw>", "user": "kim"}']
+        + [
+            "der Kennwort ist <pw>",
+            "le mot de passe est <pw>",
+            "/start?password=<pw>&user=kim",
+            "passphrase := <pw>",
+        ],
+        ["send the password to <pw>", "password -> <pw>", "password => <pw>"]
+        + ["password - <pw>", "password (staging): <pw>", "password is now <pw>"]
+        + ["the password for the box is <pw>", "if password == <pw>", "pw: <pw>"]
+        + [
+            "password change: use password to <pw>",
+        ],
+    ),
+    "before": (
+        [],
+        ["<pw> is the password", "use <pw> as my password", "password <pw> hai"]
+        + ["use <pw> to log in"],
+    ),
+    "near": ([], ["the login is kim and <pw>", "credentials kim <pw>"]),
+    "codes": ([], ["the code is 482913"]),
+    "beside": (
+        [
+            "**Password:** `<pw>`",
+            "api_key: <token>",
+            "token=<token>",
+            "the deploy key is <token>",
+            "DB_PASS=<pw>",
+            "DB_PASSWORD=<pw>",
+        ]
+        + ["ADMIN_PW=<pw>", 'secret: "<token>"', "&token=<token>&x=1", "password=<pw>"],
+        [
+            "api_key: <pw>",
+            "1password: <pw>",
+            "public_key: <token>",
+            "the public key is <token>",
+        ]
+        + ["pass: <pw>", "auth: <token>", "credentials: <token>", "token -> <token>"]
+        + ["API key:\n<token>", "password is\n<pw>", "token (staging): <token>"],
+    ),
+    "labels": ([], ["Password\n<pw>", "## Password\n<pw>", "Client Secret\n\n<token>"]),
+    "tables": (
+        [],
+        [
+            "| password | <pw> | ops",
+            "| Password |\n|---|\n| <pw> |",
+            "| token | <token> |",
+        ],
+    ),
+    "flags": (["sshpass -p <pw> ssh box"], ["run --pass <pw>"]),
+    "flags curl": (["curl -u kim:<pw> a.co", "curl --user 'kim:<pw>' a.co"], []),
+    "flags wget": (["wget --http-password=<pw> a.co"], ["wget --password <pw> a.co"]),
+    "flags mysql": (
+        ["mysql -u root -p<pw> seeds", "mysqldump -p'<pw>' seeds"],
+        # It asks for the password, and this is the database.
+        ["mysql -u root -p <pw>"],
+    ),
+    "flags mariadb": (["mariadb -u root -p<pw> seeds"], ["mariadb -p <pw>"]),
+    "flags sshpass": (["sshpass -p '<pw>' ssh box", "sshpass -p<pw> ssh box"], []),
+    "flags docker": (["docker login -u kim -p <pw> box"], []),
+    "flags redis-cli": (["redis-cli -h box -a <pw> ping"], []),
+    "flags --pass": (
+        ["psql --password=<pw>"],
+        ["run --pass <pw>", "run --password <pw>"],
+    ),
+    "flags hooks.slack.com": (
+        [],
+        ["https://hooks.slack.com/services/" + "T01234567/B01234567/<token>"],
+    ),
+    "beside secret": (["client_secret=<token>"], ["secrets: <token>"]),
+    "beside token": (["the token was `<token>`"], ["tokens: <token>"]),
+    "beside credential": ([], ["credential: <token>"]),
+    "beside pass": (["passcode: <pw>"], ["password_hash: <pw>", "pass = <pw>"]),
+    "beside kennwort": (["Das Kennwort: <pw>"], ["Das Kennwort -> <pw>"]),
+    "beside contrase": (["la contraseña: <pw>"], ["la contraseña → <pw>"]),
+    "beside mot de passe": (["le mot de passe = <pw>"], ["mot de passe -> <pw>"]),
+    "beside pwd": (["pwd: <pw>"], ["pwd -> <pw>"]),
+    "beside pw": ([], ["root pw = <pw>"]),
+    "beside key": (["signing key: <token>"], ["signing key -> <token>"]),
+    "beside auth": ([], ["basic_auth=<token>"]),
+    "beside bearer": (["-H 'X: bearer <token>'"], ["bearer <token>…"]),
+    "beside authorization": (["Authorization: ApiKey <token>"], []),
+    "beside cookie": ([], ["Cookie: lang=en; session_id=<token>"]),
+}
+
+
+def _filled(line: str) -> str:
+    return line.replace("<pw>", VALUE).replace("<token>", _TOKEN).replace("§", "@")
+
+
+def _remembered(text: str) -> set[str]:
+    known = history_known.Known(Path("nowhere.json"))
+    history_known.Redactor(known)(text)
+    return {*known.use()}
+
+
+def _finders() -> dict[str, Callable[[str], object]]:
+    """Every rule that hides, by its name, as the program has them at this moment."""
+    inner = vars(credential_text)
+    commands, names = inner["_FLAGS"], inner["_BESIDE"]
+    shared = Ruleset.local(classes=frozenset(builtins.TOKEN_CLASSES))
+
+    def of_class(name: str) -> Callable[[str], object]:
+        spans = shared.spans
+        return lambda text: [1 for *_, c in spans(text, denylist=False) if c == name]
+
+    def keys(text: str) -> object:
+        return list(inner["_keys"](text))
+
+    def of_shape(name: str) -> Callable[[str], object]:
+        shape = credential_text.SHAPES[name]
+        return lambda text: [f for f in shape(text, text.lower()) if f.sure]
+
+    return (
+        {"keys": keys}
+        | {name: of_class(name) for name in builtins.TOKEN_CLASSES}
+        | {name: of_shape(name) for name in credential_text.SHAPES}
+        | {f"flags {word}": shape.search for word, shape in commands.items()}
+        | {f"beside {stem}": shape.search for stem, shape in names.items()}
+    )
+
+
+def test_somebody_has_decided_for_every_rule_whether_it_teaches() -> None:
+    """A wrong hit costs one word in one message. Remembered, it takes that word out of the whole archive. So whoever adds
+    a rule that hides has to say here in which lines it is remembered, and in which it is not."""
+    assert _finders().keys() == _DECIDED.keys()
+
+
+@pytest.mark.parametrize("rule", _DECIDED)
+def test_only_what_is_on_the_list_is_remembered(rule: str) -> None:
+    finds = _finders()[rule]
+    remembered, hidden = _DECIDED[rule]
+    assert remembered or hidden
+    for line in (*remembered, *hidden):
+        text = _filled(line)
+        assert finds(text), f"{rule} does not find {line}"
+        assert clean(text) != text, line
+        value = _TOKEN if "<token>" in line else VALUE
+        assert _remembered(text) == ({value} if line in remembered else set()), line
+
+
+def test_a_new_rule_that_hides_teaches_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def everything(text: str, _: str) -> Iterator[credential_text.Found]:
+        for word in re.finditer(r"\S+", text):
+            yield credential_text.Found(*word.span(), "password", True)
+
+    monkeypatch.setitem(
+        cast(dict[str, object], credential_text.SHAPES), "new", everything
+    )
+    text = _filled("<pw> and <token> stand here, password -> <pw>")
+    assert VALUE not in clean(text) and not _remembered(text)
+    assert _finders().keys() != _DECIDED.keys()
+
+
+_NAMES = """1Password KeePass2 AuthV2Service OAuth2Client TestCase123 Default123 Page2Wrapper Release-2026 PostgreSQL16
+Garden2026 Db1.internal OAuth2ClientCredentials AuthV2ServiceFactory packages/Core2/src/OAuth2Client Llama3Instruct8B
+Production! Tulip-4821-Garden""".split()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [*_NAMES, "$DB_PASS_1", "%DB_PASS_1%", "${Db2.Pass!}", "{{Db2.Pass!}}"]
+    + ["Settings2.pass_word()", "OAuth2Token(client!)", "Config2[Pass!]", "xX*-*.*_x"],
+)
+def test_neither_a_name_nor_a_placeholder_nor_code_is_remembered(value: str) -> None:
+    """Wherever it stands. Where a rule hides it, it stays hidden."""
+    places = {line for lines, _ in _DECIDED.values() for line in lines}
+    for line in places:
+        if re.search("://|['\"]<", line) and re.search(r"\w[(\[]", value):
+            # In an address and between quotes a bracket can only belong to the password.
+            continue
+        text = line.replace("<pw>", value).replace("<token>", value).replace("§", "@")
+        assert not any(value in one or one in value for one in _remembered(text)), text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Bed(password=tulips).water_all_of_them(with_it=Can)",
+        "grow(password=bed.tulips,water(with_it=Can!2))",
+        "password=tulips]+Beds[2!]",
+    ],
+)
+def test_a_value_ends_before_the_code_that_follows_it(line: str) -> None:
+    assert not _remembered(line) and not _remembered(f"`{line}`")
+
+
+def test_a_real_value_is_no_name() -> None:
+    r = random.Random(5)
+    for letters, size in ((string.ascii_letters + string.digits, 24), (_ALPHABET, 40)):
+        said = ["".join(r.choices(letters, k=size)) for _ in range(500)]
+        kept = sum(_remembered(f"api_key = {value}") == {value} for value in said)
+        assert kept > 480, size
+    for value in ("Garden" + "2026!", "Kim@" + "2026", "tulip-Bed_7#", "Rq2xK7tulip"):
+        assert _remembered(f"password: {value}") == {value}
+
+
+def test_nothing_teaches_that_is_not_hidden() -> None:
+    for lines, _ in _DECIDED.values():
+        for text in map(_filled, lines):
+            value = _TOKEN if _TOKEN in text else VALUE
+            start = text.index(value)
+            end = start + len(value)
+            # All of it, all but its last character, and nothing.
+            for place in ([(0, end)], [(0, end - 1)], [(start + 1, end)], []):
+                hidden = [(*one, "password") for one in place]
+                said = {v for _, v in credential_text.taught(text, hidden)}
+                assert said == ({value} if place == [(0, end)] else set()), text
 
 
 def _changed(module: object, tmp_path: Path) -> str:

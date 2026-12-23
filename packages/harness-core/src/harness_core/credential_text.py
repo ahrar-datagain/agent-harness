@@ -4,6 +4,10 @@
 what it needs. The daily text of what was said replaces only the sure ones, because a false hit there damages a sentence.
 A reader that would rather lose a line than show a secret takes the others too.
 
+`taught` says which values a reader may look for elsewhere from then on. That is another question with a rule of its own:
+a wrong hit of `find` costs one word in one message, and a wrong memory takes that word out of everything. So `find` is
+wide and may guess, and `taught` is a short list to which nothing new in `find` adds anything.
+
 The shared leak rules decide what blocks a push, so they accept a written password only in a form that is almost never
 something else. They are part of this rule. Its other shapes cover what people type, and change no check of a push.
 
@@ -16,26 +20,20 @@ limit, and what stands before a hit is looked up in a window of fixed width.
 import functools
 import hashlib
 import re
-from bisect import bisect_left
-from collections.abc import Callable, Iterator
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core.leak import Ruleset
 from harness_core.leak.builtins import BUILTIN_DIGEST, TOKEN_CLASSES
 
-__all__ = ["GUESS", "NOTE", "VERSION", "Found", "find", "note"]
+__all__ = ["NOTE", "SHAPES", "VERSION", "Found", "find", "note", "taught"]
 
 VERSION: Final = hashlib.sha256(
     Path(__file__).read_bytes() + str(BUILTIN_DIGEST).encode()
 ).hexdigest()
 """Names the rule: any change of this file or of the leak rules is a new version."""
-
-
-GUESS: Final = "possible password"
-"""The kind of a place that only the words around it suggest. It is hidden where it stands, and nobody remembers it: a
-wrong guess costs one word in one message, a wrong memory takes that word out of the whole archive. Everything else
-proves itself: by its own form, by a name right beside it, or by the command or address that it stands in."""
 
 
 class Found(NamedTuple):
@@ -60,11 +58,16 @@ def note(kind: str) -> str:
 NOTE: Final = re.compile(r"\[[a-z0-9 ]{1,40} removed\]")
 
 
+def _without_notes(text: str) -> str:
+    if " removed]" not in text:
+        return text
+    # No shape goes over so many line ends, and what stands before a note does not end its line. Places stay.
+    return NOTE.sub(lambda m: "\v" + "\n" * (len(m[0]) - 1), text)
+
+
 def find(text: str) -> list[Found]:
     """Every credential in ``text``, by place. Places can overlap."""
-    if " removed]" in text:
-        # No shape goes over so many line ends, and what stands before a note does not end its line. Places stay.
-        text = NOTE.sub(lambda m: "\v" + "\n" * (len(m[0]) - 1), text)
+    text = _without_notes(text)
     low = text.lower()
     if len(low) != len(text):
         # One letter of Turkish becomes two characters. Places in both texts must agree.
@@ -79,17 +82,7 @@ def find(text: str) -> list[Found]:
         for start, end, pid in _tokens().spans(text, denylist=False)
     ]
     found += _keys(text)
-    for shape in (
-        _stated,
-        _before,
-        _flags,
-        _addresses,
-        _near,
-        _codes,
-        _beside,
-        _labels,
-        _tables,
-    ):
+    for shape in SHAPES.values():
         found += shape(text, low)
     return sorted(found, key=lambda one: (one.start, -one.end))
 
@@ -242,6 +235,8 @@ _NEAR: Final = re.compile(
     rf"(?i)(?<![\w/.-])(?:{_PASSWORD}s?|log(?:in|[ \t]in)|sign[ \t-]?in|credentials?|creds)(?![\w/-])"
 )
 _NEAR_WIDTH: Final = 64
+_GUESS: Final = "possible password"
+"""The kind of a place that only the words around it suggest."""
 _ENDS: Final = r"\s\"'`“”‘’<>()\[\]{},;|\\"
 _TOKEN: Final = re.compile(rf"[^{_ENDS}]{{4,{_LIMIT}}}+")
 _REST: Final = re.compile(rf"[^{_ENDS}]*+")
@@ -256,8 +251,11 @@ _ORDINARY: Final = frozenset(
     unset until up used valid visible we weak what when where which who why will with without wrong yes yet you your""".split()
 )
 _ORDINARY_ENDING: Final = re.compile(r"[a-z]{2,}(?:ed|ing|ly|able|ible|ory)")
+_PLACEHOLDER: Final = re.compile(
+    r"(?i)[*•.x_-]+|\$[{(].*|\$(?!(?-i:[A-Z][a-z]+\d\d+)\Z)(?:env:)?[a-z_]\w*(?:[/.:\[-].*)?\Z|\$(?:\d\w?|y|argon2\w{0,2})\$[\w=,$]{0,24}\Z|%[{(].*|%[a-z_]\w*%\Z|%[a-z]{1,2}\Z|\{.*|\[secret"
+)
 _NOT_A_VALUE: Final = re.compile(
-    r"(?i)[*•.x_-]+|\$[{(].*|\$(?!(?-i:[A-Z][a-z]+\d\d+)\Z)(?:env:)?[a-z_]\w*(?:[/.:\[-].*)?\Z|\$(?:\d\w?|y|argon2\w{0,2})\$[\w=,$]{0,24}\Z|%[{(].*|%[a-z_]\w*%\Z|%[a-z]{1,2}\Z|\{.*|\[secret|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
+    _PLACEHOLDER.pattern + r"|https?://.*|[~.]{0,2}/.*|[\w./-]+\.[a-z]{1,5}(?::\d+)*"
 )
 _NUMBERISH: Final = re.compile(
     r"(?i)[#~v]?\d[\d.,:/x-]*(?:[a-z]{1,4}|%)?|[a-z]{1,4}-?\d{1,5}"
@@ -384,7 +382,7 @@ def _near(text: str, low: str) -> Iterator[Found]:
                 and not _DESCRIBED.match(text, word.start())
             ):
                 end = _end(text, word.start(), value, word.end())
-                yield Found(word.start(), end, GUESS, True)
+                yield Found(word.start(), end, _GUESS, True)
 
 
 _WORD_HERE: Final = rf"(?P<v>[^{_ENDS}]{{6,{_LIMIT}}}+)[\"'`*)]{{0,3}}[ \t]{{1,3}}"
@@ -407,7 +405,7 @@ def _before(text: str, low: str) -> Iterator[Found]:
             continue
         shape, kind = _IS_THE, "password"
         if low.startswith(("log", "sign"), at):
-            shape, kind = _TO_ENTER, GUESS
+            shape, kind = _TO_ENTER, _GUESS
         for m in (shape.search(text, max(0, at - 240), at), _HAI.match(text, at)):
             if (
                 m
@@ -453,18 +451,34 @@ _LOGIN_SCHEME: Final = re.compile(
     r"|smtps?|imaps?|pop3s?)(?:\+[a-z0-9._-]{1,32})?\Z"
 )
 _HOST_ENDS: Final = r"\s/?#|()\[\]{}\"'`<>"
-_LOGIN: Final = re.compile(
-    rf"://[^:{_HOST_ENDS}]{{0,256}}:[^{_HOST_ENDS}]{{1,1024}}@(?=[\w.-])"
+_USER: Final = rf"://[^:{_HOST_ENDS}]{{0,256}}:"
+# A name with a dot or with a port or path behind it, `localhost`, or a number, up to where an address can end.
+_HOST: Final = (
+    r"(?:(?:\[[0-9A-Fa-f:.]{2,45}\]|localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8})(?=[\s/?#,;:|)\]}>\"'`<\\*]|\.(?:\s|\Z)|\Z)"
+    r"|[\w-]{1,63}(?=:\d|/))"
 )
+_TO_A_HOST: Final = re.compile(
+    rf"{_USER}(?P<v>[^\s/\"'`<>]{{1,1024}}?)@{_HOST}(?:[^{_HOST_ENDS}]{{0,1024}}@(?=[\w.\[-]))?"
+)
+_TO_THE_LAST: Final = re.compile(rf"{_USER}(?P<v>[^{_HOST_ENDS}]{{1,1024}})@(?=[\w.-])")
+
+
+def _logins(text: str) -> Iterator[tuple[int, re.Match[str], bool]]:
+    """Each ``scheme://name:password@host``: where it begins, and whether its host is certain. Then ``v`` is the password,
+    which can have any sign in it."""
+    for at in _places(text, "://"):
+        if scheme := _LOGIN_SCHEME.search(text, max(0, at - 48), at):
+            certain = _TO_A_HOST.match(text, at)
+            m = certain or _TO_THE_LAST.match(text, at)
+            if m and not _PLACEHOLDER.fullmatch(m["v"]):
+                yield scheme.start(), m, certain is not None
 
 
 def _addresses(text: str, low: str) -> Iterator[Found]:
-    """``scheme://name:password@host`` with a password as people write it: up to the last ``@`` before the host ends. The
-    shared leak rules stop at the first one. That is enough to stop a push, and there more would stop harmless ones."""
-    for at in _places(low, "://"):
-        scheme = _LOGIN_SCHEME.search(text, max(0, at - 48), at)
-        if scheme and (m := _LOGIN.match(text, at)):
-            yield Found(scheme.start(), m.end(), "dsn secret", True)
+    """An address with a password as people write it, up to the last ``@`` before the host ends. The shared leak rules stop
+    at the first one. That is enough to stop a push, and there more would stop harmless ones."""
+    for start, m, _ in _logins(text):
+        yield Found(start, text.rindex("@", start, m.end()) + 1, "dsn secret", True)
 
 
 # --- a value below its name --------------------------------------------------------------------------------------------
@@ -761,3 +775,115 @@ def _named(text: str, cells: _Cells) -> list[_Named]:
         for n, cell in enumerate(cells)
         if (m := _NAME.search(text, *cell))
     ]
+
+
+SHAPES: Final[Mapping[str, Callable[[str, str], Iterator[Found]]]] = {
+    "stated": _stated,
+    "before": _before,
+    "flags": _flags,
+    "addresses": _addresses,
+    "near": _near,
+    "codes": _codes,
+    "beside": _beside,
+    "labels": _labels,
+    "tables": _tables,
+}
+"""What `find` looks for beside private keys and the shared leak rules. Each gets the text and the text in small letters."""
+
+
+# --- what a reader may look for elsewhere ------------------------------------------------------------------------------
+
+_BEHIND: Final = (
+    rf"{_QUOTE}[ \t]{{0,3}}(?::=|:|(?<![=!<>~])=(?![=>~])|(?i:\b(?:is|was|hai|ist|es|est)\b)[ \t]?[:=]?)"
+    rf"[*_]{{0,3}}[ \t]{{0,4}}{_QUOTE}"
+)
+_NAMED: Final = re.compile(
+    rf"(?:(?P<password>(?<!\d)(?i:{_PASSWORD})|(?<=_)(?:PASS|PW))|(?i:(?<!public)(?<!public[ _-])(?:key|token|secret))){_BEHIND}"
+    r"|(?i:authorization[\"'`]{0,2}[ \t]{0,3}[:=][ \t]{0,3}[\"'`]{0,2}(?:basic|bearer|token|api-?key|key)|\bbearer)[ \t]{1,3}"
+)
+"""A name with its value directly behind it, on the same line: ``password: …``, ``DB_PASSWORD=…``, ``the key is …``."""
+_GIVEN: Final = re.compile(
+    rf"\bsshpass[ \t]{{1,3}}-p[ \t]?{_QUOTE}|\bcurl\b{_LINE}(?:-u|--user)[ \t=]{{0,2}}[\"']?[^\s:\"']{{1,64}}:"
+    rf"|\bredis-cli\b{_LINE}-a[ \t]?{_QUOTE}|\bdocker[ \t]{{1,3}}login\b{_LINE}-p[ \t]?{_QUOTE}"
+    rf"|\b(?:mysql|mariadb)[\w-]{{0,10}}{_LINE}-p{_QUOTE}(?=\S)"
+)
+"""A command up to the password it gets. ``mysql -p seeds`` asks for one, and ``seeds`` is the database."""
+_NARROW: Final = re.compile(rf"[^{_ENDS}]{{4,400}}")
+_WHOLE: Final = re.compile(r"[^\s\"`“”<>]{4,400}")
+_NEXT: Final = re.compile(r"[&;,](?=[\w.-]{1,64}=)")
+_CALL: Final = re.compile(r"[A-Za-z_][\w.]*[(\[]")
+# A call further on, or a closing bracket that nothing in the value has opened.
+_PROGRAM: Final = re.compile(r"\w[(\[]|\A[^(\[{]*[)\]}]")
+_PORT: Final = re.compile(r"\d{1,5}(?:[?#,;&|()\[\]{}]|\Z)")
+_A_WORD: Final = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+
+
+def _like_a_name(value: str) -> bool:
+    """Whether a value is made of words and numbers with no other sign, as "OAuth2Client" and "Garden2026" are: its words
+    have three and a half letters or more on average. Of random letters and digits two or three in a hundred look so. A "!"
+    behind a word belongs to the sentence."""
+    if re.search(r"\d", value) is None:
+        value = value.rstrip("!")
+    words = _A_WORD.findall(value)
+    return (
+        re.fullmatch(r"[\w./:-]+", value) is not None
+        and 2 * len("".join(words)) >= 7 * len(words) > 0
+    )
+
+
+def taught(
+    text: str, hidden: Sequence[tuple[int, int, str]]
+) -> Iterator[tuple[str, str]]:
+    """The values that a reader may look for in other texts, each with its kind. ``hidden`` are the places that this
+    reader replaces in ``text``, in their order and apart. The places that teach are a closed list, and nothing is on it
+    because of its form:
+
+    - a password directly behind its name, with ``:``, ``=`` or "is", and in the same way a key, token or secret of 16
+      characters or more, also in an ``Authorization`` line;
+    - a password in a command, where that program takes nothing else;
+    - the password in an address with a host that is certain.
+
+    What is not hidden there teaches nothing. Nor does a placeholder, a shortened value, a piece of code, or what reads
+    like a name."""
+    text = _without_notes(text)
+    starts = [first for first, _, _ in hidden]
+    for start, end, kind in _taught(text):
+        value, at = text[start:end], bisect_right(starts, start) - 1
+        if (
+            at >= 0
+            and end <= hidden[at][1]
+            and (kind == "password" or len(value) >= 16)
+            and "…" not in value
+            and not _NOT_A_VALUE.fullmatch(value)
+            and not _like_a_name(value)
+        ):
+            yield kind, value
+
+
+def _taught(text: str) -> Iterator[tuple[int, int, str]]:
+    for _, m, certain in _logins(text):
+        if certain and not _PORT.match(m["v"]):
+            yield *m.span("v"), "password"
+    for shape in (_NAMED, _GIVEN):
+        for m in shape.finditer(text):
+            password = shape is _GIVEN or m["password"] is not None
+            for end in _ends(text, m):
+                yield m.end(), end, "password" if password else "secret"
+
+
+def _ends(text: str, m: re.Match[str]) -> set[int]:
+    """Where the value ends that stands behind a name. Between quotes that is plain. Otherwise a comma or bracket can
+    belong to it or not, so it can be two."""
+    start = m.end()
+    if (mark := text[start - 1]) in "\"'`“‘":
+        end = text.find(_CLOSING.get(mark, mark), start, start + 400)
+        return {start + len(_clip(text[start:end].rstrip("\\")))} if end > 0 else set()
+    if _CALL.match(text, start):
+        return set()
+    # In a query, a form or a connection string the next name begins there.
+    values = {
+        _clip(_NEXT.split(value[0])[0])
+        for shape in (_NARROW, _WHOLE)
+        if (value := shape.match(text, start))
+    }
+    return {start + len(value) for value in values if not _PROGRAM.search(value)}

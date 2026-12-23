@@ -65,7 +65,7 @@ harness is refused too, with its own message. It is not damaged.
 
 Any tool can search the tree, for example `rg -i "two words" ~/.local/state/agent-harness/history-text`.
 Prefer `harness history find`: it says up to when the text goes and which sources have gaps, and it never
-shows a [known secret](#a-secret-named-once-is-replaced-everywhere). To see a day at a glance, list the title
+shows a [known secret](#a-secret-that-is-named-directly-is-replaced-everywhere). To see a day at a glance, list the title
 and project of each of its files:
 
 ```sh
@@ -149,25 +149,31 @@ are replaced by a note such as `[github secret removed]`. One rule says what a s
   secret, so "the token is expired" stays;
 - a password before what it is: "… is the password", "use … to log in", "password … hai";
 - a password that a command gets, as in `curl -u name:…`, `mysql -p…`, `sshpass -p …` or `redis-cli -a …`, and one
-  in an address, also with an `@` in it.
+  in an address, also with signs such as `@` or `#` in it.
 
 **A password or code that is a message of its own is not caught**, also not right after a question for it. Nothing in it
 says what it is, and to guess would take ordinary answers out of the text. If an agent needs a secret from you, let it
-use T3's own request for one: that value never gets into this text. If one was typed all the same, name it once ("the
-password is …"), and it goes everywhere.
+use T3's own request for one: that value never gets into this text. If one was typed all the same, write "the password
+is …" with it once. Unless it is made of words and numbers only, it then goes everywhere.
 
 A password that looks like an ordinary word, stands far from any hint, or is named in a language this rule does not
 know, can stay. Names, amounts, addresses and paths stay on purpose, because people search by them.
 
-### A secret named once is replaced everywhere
+### A secret that is named directly is replaced everywhere
 
-People write "the password is …" once and later type only the value. So each value that was replaced is
-remembered, and replaced wherever else it stands, also in the text of a source that is long gone.
+People write "the password is …" once and later type only the value. So such a value is remembered, and replaced
+wherever else it stands, also in the text of a source that is long gone.
 
-- **What is remembered.** The text must have said that it is a secret, by a name right beside it, a command or an
-  address. What is only guessed, as in "use … to log in", is hidden where it stands and not remembered. And the
-  value must look like one: 8 to 200 characters without a blank, with three of these four: small letters, capitals,
-  digits, signs.
+- **What is remembered: a secret that the text names directly and that cannot be an ordinary name. Any other is hidden
+  only where it is named.**
+  - *Directly* means behind its name on the same line with `:`, `=` or "is", in a command where nothing else can stand
+    (`sshpass -p …`, `curl -u name:…`), or in an address before its host. A key, token or secret needs 16 characters.
+    "Use … to log in", a table, or a value below its name is not direct.
+  - *An ordinary name* is made of words and numbers. So "Garden2026" is hidden behind "password:" and stays where it
+    stands alone, and "Garden2026!" goes everywhere.
+  - It has 8 to 200 characters without a blank, with three of these four: small letters, capitals, digits, signs.
+- **Why not more.** A wrong hit costs one word in one message. A wrong memory takes that word out of everything, and no
+  command takes a single value off the list.
 - **What is not found.** A value with a letter or digit directly beside it (except behind the flags `-p`, `-P` and
   `-a`), in another spelling such as `%40` for `@`, or cut by more than one line end.
 
@@ -211,7 +217,7 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 A message that T3's thread already has, or one of the sessions from which this one was forked, with the same id,
 speaker and words, is not written again. Otherwise it stands twice. A session that T3 ran without a thread is
 left out, and `status` counts it. A thread deleted in T3 does not come back through its session or the helpers
-of that one.
+of that one, also if a file between them is gone.
 
 ## Forgetting
 

@@ -1710,8 +1710,8 @@ def test_a_person_is_told_what_a_new_list_means_and_cannot_start_one_by_mistake(
 
 
 def _better_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A later version that finds the value after a word it did not know before."""
-    find = credential_text.find
+    """A later version that finds the value after a word it did not know before, and says that this word names one."""
+    find, taught = credential_text.find, credential_text.taught
 
     def better(text: str) -> list[credential_text.Found]:
         at = text.find("tulipword: ") + 11
@@ -1720,7 +1720,12 @@ def _better_rule(monkeypatch: pytest.MonkeyPatch) -> None:
         end = at + len(VALUE)
         return [*find(text), credential_text.Found(at, end, "password", True)]
 
+    def more(text: str, hidden: list[tuple[int, int, str]]) -> list[tuple[str, str]]:
+        named = [("password", VALUE)] * (f"tulipword: {VALUE}" in text)
+        return [*taught(text, hidden), *named]
+
     monkeypatch.setattr(credential_text, "find", better)
+    monkeypatch.setattr(credential_text, "taught", more)
     monkeypatch.setattr(history_known, "VERSION", "0123456789abcdef")
 
 

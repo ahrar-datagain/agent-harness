@@ -14,9 +14,8 @@ from harness_core.history_known import (
     Known,
     Redactor,
     Which,
+    findable,
     holds,
-    teaches,
-    value_of,
 )
 
 VALUE = "K7tulip@Rq2x"
@@ -71,52 +70,30 @@ def test_a_value_is_found_between_two_boundaries(
 
 
 @pytest.mark.parametrize(
-    ("kind", "value", "yes"),
+    ("value", "yes"),
     [
-        ("password", VALUE, True),
-        ("possible secret", "Rq2xK7tulip", True),
-        ("generic secret", "aB3-aB3-aB3", True),
-        ("possible password", VALUE, False),
-        ("password", "Tulips", False),
-        ("password", "K7t@x", False),
-        ("password", "tulips-and-roses", False),
-        ("password", "tulips2026", False),
-        ("password", "TULIPS2026", False),
-        ("password", "kim.Reed99@seed.example", False),
-        ("password", "https://Seed.example/a?b=9", False),
-        ("password", "0123456789abcdef0123456789abcdef01234567", False),
-        ("password", "00000000-0000-4000-8000-00000000000a", False),
-        ("password", "01J00000000000000000000000", False),
-        ("password", "tulip-opus-5-6", False),
-        ("password", "beds/north_2/plan.toml", False),
-        ("password", "K7 tulip@Rq2x", False),
-        ("password", "K7@" + "x" * 200, False),
-        ("password", "K7tulip\udc80@Rq2x", False),
+        (VALUE, True),
+        ("Rq2xK7tulip", True),
+        ("aB3-aB3-aB3", True),
+        ("Tulips", False),
+        ("K7t@x", False),
+        ("tulips-and-roses", False),
+        ("tulips2026", False),
+        ("TULIPS2026", False),
+        ("kim.Reed99@seed.example", False),
+        ("https://Seed.example/a?b=9", False),
+        ("0123456789abcdef0123456789abcdef01234567", False),
+        ("00000000-0000-4000-8000-00000000000a", False),
+        ("01J00000000000000000000000", False),
+        ("tulip-opus-5-6", False),
+        ("beds/north_2/plan.toml", False),
+        ("K7 tulip@Rq2x", False),
+        ("K7@" + "x" * 200, False),
+        ("K7tulip\udc80@Rq2x", False),
     ],
 )
-def test_only_what_looks_like_a_secret_by_itself_is_remembered(
-    kind: str, value: str, yes: bool
-) -> None:
-    assert teaches(kind, value) is yes
-
-
-@pytest.mark.parametrize(
-    ("kind", "found", "value"),
-    [
-        ("generic secret", f'api_key = "{VALUE}"', VALUE),
-        ("generic secret", f'"token": "{VALUE}",', VALUE),
-        ("dsn secret", f"db://kim:{VALUE}@seed.example", VALUE),
-        ("password", VALUE, VALUE),
-        (
-            "generic secret",
-            "Authorization: Basic " + "a2ltOlE3dHVsaXA",
-            "a2ltOlE3dHVsaXA",
-        ),
-        ("generic secret", "bearer Q7tulip.x9", "Q7tulip.x9"),
-    ],
-)
-def test_the_value_inside_a_replaced_place(kind: str, found: str, value: str) -> None:
-    assert value_of(kind, found) == value
+def test_only_what_ordinary_words_are_not_is_looked_for(value: str, yes: bool) -> None:
+    assert findable(value) is yes
 
 
 def test_the_file_holds_no_value_and_only_its_owner_can_read_it(tmp_path: Path) -> None:

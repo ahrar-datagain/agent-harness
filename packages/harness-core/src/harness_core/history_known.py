@@ -1,7 +1,8 @@
-"""Secrets that a text named once, so that they are replaced wherever else they stand.
+"""Secrets that a text named directly, so that they are replaced wherever else they stand.
 
 A person writes "the password is ..." once and later types only the value. The rule for secrets cannot see it there, so
-the daily text remembers each value it replaced, if the value also looks like a secret by itself (`teaches`).
+the daily text remembers the values of a few places that leave no doubt (`credential_text.taught`), if they can be told
+from ordinary words (`findable`).
 
 What is remembered of a value is a keyed fingerprint (HMAC-SHA256), its length and its kind, never the value. Who has the
 file can still test a guess, so a short password is not safe from them. It therefore gets the protection of the text
@@ -43,9 +44,8 @@ __all__ = [
     "Known",
     "Redactor",
     "Which",
+    "findable",
     "holds",
-    "teaches",
-    "value_of",
 ]
 
 # A folder or a file of ours cannot be opened. What it holds could be neither used, cleaned nor found, so everything stops.
@@ -68,11 +68,6 @@ _KINDS: Final = (
 )
 _MIXED: Final = re.compile("|".join(map("".join, combinations(_KINDS, 3))))
 _ADDRESS: Final = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
-_NAMED: Final = re.compile(
-    r"""["'`]?[\w.\-\[\]"']{1,80}?["'`]?\s*(?::=|=>|=|:)\s*(?P<v>\S.*)""", re.DOTALL
-)
-_SCHEME: Final = re.compile(r"(?i)\A[\"']?(?:basic|bearer)[ \t]+")
-_IN_ADDRESS: Final = re.compile(r"[\w+.-]+://[^\s/:]*:(?P<v>\S+)@")
 _WORD: Final = re.compile(rf"\S{{{_SHORT},}}")
 _BOUNDARY: Final = re.compile(r"(?<![^\W_])|(?![^\W_])")
 # A quotation repeats its sign on every line.
@@ -85,30 +80,18 @@ def _mixed(text: str) -> bool:
     return _MIXED.match(text) is not None
 
 
-def teaches(kind: str, value: str) -> bool:
-    """Whether a replaced value is remembered.
-
-    The text must have said that it is a secret: what is only guessed (`credential_text.GUESS`) teaches nothing. And the
-    value must look like one by itself: 8 to 200 characters without a blank, of at least three
-    of the four kinds. That leaves out words, file names, and the ids of commits, threads and models, which have two.
-    An e-mail address is never remembered, nor a web address."""
+def findable(value: str) -> bool:
+    """Whether a value can be looked for: 8 to 200 characters without a blank, of at least three of the four kinds. That
+    leaves out words, file names, and the ids of commits, threads and models, which have two. An e-mail address is never
+    looked for, nor a web address."""
     return (
-        kind != credential_text.GUESS
-        and _SHORT <= len(value) <= _LONG
+        _SHORT <= len(value) <= _LONG
         and value.isprintable()
         and " " not in value
         and "://" not in value
         and _mixed(value)
         and _ADDRESS.fullmatch(value) is None
     )
-
-
-def value_of(kind: str, found: str) -> str:
-    """The secret inside a place the rule replaces, which can hold a name before it or a whole address around it."""
-    shape = {"generic secret": _NAMED, "dsn secret": _IN_ADDRESS}.get(kind)
-    if shape and (m := shape.match(found)):
-        found = m["v"]
-    return _SCHEME.sub("", found).strip("\"'`,; \n")
 
 
 class Which(NamedTuple):
@@ -183,10 +166,9 @@ class Known:
         data = value.encode("utf-8", "replace")
         return hmac.digest(self._key, data, "sha256").hex()[:32]
 
-    def learn(self, kind: str, found: str) -> None:
-        """Note a value the rule replaced. It is used from the next `use` on."""
-        value = value_of(kind, found)
-        if value not in self._new and teaches(kind, value):
+    def learn(self, kind: str, value: str) -> None:
+        """Note a value. It is used from the next `use` on."""
+        if value not in self._new and findable(value):
             if self._print(value) not in self._values:
                 self._new[value] = kind
 
@@ -287,13 +269,14 @@ class Redactor:
         for start, end, kind, sure in credential_text.find(text):
             if not sure:
                 continue
-            if self.known is not None:
-                self.known.learn(kind, text[start:end])
             if merged and start < merged[-1][1]:
                 first, last, kept = merged[-1]
                 merged[-1] = (first, max(last, end), kept)
             else:
                 merged.append((start, end, kind))
+        if self.known is not None and merged:
+            for kind, value in credential_text.taught(text, merged):
+                self.known.learn(kind, value)
         return merged
 
     def _once(self, text: str) -> str:
