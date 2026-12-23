@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -184,7 +185,12 @@ class Machine:
             removed=True,
             proof="tests" if tests else "exit_code",
             tests=None,
+            tools={},
+            prepare=[],
         )
+        if "--prepare" in args:
+            argv = shlex.split(args[args.index("--prepare") + 1])
+            self.report["prepare"] = [dict(argv=argv, exit_code=0, ran_s=0.25)]
         if tests:
             names = command[1:] or [
                 "tests/test_a.py::test_needed",
@@ -366,7 +372,7 @@ def test_only_the_expected_complete_run_counts() -> None:
         looked=True,
         removed=True,
         proof="tests",
-        prepare=[step["prepare"]],
+        prepare=[dict(argv=step["prepare"], exit_code=0, ran_s=1.5)],
         tools={"node-22": "v22.1.0"},
         tests=seen,
     )
@@ -375,6 +381,8 @@ def test_only_the_expected_complete_run_counts() -> None:
         return candidate_results.judge(step, target, "here", 0, report)["state"]
 
     assert state(base) == "passed"
+    proof = candidate_results.judge(step, target, "here", 0, base)
+    assert proof["prepare"] == [dict(exit_code=0, ran_s=1.5)]
     assert state(dict(base, removed=False)) == "passed"
     for change in (
         dict(machine="elsewhere"),
@@ -388,6 +396,11 @@ def test_only_the_expected_complete_run_counts() -> None:
         dict(outcome="not_started", reason="tool_missing"),
         dict(exit_code=1),
         dict(prepare=[]),
+        dict(prepare=[step["prepare"]]),
+        dict(prepare=base["prepare"] * 2),
+        dict(prepare=[dict(base["prepare"][0], argv=["setup", "different"])]),
+        dict(prepare=[dict(base["prepare"][0], exit_code=1)]),
+        dict(prepare=[dict(base["prepare"][0], exit_code=None)]),
         dict(command=["pytest", "-k", "few"]),
         dict(changed=[["differs", "tracked"]]),
         dict(tools={"node-22": "v22.1.1"}),
@@ -495,7 +508,7 @@ def test_stale_evidence_never_follows_the_tree_alone(
         if field == "jobs":
             row[field]["repo"].pop()
         elif field in ("generation", "version"):
-            row["identity"][field] = "stale"
+            row["identity"][field] = 1 if field == "version" else "stale"
         else:
             row["identity"]["targets"]["repo"][field] = "stale"
 
@@ -602,8 +615,6 @@ def test_history_preparation_gets_a_non_tip_commit_without_touching_refs(
     capsys: pytest.CaptureFixture[str],
     machine: Machine,
 ) -> None:
-    import shlex
-
     policy = tomllib.loads(
         (Path(__file__).resolve().parents[1] / ".harness.toml").read_text()
     )
@@ -623,10 +634,12 @@ def test_history_preparation_gets_a_non_tip_commit_without_touching_refs(
     )
     assert not git(repo, "for-each-ref", "--points-at", old)
     ask(repo, capsys, *ACCEPT)
+    local = [str(repo) if k == "{repo}" else k for k in args]
     machine.overrides = {
         "outcome": "not_started",
         "reason": "prepare_failed",
         "exit_code": None,
+        "prepare": [dict(argv=local, exit_code=None, ran_s=90.0)],
     }
     refused = ask(repo, capsys, "run", "release", "--on", "other", ok=False)
     assert refused["release_state"] == "unconfirmed"
@@ -637,7 +650,16 @@ def test_history_preparation_gets_a_non_tip_commit_without_touching_refs(
     first = machine.calls[0]
     assert first[first.index("--on") + 1] == "here"
     resolved = shlex.split(first[first.index("--prepare") + 1])
-    assert resolved == [str(repo) if k == "{repo}" else k for k in args]
+    assert resolved == local
+    job = refused["checks"]["release"]["repo"]["jobs"][0]
+    assert job["prepare"] == [dict(exit_code=None, ran_s=90.0)]
+    machine.overrides = {}
+    passed = ask(repo, capsys, "run", "release", "--on", "other")
+    saved = ask(repo, capsys, "check", "release")
+    assert saved["checks"] == passed["checks"]
+    job = saved["checks"]["release"]["repo"]["jobs"][0]
+    assert job["prepare"] == [dict(exit_code=0, ran_s=0.25)]
+    assert str(repo) not in json.dumps(job)
     target = tmp_path / "temporary trip"
     target.mkdir()
     git(target, "init", "-qb", "main")

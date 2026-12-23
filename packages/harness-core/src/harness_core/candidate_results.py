@@ -101,9 +101,8 @@ def validate(section: object) -> list[Row]:
         )
     ids: set[str] = {x for s in steps for x in s.get("must_pass", [])}
     step = steps[full[0]]
-    steps[full[0]] = dict(
-        step, allow_skips=sorted(ids.union(step.get("platform_only", ())))
-    )
+    ids.update(step.get("platform_only", ()))
+    steps[full[0]] = dict(step, allow_skips=sorted(ids))
     return steps
 
 
@@ -167,9 +166,12 @@ def _tests(step: Row, seen: Row, tools: Row) -> bool:
 def judge(step: Row, target: Row, machine: str, code: int, report: Row) -> Row:
     state = "unconfirmed"
     seen: Row = report.get("tests") or {}
-    tools = report.get("tools", {})
+    prepared: list[Row] = []
     tests = step.get("scope", "command") != "command"
     try:
+        tools, setup = report["tools"], report["prepare"]
+        prepared = [dict(exit_code=p["exit_code"], ran_s=p["ran_s"]) for p in setup]
+        expected = [step["prepare"]] if "prepare" in step else []
         if (
             report["outcome"] == "finished"
             and report["exit_code"] == code
@@ -180,8 +182,8 @@ def judge(step: Row, target: Row, machine: str, code: int, report: Row) -> Row:
             and report["commit"] == target["commit"]
             and report["tree"] == target["tree"]
             and report["command"] == command(step)
-            and report.get("prepare", [])
-            == ([step["prepare"]] if "prepare" in step else [])
+            and [p["argv"] for p in setup] == expected
+            and all(p["exit_code"] == 0 for p in setup)
             and set(tools) == ({step["tool"]} if "tool" in step else set())
             and all(
                 v.removeprefix("v").split(".")[0] == k.rsplit("-", 1)[1]
@@ -199,6 +201,7 @@ def judge(step: Row, target: Row, machine: str, code: int, report: Row) -> Row:
     return dict(
         name=step["name"],
         machine=machine,
+        prepare=prepared,
         tool=step.get("tool"),
         step=digest(step),
         state=state,
@@ -236,7 +239,7 @@ def status(store: Store, record: Row, run: candidate_runs.Request | None = None)
             bound = dict(base=base, commit=tip, tree=tree, plan=digest(plan))
             targets[key] = dict(bound, plan_changed=changed)
         identities[label] = dict(
-            version=1, line=label, generation=record["generation"], targets=targets
+            version=2, line=label, generation=record["generation"], targets=targets
         )
     token = ""
     if run and plans and all(plans.values()):
@@ -253,6 +256,7 @@ def status(store: Store, record: Row, run: candidate_runs.Request | None = None)
         group: Row = {}
         for key, plan in plans.items():
             jobs: list[Row] = row.get("jobs", {}).get(key, [])
+            exceptions = (s["platform_only"] for s in plan if "platform_only" in s)
             matched = [j["step"] for j in jobs] == list(map(digest, plan))
             complete = bool(row.get("finished_at")) and matched
             state = _state([j["state"] for j in jobs], complete)
@@ -264,10 +268,7 @@ def status(store: Store, record: Row, run: candidate_runs.Request | None = None)
                 jobs=jobs,
                 attempt=row.get("attempt"),
                 message="" if complete else msg,
-                platform_only=next(
-                    (s["platform_only"] for s in plan if "platform_only" in s),
-                    cast(Row, {}),
-                ),
+                platform_only=next(exceptions, cast(Row, {})),
             )
         checks[label] = group
         answer[label + "_state"] = _state([r["state"] for r in group.values()])
