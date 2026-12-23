@@ -162,11 +162,7 @@ def _place(
         folder,
         present,
         checkout,
-        replace(
-            rules[0],
-            project_readers=readers,
-            generated_map=all(more.generated_map for more in rules),
-        ),
+        replace(rules[0], project_readers=readers),
         foreign=checkout is None,
         unclear=unclear,
         base=root,
@@ -221,30 +217,6 @@ def project_stores(
         )
         for checkout in checkouts
     ]
-
-
-def all_project_stores(
-    config: paths.HarnessPaths,
-    env: Mapping[str, str] | None = None,
-    *,
-    own: Sequence[Store] = (),
-) -> list[Store]:
-    """Every project folder Claude Code keeps on this machine, for maintenance across projects: ``own``, the stores of
-    this workspace, and then the others that have notes."""
-    root = _projects(config, os.environ if env is None else env)
-    try:
-        with os.scandir(root) as listing:
-            names = sorted(e.name for e in listing if e.is_dir(follow_symlinks=False))
-    except FileNotFoundError:
-        names = []
-    mine = {store.folder for store in own}
-    owners = _Owners()
-    others = [
-        _place(root, name, owners, None)
-        for name in names
-        if root / name / "memory" not in mine
-    ]
-    return [*own, *(store for store in others if store.present or store.unclear)]
 
 
 def writing_store(found: Sequence[Store], cwd: Path) -> Store:

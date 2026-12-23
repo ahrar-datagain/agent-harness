@@ -23,7 +23,6 @@ _WORDS: Final = {
     "shell": "a person at a terminal",
     "any": "everybody",
 }
-MAP_BYTES: Final = (512, 20_000)
 
 
 @dataclass(frozen=True)
@@ -31,8 +30,6 @@ class MemoryPolicy:
     project_readers: tuple[str, ...] = field(
         default_factory=lambda: DEFAULT_PROJECT_READERS
     )
-    generated_map: bool = False
-    map_bytes: int = 2048
     retire_after_days: int = 60
     refresh_seconds: int = 300
     max_note_bytes: int = 4 << 20
@@ -50,11 +47,9 @@ def _bad(key: str, reason: str) -> HarnessError:
     )
 
 
-def _integer(key: str, value: object, low: int, high: int | None = None) -> int:
-    if type(value) is not int or value < low or (high is not None and value > high):
-        raise _bad(
-            key, f"expected_integer_from_{low}" + (f"_to_{high}" if high else "")
-        )
+def _integer(key: str, value: object, low: int) -> int:
+    if type(value) is not int or value < low:
+        raise _bad(key, f"expected_integer_from_{low}")
     return value
 
 
@@ -69,12 +64,6 @@ def validate_memory(raw: Mapping[str, Any]) -> MemoryPolicy:
             ):
                 raise _bad(key, "expected_known_providers")
             out[key] = tuple(dict.fromkeys(cast(list[str], names)))
-        elif key == "generated_map":
-            if type(value) is not bool:
-                raise _bad(key, "expected_true_or_false")
-            out[key] = value
-        elif key == "map_bytes":
-            out[key] = _integer(key, value, *MAP_BYTES)
         elif key in ("retire_after_days", "max_note_bytes"):
             out[key] = _integer(key, value, 1)
         elif key == "refresh_seconds":

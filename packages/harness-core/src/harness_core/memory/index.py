@@ -48,9 +48,6 @@ MIN_SQLITE: Final = (3, 43, 0)
 _NAME: Final = re.compile(r"(notes-[0-9a-f]{16}\.sqlite3)(-wal|-shm)?")
 _OLD_S: Final = 86_400
 """A cache of another version of the code goes when nobody has written to it for this long."""
-KEPT: Final = f"{folders.AREA}/kept"
-"""Where the index files are that somebody kept by hand until a generated map took their place. They are searched too, and
-an answer says so in a line of its own, never in the place of a note."""
 RARE_TERMS: Final = 8
 """At most this many words are matched: the rarest ones. The rest are reported as left out."""
 COMMON_SHARE: Final = 8
@@ -442,9 +439,7 @@ class Index:
             try:
                 with folders.below(top, inside) as where:
                     if where is None:
-                        # The corner for kept files is there only once something is kept. Any other was listed a moment
-                        # ago.
-                        skipped["in_flight"] += inside != KEPT
+                        skipped["in_flight"] += 1
                         continue
                     own = os.fstat(where)
                     with os.scandir(where) as listing:
@@ -457,8 +452,6 @@ class Index:
                 continue
             settled = now - own.st_mtime_ns > RACY_NS
             dirs[inside] = [own.st_mtime_ns if settled else 0, own.st_ino]
-            if not inside:
-                pending.append(KEPT)
         return seen, dirs
 
     def _sort(
@@ -471,22 +464,18 @@ class Index:
         skipped: Counter[str],
     ) -> None:
         """What one entry of a folder is to this cache."""
-        kept = rel.startswith(KEPT + "/")
         if entry.name.startswith("."):
             return
         if entry.is_symlink():
             skipped["linked"] += 1
         elif entry.is_dir(follow_symlinks=False):
-            if not kept:
-                pending.append(rel)
-        elif not entry.is_file(follow_symlinks=False) or not (
-            kept or entry.name.endswith(".md")
-        ):
+            pending.append(rel)
+        elif not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".md"):
             skipped["other"] += 1
         elif entry.name == notes.INDEX_NAME:
             return
         # A name that is in the cache has passed the rule that belongs to it.
-        elif not kept and rel not in known and notes.credential_named(rel):
+        elif rel not in known and notes.credential_named(rel):
             skipped["unopened"] += 1
         else:
             try:
@@ -507,14 +496,9 @@ class Index:
         found = notes.read(text, file=rel.rsplit("/", 1)[-1])
         note = found.note
         size, mtime_ns, ctime_ns, inode = folders.signature(file.info)
-        kind = "note"
-        if rel.startswith(KEPT + "/"):
-            # A command that was stopped before the exchange leaves its map there. That is nothing to search.
-            mapped = notes.is_generated(text) or notes.is_edited(text)
-            kind = "map" if mapped else "index"
         return {
             "rel": rel,
-            "kind": kind,
+            "kind": "note",
             "sha": file.sha,
             "size": size,
             "mtime_ns": mtime_ns,
@@ -835,23 +819,7 @@ class Index:
             out.setdefault(note_id, []).append(path)
         return out
 
-    def kept_index(self, question: Question) -> tuple[Hit, tuple[str, ...]] | None:
-        """The latest index file, of those somebody kept by hand until a map took their place, that has what was asked,
-        and which of the words it has. Words that most notes hold do not count."""
-        asked = replace(question, limit=RARE_TERMS, retired=False)
-        answer = self.search(asked, kind="index")
-        found, _, _ = self._check(answer.hits, None)
-        if not found:
-            return None
-        latest = max(found, key=lambda hit: hit.rel)
-        has = self._run(
-            "SELECT value FROM json_each(?) WHERE EXISTS "
-            "(SELECT 1 FROM fts WHERE fts MATCH '\"' || value || '\"' AND rowid = ?)",
-            (json.dumps(answer.used), latest.id),
-        )
-        return latest, tuple(cast(str, word) for (word,) in has)
-
-    # --- what retirement, the map and the counts ask --------------------------------------------------------------
+    # --- what retirement and the counts ask -----------------------------------------------------------------------
 
     def census(self) -> list[tuple[Any, ...]]:
         """Every current note as retirement sees it: path, digest, type, file time, links, labelled, standing. One
@@ -859,40 +827,6 @@ class Index:
         return self._run(
             f"SELECT n.rel, n.sha, n.type, n.mtime_ns, n.links, n.labelled, n.standing FROM note n WHERE {_LEFT}"
         )
-
-    def start(
-        self, *, limit: int
-    ) -> tuple[dict[str, int], int, list[tuple[str, str, str]]]:
-        """What the start map shows: how many current notes there are of each type, when the newest was written,
-        and up to ``limit`` notes (path, name, description) in the map's order: notes about the person, then
-        lists by how many notes they lead to, then the newest standing notes. Three statements at any size. Call
-        `look` first."""
-        counts = dict(
-            cast(
-                list[tuple[str, int]],
-                self._run(
-                    f"SELECT n.type, count(*) FROM note n WHERE {_LEFT} GROUP BY n.type"
-                ),
-            )
-        )
-        newest = cast(
-            int,
-            self._run(f"SELECT coalesce(max(n.written), 0) FROM note n WHERE {_LEFT}")[
-                0
-            ][0],
-        )
-        rows = cast(
-            list[tuple[str, str, str]],
-            self._run(
-                "SELECT rel, name, description FROM (SELECT n.rel, n.name, n.description, n.links, n.written, "
-                " CASE WHEN n.type = 'user' THEN 0 WHEN n.links >= :list THEN 1 ELSE 2 END AS place "
-                f" FROM note n WHERE {_LEFT} "
-                " AND (n.links >= :list OR n.type IN ('user', 'feedback', 'reference'))) "
-                "ORDER BY place, CASE place WHEN 1 THEN links ELSE written END DESC, rel LIMIT :limit",
-                {"list": notes.HUB_LINKS, "limit": limit},
-            ),
-        )
-        return counts, newest, rows
 
     def summary(self) -> dict[str, Any]:
         """Counts for ``status``. Reads every row once, so it is not part of answering a question."""

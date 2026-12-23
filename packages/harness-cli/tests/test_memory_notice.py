@@ -1,6 +1,5 @@
-"""`brief`, a handoff, `gc` and `doctor` speak of notes only where a workspace has set them up. Every note is synthetic."""
+"""`brief`, a handoff and `doctor` speak of notes only where a workspace has set them up. Every note is synthetic."""
 
-import json
 import os
 import subprocess
 from collections.abc import Callable
@@ -12,7 +11,7 @@ import pytest
 import harness_cli
 from harness_cli import onboarding
 from harness_core import context_pack, gc, paths, radar
-from harness_core.memory import index, notes, notice, record, retire, stores
+from harness_core.memory import notes, notice, record, retire, stores
 
 DAY = 86_400
 T0 = 1_700_000_000
@@ -117,7 +116,6 @@ def swept(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
 def test_nothing_is_said_or_made_where_no_table_is_set(
     repo: Repo,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
     policy: str,
 ) -> None:
     checkout, folder = repo("work/app")
@@ -127,18 +125,13 @@ def test_nothing_is_said_or_made_where_no_table_is_set(
         )  # `harness gc` gives the age of an uncommitted file in seconds
     before = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
     config = paths.resolve()
-    assert (
-        notice.hint(checkout) == "" and notice.advice(config, checkout, "claude") == []
-    )
+    assert notice.hint(checkout) == ""
     assert notice.health(config, checkout, "claude") is None
     assert "Notes" not in radar.build_brief(config, checkout, shm_root=checkout)[0]
     if policy in ("", "[handoff]\nage_minutes = 90\n"):
         assert not any("harness memory" in text for text in said(checkout).values())
     with_it = [swept(capsys), swept(capsys, "--json")]
     assert "otes" not in with_it[0][1] and '"notes"' not in with_it[1][1]
-    # The same as a build without it prints.
-    monkeypatch.setattr(notice, "advice", lambda *_, **__: [])  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
-    assert swept(capsys) == with_it[0]
     assert not config.memory_dir.exists()
     assert {p.name: p.stat().st_mtime_ns for p in folder.iterdir()} == before
 
@@ -176,15 +169,8 @@ def test_where_the_table_is_set_each_says_its_one_thing(
     assert now["lead handoff"].endswith(f"## Project notes\n\n{notice.HINT}\n")
     assert now["doctor"].startswith("ok Notes: 2 in 1 folder.") and not plain["doctor"]
     again, out = swept(capsys)
-    added = [line for line in out.splitlines() if line not in was.splitlines()]
-    assert again == code and added == [
-        "  Notes: 1 could be retired. They stay where they are. `harness memory retire` shows them: "
-        f"{folder}"
-    ]
-    # Under --fix it stays advice.
-    assert "1 could be retired" in swept(capsys, "--fix")[1]
+    assert (again, out) == (code, was)  # `gc` has nothing to say about notes
     assert len(list(folder.iterdir())) == 2
-    assert json.loads(swept(capsys, "--json")[1])["notes"] == added
 
 
 def test_doctor_says_when_the_list_of_retired_notes_is_not_whole(repo: Repo) -> None:
@@ -194,8 +180,7 @@ def test_doctor_says_when_the_list_of_retired_notes_is_not_whole(repo: Repo) -> 
     (store,) = stores.project_stores(config, checkout)
     with record.writing(config, store) as writer:
         retire.apply(writer, "run-1", [retire.one(store, "where-it-stood")])
-    # What is retired is not to be retired, and is still a note.
-    assert notice.tidy(config, checkout, "claude") == []
+    # What is retired is still a note.
     health = notice.health(config, checkout, "claude")
     assert health == notice.Health(True, "Notes: 2 in 1 folder.")
     first = config.config / "memory" / f"{store.id}.json"
@@ -215,7 +200,6 @@ def test_who_does_not_get_the_notes_hears_nothing_from_them(repo: Repo) -> None:
     checkout, folder = repo("work/app")
     (checkout / ".harness.toml").write_text(READ_BY_CLAUDE)
     config = paths.resolve()
-    assert notice.advice(config, checkout, "codex") == []
     health = notice.health(config, checkout, "codex")
     assert (
         health is not None
@@ -228,16 +212,14 @@ def test_who_does_not_get_the_notes_hears_nothing_from_them(repo: Repo) -> None:
     )
 
 
-def test_gc_and_doctor_know_an_agent_that_names_no_session(
-    repo: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+def test_doctor_knows_an_agent_that_names_no_session(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checkout, folder = repo("work/app")
     agree(checkout, KEPT)
-    assert "1 could be retired" in swept(capsys)[1]
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
-    assert "1 could be retired" in swept(capsys)[1]  # a person at a terminal
+    assert "2 in 1 folder" in said(checkout)["doctor"]  # a person at a terminal
     monkeypatch.setenv("ANTIGRAVITY_HARNESS_PATH", "/opt/another-agent")
-    assert "otes" not in swept(capsys)[1]
     doctor = said(checkout)["doctor"]
     assert "no folder of project notes for this caller" in doctor
     assert str(folder) not in doctor
@@ -254,26 +236,24 @@ def test_a_workspace_with_a_table_and_no_notes_yet_is_in_order(repo: Repo) -> No
     assert health == notice.Health(
         True, "Notes: no folder of project notes for this caller."
     )
-    assert notice.advice(config, checkout, "claude") == []
     assert not folder.exists()
 
 
 def test_a_repository_in_a_container_speaks_for_itself(
     repo: Repo, tmp_path: Path
 ) -> None:
-    app, folder = repo("work/app")
+    app, _ = repo("work/app")
     repo("work/shop")
     (app / ".harness.toml").write_text(SET)
     config, container = paths.resolve(), tmp_path / "work"
     for where in (container, app):
         assert notice.hint(where) == notice.HINT
-        assert [t.folder for t in notice.tidy(config, where, "claude")] == [folder]
         health = notice.health(config, where, "claude")
         assert health is not None and health.message == "Notes: 2 in 1 folder."
 
 
 def test_a_table_that_is_not_valid_in_one_repository_stops_nothing(
-    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    repo: Repo, tmp_path: Path
 ) -> None:
     app, _ = repo("work/app")
     repo("work/shop")
@@ -281,33 +261,6 @@ def test_a_table_that_is_not_valid_in_one_repository_stops_nothing(
     container = tmp_path / "work"
     for text in said(container).values():
         assert "key=memory.retire_after_days" in text
-    code, out = swept(capsys, "--workspace", str(container))
-    assert code == 0 and "Notes: not looked at. error code=workspace_policy" in out
-
-
-@pytest.mark.parametrize(
-    ("kind", "words"),
-    [
-        ("missing", "is not written yet"),
-        ("by hand", "still the one kept by hand"),
-        ("edited", "Somebody edited the start map"),
-        ("link", "is a link or too large"),
-        ("generated", ""),
-    ],
-)
-def test_doctor_says_what_the_index_file_is(repo: Repo, kind: str, words: str) -> None:
-    checkout, folder = repo("work/app")
-    (checkout / ".harness.toml").write_text("[memory]\ngenerated_map = true\n")
-    path = folder / notes.INDEX_NAME
-    sealed = notes.sealed("the map\n")
-    if kind == "link":
-        path.symlink_to(folder / "where-it-stands.md")
-    elif kind != "missing":
-        path.write_text(
-            {"by hand": "- x\n", "edited": sealed + "- y\n"}.get(kind, sealed)
-        )
-    health = notice.health(paths.resolve(), checkout, "claude")
-    assert health is not None and health.good is (not words) and words in health.message
 
 
 def test_doctor_warns_before_an_index_kept_by_hand_is_cut_off(repo: Repo) -> None:
@@ -321,24 +274,4 @@ def test_doctor_warns_before_an_index_kept_by_hand_is_cut_off(repo: Repo) -> Non
     health = notice.health(paths.resolve(), checkout, "claude")
     assert health is not None and not health.good
     assert "at 80% of what a session loads" in health.message
-    assert "generated_map = true" in health.next
-
-
-def test_what_keeps_gc_from_looking_is_said_and_fails_nothing(
-    repo: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    checkout, _ = repo("work/app")
-    code, _ = swept(capsys)
-    (checkout / ".harness.toml").write_text(SET)
-
-    def another_process(_: object) -> None:
-        raise index.Busy
-
-    with monkeypatch.context() as patched:
-        patched.setattr(index.Index, "look", another_process)
-        again, out = swept(capsys)
-        assert again == code and "being read by another process now" in out
-    monkeypatch.setattr(index, "MIN_SQLITE", (99, 0, 0))
-    again, out = swept(capsys)
-    assert again == code
-    assert "Notes: not looked at. error code=memory_search_unsupported" in out
+    assert "harness memory add" in health.next

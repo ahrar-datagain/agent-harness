@@ -4,11 +4,10 @@ An agent on any provider finds the current note for its task by asking the harne
 of notes by hand.
 
 Notes stay where Claude Code writes them, as ordinary Markdown files. The harness adds a way to ask, a way to
-record in one call, a way to say what is no longer current, and a short generated start map.
+record in one call, and a way to say what is no longer current.
 
 **The harness never moves, changes or deletes a note.** It only adds new ones. What it knows about notes is in files of its
-own. A file that somebody else wrote is never deleted either, and only `MEMORY.md` ever makes room for the start map: then
-it is kept, as the very same file.
+own. `MEMORY.md` belongs to whoever keeps it: the harness never writes it.
 
 ## Notes, or the daily text of what was said
 
@@ -30,12 +29,11 @@ harness memory find --archived WORDS    notes that were retired or replaced, ins
 harness memory add --type T --name SLUG --description LINE [--body-file F | -]
 harness memory add ... --replaces NOTE  the old note stays where it is and is no longer given as current
 harness memory add --scope machine ...  a note for every project (see "Who gets what")
-harness memory retire [--days N] [--all-projects]         shows what is no longer current; --apply says so
+harness memory retire [--days N]        shows what is no longer current; --apply says so
 harness memory retire NOTE              one note, by its path or file name; --apply does it
 harness memory retire --undo RUN        shows what would be current again; --apply does it
 harness memory retire --list            the runs, newest first
-harness memory map                      prints the start map; --write puts it in place; --restore undoes that
-harness memory status [--all-projects]  counts, limits, who may read
+harness memory status                   counts, limits, who may read
 ```
 
 Common options: `--scope project|machine|all` (find), `--type`, `--limit N` (1 to 50, default 5), `--fresh`
@@ -61,8 +59,6 @@ everything. `retire --undo` exits 1 when a later run had retired one of the note
 | Machine-wide notes | `$STATE/memory/machine/notes/` | the harness |
 | Which notes are retired | `$CONFIG/memory/<id>.json` and `$STATE/memory/stores/<id>/retired.json`, always both | the harness: keep them |
 | A mark that notes were retired here | `.harness/retired` in the notes folder | the harness |
-| Index files that a start map took the place of | `.harness/kept/` in the notes folder | yours, never deleted |
-| Earlier start maps, edited ones too | `.harness/maps/` in the notes folder | never deleted |
 | Notes that a script moved out of their folders before this command existed | `$STATE/memory/archive/run-*/`, found with `--archived` | yours: only read |
 | Search cache | `$STATE/memory/stores/<id>/notes-<version>.sqlite3` | rebuildable: delete it at any time |
 
@@ -90,11 +86,7 @@ repositories has one store per repository; results say which.
   cannot be told from a person.
 - **The rule belongs to the repository, not to the question.** In a folder of several repositories the folder's own
   `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, also when somebody
-  asks from the repository beside it. Readers, retirement and the start map all follow this.
-- **Another project's notes keep that project's rule.** The harness finds the project from the folder's name, whoever
-  asks and from wherever. `--all-projects` and the undo of a run that touched another project are only for a Claude
-  session, whose program keeps those folders, and for a person at a terminal, as far as that rule allows it. Where the
-  project is gone, they are for these two.
+  asks from the repository beside it.
 - **Two projects can have one folder.** Claude Code turns every sign of a path into `-`, so `app-x` and `app/x` give the
   same name and their notes are already mixed. A reader gets them only if both projects allow it.
 - **What nobody can place is given to nobody**, and the command says why: a notes folder that is a link or lies under one,
@@ -195,52 +187,6 @@ itself.
 answer then says that old notes may be among the current ones, and nothing is retired until a person says
 `harness memory retire --start-anew --apply`.
 
-## The start map
-
-Claude Code loads the first lines of `MEMORY.md` when a session starts. `harness memory map` prints a
-generated one: how to ask and record, how many notes there are, and as many one-line entries as fit in
-`map_bytes` (default 2,048): notes of type `user` first, then lists by how many notes they lead to, then the
-newest `feedback` and `reference` notes.
-
-It replaces a hand-written `MEMORY.md` only when the workspace opts in. In steps:
-
-1. **Look.** `harness memory map` prints it and changes nothing.
-2. **Switch it on.** Add this to the project's `.harness.toml`, in the main checkout or in the folder that holds the
-   repositories:
-
-   ```toml
-   [memory]
-   generated_map = true
-   map_bytes = 2048        # 512 to 20000
-   ```
-
-3. **Write it.** `harness memory map --write` puts it in place. The old index is kept.
-
-Then `add` and `retire` (and its undo) keep it current, **as long as nobody edits it**, with one line on standard error saying
-so. `find` and `status` never write it. Claude Code tells its sessions to add a line to `MEMORY.md`, so a map does get edited.
-It is then left alone and is out of date, and each `add` and `retire` says so. Put what no note says into a note, and run
-`map --write`: it takes the place of any file and names where that one is kept. If the map cannot follow for another reason,
-the command says so and does not fail: the note is recorded.
-
-A map is never written over its budget: the lines that say how to ask fit the smallest budget, and entries are added only
-while they fit. Writing it reads the cache's list of notes once (three statements at any size).
-
-**Nothing anybody wrote is lost.** The new map is written into `.harness/` in the notes folder, and the two files change places
-in one step. What stood there is not copied. It is the same file under another name, so a program that still has it open
-saves into it. An index kept by hand is in `.harness/kept/`, a map in `.harness/maps/`, each with the time in its name. None of
-them is ever deleted.
-
-**The replaced index is still found.** Such an index often says things that no note says. When it has the words of a
-question, `find` says so in one line after the results, with the day until which it was kept and the path. It never
-takes one of the places of the notes. Move what is still true into notes, and the line is no longer needed.
-
-**Going back:** set `generated_map` to `false`, then run `harness memory map --restore`. It returns the text of the last index
-that was kept by hand, never a map, and says from which day it is. Notes recorded since are not in it. An index kept by hand
-since is left alone.
-
-`map --write` without the opt-in is refused, and then nothing the harness does writes `MEMORY.md`. `status` shows
-each index file's size against Claude Code's limits (20,000 bytes, 150 lines) with a warning from 80%.
-
 ## What other commands say
 
 Only where a `[memory]` table is set, for the workspace or for one of its repositories. Everywhere else these commands
@@ -248,9 +194,7 @@ print what they always printed.
 
 - `harness brief` and a handoff: one line on how to ask and record. A session hears it at its start, also when the
   brief would otherwise have nothing to say.
-- `harness gc`: how many notes could be retired. This is advice. It changes no exit status, and `--fix` does nothing about
-  it.
-- `harness doctor`: one row with the number of notes, and what the index file and the list of retired notes need, if anything.
+- `harness doctor`: one row with the number of notes, an index file near its limit, and what the list of retired notes needs.
 
 ## What it costs
 
@@ -275,8 +219,8 @@ The whole `harness memory find` command, including starting Python, is about 0.3
 - An unchanged folder costs one `stat` per directory and no listing: Claude's tools save by rename, which changes the folder's
   time. A program that appends to a note in place is noticed after `refresh_seconds` (default 300), with `--fresh`, or when
   that note is about to be given.
-- `gc`, `retire` and `map`, and `add` where a map is kept, look at the size and time of every note once. `brief` and a handoff
-  read only the policy, and `doctor` lists the folder.
+- `retire` looks at the size and time of every note once. `brief` and a handoff read only the policy, and `doctor` lists the
+  folder.
 - A word found in more than one note in eight is left out of the match and reported, because ranking has to
   visit every note that holds it.
 - The list of retired notes is read whole for each question and written whole for each run. It takes about 180 bytes per
@@ -285,7 +229,7 @@ The whole `harness memory find` command, including starting Python, is about 0.3
 - The first limit to be reached is the first build of a very large folder: it is one transaction and reads every line under
   the credential rule. It takes about 3 ms per note, so 100,000 notes would take minutes before their first answer.
 - Whose a folder is costs one listing per level of the checkout's path (4 listings and 1 ms on one machine), whatever the number
-  of projects. `--all-projects` over 79 folders took 129 ms.
+  of projects.
 - `--archived` also keeps one cache for each run of the old archive that has notes of the project, until those notes are back.
 
 ## When something is missing
@@ -294,21 +238,18 @@ The whole `harness memory find` command, including starting Python, is about 0.3
   name. The notes are still ordinary files: read the folder `status` names.
 - No Claude folder for the project: `find` and `status` say so and create nothing.
 - Another process is reading the notes: `find` waits up to five seconds, then gives what is known from the last finished
-  reading, says that the answer is not complete and exits with 75. `map` and `retire` act on all notes, so they always wait
-  for the newest reading or exit with 75. A `retire` over several folders does the others, tells what it did and names the
+  reading, says that the answer is not complete and exits with 75. `retire` acts on all notes, so it always waits
+  for the newest reading or exits with 75. A `retire` over several folders does the others, tells what it did and names the
   one it did not look at.
 - A damaged cache is rebuilt from the notes, and the command says it did.
 - A newer build of the harness wrote which notes are retired: this one says so and does nothing there.
-- The harness missing altogether: nothing in a note or in `MEMORY.md` depends on it. A generated map says how
-  to ask; with no harness, list the folder.
+- The harness missing altogether: nothing in a note depends on it. List the folder.
 
 ## Policy
 
 ```toml
 [memory]
 project_readers = ["any"]     # who is handed project notes
-generated_map = false         # replace MEMORY.md with the generated start map
-map_bytes = 2048              # 512 to 20000
 retire_after_days = 60
 refresh_seconds = 300         # how long an unchanged folder is trusted without looking at every file
 max_note_bytes = 4194304      # a larger note is found by name and description only; add refuses one

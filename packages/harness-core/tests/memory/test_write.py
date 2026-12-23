@@ -45,7 +45,7 @@ def test_a_note_is_one_file_in_the_format_claude_writes(
 ) -> None:
     written = write.add(config, store, draft(), clock=CLOCK)
     assert written.path == store.folder / "build-cache.md"
-    assert (written.replaced, written.left_out, written.map) == (None, (), None)
+    assert (written.replaced, written.left_out) == (None, ())
     assert (written.path.stat().st_mode & 0o777) == 0o600
     assert written.path.read_text() == (
         "---\n"

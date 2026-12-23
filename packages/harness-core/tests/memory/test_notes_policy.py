@@ -250,14 +250,12 @@ def test_policy_defaults_and_a_full_table() -> None:
     full = policy.validate_memory(
         {
             "project_readers": ["claude", "codex", "claude"],
-            "generated_map": True,
-            "map_bytes": 8000,
             "retire_after_days": 30,
             "refresh_seconds": 0,
             "max_note_bytes": 1024,
         }
     )
-    assert full == policy.MemoryPolicy(("claude", "codex"), True, 8000, 30, 0, 1024)
+    assert full == policy.MemoryPolicy(("claude", "codex"), 30, 0, 1024)
 
 
 @pytest.mark.parametrize(
@@ -268,10 +266,8 @@ def test_policy_defaults_and_a_full_table() -> None:
         ("project_readers", ["claude", "everyone"]),
         # A provider that no caller is ever taken for would lock everybody out.
         ("project_readers", ["copilot"]),
-        ("generated_map", 1),
-        ("map_bytes", 511),
-        ("map_bytes", 20001),
-        ("map_bytes", True),
+        ("retire_after_days", True),
+        ("generated_map", True),
         ("retire_after_days", 0),
         ("refresh_seconds", -1),
         ("max_note_bytes", "4MiB"),
@@ -296,15 +292,15 @@ def test_readers_are_said_in_words() -> None:
 
 def test_the_table_is_known_to_the_workspace_preflight(tmp_path: Path) -> None:
     file = tmp_path / ".harness.toml"
-    file.write_text('[memory]\nproject_readers = ["claude"]\nmap_bytes = 4096\n')
+    file.write_text('[memory]\nproject_readers = ["claude"]\nrefresh_seconds = 60\n')
     assert (
         workspace_policy.validate(tmp_path) == ""
     )  # a known table: no unknown-table warning
-    file.write_text("[memory]\nmap_bytes = 1\n")
+    file.write_text("[memory]\nretire_after_days = 0\n")
     with pytest.raises(HarnessError) as caught:
         workspace_policy.validate(tmp_path)
     assert caught.value.code == "workspace_policy_invalid"
-    assert caught.value.detail["key"] == "memory.map_bytes"
+    assert caught.value.detail["key"] == "memory.retire_after_days"
     assert caught.value.detail["file"] == ".harness.toml"
     file.write_text("memory = 3\n")
     with pytest.raises(HarnessError):
@@ -314,11 +310,13 @@ def test_the_table_is_known_to_the_workspace_preflight(tmp_path: Path) -> None:
 def test_policy_is_read_from_the_workspace_file(tmp_path: Path) -> None:
     assert policy.load(tmp_path) == policy.MemoryPolicy()
     (tmp_path / ".harness.toml").write_text(
-        '[memory]\nproject_readers = ["claude", "codex"]\nmap_bytes = 4096\n'
+        '[memory]\nproject_readers = ["claude", "codex"]\nretire_after_days = 90\n'
     )
     loaded = policy.load(tmp_path)
-    assert loaded.project_readers == ("claude", "codex") and loaded.map_bytes == 4096
-    (tmp_path / ".harness.toml").write_text("[memory]\nmap_bytes = 1\n")
+    assert (
+        loaded.project_readers == ("claude", "codex") and loaded.retire_after_days == 90
+    )
+    (tmp_path / ".harness.toml").write_text("[memory]\nretire_after_days = 0\n")
     with pytest.raises(HarnessError):
         policy.load(tmp_path)
 

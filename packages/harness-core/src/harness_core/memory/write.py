@@ -25,7 +25,6 @@ from harness_core.memory import (
     record,
     retire,
     sharing,
-    startmap,
     stores,
 )
 
@@ -59,8 +58,6 @@ class Written:
     left_out: tuple[int, ...]
     """Lines of the new note that match a credential pattern and so will be neither searchable nor shown."""
     replaced: Replaced | None = None
-    map: startmap.Written | None = None
-    """What became of the generated start map, where the workspace keeps one."""
     half: str = ""
     """One of the two files of `record` could not be written, by this error code."""
 
@@ -201,8 +198,7 @@ def add(
             path,
             notes.read(text, file=new).hidden,
             replaced,
-            startmap.follow(config, writer, clock=clock),
-            writer.half,
+            half=writer.half,
         )
 
 

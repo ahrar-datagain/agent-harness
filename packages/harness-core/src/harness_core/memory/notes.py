@@ -6,7 +6,6 @@ enough), so the block is read line by line and whatever cannot be read is simply
 """
 
 import functools
-import hashlib
 import json
 import re
 import unicodedata
@@ -36,10 +35,6 @@ NOT_SHOWN: Final = (
 )
 """What stands in for a note's description when the line it comes from is a credential line."""
 
-MAP_MARK: Final = "<!-- harness-memory-map v1 sha256:"
-"""How a generated start map is known: this, the first sixteen characters of the SHA-256 of everything after the first
-line, and `` -->``. A map that somebody edited no longer matches."""
-_MAP_LINE: Final = re.compile(re.escape(MAP_MARK) + r"([0-9a-f]{16}) -->")
 _LABEL: Final = re.compile(r"^\W*(SUPERSEDED|OBSOLETE|RETIRED|ARCHIVED|DEPRECATED)\b")
 _STANDING: Final = re.compile(
     r"\b(owner|ruling|rule|rules|never|always|must|policy|decision|constraint|standing|do not|don't)\b",
@@ -205,24 +200,6 @@ def _seconds(value: str) -> int | None:
     except ValueError:
         return None
     return int((stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp())
-
-
-def sealed(body: str) -> str:
-    """The text of a start map with the first line that marks it as generated."""
-    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
-    return f"{MAP_MARK}{digest} -->\n{body}"
-
-
-def is_generated(text: str) -> bool:
-    """Whether ``text`` is a start map exactly as it was generated."""
-    return text == sealed(text.partition("\n")[2])
-
-
-def is_edited(text: str) -> bool:
-    """Whether ``text`` began as a start map and was changed since: its mark is there, wherever it is now."""
-    return not is_generated(text) and any(
-        _MAP_LINE.fullmatch(line.rstrip("\r")) for line in text.split("\n")
-    )
 
 
 def links_in(text: str) -> set[str]:

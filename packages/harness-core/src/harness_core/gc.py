@@ -868,9 +868,6 @@ def run_gc(
         now=int(ts),
     )
 
-    from harness_core.memory import notice, stores
-
-    about_notes = notice.advice(config, ws, stores.caller())
     inventory = snap["leftovers"]
     if apply and wt_branch_report:
         inventory = parity.leftovers_snapshot(config, ws, now=int(ts))
@@ -926,8 +923,6 @@ def run_gc(
         "rule_bloat": rule_bloat,
         "worktrees_and_branches": wt_branch_report,
         "cleaned": cleaned,
-        # Only where a workspace has set up its notes. Advice: it is no finding and changes no exit status.
-        **({"notes": about_notes} if about_notes else {}),
     }
 
 
@@ -1022,7 +1017,6 @@ def format_gc_text(report: dict[str, Any]) -> str:
                     f"    - {b['repo']}: {b['branch']} (merged into {b['base_ref']}){active}"
                 )
         lines.extend(cleanup_details(wb))
-    lines.extend(cast(list[str], report.get("notes", [])))
     if report["cleaned"]:
         lines.append("  Cleaned:")
         for c in report["cleaned"]:

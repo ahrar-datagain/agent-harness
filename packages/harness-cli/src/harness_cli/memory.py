@@ -14,11 +14,6 @@ where it is and leaves ordinary answers. A note is machine-wide only if it passe
 ``retire`` says that notes are no longer current: old status notes and labelled notes, or the one that is named. It is a
 dry run unless ``--apply``; ``--undo RUN`` takes a run back, ``--list`` names the runs, and ``find --archived`` searches
 what is retired. No note is ever moved, changed or deleted.
-
-``map`` prints a short generated start map: how to ask, how many notes there are, and as many entries as fit in
-the workspace's byte budget. Where the workspace opted in (``generated_map = true``) ``map --write`` puts it in the place
-of ``MEMORY.md``, and ``add`` and ``retire`` keep it up to date while nobody edits it. The file it takes the place of is
-kept, and ``map --restore`` puts back the one that was kept by hand.
 """
 
 import argparse
@@ -44,7 +39,6 @@ from harness_core.memory import (
     record,
     retire,
     sharing,
-    startmap,
     stores,
     write,
 )
@@ -100,27 +94,12 @@ _HINTS: Final = {
         "A note's name is letters, digits, dots, hyphens and underscores, starts with a letter or digit, and is "
         "the file's name without .md."
     ),
-    "memory_replace_unsupported": (
-        "This filesystem cannot make two files change places in one step, so nothing is put in the place of MEMORY.md here."
-    ),
-    "memory_map_not_opted_in": (
-        "This workspace has not asked for a generated start map, so its MEMORY.md is left as it is. To opt in, "
-        "set generated_map = true under [memory] in .harness.toml. `harness memory map` alone prints the map."
-    ),
-    "memory_map_no_history": "No index kept by hand was ever replaced by a generated map here, so there is none to restore.",
-    "memory_map_not_generated": (
-        "The MEMORY.md there now is kept by hand, so it is newer than the one a map replaced. Nothing was changed."
-    ),
     "memory_cache_busy": (
         "Another process is reading the notes at this moment, and this command has to see all of them. Nothing was "
         "changed. Run it again in a few seconds."
     ),
-    "memory_map_changed": "MEMORY.md was saved by someone else in that moment. Theirs stands; run this again.",
-    "memory_map_unwritable": "MEMORY.md could not be read as an ordinary file of a sensible size, or not be written.",
-    "memory_map_over_budget": "Even the lines that say how to ask do not fit [memory] map_bytes. Nothing was written.",
     "memory_run_not_found": (
-        "No such run in the notes this caller gets. `harness memory retire --list` names them, with --all-projects those of "
-        "every project."
+        "No such run in the notes this caller gets. `harness memory retire --list` names them."
     ),
     "memory_record_lost": (
         "Notes were retired here, and both files that say which are gone or damaged. All notes count as current, and "
@@ -263,9 +242,8 @@ def _limits(workspace: Path) -> policy.MemoryPolicy:
         return policy.MemoryPolicy()
 
 
-def _reach(*, everywhere: bool = False, project: bool = True) -> Reach:
-    """The stores of this workspace, or with ``everywhere`` those of all projects, by whether the caller gets them.
-    Without ``project`` none is looked for: what is only about machine-wide notes does not depend on them."""
+def _reach(*, project: bool = True) -> Reach:
+    """The stores of this workspace, by whether the caller gets them. Without ``project`` none is looked for: what is only about machine-wide notes does not depend on them."""
     config = paths.resolve()
     workspace = radar.resolve_workspace(config=config)
     provider = stores.caller()
@@ -274,8 +252,6 @@ def _reach(*, everywhere: bool = False, project: bool = True) -> Reach:
     try:
         rules = policy.load(workspace)
         found = stores.project_stores(config, workspace)
-        if everywhere:
-            found = stores.all_project_stores(config, own=found)
     except HarnessError as exc:
         if exc.code.startswith("workspace_policy"):
             print(_CLOSED, file=sys.stderr)
@@ -323,7 +299,6 @@ class _Asked:
         )
         self.groups: list[list[Found]] = []
         self.answers: list[index.Answer] = []
-        self.kept: list[dict[str, Any]] = []
         self.busy = False
         self.missing: list[str] = []
         """What could not be looked at, in words."""
@@ -374,8 +349,6 @@ class _Asked:
                     "memory: the search cache was unreadable and was rebuilt from the notes",
                     file=sys.stderr,
                 )
-            if store.rules.generated_map and store.scope == "project" and not run:
-                self._kept_index(store, cache)
         self.unscreened += answer.withheld
         self.answers.append(answer)
         self.groups.append(
@@ -402,22 +375,6 @@ class _Asked:
         what is about to be shown is checked now, against the private list as it is now."""
         self.no_list = self._screen is None
         return not self.no_list and not sharing.hits(self._screen, rel, data)
-
-    def _kept_index(self, store: stores.Store, cache: index.Index) -> None:
-        """Whether the index this project kept by hand has what was asked for, when a generated map took its place."""
-        if self.archived or store.foreign:
-            return
-        found = cache.kept_index(self.question)
-        if found is None:
-            return
-        hit, words = found
-        self.kept.append(
-            {
-                "path": str(store.folder / hit.rel),
-                "until": startmap.day(Path(hit.rel).name),
-                "words": list(words),
-            }
-        )
 
     @property
     def complete(self) -> bool:
@@ -588,7 +545,7 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         )
     if asked.lost:
         remarks.append(_LOST)
-    nothing = not (results or asked.kept)
+    nothing = not results
     if nothing and asked.complete:
         remarks.append(
             "what was said about it, word for word, may be in the daily text: harness history find WORDS"
@@ -612,7 +569,6 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "provider": reach.provider,
             "project": project if args.scope != "machine" else None,
             "results": results,
-            "kept_index": asked.kept,
             "more": more,
             "complete": asked.complete,
             "retired_known": not asked.lost,
@@ -624,12 +580,6 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     advice = [_ARCHIVED if args.archived else _ADVICE] if out else []
     if not out:
         out = ["No note matched." if asked.complete else "No full answer."]
-    out += [
-        f"also in the index that was kept by hand until {was['until']}"
-        + (f" (words: {', '.join(was['words'])})" if was["words"] else "")
-        + f": {was['path']}"
-        for was in asked.kept
-    ]
     print("\n".join([*out, *remarks, *advice]))
     return code
 
@@ -781,13 +731,8 @@ def _policy_line(rules: dict[str, Any]) -> str:
 
 
 def _status(args: argparse.Namespace) -> int:
-    reach = _reach(everywhere=args.all_projects)
+    reach = _reach()
     config = reach.config
-    if reach.withheld and args.all_projects:
-        if reach.provider not in policy.KEEPERS:
-            reach.refuse("Nothing was read.")
-            return 3
-        reach.refuse("The others are looked at.")
     described = [_describe(config, store) for store in reach.given]
     machine = _describe(config, stores.machine_store(config, reach.rules))
     project: dict[str, Any] = {
@@ -860,25 +805,6 @@ def _body(source: str, limit: int) -> str:
         raise HarnessError("memory_body_not_utf8") from None
 
 
-def _copied(
-    found: Sequence[stores.Store], given: str, args: argparse.Namespace
-) -> write.Draft:
-    """A draft made from an existing project note, for recording it machine-wide. The note stays where it is."""
-    store, rel, file = _named(found, given)
-    if not file.whole:
-        raise HarnessError(
-            "memory_note_too_large", detail={"max": store.rules.max_note_bytes}
-        )
-    stem = Path(rel).stem
-    note = notes.parse(file.data.decode("utf-8", errors="replace"), stem=stem)
-    return write.Draft(
-        name=args.name or stem,
-        description=args.description or note.description,
-        type=args.type or note.type,
-        body=note.body,
-    )
-
-
 def _named(
     found: Sequence[stores.Store], given: str
 ) -> tuple[stores.Store, str, folders.File]:
@@ -901,36 +827,25 @@ def _named(
 
 def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     machine = args.scope == "machine"
-    if args.source and (not machine or args.body_file or args.replaces):
-        cli.error(
-            "--from records an existing note machine-wide: use it with --scope machine alone"
-        )
-    if not args.source and not (args.type and args.name and args.description):
-        cli.error("--type, --name and --description are required")
-    reach = _reach(project=not machine or bool(args.source))
+    reach = _reach(project=not machine)
     config = reach.config
     target = (
         stores.machine_store(config, reach.rules)
         if machine
         else stores.writing_store(reach.found, Path.cwd())
     )
-    if args.source and not reach.given or target in reach.refused:
-        only = dataclasses.replace(reach, found=[target])
-        (reach if args.source else only).refuse(
+    if target in reach.refused:
+        dataclasses.replace(reach, found=[target]).refuse(
             "Nothing was read or written. A note for every project can be recorded with --scope machine."
         )
         return 3
     with _hinted(config):
-        if args.source:
-            draft = _copied(reach.given, args.source, args)
-        else:
-            body = _body(args.body_file, target.rules.max_note_bytes)
-            draft = write.Draft(args.name, args.description, args.type, body)
+        body = _body(args.body_file, target.rules.max_note_bytes)
+        draft = write.Draft(args.name, args.description, args.type, body)
         if machine:
             config.ensure_state_dir(target.folder)
             target = stores.machine_store(config, reach.rules)
         written = write.add(config, target, draft, replaces=args.replaces)
-    _map_said(target, written.map)
     _half_said(written.half)
     old = written.replaced
     points = retire.pointing(target, [old.path.name]) if old else ()
@@ -946,8 +861,6 @@ def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
             "old_note_saved_meanwhile": bool(old and old.saved_since),
             "index_lines_to_the_old_note": list(points),
             "lines_left_out": list(written.left_out),
-            "map_written": bool(written.map and written.map.changed),
-            "map_failed": (written.map and written.map.failed) or None,
         }
         print(json.dumps(document, indent=1))
         return 0
@@ -1004,138 +917,6 @@ def _half_said(code: str) -> None:
         )
 
 
-def _map_said(store: stores.Store, written: startmap.Written | None) -> None:
-    if written is None:
-        return
-    path = store.folder / notes.INDEX_NAME
-    said: list[str] = []
-    if written.changed:
-        said.append(f"the start map was written again: {path}")
-        if written.kept and written.was == "edited":
-            said.append(
-                f"somebody had edited the map. That version is kept at {written.kept}. "
-                "What it says and no note does belongs into a note."
-            )
-    elif written.failed == "memory_map_by_hand":
-        said.append(
-            f"{path} is kept by hand and was left alone. `harness memory map --write` puts the start map in its place and "
-            "keeps it."
-        )
-    elif written.failed == "memory_map_edited":
-        said.append(
-            f"somebody edited the start map, so it was left alone and is not up to date: {path}. Put what no note says "
-            "into a note, then run `harness memory map --write`."
-        )
-    elif written.failed:
-        said.append(
-            f"the start map could not be brought up to date ({written.failed}): {path}. "
-            "What this command did stands. The next add or retire tries again, or run `harness memory map --write`."
-            + (
-                f" A version that somebody saved in that moment is at {written.kept}."
-                if written.kept
-                else ""
-            )
-        )
-    for line in said:
-        print(f"memory: {line}", file=sys.stderr)
-
-
-def _map(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
-    if args.write and args.restore:
-        cli.error("--write and --restore undo each other: give one")
-    reach = _reach()
-    config = reach.config
-    store = stores.writing_store(reach.found, Path.cwd())
-    if store in reach.refused:
-        dataclasses.replace(reach, found=[store]).refuse("Nothing was read or changed.")
-        return 3
-    with _hinted(config):
-        stores.usable(store)
-        if args.restore:
-            return _restore(config, store, args)
-        if args.write and not store.rules.generated_map:
-            raise HarnessError("memory_map_not_opted_in")
-        # The first reading of a large folder takes seconds. It is done before anybody has to wait for the lock.
-        retired = record.load(config, store).retired
-        with index.Index(config, store, retired=retired) as cache:
-            cache.look()
-            text, named = startmap.build(cache, store.rules)
-        if not args.write:
-            document = {
-                "path": str(store.folder / notes.INDEX_NAME),
-                "bytes": len(text.encode()),
-                "budget": store.rules.map_bytes,
-                "named": named,
-                "text": text,
-            }
-            print(
-                json.dumps(document, indent=1) if args.json else text,
-                end="\n" * args.json,
-            )
-            return 0
-        with record.writing(config, store) as writer:
-            written = startmap.write(config, writer)
-    _map_said(store, written)
-    path = store.folder / notes.INDEX_NAME
-    size, budget = path.stat().st_size, store.rules.map_bytes
-    kept = written.kept if written.was != "generated" else None
-    if args.json:
-        document = {
-            "path": str(path),
-            "bytes": size,
-            "budget": budget,
-            "named": written.named,
-            "written": written.changed,
-            "kept": str(kept) if kept else None,
-            "kept_is_edited_map": written.was == "edited",
-        }
-        print(json.dumps(document, indent=1))
-        return 0
-    out = [
-        f"{path}: {size:,} of {budget:,} bytes, {written.named} note(s) named"
-        + ("" if written.changed else "; it already said this, so nothing was written")
-    ]
-    if kept and written.was == "by_hand":
-        out.append(
-            f"the file that was there is kept at {kept} (`harness memory map --restore` puts it back)"
-        )
-    print("\n".join(out))
-    return 0
-
-
-def _restore(
-    config: paths.HarnessPaths, store: stores.Store, args: argparse.Namespace
-) -> int:
-    path = store.folder / notes.INDEX_NAME
-    with record.writing(config, store):
-        back = startmap.restore(store)
-    if args.json:
-        document = {
-            "restored": str(path),
-            "from": str(back.source),
-            "until": back.until,
-            "edited_map_kept": str(back.kept) if back.kept else None,
-        }
-        print(json.dumps(document, indent=1))
-        return 0
-    out = [
-        f"restored: {path} (from {back.source})",
-        f"It is the index as it was kept by hand until {back.until}. Notes recorded since are not in it: "
-        "`harness memory find` has them.",
-    ]
-    if back.kept:
-        out.append(
-            f"What stood there had been edited. That version is kept at {back.kept}"
-        )
-    if store.rules.generated_map:
-        out.append(
-            "note: this workspace keeps a generated map ([memory] generated_map = true). Set it to false, or "
-            "`harness memory map --write` puts the map there again."
-        )
-    print("\n".join(out))
-    return 0
-
-
 SHOWN: Final = 10
 """Notes named per store in a dry run. ``--json`` names them all."""
 
@@ -1166,7 +947,6 @@ def _retire_store(
             writer.needs_record()
             plan = planned(writer.record)
             retire.apply(writer, run, plan.chosen)
-            _map_said(store, startmap.follow(config, writer))
             _half_said(writer.half)
         done = True
     return {
@@ -1237,7 +1017,6 @@ def _retire_one(reach: Reach, args: argparse.Namespace) -> int:
             with record.writing(config, store) as writer:
                 writer.needs_record()
                 retire.apply(writer, run, [retire.one(store, str(path))])
-                _map_said(store, startmap.follow(config, writer))
                 _half_said(writer.half)
     points = retire.pointing(store, [rel])
     if args.json:
@@ -1321,7 +1100,6 @@ def _undo(reach: Reach, args: argparse.Namespace) -> int:
                 continue
             with record.writing(config, store) as writer:
                 done.append((store, retire.undo(writer, store, writer.record, run)))
-                _map_said(store, startmap.follow(config, writer))
                 _half_said(writer.half)
         if not done:
             if reach.withheld and not reach.given:
@@ -1425,13 +1203,9 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         cli.error("--list only lists: not with --apply")
     if asked and args.days is not None:
         cli.error(f"--days chooses what to retire: not with {asked[0]}")
-    if asked and args.all_projects and not args.list:
-        cli.error(f"--all-projects chooses what to retire or list: not with {asked[0]}")
     if args.days is not None and args.days < 1:
         cli.error("--days is 1 or more")
-    # A run over all projects is taken back in all of them, by whoever may.
-    keeper = stores.caller() in policy.KEEPERS
-    reach = _reach(everywhere=args.all_projects or bool(args.undo and keeper))
+    reach = _reach()
     config = reach.config
     if args.note:
         return _retire_one(reach, args)
@@ -1440,7 +1214,7 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     if args.start_anew:
         return _start_anew(reach, args)
     if reach.withheld:
-        none = not reach.given or (args.all_projects and not keeper)
+        none = not reach.given
         reach.refuse(
             "Nothing was read or changed." if none else "The others are looked at."
         )
@@ -1543,21 +1317,18 @@ def run(argv: Sequence[str]) -> int:
         help="look at every note file again before answering",
     )
     status = sub.add_parser("status", help="counts, limits and who may read")
-    status.add_argument(
-        "--all-projects",
-        action="store_true",
-        help="every project folder on this machine",
-    )
     add = sub.add_parser(
         "add", help="record a note in one call; nobody adds an index line for it"
     )
-    add.add_argument("--type", choices=notes.TYPES)
+    add.add_argument("--type", choices=notes.TYPES, required=True)
     add.add_argument(
         "--name",
+        required=True,
         help="a short name in small letters and hyphens; it is the file's name too",
     )
     add.add_argument(
         "--description",
+        required=True,
         help="one line: what a later reader needs to decide whether to open it",
     )
     add.add_argument(
@@ -1571,12 +1342,6 @@ def run(argv: Sequence[str]) -> int:
         default="",
         help="the note this one takes over from, by the path find printed or by its file name; it stays where it is "
         "and is no longer given as current",
-    )
-    add.add_argument(
-        "--from",
-        dest="source",
-        default="",
-        help="with --scope machine: record this existing project note machine-wide",
     )
     retired = sub.add_parser(
         "retire",
@@ -1602,11 +1367,6 @@ def run(argv: Sequence[str]) -> int:
         "(default: the workspace's [memory] retire_after_days)",
     )
     retired.add_argument(
-        "--all-projects",
-        action="store_true",
-        help="every project folder on this machine",
-    )
-    retired.add_argument(
         "--undo",
         default="",
         metavar="RUN",
@@ -1618,21 +1378,7 @@ def run(argv: Sequence[str]) -> int:
         action="store_true",
         help="for a person, after the list of retired notes was lost: count every note as current (with --apply)",
     )
-    mapped = sub.add_parser(
-        "map",
-        help="print the generated start map; --write puts it in place of MEMORY.md where the workspace opted in",
-    )
-    mapped.add_argument(
-        "--write",
-        action="store_true",
-        help="put it in the place of the notes folder's MEMORY.md. The file that was there is kept",
-    )
-    mapped.add_argument(
-        "--restore",
-        action="store_true",
-        help="put back the latest MEMORY.md kept by hand that a generated map took the place of",
-    )
-    for command in (find, status, add, retired, mapped):
+    for command in (find, status, add, retired):
         command.add_argument("--json", action="store_true")
     args = cli.parse_args(argv)
     try:
@@ -1642,8 +1388,6 @@ def run(argv: Sequence[str]) -> int:
                 return _add(args, add)
             if args.action == "retire":
                 return _retire(args, retired)
-            if args.action == "map":
-                return _map(args, mapped)
             return _find(args, find) if args.action == "find" else _status(args)
     except index.Busy as exc:
         print(render(exc), file=sys.stderr)

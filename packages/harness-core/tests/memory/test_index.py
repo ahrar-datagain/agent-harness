@@ -822,7 +822,6 @@ def test_retired_notes_are_asked_on_their_own(folder: Path, opened: Opened) -> N
     assert not only.hits and only.others and not only.absent
     assert not idx.search(index.Question(("quokka",))).others
     assert [row[0] for row in idx.census()] == ["new.md"]
-    assert idx.start(limit=9)[0] == {"project": 1}
     assert idx.summary()["retired"] == 1 and idx.summary()["types"] == {"project": 2}
     # Saved again, it says something else, and that is not what was retired.
     note(folder, "old", "the numbat plan, once more", kind="project")

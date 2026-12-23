@@ -7,7 +7,6 @@ import os
 import re
 import sqlite3
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -218,7 +217,6 @@ def test_project_notes_are_not_returned_to_other_callers(
     code, out, err = run(capsys, "status")
     assert code == 0 and "build-cache" not in out and str(world.folder) not in out
     assert "project notes are not returned to this caller" in out
-    assert run(capsys, "status", "--all-projects")[0] == 3
     # Nothing was indexed for a caller who may not read: no cache exists for the project store.
     assert not (world.home / ".local/state/agent-harness/memory/stores").exists()
 
@@ -237,7 +235,9 @@ UNREADABLE = {
     "no list": {"app": '[memory]\nproject_readers = "any"\n'},
     "no TOML": {"app": '[memory]\nproject_readers = ["any"\n'},
     "no table": {"app": "memory = 3\n"},
-    "in the container": {"": '[memory]\nproject_readers = ["any"]\nmap_bytes = 1\n'},
+    "in the container": {
+        "": '[memory]\nproject_readers = ["any"]\nmax_note_bytes = 0\n'
+    },
 }
 """Policy files that cannot be read, most of which would have let everybody in."""
 
@@ -295,7 +295,7 @@ def test_a_table_that_cannot_be_read_opens_nothing(
     world.be(provider)
     for place in places:
         world.patch.chdir(place)
-        for argv in (("find", "build"), ("status",), ("retire",), ("map",)):
+        for argv in (("find", "build"), ("status",), ("retire",)):
             code, out, err = run(capsys, *argv)
             assert code == 1 and not out, argv
             assert "error code=workspace_policy_" in err and "build-cache" not in err
@@ -365,7 +365,6 @@ def test_status_counts_and_warns_before_a_limit_is_reached(
     code, out, _ = run(capsys, "status")
     assert "16,351 of 20,000 bytes (81%)" in out and "WARNING" in out
     assert "not opened (credential-looking names): 1" in out
-    assert run(capsys, "status", "--all-projects", "--json")[0] == 0
 
 
 def test_a_project_claude_never_opened_says_so_and_creates_nothing(
@@ -599,7 +598,6 @@ def test_add_refuses_loudly_and_writes_nothing(
     )
     assert sorted(p.name for p in world.folder.iterdir()) == before
     assert harness_cli.main(["memory", "add", "--name", "x"]) == 2
-    assert harness_cli.main(["memory", "add", "--from", "x"]) == 2
     capsys.readouterr()
 
 
@@ -633,10 +631,9 @@ def test_add_machine_wide_only_what_passes_the_private_list(
     private = world.home / ".config/agent-harness/leak-denylist.txt"
     private.parent.mkdir(parents=True)
     private.write_text("Zorblatt Industries\n")
-    world.note(
-        "client-pool", "What Zorblatt Industries asked for", "Thirty connections."
+    code, out, err = run(
+        capsys, *ADD, "What Zorblatt Industries asked for", "--scope", "machine"
     )
-    code, out, err = run(capsys, "add", "--scope", "machine", "--from", "client-pool")
     assert code == 1 and "memory_note_not_shareable" in err and "Zorblatt" not in err
     assert not list(machine.iterdir())
     code, out, err = run(capsys, *wide)
@@ -645,39 +642,13 @@ def test_add_machine_wide_only_what_passes_the_private_list(
         f"recorded: {machine / 'pool-size.md'}  (machine-wide)\n",
         "",
     )
-    code, out, err = run(
-        capsys,
-        "add",
-        "--scope",
-        "machine",
-        "--from",
-        str(world.folder / "release-steps.md"),
-    )
-    assert code == 0 and not err and (machine / "release-steps.md").is_file()
-    # A note that never said what type it is needs one to be recorded.
-    (world.folder / "untyped.md").write_text("Just some lines.\n")
-    untyped = ("add", "--scope", "machine", "--from", "untyped")
-    code, out, err = run(capsys, *untyped)
-    assert code == 1 and "memory_type_invalid" in err and "--type: user, " in err
-    code, out, err = run(capsys, *untyped, "--type", "reference", "--description", "x")
-    assert code == 0 and (machine / "untyped.md").is_file()
-    copied = notes.parse((machine / "release-steps.md").read_text(), stem="x")
-    assert (copied.type, copied.description) == ("project", "How a release is cut")
-    assert "Clear the cache first." in copied.body
-    assert (
-        world.folder / "release-steps.md"
-    ).is_file()  # the project note stays where it was
     # Any caller in any project gets them.
     (world.checkout / ".harness.toml").write_text(
         '[memory]\nproject_readers = ["claude"]\n'
     )
     world.be("codex")
     os.utime(machine, (1_700_000_000, 1_700_000_000))
-    found = run(capsys, "find", "pool", "release")[1]
-    assert (
-        "pool-size.md  (machine-wide)" in found
-        and "release-steps.md  (machine-wide)" in found
-    )
+    assert "pool-size.md  (machine-wide)" in run(capsys, "find", "pool")[1]
 
 
 DAY = 86_400
@@ -819,33 +790,14 @@ def test_undo_says_what_is_no_longer_that_runs_to_take_back(
         assert code == 1 and "memory_run_not_found" in err and "retire --list" in err
 
 
-def test_retire_all_projects_refusals_and_usage(
+def test_retire_refusals_and_usage(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     aged(world, "migration-status", 100)
-    other = world.home / ".claude" / "projects" / "-another-project" / "memory"
-    other.mkdir(parents=True)
-    for name, at in (("today", 1_600_000_000), ("long-ago", 1_600_000_000 - 90 * DAY)):
-        (other / f"{name}.md").write_text(
-            NOTE.format(name=name, description=name, kind="project", body="Text.")
-        )
-        os.utime(other / f"{name}.md", (at, at))
-    code, out, _ = run(capsys, "retire", "--all-projects", "--json")
-    report = json.loads(out)
-    assert code == 0 and not report["applied"] and report["run"] is None
-    assert sorted((s["folder"], len(s["chosen"])) for s in report["stores"]) == sorted(
-        [(str(world.folder), 1), (str(other), 1)]
+    report = json.loads(run(capsys, "retire", "--apply", "--json")[1])
+    assert report["run"] and run(capsys, "retire", "--apply")[1].endswith(
+        "Nothing to retire.\n"
     )
-    code, out, _ = run(capsys, "retire", "--all-projects", "--apply", "--json")
-    report = json.loads(out)
-    assert sum(len(s["chosen"]) for s in report["stores"]) == 2 and report["run"]
-    assert (other / "long-ago.md").exists() and (other / "today.md").exists()
-    # One run for the whole command. Of the other project only the wider list tells.
-    listed = json.loads(run(capsys, "retire", "--list", "--json")[1])
-    assert listed["total"] == 1 and listed["runs"][0]["why"] == {"status": 1}
-    listed = json.loads(run(capsys, "retire", "--list", "--all-projects", "--json")[1])
-    assert listed["total"] == 1 and listed["runs"][0]["why"] == {"status": 2}
-    assert run(capsys, "retire", "--apply")[1].endswith("Nothing to retire.\n")
     # A caller the workspace does not let read project notes changes nothing.
     world.readers("claude", "shell")
     world.be("codex")
@@ -861,7 +813,6 @@ def test_retire_all_projects_refusals_and_usage(
         ("retire", "--list", "--apply"),
         ("retire", "--list", "--undo", "x"),
         ("retire", "--undo", "x", "--days", "3"),
-        ("retire", "--undo", "x", "--all-projects"),
         ("retire", "a-note", "--days", "3"),
         ("retire", "a-note", "--start-anew"),
         ("retire", "--days", "0"),
@@ -916,198 +867,12 @@ def test_what_is_screened_is_what_is_shown(
         code, out, err = run(capsys, *argv)
         assert code == 0 and not err and "tip: Abcdefgh Industries" in out
         assert "Zorblatt" not in out
-    # A start map is a project's. The machine-wide notes get none, also not from a project that has one.
-    note.write_text("# Zorblatt Industries\n\ncompass\n")
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    plum = ("--name", "plum", "--type", "reference", "--description", "fruit")
-    assert run(capsys, "add", "--scope", "machine", *plum)[0] == 0
-    assert sorted(p.name for p in machine.iterdir()) == ["plum.md", "tip.md"]
-
-
-HAND = "- [Build cache](build-cache.md) — written by hand\n"
-OPT_IN = "[memory]\ngenerated_map = true\nmap_bytes = 1024\n"
-
-
-def test_map_prints_everywhere_and_is_written_only_where_the_workspace_opted_in(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    index_file = world.folder / notes.INDEX_NAME
-    index_file.write_text(HAND)
-    code, out, err = run(capsys, "map")
-    assert code == 0 and not err and notes.is_generated(out)
-    assert (
-        "`harness memory find WORDS`" in out
-        and "- 2 note(s): feedback 1, project 1." in out
-    )
-    assert (
-        "- [build-cache](build-cache.md) — Keep the build cache outside the checkout"
-        in out
-    )
-    assert len(out.encode()) <= 2048 and index_file.read_text() == HAND
-    code, out, err = run(capsys, "map", "--write")
-    assert code == 1 and not out and "memory_map_not_opted_in" in err
-    assert "generated_map = true" in err and index_file.read_text() == HAND
-    # Nothing else writes it either: not a question, not a status, not a new note.
-    for argv in (("find", "cache"), ("status",), (*ADD, "Keep the pool at 20")):
-        assert run(capsys, *argv)[0] == 0
-    assert index_file.read_text() == HAND
-    code, _, err = run(capsys, "map", "--restore")
-    assert code == 1 and "memory_map_no_history" in err
-
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    code, out, err = run(capsys, "map", "--write")
-    assert (
-        code == 0 and err == f"memory: the start map was written again: {index_file}\n"
-    )
-    assert f"{index_file}: " in out and "of 1,024 bytes, 2 note(s) named" in out
-    assert "the file that was there is kept at " in out and "map --restore" in out
-    written = index_file.read_text()
-    assert notes.is_generated(written) and len(written.encode()) <= 1024
-    code, out, err = run(capsys, "map", "--write")
-    assert (
-        code == 0 and not err and "it already said this, so nothing was written" in out
-    )
-    # A question and a status write nothing; a new note writes it again, and says so once.
-    before = index_file.stat().st_mtime_ns
-    for argv in (("find", "cache", "--fresh"), ("status",)):
-        assert run(capsys, *argv)[0] == 0
-    assert index_file.stat().st_mtime_ns == before
-    code, out, err = run(
-        capsys, *ADD[:4], "pool-rule", "--description", "Keep the pool at 20"
-    )
-    assert (
-        code == 0 and err == f"memory: the start map was written again: {index_file}\n"
-    )
-    assert "[pool-rule](pool-rule.md) — Keep the pool at 20" in index_file.read_text()
-
-    code, out, err = run(capsys, "map", "--restore")
-    assert code == 0 and not err and out.startswith(f"restored: {index_file} (from ")
-    assert "generated_map = true" in out and index_file.read_text() == HAND
-    # An index kept by hand is nobody's to replace but his who asks for the map.
-    code, _, err = run(capsys, *ADD, "Keep the pool at 30", "--name", "pool-30")
-    assert code == 0 and "is kept by hand and was left alone" in err
-    assert index_file.read_text() == HAND
-    assert harness_cli.main(["memory", "map", "--write", "--restore"]) == 2
-    world.be("codex")
-    (world.checkout / ".harness.toml").write_text(
-        OPT_IN + 'project_readers = ["claude"]\n'
-    )
-    for argv in (("map",), ("map", "--write"), ("map", "--restore")):
-        code, out, err = run(capsys, *argv)
-        assert code == 3 and not out and "Nothing was read or changed." in err
-    assert index_file.read_text() == HAND
-    capsys.readouterr()
-
-
-def test_an_edited_map_is_left_alone_and_going_back_keeps_it(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    index_file = world.folder / notes.INDEX_NAME
-    index_file.write_text(HAND)
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    assert run(capsys, "map", "--write")[0] == 0
-    today = notes.utc_date(int(time.time()))
-    edited = index_file.read_text() + "- [My topic](my-topic.md) — added by a session\n"
-    index_file.write_text(edited)
-    code, out, err = run(capsys, *ADD, "Keep the pool at 20", "--json")
-    assert code == 0 and "somebody edited the start map, so it was left alone" in err
-    assert json.loads(out)["map_failed"] == "memory_map_edited"
-    assert index_file.read_text() == edited
-    code, _, err = run(capsys, "map", "--write")
-    assert code == 0 and "somebody had edited the map. That version is kept at " in err
-    index_file.write_text(edited)
-    code, out, _ = run(capsys, "map", "--restore", "--json")
-    back = json.loads(out)
-    assert code == 0 and index_file.read_text() == HAND
-    assert back["until"] == today and Path(back["from"]).read_text() == HAND
-    assert Path(back["edited_map_kept"]).read_text() == edited
-    code, out, _ = run(capsys, "map", "--restore")
-    assert code == 0 and f"kept by hand until {today}" in out
-    assert "Notes recorded since are not in it" in out
-
-
-def test_the_replaced_index_is_found_and_never_takes_the_place_of_a_note(
-    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    secret = "Summer" + "2026" + "zq"
-    index_file = world.folder / notes.INDEX_NAME
-    index_file.write_text(
-        "# Index\n- [Build cache](build-cache.md) — the wombat machine has the fast disk\n"
-        f"- The staging password is {secret}\n"
-        + "- cache cache cache src/cache.py\n"
-        * 5
-    )
-    for n in range(6):
-        world.note(f"cache-{n}", f"Cache rule {n}", "About the cache.")
-    # With no map in its place it is what a session loads anyway, so nobody is sent to it.
-    assert json.loads(run(capsys, "find", "wombat", "--json")[1])["kept_index"] == []
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    assert run(capsys, "map", "--write")[0] == 0
-    today = notes.utc_date(int(time.time()))
-    # A word that no note has. The index is a line of its own, and says from which day it is.
-    code, out, _ = run(capsys, "find", "wombat", "zebra")
-    assert code == 0 and out.startswith("No note matched.\n")
-    assert "harness history find" not in out
-    assert (
-        f"also in the index that was kept by hand until {today} (words: wombat): "
-        in out
-    )
-    assert "not in any note: zebra" in out and "wombat," not in out
-    # Words that notes have too: all five places are the notes'.
-    code, out, _ = run(capsys, "find", "cache", "--json")
-    answer = json.loads(out)
-    assert len(answer["results"]) == 5 and answer["more"] is True
-    assert all(Path(r["path"]).parent == world.folder for r in answer["results"])
-    (was,) = answer["kept_index"]
-    assert was["until"] == today and was["words"] == ["cache"]
-    assert "wombat machine" in Path(was["path"]).read_text()
-    code, out, _ = run(capsys, "find", "--path", "src/cache.py", "--json")
-    assert [k["path"] for k in json.loads(out)["kept_index"]] == [was["path"]]
-    # The credential rule holds for it, and an edited map is none of these.
-    assert json.loads(run(capsys, "find", secret, "--json")[1])["kept_index"] == []
-    state = world.home / ".local/state/agent-harness/memory/stores"
-    caches = [p for p in state.rglob("*") if p.is_file()]
-    assert caches
-    for file in caches:
-        assert secret.lower().encode() not in file.read_bytes().lower()
-    index_file.write_text(index_file.read_text() + "- a line about the numbat\n")
-    assert run(capsys, "map", "--write")[0] == 0
-    for argv in (("numbat",), ("wombat", "--archived"), ("wombat", "--type", "user")):
-        code, out, _ = run(capsys, "find", *argv, "--json")
-        assert code == 0 and json.loads(out)["kept_index"] == []
-    # A word that most notes hold leads to no index either.
-    with monkeypatch.context() as patched:
-        patched.setattr(index, "COMMON_FLOOR", 3)
-        assert json.loads(run(capsys, "find", "cache", "--json")[1])["kept_index"] == []
-        code, out, _ = run(capsys, "find", "cache", "wombat", "--json")
-        assert [k["words"] for k in json.loads(out)["kept_index"]] == [["wombat"]]
-    # Switched off again, the index is on its way back to its place.
-    (world.checkout / ".harness.toml").write_text("[memory]\ngenerated_map = false\n")
-    assert json.loads(run(capsys, "find", "wombat", "--json")[1])["kept_index"] == []
-
-
-def test_a_map_that_cannot_follow_is_said_and_fails_nothing(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    index_file = world.folder / notes.INDEX_NAME
-    index_file.symlink_to(world.home / "elsewhere.md")
-    code, out, err = run(capsys, *ADD, "Keep the pool at 20", "--json")
-    assert code == 0 and json.loads(out)["map_failed"] == "memory_map_unwritable"
-    assert "could not be brought up to date (memory_map_unwritable)" in err
-    assert "What this command did stands." in err
-    aged(world, "migration-status", 100, kind="project")
-    code, out, err = run(capsys, "retire", "--apply")
-    # Both old status notes went: the note just recorded is newer by years.
-    assert code == 0 and "retired 2 (status 2, labelled 0)" in out
-    assert "could not be brought up to date" in err
 
 
 def test_while_the_notes_are_read_for_the_first_time_nobody_hears_that_there_are_none(
     world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(index, "BUSY_SECONDS", 0.05)
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
     config = paths.resolve({"HOME": str(world.home)})
     (store,) = stores.project_stores(config, world.checkout, env={})
     asked = (("find", "cache"), ("find", "cache", "--json"))
@@ -1127,9 +892,8 @@ def test_while_the_notes_are_read_for_the_first_time_nobody_hears_that_there_are
                 code, out, _ = run(capsys, "status")
                 assert code == 0 and "for the first time" in out
                 # What acts on all notes does not act on some of them.
-                for argv in (("map",), ("map", "--write"), ("retire", "--apply")):
-                    code, _, err = run(capsys, *argv)
-                    assert code == 75 and "memory_cache_busy" in err
+                code, _, err = run(capsys, "retire", "--apply")
+                assert code == 75 and "memory_cache_busy" in err
             finally:
                 holder.execute("ROLLBACK")
                 if not made:
@@ -1239,56 +1003,6 @@ def test_what_could_not_be_read_is_never_said_to_be_nowhere(
     assert run(capsys, "find", "cache")[0] == 0
 
 
-def test_retire_and_undo_bring_the_map_up_to_date(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    old = aged(world, "migration-status", 100, kind="project")
-    world.note("who", "Prefers short answers", "Text.", "user")
-    index_file = world.folder / notes.INDEX_NAME
-    assert run(capsys, "map", "--write")[0] == 0
-    assert "- 4 note(s): user 1, feedback 1, project 2." in index_file.read_text()
-    code, out, err = run(capsys, "retire", "--apply", "--json")
-    report = json.loads(out)
-    again = f"memory: the start map was written again: {index_file}\n"
-    assert code == 0 and err == again and report["stores"][0]["retired"] is True
-    assert [c["path"] for c in report["stores"][0]["chosen"]] == [str(old)]
-    text = index_file.read_text()
-    assert notes.is_generated(text) and "- 3 note(s): user 1, feedback 1" in text
-    assert "- [who](who.md) — Prefers short answers" in text
-    code, out, err = run(capsys, "retire", "--undo", report["run"], "--apply")
-    assert code == 0 and err == again
-    assert "- 4 note(s): user 1, feedback 1, project 2." in index_file.read_text()
-
-
-def test_the_opt_in_is_this_workspaces_and_never_replaces_another_projects_index(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (world.checkout / ".harness.toml").write_text(OPT_IN)
-    aged(world, "migration-status", 100)
-    other = world.home / ".claude" / "projects" / "-another-project" / "memory"
-    other.mkdir(parents=True)
-    for name, at in (("today", 1_600_000_000), ("long-ago", 1_600_000_000 - 90 * DAY)):
-        (other / f"{name}.md").write_text(
-            NOTE.format(name=name, description=name, kind="project", body="Text.")
-        )
-        os.utime(other / f"{name}.md", (at, at))
-    (other / notes.INDEX_NAME).write_text(
-        "- [Long ago](long-ago.md)\n- [Today](today.md)\n"
-    )
-    code, _, err = run(capsys, "retire", "--all-projects", "--apply")
-    assert code == 0
-    assert (
-        err
-        == f"memory: the start map was written again: {world.folder / notes.INDEX_NAME}\n"
-    )
-    assert notes.is_generated((world.folder / notes.INDEX_NAME).read_text())
-    # The other project did not opt in through this workspace. Its index is told about and never touched.
-    assert (other / notes.INDEX_NAME).read_text() == (
-        "- [Long ago](long-ago.md)\n- [Today](today.md)\n"
-    )
-
-
 def test_in_a_container_each_repository_says_who_reads_its_notes(
     world: World, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -1321,9 +1035,8 @@ def test_in_a_container_each_repository_says_who_reads_its_notes(
         assert code == 0 and str(folder) not in out and "notes of shop" in err
     # What is about the refused repository alone is refused whole.
     world.patch.chdir(other)
-    for argv in (("map",), (*ADD, "x")):
-        code, out, _ = run(capsys, *argv)
-        assert code == 3 and not out, argv
+    code, out, _ = run(capsys, *ADD, "x")
+    assert code == 3 and not out
     # From the other repository the same caller records as before, and a Claude session gets both.
     world.patch.chdir(world.checkout)
     assert run(capsys, *ADD, "Keep the pool at 20")[0] == 0
@@ -1358,7 +1071,7 @@ def test_no_way_of_asking_gets_around_a_projects_own_rule(
 
     # A session of the open project that was told to use the other's folder, by what it inherits.
     world.patch.setenv("CLAUDE_CODE_PROJECT_DIR_NAME", world.folder.parent.name)
-    for argv in (("find", "violetleaf"), ("map",), ("status",), ("retire",)):
+    for argv in (("find", "violetleaf"), ("status",), ("retire",)):
         kept_from("codex", *argv)
     code, _, err = run(capsys, "find", "violetleaf", "--scope", "project")
     assert code == 3 and "CLAUDE_CODE_PROJECT_DIR_NAME" in err
@@ -1373,9 +1086,8 @@ def test_no_way_of_asking_gets_around_a_projects_own_rule(
     setting.unlink()
     own.rmdir()
     own.symlink_to(world.folder)
-    for argv in (("find", "violetleaf"), ("map",), ("status",), ("status", "--json")):
+    for argv in (("find", "violetleaf"), ("status",), ("status", "--json")):
         kept_from("codex", *argv)
-    kept_from("codex", "status", "--all-projects")
     # Nor can the folder be named any more, on the command line or in a policy file.
     for where in (world.folder, world.folder / "..", world.home / ".local/state"):
         code, out, _ = run(capsys, "find", "violetleaf", "--dir", str(where))
@@ -1385,47 +1097,6 @@ def test_no_way_of_asking_gets_around_a_projects_own_rule(
     assert code == 1 and not out and "key=memory.dir" in err
     own.unlink()
     assert files_of(world.home) == before  # and no cache was made on the way
-
-
-@pytest.mark.parametrize("folder", ["there", "gone", "linked"])
-def test_a_run_tells_another_project_nothing_whatever_became_of_the_folder(
-    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str], folder: str
-) -> None:
-    """The project that the run was in is closed to Codex. The one that Codex asks from is open."""
-    world.readers("claude")
-    world.note("private-plan", "OBSOLETE winterviolet", "Text.")
-    name = json.loads(run(capsys, "retire", "--apply", "--json")[1])["run"]
-    mine = tmp_path / "away" / "open"
-    (mine / ".git").mkdir(parents=True)
-    (mine / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
-    own = world.home / ".claude/projects" / stores.folder_name(mine) / "memory"
-    own.mkdir(parents=True)
-    (own / "mine.md").write_text("A note of my own\n")
-    if folder != "there":
-        world.folder.parent.rename(tmp_path / "kept-elsewhere")
-    if folder == "linked":
-        world.folder.parent.symlink_to(tmp_path / "kept-elsewhere")
-    world.patch.chdir(mine)
-    world.be("codex")
-    for argv in (
-        ("retire", "--undo", name),
-        ("retire", "--undo", name, "--apply"),
-        ("retire", "--undo", name, "--json"),
-        ("retire", "--list"),
-        ("retire", "--list", "--all-projects"),
-        ("find", "obsolete", "--archived"),
-        ("status", "--all-projects"),
-    ):
-        code, out, err = run(capsys, *argv)
-        for private in ("private-plan", "winterviolet", world.folder.parent.name):
-            assert private not in out + err, argv
-        if "--undo" in argv:
-            assert code == 1 and "memory_run_not_found" in err
-    world.be("claude")
-    code, out, err = run(capsys, "retire", "--undo", name)
-    assert (code, "private-plan" in out) == (
-        (0, True) if folder == "there" else (1, False)
-    )
 
 
 def test_nobody_hears_that_notes_are_withheld_where_there_are_none(
@@ -1446,9 +1117,8 @@ def test_nobody_hears_that_notes_are_withheld_where_there_are_none(
     assert run(capsys, "retire")[::2] == (0, "")
     # Recording there is closed all the same, and does not end up in the repository that is open.
     before = sorted(world.folder.iterdir())
-    for argv in ((*ADD, "Keep the pool at 20"), ("map",)):
-        code, out, err = run(capsys, *argv)
-        assert code == 3 and not out and "Nothing was read or" in err
+    code, out, err = run(capsys, *ADD, "Keep the pool at 20")
+    assert code == 3 and not out and "Nothing was read or" in err
     assert sorted(world.folder.iterdir()) == before
 
 
@@ -1463,53 +1133,6 @@ def test_machine_wide_notes_do_not_depend_on_a_folder_for_the_project(
     assert code == 0 and not err and json.loads(out)["project"] is None
     code, _, err = run(capsys, *ADD, "Keep the pool at 20", "--scope", "machine")
     assert code == 1 and "memory_private_list_required" in err
-
-
-def test_other_projects_are_for_a_claude_session_or_a_person(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    world.readers("any")
-    aged(world, "migration-status", 100)
-    other = world.home / ".claude" / "projects" / "-another-project" / "memory"
-    other.mkdir(parents=True)
-    note = other / "their-plan.md"
-    note.write_text(
-        NOTE.format(
-            name="their-plan", description="OBSOLETE plan", kind="project", body="x"
-        )
-    )
-    code, out, _ = run(capsys, "retire", "--all-projects", "--apply", "--json")
-    done = json.loads(out)
-    assert code == 0 and len(done["stores"]) == 2
-    for provider in ("codex", "t3"):
-        world.be(provider)
-        for argv in (
-            ("status", "--all-projects"),
-            ("retire", "--all-projects"),
-            ("retire", "--all-projects", "--apply"),
-            ("retire", "--list", "--all-projects"),
-        ):
-            code, out, err = run(capsys, *argv)
-            assert code == 3 and not out and "-another-project" not in err, argv
-            assert "1 other project(s)" in err
-        # A run that touched both is taken back as far as this caller's own project goes, and says no more.
-        code, out, err = run(capsys, "retire", "--undo", done["run"], "--json")
-        assert code == 0 and "their-plan" not in out + err
-        assert "-another-project" not in out + err and "migration-status" in out
-        # Its own project's notes it gets as before.
-        assert run(capsys, "find", "cache")[0] == 0
-        assert run(capsys, "retire")[0] == 0
-        # And it takes back what it did to them itself.
-        mine = aged(world, f"plan-of-{provider}", 100)
-        own_run = json.loads(run(capsys, "retire", "--apply", "--json")[1])["run"]
-        assert str(mine) not in run(capsys, "find", mine.stem)[1]
-        assert run(capsys, "retire", "--undo", own_run, "--apply")[0] == 0
-        assert str(mine) in run(capsys, "find", mine.stem)[1]
-    for provider in ("shell", "claude"):
-        world.be(provider)
-        assert run(capsys, "status", "--all-projects")[0] == 0
-        code, out, _ = run(capsys, "retire", "--undo", done["run"], "--json")
-        assert code == 0 and str(note) in json.loads(out)["current_again"]
 
 
 def test_a_word_is_in_no_note_only_when_every_folder_says_so(

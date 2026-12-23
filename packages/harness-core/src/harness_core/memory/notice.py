@@ -1,4 +1,4 @@
-"""What `harness brief`, a handoff, `harness gc` and `harness doctor` say about notes.
+"""What `harness brief`, a handoff and `harness doctor` say about notes.
 
 They speak only where a ``[memory]`` table is set: for the workspace, or for one of its repositories where the workspace
 has no policy file. Everywhere else each of them prints exactly what it printed before. Nothing here changes a note, an
@@ -6,8 +6,6 @@ index file or what a command exits with.
 """
 
 import os
-import sqlite3
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -15,12 +13,9 @@ from typing import Final
 from harness_core import paths, radar
 from harness_core.errors import HarnessError, render
 from harness_core.memory import (
-    index,
     notes,
     policy,
     record,
-    retire,
-    startmap,
     stores,
 )
 from harness_core.memory.policy import MemoryPolicy
@@ -80,50 +75,6 @@ def _given(
         if store.checkout in chosen
         and store.present
         and stores.may_read(store, provider)
-    ]
-
-
-@dataclass(frozen=True)
-class Tidy:
-    """What `harness gc` tells about one folder of notes. It is advice: `gc` changes none of it."""
-
-    folder: Path
-    retirable: int | None
-    """Notes that `harness memory retire` would retire now. ``None`` while another process reads them."""
-
-
-def tidy(config: paths.HarnessPaths, workspace: Path, provider: str) -> list[Tidy]:
-    """One look at each folder of notes and one statement, whatever the number of notes."""
-    found: list[Tidy] = []
-    for store in _given(config, workspace, provider):
-        known = record.load(config, store)
-        try:
-            with index.Index(config, store, retired=known.retired) as cache:
-                cache.look()
-                days = store.rules.retire_after_days
-                chosen = len(retire.plan(cache, days=days).chosen)
-        except index.Busy:
-            chosen = None
-        if chosen or chosen is None:
-            found.append(Tidy(store.folder, chosen))
-    return found
-
-
-def advice(config: paths.HarnessPaths, workspace: Path, provider: str) -> list[str]:
-    """`tidy` in words. What keeps it from looking is said too, and is no failure of `harness gc`."""
-    try:
-        return tidy_lines(tidy(config, workspace, provider))
-    except (OSError, sqlite3.Error, HarnessError) as exc:
-        return [f"  Notes: not looked at. {render(exc)}"]
-
-
-def tidy_lines(found: Sequence[Tidy]) -> list[str]:
-    return [
-        f"  Notes: being read by another process now: {item.folder}"
-        if item.retirable is None
-        else f"  Notes: {item.retirable} could be retired. They stay where they are. `harness memory retire` shows them: "
-        f"{item.folder}"
-        for item in found
     ]
 
 
@@ -188,33 +139,17 @@ def _problems(config: paths.HarnessPaths, store: stores.Store) -> list[tuple[str
 
 
 def _index_problem(store: stores.Store) -> tuple[str, str] | None:
-    """What is wrong with a store's index file, and the command that helps."""
+    """Whether a store's index file is near its limit, and what helps."""
     path = store.folder / notes.INDEX_NAME
-    write = "Run harness memory map --write."
-    kind, size, lines = startmap.standing(store)
-    if store.rules.generated_map:
-        return {
-            "generated": None,
-            "missing": (f"The start map is not written yet: {path}.", write),
-            "edited": (
-                f"Somebody edited the start map, so it is no longer kept up to date: {path}. "
-                "What no note says belongs into one.",
-                write,
-            ),
-            "by_hand": (
-                f"The index is still the one kept by hand: {path}.",
-                write
-                + " The index is kept, and harness memory map --restore returns it.",
-            ),
-            "unreadable": (
-                f"The index file is a link or too large, so no map is written: {path}.",
-                "Put an ordinary file there, or none.",
-            ),
-        }[kind]
+    try:
+        data = path.read_bytes() if not path.is_symlink() else b""
+    except OSError:
+        data = b""
+    size, lines = len(data), data.count(b"\n")
     share = max(size / notes.INDEX_BUDGET_BYTES, lines / notes.INDEX_BUDGET_LINES)
     if share < WARN_SHARE:
         return None
     return (
         f"The index kept by hand is at {share:.0%} of what a session loads: {path}.",
-        "Set generated_map = true under [memory], then run harness memory map --write.",
+        "Put what is still true into notes (harness memory add) and take its lines out of the index.",
     )

@@ -43,11 +43,6 @@ def found(workspace: Path) -> list[stores.Store]:
     return stores.project_stores(paths.resolve(), workspace)
 
 
-def everything(workspace: Path) -> dict[Path, stores.Store]:
-    own = found(workspace)
-    return {s.folder: s for s in stores.all_project_stores(paths.resolve(), own=own)}
-
-
 def test_folder_name_replaces_everything_but_letters_and_digits() -> None:
     assert (
         stores.folder_name(Path("/srv/My_App.v2/work tree"))
@@ -115,30 +110,6 @@ def test_each_repository_of_a_container_keeps_its_own_rules_unless_the_container
     # One policy file at the container holds for all of it, as everywhere in the harness.
     (container / ".harness.toml").write_text("[memory]\nretire_after_days = 90\n")
     assert rules() == [(policy.DEFAULT_PROJECT_READERS, 90)] * 3
-
-
-def test_another_projects_folder_keeps_that_projects_rules(
-    home: Path, tmp_path: Path
-) -> None:
-    """Found from the folder's name alone, whatever the project that asks allows."""
-    mine = repo(tmp_path / "work" / "app", "any")
-    closed, wide, silent = (
-        repo(tmp_path / "away" / "shop", "claude"),
-        repo(tmp_path / "away" / "my_site.v2", "codex", "claude"),
-        repo(tmp_path / "away" / "blog"),
-    )
-    folders = [claude_folder(home, p) for p in (mine, closed, wide, silent)]
-    gone = claude_folder(home, tmp_path / "away" / "deleted")
-    known = everything(mine)
-    assert set(known) == {*folders, gone}
-    assert [known[f].foreign for f in folders] == [False, True, True, True]
-    assert [stores.readers(known[f]) for f in folders] == [
-        ("any",),
-        ("claude",),
-        ("claude",),  # another project's notes are never for Codex
-        policy.KEEPERS,
-    ]
-    assert stores.readers(known[gone]) == policy.KEEPERS
 
 
 type Setting = Callable[[Path, Path, pytest.MonkeyPatch], None]
@@ -221,9 +192,6 @@ def test_claude_config_dir_is_followed_as_one_place(
     for named in (other, tmp_path / "door"):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(named))
         seen += found(checkout)
-        # From another project it is that checkout's folder too, not one that anybody may read.
-        elsewhere = repo(tmp_path / f"from-{named.name}", "any")
-        assert stores.readers(everything(elsewhere)[folder]) == ("claude",)
     assert [s.folder for s in seen] == [folder, folder] and seen[0].id == seen[1].id
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "claude-config")
     with pytest.raises(HarnessError) as caught:
@@ -257,17 +225,9 @@ def test_two_projects_with_one_folder_both_have_to_allow_a_reader(
     )
     folder = claude_folder(home, one)
     assert stores.folder_name(one) == stores.folder_name(two)
-    third = repo(tmp_path / "away", "any")
     for where in (one, two):
         (only,) = found(where)
         assert only.folder == folder and set(stores.readers(only)) == set(together)
-    seen = everything(third)[folder]
-    kept = (
-        policy.KEEPERS
-        if "any" in together
-        else [r for r in policy.KEEPERS if r in together]
-    )
-    assert set(stores.readers(seen)) == set(kept)
 
 
 def test_a_policy_that_cannot_be_read_closes_a_folder_for_whoever_shares_it(
