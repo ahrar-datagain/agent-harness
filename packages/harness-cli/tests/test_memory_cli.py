@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ import pytest
 
 import harness_cli
 from harness_core import files, paths
-from harness_core.memory import ask, folders, notes, policy, retire, stores
+from harness_core.memory import ask, folders, notes, notice, policy, retire, stores
 
 NOTE = """---
 name: {name}
@@ -1201,6 +1202,69 @@ def test_the_folder_that_leaves_a_doubt_is_named(
     assert added[0] == 3 and not added[1]
     for said in (*found[1:], added[2]):
         assert f"{other} cannot be read, or its .git" in said
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_what_to_do_is_said_and_no_name_that_looks_like_a_secret(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    around = world.checkout.parent
+    other = around / "password=hunter2999"
+    (other / ".git").mkdir(parents=True)
+    (around / ".harness.toml").write_text('[memory]\nproject_readers = ["any"]\n')
+    other.chmod(0)
+    try:
+        said = {
+            "find": run(capsys, "find", "cache"),
+            "status": run(capsys, "status"),
+            "add": run(capsys, *ADD, "x"),
+            "retire": run(capsys, "retire", "build-cache"),
+        }
+        health = notice.health(paths.resolve(), world.checkout, "shell")
+    finally:
+        other.chmod(0o700)
+    assert health is not None and not health.good
+    printed = {name: out + err for name, (_, out, err) in said.items()}
+    for text in (*printed.values(), health.message + health.next):
+        assert "hunter2999" not in text
+        assert f"{around}/[not shown: it matches a credential pattern] cannot" in text
+        assert "open, repair or remove that folder, and the notes are there" in text
+
+
+@pytest.mark.parametrize("folders", [2, 800])
+def test_a_command_lists_each_folder_once(
+    world: World, capsys: pytest.CaptureFixture[str], folders: int
+) -> None:
+    """However many there are. The rules of three stores are looked up, and whose they are."""
+    around = world.checkout.parent
+    (around / "lib" / ".git").mkdir(parents=True)
+    for number in range(folders):
+        (around / f"dir-{number}").mkdir()
+    world.patch.chdir(around)
+    listed: list[Path] = []
+
+    def counted(real: Callable[..., Any]) -> Callable[..., Any]:
+        def ask(where: Any = ".") -> Any:
+            if not isinstance(where, int):
+                listed.append(Path(where))
+            return real(where)
+
+        return ask
+
+    for name in ("scandir", "listdir"):
+        world.patch.setattr(os, name, counted(getattr(os, name)))
+    config = paths.resolve()
+    for command in (
+        lambda: run(capsys, "find", "cache"),
+        lambda: run(capsys, "status"),
+        lambda: notice.hint(config, around),
+        lambda: notice.health(config, around, "shell"),
+        lambda: stores.project_stores(config, around),
+    ):
+        listed.clear()
+        assert command()
+        times = Counter(one for one in listed if one.is_relative_to(around))
+        assert times[around] == 1 and set(times.values()) == {1}
 
 
 def test_a_note_that_was_not_searched_whole_is_said(

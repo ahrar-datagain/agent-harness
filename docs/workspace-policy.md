@@ -41,9 +41,15 @@ Until then:
   `radar`, `stats`, `gc`, `work status`, `work context`, `ui routes`,
   `ui specs` and `verify --unmapped`. No hook ever stops.
 
-Repositories are read for this only where the file of the folder around is
-there and does not hold. A closed folder of another user counts as no
-repository.
+For a repository, others are read for this only where the file of the folder
+around is there and does not hold. A folder in no repository can lie in a task
+folder, which has the rules that its worktrees lead to. So the lookup asks the
+repositories in that folder and in each one above it, up to the one with the
+rules. It is in doubt if one of them cannot answer. One repository that can
+is enough for the folder that has the rules itself. A closed folder of another
+user counts as no repository.
+
+A name in the path that looks like a secret is not printed.
 
 For whoever adds a command: `workspace_policy.location` and every function
 that reads a table refuse in doubt. Code that decides nothing and writes

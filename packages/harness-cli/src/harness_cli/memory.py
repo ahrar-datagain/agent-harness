@@ -954,8 +954,8 @@ def run(argv: Sequence[str]) -> int:
     for command in (find, status, add, retired):
         command.add_argument("--json", action="store_true")
     args = cli.parse_args(argv)
-    # One reading of each policy file, however many repositories the workspace has.
-    with workspace_policy.command_scope(report_warnings=False):
+    # One reading of each policy file and one listing of each folder, however many repositories the workspace has.
+    with workspace_policy.command_scope(report_warnings=False), radar.one_look():
         if args.action == "find":
             return _find(args, find)
         if args.action == "add":

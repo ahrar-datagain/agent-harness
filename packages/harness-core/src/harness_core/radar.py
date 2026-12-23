@@ -18,9 +18,10 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -461,21 +462,84 @@ def resolve_workspace(
     return base
 
 
-def _child_git_repos(root: Path) -> list[Path]:
-    repos: list[Path] = []
+_LOOK: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("look", default=None)
+
+
+@contextmanager
+def one_look() -> Generator[None]:
+    """In here a folder is listed once, whoever asks for it. Only for what asks: a folder that comes or goes in between is
+    not seen."""
+    token = _LOOK.set({}) if _LOOK.get() is None else None
     try:
-        entries = sorted(root.iterdir(), key=lambda p: p.name)
-    except OSError:
-        return repos
-    for entry in entries:
-        if entry.name.startswith(".") or entry.name in _SKIP_DIRS:
-            continue
+        yield
+    finally:
+        if token:
+            _LOOK.reset(token)
+
+
+def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
+    seen = _LOOK.get()
+    if seen is None:
+        return ask()
+    if (what, where) not in seen:
         try:
-            if entry.is_dir() and not entry.is_symlink() and (entry / ".git").exists():
-                repos.append(entry)
-        except OSError:
-            continue
-    return repos
+            seen[what, where] = ask(), None
+        except OSError as exc:
+            seen[what, where] = None, exc
+    answer, error = seen[what, where]
+    if error:
+        raise error.with_traceback(None)
+    return answer
+
+
+def folders_in(where: Path) -> list[os.DirEntry[str]]:
+    """The folders in a folder by name, without links. One that nobody can say it of counts as a folder."""
+
+    def ask() -> list[os.DirEntry[str]]:
+        with os.scandir(where) as inside:
+            return sorted(filter(_is_folder, inside), key=lambda entry: entry.name)
+
+    return _once("folders", where, ask)
+
+
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return True
+
+
+def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
+    """The folders in a folder that have a ``.git``, whatever it is, and those of which nobody can say it, with the error."""
+
+    def ask() -> list[tuple[os.DirEntry[str], OSError | None]]:
+        found: list[tuple[os.DirEntry[str], OSError | None]] = []
+        for entry in folders_in(where):
+            if not entry.name.startswith("."):
+                try:
+                    os.lstat(f"{entry.path}/.git")
+                    found.append((entry, None))
+                except FileNotFoundError, NotADirectoryError:
+                    continue
+                except OSError as exc:
+                    found.append((entry, OSError(exc.errno, exc.strerror, entry.path)))
+        return found
+
+    return _once("repositories", where, ask)
+
+
+def _child_git_repos(root: Path) -> list[Path]:
+    try:
+        found = git_children(root)
+    except OSError:
+        return []
+    return [
+        Path(entry)
+        for entry, error in found
+        if not error
+        and entry.name not in _SKIP_DIRS
+        and os.path.exists(f"{entry.path}/.git")
+    ]
 
 
 def discover_repos(workspace: Path) -> list[Path]:

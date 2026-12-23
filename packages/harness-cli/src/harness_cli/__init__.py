@@ -158,7 +158,7 @@ def _dispatch(argv: Sequence[str]) -> int:
             try:
                 result = handler(argv[1:])
             except workspace_policy.InDoubt as exc:
-                told = {"ok": False, "code": exc.code, "folder": str(exc.folder)}
+                told = {"ok": False, "code": exc.code, "folder": exc.name}
                 print(
                     json.dumps({**told, "message": exc.said})
                     if "--json" in argv

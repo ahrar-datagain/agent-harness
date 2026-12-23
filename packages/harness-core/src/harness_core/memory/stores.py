@@ -33,7 +33,6 @@ from typing import Final, cast
 
 from harness_core import actor, files, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
-from harness_core.memory import notes
 from harness_core.memory import policy as policies
 from harness_core.memory.policy import MemoryPolicy
 
@@ -45,7 +44,10 @@ UNCLEAR: Final = {
     "not_folder": "there is something else in place of the folder",
     "closed": "this user has no right to open the folder",
     "moved": "a setting of Claude Code keeps this project's notes in another folder (autoMemoryDirectory)",
-    "unknown": "{} cannot be read, or its .git does not lead to a checkout that is there, so somebody else's rules may hold",
+    "unknown": "{} cannot be read, or its .git does not lead to a checkout that is there, so somebody else's rules may hold: "
+    "open, repair or remove that folder, and the notes are there again",
+    "another": "{} is another project with the same notes folder, and nobody can say which rules it has: harness memory status "
+    "there names the folder to open, repair or remove",
     "renamed": "this session's notes have a folder name of its own choice (CLAUDE_CODE_PROJECT_DIR_NAME)",
 }
 """Why nobody can say whose notes a folder holds, or read them. Each of these is refused for every caller."""
@@ -73,15 +75,18 @@ class Store:
     unclear: str = ""
     """A key of `UNCLEAR`: nobody gets these notes."""
     doubt: Path | None = None
-    """The folder that somebody has to look at, when that is why."""
+    """The folder that somebody has to look at, when that is why. Of another project it is what the name of the notes folder
+    gives away: neither what is in it, nor where its main checkout is."""
     base: Path | None = None
     """No name on the way from here down to ``folder`` may be a link. Without it only ``folder`` itself may not."""
 
     @property
     def why(self) -> str:
         """Why nobody gets these notes. Empty where it is known whose they are."""
-        at = notes.plain(str(self.doubt))
-        return UNCLEAR[self.unclear].format(at) if self.unclear else ""
+        if not self.unclear:
+            return ""
+        at = workspace_policy.shown(self.doubt) if self.doubt else ""
+        return UNCLEAR[self.unclear].format(at)
 
 
 def _dashed(text: str) -> str:
@@ -116,8 +121,7 @@ class _Owners:
     def _folders(self, where: Path) -> list[tuple[str, str]]:
         if where not in self._inside:
             try:
-                with os.scandir(where) as listing:
-                    names = [e.name for e in listing if e.is_dir(follow_symlinks=False)]
+                names = [entry.name for entry in radar.folders_in(where)]
             except FileNotFoundError, NotADirectoryError:
                 names = []
             except OSError:
@@ -126,9 +130,9 @@ class _Owners:
             self._inside[where] = [(name, "-" + _dashed(name)) for name in names]
         return self._inside[where]
 
-    def of(self, name: str) -> tuple[list[Path], Path | None]:
-        """Every checkout, or folder outside git, that Claude Code calls by this name, a linked worktree as its main
-        checkout, and the folder that leaves it in doubt whether these are all."""
+    def of(self, name: str) -> tuple[list[tuple[Path, Path]], Path | None]:
+        """Every folder that Claude Code calls by this name, with the checkout whose notes and rules hold for it, for a
+        linked worktree its main checkout, and the folder that leaves it in doubt whether these are all."""
         found: list[Path] = []
         closed: list[Path] = []
         pending = [(Path("/"), name)]
@@ -141,8 +145,8 @@ class _Owners:
                     pending.append((where / entry, rest[len(part) :]))
             if where in self._closed:
                 closed.append(where)
-        mains = _mains(found)
-        return sorted(mains), next(filter(None, (*closed, *mains.values())), None)
+        named = [(radar.canonical_workspace(one), one) for one in found]
+        return sorted(named), closed[0] if closed else None
 
 
 def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:
@@ -185,14 +189,22 @@ def _place(
             if not unclear:
                 raise
     # This checkout's rules first. Those of another project with the same folder can only take readers away.
-    others, doubtful = owners.of(name)
-    known = [checkout] if checkout else []
-    known += [path for path in others if path != checkout]
+    named, closed = owners.of(name)
+    mains = [main for main, _ in named]
+    known = list(dict.fromkeys([checkout, *mains] if checkout else mains))
     rules = [_rules(path, own=path == checkout) for path in known] or [MemoryPolicy()]
-    doubts = (doubt, doubtful, *map(workspace_policy.doubt, known))
-    doubt = next(filter(None, doubts), None)
-    if doubt:
-        unclear = unclear or "unknown"
+    doubt = doubt or closed or (checkout and workspace_policy.doubt(checkout))
+    kind = "unknown"
+    for main, at in named:
+        if not doubt and (
+            found := workspace_policy.whose_doubt(at) or workspace_policy.doubt(main)
+        ):
+            given_away = main == checkout or found in (at, *at.parents)
+            doubt, kind = (found, "unknown") if given_away else (at, "another")
+    if unclear:
+        doubt = None
+    elif doubt:
+        unclear = kind
     readers = rules[0].project_readers
     for more in rules[1:]:
         readers = _both(readers, more.project_readers)
@@ -232,6 +244,7 @@ def _moved(checkout: Path, claude: Path) -> bool:
     return False
 
 
+@radar.one_look()
 def project_stores(
     config: paths.HarnessPaths,
     workspace: Path,

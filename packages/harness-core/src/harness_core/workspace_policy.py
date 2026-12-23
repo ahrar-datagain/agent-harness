@@ -63,13 +63,24 @@ class Location:
     doubt: Path | None = None
 
 
+def shown(folder: Path) -> str:
+    """How a sentence names a folder: without a name in it that looks like a secret."""
+    from harness_core.memory import sharing
+
+    text = sharing.line(str(folder))
+    if text == sharing.NOT_PRINTED:
+        text = sharing.line(str(Path(*map(sharing.line, folder.parts))))
+    return text
+
+
 class InDoubt(HarnessError):
     """Nobody can say which rules hold here. ``said`` names the folder: it is printed, never recorded."""
 
     def __init__(self, folder: Path) -> None:
-        super().__init__("workspace_policy_unreadable", paths=[folder])
+        self.name = shown(folder)
+        known = [folder] if self.name == str(folder) else []
+        super().__init__("workspace_policy_unreadable", paths=known)
         self.folder = folder
-        self.name = "".join(c if c.isprintable() else "?" for c in str(folder))
         self.said = (
             f"{self.name} cannot be read, or its .git does not lead to a checkout that is there, so nobody knows which "
             f"{_FILENAME} holds here. Open, repair or remove that folder, then run the command again."
@@ -182,7 +193,7 @@ def _present(candidate: Path) -> bool:
     return present
 
 
-def is_own(entry: os.DirEntry[str]) -> bool:
+def is_own(entry: os.DirEntry[str] | Path) -> bool:
     """Whether a folder belongs to this user."""
     return entry.stat(follow_symlinks=False).st_uid == os.geteuid()
 
@@ -208,6 +219,8 @@ def _leads_on(repo: Path) -> None:
     from harness_core import radar
 
     main = radar.repo_owner(repo)
+    if main is None and not _is_there(repo, ".git"):
+        return  # It was removed meanwhile.
     if main is None or not (main == repo or (main / ".git").is_dir()):
         raise FileNotFoundError(errno.ENOENT, "no checkout", str(repo))
 
@@ -215,15 +228,45 @@ def _leads_on(repo: Path) -> None:
 def _all_lead_on(folder: Path) -> None:
     """So does that of every repository in a plain folder. One that belongs to another user and is closed to this one is no
     checkout of this one, such as the files of a database."""
-    with os.scandir(folder) as inside:
-        for entry in inside:
-            if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
-                try:
-                    if _is_there(Path(entry), ".git"):
-                        _leads_on(Path(entry))
-                except PermissionError:
-                    if is_own(entry):
-                        raise
+    for repo, closed in _repositories(folder):
+        if closed:
+            raise closed
+        _leads_on(repo)
+
+
+def _repositories(folder: Path) -> list[tuple[Path, OSError | None]]:
+    from harness_core import radar
+
+    return [
+        (Path(entry), error)
+        for entry, error in radar.git_children(folder)
+        if not isinstance(error, PermissionError) or is_own(entry)
+    ]
+
+
+def _says(folder: Path, owner: Path) -> tuple[bool, Path | None]:
+    """What the repositories in a plain folder say to `_roots`, which asks whether it is a task folder: whether one of them
+    shows that ``owner`` is whose folder this is, and which of them does not answer."""
+    from harness_core import radar
+
+    silent: list[Path] = []
+    shows = False
+    try:
+        inside = _repositories(folder)
+    except PermissionError:
+        if is_own(folder):
+            raise
+        inside = []
+    for repo, closed in inside:
+        main = None if closed else radar.repo_owner(repo)
+        # In a task folder a worktree has the name of its main checkout. Any other one says that it is something else.
+        linked = main is not None and main != repo and main.name == repo.name
+        if main is None or linked and not (main / ".git").is_dir():
+            if closed or _is_there(repo, ".git"):  # It can be removed meanwhile.
+                silent.append(repo)
+        else:
+            shows = shows or owner == (main.parent if linked else folder)
+    return shows, silent[0] if silent else None
 
 
 def _unanswered(question: Callable[[], None], folder: Path) -> Path | None:
@@ -253,32 +296,36 @@ def _outermost(folder: Path) -> bool:
     return folder in (Path.home(), Path("/tmp")) or folder.parent == folder
 
 
-def _rules_doubt(start: Path, owners: tuple[Path, ...]) -> Path | None:
+def _rules_doubt(
+    start: Path, owners: tuple[Path, ...], asked: list[Path]
+) -> Path | None:
     """What leaves it in doubt that these are the owners. The file of the folder around holds for every repository in it, and
-    only its repositories show that it is such a folder. So they are read where that file is there and does not hold, and
-    nowhere else."""
+    only its repositories show that it is such a folder. So for a repository they are read where that file is there and does
+    not hold, and nowhere else. For a plain folder `_roots` has ``asked`` them, up to the folder where it stopped. One that
+    is no task folder needs an answer from each of its repositories, unless one shows that this is where the rules are."""
+
+    def has_file(folder: Path) -> bool:
+        return any(_is_there(folder, name) for name in (_FILENAME, *_LEGACY.values()))
 
     def question() -> None:
-        around: list[Path] = []
-        repo = _repository(start)
-        if repo:
+        if repo := _repository(start):
             _leads_on(repo)
-            if len(owners) == 1:
-                around = [owners[0].parent]
-        elif owners[0] in (start, *start.parents):
-            for folder in start.parents:
-                if folder == owners[0] or _outermost(folder):
-                    break
-                around.append(folder)
-        for folder in around:
-            if any(_is_there(folder, name) for name in (_FILENAME, *_LEGACY.values())):
-                _all_lead_on(folder)
+            if len(owners) == 1 and has_file(owners[0].parent):
+                _all_lead_on(owners[0].parent)
+        known = False
+        for folder in asked:
+            shows, silent = _says(folder, owners[0])
+            known = known or shows
+            if silent and not shows and (not known or has_file(folder)):
+                raise FileNotFoundError(errno.ENOENT, "no checkout", str(silent))
 
     return _unanswered(question, start)
 
 
-def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
-    """Return policy owners separately from mirrors that are diagnostic only."""
+def _roots(
+    start: Path,
+) -> tuple[tuple[Path, ...], tuple[Path, ...], list[Path]]:
+    """Return policy owners separately from mirrors that are diagnostic only, and the plain folders that were asked for them."""
     from harness_core import radar
 
     if start.is_file():
@@ -288,12 +335,14 @@ def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
         canonical = radar.canonical_workspace(repo)
         owner = radar.resolve_workspace(canonical)
         mirrors = (repo,) if repo != canonical else ()
-        return tuple(dict.fromkeys((owner, canonical))), mirrors
+        return tuple(dict.fromkeys((owner, canonical))), mirrors, []
     # A plain subdirectory may belong to a linked task folder. Its mirror
     # never becomes authoritative, even if the owner has no policy at all.
+    asked: list[Path] = []
     for folder in (start, *start.parents):
         if _outermost(folder):
             break
+        asked.append(folder)
         canonical = radar.canonical_workspace(folder)
         if canonical != folder:
             if any(
@@ -303,14 +352,14 @@ def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
                 raise HarnessError(
                     "workspace_policy_ambiguous", detail={"file": _FILENAME}
                 )
-            return (canonical,), tuple(dict.fromkeys((folder, start)))
+            return (canonical,), tuple(dict.fromkeys((folder, start))), asked
         if (
             folder != start
             and _present(folder / _FILENAME)
             and ((folder / "t3.json").is_file() or radar.discover_repos(folder))
         ):
-            return (folder,), (start,)
-    return (start,), ()
+            return (folder,), (start,), asked
+    return (start,), (), asked
 
 
 def shadow_warning(shadowed: tuple[Path, ...]) -> str:
@@ -345,11 +394,15 @@ def shadowed_members(workspace: Path, members: list[Path]) -> tuple[Path, ...]:
 
 
 def _located(workspace: Path) -> Location:
+    from harness_core import radar
+
     start = workspace.resolve()
     scope = _invocation.get()
     if scope is not None and start in scope.locations:
         return scope.locations[start]
-    roots, mirrors = _roots(start)
+    with radar.one_look():
+        roots, mirrors, asked = _roots(start)
+        in_doubt = _rules_doubt(start, roots, asked)
     files = tuple(root / _FILENAME for root in roots if _present(root / _FILENAME))
     path = files[0] if files else None
     # The first TOML file owns the entire policy. Never fill missing tables
@@ -361,7 +414,7 @@ def _located(workspace: Path) -> Location:
         path,
         shadowed,
         roots,
-        _rules_doubt(start, roots),
+        in_doubt,
     )
     if scope is not None:
         scope.locations[start] = result

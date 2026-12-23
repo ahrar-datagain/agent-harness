@@ -209,6 +209,34 @@ def test_a_command_that_decides_is_refused(
     assert recorded() == before
 
 
+@pytest.mark.parametrize("command", ["verify src/a.py", "candidate status", "gc --fix"])
+def test_a_name_that_looks_like_a_secret_is_not_printed(
+    product: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    """The refusal, and what is only warned about or shown. The folder it lies in is named, so that somebody can find it."""
+    secret = product / "password=hunter2999"
+    (product / "frontend").rename(secret)
+    monkeypatch.chdir(product / "backend")
+    secret.chmod(0)
+    try:
+        said = [
+            *run(capsys, *command.split())[1:],
+            *run(capsys, *command.split(), "--json")[1:],
+            *run(capsys, "doctor", "--workspace", ".")[1:],
+            *run(capsys, "work", "status", "--local-only")[1:],
+            str(workspace_policy.InDoubt(Path.home() / secret.name)),
+        ]
+    finally:
+        secret.chmod(0o700)
+    assert "hunter2999" not in "".join(said)
+    assert (
+        f"{product}/[not shown: it matches a credential pattern] cannot be" in said[0]
+    )
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -355,6 +383,96 @@ def test_a_plain_folder_and_an_older_file_are_no_exception(
     finally:
         for repo in repos:
             repo.chmod(0o700)
+
+
+def _closed_folder(tree: Path) -> None:
+    tree.chmod(0)
+
+
+def _empty_git(tree: Path) -> None:
+    (tree / ".git").write_text("")
+
+
+def _main_gone(tree: Path) -> None:
+    main = Path((tree / ".git").read_text().split(": ")[1]).parents[2]
+    main.parent.rename(main.parent.with_name("moved"))
+
+
+@pytest.fixture
+def task(product: Path) -> Iterator[Path]:
+    """A task folder: a linked worktree, and folders that are in no repository."""
+    task = product.parents[1] / "tasks" / "one"
+    (task / "docs" / "deep").mkdir(parents=True)
+    tree = task / "backend"
+    git(product / "backend", "worktree", "add", "-q", str(tree), "-b", "topic")
+    yield task
+    tree.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    "broken, clone",
+    [
+        (_closed_folder, False),
+        (_closed_folder, True),
+        (_empty_git, False),
+        (_empty_git, True),
+        (_main_gone, False),
+    ],
+)
+def test_a_folder_beside_a_worktree_that_leads_nowhere(
+    task: Path, broken: Callable[[Path], None], clone: bool
+) -> None:
+    """`docs` has the rules of `product`, and only the worktree beside it says so."""
+    asked = [task / "docs", task / "docs" / "deep"]
+    for folder in (task, *asked):
+        assert workspace_policy.load_section(folder, "work") == {"project": "RIGHT"}
+    if clone:
+        (task / "tool" / ".git").mkdir(parents=True)
+    broken(task / "backend")
+    for folder in asked if clone else (task, *asked):
+        assert workspace_policy.doubt(folder) == task / "backend"
+        with pytest.raises(workspace_policy.InDoubt):
+            workspace_policy.load_section(folder, "work")
+
+
+def test_one_repository_of_its_own_shows_what_a_folder_is(product: Path) -> None:
+    """The folder that the lookup ends at, with a file of its own or without one, whatever else is in it or around it."""
+    around = product.parent
+    (product / "docs").mkdir()
+    (product / "data").mkdir(mode=0)
+    (around / "data").mkdir(mode=0)
+    try:
+        for asked in (product, product / "docs", product / "backend"):
+            assert workspace_policy.doubt(asked) is None
+        # A file around it would hold for it, if that is a folder of repositories.
+        (around / ".harness.toml").write_text(RIGHT)
+        assert workspace_policy.doubt(product) == around / "data"
+        (around / ".harness.toml").unlink()
+        # Without one that leads on, nobody knows what it is, although the file is there.
+        for name in ("backend", "frontend"):
+            (product / name / ".git").rename(product / name / "was")
+            (product / name / ".git").write_text("")
+        for asked in (product, product / "docs"):
+            assert workspace_policy.doubt(asked) == product / "backend"
+        for name in ("backend", "frontend"):
+            (product / name / ".git").unlink()
+            (product / name / "was").rename(product / name / ".git")
+        (product / ".harness.toml").unlink()
+        assert workspace_policy.doubt(product) is None
+        # `docs` says nothing for itself. Each folder above it was asked.
+        assert workspace_policy.doubt(product / "docs") == product / "data"
+    finally:
+        (product / "data").chmod(0o700)
+        (around / "data").chmod(0o700)
+
+
+def test_a_worktree_of_something_else_that_is_gone_is_no_doubt(product: Path) -> None:
+    """It was read, and it says that this is no task folder: there a worktree has the name of its main checkout."""
+    old = product.parent / "old"
+    old.mkdir()
+    (old / ".git").write_text("gitdir: /nonexistent/backend/.git/worktrees/old\n")
+    (product.parent / "docs").mkdir()
+    assert workspace_policy.doubt(product.parent / "docs") is None
 
 
 def test_a_file_that_never_holds_leaves_no_doubt(tmp_path: Path) -> None:
@@ -670,6 +788,30 @@ def test_repositories_are_read_only_where_the_file_around_does_not_hold(
     others = {repo for repo in asked if repo != main}
     assert len(others) == (count - 1 if around == "worktrees" else 0)
     assert len(asked) == (1 + count if around == "worktrees" else 1)
+
+
+@pytest.mark.parametrize("count", [3, 40])
+def test_one_lookup_lists_a_folder_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """What a plain folder is, is asked of the repositories that the lookup has read already."""
+    for number in range(count):
+        (tmp_path / "a" / "b" / f"r{number}" / ".git").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "docs").mkdir()
+    listed: list[Path] = []
+
+    def counted(real: Callable[[Path], object]) -> Callable[[Path], object]:
+        def ask(where: Path) -> object:
+            listed.append(Path(where))
+            return real(where)
+
+        return ask
+
+    monkeypatch.setattr(os, "scandir", counted(os.scandir))
+    monkeypatch.setattr(os, "listdir", counted(os.listdir))
+    assert workspace_policy.doubt(tmp_path / "a" / "b" / "docs") is None
+    assert tmp_path / "a" / "b" in listed
+    assert len(listed) == len(set(listed))
 
 
 def test_the_proof_check_knows_no_settings(world: World) -> None:

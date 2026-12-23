@@ -1339,12 +1339,13 @@ def run(command: str, argv: Sequence[str]) -> int:
         try:
             warning = workspace_policy.validate(workspace_path or Path.cwd())
             if folder := workspace_policy.doubt(workspace_path or Path.cwd()):
+                doubt = workspace_policy.InDoubt(folder)
                 policy_check = Check(
                     "agents",
                     "workspace.policy_in_doubt",
                     "you",
-                    workspace_policy.InDoubt(folder).said,
-                    f"Look at {folder}.",
+                    doubt.said,
+                    f"Look at {doubt.name}.",
                     True,
                 )
             elif warning:

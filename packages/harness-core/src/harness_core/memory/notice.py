@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from harness_core import paths
+from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import folders, notes, stores
 
@@ -84,6 +84,7 @@ class Health:
     next: str = ""
 
 
+@radar.one_look()
 def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health | None:
     """One row for `harness doctor`, or ``None`` where there is nothing to say to this caller."""
     unclear = [
@@ -96,7 +97,9 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
     problems: list[tuple[str, str]] = [
         (
             f"Nobody gets the notes in {store.folder}: {store.why}.",
-            "Run harness memory status.",
+            f"Look at {workspace_policy.shown(store.doubt)}."
+            if store.doubt
+            else "Run harness memory status.",
         )
         for store in unclear
     ]
