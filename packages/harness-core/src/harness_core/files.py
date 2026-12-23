@@ -29,11 +29,14 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final, Literal
 
 from harness_core import _directories, fs
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError, os_error
+
+if TYPE_CHECKING:
+    import sqlite3
 
 __all__ = [
     "DIR_MODE",
@@ -48,7 +51,6 @@ __all__ = [
     "open_private_append",
     "read_state",
     "shared_lock",
-    "sqlite_uri",
     "sweep_stale_temps",
     "update_state",
     "write_all",
@@ -65,6 +67,7 @@ _DIRECTORY: Final = getattr(os, "O_DIRECTORY", 0)
 _NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
 _TEMP_RE: Final = re.compile(r"\..+\.(?:[0-9a-f]{16}|locked)\.tmp")
 _LOCK_MAX_DELAY_S: Final = 0.005
+_TICK_NS: Final = 10_000_000  # the longest one of a file time that Linux is built with
 
 
 def _unsafe(path: str | os.PathLike[str], reason: str) -> HarnessError:
@@ -733,21 +736,85 @@ def may_write(path: Path) -> bool:
     )
 
 
-def sqlite_uri(path: Path, *, write: bool = False) -> str:
-    """How to open one of the harness's own stores.
+def open_sqlite(
+    path: Path,
+    *,
+    write: bool = False,
+    timeout: float = 5,
+    isolation_level: Literal["DEFERRED"] | None = "DEFERRED",
+) -> sqlite3.Connection:
+    """Open one of the harness's own stores.
 
     SQLite wants to create its shared files beside a store, also for reading, once its last writer has closed it. A
-    session that may not write there can still read a store whose changes are all in the main file. Only for our own
-    stores: whoever writes one of them keeps its log beside it until everything is in the main file."""
+    session that may not write there reads a store whose changes are all in the main file from a copy in memory.
+    SQLite could read the file as unchangeable instead, and then a writer that comes meanwhile gives an answer
+    that is half old and half new, and nobody notices.
+
+    Only for our own stores: whoever writes one of them keeps its log beside it until everything is in the main file."""
+
+    # Most hooks need no store, and they start more often than anything else.
+    import sqlite3
+
+    def connect(name: str) -> sqlite3.Connection:
+        return sqlite3.connect(
+            name, uri=True, timeout=timeout, isolation_level=isolation_level
+        )
+
     if write:
-        return path.as_uri() + "?mode=rwc"
-    log = path.with_name(path.name + "-wal")
-    settled = not log.exists() or not log.stat().st_size
-    return (
-        path.as_uri()
-        + "?mode=ro"
-        + ("&immutable=1" if settled and not may_write(path) else "")
-    )
+        return connect(path.as_uri() + "?mode=rwc")
+    whole = None if may_write(path) else _settled_store(path)
+    if whole is None:
+        return connect(path.as_uri() + "?mode=ro")
+    db = connect(":memory:")
+    if whole:
+        db.deserialize(whole)
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+def _settled_store(path: Path) -> bytes | None:
+    """The whole store as it stood at one moment. None if its changes are still in the log, which SQLite reads.
+
+    The file system gives times in ticks of one to ten milliseconds, so two changes in one tick look the same. A store
+    that was changed just now is therefore looked at a little later. Then every further change has another time,
+    unless the clock is set back in that very moment."""
+
+    def look() -> tuple[int, int, int, int | None]:
+        info = path.stat()
+        try:
+            log = path.with_name(path.name + "-wal").stat().st_size
+        except FileNotFoundError:
+            log = None
+        return info.st_ino, info.st_size, info.st_mtime_ns, log
+
+    try:
+        for _ in range(2):
+            if abs(time.time_ns() - path.stat().st_mtime_ns) < 2 * _TICK_NS:
+                time.sleep(3 * _TICK_NS / 1e9)
+            before = look()
+            if before[-1]:
+                return None
+            whole = path.read_bytes()
+            if look() == before and len(whole) == before[1]:
+                # Bytes 18 and 19 say that there is a log. In memory there can be none, and it is empty.
+                return (
+                    whole[:18] + b"\1\1" + whole[20:]
+                    if whole[18:20] == b"\2\2"
+                    else whole
+                )
+    except OSError:
+        raise _sqlite_error("unable to open database file", "SQLITE_CANTOPEN") from None
+    raise _sqlite_error("the store changed twice while it was read", "SQLITE_BUSY")
+
+
+def _sqlite_error(text: str, name: str) -> sqlite3.OperationalError:
+    """As SQLite itself raises it, so that every caller does with it what it does with that."""
+    import sqlite3
+
+    error = sqlite3.OperationalError(text)
+    error.sqlite_errorname = name
+    error.sqlite_errorcode = getattr(sqlite3, name)
+    return error
 
 
 def _state_bytes(value: JSON, target: str) -> bytes:

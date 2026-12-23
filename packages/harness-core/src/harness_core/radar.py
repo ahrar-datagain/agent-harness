@@ -463,8 +463,7 @@ def open_db(
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = files.sqlite_uri(path, write=write)
-    conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
+    conn = files.open_sqlite(path, write=write, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA busy_timeout=5000")
@@ -1116,9 +1115,7 @@ def _read_team_context(
     from harness_core.coordination.view import View
 
     with (
-        closing(
-            sqlite3.connect(files.sqlite_uri(db_file), uri=True, timeout=1.0)
-        ) as conn,
+        closing(files.open_sqlite(db_file, timeout=1.0)) as conn,
         read_budget.watch(conn),
     ):
         conn.row_factory = sqlite3.Row

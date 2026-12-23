@@ -182,8 +182,16 @@ def _scan_rule_bloat(workspace: Path) -> list[dict[str, Any]]:
 
 def _prune_one_radar_db(db_path: Path, *, now: int, apply: bool) -> int:
     try:
-        uri = db_path.as_uri() + "?mode=rw" if apply else files.sqlite_uri(db_path)
-        conn = sqlite3.connect(uri, uri=True, timeout=2.0, isolation_level=None)
+        conn = (
+            sqlite3.connect(
+                db_path.as_uri() + "?mode=rw",
+                uri=True,
+                timeout=2.0,
+                isolation_level=None,
+            )
+            if apply
+            else files.open_sqlite(db_path, timeout=2.0, isolation_level=None)
+        )
         conn.row_factory = sqlite3.Row
         try:
             cfg = radar.effective_settings(conn)

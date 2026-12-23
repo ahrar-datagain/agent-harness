@@ -20,9 +20,7 @@ def link_key(value: str) -> str:
 
 
 def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
-    with closing(
-        sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=0.25)
-    ) as src:
+    with closing(files.open_sqlite(path, timeout=0.25)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         rows = src.execute(
             """SELECT id,ts,thread_id,kind,ok,
@@ -66,9 +64,7 @@ def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
 
 def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     """Rotate through mutable assignments as well as immutable attempts."""
-    with closing(
-        sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=0.25)
-    ) as src:
+    with closing(files.open_sqlite(path, timeout=0.25)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         src.execute("BEGIN")
         attempts = src.execute(

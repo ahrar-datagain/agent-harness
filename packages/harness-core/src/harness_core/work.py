@@ -436,8 +436,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = files.sqlite_uri(path, write=write)
-    conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
+    conn = files.open_sqlite(path, write=write, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA busy_timeout=5000")
@@ -4919,7 +4918,7 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
     if not path.is_file():
         return None
     try:
-        conn = sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=1.0)
+        conn = files.open_sqlite(path, timeout=1.0)
         conn.row_factory = sqlite3.Row
     except sqlite3.Error:
         return None
@@ -7956,7 +7955,7 @@ def read_recovery_pointer(
         return None
     ts = int(time.time()) if now is None else now
     try:
-        conn = sqlite3.connect(files.sqlite_uri(path), uri=True, timeout=1.0)
+        conn = files.open_sqlite(path, timeout=1.0)
         conn.row_factory = sqlite3.Row
     except sqlite3.Error:
         return None

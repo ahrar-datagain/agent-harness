@@ -136,11 +136,13 @@ def store(
         _safe(path)
         with closing(
             sqlite3.connect(
-                path.as_uri() + "?mode=rw" if write else files.sqlite_uri(path),
+                path.as_uri() + "?mode=rw",
                 uri=True,
                 timeout=wait,
                 isolation_level=None,
             )
+            if write
+            else files.open_sqlite(path, timeout=wait, isolation_level=None)
         ) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")

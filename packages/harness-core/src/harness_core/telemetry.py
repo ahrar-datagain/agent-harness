@@ -63,8 +63,7 @@ def open_db(
         return
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
-    uri = files.sqlite_uri(path, write=write)
-    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
+    conn = files.open_sqlite(path, write=write, timeout=timeout, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
         if write:
