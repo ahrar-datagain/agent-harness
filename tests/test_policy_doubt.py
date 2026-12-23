@@ -10,7 +10,7 @@ import os
 import sqlite3
 import subprocess
 from annotationlib import Format
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
@@ -532,9 +532,27 @@ class Function:
     node: ast.FunctionDef | ast.AsyncFunctionDef
     imports: dict[str, Name]
 
-    def used(self, within: ast.AST | None = None) -> Iterator[Name]:
+    def unless_asked(self) -> Iterator[ast.AST]:
+        """What it does for whoever does not ask it to write: all but what is under `if write:`.
+
+        That needs a keyword of its own that is False until somebody gives it. Whoever does is a writer."""
+        given = self.node.args
+        asks = any(
+            one.arg == "write" and isinstance(at, ast.Constant) and at.value is False
+            for one, at in zip(given.kwonlyargs, given.kw_defaults, strict=True)
+        )
+        pending: list[ast.AST] = [self.node]
+        while pending:
+            node = pending.pop()
+            yield node
+            if asks and isinstance(node, ast.If) and ast.unparse(node.test) == "write":
+                pending += node.orelse
+            else:
+                pending += ast.iter_child_nodes(node)
+
+    def used(self, within: Iterable[ast.AST] | None = None) -> Iterator[Name]:
         """Every function of the harness that the source names, by module and name."""
-        for node in ast.walk(within or self.node):
+        for node in ast.walk(self.node) if within is None else within:
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                 if node.value.id in self.imports:
                     yield self.imports[node.value.id][1], node.attr
@@ -717,8 +735,13 @@ def test_nobody_reads_the_file_past_the_lookup(functions: dict[Name, Function]) 
     assert past == []
 
 
-def test_whoever_only_shows_records_nothing(functions: dict[Name, Function]) -> None:
-    """From each place that says so the sources are followed as far as they go. A cache is no record."""
+def writers_shown(
+    functions: dict[Name, Function],
+) -> tuple[set[str], list[tuple[Name, str]]]:
+    """Each place that says it only shows, and what is reached from there and writes.
+
+    The sources are followed as far as they go. A cache is no record. Asking somebody to write is writing, also where
+    only a run can say whether it is asked. Handing on what one was asked oneself is not: whoever asked is found."""
     pending: list[tuple[Name, str]] = []
     for key, function in functions.items():
         decorated = [ast.unparse(d) for d in function.node.decorator_list]
@@ -729,8 +752,9 @@ def test_whoever_only_shows_records_nothing(functions: dict[Name, Function]) -> 
                 "only_shows()" in ast.unparse(item) for item in node.items
             ):
                 for body in node.body:
-                    pending += [(name, key[1]) for name in function.used(body)]
-    assert len({start for _, start in pending}) >= 5
+                    used = function.used(ast.walk(body))
+                    pending += [(name, key[1]) for name in used]
+    starts = {start for _, start in pending}
     seen: set[Name] = set()
     writers: list[tuple[Name, str]] = []
     while pending:
@@ -742,14 +766,41 @@ def test_whoever_only_shows_records_nothing(functions: dict[Name, Function]) -> 
         writes = any(
             isinstance(node, ast.keyword)
             and node.arg == "write"
-            and isinstance(node.value, ast.Constant)
-            and node.value.value is True
-            for node in ast.walk(function.node)
+            and ast.unparse(node.value) not in ("False", "write")
+            for node in function.unless_asked()
         )
         if writes and "cache" not in key[1]:
             writers.append((key, start))
-        pending += [(name, start) for name in function.used()]
+        pending += [(name, start) for name in function.used(function.unless_asked())]
+    return starts, writers
+
+
+def test_whoever_only_shows_records_nothing(functions: dict[Name, Function]) -> None:
+    starts, writers = writers_shown(functions)
+    assert len(starts) >= 5
     assert writers == []
+
+
+@pytest.mark.parametrize(
+    ("does", "writes"),
+    [
+        ("receipts.open_db(config, ws)", False),
+        ("receipts.open_db(config, ws, write=True)", True),
+        ("receipts.open_db(config, ws, write=bool(ws))", True),
+        ("receipts.recorded_against(config, ws, [])", True),
+        ("work.without_certificates(config, ws, [])", True),
+    ],
+)
+def test_a_page_that_writes_is_found(
+    functions: dict[Name, Function], does: str, writes: bool
+) -> None:
+    source = f"@{POLICY}.only_shows()\ndef page(config, ws):\n    {does}\n"
+    (node,) = ast.parse(source).body
+    assert isinstance(node, ast.FunctionDef)
+    imports = {name: ("harness_core", name) for name in ("receipts", "work")}
+    page = {("page", "page"): Function("page", "page", node, imports)}
+    _, writers = writers_shown(page | functions)
+    assert [start for _, start in writers] == ["page"] * writes
 
 
 # --- what it costs ----------------------------------------------------------------------------------------------------
