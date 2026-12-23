@@ -2075,6 +2075,56 @@ def test_a_commit_that_undid_another_one_counts_when_it_is_taken_back(
     assert row["why"].startswith("The root does not have all of it any more"), row
 
 
+def test_a_branch_that_joined_two_histories_is_judged_like_any_other(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """The line went over to a history of its own, and the branch brought both together.
+
+    Git merges two commits without a common root only when it is told to. Without that no
+    branch of the list got an answer, not even one that has nothing to do with it.
+    """
+
+    def day(n: int) -> str:
+        return f"2026-12-{n:02}T00:00:00+00:00"
+
+    text = "\n".join(str(n) for n in range(30))
+    commit(root, "w", text, at=day(2))
+    git(task(root), "switch", "-qc", "joins", "main", at=day(3))
+    commit(task(root), "w", text + "\ndebug", at=day(4))
+    git(task(root), "switch", "-q", "--orphan", "far")
+    commit(task(root), "README", "of the line")
+    git(root, "update-ref", LINE, "far", at=day(5))
+    git(task(root), "switch", "-q", "joins")
+    joins = ("merge", "-q", "--no-edit", "--allow-unrelated-histories", LINE)
+    git(task(root), *joins, at=day(6))
+    commit(task(root), "w", text, at=day(7))
+    # The line is the root's again, or the root could not move.
+    git(root, "update-ref", LINE, "main", at=day(8))
+    git(root, "branch", "-D", "far")
+    git(root, "switch", "-qc", "plain")
+    commit(root, "p", "of its own")
+    git(root, "switch", "-q", "main")
+    assert lands(cfg, root, "joins", cleanup=False)["applied"]
+    commit(task(root), "d", "more")
+    for name in ("plain", "joins"):
+        assert lands(cfg, root, name, cleanup=False)["applied"]
+    landed = git(root, "rev-parse", "HEAD")
+
+    def offered() -> list[str]:
+        rows = listed(cfg, root)
+        assert {r["branch"] for r in rows} == {"joins", "plain"}
+        lost = [r["why"] for r in rows if not r["command"]]
+        assert all("does not have all of it" in why for why in lost), rows
+        return sorted(r["branch"] for r in rows if r["command"])
+
+    assert offered() == ["joins", "plain"]
+    # The last commit is taken back, or the one before it, which undid the first one.
+    for commit_there in (landed, "joins~1"):
+        git(root, "reset", "-q", "--hard", landed)
+        git(root, "revert", "--no-edit", commit_there)
+        assert offered() == ["plain"], commit_there
+
+
 def test_what_the_line_had_first_is_not_the_branchs_own(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
