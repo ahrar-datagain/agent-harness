@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -56,6 +57,120 @@ def test_multi_repo_discovery_and_unified_workspace(tmp_path: Path) -> None:
     nested_dir = be / "app" / "routes"
     nested_dir.mkdir(parents=True)
     assert radar.resolve_workspace(nested_dir, config=cfg) == ws.resolve()
+
+
+def _link(checkout: Path, main: Path) -> Path:
+    checkout.mkdir(parents=True)
+    slot = main / ".git" / "worktrees" / checkout.name
+    (checkout / ".git").write_text(f"gitdir: {os.path.relpath(slot, checkout)}\n")
+    return checkout
+
+
+@pytest.mark.parametrize("count", [1, 2, 15])
+def test_linked_neighbours_are_one_repository(tmp_path: Path, count: int) -> None:
+    cfg = _cfg(tmp_path)
+    main = tmp_path / "source"
+    _init_git(main)
+    holder = tmp_path / "checkouts"
+    copies = [_link(holder / f"task-{i}", main) for i in range(count)]
+    here = copies[0]
+    (here / "src").mkdir()
+    root = radar.resolve_workspace(here / "src", config=cfg)
+    assert root == here
+    assert radar.workspace_id(root) == radar.workspace_id(main)
+    assert set(radar.discover_repos(holder)) == set(copies)
+    main.rename(tmp_path / "moved")
+    assert radar.resolve_workspace(here, config=cfg) == here
+
+
+def test_main_and_its_links_need_a_second_owner_to_share(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    parent = tmp_path / "group"
+    main = parent / "source"
+    _init_git(main)
+    link = _link(parent / "task", main)
+    other_link = _link(parent / "copy", main)
+    assert radar.resolve_workspace(main, config=cfg) == main
+    assert radar.resolve_workspace(link, config=cfg) == link
+    radar.claim_paths(cfg, link, radar.Actor("one", "codex", True), [link / "file.py"])
+    _, conflicts = radar.claim_paths(
+        cfg,
+        radar.resolve_workspace(other_link, config=cfg),
+        radar.Actor("two", "claude", True),
+        [other_link / "file.py"],
+    )
+    assert [(c.thread_id, c.path) for c in conflicts] == [("one", "file.py")]
+    second = parent / "other"
+    _init_git(second)
+    peer = _link(parent / "peer", second)
+    for member in (main, link, other_link, second, peer):
+        assert radar.resolve_workspace(member, config=cfg) == parent
+
+
+def test_board_precedes_markers_and_distinct_owners(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    parent = tmp_path / "group"
+    main = tmp_path / "source"
+    _init_git(main)
+    link = _link(parent / "task", main)
+    (parent / "t3.json").write_text("{}")
+    assert radar.resolve_workspace(link, config=cfg) == parent
+    _init_git(parent / "other")
+    board = cfg.teams_dir / radar.workspace_id(main)
+    board.mkdir(parents=True)
+    (board / "work.sqlite3").touch()
+    assert radar.resolve_workspace(link, config=cfg) == link
+
+
+def test_unreadable_pointer_does_not_establish_a_second_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    main = tmp_path / "group" / "source"
+    _init_git(main)
+    link = _link(main.parent / "task", main)
+    read = Path.read_text
+
+    def unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == link / ".git":
+            raise PermissionError
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    assert radar.resolve_workspace(main, config=cfg) == main
+    assert radar.resolve_workspace(link, config=cfg) == link
+
+
+def test_workspace_walk_shares_reads_only_within_one_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    main = tmp_path / "source"
+    _init_git(main)
+    parent = tmp_path / "copies"
+    here = _link(parent / "0000", main)
+    reads: list[Path] = []
+    read = Path.read_text
+
+    def counted(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == ".git":
+            reads.append(path)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    assert radar.resolve_workspace(here, config=cfg) == here
+    assert not reads
+    for i in range(1, 1000):
+        _link(parent / f"{i:04}", main)
+    (cfg.teams_dir / "unrelated").mkdir(parents=True)
+    assert radar.resolve_workspace(here, config=cfg) == here
+    assert len(reads) == len(set(reads)) == 1000
+    reads.clear()
+    (cfg.teams_dir / "unrelated").rmdir()
+    _init_git(tmp_path / "other")
+    (parent / "0001/.git").write_text(f"gitdir: {tmp_path}/other/.git/worktrees/peer\n")
+    assert radar.resolve_workspace(here, config=cfg) == parent
+    assert len(reads) == 2
 
 
 def test_claim_collision_release_and_configurable_lease(tmp_path: Path) -> None:

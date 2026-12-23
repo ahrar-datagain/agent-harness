@@ -110,13 +110,10 @@ def _render(result: dict[str, Any]) -> str:
 
 
 def _workspace(config: paths.HarnessPaths) -> Path:
-    """Without team enrollment the shared resolver groups neighbouring host worktrees."""
+    """Keep a repository's own policy when its parent has none."""
     here = Path.cwd()
     root = next((p for p in (here, *here.parents) if (p / ".git").exists()), None)
     if root is not None:
-        canonical = radar.canonical_workspace(root)
-        if canonical != root and canonical.name != root.name:
-            return root
         if (root / ".harness.toml").is_file() and not (
             root.parent / ".harness.toml"
         ).is_file():

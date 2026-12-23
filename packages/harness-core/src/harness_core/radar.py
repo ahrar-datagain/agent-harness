@@ -18,10 +18,11 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -263,11 +264,11 @@ def remember_message_target(
                 )
 
 
-def _main_repo_from_gitdir(repo: Path) -> Path | None:
-    """Resolve a linked git worktree's `.git` file back to its main repository root (0 subprocesses)."""
+def _repo_owner(repo: Path) -> Path | None:
+    """Identify a repository by its main checkout, even if a linked slot has gone."""
     dotgit = repo / ".git"
     if not dotgit.is_file():
-        return None
+        return repo if dotgit.is_dir() else None
     try:
         first_line = (
             dotgit.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
@@ -277,18 +278,15 @@ def _main_repo_from_gitdir(repo: Path) -> Path | None:
     if not first_line.lower().startswith("gitdir:"):
         return None
     raw_dir = first_line.split(":", 1)[1].strip()
-    if not raw_dir:
+    if not raw_dir or "\0" in raw_dir:
         return None
-    gitdir = Path(raw_dir)
-    if not gitdir.is_absolute():
-        gitdir = (repo / gitdir).resolve()
-    else:
-        gitdir = gitdir.resolve()
+    gitdir = (repo / raw_dir).resolve()
     parts = gitdir.parts
     # A submodule's Git directory can be under the slot, in modules/<name>.
     if len(parts) > 3 and parts[-3:-1] == (".git", "worktrees"):
-        return Path(*parts[:-3]).resolve()
-    return None
+        return gitdir.parents[2]
+    # A separate Git directory or a submodule is its own checkout.
+    return repo if gitdir.is_dir() else None
 
 
 def _is_container_excluded(path: Path) -> bool:
@@ -304,21 +302,45 @@ def _is_container_excluded(path: Path) -> bool:
 
 def canonical_workspace(root: Path) -> Path:
     """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
+    return _canonical_workspace(root, _repo_owner, _child_git_repos)
+
+
+def _canonical_workspace(
+    root: Path,
+    owner: Callable[[Path], Path | None],
+    children: Callable[[Path], list[Path]],
+) -> Path:
     r = root.resolve()
     if (r / ".git").is_file():
-        return _main_repo_from_gitdir(r) or r
+        return owner(r) or r
     if (r / ".git").is_dir():
         return r
     if _is_container_excluded(r):
         return r
     # Multi-repo T3 Task Folder: child repos are linked worktrees pointing back to sibling repos
     # under one canonical parent workspace folder.
-    for child in _child_git_repos(r):
-        if (child / ".git").is_file():
-            main_child = _main_repo_from_gitdir(child)
-            if main_child is not None and main_child.name == child.name:
-                return main_child.parent.resolve()
+    for child in children(r):
+        main = owner(child)
+        if main is not None and main != child and main.name == child.name:
+            return main.parent
     return r
+
+
+def _multiple_repositories(
+    checkouts: list[Path], owner: Callable[[Path], Path | None]
+) -> bool:
+    """A second checkout is evidence of a shared workspace only for a different owner."""
+    if len(checkouts) < 2:
+        return False
+    first = None
+    for checkout in checkouts:
+        main = owner(checkout)
+        if main is None:
+            continue
+        if first is not None and main != first:
+            return True
+        first = main
+    return False
 
 
 def repo_key(repo: Path, workspace: Path) -> str:
@@ -346,7 +368,7 @@ def checkout_label(root: Path) -> str:
 
 
 def workspace_id(root: Path) -> str:
-    return hashlib.sha256(os.fsencode(canonical_workspace(root))).hexdigest()
+    return inbox.identity(canonical_workspace(root))
 
 
 def resolve_workspace(
@@ -359,6 +381,10 @@ def resolve_workspace(
     if base.is_file():
         base = base.parent
     cfg = paths.resolve() if config is None else config
+    # The board walk and parent inference can visit the same siblings. A later
+    # hook must see a checkout added, removed or moved since this call.
+    owner = cache(_repo_owner)
+    children = cache(_child_git_repos)
     # 1. If an enrolled Harness team workspace exists on this path or an ancestor, anchor there.
     #    Check enrolled team IDs once via a single listdir so we never stat /tmp or / children!
     teams_dir = cfg.state / "teams"
@@ -372,22 +398,20 @@ def resolve_workspace(
         for folder in (base, *base.parents):
             if _is_container_excluded(folder):
                 continue
-            direct_id = hashlib.sha256(os.fsencode(folder)).hexdigest()
+            direct_id = inbox.identity(folder)
             if (
                 direct_id in enrolled_ids
                 and (teams_dir / direct_id / "work.sqlite3").is_file()
             ):
                 return folder
-            wid = workspace_id(folder)
+            wid = inbox.identity(_canonical_workspace(folder, owner, children))
             if (
                 wid != direct_id
                 and wid in enrolled_ids
                 and (teams_dir / wid / "work.sqlite3").is_file()
             ):
                 return folder
-    # 2. Locate nearest git root; if its immediate parent is a multi-repo container (either a
-    #    parent git repo, a plain folder with >=2 child git repos, or has t3.json), prefer parent
-    #    so sibling repos (e.g. Backend + Frontend) share one unified Radar/Task/Lock DB.
+    # 2. Prefer an explicit parent or one holding distinct repositories.
     nearest_git: Path | None = None
     for folder in (base, *base.parents):
         if (folder / ".git").exists():
@@ -401,14 +425,11 @@ def resolve_workspace(
             and (
                 (parent / ".git").exists()
                 or (parent / "t3.json").is_file()
-                or len(_child_git_repos(parent)) >= 2
+                or _multiple_repositories(children(parent), owner)
             )
         ):
             return parent
         return nearest_git
-    # 3. If base itself directly holds child git repos, keep base.
-    if not _is_container_excluded(base) and _child_git_repos(base):
-        return base
     return base
 
 
