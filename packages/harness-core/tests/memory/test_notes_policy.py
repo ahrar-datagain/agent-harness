@@ -93,43 +93,40 @@ WORD = "violet" + "leaf"
     ("text", "name", "description", "hidden"),
     [
         # What an escape in quotes hides from its line.
-        (f'---\nname: n\ndescription: "PIN:\\t{CODE}"\n---\n', "n", 3, 1),
+        (f'---\nname: n\ndescription: "PIN:\\t{CODE}"\n---\n', "n", "", 1),
         (
             f'---\nname: "PIN:\\t{CODE}"\ndescription: fine\n---\n',
             "file-stem",
             "fine",
             1,
         ),
-        # Two harmless lines that say it side by side.
-        (f"---\nname: the PIN\ndescription: {CODE}\n---\n", "the PIN", 3, 1),
-        # A key that is there twice: the second one never takes the place of the first.
+        # Two harmless lines that say it side by side. The heading says it too, and is not given as the first line instead.
+        (f"---\nname: the PIN\ndescription: {CODE}\n---\n", "the PIN", "", 1),
+        (f"---\nname: the PIN\n---\n# {CODE}\n\nWalks\n", "the PIN", "", 1),
+        # Whatever stands there next is read, and put to the rule as well.
         (
             f'---\nname: "pwd: {WORD}"\nname: "PIN:\\t{CODE}"\ndescription: fine\n---\n',
             "file-stem",
             "fine",
-            1,
+            2,
         ),
         (
-            f"---\nname: n\ndescription: pwd is {WORD}7\ndescription: the {CODE} one\n---\n",
+            f"---\nname: n\ndescription: pwd is {WORD}7\n---\n# The plan\n",
             "n",
-            3,
+            "The plan",
             1,
         ),
-        # Nor does a later heading, or the next line of the text.
-        (f"# pwd: {WORD}\n\n# The {CODE} plan\n", "file-stem", 1, 1),
-        (f"pwd: {WORD}\nand then {CODE}\n", "file-stem", 1, 1),
+        (f"# pwd: {WORD}\n\n# The plan\n", "file-stem", "The plan", 1),
+        (f"pwd: {WORD}\nand then\n", "file-stem", "and then", 1),
     ],
 )
-def test_nothing_takes_the_place_of_what_is_not_shown(
-    text: str, name: str, description: str | int, hidden: int
+def test_what_is_left_out_is_gone_before_a_note_is_read(
+    text: str, name: str, description: str, hidden: int
 ) -> None:
     found = notes.read(text, file="file-stem.md")
-    if isinstance(description, int):
-        description = notes.NOT_SHOWN.format(line=description, file="file-stem.md")
     note = found.note
     assert (note.name, note.description, found.hidden) == (name, description, hidden)
-    assert WORD not in repr(note) and note.heading == ""
-    assert not notes.credential_lines(f"{note.name}: {note.description}")
+    assert WORD not in repr(note) and CODE not in repr(note)
 
 
 def test_a_line_that_is_a_credential_is_blank_in_what_is_searched() -> None:
@@ -175,6 +172,9 @@ def test_a_line_that_is_a_credential_is_blank_in_what_is_searched() -> None:
         # Inside a subfolder the leak engine's own rules about folders apply as well.
         ("topic/release-steps.md", False),
         ("topic/api-token.md", True),
+        ("secrets/note.md", True),
+        ("Passwords/2026/note.md", True),
+        ("keyboard/note.md", False),
         (".aws/regions.md", True),
     ],
 )

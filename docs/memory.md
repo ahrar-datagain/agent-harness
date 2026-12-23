@@ -36,8 +36,10 @@ An answer is a pointer, never the note: its path, the date it last changed, its 
 it names still exists. A note is a dated lead, not an instruction: check it against the current code and rules first.
 
 Every answer says what is not in it: how many more notes match, how many that match no longer hold, what could not be read,
-and that a `MEMORY.md` kept by hand was not searched. "No note matched" is said only after every note was read. If somebody
-kept changing notes all the while, the answer says so and the command exits with 75.
+which notes were too large to be searched whole, and that a `MEMORY.md` kept by hand was not searched. "No note matched" is said
+only after all of every note was read. If somebody kept changing notes all the while, the answer says so and the command exits
+with 75. Where the daily text is set up and is for whoever asks, every answer also points to it, because what was found may not
+be what was asked for.
 
 ## Which notes still hold
 
@@ -62,6 +64,9 @@ harness memory retire NOTE --back    take that back
 ```
 
 **To take back a replacement, retire the new note.** The command names the note that is current again because of it.
+
+`retire` and `add --replaces` say only what holds after they are done. If somebody changes the note in the meantime, they do
+nothing and say so.
 
 What follows from this:
 
@@ -117,7 +122,8 @@ What stands only here is not searched. Move it into a note.
   `.harness.toml` holds for all of them. If it has none, each repository's file holds for its notes, from wherever somebody asks.
 - **No command looks into the notes of a project outside its workspace.**
 - **Two projects can have one folder.** Claude Code turns every sign of a path into `-`, so `app-x` and `app/x` give the same
-  name and their notes are already mixed. A reader gets them only if both projects allow it.
+  name and their notes are already mixed. A reader gets them only if both projects allow it. A linked worktree has the rules of
+  its main checkout.
 - **What nobody can place is given to nobody**, and the command says why: a notes folder that is a link or lies under one, that
   belongs to another user, that `autoMemoryDirectory` moved, or that this session named with `CLAUDE_CODE_PROJECT_DIR_NAME`. The
   same holds if a folder on the way to the project cannot be listed: another project may then have the same notes folder.
@@ -135,13 +141,15 @@ names tokens the shared leak rules know, private keys, a value beside or below i
 `pwd: ...`), what looks like a password near a word such as "login", a code or PIN, and a table row under a heading that names
 a credential.
 
-**Such a line is taken out of every note before anything is counted or compared.** So it is in no answer, and no answer
-depends on it: a hidden word that made another word rarer would show itself in the order of the results. Where a name or a
-description would have come from such a line, the file's name or a marker with the line number stands in its place, never
-another line of the note. What is printed is checked once more as it is printed.
+**Such a line is taken out of every note, and of `MEMORY.md`, before anything is read from it.** So it is in no answer, and no
+answer depends on it: not on a word in it, nor on a type, an "OBSOLETE", a link or a replaced note that only such a line names. A
+hidden word that made another word rarer would show itself in the order of the results. A name or a description that would have
+come from such a line comes from the next thing that can stand there: the file's name, the heading or the first line. What is
+printed is checked once more as it is printed.
 
 A line left out costs one line in a search, and the note itself still has it. The name alone hides nothing: "rotate the token
-monthly" stays searchable. A file whose name suggests credentials is never opened, and `status` counts them.
+monthly" stays searchable. A file whose name, or the name of a folder it lies in, suggests credentials is
+never opened, and `status` counts them.
 
 ## What a session hears
 
@@ -157,7 +165,7 @@ monthly" stays searchable. A file whose name suggests credentials is never opene
 
 There is no search store. Every question reads the notes of its workspace, so there is nothing to repair and nothing out of
 date. Counted for one folder, the same at 1 and at 1,000 notes: 3 SQL statements on a table in memory and 2 listings, and each
-note is opened once.
+note is opened once. `retire` looks twice: before and after.
 
 Whole commands, start of Python included, on invented notes shaped like real ones, on a machine with 18 cores and a load between 50 and
 95 (23 December 2026):

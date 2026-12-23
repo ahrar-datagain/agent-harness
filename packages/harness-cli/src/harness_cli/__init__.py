@@ -100,7 +100,7 @@ def _usage() -> str:
         f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
         f"  rules       Verify shared rule files\n"
         f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
-        f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire, map)\n"
+        f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire)\n"
         f"\n"
         f"Compatibility / opt-in: {{{compat}}}"
     )
