@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, host, paths
 from harness_core.catalog import (
@@ -284,14 +284,16 @@ def _busy(exc: Exception) -> bool:
     return _why(exc).startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
 
 
+def _all(db: sqlite3.Connection, table: str) -> tuple[int, list[Any]]:
+    """How many columns a table has, and its rows."""
+    found = db.execute(f"SELECT * FROM {table} ORDER BY 1")
+    return len(found.description), found.fetchall()
+
+
 def _read(db: sqlite3.Connection) -> Record:
     if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
         return Record(broken=f"is damaged ({found})")
-    tables = {
-        name: db.execute(f"SELECT * FROM {name} ORDER BY 1")
-        for name in ("began", "versions", "words")
-    }
-    rows = {name: found.fetchall() for name, found in tables.items()}
+    tables = {name: _all(db, name) for name in ("began", "versions", "words")}
 
     def fact(at: float | None, why: str, runs: str) -> Fact | None:
         if at is None:
@@ -306,18 +308,17 @@ def _read(db: sqlite3.Connection) -> Record:
         # was read goes through the same tables once more.
         with closing(sqlite3.connect(":memory:")) as rules:
             rules.executescript(_SCHEMA)
-            for name, given in rows.items():
-                values = _given(len(tables[name].description))
-                again = f"INSERT INTO {name} SELECT {values} FROM json_each(?)"
-                # harness: allow-loop-io the three tables, in memory, one statement for each
-                rules.execute(again, (json.dumps(given),))
-        ((began,),) = rows["began"]
-        for i, line, model, *row in rows["versions"]:
+            for name, (columns, rows) in tables.items():
+                again = f"INSERT INTO {name} SELECT {_given(columns)} FROM json_each(?)"
+                # harness: allow-loop-io three tables in memory, one statement for each
+                rules.execute(again, (json.dumps(rows),))
+        ((began,),) = tables["began"][1]
+        for i, line, model, *row in tables["versions"][1]:
             offered, place, begun, forgiven, noted, *facts = row
             known = Version(offered, place, begun, forgiven, noted)
             known = replace(known, passed=fact(*facts[:3]), failed=fact(*facts[3:]))
             versions.setdefault((i, line), {})[model] = known
-        for _, at, i, line, *row in rows["words"]:
+        for _, at, i, line, *row in tables["words"][1]:
             words.setdefault((i, line), []).append(Word(at, *row))
     except (ValueError, TypeError, sqlite3.Error) as exc:
         return Record(broken=f"is damaged ({exc})")
@@ -370,9 +371,10 @@ def _put(db: sqlite3.Connection, was: Record, then: Record) -> None:
         for key, line in then.lines.items()
         for w in line.words[len(was.line(key).words) :]
     ]
-    for statement, given in ((_KEEP, rows), (_SAID, said)):
-        if given:
-            db.execute(statement, (json.dumps(given),))
+    if rows:
+        db.execute(_KEEP, (json.dumps(rows),))
+    if said:
+        db.execute(_SAID, (json.dumps(said),))
 
 
 def _begin(change: Callable[[Record], Record]) -> Record | None:
