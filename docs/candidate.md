@@ -72,7 +72,13 @@ harness candidate withdraw mapping
   kept from before (`kept` in JSON). To remove a repository, withdraw the unit
   and accept it again with just the repositories you want to keep.
   Only participating repositories are checked. An empty group asks no remote.
+  From a linked checkout of just one member, use the displayed
+  `--workspace` folder for the group. The command still resolves that
+  member’s `HEAD` in your checkout. The member cannot open a second list.
   One conflict in a new source stops acceptance for the whole workspace.
+* Before saving, the harness reads both resulting Git histories together.
+  It checks the parents and trees against each planned replay, including
+  migration rewrites. A missing or unexpected step stops the update.
 * Use the exact release IDs as the heads for the full check and subsequent
   authorized push. Where Build on and Release differ, a pass on Build on
   cannot approve Release. Never replay a checked result to publish it.
@@ -87,10 +93,19 @@ Release with its supplier, and the reply says so. If the supplier clashes,
 is withdrawn or drops the feature, the remaining unit tries to bring its
 whole range, including the feature.
 
+A rebase can give a held change a new commit ID. A change already present
+on Build on that would be introduced on Release keeps the whole unit off
+Release, including its other repositories. If the supplier is uncertain,
+review the copied changes and rebase just this unit’s work. When the copy
+starts supplying the change itself, the reply names the commit.
+
 If the supplier now ends exactly at the shared commit, the dependent still
 retains its whole range. To accept only what comes after that commit, use
-the same-tip replacement command printed by status. Lifting the supplier's
-hold instead restores the original contributions without another hand-in.
+the generation-pinned replacement command printed by status. It names
+only the affected repositories and keeps every tip unchanged. The reply
+names the sole supplier and the commit that will leave with it. An ordinary
+retry or a correction in a sibling preserves the saved start. Lifting the
+supplier's hold restores the original contributions without another hand-in.
 
 ## When a line moves or a command stops
 
@@ -99,10 +114,17 @@ Its remote tip and local tracking ref must agree. Fetch first if instructed.
 Run `harness candidate refresh` after publication or a competing advance.
 Refresh drops a member only when all its release commits are on the published
 lines. It keeps held members. A rewritten or missing base requires inspection.
-Before retiring a published member, the command records the original tip
-and its exact release commit in the shared landing history. This includes
-unchanged IDs. A later change to the same file does not erase the mapping.
-It counts while Git still finds the release commit on the line. It grants no
+Before retiring a published member, the command records each source commit
+it supplied and the Release commit that carried it. An ordinary landing
+covers the history leading to it. A combined publication can leave out a
+held parent, so only its recorded IDs count. A subsequent hand-in can
+bring the missing changes when that parent leaves, whether the hand-in
+came before or after withdrawal. The reply names those commits and who
+restored them. A later change to the same file does not erase the mapping.
+It counts while Git still finds the release commit on the line. A hold
+set after a push started cannot recall published work. Refresh also checks
+the exact Build on commits, keeps the hold and names what is already on
+the line. Publication grants no
 permission to remove branches, clean up a checkout or finish a local landing.
 
 Refresh records published commits first, then rebuilds the remaining units.
@@ -111,6 +133,11 @@ on both lines. Other units can still go ahead. For a conflict with the
 published base, run the displayed `git rebase` command on the writer’s
 branch in the named repository. Resolve the conflicts, finish the rebase
 and run `accept ... --again` with the current generation.
+
+If a correction to an earlier unit conflicts with a later unit that used to
+fit, the original hand-in remains unchanged. Follow the printed rebase on
+the later writer’s branch. Submit that resolution first, then retry the
+earlier correction.
 
 For clashes in several repositories, submit all corrections in one command.
 Replace each `BRANCH` in the printed command with the corrected branch in
@@ -146,75 +173,105 @@ source mapping. Matching file contents alone do not prove publication.
 Private refs under `refs/harness/candidates/` retain the objects. Before creating refs,
 the writer checks the exact proposed bytes with the same reader as status.
 It switches the row conditionally and retires other generations. The
-lock ends with the process. After interruption, status reads the last valid
-row and refresh removes inactive refs by expected ID. A mismatched ref or
+lock ends with the process. Status reads the local row and immediately checks
+its refs. It rereads a generation replaced during that check, without
+contacting the remote. After interruption, refresh removes inactive refs by expected ID. A mismatched ref or
 unreadable record requires inspection. Never delete a writer's branch or
 worktree to repair a candidate.
 
-## Check a candidate on GitHub
+## Check the exact release on a machine
 
-The lead pushes the exact trial heads and starts the workflows. The harness
-only reads GitHub. From the workspace, run one of these commands.
+This version keeps candidate writes disabled, including starting a run.
+The following sequence describes the lead's workflow once writes are enabled.
 
 ```sh
 harness candidate status
-harness candidate check release --timeout 10
-harness candidate check testing --json
+harness candidate run release --on here --expect GENERATION
+harness candidate check release --expect GENERATION --json
 ```
 
-Status starts with the release result and keeps the local commits, holds and
-owners visible if GitHub cannot answer. Status is an inspection command.
-Use `check release` as a gate. It returns 0 only for a complete pass of
-every participating repository, and 3 for a red or unconfirmed release.
-`check testing` judges Build on. Both read current results each time.
-No verdict or failure exemption is stored. The former `record` and `known`
-commands are retired. Previous attempts in older stores cannot grant a pass.
+Use the generation printed by status. Replace `here` with a machine named in
+the host settings to run there. Use `testing` instead of `release` to check the
+Build on line. A complete attempt counts for both only if every repository
+has the same tip on both lines.
 
-The GitHub CLI uses the checkout's account. Repositories are checked in
-parallel. All lookups share a ten-second budget by default. Change it with
-`--timeout SECONDS`. The output gives elapsed time and names unanswered
-requests. Each repository needs the branch rules, the branch itself for
-classic protection and published commit identity, and the latest check runs
-for each distinct tip across workflows. Additional pages share that budget.
+* **Status** reads local refs and the last attempt. It can show a previous pass
+  while disconnected. Always use **check** before publishing.
+* **Run** starts a fresh attempt in the workspace receipts database. Each step
+  uses `harness run --on` with the exact commit, a time limit and a new private
+  report file. The machine reserves room, prepares and checks its own copy and
+  cleans up. An unconfirmed cleanup appears separately. The lead can't submit a
+  report file. Reports and the workspace database are trusted to the extent
+  that the local account and the participating machines are trusted.
+* **Check** starts no jobs. It verifies the published branch and returns 0 only
+  if the latest attempt passed for every participating repository. A failed
+  check or unconfirmed result returns 3. Use `--timeout SECONDS` on check or
+  status to limit retries while reading a changing candidate.
 
-### Which checks count
+The latest start replaces the previous attempt even if the new one crashes.
+An older run finishing late cannot replace it. A changed generation, published
+base, tip, tree or plan requires another complete attempt. After review and the
+other release checks, publish only the exact Release commits that passed.
 
-The required names come from GitHub branch rules and classic branch
-protection. Where the application is specified, the matching check must
-come from that application. Unreadable protection, conflicting applications
-or requirements this command cannot confirm, such as a required workflow,
-withhold a pass. A private repository's explicit GitHub plan restriction on
-rulesets still requires the separate classic protection check.
+### Define the plan
 
-To add requirements, commit the following section to the **published line**
-of the repository. Replace the example names with the actual check names.
+Each participating repository supplies its steps in the **published**
+`.harness.toml`. A proposed change to the plan is reported, and takes effect
+after publication. To rename a test or file named in the published plan, publish
+the plan change alone under the old checks, then publish the rename immediately
+under the new checks. A missing plan or a legacy list of check names leaves the
+result unconfirmed. Here is a small example.
 
 ```toml
-[candidate]
-required_checks = ["tests", "lint"]
+[[candidate.steps]]
+name = "lint"
+command = ["uv", "run", "--no-sync", "ruff", "check"]
+limit_s = 300
+
+[[candidate.steps]]
+name = "all"
+scope = "full"
+command = ["uv", "run", "--no-sync", "pytest"]
+parts = 4
+runtimes = { python = "3.15" }
+
+[[candidate.steps]]
+name = "browser"
+scope = "required"
+on = "here"
+command = ["uv", "run", "--no-sync", "pytest"]
+must_pass = ["tests/test_ui.py::test_checkout"]
 ```
 
-The list can add checks to GitHub's rules. It cannot remove a check or change
-the required application. When only the published settings name checks, the
-result lists them explicitly. Pull requests, signed commits and linear history
-are admission rules. They are listed as **not checked here**. A proposed branch cannot approve itself by changing
-its settings. If neither source names a check, the result stays unconfirmed.
+Give every step a unique name and an argument list. A command step needs a
+successful exit. The other scopes require machine-counted pytest results.
 
-For each required name, the latest rows from all matching check suites must
-include at least one success. Other matching rows must be successes or skips.
-A skipped push job beside a successful PR job is acceptable. A skip alone,
-missing result, failure, cancellation or unfinished row blocks a pass.
-Additional failures are listed separately with links to their runs.
+* Exactly one `full` step runs the whole collection with `pytest`,
+  `python -m pytest` or `uv run --no-sync pytest`. Filters and paths are refused.
+  Every collected test must report once and all parts must finish successfully.
+* A `selection` can add a runtime or a group of files. It cannot replace the
+  full collection. Use `tool` to request a provisioned executable by name.
+  Its full version must match what pytest observed. Each requested runtime
+  must have a single version matching the specified numeric prefix.
+* A `required` step appends its exact `must_pass` IDs as separate arguments.
+  Every listed ID must be in the full collection. Each may skip there only
+  because it must pass in this step. The step must report precisely those
+  IDs, with no skips. The full step may also list platform-specific IDs with
+  their evidence in `platform_only`. These exceptions stay visible and must
+  still be collected. An unlisted skip or any failure blocks a pass.
 
-### What the commit ID proves
+Optional `prepare` takes one argument list for a command that must succeed in
+the same temporary directory before the check. A step can specify `on = "here"`
+to run on the calling machine. Only such a step may use the argument `{repo}`
+in `prepare`. The harness substitutes the repository's own folder. For example,
+the history check uses a local, depth-one fetch by the older commit ID. It
+adds objects to the temporary copy and leaves both checkouts' refs unchanged.
+The attempt records the preparation's exit code and duration. The arguments
+must match the published plan exactly. Preparation shares the command's time
+limit. Use `prepare_hint` for advice when preparation fails. For each platform-only
+test, record the last verified commit, UTC time and recorder in the published
+description. If no proof exists, say so explicitly.
 
-The check run must name the exact tip. A workflow that checks out a synthetic
-merge with the target branch tests a different commit, even if GitHub links
-the result to the PR head. Ensure the workflow checks out the explicit head
-SHA before relying on its result. The harness cannot inspect the runner's
-checkout through the checks API.
-
-The branch protection reader has been tested with simulated branch responses.
-The test cases for latest check runs and branch rules include shortened
-responses from two real commits. No live classic-protection response was
-available for this verification.
+The default limit is 2,700 seconds per command
+or part. Missing tools, interrupted attempts, unreadable reports, differences
+in tracked files and incomplete proof all leave the result unconfirmed.

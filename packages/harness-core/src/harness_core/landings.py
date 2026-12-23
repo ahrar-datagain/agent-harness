@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, cast
@@ -83,13 +83,26 @@ class Landing:
 
 @dataclass(frozen=True)
 class Published:
-    """A source commit and what stands for it on a line, by whichever way it came there."""
+    """Evidence for exactly one source commit, never its omitted ancestors."""
 
     source_oid: str
     commit: str
     # The commit before the first of its own, and the line it was published on.
     onto: str = ""
     line: str = ""
+
+
+def coverage(order: Sequence[str], rows: Sequence[Landing | Published]) -> set[str]:
+    """Only a landing on the target proves a prefix. A publication proves one ID."""
+    whole = {row.source_oid for row in rows if isinstance(row, Landing)}
+    end = max((i + 1 for i, commit in enumerate(order) if commit in whole), default=0)
+    return {*order[:end], *(row.source_oid for row in rows)}
+
+
+def gap(order: Sequence[str], known: Collection[str]) -> list[str]:
+    """The unproven commits before the last proven one, in source order."""
+    end = max((i for i, commit in enumerate(order) if commit in known), default=0)
+    return [commit for commit in order[:end] if commit not in known]
 
 
 _FIELDS = fields(Landing)
@@ -248,12 +261,53 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in db.execute(asked)}
 
 
-def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
+def publication_heads(
+    db: sqlite3.Connection, repos: Sequence[str]
+) -> dict[str, set[str]]:
+    """Only the retained result IDs are needed before the ancestry walk."""
+    heads: dict[str, set[str]] = {}
+    if CANDIDATE_READY and "published" in _tables(db):
+        for repo, commit in db.execute(
+            "SELECT DISTINCT repo,commit_oid FROM published WHERE repo IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(repos)),),
+        ):
+            heads.setdefault(repo, set()).add(oid(commit))
+    return heads
+
+
+def publications(
+    db: sqlite3.Connection, sources: Mapping[str, Collection[str]]
+) -> dict[str, list[Published]]:
+    """Use the (repo,source_oid) index for all requested IDs in one query."""
+    found: dict[str, list[Published]] = {}
+    if not sources or not CANDIDATE_READY or "published" not in _tables(db):
+        return found
+    wanted = [(repo, commit) for repo, ids in sources.items() for commit in set(ids)]
+    for repo, *pair in db.execute(
+        "SELECT p.repo,p.source_oid,p.commit_oid,p.onto_oid,p.line FROM json_each(?) AS wanted "
+        "CROSS JOIN published AS p ON p.repo=json_extract(wanted.value,'$[0]') "
+        "AND p.source_oid=json_extract(wanted.value,'$[1]') ORDER BY p.id DESC",
+        (json.dumps(wanted),),
+    ):
+        found.setdefault(repo, []).append(Published(*pair))
+    return found
+
+
+def read(
+    db: sqlite3.Connection,
+    repos: Sequence[str],
+    *,
+    sources: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, Records]:
     """The records of all these repositories. The number of statements is always the same."""
     found: dict[str, Records] = {repo: Records() for repo in repos}
     asked = (json.dumps(list(repos)),)
     tables = _tables(db)
-    if CANDIDATE_READY and "published" in tables:
+    if sources is not None:
+        for repo, rows_for_repo in publications(db, sources).items():
+            if repo in found:
+                found[repo].published = rows_for_repo
+    elif CANDIDATE_READY and "published" in tables:
         for repo, *pair in db.execute(
             "SELECT repo,source_oid,commit_oid,onto_oid,line FROM published"
             " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
@@ -264,6 +318,7 @@ def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
     # A build between two versions kept one row for each source, in the second one.
     for table in ("landed", "landings"):
         if table in tables:
+            # harness: allow-loop-io two fixed schema versions, each a single query for every repository
             rows += db.execute(
                 f"SELECT repo,row FROM {table}"
                 " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
@@ -353,8 +408,10 @@ def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> No
         (repo, json.dumps(rows)),
     )
     db.execute(
-        "DELETE FROM published WHERE repo=?1 AND id NOT IN"
-        " (SELECT id FROM published WHERE repo=?1 ORDER BY id DESC LIMIT ?2)",
+        # Keep whole releases. Expiring half of a publication invents a gap.
+        "DELETE FROM published WHERE repo=?1 AND (commit_oid,line) NOT IN"
+        " (SELECT commit_oid,line FROM published WHERE repo=?1"
+        " GROUP BY commit_oid,line ORDER BY max(id) DESC LIMIT ?2)",
         (repo, KEPT),
     )
 

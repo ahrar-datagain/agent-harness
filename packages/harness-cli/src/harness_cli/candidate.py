@@ -5,7 +5,6 @@ import json
 import math
 import sqlite3
 import subprocess
-from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -22,39 +21,31 @@ from harness_core.errors import HarnessError
 
 
 def _progress(result: dict[str, Any]) -> str:
-    if result["state"] == "passed":
-        return "green"
     if result["state"] == "unconfirmed":
-        return "results not confirmed · " + str(result["message"])
-    counts = Counter(job["result"] for job in result["jobs"])
-    passed = counts.pop("success", 0)
-    return (
-        f"{result['state']} · {passed} of {len(result['jobs'])} checks passed"
-        + "".join(f", {count} {name}" for name, count in sorted(counts.items()))
-    )
+        return "results not confirmed · " + (
+            result["message"] or "Check the attempt below."
+        )
+    return result["state"]
 
 
 def _details(result: dict[str, Any]) -> list[str]:
     lines: list[str] = []
-    if result.get("plan_limited"):
-        lines.append("  This repository's plan has no branch rules.")
-    if result.get("settings_only"):
-        names = ", ".join(job["name"] for job in result["jobs"])
+    if result["plan_changed"]:
         lines.append(
-            f"  Only .harness.toml on the published line requires checks · {names}"
+            "  The plan changes in this candidate. The published plan still applies."
         )
-    if result.get("not_checked"):
-        lines.append(
-            "  Branch rules not checked here · " + ", ".join(result["not_checked"])
-        )
+    for test, source in result["platform_only"].items():
+        lines.append(f"  {test} · {source}")
     for job in result["jobs"]:
-        if not job["runs"]:
-            lines.append(f"  {job['name']} · missing")
-        for run in job["runs"]:
-            if run["result"] != "success" or job["result"] == "success":
-                lines.append(f"  {job['name']} · {run['result']} · {run['url']}")
-    for run in result["other"]:
-        lines.append(f"  Not required · {run['name']} · {run['result']} · {run['url']}")
+        tool = f" · {job['tool']}" if job["tool"] else ""
+        detail = job.get("message") or job["outcome"]
+        lines.append(
+            f"  {job['name']} · {job['machine']}{tool} · {job['state']} · {detail}"
+        )
+        if job.get("advice"):
+            lines.append("  " + job["advice"])
+        if job.get("removed") is False:
+            lines.append("  The machine has not confirmed cleanup.")
     return lines
 
 
@@ -78,9 +69,7 @@ def _render(result: dict[str, Any]) -> str:
                 job = checks[label].get(key)
                 status = _progress(job) if job else "unchecked"
                 lines.append(f"{label} {tip[:12]} · {key} · {status}")
-        lines.append(
-            f"GitHub · {result['github_seconds']:.3f}s · generation {result['generation']}"
-        )
+        lines.append(f"generation {result['generation']}")
     else:
         prefix = ""
         if not result["members"]:
@@ -88,8 +77,13 @@ def _render(result: dict[str, Any]) -> str:
         if result["retained"] and result["release"]:
             tips = ", ".join(tip[:12] for tip in result["release"].values())
             prefix = f"release {tips} · "
+        state = (
+            "not confirmed"
+            if result.get("release_state") == "unconfirmed"
+            else "unchecked"
+        )
         lines.append(
-            f"{prefix}{result['state']}, unchecked · {result['generation'] or 'empty'}"
+            f"{prefix}{result['state']}, {state} · {result['generation'] or 'empty'}"
         )
     for key, base in result["base"].items():
         lines.append(f"{key} · published {base}")
@@ -100,8 +94,9 @@ def _render(result: dict[str, Any]) -> str:
         status = "included"
         if m["hold"]:
             by = f" by {m['held_by']}" if m["held_by"] else ""
-            status = f"held{by} · {m['hold']}"
-        if m["adds_nothing"]:
+            label = "held, but already on the line" if m["held_published"] else "held"
+            status = f"{label}{by} · {m['hold']}"
+        elif m["adds_nothing"]:
             status = (
                 f"adds nothing · withdraw with harness candidate withdraw {m['unit']}"
             )
@@ -145,10 +140,18 @@ def _render(result: dict[str, Any]) -> str:
         lines.append(
             f"Withdrawal of {ended['unit']} ended the hold by {ended['by']} · {ended['reason']}"
         )
+    for change in result.get("adopted", []):
+        lines.append(
+            f"{change['repo']} starts after {change['commit']} now. That commit comes with {change['unit']} alone and leaves with {change['unit']}."
+        )
     if "restored" in result:
         lines.append("Back on Build on · " + ", ".join(result["restored"]))
     if "resumed" in result:
         lines.append(result["resumed"])
+    for row in result.get("restored_commits", []):
+        lines.append(
+            f"  {row['repo']} · {row['unit']} restores {row['commit']}, omitted by the earlier publication."
+        )
     for change in result.get("transfers", []):
         lines.append(
             f"  {change['repo']} · {change['commit']} comes with {change['unit']} now, {change['former']} no longer supplies it."
@@ -175,9 +178,8 @@ def _workspace(config: paths.HarnessPaths) -> Path:
 
 
 def _remedy(code: str) -> str:
-    if code.startswith("candidate_github"):
-        return "GitHub could not confirm the checks. Retry the run and attempt."
     reasons = {
+        "candidate_settings_invalid": "Check the published .harness.toml file.",
         "candidate_unknown_unit": "That unit is not on the line.",
         "candidate_changed": "Another writer changed this candidate.",
         "candidate_inputs_changed": "The source or published line moved during preparation.",
@@ -211,6 +213,7 @@ def run(argv: Sequence[str]) -> int:
         "withdraw",
         "refresh",
         "check",
+        "run",
     ):
         p = sub.add_parser(action, allow_abbrev=False)
         p.add_argument("--workspace", type=Path)
@@ -222,7 +225,9 @@ def run(argv: Sequence[str]) -> int:
                 default=candidate_results.DEFAULT_TIMEOUT,
                 metavar="SECONDS",
             )
-        if action == "check":
+        if action == "run":
+            p.add_argument("--on", required=True, metavar="MACHINE")
+        if action in ("check", "run"):
             p.add_argument("unit", choices=("testing", "release"))
         elif action not in ("status", "refresh"):
             p.add_argument("unit")
@@ -253,6 +258,7 @@ def run(argv: Sequence[str]) -> int:
                 radar.current_actor(),
                 opts.action,
                 timeout=timeout,
+                machine=getattr(opts, "on", ""),
                 unit=getattr(opts, "unit", ""),
                 owner=getattr(opts, "owner", None) or "",
                 sources=getattr(opts, "source", ()),

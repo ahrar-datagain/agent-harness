@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -18,6 +19,15 @@ type Row = dict[str, Any]
 
 
 @dataclass(frozen=True)
+class Replay:
+    """Evidence produced by land.plan and the optional migration rewrite."""
+
+    trees: dict[str, str] = field(default_factory=dict[str, str])
+    there: list[str] = field(default_factory=list[str])
+    migration: str = ""
+
+
+@dataclass(frozen=True)
 class Source:
     parent: str
     tip: str
@@ -28,6 +38,12 @@ class Source:
     origin: str = ""
     # parent and commits are the whole submitted range. Only cut varies by assembly.
     cut: int = 0
+    on_testing: Replay = field(default_factory=Replay)
+    on_release: Replay = field(default_factory=Replay)
+
+    @property
+    def there(self) -> list[str]:
+        return self.on_testing.there
 
     @property
     def boundary(self) -> str:
@@ -90,7 +106,11 @@ def _strings(value: object) -> bool:
 def _decode(data: Row) -> Candidate:
     members: list[Member] = []
     for raw in data["members"]:
-        sources = {k: Source(**s) for k, s in raw["sources"].items()}
+        sources: dict[str, Source] = {}
+        for key, source in raw["sources"].items():
+            for side in ("on_testing", "on_release"):
+                source[side] = Replay(**source[side])
+            sources[key] = Source(**source)
         raw["sources"] = sources
         member = Member(**raw)
         if not (
@@ -123,6 +143,17 @@ def _decode(data: Row) -> Candidate:
                 or not _strings(s.commits)
             ):
                 raise ValueError
+            for plan in (s.on_testing, s.on_release):
+                if not _strings(plan.there) or not set(plan.there).isdisjoint(
+                    plan.trees
+                ):
+                    raise ValueError
+                if not (set(plan.there) | plan.trees.keys()) <= set(s.own):
+                    raise ValueError
+                for tree in plan.trees.values():
+                    oid(tree)
+                if plan.migration:
+                    oid(plan.migration)
             for value in (
                 s.parent,
                 s.testing,
@@ -188,6 +219,26 @@ class Store:
             return "", None
         raw = str(row[0])
         return raw, self._parse(raw)
+
+    def snapshot(self, timeout: float) -> tuple[str, Candidate | None]:
+        """A missing ref can be the generation that a concurrent writer just retired."""
+        deadline = time.monotonic() + timeout
+        raw, current = self.read()
+        while current is not None:
+            problem: HarnessError | None = None
+            try:
+                self.refs(current, "check")
+            except HarnessError as exc:
+                problem = exc
+            latest = self.read()
+            if latest[0] == raw:
+                if problem:
+                    raise problem
+                break
+            if time.monotonic() >= deadline:
+                raise HarnessError("candidate_changed")
+            raw, current = latest
+        return raw, current
 
     @staticmethod
     def _parse(raw: str) -> Candidate | None:
