@@ -207,20 +207,23 @@ def _open_to_writes(info: os.stat_result) -> int:
     return info.st_mode & (0o222 if info.st_uid == os.geteuid() else 0o022)
 
 
-def _shut(fd: int) -> bool:
+def _shut(fd: int, *, write: bool = True) -> bool:
+    """Whether anything in this folder had the permission. It is taken, unless the caller only asks."""
     shut = False
     for name, info in tree.children(fd, checkout=False):
         if stat.S_ISDIR(info.st_mode):
             with tree.below(fd, (name,), owned=True) as inner:
-                shut |= _shut(inner)
+                shut |= _shut(inner, write=write)
         elif stat.S_ISREG(info.st_mode) and _open_to_writes(info):
+            if not write:
+                return True
             file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             try:
                 shut |= _take(file)
             finally:
                 os.close(file)
     # Last, so that a run that stops here is one the next can finish.
-    return _take(fd) or shut
+    return (_take(fd) if write else bool(_open_to_writes(os.fstat(fd)))) or shut
 
 
 def _take(fd: int) -> bool:
@@ -252,6 +255,47 @@ def closed(found: Reference) -> Reference:
     if found.manifest is None or found.root is None:
         return found
     return replace(found, closed=close(found.root))
+
+
+class Releases:
+    """Which links hold nothing of their own: each only names a skill in a release of this store that is whole and closed."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.visit = Visit()
+        # Proven in full once in a run. None: it was damaged, open or gone then.
+        self.proven: dict[str, tuple[Manifest, manifest.Seal] | None] = {}
+
+    def only_names(self, name: str, text: str) -> bool:
+        """Asked right before such a link is removed. Whatever cannot be told is no, and then the link is kept.
+
+        Letter for letter it has to lead to that skill, and no walk here passes
+        a link. For each link the release's manifest is still the very file that
+        was proven, and the skill it leads to is compared and closed at this moment.
+        """
+        parts = Path(text).parts
+        pin = parts[-3] if len(parts) > 2 else ""
+        root = self.store.root(pin)
+        skill = root / "skills" / name
+        if not manifest.DIGEST.fullmatch(pin) or text != str(skill):
+            return False
+        try:
+            if pin not in self.proven:
+                self.proven[pin] = None
+                seal, spec = manifest.Seal(root), verified(root, pin)
+                with tree.directory(root, owned=True) as fd:
+                    if not _shut(fd, write=False):
+                        self.proven[pin] = spec, seal
+            if (found := self.proven[pin]) is None or name not in found[0].skills:
+                return False
+            found[1].still()
+            if self.visit.compare(skill, pin, found[0].skills[name]):
+                return False
+            above = (os.lstat(root), os.lstat(root / "skills"))
+            with tree.directory(skill, owned=True) as fd:
+                return not (any(map(_open_to_writes, above)) or _shut(fd, write=False))
+        except OSError, HarnessError:
+            return False
 
 
 def _existing(final: Path, pin: str) -> Manifest:

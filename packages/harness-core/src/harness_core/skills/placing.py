@@ -6,9 +6,13 @@ Then comes the one exchange, and then the record is settled.
 
 A stop can only lie between two of them. `settle` ends it by what is at the two
 places now and needs no word from anybody. It makes no exchange, so nobody's
-unfinished order is ever carried out by somebody else. Only what a run has just
-built itself, and nobody saw in public, is deleted, and by that very run. What a
-command that is gone had prepared is kept and listed like everything else.
+unfinished order is ever carried out by somebody else. What a command that is gone
+had prepared is kept and listed like everything else.
+
+Two things are deleted, and nothing else is. A run takes back what it has just
+built itself and nobody saw in public. And a link that our own record says we had
+put there goes, if all it does is name a skill in a release of ours that is whole
+and closed at that moment. A folder, and every other link, is kept.
 """
 
 import os
@@ -26,6 +30,9 @@ from .manifest import Manifest
 from .ownership import Destination, Identity, Pending, Receipt, identify
 from .snapshot import Visit
 from .swap import publish
+
+# Whether a link of this name with this text is only a name in one of our own releases.
+type Ours = Callable[[str, str], bool]
 
 
 class Ended(NamedTuple):
@@ -53,10 +60,34 @@ def _look(path: Path) -> Identity | None:
     return found
 
 
-def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
+def _remove(place: Path, obj: Identity) -> None:
+    """Delete this very object, in a folder that only the harness writes in."""
+    with tree.directory(place.parent, owned=True) as fd:
+        if identify(place, dir_fd=fd) != obj:
+            raise HarnessError("skill_identity_changed")
+        info = os.stat(place.name, dir_fd=fd, follow_symlinks=False)
+        folder = fs.SafeDir(place.parent, fd)
+        if obj.mode == "link":
+            folder.remove_link(place.name, info)
+        else:
+            folder.remove_tree(place.name, info)
+        os.fsync(fd)
+
+
+def _our_link(plan: Pending) -> str | None:
+    """The text of the link that stood there, if the release's record named that very object."""
+    named = plan.previous_pin is not None and plan.previous_identity is None
+    return plan.old.target if named and plan.old is not None else None
+
+
+def settle(
+    dest: Destination, record: Receipt, timer: clock.Clock, ours: Ours | None = None
+) -> Ended:
     """End an exchange that was begun, by what is at both places now. The destination lock is held.
 
     A place that cannot be read raises, and then everything stays as it is.
+    ``ours`` tells of a link that we had put there whether it holds anything. If
+    not, it goes. Then its entry goes, so a stop between the two is ended the same way.
     """
     plan = record.pending
     if plan is None:
@@ -66,6 +97,16 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
     placed = here == record.identity
     listed = kept.entries(dest.private, plan.stage)[0]
     entry = None
+    text = _our_link(plan) if placed else None
+    if (
+        text is not None
+        and there is not None
+        and there == plan.old
+        and ours is not None
+        and ours(dest.path.name, text)
+    ):
+        _remove(place, there)
+        there = None
     if there is not None:
         entry = kept.fitting(listed, place) or kept.add(
             dest,
@@ -75,8 +116,10 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
             "prepared" if there == record.identity else "unexpected",
             timer,
         )
-    if not placed and (there == record.identity or here == plan.old):
-        # The exchange was never made, so nothing of it was kept.
+    if (text is not None and there is None) or (
+        not placed and (there == record.identity or here == plan.old)
+    ):
+        # Our own link is gone, or the exchange was never made: so nothing of it was kept.
         for undone in listed:
             if undone.place == place and undone.object == plan.old:
                 kept.strike(undone)
@@ -90,12 +133,12 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
     return Ended(placed, place if entry else None)
 
 
-def end(dest: Destination, timer: clock.Clock) -> None:
+def end(dest: Destination, timer: clock.Clock, ours: Ours) -> None:
     """End what was begun in a place that the installed release has no skill for. It puts nothing there."""
     with files.exclusive_lock(dest.private / "install.lock"):
         record = dest.read({})
         if record is not None and record.pending is not None:
-            settle(dest, record, timer)
+            settle(dest, record, timer, ours)
 
 
 def _withdraw(
@@ -108,16 +151,7 @@ def _withdraw(
     """Delete what this very run has built, as long as it never stood in public. Else its record stays, and says so."""
     if identify(stage) != made or identify(dest.path) == made:
         return
-    with tree.directory(stage.parent, owned=True) as fd:
-        info = os.stat(stage.name, dir_fd=fd, follow_symlinks=False)
-        if (info.st_dev, info.st_ino) != (made.dev, made.ino):
-            raise HarnessError("skill_identity_changed")
-        folder = fs.SafeDir(stage.parent, fd)
-        if made.mode == "link":
-            folder.remove_link(stage.name, info)
-        else:
-            folder.remove_tree(stage.name, info)
-        os.fsync(fd)
+    _remove(stage, made)
     if entry is not None:
         kept.strike(entry)
     dest.save(previous)
@@ -133,8 +167,9 @@ def place(
     verify_source: Callable[[], None],
     discovery: set[Path],
     why: Why,
+    ours: Ours | None = None,
 ) -> Path | None:
-    """The five steps. Returns where what stood in the place is kept. The destination lock is held.
+    """The five steps. Returns where what stood in the place is kept, if it is. The destination lock is held.
 
     ``old`` is what the caller found there and decided about. If something else
     is there by now, nothing is changed.
@@ -207,7 +242,7 @@ def place(
     except BaseException:
         _withdraw(dest, stage, made, entry, previous)
         raise
-    ended = settle(dest, record, timer)
+    ended = settle(dest, record, timer, ours)
     if not ended.placed:
         raise HarnessError("skill_identity_changed")
     return ended.kept
