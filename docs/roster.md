@@ -170,9 +170,11 @@ an older one a hundred. That is what the line gave before too.
   minute fail together when the provider's program is down. A run counts as a
   failed start only if T3 itself holds its failure, that is no limit, filter or
   connection, and T3 shows no answer and no work of a model. That T3 shows nothing
-  at all is not the same. T3 can delete old steps by itself, so only the first reading
-  after the end of a run can find that nobody answered. A later one never does. A run
-  whose steps are gone before that first reading can still look as if nobody answered.
+  at all is not the same. T3 can delete old steps by itself, those of a subagent after
+  two days. So only the first reading after the end of a run can find that nobody
+  answered, and only within two days of that end. What it costs: failed starts from
+  before that count for nothing on a new machine, on one that did not sync for longer,
+  and after a loss of the record of runs.
 
 Every version is judged, also one that a person chose, that T3 does not list or that has
 passed. What it did badly counts for its whole life, also from before its first sight

@@ -1151,7 +1151,7 @@ def test_a_run_that_did_something_is_never_read_as_one_that_nobody_answered(
     host: Path, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     """Its steps are deleted between two readings, and they were all that showed it."""
-    age = 0.5 if why == "within a day" else 5
+    age = 0.5 if why == "within a day" else 1.5
     _fails(host, "w-1", "command_execution", "reasoning", age_days=age)
     _fails(host, "x-1", age_days=age)
     drain()
@@ -1173,6 +1173,35 @@ def test_a_run_that_did_something_is_never_read_as_one_that_nobody_answered(
         # Of what nobody looked at while the steps were there nobody can tell.
         nobody = (None, None) if why == "older build" else ("[]", OPUS5)
         assert stored("answered", "version") == {"w-1": (None, None), "x-1": nobody}
+
+
+def test_who_comes_after_two_days_cannot_find_that_nobody_answered(
+    host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T3 may have deleted the steps by then, and nobody has looked before."""
+    _fails(host, "a-1", age_days=1.9)
+    _fails(host, "b-1", age_days=2.1)
+    # Who answered is no step, so it can be read at any time.
+    add(host, "n-1", OPUS5, OPUS5, [OPUS5], instance="claudeAgent", age_days=5)
+    # This one was at work when it was read. Then the machine is off for three days.
+    _fails(host, "w-1")
+    _set(host, "w-1", "status='running',completed_at=NULL")
+    drain()
+    nobody_knows = (None, None)
+    expected = {
+        "a-1": ("[]", OPUS5),
+        "b-1": nobody_knows,
+        "n-1": (f'["{OPUS5}"]', OPUS5),
+        "w-1": nobody_knows,
+    }
+    assert stored("answered", "version") == expected
+    _set(host, "w-1", f"status='failed',completed_at='{NOW.isoformat()}'")
+    later = NOW.timestamp() + 3 * 86400
+    monkeypatch.setattr(selection, "now_seconds", lambda: later)
+    monkeypatch.setattr(t3_runs, "_READING", 99)
+    drain()
+    # What was found in time stays, however old it gets.
+    assert stored("answered", "version") == expected
 
 
 def test_what_a_later_reading_may_still_find_out(host: Path) -> None:

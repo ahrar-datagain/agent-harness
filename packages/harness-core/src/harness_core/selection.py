@@ -22,6 +22,10 @@ STOP_DAYS = 14
 QUALITY_DAYS = 90
 RETENTION_DAYS = 180
 MAX_SYNC_AGE = DAY
+# How long after the end of a run all of its steps are there for sure. T3 deletes those of a
+# subagent once its thread has not changed for two days (`SUBAGENT_IDLE_DAYS` in its
+# StepRetention.ts), and those of any other thread after 30. The end of a run changes it.
+STEPS_KEPT_DAYS = 2
 MAX_ROWS = 50_000
 PAGE_SIZE = 1000
 VERDICTS = ("helpful", "partial", "letdown", "rejected")
@@ -333,14 +337,18 @@ def _merge(
         "DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)"
     )
     # T3 deletes old steps, and those can be all that showed that a model did something. So
-    # that nobody answered counts only if the first reading after the end found it. A later
-    # one changes nothing about who answered. If that was another attempt, or a build that
-    # did not look, nobody can tell.
-    db.execute("""UPDATE incoming SET (executed_model,line,answered)=(
+    # that nobody answered counts only if the first reading after the end found it, while
+    # every step was still there. A later one changes nothing about who answered. If that was
+    # another attempt, or a build that did not look, nobody can tell.
+    db.execute(
+        """UPDATE incoming SET (executed_model,line,answered)=(
           SELECT executed_model,line,answered FROM runs r
           WHERE r.run_id=incoming.run_id AND r.attempt IS incoming.attempt)
-        WHERE answered='[]' AND EXISTS(SELECT 1 FROM runs r WHERE r.run_id=incoming.run_id
-          AND r.completed_at IS NOT NULL AND r.answered IS NOT '[]')""")
+        WHERE answered='[]' AND NOT coalesce((SELECT r.answered IS '[]' FROM runs r
+            WHERE r.run_id=incoming.run_id AND r.completed_at IS NOT NULL),
+          completed_at>=?,0)""",
+        (now_seconds() - STEPS_KEPT_DAYS * DAY,),
+    )
     # The end leaves the row of a run that waits again. That it had one is kept.
     db.execute(
         """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
