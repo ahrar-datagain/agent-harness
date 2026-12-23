@@ -1118,6 +1118,14 @@ def _member_issues(
             how = " Name that local commit."
         return how, close_at(commit)
 
+    def may_merge(place: _Folder) -> bool:
+        """Whether to send somebody there for a merge. Never into the shared root.
+
+        Git stops at the conflict, and other people's commits lie in the root.
+        """
+        ahead = place.checked_out and not holds(place.commit, target)
+        return ahead and Path(place.checkout) != root
+
     def merge_there(place: _Folder) -> tuple[str, str]:
         """The way on where Git cannot merge: only somebody who knows both can say what belongs there."""
         how = (
@@ -1264,7 +1272,7 @@ def _member_issues(
             code, (how, command) = "parity_item_unpublished", advice(other)
             if left.error:
                 code, how, command = "parity_base_unknown", "", escape
-            elif later.conflicts and place.checked_out and not holds(other, target):
+            elif later.conflicts and may_merge(place):
                 how, command = merge_there(place)
                 how += otherwise()
             elif not named and held and not before_the_work(judged):
@@ -1298,13 +1306,7 @@ def _member_issues(
         answer = checks.ask(judged, fixed, since=True)
         if _brings(answer) or holds(fixed, judged):
             how, command = advice(fixed)
-            source = [
-                p
-                for p in places
-                if p.checked_out
-                and holds(p.commit, fixed)
-                and not holds(p.commit, target)
-            ]
+            source = [p for p in places if may_merge(p) and holds(p.commit, fixed)]
             if answer.conflicts and source:
                 how, command = merge_there(source[0])
             elif answer.conflicts and escape:
