@@ -12,16 +12,23 @@ from __future__ import annotations
 
 import os
 import shlex
+from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from itertools import accumulate
 from pathlib import Path
 from typing import NamedTuple
 
 from harness_core import landings, merge_preview, parity
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import lines
 from harness_core.parity import Row
 
 _UNSAID = "Git could not say whether the root has all of it."
+_OLDER = (
+    "An older version landed it and did not write down where that began, so nobody can"
+    " tell from here whether the root still has all of it."
+)
 
 
 def few(shown: Sequence[str]) -> str:
@@ -65,32 +72,75 @@ def look(
         return []
     trees: dict[str, str] = {}
     try:
-        every = {row.commit for row in records.made}
-        held = parity.reached(root, head, every, trees=trees)
-    except HarnessError:
+        moves = _moves(repo, branches)
+        ids = {i for x in records.made for i in (x.source_oid, x.commit, x.onto)}
+        ids |= {i for x in moves.values() for after, had in x for i in (after, *had)}
+        held = parity.reached(root, head, ids - {""}, trees=trees)
+    except HarnessError, OSError, ValueError:
         # That is no "no", so what is known to have landed is named all the same.
         done = {x.source_oid for x in (*records.landed, *records.published)}
         return [Left(b, [], "", _UNSAID, []) for b in branches if b["oid"] in done]
-    sure = [x for x in records.landed if x.applied and x.onto and x.commit in held]
-    tips = {b["oid"] for b in branches} & {x.source_oid for x in sure}
+    rows = [x for x in records.made if x.commit in held]
+    applied = {
+        x.source_oid
+        for x in records.landed
+        if x.applied and x.onto and x.commit in held
+    }
+    sure = {
+        b["branch"]: (b["oid"], moves[b["branch"]])
+        for b in branches
+        if b["oid"] in applied
+    }
     try:
-        lost = _lost(root, head, trees[head], sure, sorted(tips))
+        lost = _lost(root, head, trees, rows, sure)
     except HarnessError, ValueError:
-        lost = dict.fromkeys(tips, _UNSAID)
+        lost = dict.fromkeys(sure, _UNSAID)
     found: list[Left] = []
     for b in branches:
-        rows = [x for x in made[b["oid"]] if x.commit in held]
-        if not rows:
+        mine = [x for x in made[b["oid"]] if x.commit in held]
+        if not mine:
             continue
-        why = lost[b["oid"]] if b["oid"] in lost else _unproven(rows)
+        why = lost[b["branch"]] if b["branch"] in lost else _unproven(mine)
         ignored: list[str] = []
         if b["protected"]:
             why = "It is a protected branch."
         elif not why and b["path"]:
             why, ignored = _in_checkout(repo, b, regenerable)
         command = "" if why else _removal(root, b["branch"], b["oid"], b["path"])
-        as_what = sorted({x.commit for x in rows})
+        as_what = sorted({x.commit for x in mine})
         found.append(Left(b, as_what, command, why, ignored))
+    return found
+
+
+type _Move = tuple[str, list[str]]
+
+
+def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
+    """Each move of these branches, with where the root and its line stood before it.
+
+    The oldest first. Empty where Git's logs do not say any more how a branch began, or
+    where any of the two was then. Where they say it of one alone, what only the other had
+    counts as the branch's own, and more is asked for. Git writes no less than the second,
+    so what happened in the same second counts as later.
+    """
+    root, here = Path(repo["path"]), repo["branch"]
+    stood: list[tuple[list[int], list[str]]] = []
+    for ref in ("refs/heads/" + here if here else "", repo["line"]):
+        if ref and (log := parity.ref_moves(root, ref)):
+            # A clock that was put back makes no move an earlier one.
+            times = list(accumulate((when for _, _, when in log), max))
+            stood.append((times, [after for _, after, _ in log]))
+
+    def before(when: int) -> list[str]:
+        return [at[n - 1] for times, at in stood if (n := bisect_left(times, when))]
+
+    found: dict[str, list[_Move]] = {}
+    for b in branches:
+        log = parity.ref_moves(root, "refs/heads/" + b["branch"])
+        known = log and not log[0][0].strip("0") and before(log[0][2])
+        found[b["branch"]] = [
+            (after, before(when)) for _, after, when in (log if known else ())
+        ]
     return found
 
 
@@ -99,10 +149,7 @@ def _unproven(rows: Sequence[landings.Landing | landings.Published]) -> str:
     if any(isinstance(x, landings.Published) for x in rows):
         return "It was published together with others, and not landed here."
     if any(isinstance(x, landings.Landing) and (x.applied or x.older) for x in rows):
-        return (
-            "An older version landed it and did not write down where that began, so"
-            " nobody can tell from here whether the root still has all of it."
-        )
+        return _OLDER
     return (
         "That landing was cut off. To land it again finishes it, and removes nothing."
     )
@@ -111,47 +158,88 @@ def _unproven(rows: Sequence[landings.Landing | landings.Published]) -> str:
 def _lost(
     root: Path,
     head: str,
-    tree: str,
-    rows: Sequence[landings.Landing],
-    tips: Sequence[str],
+    trees: Mapping[str, str],
+    rows: Sequence[landings.Landing | landings.Published],
+    sources: Mapping[str, tuple[str, list[_Move]]],
 ) -> dict[str, str]:
-    """For each of these tips why the root may not have all of it any more, or nothing.
+    """For each of these branches why the root may not have all of it any more, or nothing.
 
     A later commit can take a change back without saying so. So Git is asked what it would
-    change to bring everything in once more: the branch as a whole, or else each landing
-    of its commits. Where that changes nothing, all of it is there.
+    change to bring in once more all that the branch has of its own, however it came to the
+    root. Where that changes nothing, all of it is there. Nothing less is enough: a landing
+    says only what it brought itself. `sources` has the tip of each branch and its moves.
     """
-    if not tips:
-        return {}
-    began = sorted({x.onto for x in rows})
-    since = began[0]
-    if began[1:]:
-        asked = ("merge-base", "--octopus", *began)
-        since = parity.read(root, *asked).decode("ascii").strip()
-    raw = parity.read(root, "rev-list", "--parents", *tips, head, "--not", since, "--")
+    said = {
+        name: "Git's logs do not say any more where the root stood when it was made, so"
+        " nobody can tell from here what of it is its own."
+        for name, (_, moves) in sources.items()
+        if not moves or trees.keys().isdisjoint(moves[0][1])
+    }
+    asked = {name: x for name, x in sources.items() if name not in said}
+    if not asked:
+        return said
+    began = {x.onto or x.source_oid for x in rows} & trees.keys()
+    began |= {i for _, moves in asked.values() for i in moves[0][1]} & trees.keys()
+    first, *more = sorted(began)
+    if more:
+        base = parity.read(root, "merge-base", "--octopus", first, *more)
+        first = base.decode("ascii").strip()
+    starts = began | {tip for tip, _ in asked.values()}
+    for _, moves in asked.values():
+        starts |= {i for after, had in moves for i in (after, *had)} & trees.keys()
+    # With the first one itself: it can be what an older version landed.
+    raw = parity.read(
+        root,
+        *("rev-list", "--parents", "--stdin"),
+        data=lines([*sorted(starts), head, "--not", first + "^@"]),
+    )
     parents = {c: above for c, *above in map(str.split, raw.decode().splitlines())}
     known: dict[str, set[str]] = {}
 
+    def add(start: str, found: set[str]) -> set[str]:
+        """Add what this commit holds, and answer what of it was not in there before."""
+        new: set[str] = set()
+        ahead = [start]
+        while ahead:
+            if (at := ahead.pop()) in parents and at not in found:
+                found.add(at)
+                new.add(at)
+                ahead += parents[at]
+        return new
+
     def reach(start: str) -> set[str]:
         if start not in known:
-            known[start], ahead = set(), [start]
-            while ahead:
-                if (at := ahead.pop()) in parents and at not in known[start]:
-                    known[start].add(at)
-                    ahead += parents[at]
+            add(start, known.setdefault(start, set()))
         return known[start]
 
-    # Each merge by its base and by what comes in. The first is of the whole branch.
-    whole: dict[str, list[tuple[str, str]]] = {}
-    parts: dict[str, list[tuple[str, str]]] = {}
-    for tip in tips:
+    merges: dict[str, list[tuple[str, str]]] = {}
+    for name, (tip, moves) in asked.items():
+        # A commit is its own if the root and its line had it not yet when the branch first
+        # got it. A move to a commit that Git has dropped was before the next one.
+        own: set[str] = set()
+        seen: set[str] = set()
+        since: list[str] | None = None
+        for after, had in [*moves, (tip, moves[0][1])]:
+            since = had if since is None else since
+            if after in trees:
+                own |= add(after, seen).difference(*map(reach, since))
+                since = None
+        # So is what one of its landings brought, also for a branch that was made again.
         mine = [x for x in rows if x.source_oid in reach(tip)]
-        parts[tip] = [(x.onto, x.commit) for x in mine]
-        own = {c for c in reach(tip) if any(c not in reach(x.onto) for x in mine)}
+        for x in mine:
+            own |= reach(x.source_oid) - reach(x.onto) if x.onto else set[str]()
+        if any(not x.onto and x.source_oid not in own for x in mine):
+            said[name] = _OLDER
+            continue
+        own &= reach(tip)
         below = {above for commit in own for above in parents[commit]} - own
-        # Several, where it merged something in the meantime. Then only its landings say it.
-        whole[tip] = [(fork, tip) for fork in below] if len(below) == 1 else []
-    pairs = sorted({x for by in (whole, parts) for one in by.values() for x in one})
+        # From each of these the branch goes on with all that is its own.
+        merges[name] = [(b, tip) for b in sorted(below) if own.isdisjoint(reach(b))]
+        if not merges[name]:
+            said[name] = _UNSAID
+    pairs = sorted({pair for ways in merges.values() for pair in ways})
+    if not pairs:
+        return said
     raw = parity.read(
         root,
         *("merge-tree", "--stdin", "--write-tree", "--name-only"),
@@ -159,18 +247,19 @@ def _lost(
         data="".join(f"{base} -- {head} {x}\n" for base, x in pairs).encode("ascii"),
     )
     left = dict(zip(pairs, merge_preview.parse_previews(raw, len(pairs)), strict=True))
-    said: dict[str, str] = {}
-    for tip in tips:
-        asked = [one for one in (whole[tip], parts[tip]) if one]
-        if any(all(left[x].tree == tree for x in one) for one in asked):
-            said[tip] = ""
-        elif clash := sorted({p for x in asked[0] for p in left[x].conflicts}):
-            said[tip] = (
-                f"The root has changed the same places in {named(clash)} since, so"
-                " nobody can tell from here whether it still has all of it."
+    for name, ways in merges.items():
+        if not ways:
+            continue
+        if any(left[way].tree == trees[head] for way in ways):
+            said[name] = ""
+        elif all(left[way].conflicts for way in ways):
+            clash = min((left[way].conflicts for way in ways), key=len)
+            said[name] = (
+                f"The root has changed the same places in {named(sorted(clash))} since,"
+                " so nobody can tell from here whether it still has all of it."
             )
         else:
-            said[tip] = (
+            said[name] = (
                 "The root does not have all of it any more: a later commit took back or"
                 " moved a part of it."
             )

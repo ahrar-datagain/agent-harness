@@ -39,9 +39,10 @@ LINE = "refs/remotes/origin/main"
 ACTOR = radar.Actor("writer", "codex", True)
 
 
-def git(repo: Path, *args: str) -> str:
+def git(repo: Path, *args: str, at: str = "") -> str:
     return subprocess.run(
         ["git", "-C", str(repo), "-c", "protocol.file.allow=always", *args],
+        env={**os.environ, "GIT_COMMITTER_DATE": at} if at else None,
         capture_output=True,
         text=True,
         timeout=20,
@@ -49,10 +50,10 @@ def git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def commit(repo: Path, path: str, value: str) -> str:
+def commit(repo: Path, path: str, value: str, at: str = "") -> str:
     (repo / path).write_text(value + "\n")
     git(repo, "add", "--", path)
-    git(repo, "commit", "-qm", f"{path} {value}")
+    git(repo, "commit", "-qm", f"{path} {value}", at=at)
     return git(repo, "rev-parse", "HEAD")
 
 
@@ -61,7 +62,8 @@ def init(repo: Path) -> Path:
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.email", "user@example.org")
     git(repo, "config", "user.name", "Writer")
-    commit(repo, "a.py", "A = 1")
+    # Git's log says that the root was there before any branch was made.
+    commit(repo, "a.py", "A = 1", at="2026-12-01T00:00:00+00:00")
     return repo
 
 

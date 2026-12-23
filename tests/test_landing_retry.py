@@ -47,9 +47,10 @@ OLDER_SAID = (
 ACTOR = radar.Actor("writer", "codex", True)
 
 
-def git(repo: Path, *args: str, data: str = "") -> str:
+def git(repo: Path, *args: str, data: str = "", at: str = "") -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
+        env={**os.environ, "GIT_COMMITTER_DATE": at} if at else None,
         input=data,
         capture_output=True,
         text=True,
@@ -58,11 +59,11 @@ def git(repo: Path, *args: str, data: str = "") -> str:
     ).stdout.strip()
 
 
-def commit(repo: Path, path: str, value: str) -> str:
+def commit(repo: Path, path: str, value: str, at: str = "") -> str:
     (repo / path).parent.mkdir(parents=True, exist_ok=True)
     (repo / path).write_text(value + "\n")
     git(repo, "add", "--", path)
-    git(repo, "commit", "-qm", f"{path} {value}")
+    git(repo, "commit", "-qm", f"{path} {value}", at=at)
     return git(repo, "rev-parse", "HEAD")
 
 
@@ -82,8 +83,9 @@ def root(tmp_path: Path) -> Path:
     git(repo, "config", "user.email", "user@example.org")
     git(repo, "config", "user.name", "Writer")
     git(repo, "remote", "add", "origin", str(tmp_path / "offline"))
-    commit(repo, "a", "initial")
-    git(repo, "update-ref", LINE, "HEAD")
+    # Git's logs say that the root and its line were there before the branch was made.
+    commit(repo, "a", "initial", at="2026-12-01T00:00:00+00:00")
+    git(repo, "update-ref", LINE, "HEAD", at="2026-12-01T00:00:00+00:00")
     git(repo, "worktree", "add", "-qb", "topic", str(tmp_path / "task"))
     return repo
 
@@ -1937,7 +1939,10 @@ def test_a_removal_command_is_given_only_while_the_root_has_all_that_was_landed(
             now[at] = text
         return commit(where, "w", "\n".join(now).rstrip("\n"))
 
-    writes(root, {})
+    # The branch takes over what the root has had for longer. That is not its own.
+    (root / "w").write_text("\n".join(lines) + "\n")
+    git(root, "add", "w")
+    git(root, "commit", "-qm", "w", at="2026-12-02T00:00:00+00:00")
     git(task(root), "merge", "-q", "--ff-only", "main")
     writes(task(root), {3: "three", 20: "twenty"})
     if ahead:
@@ -1992,6 +1997,92 @@ def test_an_earlier_landing_that_was_taken_back_keeps_the_branch_that_went_on(
     rows = listed(cfg, root)
     assert {r["branch"] for r in rows} == {"other", "topic"}
     assert all("does not have all of it" in r["why"] for r in rows), rows
+
+
+@pytest.mark.parametrize("branch", ["topic", "made from it"])
+@pytest.mark.parametrize(
+    "came", ["cut off", "by an older version", "merged by hand", "forwarded by hand"]
+)
+def test_a_commit_that_was_taken_back_leaves_its_branch_without_a_command(
+    cfg: paths.HarnessPaths, root: Path, came: str, branch: str
+) -> None:
+    """However the first commit came to the root, the later landing does not speak for it."""
+    tip = commit(task(root), "b", "feature")
+    if branch != "topic":
+        git(task(root), "switch", "-qc", "made")
+    if came != "forwarded by hand":
+        commit(root, "c", "local")
+    if came == "cut off":
+        cut_off(cfg, root, moved=True)
+    elif came == "by an older version":
+        git(root, "cherry-pick", "topic")
+        mark = json.dumps(["topic", git(root, "rev-parse", "HEAD"), tip, ["topic"]])
+        with radar.open_db(cfg, root, write=True) as db:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('last_apply:repo',?)",
+                (mark,),
+            )
+    else:
+        git(root, "merge", "-q", "--no-edit", "topic")
+    merged = ["-m", "1"] if came == "merged by hand" else []
+    git(root, "revert", "--no-edit", *merged, "HEAD")
+    commit(task(root), "d", "more")
+    source = "topic" if branch == "topic" else "made"
+    assert lands(cfg, root, source, cleanup=False)["applied"]
+    assert not (root / "b").exists() and (root / "d").exists()
+    rows = [r for r in listed(cfg, root) if r["branch"] == source]
+    assert [r["command"] for r in rows] == [""], rows
+    assert rows[0]["why"].startswith("The root does not have all of it any more")
+    said = " ".join(lands(cfg, root, source)["warnings"])
+    assert "Still here" in said and "removes it" not in said and "&&" not in said
+
+
+def test_what_the_line_had_first_is_not_the_branchs_own(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """A checkout made from a line that is ahead of the root, as T3 makes them."""
+    before = git(root, "rev-parse", "HEAD")
+    ahead = commit(root, "a", "of somebody else", at="2026-12-02T00:00:00+00:00")
+    git(root, "update-ref", "--create-reflog", LINE, ahead, at="2026-12-02T00:00:00Z")
+    git(root, "reset", "-q", "--hard", before)
+    # The root stood there for a moment. Its log is as if it never had.
+    log = root / ".git/logs/refs/heads/main"
+    log.write_bytes(log.read_bytes().partition(b"\n")[0] + b"\n")
+    git(root, "worktree", "add", "-qb", "ahead", str(root.parent / "ahead"), LINE)
+    commit(root.parent / "ahead", "b", "feature")
+    git(root, "merge", "-q", "--ff-only", LINE)
+    assert lands(cfg, root, "ahead", cleanup=False)["ok"]
+    # The root goes on at the very place of that other commit.
+    commit(root, "a", "of the root")
+    (row,) = listed(cfg, root)
+    assert row["branch"] == "ahead" and row["command"], row
+
+
+def test_a_branch_whose_beginning_nobody_knows_gets_no_command(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["ok"]
+    (row,) = listed(cfg, root)
+    assert row["command"]
+    log = root / ".git/logs/refs/heads/topic"
+    whole = log.read_bytes()
+    # Git drops old lines by itself, the oldest first. Or it never kept a log.
+    for left in (whole.partition(b"\n")[2], b"", None):
+        log.unlink()
+        if left is not None:
+            log.write_bytes(left)
+        (row,) = listed(cfg, root)
+        assert not row["command"] and row["why"].startswith("Git's logs do not say")
+        log.write_bytes(whole)
+    assert listed(cfg, root)[0]["command"]
+    # A root that was put on another branch since says nothing of that time. Its line does.
+    git(root, "checkout", "-qb", "other")
+    assert listed(cfg, root)[0]["command"]
+    (root / ".git/logs" / LINE).unlink()
+    (row,) = listed(cfg, root)
+    assert not row["command"] and row["why"].startswith("Git's logs do not say")
 
 
 def test_gc_names_what_goes_with_a_checkout_and_keeps_what_is_nowhere_else(

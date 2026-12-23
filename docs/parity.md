@@ -404,10 +404,16 @@ was landed and whose commit the root holds. A later try of the same landing name
 source. Both print the command that removes it only where all of this is certain:
 
 - The landing was applied, by a version that wrote down where it began.
-- The root holds its commit, and still has all of its change. Git is asked what it would
-  change to bring everything in once more, so a change that was taken back is noticed
-  however that was done, in whole or in part. Later work beside it does no harm. Where the
-  root has changed the same places since, nobody can tell, and there is no command.
+- The root holds its commit, and still has all that the branch has of its own. Git is asked
+  what it would change to bring all of that in once more, so a change that was taken back
+  is noticed however that was done, in whole or in part. Later work beside it does no harm.
+  Where the root has changed the same places since, nobody can tell, and there is no
+  command.
+- A commit is the branch's own if neither the root nor its line had it yet when the branch
+  first got it, however it came to the root later: by a landing, by an older version or by
+  hand. Git's logs of these branches say that. Where they do not go back that far any more
+  (Git drops lines after 90 days), there is no command. Of the root and its line, one that
+  goes back far enough will do.
 - The checkout has nothing but what was landed: no edit, no file that is in no commit
   apart from the build folders of `regenerable_dirs`, no submodule with a store of its
   own, no lock, no claim and no Git operation in progress.

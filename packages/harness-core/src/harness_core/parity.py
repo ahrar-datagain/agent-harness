@@ -216,6 +216,26 @@ def branch_identity(repo: Path, branch: str) -> str:
     return hashlib.sha256(first).hexdigest()[:32] if first else ""
 
 
+def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int]]:
+    """Where a ref stood before and after each move, and in which second, the oldest first.
+
+    Only what Git still has in its log. The commit before the first line is all zeros while
+    that line is the one that made the ref.
+    """
+    try:
+        text = (store(repo) / "logs" / ref).read_bytes()
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    moves: list[tuple[str, str, int]] = []
+    for line in text.splitlines():
+        # The name of whoever did it can have spaces. The time and its zone are the last.
+        before, after, *_, when, _zone = (
+            line.partition(b"\t")[0].decode(errors="replace").split()
+        )
+        moves.append((before, after, int(when)))
+    return moves
+
+
 def holds_submodules(checkout: Path) -> bool:
     """Whether Git keeps stores of submodules for this linked checkout.
 
