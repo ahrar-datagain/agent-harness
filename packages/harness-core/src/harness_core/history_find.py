@@ -136,6 +136,8 @@ def find(
     if not terms:
         raise HarnessError("history_words_missing")
     config = settings()
+    if not config.may_read():
+        raise HarnessError("history_not_for_caller")
     if (state := look(config)) is None:
         return Page([], False)
     redact = Redactor(Known(config.secrets, state.secrets))

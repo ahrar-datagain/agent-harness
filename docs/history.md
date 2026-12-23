@@ -24,7 +24,13 @@ Create `history.toml` in the harness's configuration folder (`~/.config/agent-ha
 time_zone = "Europe/Berlin"     # required: it decides where a day ends
 dir = "~/notes/history"         # optional: the default is history-text/ in the harness's state folder
 nightly = "06:00"               # optional: when the nightly run starts, in time_zone
+readers = ["claude", "shell"]   # optional, and this is the default: who may search. Also codex, antigravity, any
 ```
+
+`readers` says who gets an answer from `find` and hears of the text at session start, by the
+[same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text holds what was said
+for every client, so other providers get it only if you name them. This decides what the command hands out, not who
+can open the files: every agent runs as the same user.
 
 Then run `harness history write` once. The first run reads everything and can take an hour. You can stop
 it at any time with Ctrl+C, and the next run goes on. After that, `harness history nightly --apply` keeps
@@ -36,8 +42,9 @@ the text up to date.
 
 Where the nightly run is switched on, every session begins with one line: that there is such a text, up
 to which night, and the command to search it. A [lead's hand-off](coordination.md) carries the same line,
-and the [shared rules](shared-rules.md) tell agents of every provider to look there before they ask a
-person again. Without the nightly run nothing is said.
+and the [shared rules](shared-rules.md) tell agents who see it to look there before they ask a
+person again. Without the nightly run nothing is said, and nothing to an agent that
+[`readers`](#set-it-up) leaves out.
 
 ## What lies in the folder
 

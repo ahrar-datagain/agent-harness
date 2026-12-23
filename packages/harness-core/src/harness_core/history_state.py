@@ -20,6 +20,8 @@ from harness_core.files import atomic_write, lock_is_held, read_state
 from harness_core.history_days import LOCK
 from harness_core.history_known import Mark
 from harness_core.history_text import key_of
+from harness_core.memory import stores
+from harness_core.memory.policy import KEEPERS, READERS
 
 __all__ = ["Settings", "State", "at_work", "look", "settings"]
 
@@ -36,6 +38,12 @@ class Settings:
     zone: ZoneInfo
     # The hour of the nightly run in the owner's zone.
     nightly: time = time(6)
+    # Who may search the text, by the names the notes use. It holds what was said for every client.
+    readers: tuple[str, ...] = KEEPERS
+
+    def may_read(self) -> bool:
+        """Whether whoever runs this may be shown the text. The notes tell callers apart in the same way."""
+        return "any" in self.readers or stores.caller() in self.readers
 
     @property
     def secrets(self) -> Path:
@@ -46,7 +54,7 @@ class Settings:
 
 def settings() -> Settings:
     """`history.toml` in the harness's configuration folder. `time_zone` is required, because it decides where a day
-    ends and cannot change once text exists. `dir` and `nightly` are optional."""
+    ends and cannot change once text exists. `dir`, `nightly` and `readers` are optional."""
     where = paths.resolve()
     file = where.history_toml
     try:
@@ -59,6 +67,7 @@ def settings() -> Settings:
         raise HarnessError("history_config_invalid", paths=[file]) from None
     name = doc.pop("time_zone", None)
     folder, hour = doc.pop("dir", None), doc.pop("nightly", "06:00")
+    readers = doc.pop("readers", [*KEEPERS])
     if name is None:
         raise HarnessError("history_zone_unset", paths=[file])
     root = where.state / _FOLDER
@@ -73,9 +82,13 @@ def settings() -> Settings:
         if not re.fullmatch(r"\d\d:\d\d", hour):
             raise ValueError
         nightly = time.fromisoformat(hour)
+        if not isinstance(readers, list) or not READERS.issuperset(
+            cast(list[object], readers)
+        ):
+            raise ValueError
     except OSError, TypeError, ValueError, KeyError, RuntimeError:
         raise HarnessError("history_config_invalid", paths=[file]) from None
-    return Settings(root, zone, nightly)
+    return Settings(root, zone, nightly, tuple(cast(list[str], readers)))
 
 
 def at_work(config: Settings) -> bool:

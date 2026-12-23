@@ -31,6 +31,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.history_sessions import Homes
+from harness_core.memory import stores
 
 NIGHT = datetime(2026, 3, 11, 0, 30, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -568,3 +569,53 @@ def test_a_run_that_finds_another_at_work_says_try_again(desk: Desk) -> None:
         over.set()
         other.join()
     assert history_night.health(NIGHT + HOUR).state == "good"
+
+
+@pytest.mark.parametrize(
+    ("readers", "who", "may"),
+    [
+        (None, "claude", True),
+        (None, "shell", True),
+        (None, "codex", False),
+        (None, "antigravity", False),
+        (None, "t3", False),
+        ('["any"]', "codex", True),
+        ('["any"]', "agent", True),
+        ('["claude", "codex"]', "codex", True),
+        ('["claude", "codex"]', "shell", False),
+        ("[]", "claude", False),
+    ],
+)
+def test_one_setting_says_who_is_shown_the_text_and_who_hears_of_it(
+    desk: Desk,
+    manager: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    readers: str | None,
+    who: str,
+    may: bool,
+) -> None:
+    monkeypatch.setattr(stores, "caller", lambda: who)
+    if readers:
+        desk.settings.write_text(f'time_zone = "UTC"\nreaders = {readers}\n')
+    history_night.apply()
+    desk.say("Water the beans.")
+    desk.run()
+    assert bool(history_night.line(now=NIGHT + HOUR)) is may
+    assert harness_cli.main(["history", "find", "beans"]) == (0 if may else 1)
+    out, err = capsys.readouterr()
+    assert ("Water the beans." in out) is may and "Water" not in err
+    assert err.startswith("history_not_for_caller") is not may
+
+
+@pytest.mark.parametrize("readers", ['"any"', '["gemini"]', "[1]", "true"])
+def test_readers_nobody_knows_stop_the_run_and_the_search(
+    desk: Desk, manager: Path, readers: str
+) -> None:
+    desk.run()
+    history_night.apply()
+    desk.settings.write_text(f'time_zone = "UTC"\nreaders = {readers}\n')
+    for act in (desk.run, lambda: history_find.find(["beans"])):
+        with pytest.raises(HarnessError, match="history_config_invalid"):
+            act()
+    assert "history_config_invalid" in history_night.line(now=NIGHT + HOUR)

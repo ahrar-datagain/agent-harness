@@ -54,9 +54,9 @@
   and recovery. Static hints need investigation. A failed or incomplete
   required check cannot support a readiness claim.
 - **What was said before.** Where a session begins with a `History:` line,
-  or `harness history status` names a last good run, everything said in T3,
-  Codex and Claude is there as plain text. Search it before asking a person
-  what they may have answered already: `harness history find "a phrase" word`,
+  everything said in T3, Codex and Claude is there as plain text, and you
+  may search it. Do so before you ask a person what they may have answered
+  already: `harness history find "a phrase" word`,
   with `--owner` for the person's own words. The newest hit comes first. Read
   on after it, because a later message can withdraw an earlier one. Something
   can be missing, so finding nothing does not prove that nothing was said.

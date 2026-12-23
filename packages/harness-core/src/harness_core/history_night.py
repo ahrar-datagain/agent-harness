@@ -12,6 +12,7 @@ import os
 import shlex
 import subprocess
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, Literal, NamedTuple
@@ -132,10 +133,14 @@ def health(now: datetime | None = None) -> Health:
 
 
 def line(*, now: datetime | None = None) -> str:
-    """One line for the start of every session and for a hand-off, or nothing where no nightly run is switched on."""
+    """One line for the start of every session and for a hand-off, or nothing where no nightly run is switched on or the
+    text is not for whoever asks. Settings that cannot be read are said."""
     try:
         if not _present(_folder()):
             return ""
+        with suppress(HarnessError):
+            if not settings().may_read():
+                return ""
     except HarnessError, OSError:
         return ""
     found = health(now)
