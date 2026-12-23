@@ -146,6 +146,7 @@ def _fits(row: dict[str, Any]) -> bool:
         exactly({key: seen[key] for key in _COUNTED}, _COUNTED)
         and seen["wrong"] == []
         and exactly([*seen["runtimes"].values()], [[""]])
+        and names == sorted({*names})
         and seen["names"] == _digest(names)
         and seen["tests"] == sum(counts) == len(names) > 0
         # Each of the others once, and one of those found. So what is left has passed.

@@ -1,5 +1,6 @@
 """A test run is believed only if every test that was found has exactly one result, whatever pytest itself returned."""
 
+import hashlib
 import json
 import os
 import platform
@@ -205,6 +206,11 @@ def test_a_whole_report_is_read_however_the_run_ended(tmp_path: Path) -> None:
         assert reads(tmp_path, row) == "", ending
 
 
+def listed(*names: str) -> dict[str, Any]:
+    digest = hashlib.sha256(json.dumps(names).encode()).hexdigest()
+    return {"tests": len(names), "names": digest, "collected_names": [*names]}
+
+
 CONTRADICTIONS: list[dict[str, Any]] = [
     {"started_at": "yesterday"},
     {"started_at": 5},
@@ -240,6 +246,9 @@ CONTRADICTIONS: list[dict[str, Any]] = [
     {"tests": TESTS | {"collected_names": ["a"]}},
     {"tests": TESTS | {"collected_names": ["a", "c"]}},
     {"tests": TESTS | {"collected_names": ["a", "a", "b"]}},
+    # The digest and the number fit these lists. Still, no run writes a name twice, or in another order.
+    {"tests": TESTS | listed("a", "a", "b") | {"passed": 2}},
+    {"tests": TESTS | listed("b", "a")},
     {"tests": TESTS | {"skipped_names": ["c"]}},
     {"tests": TESTS | {"runtimes": {"python": "3.15.3"}}},
     {"tests": TESTS | {"runtimes": []}},
