@@ -465,7 +465,8 @@ source. Both print the command that removes it only where all of this is certain
   first got it, however it came to the root later: by a landing, by an older version or by
   hand. Git's logs of these branches say that. Where they do not go back that far any more
   (Git drops lines after 90 days), there is no command. Of the root and its line, one that
-  goes back far enough will do.
+  goes back far enough will do. What the root got in the very second in which the branch was
+  made counts as the branch's own, so a command can be missing there.
 - Git could be asked, as for the merge preview of the board: in a private folder outside the
   workspace, so nothing is written into the repository, and without a merge driver of the
   repository. Where it has one, or where there is no such folder, there is no command.

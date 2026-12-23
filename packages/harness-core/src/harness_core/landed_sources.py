@@ -136,7 +136,8 @@ def _moves(repo: Row, branches: Sequence[Row]) -> dict[str, list[_Move]]:
     The oldest first. Empty where Git's logs do not say any more how a branch began, or
     where any of the two was then. Where they say it of one alone, what only the other had
     counts as the branch's own, and more is asked for. Git writes no less than the second,
-    so what happened in the same second counts as later.
+    so what happened in the same second counts as later. The first line of a branch does not
+    help there: it names the commit, and not who had it first.
     """
     root, here = Path(repo["path"]), repo["branch"]
     stood: list[tuple[list[int], list[str]]] = []

@@ -2176,6 +2176,37 @@ def test_a_branch_whose_beginning_nobody_knows_gets_no_command(
     assert not row["command"] and row["why"].startswith("Git's logs do not say")
 
 
+@pytest.mark.parametrize("first", ["the root", "another branch", "a second before"])
+def test_who_had_a_commit_first_is_not_known_within_one_second(
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The logs have the same commits and times for both, and one was taken back.
+
+    The first line of a branch names the commit that it was made from, and not who had it.
+    So neither gets a command. Where the root had the commit a second before, there is one.
+    """
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-12-20T00:00:01Z")
+    if first != "another branch":
+        before = first == "a second before"
+        begin = commit(root, "b", "of the root", at="2026-12-20T00:00:00Z" * before)
+        git(root, "branch", "made", begin)
+        commit(root, "b", "of the root, next version")
+    else:
+        begin = commit(task(root), "b", "feature")
+        git(root, "branch", "made", begin)
+        git(root, "merge", "-q", "--ff-only", "topic")
+        git(root, "revert", "--no-edit", begin)
+    log = parity.ref_moves(root, "refs/heads/main")
+    (made,) = parity.ref_moves(root, "refs/heads/made")
+    assert made[1] == log[1][1] == begin
+    assert made[2] - log[1][2] == (first == "a second before")
+    git(task(root), "switch", "-q", "made")
+    commit(task(root), "d", "more")
+    assert lands(cfg, root, "made", cleanup=False)["ok"]
+    (row,) = [r for r in listed(cfg, root) if r["branch"] == "made"]
+    assert bool(row["command"]) is (first == "a second before"), row
+
+
 @pytest.mark.parametrize("driver", [False, True], ids=["no driver", "a driver"])
 def test_the_list_runs_no_merge_driver_and_writes_no_object(
     cfg: paths.HarnessPaths, root: Path, tmp_path: Path, driver: bool
@@ -2352,7 +2383,7 @@ def test_the_time_for_a_list_begins_with_the_reading_of_the_history(
 
 
 def test_the_cost_of_the_list_does_not_grow(
-    cfg: paths.HarnessPaths, root: Path
+    cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two more for six branches with six commits each than for one with one.
 
@@ -2360,12 +2391,14 @@ def test_the_cost_of_the_list_does_not_grow(
     as there is time for it. A slow machine splits into more and smaller ones, and that is
     wanted: a batch that is cut off answers for none of its branches. Each branch that is
     reached gets the same answer. So the clock stands still here, or this would count how
-    fast the machine is.
+    fast the machine is. Git's clock goes on by days: a quick machine lands the first branch
+    and makes the next one within one second, and then nobody can tell which came first.
     """
     git(root, "worktree", "remove", str(task(root)))
     git(root, "branch", "-D", "topic")
     counts: list[int] = []
     for size in (1, 6):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"2026-12-{size + 1:02}T00:00:00Z")
         for n in range(size):
             git(root, "switch", "-qc", f"t{size}-{n}", "main")
             for k in range(size):
