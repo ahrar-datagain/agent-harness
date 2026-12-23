@@ -670,11 +670,7 @@ def verify_changed(
             )
         )
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
-    if (
-        strict_check
-        and live_plan
-        and not strict_check.check_submission_inputs(live_plan)
-    ):
+    if strict_check and live_plan and not strict_check.check_inputs(live_plan):
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
     for write in pending:
         write()

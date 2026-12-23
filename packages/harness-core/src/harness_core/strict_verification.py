@@ -280,8 +280,8 @@ class StrictCheck:
         self._assess(observed, gaps)
         self.satisfied = valid and not self.failures
         if self.satisfied and gaps is None:
-            # A cache hit can establish coverage without proving the submitted inputs.
-            self.check_submission_inputs(receipt.get("proof_plan") or {})
+            # A cache hit can establish coverage without proving the checked inputs.
+            self.check_inputs(receipt.get("proof_plan") or {})
         if self.satisfied and self.required:
             self.note = (
                 self.note
@@ -291,9 +291,9 @@ class StrictCheck:
             ).strip()
         return True
 
-    def check_submission_inputs(self, plan: dict[str, Any]) -> bool:
+    def check_inputs(self, plan: dict[str, Any]) -> bool:
         """Check the input binding after coverage and any missing requirement."""
-        if not self.submit or plan.get("scope") != "unbound":
+        if plan.get("scope") != "unbound":
             return True
         self.satisfied = False
         self.note = ""
@@ -301,17 +301,19 @@ class StrictCheck:
         names = cast(list[str], proof["paths"])
         if plan.get("batch_failed") or not names:
             message = proof["message"]
-            fix = "Check file access and Git clean filters before submitting again."
+            fix = "Check file access and Git clean filters before trying again."
         else:
-            message = "The tests used inputs that did not match the submitted tree."
-            flags = shlex.join(f"--files={name}" for name in names)
-            fix = f"Include the edited inputs in the submission with {flags}, or commit or revert them."
+            message = "The tests used inputs that did not match the tree being checked."
+            args = shlex.join(
+                f"--files={name}" if self.submit else name for name in names
+            )
+            fix = f"Include {args} in this check, or commit or revert the edits."
             if proof["path_count"] > len(names):
                 fix += f" Only {len(names)} of {proof['path_count']} inputs are shown."
         self.failures.append(
             dict(
                 category="verify",
-                rule=proof_plan.UNBOUND,
+                rule=proof_plan.UNBOUND if self.submit else "strict.inputs_unbound",
                 path=names[0] if names else ".",
                 line=1,
                 message=message,

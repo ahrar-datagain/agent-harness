@@ -130,24 +130,60 @@ def test_member_runs_the_owners_mapping_and_command(
     assert _invoke(capsys, api, "land-check", "a.txt", expected=0)["ok"]
     if submit:
         _work_item(api, ["a.txt"])
-        # This member also has an uncommitted pytest.ini outside the selected source.
-        refused = _invoke(
-            capsys, api, "work", "submit", "sample", "--strict", expected=3
-        )
-        (failure,) = refused["land_check"]["actionable_failures"]
-        assert "--files=pytest.ini" in failure["fix"]
     args = (
-        ["work", "submit", "sample", "--strict", "--files=pytest.ini"]
+        ["work", "submit", "sample", "--strict"]
         if submit
         else ["land-check", "--strict", "a.txt"]
     )
-    result = _invoke(capsys, api, *args, expected=0)
+    # This member also has an uncommitted pytest.ini outside the selected source.
+    refused = _invoke(capsys, api, *args, expected=3)
+    checked = refused["land_check"] if submit else refused
+    (failure,) = checked["actionable_failures"]
+    extra = "--files=pytest.ini" if submit else "pytest.ini"
+    assert extra in failure["fix"]
+    result = _invoke(capsys, api, *args, extra, expected=0)
     if submit:
         result = result["land_check"]
     assert result["ok"] and result["receipt"]["run_tests"]
     (api / "common.py").write_text("def test_local(): assert False\n")
     failed = _invoke(capsys, api, "land-check", "--strict", "a.txt", expected=3)
     assert not failed["ok"]
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["cached", "fresh"])
+def test_strict_check_requires_the_edited_test(
+    repo: Path, capsys: pytest.CaptureFixture[str], cached: bool
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    (repo / "service.py").write_text("value = 1\n")
+    test = repo / "test_service.py"
+    passing = "import service\n\n\ndef test_value():\n    assert service.value == 1\n"
+    test.write_text(passing if cached else passing.replace("== 1", "== 2"))
+    git(repo, "add", "--", "service.py", test.name, "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    args = ["land-check", "--strict", "service.py"]
+    if not cached:
+        red = _invoke(capsys, repo, *args, expected=3)
+        assert red["steps"][-1]["status"] == "failed"
+    test.write_text("# local edit\n" + passing)
+    if cached:
+        local = _invoke(capsys, repo, "verify", "service.py", expected=0)
+        assert local["verification_proof"]["code"] == "proof_inputs_unbound"
+    blocked = _invoke(capsys, repo, *args, expected=3)
+    assert blocked["steps"][-1]["status"] == "passed"
+    (failure,) = blocked["actionable_failures"]
+    assert failure["path"] == test.name and test.name in failure["fix"]
+    assert "--files" not in failure["fix"]
+    if cached:
+        assert blocked["receipt"]["cached"]
+        assert harness_cli.main([*args, "--workspace", str(repo)]) == 3
+        assert test.name in capsys.readouterr().out
+    assert _invoke(capsys, repo, *args, test.name, expected=0)["ok"]
+    git(repo, "commit", "-qm", "Include the test", "--", test.name)
+    assert _invoke(capsys, repo, *args, expected=0)["ok"]
 
 
 def test_a_passing_mapped_test_does_not_cover_another_source(
@@ -555,6 +591,8 @@ def test_direct_import_is_bound_to_the_executing_repository(
         "--strict",
         "left/item.py",
         "right/item.py",
+        "left/pytest.ini",
+        "right/pytest.ini",
         "left/test_contract.py",
     ]
     result = _invoke(capsys, repo, *args, expected=3)
@@ -582,6 +620,8 @@ def test_removed_target_needs_no_mapping(
     (src / "test_old.py").write_text(
         "import gone\nraise AssertionError('not selected')\n"
     )
+    if entry == "rename":
+        (src / "test_new.py").write_text("def test_new():\n    pass\n")
     git(repo, "add", "--", "src", "pytest.ini")
     git(repo, "commit", "-qm", "base")
     selected = [gone] if entry == "only" else [keep, gone]
@@ -591,7 +631,6 @@ def test_removed_target_needs_no_mapping(
         radar.claim_paths(paths.resolve(), repo, radar.current_actor(), selected)
     if entry == "rename":
         git(repo, "mv", "--", gone, "src/new.py")
-        (src / "test_new.py").write_text("def test_new():\n    pass\n")
         selected.append("src/new.py")
     else:
         git(repo, "rm", "-q", "--", gone)
@@ -967,6 +1006,10 @@ def test_removed_member_source_keeps_owning_workspace_mapping(
         )
         assert not both["receipt"]["run_tests"]
     (member / "common.py").write_text("def test_local():\n    pass\n")
+    git(member, "add", "--", "common.py", "pytest.ini")
+    git(
+        member, "commit", "-qm", "Keep the mapped test", "--", "common.py", "pytest.ini"
+    )
     direct = _invoke(capsys, member, "land-check", "--strict", "a.txt", expected=0)
     assert direct["receipt"]["run_tests"]
     checked = _invoke(capsys, repo, "land-check", "--strict", "api/a.txt", expected=0)
