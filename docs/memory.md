@@ -132,7 +132,12 @@ What stands only here is not searched. Move it into a note.
 - **Two projects can have one folder.** Claude Code turns every sign of a path into `-`, so `app-x` and `app/x` give the same
   name and their notes are already mixed. A reader gets them only if both projects allow it.
 - **A linked worktree has the rules of its main checkout.** If its `.git` cannot be read or does not lead to a checkout that is
-  there, nobody gets the notes. The same holds for a folder of repositories with such a worktree in it.
+  there, nobody gets the notes. The same holds for a plain folder with such a repository in it.
+- **The table of the folder around holds as long as its repositories show that it is one.** If that table does not hold and a
+  repository beside this one cannot be read, nobody knows why, and nobody gets the notes.
+- **The answer names the folder** that could not be read or leads nowhere. Open it, repair it or take it away, and the notes are
+  there again. A closed folder of another user, such as the files of a database, counts as no repository. If it does hold a
+  worktree of yours, nobody notices.
 - **What nobody can place is given to nobody**, and the command says why: a notes folder that is a link or lies under one, that
   belongs to another user, that `autoMemoryDirectory` moved, or that this session named with `CLAUDE_CODE_PROJECT_DIR_NAME`. The
   same holds if a folder on the way to the project cannot be listed: another project may then have the same notes folder.
