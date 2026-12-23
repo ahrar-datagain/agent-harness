@@ -103,8 +103,10 @@ that has not landed yet.
 Which line a repository lands on can depend on the branch its root checkout is on. A landing therefore
 writes down which commit went to which line before it moves the root. Every close of that commit in
 that repository asks about that line, whatever the root has checked out later, and also where the
-landing was cut short. Where nothing was written down (an older build landed it, or nobody has), the
-root's branch says it. Where that follows no line either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
+landing was cut short. A landing made for the item itself comes first, then the line the item kept while
+it waited. Somebody else's landing of the same commit counts only beside what the root follows. A commit
+that went to several lines is held to the one that has to be deployed. Where nothing was written down
+(an older build landed it, or nobody has), the root's branch says it. Where that follows no line either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
 
 | Step | What happens |
 | --- | --- |

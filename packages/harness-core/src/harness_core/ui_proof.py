@@ -562,13 +562,15 @@ def deployments_asked(
     members: Collection[str],
     *,
     purpose: workspace_policy.Purpose,
-    landed_on: Mapping[str, str] | None = None,
+    landed_on: Mapping[str, Sequence[str]] | None = None,
 ) -> DeploymentsAsked:
     """What the settings say about deploying each of these repositories.
 
     The line is the one a landing uses, which can depend on what the root checkout has
-    checked out. `landed_on` names the line a repository was landed on, and is what
-    counts for that one from then on. Without such settings nothing is looked for.
+    checked out. `landed_on` names the lines a repository was landed on, and is what
+    counts for that one from then on. An empty name among them stands for the line a
+    landing would use now. One that went to several is held to the line that has to be
+    deployed. Without such settings nothing is looked for.
     """
     ws = workspace.resolve()
     profiles = workspace_policy.landing_profiles(ws, purpose=purpose).values()
@@ -586,16 +588,20 @@ def deployments_asked(
             if any(p.repos.get(root.name) == () for p in profiles):
                 asked.environments[key] = ""
             continue
-        line: str | None = (landed_on or {}).get(key)
-        if line is None:
+        lines = list((landed_on or {}).get(key, [""]))
+        if "" in lines:
             refs, upstreams = parity.ref_inventory(root)
             checked_out = parity.worktrees(root)[0].get("branch", "")
             override = parity.line_override(parity.policy(ws), root.name)
-            line, _ = parity.resolve_line(refs, upstreams, checked_out, override)
-        if line is None:
+            now, _ = parity.resolve_line(refs, upstreams, checked_out, override)
+            lines = [line or now or "" for line in lines]
+        for line in filter(None, lines):
+            found = deployment_environment(ws, root.name, line, purpose=purpose)
+            if found:
+                asked.environments[key], asked.lines[key] = found, line
+                break
+        if key not in asked.environments and not all(lines):
             asked.unplaced[key] = named
-        elif found := deployment_environment(ws, root.name, line, purpose=purpose):
-            asked.environments[key], asked.lines[key] = found, line
     return asked
 
 

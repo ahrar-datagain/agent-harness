@@ -25,6 +25,7 @@ from harness_core import (
     context_pack,
     gc,
     land,
+    landings,
     leak,
     locks,
     parity,
@@ -1210,6 +1211,60 @@ def test_a_landing_that_was_cut_short_still_says_which_line_its_commit_went_to(
     assert harness_cli.main([*typed, *here]) == 3, capsys.readouterr()
     assert item()["status"] == "awaiting_deployment"
     assert item()["landed_on"] == {"api": stage}
+
+
+def test_somebody_elses_landing_of_the_same_commit_does_not_say_where_an_item_went(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    dev, stage = (_follows(group / "api", "main", line) for line in ("dev", "stage"))
+    asks = f'[land.environments.stage]\nbase_url = "{APP}"\n'
+    _settings(group, asks + 'require_deployed_on = ["origin/stage"]\n')
+    commit, now = _head(group), int(time.time())
+
+    def lands(line: str, wid: str) -> None:
+        with radar.open_db(cfg, group, write=True) as db:
+            landings.remember(
+                db,
+                "api",
+                landings.Landing(
+                    "feat", commit, commit, ["feat"], line=line, work_id=wid
+                ),
+            )
+
+    def still_asked(wid: str) -> None:
+        for decided in (
+            _decide(cfg, group, wid, now),
+            _decide(cfg, group, wid, now, landed={"api": commit}),
+            _closed_on_screen(cfg, group, wid, commit),
+        ):
+            assert "deployment_unproven: api:" in " ".join(decided["reasons"])
+
+    # It went to stage and waits there. Then the same commit is landed for another item.
+    wid = _item_of(cfg, group, TARGET)
+    _checked(cfg, group, wid)
+    _review(cfg, group, TARGET, now)
+    lands(stage, wid)
+    work.await_deployment(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        landed_sha=commit,
+        landed_repo="api",
+        environment="stage",
+    )
+    lands(dev, "LOCAL-another")
+    still_asked(wid)
+    # Of an item with no landing of its own the root is asked beside that other landing.
+    bare = work.start_work(
+        cfg, group, WRITER, title="Bare", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    still_asked(bare)
+    # A commit that went to both lines is held to the one that has to be deployed.
+    asked = ui_proof.deployments_asked(
+        group, ["api"], purpose="inspect", landed_on={"api": [dev, stage]}
+    )
+    assert asked.lines == {"api": stage} and asked.environments == {"api": "stage"}
 
 
 def test_only_the_repository_that_was_landed_in_waits_for_its_deployment(
