@@ -16,7 +16,7 @@ from typing import Any, Literal
 import pytest
 
 from harness_core.errors import HarnessError
-from harness_core.skills import move, ownership, swap
+from harness_core.skills import kept, move, swap
 
 from .test_move import (
     aside,
@@ -150,16 +150,20 @@ class Trial:
         """An agent finds the skill, and every file of it is of one version."""
         return read(self.link) in (self.old, self.new)
 
-    def named(self, first: int) -> bool:
-        """The object that stood there first still does, or an entry of the list says where it is."""
+    def named(self, first: int, *, ended: bool) -> bool:
+        """The object that stood there first still does, or an entry of the list says where it is.
+
+        Until a run has ended the move, that entry is written and its place is told as unfinished.
+        """
         if self.link.lstat().st_ino == first:
             return True
         found = aside(self.world, self.home)
-        return any(
-            entry.object.ino == first
-            and entry.names(entry.place, ownership.identify(entry.place))
-            for entry in found.entries
-        )
+        assert not (ended and found.unfinished)
+        if any(entry.object.ino == first for entry in found.entries):
+            return True
+        listed = kept.entries(pair(self.world, self.home, "example")[1].private)[0]
+        entries = [kept.fitting(listed, place) for place in found.unfinished]
+        return any(entry and entry.object.ino == first for entry in entries)
 
 
 @contextmanager
@@ -203,7 +207,7 @@ def sweep(
                     # The command says in one line that no placement was reached. Then that is so.
                     assert how == "fails" and link.lstat().st_ino == first
             assert calls.seen[at[0]] >= at[1], at
-            assert trial.whole() and trial.named(first), at
+            assert trial.whole() and trial.named(first, ended=False), at
             enter()
             stopped = link.lstat().st_ino
             if then == "move":
@@ -214,7 +218,7 @@ def sweep(
                 repaired(trial.world, trial.home, trial.world.reference)
                 assert link.lstat().st_ino == stopped, at
             enter()
-        assert trial.named(first), at
+        assert trial.named(first, ended=True), at
         held = pair(trial.world, trial.home, "example")[1].read({})
         assert held is None or held.pending is None, at
 
