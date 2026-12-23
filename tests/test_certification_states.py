@@ -4742,7 +4742,7 @@ def test_an_item_closes_only_in_a_folder_that_has_every_repository_of_it(
     )
     # The command to run is on this screen, and the folder is in nothing that is kept.
     run = shlex.split(said.split("    Run: `")[1].split("`")[0])
-    assert run[-2:] == ["--workspace", str(group)]
+    assert run[-1] == f"--workspace={group}"
     kept = _decide(cfg, part, wid, now + 1)
     assert [r.split(":")[0] for r in kept["reasons"]] == ["repository_not_here"]
     assert str(group) not in json.dumps(kept)

@@ -5537,6 +5537,8 @@ def define_contract(
                 "criteria": final_criteria,
                 "invariants": final_invariants,
                 "references": final_references,
+                # Nothing was written, so a closed item is as it was.
+                "closed_item": "",
             }
         )[:32]
         policy_digest = _sha256_json(
@@ -5563,6 +5565,8 @@ def define_contract(
                 "criteria": final_criteria,
                 "invariants": final_invariants,
                 "references": final_references,
+                # Nothing was written, so a closed item is as it was.
+                "closed_item": "",
             }
 
         if cur_gen > 0:
