@@ -974,7 +974,8 @@ def test_a_landing_that_was_taken_back_is_said_until_it_is_brought_in_again(
     assert harness_cli.main(typed) == 0
     out = capsys.readouterr().out
     assert out.startswith(f"ALREADY APPLIED, do not re-apply: commit {landed} is on")
-    command = f"git revert --no-edit {second} {first}"
+    part = git(root, "rev-parse", landed + "~1")
+    command = f"git cherry-pick -x --keep-redundant-commits {part} {landed}"
     said = (
         f"Commits {second[:12]}, {first[:12]} took back what this source landed as"
         f" {landed[:12]}. Landing the source does not bring that in again. For that, make"
@@ -994,6 +995,74 @@ def test_a_landing_that_was_taken_back_is_said_until_it_is_brought_in_again(
     assert (root / "b").exists() and (root / "d").exists()
     assert taken_back(land.land_branch(cfg, root, ACTOR, "topic")) == []
     assert taken_back(lands(cfg, root)) == [] and (root / "f").exists()
+
+
+def way_back(root: Path, said: str, name: str = "anew") -> None:
+    """Run the command of the sentence as it is printed, and land that."""
+    anew = root.parent / name
+    git(root, "worktree", "add", "-qb", name, str(anew))
+    command = next(x for x in said.split("`") if x.startswith("git cherry-pick"))
+    git(anew, *shlex.split(command)[1:])
+
+
+def test_the_way_back_brings_in_nothing_that_the_source_had_not_landed(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    before = git(root, "rev-parse", "HEAD")
+    commit(task(root), "b", "feature")
+    assert lands(cfg, root, cleanup=False)["applied"]
+    commit(root, "other", "of somebody else")
+    line = git(root, "rev-parse", "HEAD")
+    # Another line takes the root in and takes the whole merge back.
+    git(root, "checkout", "-q", "-B", "main", before)
+    commit(root, "c", "local")
+    git(root, "merge", "-q", "--no-edit", line)
+    git(root, "revert", "--no-edit", "-m", "1", "HEAD")
+    assert not (root / "b").exists() and not (root / "other").exists()
+    (said,) = taken_back(lands(cfg, root, cleanup=False))
+    way_back(root, said)
+    assert lands(cfg, root, "anew")["applied"]
+    assert (root / "b").exists() and not (root / "other").exists()
+    assert taken_back(lands(cfg, root, cleanup=False)) == []
+
+
+@pytest.mark.parametrize("how", ["picked", "seen", "picked in the source"])
+def test_what_was_taken_back_is_said_through_later_landings_until_it_is_back(
+    cfg: paths.HarnessPaths, root: Path, how: str
+) -> None:
+    commit(task(root), "b", "feature")
+    commit(root, "c", "local")
+    assert lands(cfg, root, cleanup=False)["applied"]
+    landed = git(root, "rev-parse", "HEAD")
+    git(root, "revert", "--no-edit", landed)
+    back = git(root, "rev-parse", "HEAD")
+    starts, said = f"Commit {back[:12]} took back", ""
+    for name in ("d", "e"):
+        # The source goes on. Each landing says it, and so does each later try.
+        commit(task(root), name, "more")
+        for _ in range(2):
+            (said,) = taken_back(lands(cfg, root, cleanup=False))
+            assert said.startswith(starts) and landed[:12] in said, said
+    assert not (root / "b").exists()
+    if how == "picked":
+        way_back(root, said)
+        assert lands(cfg, root, "anew")["applied"]
+    elif how == "seen":
+        git(task(root), "rebase", "-q", "main")
+    else:
+        # It is still there in the source, so nothing comes onto the root by that.
+        pick = ["cherry-pick", "-x", "--keep-redundant-commits", landed]
+        git(task(root), *pick)
+    commit(task(root), "f", "more")
+    for _ in range(2):
+        still = taken_back(lands(cfg, root, cleanup=False))
+        assert bool(still) == (how == "picked in the source"), still
+    assert (root / "b").exists() == (how == "picked")
+    if how == "picked":
+        # Taken back once more, it is said once more. So the first landing is known after
+        # all the later ones, and not only what was missing when they were made.
+        git(root, "revert", "--no-edit", landed)
+        assert taken_back(lands(cfg, root, cleanup=False)) != []
 
 
 @pytest.mark.parametrize(

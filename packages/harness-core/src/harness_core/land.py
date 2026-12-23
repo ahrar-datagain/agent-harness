@@ -13,6 +13,7 @@ target (e.g. `origin/qa`) without mutating the working tree during preflight:
 from __future__ import annotations
 
 import ast
+import bisect
 import errno
 import functools
 import io
@@ -24,7 +25,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1630,15 +1631,34 @@ def _recalled(
     return next(iter([*own, *rows]), None)
 
 
-def _before(
-    repo: Path, records: landings.Records, source: str, target: str, names: set[str]
-) -> landings.Landing | None:
-    """The latest landing of a source that goes on from it, while the target holds it."""
-    rows = list(records.of(names))
-    own = parity.reached(repo, source, {x.source_oid for x in rows})
+def _line_of(
+    repo: Path,
+    records: landings.Records,
+    tip: str,
+    at: str,
+    names: Collection[str],
+    identity: str,
+    last: landings.Landing | None = None,
+) -> list[landings.Landing]:
+    """Every landing that this source goes on from, while `at` holds it, the latest first.
+
+    A branch is known by its identity. Where one has none, the names have to do. `last`
+    is known to be one of them, whatever it was called.
+    """
+    rows = [
+        x
+        for x in records.rows.values()
+        if x == last
+        or (
+            x.identity == identity
+            if x.identity and identity
+            else not set(names).isdisjoint(x.names)
+        )
+    ]
+    own = parity.reached(repo, tip, {x.source_oid for x in rows})
     rows = [x for x in rows if x.source_oid in own]
-    held = parity.reached(repo, target, {x.commit for x in rows})
-    return next((x for x in rows if x.commit in held), None)
+    held = parity.reached(repo, at, {x.commit for x in rows})
+    return [x for x in rows if x.commit in held]
 
 
 def _write_down(
@@ -1711,34 +1731,30 @@ _REVERTS = re.compile(
 )
 
 
-def _taken_back(
-    repo: Path,
-    at: str,
-    landing: landings.Landing,
-    *,
-    fork: str = "",
-    left_out: bool = True,
-) -> str:
-    """The sentence for a landing that later commits took back. Empty where none did.
+# And in the message of a commit that was picked with -x.
+_PICKED = re.compile(r"^\(cherry picked from commit ([0-9a-f]{7,64})\)", re.MULTILINE)
 
-    `at` still holds the commits, so Git and a second try both take them for landed. One
-    call reads all of them and all that came after. A source that goes on has seen what
-    its `fork` holds. `left_out` is whether a replay leaves the landed commits out. A
-    source can also hold them itself.
+
+def _taken_back(repo: Path, at: str, rows: Sequence[landings.Landing], tip: str) -> str:
+    """The sentence for what later commits took back of these landings. Empty where none did.
+
+    `at` still holds the commits, so Git and a second try both take them for landed. `rows`
+    are the landings of one source, the latest first, and one call reads all that came
+    since the first of them. `tip` is the source as it is now: what it holds it has seen.
     """
-    if at == landing.commit:
+    if not rows or (not rows[1:] and at == rows[0].commit):
         return ""
-    since = landing.onto or landing.commit + "^@"
+    since = rows[-1].onto or rows[-1].commit + "^@"
     try:
         raw = parity.read(
             repo,
             *("rev-list", "--topo-order", "--no-commit-header"),
-            *("--format=%H %P%n%B%x00", at, "--not", since, "--"),
+            *("--format=%H %P%n%B%x00", at, tip, "--not", since, "--"),
         )
     except HarnessError:
         return (
             "Git could not say whether a later commit took back what was landed as"
-            f" {landing.commit[:12]}."
+            f" {rows[0].commit[:12]}."
         )
     parents: dict[str, list[str]] = {}
     messages: dict[str, str] = {}
@@ -1746,43 +1762,79 @@ def _taken_back(
         ids, _, message = entry.partition("\n")
         commit, *above = ids.split()
         parents[commit], messages[commit] = above, message
+    names = sorted(parents)
 
-    def reach(start: str) -> set[str]:
-        found: set[str] = set()
+    def reach(start: str, found: set[str]) -> set[str]:
+        """Add what this commit holds, and answer what of it was not in there before."""
+        new: set[str] = set()
         ahead = [start]
         while ahead:
             if (commit := ahead.pop()) in parents and commit not in found:
                 found.add(commit)
+                new.add(commit)
                 ahead += parents[commit]
-        return found
+        return new
 
     def full(name: str) -> str:
-        return next((x for x in parents if x.startswith(name)), "")
+        first = bisect.bisect_left(names, name)
+        found = names[first] if first < len(names) else ""
+        return found if found.startswith(name) else ""
 
-    landed, seen = reach(landing.commit), reach(fork)
-    if not left_out and landing.commit not in seen:
-        return ""
-    # The newest first, so a revert that was itself taken back takes nothing back.
+    # Which landing brought in which commits. The root only grew from one to the next.
+    landed: dict[str, landings.Landing] = {}
+    held: set[str] = set()
+    for row in reversed(rows):
+        reach(row.onto, held)
+        new = reach(row.commit, held)
+        landed |= dict.fromkeys(new if row.onto else new & {row.commit}, row)
+    seen = reach(tip, set())
+    # The newest first: what a later commit undid neither takes back nor brings in. The
+    # source has the change still, so to pick it there again brings nothing in.
     undone: dict[str, str] = {}
+    again: set[str] = set()
     for commit, message in messages.items():
-        if commit in landed or commit in seen or commit in undone:
+        if commit in seen or commit in undone or commit in landed:
             continue
+        picked = map(full, _PICKED.findall(message))
+        again.update(x for x in picked if x not in undone)
         for name, side in _REVERTS.findall(message):
-            gone = reach(full(name)) - reach(full(side)) if side else {full(name)}
-            undone.update(dict.fromkeys(gone - undone.keys(), commit))
-    lost = [commit for commit in parents if commit in landed and commit in undone]
+            one = full(name)
+            gone = {one}
+            if side:
+                gone = reach(one, reach(full(side), set()))
+            undone |= {x: commit for x in gone if x not in undone and x not in again}
+    lost = [x for x in reversed(parents) if x in landed and x in undone]
     if not lost:
         return ""
-    by = [commit for commit in parents if commit in {undone[x] for x in lost}]
-    whole = landing.onto and len(lost) == len(landed)
-    what = "" if whole else f"{_few([x[:12] for x in reversed(lost)])} of "
-    return (
-        f"Commit{'s' if by[1:] else ''} {_few([x[:12] for x in by])} took back {what}what"
-        f" this source landed as {landing.commit[:12]}. Landing the source does not bring"
-        " that in again. For that, make a checkout from the root and run"
-        f" `{shlex.join(['git', 'revert', '--no-edit', *by])}` in it, or write the change"
-        " anew there, and land that."
+    took = {undone[x] for x in lost}
+    by = [commit for commit in parents if commit in took]
+    # All of one landing, or a part of it, or of several.
+    first = landed[lost[0]]
+    one = all(landed[x] is first for x in lost)
+    whole = (
+        one
+        and bool(first.onto)
+        and set(lost) >= {x for x, row in landed.items() if row is first}
     )
+    what = "" if whole else f"{_few([x[:12] for x in lost])} of "
+    # Exactly these commits. To revert the revert would bring in what else it took back.
+    alone = [x for x in lost if len(parents[x]) < 2]
+    merges = [x[:12] for x in lost if len(parents[x]) > 1]
+    range_ = whole and not merges and lost[5:]
+    pick = [f"{first.onto}..{first.commit}"] if range_ else alone
+    way = shlex.join(["git", "cherry-pick", "-x", "--keep-redundant-commits", *pick])
+    said = (
+        f"Commit{'s' if by[1:] else ''} {_few([x[:12] for x in by])} took back {what}what"
+        f" this source landed{f' as {first.commit[:12]}' if one else ''}."
+        " Landing the source does not bring that in again. For that, make a checkout from"
+        f" the root and{f' run `{way}` in it, or' if alone else ''} write the change anew"
+        " there, and land that."
+    )
+    if merges:
+        said += (
+            f" {_few(merges)} merged something: what it changed itself is written anew."
+        )
+    return said
 
 
 def interrupted(repo: Path, landing: landings.Landing) -> dict[str, Any]:
@@ -2157,13 +2209,16 @@ def _again(
     into: str,
     state: dict[str, Any],
     landing: landings.Landing,
+    records: landings.Records,
     *,
     cleanup: bool,
     decide: Callable[[str], dict[str, Any]] | None,
 ) -> dict[str, Any]:
     """The answer for a source whose landing the root holds already: what was left is finished."""
     decision: dict[str, Any] | None = None
-    back = _taken_back(repo, state["head_oid"], landing)
+    head, tip = state["head_oid"], landing.source_oid
+    rows = _line_of(repo, records, tip, head, landing.names, landing.identity)
+    back = _taken_back(repo, head, rows, tip)
     warnings = [back] if back else []
     done = _finish(
         *(config, ws, actor, repo, repo_key, into, state, landing, warnings),
@@ -2285,7 +2340,7 @@ def land_branch(
         if begun:
             begun(repo, repo_key, landing)
         return _again(
-            *(config, ws, actor, repo, repo_key, into_ref, state, landing),
+            *(config, ws, actor, repo, repo_key, into_ref, state, landing, records),
             cleanup=remove,
             decide=decide,
         )
@@ -2382,21 +2437,17 @@ def land_branch(
         landed=list(records.rows.values()),
         called=(source_label, target_ref),
     )
-    landed = comes.landed or _before(
+    earlier = _line_of(
         *(repo, records, source_sha, target_sha),
         asked | ({local_source["branch"]} if local_source else set[str]()),
+        things.identity,
+        comes.landed,
     )
     ahead, new = len(comes.commits), len(comes.fresh)
     changed_files, predicted_tree_sha = comes.files, comes.tree
     migrations = comes.migrations
     incoming = f"{target_sha}..{source_sha}"
-    back = (
-        _taken_back(
-            repo, target_sha, landed, fork=comes.fork, left_out=comes.landed is not None
-        )
-        if landed
-        else ""
-    )
+    back = _taken_back(repo, target_sha, earlier, source_sha)
 
     # Use commit objects, including intermediate revisions and their before-images.
     leak_hits: list[dict[str, Any]] = []

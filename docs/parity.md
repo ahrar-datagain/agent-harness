@@ -344,11 +344,15 @@ rest. The receipts of the source still cover every file it ever changed.
 
 **A landing that was taken back on the root** with `git revert` is still in the root's
 history. The same landing answers `ALREADY APPLIED`, and the next one of that source
-leaves its commits out, as a merge would. Both name the commit that took it back and
-the `git revert` command that brings it in again, from a checkout of its own. Nothing is
-refused. Only Git's own sentence in the message (`This reverts commit ...`) is found,
-in the commits after the landing. A change taken back by hand, or in a squashed commit
-without that sentence, is not.
+leaves its commits out, as a merge would. Both name the commit that took it back and the
+way to bring it in again: `git cherry-pick -x` of exactly what this source had landed, in
+a checkout made from the root. To revert the revert would bring in everything that it took
+back, also what somebody else had landed. Nothing is refused. All landings of the same
+branch are looked at, so it is also said after later landings, until the commits are
+picked again with `-x`, the revert is itself reverted, or the source has taken the root
+in and so has seen it. Only Git's own sentences in a message are read (`This reverts
+commit ...`, `cherry picked from commit ...`). A change taken back or brought in by hand,
+or in a squashed commit without that sentence, is not found.
 
 `doctor --workspace . --fix` can remove unused branches and clean linked
 checkouts already contained in the cached line. Patch equivalence alone
