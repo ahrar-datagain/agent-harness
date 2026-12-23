@@ -3033,6 +3033,8 @@ class CloseSubject(NamedTuple):
             if self.absent
             else "the workspace does not have it any more"
             if self.gone
+            else "the item's source is unclear there"
+            if self.unread.startswith("item_source_unclear:")
             else "Git did not answer there"
             if self.unread and not self.chosen
             else "Git has the commit it was handed in with no more"
@@ -3220,6 +3222,8 @@ def close_subject(
         subject = _read_subject(ws, files, landed, chosen)
         lines = {} if only_here else _landed_lines(config, ws, item, subject.commits)
         return subject._replace(lines=lines)
+    except work_scope.UnclearSource as exc:
+        return CloseSubject(repo=str(exc.detail["repo"]), unread=exc.why)
     except HarnessError as exc:
         if exc.code != "live_tree_resolution_failed":
             raise
@@ -3242,6 +3246,8 @@ def _handed_in_with(
     """The commit the item was handed in or landed with, in each repository nobody named one for."""
     try:
         return work_scope.results(config, ws, item, landed)
+    except work_scope.UnclearSource:
+        raise
     except HarnessError as exc:
         # Without an answer it would be judged as it lies, which can be another state.
         raise HarnessError(
@@ -3648,6 +3654,28 @@ def submit_work(
     _refuse_closed(item)
     _refuse_gone(ws, item)
 
+    try:
+        flags = [
+            option
+            for option, active in (
+                ("--allow-cross-thread", allow_cross_thread),
+                ("--no-comment", not publish_comment),
+                ("--require-proof", require_proof),
+                ("--require-walkthrough", require_walkthrough),
+                ("--require-evaluator", require_evaluator),
+                ("--strict", strict),
+            )
+            if active
+        ]
+        flags.extend(f"--files={path}" for path in raw_paths)
+        if review_ref:
+            flags.append(f"--review-ref={review_ref}")
+        if note:
+            flags.append(f"--note={note}")
+        checked = work_scope.check_submission(config, ws, item, flags)
+    except work_scope.UnclearSource as exc:
+        raise LocalRefusal(exc.code, exc.why) from exc
+
     settings_warning = _settings_warning(ws, item, ts)
     required = ui_proof.deployments_required(ws, purpose="inspect")
     if required:
@@ -3712,10 +3740,22 @@ def submit_work(
     # The whole item is judged as it lies here, so all of it is what was handed in. What
     # an earlier hand-in left for a repository that is not named now would be another state.
     elsewhere = {file for files in absent.values() for file in files}
+    subject = close_subject(config, ws, {"files": all_scope_paths}, only_here=True)
     binding = work_scope.bind(
         ws, [file for file in all_scope_paths if file not in elsewhere]
     )
-    subject = close_subject(config, ws, {"files": all_scope_paths}, only_here=True)
+    for member, offered in checked.items():
+        if binding.get(member) != offered:
+            source = offered[0]
+            status = shlex.join(
+                ["git", "-C", source["checkout"], "status", "--short", "--branch"]
+            )
+            raise LocalRefusal(
+                "item_source_unclear",
+                f"item_source_unclear: {member} left {source['branch'] or 'detached HEAD'} "
+                f"during the check. Nothing was handed in. Check the branch with `{status}` "
+                "and submit again from the folder with the work.",
+            )
     # Only a committed hand-in can stand for a checkout that disappears.
     for member, sources in binding.items():
         if commit := subject.commits.get(member):
@@ -4482,6 +4522,7 @@ def land_work(
             handed_in=submitted_trees,
             can_publish=not item["somebody_elses"],
             escape=call.unverified(),
+            by_commit=call.by_commit() + " " + shlex.quote(f"--workspace={ws}"),
         )
         mandatory = projection["mandatory"]
         # A terminal result can name this item's files. Other people's paths
@@ -4491,7 +4532,12 @@ def land_work(
             "warnings": [
                 i
                 for i in projection["warnings"]
-                if i["code"] in {"parity_source_retained", "parity_item_changed_since"}
+                if i["code"]
+                in {
+                    "parity_source_retained",
+                    "parity_item_changed_since",
+                    "parity_item_unchanged",
+                }
             ],
         }
         if not projection["ok"]:
@@ -7057,6 +7103,8 @@ def _as_handed_in(
     if not apart:
         return ""
     at = " and ".join(f"{m} at commit {subject.commits[m][:12]}" for m in apart)
+    if not any(s["commit"] for m in apart for s in item.get("scope", {}).get(m, ())):
+        return f"judged_at_source: the item's work is in {at}. The files in this checkout are different."
     again = (
         ""
         if is_closed(item)

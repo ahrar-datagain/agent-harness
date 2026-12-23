@@ -108,11 +108,14 @@ source's place. A candidate prepared only for testing does not count.
 `harness work done` judges those results together. Another person's later commit
 or edit, even in the same file, does not hold a published result open. If the line
 has changed the files again since publication, the close reports that too.
-Without a fixed result the close checks the bound source and holds the item open
-for any of its uncommitted files. The close removes nothing.
+Without a fixed result, proof and publication use the same [source selection](work-close.md#which-tree-and-which-commit-a-close-is-about).
+An ambiguous source or an uncommitted item path holds the item open. The close removes nothing.
 
-A result counts when the line contains it or has the same Git entries for all the
-item's paths. For a squash elsewhere this includes modes and deletions. A submodule
+A result counts when the line contains it or has the same Git entries for the
+item's paths **and everything the submitted commit brought since it left the line**.
+This includes an added test, a helper, both sides of a rename, modes and deletions.
+If the work was squashed and someone changed those files again, name the published
+squash commit with `harness work land ID --repo NAME --sha COMMIT`. A submodule
 counts by the commit its parent names. An older binding to the submodule is read
 through the parent where that is still possible. An unrelated edit inside it
 does not count as an edit to the item.

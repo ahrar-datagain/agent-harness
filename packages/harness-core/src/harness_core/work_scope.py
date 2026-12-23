@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from harness_core import landings, parity, paths, radar, receipts
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import lines
 
 type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
@@ -310,7 +311,15 @@ def extend(previous: str, additions: Scope, *, submitting: bool = False) -> str:
 @dataclass(frozen=True)
 class _Result:
     commit: str
-    line: str = ""
+    source: _Folder | None = None
+
+
+def _predates_item(repo: Path, row: landings.Landing, item: Mapping[str, Any]) -> bool:
+    """A reused branch name cannot give this item another item's earlier result."""
+    when = parity.read(
+        repo, "show", "-s", "--no-show-signature", "--format=%ct", row.commit, "--"
+    )
+    return int(when) < int(item.get("created_at", 0))
 
 
 def _landing(
@@ -326,36 +335,56 @@ def _landing(
     own = [r for r in records.landed if r.work_id]
     if own:
         return _applied(repo, own)
+    # A name alone cannot settle which of several folders did the work.
+    if len(sources) != 1:
+        return None
     source = sources[0]
     name = source["branch"] or source["checkout"]
     found = list(records.of([name]))
     if len({r.source_oid for r in found}) != 1:
         return None
-    row = _applied(repo, found) or found[0]
+    row = _applied(repo, found)
+    if not row or _predates_item(repo, row, item):
+        return None
     if row.checkout and row.checkout != source["checkout"]:
         return None
-    if row.branch and row.identity and row.branch == source["branch"]:
-        current = parity.branch_identity(repo, row.branch)
-        if current and current != row.identity:
-            return None
+    if branch := source["branch"]:
+        current = parity.branch_identity(repo, branch) if row.identity else ""
+        if current:
+            if current != row.identity:
+                return None
+        else:
+            # Git timestamps tie to the second. Without an identity, never
+            # let a name alone supersede a different tip still in this clone.
+            refs, _ = parity.ref_inventory(repo)
+            if refs.get("refs/heads/" + branch, row.source_oid) != row.source_oid:
+                return None
     return row
 
 
 def _applied(repo: Path, rows: Sequence[landings.Landing]) -> landings.Landing | None:
-    """The first of these that the root holds, or the first where it holds none."""
+    """Ask the same Git question as landing. A branch switch can leave the result elsewhere."""
+    if not rows:
+        return None
     head = receipts.git_commit_id(repo)
-    held = parity.reached(repo, head, {r.commit for r in rows}) if head else set[str]()
-    return next((r for r in rows if r.commit in held), rows[0] if rows else None)
+    if head and (held := landings.counting(repo, head, rows, rows[0].work_id)):
+        return held
+    # Without the root's evidence an older, anonymous attempt cannot stand
+    # for the work. An applied row still has to pass publication.
+    applied = [r for r in rows if r.applied]
+    results = sorted({r.commit for r in applied})
+    if len(results) > 1:
+        raise landings.SeveralResults(applied[0], results)
+    return next(iter(applied), None)
 
 
 def _fixed(
     repo: Path,
-    key: str,
     sources: Sequence[dict[str, str]],
     records: landings.Records,
     item: Mapping[str, Any],
 ) -> _Result | None:
-    """Find the result of the latest hand-in, including a replay on another base."""
+    """Find a recorded result. Certification alone chooses the destination."""
     pins = {s["commit"] for s in sources if s["commit"]}
     if len(pins) > 1:
         raise HarnessError("parity_scope_unknown")
@@ -365,36 +394,43 @@ def _fixed(
         if pin
         else _landing(repo, sources, records, item)
     )
-    if not pin and not row:
-        return None
-    source = row.source_oid if row else pin
-    replacements = records.became(source)
-    if replacements:
-        # A landing is written before the root moves. A combined release
-        # can count only on the line it was actually published on.
-        pairs = [p for p in records.known if p.source_oid == source]
-        target = item.get("landed_on", {}).get(key) or next(
-            (p.line for p in pairs if p.line), ""
-        )
-        line = parity.REMOTE + target.removeprefix(parity.REMOTE) if target else ""
-        if line:
-            refs, _ = parity.ref_inventory(repo)
-            if line in refs:
-                held = parity.reached(repo, refs[line], replacements)
-                for commit in replacements:
-                    if commit in held:
-                        return _Result(commit, line)
-        if row:
-            head = receipts.git_commit_id(repo)
-            if head and row.commit in parity.reached(repo, head, [row.commit]):
-                return _Result(row.commit, line)
+    if row:
+        return _Result(row.commit)
     if not pin:
         return None
-    own_line = next(
-        (r.line for r in records.landed if r.commit == pin and r.work_id and r.line),
-        "",
-    )
-    return _Result(pin, own_line)
+    # A combined build need never have reached its recorded ref. This checks
+    # whether the pair exists as a release, not which line this item requires.
+    pairs = [p for p in records.published if p.source_oid == pin and p.line]
+    if pairs:
+        refs, _ = parity.ref_inventory(repo)
+        destinations = {
+            parity.REMOTE + p.line.removeprefix(parity.REMOTE) for p in pairs
+        }
+        if len(destinations) != 1:
+            raise HarnessError("parity_scope_unknown")
+        if head := refs.get(destinations.pop()):
+            held = parity.reached(repo, head, {p.commit for p in pairs})
+            if release := next((p.commit for p in pairs if p.commit in held), None):
+                return _Result(release)
+    return _Result(pin)
+
+
+def _history(
+    config: paths.HarnessPaths,
+    root: Path,
+    keys: Collection[str],
+    item: Mapping[str, Any],
+) -> dict[str, landings.Records]:
+    """Only this item's applied rows and evidence independent of any item."""
+    with radar.open_db(config, root) as db:
+        history = landings.read(db, sorted(keys)) if db is not None else {}
+    for key, records in history.items():
+        relevant = records.for_item(str(item.get("id", "")))
+        # Modern anonymous attempts also have to have completed. Older versions
+        # had no such marker. For those Git still has to hold the result.
+        relevant.landed = [r for r in relevant.landed if r.applied or r.older]
+        history[key] = relevant
+    return history
 
 
 def results(
@@ -405,8 +441,8 @@ def results(
 ) -> dict[str, str]:
     """The commits to judge in addition to those explicitly named.
 
-    A member with no fixed result is judged as it lies. In particular,
-    verification alone never identifies the commit that was handed in.
+    A hand-in or landing fixes the result. Otherwise only a folder
+    with changes of its own can speak for another checkout.
     """
     if not item.get("files") or not item.get("scope"):
         return {}
@@ -415,22 +451,289 @@ def results(
     keys = scope.keys() - named.keys()
     if not keys:
         return {}
-    with radar.open_db(config, root) as db:
-        history = landings.read(db, sorted(keys)) if db is not None else {}
+    history = _history(config, root, keys, item)
     chosen: dict[str, str] = {}
-    for repo in parity.members(root):
-        key = receipts.canonical_repo_key(repo, root)
+    for key, part in owners(root, item["files"]).items():
         if key in keys:
-            fixed = _fixed(
-                repo,
-                key,
+            choice = _choose(
+                root,
+                part,
                 scope[key],
-                history.get(key, landings.Records()).for_item(str(item.get("id", ""))),
                 item,
+                here=ws / part.repo.relative_to(root),
+                records=history.get(key, landings.Records()),
             )
-            if fixed:
-                chosen[key] = fixed.commit
+            if choice and choice.commit:
+                chosen[key] = choice.commit
     return chosen
+
+
+@dataclass(frozen=True)
+class _Folder:
+    checkout: str
+    branch: str
+    commit: str
+    checked_out: bool = True
+
+    def submit(self, wid: str, ws: Path, repo: Path, flags: Sequence[str] = ()) -> str:
+        # In a task with siblings, --workspace takes the task, not its member.
+        folder = Path(self.checkout) if self.checked_out else repo
+        for _ in repo.relative_to(ws).parts:
+            folder = folder.parent
+        words = ["harness", "work", "submit", wid, "--workspace", str(folder)]
+        submit = shlex.join([*words, *flags])
+        if self.checked_out or not self.branch:
+            return submit
+        switch = shlex.join(
+            ["git", "-C", str(repo), "switch", "--no-guess", self.branch]
+        )
+        return f"{switch} && {submit}"
+
+
+class UnclearSource(HarnessError):
+    def __init__(self, key: str, why: str) -> None:
+        super().__init__("item_source_unclear", detail={"repo": key})
+        self.why = why
+
+
+def _work_since(repo: Path, tips: set[str], files: set[str], since: int) -> set[str]:
+    """One history walk for all folders. Shared history isn't work of a folder's own.
+
+    Children come first. The bits at a commit name all tips that reach it.
+    Ignore the common history even if the fork and the item share a timestamp.
+    """
+    if not tips:
+        return set()
+    raw = parity.read(
+        repo,
+        "log",
+        "--stdin",
+        "--topo-order",
+        "--no-show-signature",
+        f"--since=@{since}",
+        "--format=%x00%H %P",
+        "--name-only",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "--diff-merges=first-parent",
+        "-z",
+        data=lines(sorted(tips)),
+    )
+    bits = {tip: 1 << n for n, tip in enumerate(sorted(tips))}
+    reaches = dict(bits)
+    all_tips = (1 << len(bits)) - 1
+    touched = 0
+    for entry in raw.removeprefix(b"\0").split(b"\0\0"):
+        if not entry:
+            continue
+        header, _, changed = entry.partition(b"\0")
+        commit, *parents = header.decode("ascii").split()
+        mask = reaches.pop(commit, 0)
+        if not mask:
+            raise HarnessError("parity_scan_failed")
+        for parent in parents:
+            reaches[parent] = reaches.get(parent, 0) | mask
+        if mask == all_tips and len(tips) > 1:
+            continue
+        if any(
+            _matches(files, os.fsdecode(p))
+            for p in changed.removeprefix(b"\n").split(b"\0")
+            if p
+        ):
+            touched |= mask
+    return {tip for tip, bit in bits.items() if touched & bit}
+
+
+def _branch(here: Path) -> str:
+    branch = parity.read(here, "symbolic-ref", "-q", "HEAD", missing=True)
+    return os.fsdecode(branch).strip().removeprefix("refs/heads/")
+
+
+def _choose(
+    root: Path,
+    member: Part,
+    sources: Sequence[dict[str, str]],
+    item: Mapping[str, Any],
+    *,
+    here: Path,
+    records: landings.Records | None = None,
+    offering: tuple[str, str] | None = None,
+    flags: Sequence[str] = (),
+    dirty: Collection[str] = (),
+) -> _Result | None:
+    """One answer for proof, review, landing and the final publication check.
+
+    An explicit new submission chooses a folder. Check it against the others
+    before it is allowed to supersede the previous submission.
+    """
+    repo, key = member.repo, member.key
+    if records is not None:
+        try:
+            result = _fixed(repo, sources, records, item)
+        except landings.SeveralResults as exc:
+            inspect = shlex.join(
+                ["git", "-C", str(repo), "log", "--no-walk", *exc.commits]
+            )
+            raise UnclearSource(
+                key,
+                f"item_source_unclear: {key}. No single landing can be identified for "
+                f"{exc.landing.source_oid[:12]}. Review the results with `{inspect}`.",
+            ) from exc
+        if result:
+            return result
+    locations = {(s["checkout"], s["branch"]) for s in sources}
+    if offering:
+        locations.add(offering)
+        if len(locations) == 1:
+            return None
+    elif len(locations) == 1:
+        folder, branch = next(iter(locations))
+        if folder == str(here) and branch == _branch(here):
+            # The live checkout includes uncommitted changes too.
+            return None
+
+    refs, _ = parity.ref_inventory(repo)
+    live = {t["worktree"]: t for t in parity.worktrees(repo)}
+    # An item opened at the root can be closed directly in a linked folder
+    # without a verify there. Include the caller's work in that case too.
+    if (
+        not offering
+        and here != repo
+        and str(here) in live
+        and any(path == str(repo) for path, _ in locations)
+    ):
+        locations.add(
+            (str(here), live[str(here)].get("branch", "").removeprefix("refs/heads/"))
+        )
+    occupied = {t["branch"]: t["worktree"] for t in live.values() if t.get("branch")}
+    folders: list[_Folder] = []
+    missing: list[_Folder] = []
+    for folder, branch in sorted(locations):
+        place = live.get(folder)
+        tip = (
+            refs.get("refs/heads/" + branch)
+            if branch
+            else place.get("HEAD")
+            if place and not place.get("branch")
+            else None
+        )
+        if tip:
+            actual = occupied.get("refs/heads/" + branch)
+            folders.append(
+                _Folder(actual or folder, branch, tip, not branch or bool(actual))
+            )
+        else:
+            missing.append(_Folder(folder, branch, ""))
+    # A missing source never becomes the root just because somebody verified there.
+    if missing and not offering:
+        return _Result("", source=missing[0])
+    tips = {f.commit for f in folders}
+    # A hand-in can outlive the folder and branch it came from. Include
+    # that commit in the same walk before letting a retry replace it.
+    lost = {(f.checkout, f.branch) for f in missing}
+    prior = next(
+        (
+            s["commit"]
+            for s in sources
+            if s["commit"] and (s["checkout"], s["branch"]) in lost
+        ),
+        "",
+    )
+    if prior:
+        tips.add(prior)
+    own: set[str] = (
+        _work_since(repo, tips, set(member.paths), int(item.get("created_at", 0)))
+        if len(tips) > 1 or not offering
+        else set()
+    )
+    active = [
+        f for f in folders if f.commit in own or (f.checked_out and f.checkout in dirty)
+    ]
+    if offering and not active and prior in own:
+        show = shlex.join(["git", "-C", str(repo), "show", "--stat", prior])
+        raise UnclearSource(
+            key,
+            f"item_source_unclear: {key}. The earlier hand-in at {prior} is missing "
+            f"from this folder and its branch is gone. Inspect it with `{show}` "
+            "and restore the source before submitting again.",
+        )
+    if offering and (
+        not active or any((f.checkout, f.branch) == offering for f in active)
+    ):
+        return None
+    if not active:
+        return _Result("")
+    if offering or len(own) > 1:
+        choices = " ".join(
+            f"{f.branch or 'detached'} in {f.checkout!r} (`{f.submit(str(item['id']), root, repo, flags)}`)."
+            for f in active
+        )
+        why = (
+            "This folder has no change of its own to the item's files."
+            if offering
+            else "Several folders have their own changes to the item's files."
+        )
+        raise UnclearSource(
+            key,
+            f"item_source_unclear: {key}. {why} Hand in from the right one. {choices}",
+        )
+    found = active[0]
+    return _Result(found.commit, source=found)
+
+
+def check_submission(
+    config: paths.HarnessPaths, ws: Path, item: Mapping[str, Any], flags: Sequence[str]
+) -> Scope:
+    """Check the offering folders. Keep their branches for comparison after land-check."""
+    checked: Scope = {}
+    if not item["files"] or not item.get("scope"):
+        return checked
+    root = radar.canonical_workspace(ws)
+    scope, _ = read_scope(root, item["scope"])
+    pending: dict[str, tuple[Part, Path, str]] = {}
+    for key, part in owners(root, item["files"]).items():
+        if not key or key not in scope:
+            continue
+        here = ws / part.repo.relative_to(root)
+        if not os.path.lexists(here / ".git"):
+            continue
+        branch = _branch(here)
+        add_source(checked, key, str(here), branch)
+        if any((s["checkout"], s["branch"]) != (str(here), branch) for s in scope[key]):
+            pending[key] = (part, here, branch)
+    if not pending:
+        return checked
+    snap = parity.unit_snapshot(
+        config,
+        ws,
+        unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=ws),
+        only=[part.repo for part, _, _ in pending.values()],
+    )
+    if not snap["complete"] or len(snap["repos"]) != len(pending):
+        raise HarnessError("parity_scan_failed")
+    for repo in snap["repos"]:
+        key = repo["repo"]
+        part, here, branch = pending[key]
+        inside = part.repo.relative_to(root).as_posix()
+        prefix = "" if inside == "." else inside + "/"
+        files = set(part.paths)
+        dirty = {
+            e["checkout"]
+            for e in repo["dirty"]
+            if _matches(files, e["path"].removeprefix(prefix))
+        }
+        _choose(
+            root,
+            part,
+            scope[key],
+            item,
+            here=here,
+            offering=(str(here), branch),
+            flags=flags,
+            dirty=dirty,
+        )
+    return checked
 
 
 def _matches(names: set[str], path: str) -> bool:
@@ -470,10 +773,10 @@ def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     return False
 
 
-def _different(repo: Path, left: str, right: str, files: set[str]) -> bool:
+def _changed(repo: Path, left: str, right: str) -> set[str]:
     """Compare Git entries, including mode, deleted names and submodule pointers."""
     if left == right:
-        return False
+        return set()
     changed = parity.read(
         repo,
         "diff",
@@ -486,13 +789,29 @@ def _different(repo: Path, left: str, right: str, files: set[str]) -> bool:
         right,
         "--",
     )
-    return any(_matches(files, os.fsdecode(f)) for f in changed.split(b"\0") if f)
+    return {os.fsdecode(f) for f in changed.split(b"\0") if f}
+
+
+def _different(repo: Path, left: str, right: str, files: set[str]) -> bool:
+    return any(_matches(files, f) for f in _changed(repo, left, right))
+
+
+def _brought(repo: Path, line: str, source: str) -> set[str]:
+    """Net changes since this source left the line. A rename includes both paths."""
+    bases = (
+        parity.read(repo, "merge-base", "--all", line, source, missing=True)
+        .decode("ascii")
+        .splitlines()
+    )
+    if len(bases) != 1:
+        raise HarnessError("parity_base_unknown")
+    return _changed(repo, bases[0], source)
 
 
 def _source(
     repo: Row, here: str, sources: Sequence[dict[str, str]]
 ) -> tuple[str, str, str]:
-    """The first binding is the source. Verification in a different folder only adds evidence."""
+    """Display location for a fixed result, or the live checkout if none was chosen."""
     root = repo["path"]
     source = sources[0] if sources else {}
     branch, folder = source.get("branch", ""), source.get("checkout", here)
@@ -533,7 +852,7 @@ def _dirty(repo: Row, prefix: str, owner: Part | None, folders: set[str]) -> lis
                     ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
                 ),
             ),
-            "message": "Commit the item's changes before closing.",
+            "message": "Commit the item's own edits or hand in from the folder with your work.",
         }
         for folder, changed in dirty.items()
     ]
@@ -547,11 +866,14 @@ def _member_issues(
     records: landings.Records,
     *,
     fixed: _Result | None,
+    origin: _Folder | None,
+    wid: str,
     selected: str,
     named: bool,
     saved_tree: str,
     can_publish: bool,
     escape: str,
+    by_commit: str,
     issues: list[Row],
     warnings: list[Row],
 ) -> None:
@@ -561,7 +883,10 @@ def _member_issues(
     label = repo["line"] or "the unpublished line"
     files = set(owner.paths if owner else ())
     here = parity.own_checkout(snap, repo)
-    branch, folder, live = _source(repo, here, sources)
+    if origin:
+        branch, folder, live = origin.branch, origin.checkout, origin.commit
+    else:
+        branch, folder, live = _source(repo, here, sources)
     look = shlex.join(
         [
             "git",
@@ -577,6 +902,15 @@ def _member_issues(
     )
 
     def issue(code: str, message: str, command: str = look) -> Row:
+        if (
+            code in {"parity_ahead", "parity_item_unpublished"}
+            and origin
+            and origin.commit
+        ):
+            message += (
+                f" Hand in from the folder with the work, {branch} in {folder!r}."
+            )
+            command = origin.submit(wid, Path(snap["canonical_workspace"]), root)
         return {**_issue(code, name, [], command), "message": message}
 
     if (
@@ -592,6 +926,26 @@ def _member_issues(
             )
         )
         return
+    if origin and origin.commit:
+        if branch:
+            observed = next(
+                (b["oid"] for b in repo["branches"] if b["branch"] == branch), None
+            )
+        elif folder == str(root):
+            observed = head
+        else:
+            observed = next(
+                (t["oid"] for t in repo["worktrees"] if t["path"] == folder), None
+            )
+        if observed != origin.commit:
+            issues.append(
+                issue(
+                    "parity_changed_during_scan",
+                    "The source moved. Check again.",
+                    parity.topic_retry(snap["workspace"]),
+                )
+            )
+            return
     if not fixed:
         inside = root.relative_to(snap["canonical_workspace"]).as_posix()
         prefix = "" if inside == "." else inside + "/"
@@ -639,9 +993,23 @@ def _member_issues(
             )
             return
 
-    if named and selected != source and selected not in alternatives:
+    # A hand-in can include a helper, a renamed file or a later test that
+    # was never listed on the item. Use the same scope for both comparisons.
+    carried = source in held or not held.isdisjoint(alternatives)
+    untouched = False
+    if line and not carried and files:
+        brought = _brought(root, line, source)
+        untouched = not fixed and not any(_matches(files, path) for path in brought)
+        if not untouched:
+            files |= brought
+    if (
+        named
+        and selected != source
+        and selected not in alternatives
+        and not (untouched and selected in held)
+    ):
         # A passing run on an older tree does not show that the commit
-        # includes this work. For a rewrite compare only the item's files.
+        # includes this work. A rewrite must carry all the paths above.
         if source not in parity.reached(root, selected, [source]) and (
             selected in parity.reached(root, source, [selected])
             or _different(root, source, selected, files)
@@ -692,6 +1060,13 @@ def _member_issues(
                     f"{commit} was published. The item's files changed again on {label}.",
                 )
             )
+    elif untouched and not named:
+        warnings.append(
+            issue(
+                "parity_item_unchanged",
+                f"The local commits in {branch} have no change of their own to the item's files.",
+            )
+        )
     elif not line or _different(root, commit, line, files):
         if (
             commit == head
@@ -701,8 +1076,9 @@ def _member_issues(
         ):
             # Owning the item is not evidence that a later HEAD is ours.
             # Only recommend pushing a result identified by the hand-in or landing.
-            identified = (fixed and fixed.commit == commit) or (
-                named and repo["line_source"] == "landed_on"
+            identified = repo["ahead"] == 1 and (
+                (fixed and fixed.commit == commit)
+                or (named and repo["line_source"] == "landed_on")
             )
             follow = (
                 repo["push_command"]
@@ -726,11 +1102,20 @@ def _member_issues(
                 }
             )
         else:
+            recovery = ""
+            if fixed and not named and by_commit:
+                recovery = by_commit + " " + shlex.quote("--repo=" + name)
             issues.append(
                 issue(
                     "parity_item_unpublished",
-                    f"As of the last fetch or push, {label} does not contain {branch} {commit}. Ask the lead to publish this result.",
-                    shlex.join(["git", "-C", str(root), "show", "--stat", commit]),
+                    f"As of the last fetch or push, {label} does not contain {branch} {commit}. "
+                    + (
+                        "If it was squashed, name the published commit. If a later fix was replayed, hand in the fixed source again. Otherwise ask the lead to publish the result."
+                        if recovery
+                        else "Ask the lead to publish this result."
+                    ),
+                    recovery
+                    or shlex.join(["git", "-C", str(root), "show", "--stat", commit]),
                 )
             )
     refs = ["HEAD"] + ([repo["line"]] if line else [])
@@ -758,6 +1143,7 @@ def close_projection(
     handed_in: Mapping[str, str] | None = None,
     can_publish: bool = False,
     escape: str = "",
+    by_commit: str = "",
 ) -> Row:
     """Current item paths and reachability on the cached line. Never remove a source."""
     root = radar.canonical_workspace(workspace)
@@ -786,38 +1172,43 @@ def close_projection(
     keys = {*held, *scope, *lost} if files else set(landed)
     for name in sorted(keys - members.keys()):
         issues.append(_issue("parity_scope_unknown", name, files, doctor))
-    with radar.open_db(config, root) as db:
-        history = landings.read(db, sorted(keys)) if db is not None else {}
-    # Another item's landing says nothing about this one, not even its line.
-    history = {
-        name: records.for_item(str(item.get("id", "")))
-        for name, records in history.items()
-    }
+    history = _history(config, root, keys, item)
     fixed: dict[str, _Result] = {}
-    lines: dict[str, str] = dict(item.get("landed_on", {}))
-    for name in scope.keys() & members.keys() & keys:
+    unresolved: dict[str, _Folder] = {}
+    for name in scope.keys() & held.keys():
         try:
-            result = _fixed(
-                members[name],
-                name,
+            part = held[name]
+            result = _choose(
+                root,
+                part,
                 scope[name],
-                history.get(name, landings.Records()),
                 item,
+                here=workspace / part.repo.relative_to(root),
+                records=history.get(name, landings.Records()),
             )
+        except UnclearSource as exc:
+            issues.append({**_issue(exc.code, name, [], doctor), "message": exc.why})
+            continue
         except HarnessError, OSError, ValueError:
             issues.append(_issue("parity_scan_failed", name, [], doctor))
             continue
         if result:
-            fixed[name] = result
-            if result.line:
-                lines.setdefault(name, result.line)
+            if result.commit:
+                fixed[name] = result
+            elif result.source:
+                unresolved[name] = result.source
+            else:
+                warnings.append(
+                    {
+                        **_issue("parity_item_unchanged", name, [], doctor),
+                        "message": "No bound folder has its own change to the item's files since it started.",
+                    }
+                )
     snap = parity.unit_snapshot(
         config,
         workspace,
         now=now,
-        unit=parity.UnitRefs(
-            item={**item, "scope": scope, "landed_on": lines}, checkout=workspace
-        ),
+        unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=workspace),
         only=[members[k] for k in sorted(keys & members.keys())],
     )
     for issue in snap["issues"]:
@@ -869,6 +1260,7 @@ def close_projection(
                 _issue("parity_changed_during_scan", name, [], parity.topic_retry(root))
             )
             continue
+        choice = fixed.get(name)
         try:
             _member_issues(
                 snap,
@@ -878,10 +1270,13 @@ def close_projection(
                 history.get(name, landings.Records()),
                 selected=(commits or {}).get(name, ""),
                 named=name in landed,
-                fixed=fixed.get(name),
+                fixed=choice if choice and not choice.source else None,
+                origin=choice.source if choice else unresolved.get(name),
+                wid=str(item.get("id", "")),
                 saved_tree=(handed_in or {}).get(name, ""),
                 can_publish=can_publish and repo["line_source"] != "approved",
                 escape=escape,
+                by_commit=by_commit,
                 issues=issues,
                 warnings=warnings,
             )

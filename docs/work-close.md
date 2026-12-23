@@ -37,12 +37,20 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
 - `harness work done` judges each of them as the item was handed in there: the commit the last
   `harness work submit` was made at, or the one that commit became when it was landed or released. What
   was committed or edited since is not judged and does not hold the item. Without a hand-in the item's
-  own landing says which commit it is. Where neither does, or what was handed in was not all
-  committed, the repository is judged as it lies: its checked-out commit and every uncommitted file.
+  own landing says which commit it is. Without either, the close looks for work on the item's files
+  in every folder bound to it since the item began. If exactly one has its own changes,
+  the review and the close judge that source. `judged_at_source` says when it differs from
+  this checkout. Otherwise a single current checkout is judged as it lies, including its edits.
   The item's page and a review that is asked for it look at the same commit. Where something else lies
   in the checkout, `judged_as_handed_in` says so with the two ways to have that judged: hand the item
   in again, or close by its commit. If Git does not have the commit any more, nothing is decided
   (`handed_in_commit_gone`), and the close has to name the commit that has the work.
+- `item_source_unclear` means several folders have their own changes, or the folder used
+  for a hand-in has none while another has some. Check the named folders and run the printed
+  `harness work submit` command for the one that contains the work. When several landings
+  of the same source lie on separate sides of a merge, the same refusal lists their commits
+  for inspection. A landing known only by a branch name cannot predate the item.
+  `parity_item_unchanged` reports when no folder made a change of its own to the listed files.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
   judged as `harness work done` judges it. `--sha` takes a commit's ID, full or short (four characters
