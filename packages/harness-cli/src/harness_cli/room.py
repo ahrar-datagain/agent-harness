@@ -13,7 +13,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from harness_core import content, files, paths, room, trip
+from harness_core import content, files, parts, paths, room, trip
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
@@ -40,6 +40,9 @@ _ENDED = {
     "tests": "not every test has exactly one result",
     "content_changed": "the command changed files of the commit",
     "not_looked_at": "nobody could look at what it left",
+    "not_all_found": "not all tests could be found",
+    "part_no_room": "a part got no room in the time given",
+    "part_not_started": "a part could not be started",
     "connection_closed": "the connection broke",
     "connection_silent": "the other end gave no sign of life",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
@@ -101,10 +104,16 @@ def _cores(text: str) -> int:
     return value
 
 
+def _count(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= parts.MOST:
+        raise argparse.ArgumentTypeError(f"write a number from 1 to {parts.MOST}")
+    return int(text)
+
+
 def _machine(text: str) -> str:
     """An empty name is most likely a variable that nobody has set. It must not mean this machine."""
     if not machines_.NAME.fullmatch(text):
-        raise argparse.ArgumentTypeError("name a [machines.NAME] of host.toml")
+        raise argparse.ArgumentTypeError("name a [machines.NAME] of host.toml, or here")
     return text
 
 
@@ -130,17 +139,27 @@ def _parser() -> argparse.ArgumentParser:
         "--report", type=Path, metavar="FILE", help="a new file for the outcome as JSON"
     )
     there = parser.add_argument_group(
-        "on another machine",
-        "The command runs at the top of the checkout, on exactly what is committed.",
+        "on a clean copy",
+        "The command runs at the top of a copy of the checkout, on exactly what is committed.",
     )
     there.add_argument(
-        "--on", type=_machine, metavar="MACHINE", help="a [machines.NAME] of host.toml"
+        "--on",
+        type=_machine,
+        metavar="MACHINE",
+        help="a [machines.NAME] of host.toml, or here",
     )
     there.add_argument("--commit", metavar="REV", help="default HEAD")
     there.add_argument(
         "--tests",
         action="store_true",
         help="a pytest run: believed only if every test found has exactly one result",
+    )
+    there.add_argument(
+        "--parts",
+        type=_count,
+        default=0,
+        metavar="N",
+        help="cut the tests into N parts, each with a place, --cores, --memory and --limit of its own",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     return parser
@@ -171,6 +190,8 @@ def run(argv: Sequence[str]) -> int:
         parser.error("name a command after --")
     if args.on is None and (args.commit is not None or args.tests):
         parser.error("--commit and --tests go with --on")
+    if args.parts and not args.tests:
+        parser.error("--parts goes with --tests")
     if args.report is not None:
         # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
         try:
@@ -250,19 +271,27 @@ def _travel(
         wait=args.wait,
         label=args.label,
         tests=args.tests,
+        count=args.parts,
         stop=stop,
         tell=tell,
     )
-    machines_.note(config, repo, came.outcome)
-    wrong: list[tuple[str, str]] = came.tests["wrong"] if came.tests else []
-    for title, rows in (("not as in the commit", came.changed), ("tests", wrong)):
-        for what, name in rows[:_SHOWN]:
-            _say(f"{title}: {what}: {name}")
+    if args.on != machines_.HERE:
+        machines_.note(config, repo, came.outcome)
+    seen = came.tests or {}
+    if seen:
+        counts = ", ".join(f"{seen[end]} {end}" for end in ENDS)
+        in_parts = f" in {seen['of']} parts" if "of" in seen else ""
+        _say(f"{seen['tests']} tests found{in_parts}: {counts}")
+    for title, rows in (
+        ("not as in the commit", [": ".join(row) for row in came.changed]),
+        ("failed", seen["not_passed"] if "of" in seen else []),
+        ("tests", [": ".join(row) for row in seen.get("wrong", ())]),
+        ("part", [_part(row) for row in seen.get("parts", ()) if _bad(row)]),
+    ):
+        for row in rows[:_SHOWN]:
+            _say(f"{title}: {row}")
         if len(rows) > _SHOWN:
             _say(f"{title}: {len(rows) - _SHOWN} more, see --report")
-    if came.tests:
-        counts = ", ".join(f"{came.tests[end]} {end}" for end in ENDS)
-        _say(f"{came.tests['tests']} tests found: {counts}")
     if came.outcome.reason == "tests_failed":
         _say("a test has failed, though the command returned 0. So this returns 1")
     if not came.outcome.removed:
@@ -277,6 +306,22 @@ def _travel(
     }
 
 
+def _bad(row: Mapping[str, Any]) -> bool:
+    """A part whose end is not told by the tests that failed in it."""
+    return row["outcome"] != "finished" or bool(row["exit_code"] and not row["failed"])
+
+
+def _part(row: Mapping[str, Any]) -> str:
+    if row["outcome"] == "finished":
+        return f"{row['part']}: exit {row['exit_code']}, and no test in it failed"
+    return f"{row['part']}: {_SAID[row['outcome']]}{_because(row['reason'])}"
+
+
+def _because(reason: str) -> str:
+    why = {**_WHY, **_ENDED}.get(reason, reason)
+    return f" ({why})" if why else ""
+
+
 def _finish(done: Outcome) -> int:
     if not done.ended and done.outcome != "not_started":
         _say(
@@ -285,9 +330,7 @@ def _finish(done: Outcome) -> int:
     if done.outcome == "finished":
         code = done.exit_code or 0
         return 128 - code if code < 0 else code
-    why = {**_WHY, **_ENDED}.get(done.reason, done.reason)
-    detail = f" ({why})" if why else ""
-    _say(_SAID[done.outcome] + detail)
+    _say(_SAID[done.outcome] + _because(done.reason))
     return _EXIT[done.outcome]
 
 

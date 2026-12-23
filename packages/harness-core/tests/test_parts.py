@@ -1,0 +1,310 @@
+"""A set of tests in parts is believed as one run would be. The place in the room is a stand-in here."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, get_args
+
+import pytest
+
+from harness_core import parts
+from harness_core.errors import HarnessError
+from harness_core.run_service import Ending, Outcome
+
+PLUGINS = Path(parts.__file__).parent / "_verify_plugins"
+ODD = ["a::b", "two words", "[", "é", "x/y.py::z", "-k", "@file"]
+SMALL = """
+import os, pathlib, pytest
+@pytest.fixture(scope="module")
+def shared():
+    with open(os.environ["COUNT"], "a") as stream: stream.write(__name__ + "\\n")
+def test_b(shared, tmp_path):
+    home = pathlib.Path.home()
+    assert not list(home.iterdir()) and str(tmp_path).startswith(os.environ["TMPDIR"])
+    (home / "kept").mkdir(mode=0o500)
+def test_a(shared): pass
+"""
+
+
+class Stage:
+    """A checkout with tests, and a machine that has room as each test says."""
+
+    def __init__(self, base: Path) -> None:
+        self.repo, self.own, self.temp = base / "repo", base / "own", base / "temp"
+        for folder in (self.repo, self.own, self.temp):
+            folder.mkdir()
+        self.count = base / "count"
+        self.asked: list[str] = []
+        self.typed: list[str] = []
+        self.instead: dict[str, Outcome] = {}
+        self.left: dict[str, list[list[str]]] = {}
+        self.guard = threading.Lock()
+        self.waiting = self.most = 0
+        self.slow = 0.0
+        self.shown = parts.Gathered()
+
+    def write(self, **files: str) -> None:
+        for name, text in files.items():
+            (self.repo / f"test_{name}.py").write_text(text)
+
+    def place(
+        self,
+        name: str,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        label: str,
+        begun: Callable[[], None],
+    ) -> Outcome:
+        with self.guard:
+            self.asked.append(label)
+            self.typed += argv
+            self.waiting += 1
+            self.most = max(self.most, self.waiting)
+        time.sleep(self.slow)
+        with self.guard:
+            self.waiting -= 1
+        if label in self.instead:
+            return self.instead[label]
+        begun()
+        look = self.own / "parts" / name / "look"
+        if name != parts.FIND:
+            look.write_text(json.dumps(self.left.get(name, [])))
+        clean = {
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": str(PLUGINS),
+            "PYTEST_ADDOPTS": "-p harness_results",
+            "COUNT": str(self.count),
+        }
+        done = subprocess.run(argv, cwd=self.repo, env={**clean, **env}, check=False)
+        return Outcome(
+            "finished",
+            done.returncode,
+            waited_s=self.slow,
+            run=name,
+            ended=True,
+            looked=look.exists(),
+        )
+
+    def go(self, count: int, *more: str) -> tuple[Outcome, dict[str, Any]]:
+        def say(row: Mapping[str, Any]) -> None:
+            with self.guard:
+                self.shown.take(json.loads(json.dumps(row)))
+
+        python = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        done = parts.run(
+            [*python, *more],
+            count,
+            own=self.own,
+            temp=self.temp,
+            place=self.place,
+            say=say,
+        )
+        return done, self.shown.judge()
+
+
+@pytest.fixture
+def stage(tmp_path: Path) -> Stage:
+    return Stage(tmp_path)
+
+
+def test_every_test_has_one_result_and_a_file_its_set_up_once(
+    stage: Stage, capfd: pytest.CaptureFixture[str]
+) -> None:
+    many = f"""
+import pytest
+@pytest.mark.parametrize("x", {ODD + [*range(9)]!r})
+def test_z(x): pass
+def test_y(): pytest.skip("no")
+"""
+    stage.write(a=SMALL, b=SMALL, c=many)
+    done, seen = stage.go(3, "test_c.py", "test_b.py", "test_a.py")
+    assert (done.outcome, done.exit_code, done.ended) == ("finished", 0, True)
+    assert (seen["tests"], seen["passed"], seen["skipped"]) == (21, 20, 1)
+    assert (seen["wrong"], seen["rest"], seen["of"]) == ([], [], 3)
+    assert [row["part"] for row in seen["parts"]] == [1, 2, 3]
+    # A small file is in one part, in its own order. The large one is cut.
+    where = {name: n for n, part in enumerate(stage.shown.parts) for name in part}
+    for file in ("test_a", "test_b"):
+        assert where[f"{file}.py::test_a"] == where[f"{file}.py::test_b"]
+        part = stage.shown.parts[where[f"{file}.py::test_a"]]
+        assert part.index(f"{file}.py::test_b") < part.index(f"{file}.py::test_a")
+    assert len({n for name, n in where.items() if "test_c" in name}) == 3
+    assert Counter(stage.count.read_text().split()) == {"test_a": 1, "test_b": 1}
+    # No name is typed, and what a passed part prints is nobody's news.
+    assert not [word for word in stage.typed if "::" in word]
+    assert capfd.readouterr() == ("", "")
+    assert not [*stage.temp.iterdir()] and not [*stage.own.glob("parts/*/home")]
+
+
+def test_a_failure_shows_its_part_and_no_other(
+    stage: Stage, capfd: pytest.CaptureFixture[str]
+) -> None:
+    good = "def test_1(): print('quiet')\ndef test_2(): pass\n"
+    stage.write(a=good, b="def test_1(): assert 'loud' == ''\ndef test_2(): pass\n", c=good)  # fmt: skip
+    done, seen = stage.go(3)
+    assert (done.outcome, done.exit_code) == ("finished", 1)
+    assert seen["not_passed"] == ["test_b.py::test_1"] and seen["passed"] == 5
+    assert (seen["wrong"], seen["rest"]) == ([], [])
+    out = capfd.readouterr().out
+    number = 1 + next(n for n, p in enumerate(stage.shown.parts) if "test_b.py::test_1" in p)  # fmt: skip
+    assert f"--- part {number} of 3\n" in out and out.count("--- part") == 1
+    assert "assert 'loud' == ''" in out and "quiet" not in out
+    assert [row["failed"] for row in seen["parts"]].count(1) == 1
+
+
+def test_a_part_that_breaks_off_says_which_tests_are_open(stage: Stage) -> None:
+    """It ends with 0. Only the missing results tell."""
+    broken = (
+        "import os\ndef test_1(): pass\ndef test_2(): os._exit(0)\ndef test_3(): pass\n"
+    )
+    stage.write(a="def test_1(): pass\ndef test_2(): pass\ndef test_3(): pass\n", b=broken)  # fmt: skip
+    done, seen = stage.go(2)
+    assert (done.outcome, done.exit_code) == ("finished", 0)
+    assert seen["rest"] == ["test_b.py::test_2", "test_b.py::test_3"]
+    assert ("broke off", "part 2") in seen["wrong"] and seen["passed"] == 4
+
+
+@pytest.mark.parametrize(
+    ("ends", "said", "started"),
+    [
+        ({1: "no_room"}, ("no_room", "why"), 1),
+        ({3: "no_room"}, ("incomplete", "part_no_room"), 3),
+        ({2: "not_started"}, ("incomplete", "part_not_started"), 2),
+        ({2: "timed_out"}, ("timed_out", "why"), 4),
+        ({2: "timed_out", 4: "lost"}, ("lost", "why"), 4),
+        ({1: "out_of_memory", 2: "no_room"}, ("out_of_memory", "why"), 2),
+    ],
+)
+def test_the_whole_is_as_good_as_its_worst_part(
+    stage: Stage, ends: dict[int, str], said: tuple[str, str], started: int
+) -> None:
+    """What cannot start now ends the set. After anything else the others still run, so all failures are seen.
+
+    That nothing has run is only said when it is so of every part.
+    """
+    stage.write(**{name: "def test_1(): pass\n" for name in "abcd"})
+    for n, how in ends.items():
+        ran = "" if how in ("no_room", "not_started") else "x"
+        stage.instead[f"part {n} of 4"] = Outcome(how, reason="why", run=ran)  # type: ignore[arg-type]
+    done, seen = stage.go(4)
+    assert (done.outcome, done.reason) == said and done.exit_code is None
+    assert done.run == parts.FIND and not done.looked and not done.ended
+    assert len(stage.asked) == 1 + started
+    assert seen["passed"] == started - len(ends)
+    open_ = {stage.shown.parts[n - 1][0] for n in (*ends, *range(started + 1, 5))}
+    assert {*seen["rest"]} == open_ and seen["wrong"]
+
+
+def test_every_ending_has_its_place_among_the_others() -> None:
+    assert {*parts._FIRST} == {*get_args(Ending.__value__)}  # pyright: ignore[reportPrivateUsage]
+
+
+def test_what_any_part_changes_is_known_of_the_whole(stage: Stage) -> None:
+    stage.write(**{name: "def test_1(): pass\n" for name in "ab"})
+    stage.left = {"1": [["differs", "x"]], "2": [["only in the folder", "y"]]}
+    done, _ = stage.go(2)
+    assert done.looked and stage.shown.changed == {("differs", "x"), ("only in the folder", "y")}  # fmt: skip
+
+
+def test_only_one_part_at_a_time_waits_in_line(stage: Stage) -> None:
+    stage.write(**{name: "def test_1(): pass\n" for name in "abcdef"})
+    stage.slow, start = 0.1, time.monotonic()
+    done, seen = stage.go(6)
+    assert (done.exit_code, seen["passed"], stage.most) == (0, 6, 1)
+    # The wait before the first one is no part of the time that the set has run.
+    assert done.waited_s + done.ran_s < time.monotonic() - start + 0.01
+
+
+@pytest.mark.parametrize(
+    ("text", "more", "code"),
+    [
+        ("def broken(:\n", (), 1),
+        ("def test_1(): pass\n", ("-k", "nothing"), 5),
+        ("def test_1(): pass\n", ("test_gone.py",), 4),
+    ],
+)
+def test_nothing_runs_when_not_all_tests_are_found(
+    stage: Stage,
+    capfd: pytest.CaptureFixture[str],
+    text: str,
+    more: tuple[str, ...],
+    code: int,
+) -> None:
+    stage.write(a="def test_1(): open('ran', 'w')\n", b=text)
+    done, seen = stage.go(2, *more)
+    assert (done.outcome, done.reason) == ("incomplete", "not_all_found")
+    assert done.exit_code == code
+    assert stage.asked == ["finding the tests"] and seen["of"] == 0 and seen["wrong"]
+    assert "--- finding the tests\n" in capfd.readouterr().out
+    assert not (stage.repo / "ran").exists()
+    assert (("not collected", "test_b.py") in seen["wrong"]) == (code == 1)
+
+
+def test_a_test_whose_name_changes_has_no_result(stage: Stage) -> None:
+    changing = """
+import os, pytest
+@pytest.mark.parametrize("x", [os.getpid()])
+def test_1(x): pass
+"""
+    stage.write(a="def test_1(): pass\n", b=changing)
+    done, seen = stage.go(2)
+    assert (done.outcome, done.exit_code) == ("finished", 4)
+    assert len(seen["rest"]) == 1 and seen["rest"][0].startswith("test_b.py::test_1[")
+
+
+def test_a_part_that_finds_other_tests_is_named() -> None:
+    """Each test has one result all the same, so only what the part itself has found tells it."""
+    shown = parts.Gathered()
+    shown.take({"parts": [["a", "b"], ["c"]], "missed": []})
+    end = Outcome("finished", 0).to_dict()
+    for number, found in ((1, ["a", "b", "c"]), (2, ["c"])):
+        rows = [["found", name] for name in found] + [["over", ""]]
+        rows += [["passed", name] for name in shown.parts[number - 1]]
+        shown.take({"part": number, "outcome": end, "rows": rows, "changed": []})
+    seen = shown.judge()
+    assert (seen["passed"], seen["rest"]) == (3, [])
+    assert seen["wrong"] == [("found other tests than it was given", "part 1")]
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_a_part_that_is_refused_ends_the_set(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch, number: int
+) -> None:
+    stage.write(a="def test_1(): pass\n", b="def test_1(): pass\n")
+    real = stage.place
+
+    def place(name: str, argv: list[str], **more: Any) -> Outcome:
+        if name == str(number):
+            raise HarnessError("room_no_manager")
+        return real(name, argv, **more)
+
+    monkeypatch.setattr(stage, "place", place)
+    done, seen = stage.go(2)
+    assert seen["parts"][-1]["reason"] == "room_no_manager"
+    assert (done.outcome, done.reason) == {
+        1: ("not_started", "room_no_manager"),
+        2: ("incomplete", "part_not_started"),
+    }[number]
+
+
+def test_a_large_set_is_cut_once_and_loses_nothing() -> None:
+    """As many tests as this repository has, in files of very different size."""
+    size = [1 + (n * n) % 97 for n in range(200)] + [500, 440, 330]
+    names = [f"t/test_{n}.py::test_{i}" for n, most in enumerate(size) for i in range(most)]  # fmt: skip
+    start = time.monotonic()
+    cut = parts.cut(names, 48)
+    assert time.monotonic() - start < 5
+    assert len(cut) == 48 and sorted(n for part in cut for n in part) == sorted(names)
+    share, at = len(names) / 48, {name: n for n, name in enumerate(names)}
+    homes = Counter(file for part in cut for file in {n.partition("::")[0] for n in part})  # fmt: skip
+    for n, most in enumerate(size):
+        assert (homes[f"t/test_{n}.py"] == 1) == (most <= share)
+    assert all(part == sorted(part, key=at.__getitem__) for part in cut)
+    assert max(map(len, cut)) <= 2 * share

@@ -182,3 +182,30 @@ def test_both_machines_are_shown_and_how_trips_ended(
     rows = json.loads(capfd.readouterr().out)
     assert [row["name"] for row in rows["machines"]] == ["here", "big", "gone"]
     assert rows["trips"] == {"finished": 1}
+
+
+def test_a_set_in_parts_on_this_machine(
+    base: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """On a clean copy: what is not committed plays no part, and nothing is asked of another machine."""
+    repo, settings = Path.cwd(), base / "home/.config/agent-harness/host.toml"
+    settings.write_text(ROOM)
+    (repo / "test_b.py").write_text("def test_1(): pass\ndef test_2(): pass\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "two files")
+    (repo / "test_a.py").write_text("def broken(:\n")
+    report = base / "report.json"
+    pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    ask = ["run", "--on", "here", "--parts", "2", "--tests", *ASK[3:]]
+    code = harness_cli.main([*ask, "--report", str(report), "--", *pytest_run])
+    out, err = capfd.readouterr()
+    assert code == 1 and "--- part 1 of 2\n" in out and out.count("--- part") == 1
+    assert "4 tests found in 2 parts: 3 passed, 0 skipped, 1 failed" in err
+    assert "harness run: failed: test_a.py::test_2" in err and "part: " not in err
+    row = json.loads(report.read_text())
+    assert (row["outcome"], row["exit_code"], row["machine"]) == ("finished", 1, "here")
+    assert [part["tests"] for part in row["tests"]["parts"]] == [2, 2]
+    assert not (base / "asked").exists()
+    assert not [*(base / "home/.local/state/agent-harness/trips").glob("trip-*")]
+    ask.remove("--tests")
+    assert harness_cli.main([*ask, "--", "x"]) == 2

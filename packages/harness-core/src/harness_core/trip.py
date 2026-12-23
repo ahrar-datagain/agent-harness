@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import content, fs, paths, results
+from harness_core import content, fs, parts, paths, results
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 from harness_core.room import Room
@@ -73,8 +73,10 @@ CODE: Final = (
     "files",
     "fs",
     "host",
+    "parts",
     "paths",
     "processes",
+    "pytest_parts",
     "results",
     "room",
     "run_service",
@@ -106,10 +108,10 @@ sys.exit(trip.serve(own,hold))
 # One step of the service there, in a process of its own.
 _STEP: Final = """
 import sys
-own,name=sys.argv[1:]
+own,name,into=sys.argv[1:]
 sys.path.insert(0,own+'/code')
 from harness_core import trip
-sys.exit(trip.step(own,name))
+sys.exit(trip.step(own,name,into))
 """
 
 
@@ -301,13 +303,15 @@ def travel(
     label: str = "",
     tests: bool = False,
     expected: Collection[str] | None = None,
+    count: int = 0,
     stop: Stop,
     tell: Callable[[str], None] = lambda _reason: None,
 ) -> Arrival:
     """Run a command there on exactly this content. What it prints comes out here, all of it on standard output.
 
     With `tests` the command is a pytest run. It is believed only if every test found has exactly one result, and it
-    passes only if none has failed, whatever the command returned.
+    passes only if none has failed, whatever the command returned. With `count` it runs in so many parts, each with the
+    size, the limit and the wait given. Then only what a part printed that did not pass comes out here.
     """
     outside()
     job = {
@@ -319,16 +323,20 @@ def travel(
         "wait": wait,
         "label": label,
         "tests": tests,
+        "count": count,
         "uv": machine.uv,
         "silence": SILENCE_S,
     }
-    sent = False
+    sent, shown = False, parts.Gathered()
     try:
         with _connected(machine, stop, prints=1) as line:
             line.send(b"j", json.dumps(job).encode())
             # Its own limits end it long before this.
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
+                if message[0] == b"p":
+                    shown.take(json.loads(message[1]))
+                    continue
                 said = message[1].decode()
                 if said == "content":
                     for block in _packed(repo, tree, stop):
@@ -345,20 +353,22 @@ def travel(
                 # Also when we have closed our side, to cancel it.
                 removed = line.receive(_REPLY_S)[0] == b"d"
     except Gone as gone:
-        if stop.is_set():
-            return Arrival(Outcome("cancelled"))
-        return Arrival(
-            Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
-        )
+        so_far = shown.judge() if shown.parts else None
+        done = Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
+        return Arrival(Outcome("cancelled") if stop.is_set() else done, tests=so_far)
     outcome = replace(Outcome(**answer["outcome"]), removed=removed)
     changed = tuple((side, name) for side, name in answer["changed"])
+    changed += tuple(sorted(shown.changed))
     if outcome.outcome == "cancelled" and not stop.is_set():
         # It no longer heard us, though we still heard it.
         ending = "not_started" if answer["early"] else "lost"
         outcome = replace(outcome, outcome=ending, reason="connection_one_way")
     if not tests:
         return Arrival(outcome, changed)
-    seen = results.judge(answer["tests"], expected)
+    if count and shown.parts:
+        seen = shown.judge()
+    else:
+        seen = results.judge(results.read(answer["tests"]), expected)
     if outcome.outcome == "finished":
         wrong = ""
         if any(side != "only in the folder" for side, _ in changed):
@@ -462,11 +472,7 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
         done = _run(line, own, job, stop)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
-        reason = type(error).__name__
-        if isinstance(error, HarnessError):
-            reason = error.code
-            if said := way_out(error):
-                print(said, file=sys.stderr, flush=True)
+        reason = error.code if isinstance(error, HarnessError) else type(error).__name__
         done = Outcome("not_started", reason=reason)
     early = not done.run or done.reason == "before_the_command"
     if trouble and early:
@@ -516,31 +522,64 @@ def _run(line: Line, own: Path, job: Mapping[str, Any], stop: Stop) -> Outcome:
         "PYTHONPATH": str(Path(__file__).parent / "_verify_plugins"),
     }
 
-    def ours(name: str) -> Step:
-        call = [sys.executable, "-I", "-c", _STEP, str(own), name]
+    def ours(name: str, into: Path = own) -> Step:
+        call = [sys.executable, "-I", "-c", _STEP, str(own), name, str(into)]
         return Step(name, call, own, env)
 
-    command = Step(
-        "command", job["argv"], own / "src", env | (observed if job["tests"] else {})
-    )
-    work = Work(
-        command,
-        job["limit"],
-        before=(ours("content"), ours("environment"), ours("comparison")),
-        before_s=_PREPARE_S,
-        after=(ours("look"),),
-        after_s=_LOOK_S,
-    )
-    size = Size(*job["size"])
-    return Room(paths.resolve()).run(
-        Ask(work, own, size, job["purpose"], job["wait"], job["label"]),
-        stop=stop,
-        tell=lambda reason: line.send(b"s", reason.encode()),
-        begun=lambda: line.send(b"s", b"content"),
-    )
+    def place(work: Work, label: str, begun: Callable[[], None]) -> Outcome:
+        size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
+        try:
+            return Room(paths.resolve()).run(
+                Ask(work, own, size, purpose, wait, label),
+                stop=stop,
+                tell=lambda reason: line.send(b"s", reason.encode()),
+                begun=begun,
+            )
+        except HarnessError as error:
+            if said := way_out(error):
+                print(said, file=sys.stderr, flush=True)
+            raise
+
+    def ask() -> None:
+        line.send(b"s", b"content")
+
+    argv, limit, label = job["argv"], job["limit"], job["label"]
+    source = own / "src"
+    ready = tuple(ours(name) for name in ("content", "environment", "comparison"))
+    if not job["count"]:
+        more = observed if job["tests"] else {}
+        command = Step("command", argv, source, env | more)
+        work = Work(command, limit, ready, _PREPARE_S, (ours("look"),), _LOOK_S)
+        return place(work, label, ask)
+
+    def part(
+        name: str,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        label: str,
+        begun: Callable[[], None],
+    ) -> Outcome:
+        """The first one makes everything ready and finds the tests. After each other one somebody looks what it left."""
+        command = Step("command", argv, source, always | env)
+        title = f"{job['label'][:60]} {label}".strip()
+        if name == parts.FIND:
+            return place(Work(command, limit, ready, _PREPARE_S), title, ask)
+        after = (ours("look", own / "parts" / name),)
+        return place(Work(command, limit, after=after, after_s=_LOOK_S), title, begun)
+
+    def say(row: Mapping[str, Any]) -> None:
+        try:
+            line.send(b"p", json.dumps(row).encode())
+        except Gone:
+            stop.set()
+
+    always = env | observed
+    temp = Path(env["TMPDIR"])
+    return parts.run(argv, job["count"], own=own, temp=temp, place=part, say=say)
 
 
-def step(folder: str, name: str) -> int:
+def step(folder: str, name: str, into: str) -> int:
     """What the service does before and after the command. Each has the limits of the run, and its end."""
     own = Path(folder)
     job, source, want = json.loads((own / "job").read_text()), own / "src", own / "want"
@@ -568,7 +607,7 @@ def step(folder: str, name: str) -> int:
     rows = json.loads(want.read_text())
     files = {bytes.fromhex(name): (mode.encode(), id.encode()) for name, (mode, id) in rows.items()}  # fmt: skip
     changed = content.differences(source, files)
-    (own / name).write_text(json.dumps(changed))
+    Path(into, name).write_text(json.dumps(changed))
     # New files are named and allowed. A build may make some.
     wrong = any(side != "only in the folder" for side, _ in changed)
     return int(wrong and name == "comparison")

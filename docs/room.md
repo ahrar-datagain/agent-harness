@@ -155,7 +155,7 @@ The command runs at the top of the checkout, on exactly the commit you name with
 not travel. What the command prints comes back, all of it on standard output.
 Files that it writes there do not.
 
-1. The part of this harness that the other machine needs goes there: some 15
+1. The part of this harness that the other machine needs goes there: under 20
    files, by name, as they are committed or released. If you have changed one of
    them, the trip is refused.
 2. The command takes its place in **that** machine's room, by that machine's
@@ -185,10 +185,46 @@ the counts, the names that did not pass, and a digest of all names and results.
 A run spread over several processes by `pytest-xdist` always ends as
 `incomplete`: its main process sees the results, but not which tests were found.
 Add `-n 0` at the end of the command, which also undoes an `-n` in the project's
-settings. For more speed, start several runs, each with its own test files.
+settings. For more speed, use `--parts`.
 
 **When the connection drops, the run ends.** Nothing is repeated on its own.
 `harness machines` shows how the trips of the last 30 days ended.
+
+### A test set in parts
+
+```sh
+harness run --on big  --parts 48 --limit 10m --for release --tests -- uv run --no-sync pytest -q
+harness run --on here --parts 14 --limit 5m --tests -- uv run --no-sync pytest -q tests/test_a.py
+```
+
+The tests are found once and cut into at most `N` parts, 200 at the most. Each
+part is a run of its own, with its own place, home and temporary folder. So
+`--cores`, `--memory`, `--limit` and `--wait` hold for one part, and as many run
+side by side as the machine has room for. A file stays in one part unless it has
+more tests than a part's share.
+
+**`--on here`** does the same on this machine: on a clean copy of the commit and
+not in your folder. It needs no `[machines]` entry.
+
+**Only one part of a set waits in line at a time.** The next one joins when that
+one has started. So whoever comes later with a small check waits for one part and
+not for the whole set.
+
+**The set passes only if every test found has exactly one result over all parts,
+none has failed, and no part has changed the content.** What a passed part prints
+is not shown. At the end you see one line for the whole, the failed tests, and
+each part that did not end well.
+
+| What happens to a part | The whole says |
+| --- | --- |
+| A test in it fails | `finished`, exit 1. The other parts run to their end, so you see all failures |
+| `timed_out`, `out_of_memory`, `lost` | The same, after the other parts are through |
+| It gets no room, or cannot be started | `incomplete`, and no further part starts. `no_room` or `not_started` only if no part has run |
+| You cancel, or the line breaks | `cancelled` or `lost`. All parts end |
+
+Nothing is repeated on its own. In `--report`, `tests.rest` names every test
+without a result, also when the set broke off, and `tests.parts` has one row for
+each part.
 
 ### What cannot travel
 

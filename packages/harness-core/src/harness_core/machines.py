@@ -4,6 +4,8 @@ The settings stay on this machine. What another machine gives to runs is in its 
 """
 
 import re
+import shutil
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, cast
@@ -73,8 +75,12 @@ def reach(row: Mapping[str, Any]) -> Machine:
 def for_checkout(config: paths.HarnessPaths, name: str, repo: Path) -> Machine:
     """The machine of this name, if this checkout may go there. All its worktrees may.
 
-    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone.
+    It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. This machine
+    needs no permission: what goes `here` does not leave it.
     """
+    if name == HERE:
+        uv = shutil.which("uv") or "uv"
+        return Machine(("sh", "-c"), sys.executable, uv, str(config.state / "trips"))
     row = load(config).get(name)
     if row is None:
         raise HarnessError("machine_unknown")
@@ -88,7 +94,7 @@ def for_checkout(config: paths.HarnessPaths, name: str, repo: Path) -> Machine:
 
 
 def note(config: paths.HarnessPaths, repo: Path, done: Outcome) -> None:
-    """Count how a trip ended. The reasons say whether runs are lost often enough to do something about it."""
+    """Count how a trip to another machine ended. The reasons say whether runs are lost often enough to do something about it."""
     how = f"{done.outcome}:{done.reason}" if done.reason else done.outcome
     good = done.outcome == "finished"
     telemetry.record(config, repo, current_actor(), "trip", ok=good, rule=how)

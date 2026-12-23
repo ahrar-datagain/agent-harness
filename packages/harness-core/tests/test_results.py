@@ -46,7 +46,7 @@ def run(folder: Path, *argv: str, **files: str) -> tuple[int, dict[str, Any]]:
     }
     argv = (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *argv)
     done = subprocess.run(argv, cwd=folder, env=env, capture_output=True, check=False)
-    return done.returncode, results.judge(out.read_text())
+    return done.returncode, results.judge(results.read(out.read_text()))
 
 
 def test_every_kind_of_end_is_counted_once(tmp_path: Path) -> None:
@@ -107,8 +107,8 @@ def lines(*rows: tuple[str, str]) -> str:
 
 def test_what_the_caller_expects_is_compared_both_ways() -> None:
     text = lines(("found", "a"), ("found", "b"), ("passed", "b"), ("passed", "a"), ("over", ""))  # fmt: skip
-    assert results.judge(text, ["b", "a"])["wrong"] == []
-    assert results.judge(text, ["b", "c"])["wrong"] == [
+    assert results.judge(results.read(text), ["b", "a"])["wrong"] == []
+    assert results.judge(results.read(text), ["b", "c"])["wrong"] == [
         ("expected and not found", "c"),
         ("found and not expected", "a"),
     ]
@@ -117,19 +117,21 @@ def test_what_the_caller_expects_is_compared_both_ways() -> None:
 def test_two_tests_of_one_name_are_never_taken_for_one() -> None:
     """One of them has passed and the other has said nothing. Only the number found shows it."""
     text = lines(("found", "a"), ("found", "a"), ("passed", "a"), ("over", ""))
-    assert results.judge(text)["wrong"] == [("found more than once", "a")]
-    assert results.judge(text, ["a"])["wrong"] == [("found more than once", "a")]
+    assert results.judge(results.read(text))["wrong"] == [("found more than once", "a")]
+    assert results.judge(results.read(text), ["a"])["wrong"] == [
+        ("found more than once", "a")
+    ]
 
 
 @pytest.mark.parametrize("other", ["7", "[]", '["passed"]', '["a", "b", "c"]', "null"])
 def test_what_somebody_else_has_written_is_no_proof(other: str) -> None:
     text = lines(("found", "a"), ("passed", "a")) + f"{other}\n" + lines(("over", ""))
-    assert results.judge(text)["wrong"] == [("broke off", "")]
+    assert results.judge(results.read(text))["wrong"] == [("broke off", "")]
 
 
 def test_double_and_unknown_results_and_half_a_line() -> None:
     text = lines(("found", "a"), ("passed", "a"), ("failed", "a"), ("passed", "x"))
-    assert results.judge(text + '["over", "')["wrong"] == [
+    assert results.judge(results.read(text + '["over", "'))["wrong"] == [
         ("broke off", ""),
         ("more than one result", "a"),
         ("result of an unknown test", "x"),

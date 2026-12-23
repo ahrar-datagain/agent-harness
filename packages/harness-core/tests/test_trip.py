@@ -614,8 +614,12 @@ def test_a_refusal_is_told_here(
     assert world.nothing_left()
 
 
+@pytest.mark.parametrize("count", [0, 2])
 def test_a_room_that_is_blocked_there_says_the_way_out_here(
-    world: World, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    count: int,
 ) -> None:
     there_too(
         monkeypatch,
@@ -623,7 +627,7 @@ def test_a_room_that_is_blocked_there_says_the_way_out_here(
         f"def blocked(_): raise r._unknown('/harness-run-{1:08x}-{2:016x}.service', 'not_listed_as_alive')\n"
         "r.UserServices.runs=blocked",
     )
-    done = world.go("exit 0", wait=1)
+    done = world.go("exit 0", wait=1, tests=bool(count), count=count)
     assert ended(done) == ("not_started", "room_run_unknown")
     assert "run_unknown" in world.heard
     group, out = f"harness-run-{1:08x}-{2:016x}.service", capfd.readouterr().out
@@ -731,6 +735,92 @@ def test_the_environment_is_built_beside_the_content_from_a_fresh_lock_file(
     project.write_text(project.read_text().replace('"1"', '"2"'))
     world.commit()
     assert ended(world.go("exit 0")) == ("not_started", "environment_failed")
+    assert world.nothing_left()
+
+
+# --- a set of tests in parts ------------------------------------------------------------------------------------------
+
+
+PYTEST = f"{sys.executable} -m pytest -q -p no:cacheprovider"
+
+
+def put_tests(world: World, **files: str) -> None:
+    for name, text in files.items():
+        (world.repo / f"test_{name}.py").write_text(text)
+    world.commit()
+
+
+def test_a_set_in_parts_is_one_trip(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The content goes there once. Each part has a home of its own, and what passed is not shown."""
+    own = f"""
+import pathlib
+def test_1():
+    with open({str(world.base / "homes")!r}, "a") as stream: stream.write(f"{{pathlib.Path.home()}}\\n")
+def test_2(): print("quiet")
+"""
+    put_tests(
+        world, a=own, b=own, c=own.replace('print("quiet")', "assert 'loud' == ''")
+    )
+    done = world.go(PYTEST, tests=True, count=3)
+    seen = done.tests
+    assert seen is not None and ended(done) == ("finished", "")
+    assert (done.outcome.exit_code, seen["tests"], seen["passed"], seen["of"]) == (1, 6, 5, 3)  # fmt: skip
+    assert (seen["wrong"], seen["rest"], done.changed) == ([], [], ())
+    assert seen["not_passed"] == ["test_c.py::test_2"]
+    assert (done.outcome.ended, done.outcome.removed, done.outcome.looked) == (True, True, True)  # fmt: skip
+    assert world.heard.count("content") == 1
+    assert len({*(world.base / "homes").read_text().split()}) == 3
+    out = capfd.readouterr().out
+    assert out.count("--- part") == 1 and "assert 'loud' == ''" in out
+    assert "quiet" not in out and world.nothing_left()
+
+
+@pytest.mark.parametrize("how", ["closed", "cancelled"])
+def test_a_set_that_breaks_off_says_what_is_open(world: World, how: str) -> None:
+    """One part is through and has said so. The other one is in the middle."""
+    slow = world.base / "slow"
+    put_tests(
+        world,
+        a="def test_1(): pass\n",
+        b=f"import time\ndef test_1(): open({str(slow)!r}, 'w'); time.sleep(70)\n",
+    )
+    gone = world.there.glob
+
+    def first_is_through() -> bool:
+        return slow.exists() and not [*gone("trip-*/parts/1/home")]
+
+    def act() -> None:
+        time.sleep(1)  # What it said is on its way.
+        (world.stop.set if how == "cancelled" else world.cut.touch)()
+
+    breaker = when(first_is_through, act)
+    done = world.go(PYTEST, how, tests=True, count=2)
+    breaker.join()
+    assert ended(done)[0] == ("cancelled" if how == "cancelled" else "lost")
+    assert done.tests is not None and done.tests["passed"] == 1
+    assert done.tests["rest"] == ["test_b.py::test_1"]
+    wait_for(world.nothing_left)
+
+
+def test_a_part_that_changes_the_content_spoils_the_set(world: World) -> None:
+    """The others ran beside it, and nobody knows on what."""
+    put_tests(
+        world,
+        a="def test_1(): open('file', 'w')\n",
+        b="def test_1(): pass\n",
+    )
+    done = world.go(PYTEST, tests=True, count=2)
+    assert ended(done) == ("incomplete", "content_changed")
+    assert ("differs", "file") in done.changed and world.nothing_left()
+
+
+def test_a_set_whose_tests_are_not_all_found_does_not_run(world: World) -> None:
+    ran = world.base / "ran"
+    put_tests(world, a=f"def test_1(): open({str(ran)!r}, 'w')\n", b="def broken(:\n")
+    done = world.go(PYTEST, tests=True, count=2)
+    assert ended(done) == ("incomplete", "not_all_found") and not ran.exists()
     assert world.nothing_left()
 
 

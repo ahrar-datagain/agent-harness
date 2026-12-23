@@ -175,6 +175,9 @@ def test_every_ending_is_known_to_the_command() -> None:
         "run --limit 5m --report new --on= -- x",
         "run --limit 5m --on= -- x",
         "run --limit 5m --on -x -- x",
+        "run --limit 5m --on here --parts 2 -- x",
+        "run --limit 5m --on here --tests --parts 0 -- x",
+        "run --limit 5m --on here --tests --parts 201 -- x",
         "run --limit 5m --report here -- x",
     ],
 )
