@@ -23,7 +23,14 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -1758,9 +1765,8 @@ def note_evidence_producer(
             raise HarnessError("work_item_not_found")
         _note_producer(db, item["id"], role, source=source)
         if db.execute("SELECT changes()").fetchone()[0]:
-            db.execute(
-                "UPDATE work_items SET certified=0,version=version+1 WHERE id=?",
-                (item["id"],),
+            _take_certificates(
+                db, {item["id"]: f"another party of it ({role})"}, int(time.time())
             )
 
 
@@ -2736,6 +2742,96 @@ def _extend_scope(
         files,
         work_scope.extend(row["scope_json"], binding, submitting=submitting),
     )
+
+
+def _take_certificates(
+    conn: sqlite3.Connection, why: Mapping[str, str], ts: int
+) -> None:
+    """Take the certificate of these items for what was recorded, and keep in their history that it went.
+
+    The one place for it, in the write that records. An item that has none only gets a new version, so
+    nobody closes it by what was judged before.
+    """
+    told = json.dumps(dict(why))
+    conn.execute(
+        """INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)
+           SELECT i.id, 'certification_gone',
+                  w.value || ': certified no longer until it is closed again',
+                  json_object('why', w.value), ?
+             FROM json_each(?) w JOIN work_items i ON i.id=w.key WHERE i.certified=1""",
+        (ts, told),
+    )
+    conn.execute(
+        "UPDATE work_items SET certified=0, version=version+1"
+        " WHERE id IN (SELECT key FROM json_each(?))",
+        (told,),
+    )
+
+
+@contextmanager
+def without_certificates(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    against: Sequence[receipts.Against],
+    *,
+    only: str = "",
+) -> Generator[None]:
+    """Take the certificates that these records speak against, once the body has written the records.
+
+    An item is meant where a record is about one of its files on a tree that its last
+    close judged. That close wrote the trees down, or an older version did not, and
+    then the tree it was last verified on counts. Both sides are held as long as this
+    lasts, so the body only commits. `only` is for a record from before: it can be
+    cleared for every other item by now.
+    """
+    if not db_path(config, workspace).is_file():
+        yield
+        return
+    trees = {tree for one in against for tree in one.trees.values()}
+    named = {one.work_id for one in against} - {""}
+    with open_db(config, workspace, write=True) as conn:
+        rows = conn.execute(
+            """SELECT i.id, i.files_json, i.certified, i.last_tree_sha, l.meta_json
+                 FROM work_items i LEFT JOIN work_events l ON l.id=(
+                      SELECT max(id) FROM work_events
+                       WHERE work_id=i.id AND kind IN ('land','closed_unverified'))
+                WHERE i.id IN (SELECT value FROM json_each(?))
+                   OR i.certified=1 AND EXISTS (SELECT 1 FROM json_each(?) t
+                        WHERE t.value=i.last_tree_sha OR instr(l.meta_json, t.value))""",
+            (json.dumps(sorted(named)), json.dumps(sorted(trees))),
+        ).fetchall()
+        files_of: dict[str, list[str]] = {
+            row["id"]: json.loads(row["files_json"]) for row in rows
+        }
+
+        def closed_on(row: sqlite3.Row, one: receipts.Against) -> bool:
+            basis = json.loads(row["meta_json"] or "{}").get("basis", {})
+            if "trees" not in basis:
+                return row["last_tree_sha"] in one.trees.values()
+            judged = {**basis["trees"], **basis.get("above", {})}
+            return not judged.items().isdisjoint(one.trees.items())
+
+        why: dict[str, str] = {}
+        for one in against:
+            given = files_of.get(one.work_id) if one.paths is None else one.paths
+            about = receipts.touching(given or ())
+            for row in rows:
+                wid = str(row["id"])
+                if closed_on(row, one) and (
+                    wid == one.work_id
+                    if one.alone
+                    else given is None or about(files_of[wid])
+                ):
+                    why[wid] = one.said
+        certified = {
+            row["id"] for row in rows if row["certified"] and only in ("", row["id"])
+        }
+        _take_certificates(
+            conn,
+            {wid: said for wid, said in why.items() if wid in certified},
+            int(time.time()),
+        )
+        yield
 
 
 # harness: commands-about record
@@ -4523,9 +4619,10 @@ def _to_close_again(
     """What an act on a closed item does to its close, and the command that closes it again.
 
     What a closed item is worth is worked out when it is closed. New proof, a new
-    contract or a waiver leaves it closed and takes its certification, so that is said,
-    and kept in the item's history. Empty for an open item. Called in the act's write.
+    contract or a waiver leaves it closed and takes its certification, so that is done
+    here and said. Empty for an open item. Called in the act's write.
     """
+    _take_certificates(conn, {str(item["id"]): f"{command} on a closed item"}, ts)
     if not is_closed(item):
         return ""
     wid = str(item["id"])
@@ -4539,16 +4636,6 @@ def _to_close_again(
     )
     if not item["certified_cached"]:
         return f"{wid} is closed. This counts once it is closed again. {again}"
-    conn.execute(
-        "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)"
-        " VALUES(?, 'certification_gone', ?, ?, ?)",
-        (
-            wid,
-            f"{command} on a closed item: certified no longer until it is closed again",
-            json.dumps({"command": command}),
-            ts,
-        ),
-    )
     return (
         f"{wid} is closed and was certified. That is gone now: what a closed item is"
         f" worth is worked out when it is closed. {again}"
@@ -5067,6 +5154,19 @@ def land_work(
                 },
                 now=ts,
             )
+            stays = f"{item['id']} stays closed as it was: {item['status']}."
+            if item["certified_cached"] and decision.get("rejections"):
+                # An older version recorded one and left the certificate, or it came in
+                # between the last look and the write of the close.
+                against = receipts.recorded_against(config, ws, decision["rejections"])
+                with without_certificates(config, ws, against, only=item["id"]):
+                    pass
+                with open_db(config, ws) as conn:
+                    live = conn.execute(
+                        "SELECT certified FROM work_items WHERE id=?", (item["id"],)
+                    ).fetchone()
+                if not live["certified"]:
+                    stays += " It was certified, and a rejection has taken that."
             return {
                 "ok": False,
                 "certified": False,
@@ -5078,11 +5178,7 @@ def land_work(
                 "decision": decision,
                 "reasons": [
                     *cast(list[str], decision["reasons"]),
-                    *(
-                        [f"{item['id']} stays closed as it was: {item['status']}."]
-                        if is_closed(item)
-                        else []
-                    ),
+                    *([stays] if is_closed(item) else []),
                 ],
                 "comment_posted": False,
                 "queued_sync": False,
@@ -5271,6 +5367,7 @@ def land_work(
                         "close": call.command(),
                         "basis": {
                             "trees": closed.judged,
+                            **({"above": closed.above} if closed.above else {}),
                             "commits": closed.commits,
                             "lines": latest["lines"],
                             "evaluation": latest["certification"]["basis"].get(
@@ -6608,7 +6705,7 @@ def define_contract(
                 ),
             )
         conn.execute(
-            "UPDATE work_items SET active_contract_gen=?, certified=0, version=version+1, updated_at=? WHERE id=?",
+            "UPDATE work_items SET active_contract_gen=?, updated_at=? WHERE id=?",
             (next_gen, ts, wid),
         )
         _note_producer(conn, wid, "contract", actor=actor, model=model, seen_at=ts)
@@ -7091,9 +7188,6 @@ def record_proof_attempt(
             _record_other_thread(conn, wid, actor, "prove", allow_cross_thread, ts)
         closed_item = _to_close_again(conn, item, "prove", ts)
         conn.execute(
-            "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
-        )
-        conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
                 wid,
@@ -7211,9 +7305,6 @@ def grant_waiver(
             ),
         )
         closed_item = _to_close_again(conn, item, "waive", ts)
-        conn.execute(
-            "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
-        )
     return {
         "ok": True,
         "waiver_id": waiver_id,
@@ -7249,10 +7340,6 @@ def revoke_waiver(
         ).fetchone()
         if cur.rowcount and row is not None:
             closed_item = _to_close_again(conn, _row_to_item(row), "waive --revoke", ts)
-            conn.execute(
-                "UPDATE work_items SET certified=0, version=version+1 WHERE id=?",
-                (row["id"],),
-            )
     return {
         "ok": cur.rowcount > 0,
         "waiver_id": waiver_id.strip(),
@@ -9219,6 +9306,7 @@ def evaluate_completion_decision(
             }
             for _, v in held
         },
+        "rejections": sorted({v.rejected_id for _, v in held}),
         "main_folder": {},
         "judged_at": judged_at,
         "reasons": reasons,

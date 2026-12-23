@@ -8796,6 +8796,56 @@ def test_a_certificate_does_not_go_because_the_folder_was_tidied_up(
         assert item["status"] == "done" and item["certified_cached"]
 
 
+@pytest.mark.parametrize("by", ["this version", "an older version"])
+@pytest.mark.parametrize(
+    "given", [TARGET, ["api/common.py"]], ids=["its file", "another"]
+)
+def test_a_rejection_of_a_certified_item_takes_the_certificate(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    given: list[str],
+    by: str,
+) -> None:
+    """An older version records one and leaves the certificate. The next close takes it then."""
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    files = [*TARGET, "api/a"]
+    wid = me.item(files)
+    me.prove(wid, me.ran(files))
+    now = int(time.time())
+    _review(cfg, group, files, now)
+    close = ["work", "done", wid, "--keep-resources"]
+    assert "[CERTIFIED]" in me.types(0, *close)[0]
+
+    def certified(item: str = wid) -> bool:
+        spec = work.get_contract_spec(cfg, group, WRITER, work_id=item)
+        return spec["item"]["certified_cached"]
+
+    with monkeypatch.context() as patch:
+        if by == "an older version":
+            patch.setattr(receipts, "AGAINST", {})
+        _review(cfg, group, given, now + 1, verdict="fail")
+    # One of other files on this tree holds the close, and says nothing of this work.
+    mine = given == TARGET
+    assert certified() == (by == "an older version" or not mine)
+    # Another item with that file. A pass of its files has cleared it for this one since.
+    other = me.item(TARGET)
+    me.prove(other, me.ran(TARGET))
+    _review(cfg, group, TARGET, now + 1)
+    assert "[CERTIFIED]" in me.types(0, "work", "done", other, "--keep-resources")[0]
+    said = me.types(3, *close)
+    assert _one(said, "evaluation_rejected: ")
+    stays = f"  - {wid} stays closed as it was: done."
+    if mine and by == "an older version":
+        stays += " It was certified, and a rejection has taken that."
+    assert _one(said, "stays closed as it was") == stays
+    assert certified() == (not mine) and certified(other)
+    # A pass of the item's files clears it, and the next close certifies again.
+    _review(cfg, group, files, now + 2)
+    assert "[CERTIFIED]" in me.types(0, *close)[0] and certified()
+
+
 def test_who_acts_on_anothers_item_is_told_commands_that_say_so_again(
     cfg: paths.HarnessPaths,
     group: Path,

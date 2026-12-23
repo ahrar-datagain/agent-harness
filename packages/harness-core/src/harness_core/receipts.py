@@ -454,13 +454,14 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             )
             _number_capture_verdicts(conn)
             put_rules_in(conn, RULES)
+            _listen(conn)
             try:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
         yield conn
         if write:
-            conn.execute("COMMIT")
+            _commit(config, workspace, conn)
     except BaseException:
         if write:
             try:
@@ -4812,6 +4813,146 @@ def _capture_rules() -> dict[str, str]:
 RULES.update(_capture_rules())
 
 
+class Against(NamedTuple):
+    """Something that was recorded and speaks against work that may be closed and certified.
+
+    It is about the files in `paths` on these `trees`, by repository. Where it does not
+    say its files, they are those of the item it was recorded for (`work_id`), and where
+    it names none, any. `alone` says that it is about that item and no other.
+    """
+
+    said: str
+    work_id: str
+    trees: Mapping[str, str]
+    paths: Sequence[str] | None
+    alone: bool
+
+
+class _Speaks(NamedTuple):
+    """When a row of a table speaks against somebody's work, and what it says, as SQL about the row `r`."""
+
+    key: str
+    when: str
+    said: str
+    event: str = "INSERT"
+    work_id: str = "''"
+    trees_json: str = "NULL"
+    targets_json: str = "NULL"
+    alone: str = "0"
+
+
+# Every kind of record in this store that a close is refused for, by the table it is written to. Whoever writes
+# one takes the certificate of the items it is about, in the same step (`_commit`).
+AGAINST: Final = {
+    "receipts": _Speaks(
+        "receipt_id",
+        "r.ok=0",
+        "'failed run'",
+        trees_json="r.trees_json",
+        targets_json="r.targets_json",
+    ),
+    "review_receipts": _Speaks(
+        "review_id",
+        "r.verdict IN ('changes_requested','fail')",
+        "'rejected code review'",
+        trees_json="(SELECT json_group_object(repo, tree_sha) FROM review_trees"
+        " WHERE review_id=r.review_id)",
+        targets_json="r.targets_json",
+    ),
+    "capture_verdicts": _Speaks(
+        "receipt_id",
+        "r.review_verdict='fail' AND r.kind IN ('visual','evaluate')",
+        "'rejected ' || iif(r.kind='visual', 'visual review', 'walkthrough evaluation')",
+        work_id="COALESCE((SELECT work_id FROM walkthrough_receipts"
+        " WHERE r.kind='evaluate' AND walkthrough_id=r.receipt_id),"
+        " (SELECT work_id FROM review_dispatches WHERE dispatch_id=r.dispatch_id), '')",
+    ),
+    # A close asks only for those of its own item. Each is finished after it was begun.
+    "walkthrough_receipts": _Speaks(
+        "walkthrough_id",
+        "r.state='failed' AND r.work_id != ''",
+        "'failed walkthrough'",
+        event="UPDATE OF state",
+        work_id="r.work_id",
+        alone="1",
+    ),
+}
+
+
+def _listen(conn: sqlite3.Connection) -> None:
+    """Have this connection note the ID of whatever it writes that speaks against somebody's work.
+
+    SQLite notes it, so no function that records something can forget to.
+    """
+    conn.execute("CREATE TEMP TABLE against(id TEXT)")
+    for table, speaks in AGAINST.items():
+        # harness: allow-loop-io a fixed, short list of schema statements
+        conn.execute(
+            f"CREATE TEMP TRIGGER {table}_against AFTER {speaks.event} ON main.{table}"
+            f" WHEN {speaks.when.replace('r.', 'NEW.')}"
+            f" BEGIN INSERT INTO against VALUES(NEW.{speaks.key}); END"
+        )
+
+
+def _against(conn: sqlite3.Connection, ids: Collection[str]) -> list[Against]:
+    """What these records speak against."""
+    if not ids:
+        return []
+    rows = conn.execute(
+        " UNION ALL ".join(
+            f"""SELECT {of.said} || ' ' || r.{of.key} AS said, {of.work_id} AS work_id,
+                       r.repo, r.tree_sha, {of.trees_json} AS trees_json,
+                       {of.targets_json} AS targets_json, {of.alone} AS alone
+                  FROM {table} r
+                 WHERE {of.when} AND r.{of.key} IN (SELECT value FROM json_each(:ids))"""
+            for table, of in AGAINST.items()
+        ),
+        {"ids": json.dumps(sorted(ids))},
+    )
+    return [
+        Against(
+            row["said"],
+            row["work_id"],
+            _trees_of(row),
+            _stored(row, "targets_json", list),
+            bool(row["alone"]),
+        )
+        for row in rows
+    ]
+
+
+def _commit(
+    config: paths.HarnessPaths, workspace: Path, conn: sqlite3.Connection
+) -> None:
+    """Commit what was recorded, and with it take the certificates that it speaks against.
+
+    The items are in a store of their own, and SQLite has no commit for two. So both are
+    held until both are written: first this one, then the items, and nobody takes them
+    the other way round. Where this one cannot be written, no certificate is gone. A
+    process that ends between the two leaves a certificate, which the next close of the
+    item takes.
+    """
+    against = _against(
+        conn, {row["id"] for row in conn.execute("SELECT id FROM against")}
+    )
+    if not against:
+        conn.execute("COMMIT")
+        return
+    from harness_core import work
+
+    with work.without_certificates(config, workspace, against):
+        conn.execute("COMMIT")
+
+
+def recorded_against(
+    config: paths.HarnessPaths, workspace: Path, ids: Collection[str]
+) -> list[Against]:
+    """What these records from before speak against."""
+    # To write, so the store of an older version has every table.
+    with open_db(config, workspace, write=True) as conn:
+        return _against(conn, ids)
+
+
 def _number_capture_verdicts(conn: sqlite3.Connection) -> None:
     """Install under BEGIN IMMEDIATE. Only the original order is known for legacy rows."""
     if conn.execute(
@@ -4893,6 +5034,18 @@ def covers_files(
         return bool(chains) and enough(not given.isdisjoint(c) for c in chains)
 
     return covered
+
+
+def touching(paths: Iterable[str]) -> Callable[[Iterable[str]], bool]:
+    """Whether some files have one in common with these paths. Either can be a folder above the other."""
+    given = {str(path) for path in paths}
+    above = {folder for path in given for folder in _above(path)}
+
+    @functools.cache
+    def one(file: str) -> bool:
+        return file in given or file in above or not given.isdisjoint(_above(file))
+
+    return lambda files: any(map(one, files))
 
 
 def _covering(
@@ -5196,10 +5349,6 @@ def tree_verdicts(
         newest = max((rejected.get(member, 0) for member, _ in held), default=0)
         return "" if held and newest > r["covering_row"] else r["evaluated_id"]
 
-    # Which of the files a rejected review was given. Its paths and theirs are compared
-    # both ways: a path can be a folder above a file, and a file a folder above a path.
-    any_of = covers_files(tuple(named), every=False)
-
     def given(r: sqlite3.Row) -> tuple[tuple[str, ...], bool]:
         try:
             stored = json.loads(r["rejected_paths"] or "null")
@@ -5208,7 +5357,7 @@ def tree_verdicts(
         if not isinstance(stored, list) or not named:
             return (), False
         paths = tuple(str(path) for path in cast(list[object], stored))
-        return paths, not (any_of(paths) or covers_files(paths, every=False)(named))
+        return paths, not touching(paths)(named)
 
     return {
         (r["kind"], r["repo"]): TreeVerdict(

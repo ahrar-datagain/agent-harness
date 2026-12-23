@@ -4,11 +4,14 @@ import hashlib
 import json
 import sqlite3
 import subprocess
+import sys
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -60,6 +63,7 @@ def _capture(
     fp: receipts.TreeFingerprint,
     now: int,
     by: radar.Actor = WRITER,
+    ok: bool = True,
     **scope: Any,
 ) -> dict[str, Any]:
     if kind == "review":
@@ -100,8 +104,8 @@ def _capture(
         walkthrough_id=started["walkthrough_id"],
         steps=[step],
         observations=[],
-        assertions=[{"id": "total", "ok": True}],
-        ok=True,
+        assertions=[{"id": "total", "ok": ok}],
+        ok=ok,
         now=now,
     )
 
@@ -1757,3 +1761,345 @@ def test_only_the_passes_an_items_own_hands_gave_add_to_the_read(
         thousand[2],
     )
     assert thousand[2] <= none[2] + 1_000 * 60
+
+
+def _certified(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    files: list[str],
+    trees: dict[str, str] | None,
+    now: int = 10,
+    last_tree: str = "",
+) -> str:
+    """An item whose last close judged these trees and certified it. Without trees an older version closed it."""
+    wid = work.start_work(
+        cfg, ws, WRITER, title=f"Item {now}", offline=True, raw_files=files, now=now
+    )["item"]["id"]
+    said = {"certified": True, **({"basis": {"trees": trees}} if trees else {})}
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET status='done', certified=1, last_tree_sha=? WHERE id=?",
+            (last_tree, wid),
+        )
+        db.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at)"
+            " VALUES(?, 'land', '', ?, ?)",
+            (wid, json.dumps(said), now),
+        )
+    return wid
+
+
+def _still_certified(cfg: paths.HarnessPaths, ws: Path) -> set[str]:
+    with work.open_db(cfg, ws) as db:
+        return {
+            r["id"] for r in db.execute("SELECT id FROM work_items WHERE certified=1")
+        }
+
+
+def _failed_run(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    fp: receipts.TreeFingerprint,
+    now: int,
+    ok: bool = False,
+) -> dict[str, Any]:
+    return receipts.save_receipt(
+        cfg,
+        ws,
+        SIBLING,
+        fingerprint=fp,
+        targets=["app.py"],
+        sensor_findings=[],
+        steps=[],
+        ok=ok,
+        duration_ms=1.0,
+        now=now,
+    )
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "run", "walkthrough"])
+def test_what_is_recorded_against_certified_work_takes_its_certificate(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    (ws / "b.py").write_text("y = 1\n")
+    fp = _live(ws, ["app.py"])
+    there = {fp.repo: fp.tree_sha}
+    mine = _certified(cfg, ws, ["app.py"], there, 11)
+    shares = _certified(cfg, ws, ["app.py", "b.py"], there, 12)
+    older = _certified(cfg, ws, ["app.py"], None, 13, last_tree=fp.tree_sha)
+    others_file = _certified(cfg, ws, ["b.py"], there, 14)
+    another_tree = _certified(cfg, ws, ["app.py"], {fp.repo: "e" * 40}, 15)
+    all_of_them = {mine, shares, older, others_file, another_tree}
+    # What passes speaks against nobody.
+    if kind == "run":
+        _failed_run(cfg, ws, fp, 30, ok=True)
+    elif kind == "walkthrough":
+        # Known as a party of the items before this, so that is not what takes it.
+        for wid in (mine, another_tree):
+            _capture(cfg, ws, "evaluate", fp, 20, work_id=wid)
+        with work.open_db(cfg, ws, write=True) as db:
+            db.execute("UPDATE work_items SET certified=1")
+            db.execute("DELETE FROM work_events WHERE kind='certification_gone'")
+        _capture(cfg, ws, "evaluate", fp, 30, work_id=mine)
+    else:
+        _judge(cfg, ws, kind, fp, "pass", 30)
+    assert _still_certified(cfg, ws) == all_of_them
+
+    if kind == "run":
+        said = _failed_run(cfg, ws, fp, 40)["receipt_id"]
+        gone = {mine, shares, older}
+    elif kind == "walkthrough":
+        # On another tree than the one that was certified it says nothing of that.
+        _capture(cfg, ws, "evaluate", fp, 40, work_id=another_tree, ok=False)
+        assert _still_certified(cfg, ws) == all_of_them
+        failed = _capture(cfg, ws, "evaluate", fp, 41, work_id=mine, ok=False)
+        said, gone = failed["walkthrough_id"], {mine}
+    elif kind == "evaluate":
+        # It names the item it was made for, and so the files that it is about.
+        said = _id(_judge(cfg, ws, kind, fp, "fail", 40, work_id=mine))
+        gone = {mine, shares, older}
+    else:
+        said = _id(_judge(cfg, ws, kind, fp, "fail", 40))
+        # A visual proof does not say its files, so it can be about any of them.
+        gone = {mine, shares, older, *([others_file] if kind == "visual" else [])}
+    assert _still_certified(cfg, ws) == all_of_them - gone
+    with work.open_db(cfg, ws) as db:
+        told = db.execute(
+            "SELECT work_id, summary FROM work_events WHERE kind='certification_gone'"
+        ).fetchall()
+    assert sorted(r["work_id"] for r in told) == sorted(gone)
+    assert all(
+        said in r["summary"] for r in told if (kind, r["work_id"]) != ("evaluate", mine)
+    )
+
+
+def test_every_table_says_whether_its_rows_speak_against_certified_work(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    """Red for a new table, until it is in `receipts.AGAINST` or here with its reason."""
+    silent = {
+        "step_history",  # How long the steps of a run took, and which are flaky.
+        "review_trees",  # Each review by repository, read with it from `review_receipts`.
+        "visual_receipts",  # Only its verdict speaks, and that is in `capture_verdicts`.
+        "review_dispatches",  # That somebody was asked.
+    }
+    in_the_write = {
+        "work_contracts",
+        "proof_attempts",
+        "proof_waivers",
+        "work_producers",  # Another party of the item.
+    }
+    no_evidence = {
+        "meta",
+        "work_items",
+        "work_events",
+        # The parts of a contract, written with it.
+        "work_criteria",
+        "work_invariants",
+        "work_references",
+    }
+    tables = (
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    )
+    with receipts.open_db(cfg, ws, write=True) as db:
+        found = {row["name"] for row in db.execute(tables)}
+    assert found == receipts.AGAINST.keys() | silent
+    with work.open_db(cfg, ws, write=True) as db:
+        found = {row["name"] for row in db.execute(tables)}
+    assert found == in_the_write | no_evidence
+
+
+def test_a_rejection_that_cannot_be_saved_takes_no_certificate(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = _certified(cfg, ws, ["app.py"], {fp.repo: fp.tree_sha})
+    connect = sqlite3.connect
+    store = str(receipts.db_path(cfg, ws))
+
+    class Full(sqlite3.Connection):
+        def execute(self, sql: str, *given: Any) -> sqlite3.Cursor:
+            if sql == "COMMIT":
+                # The certificate is taken already, and nobody else can write the items.
+                with (
+                    closing(connect(work.db_path(cfg, ws), timeout=0)) as other,
+                    pytest.raises(sqlite3.OperationalError, match="locked"),
+                ):
+                    other.execute("BEGIN IMMEDIATE")
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(sql, *given)
+
+    def opened(database: Any, *args: Any, **named: Any) -> sqlite3.Connection:
+        if store in str(database):
+            named["factory"] = Full
+        return connect(database, *args, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", opened)
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            _judge(cfg, ws, "review", fp, "fail", 40, assigned=False)
+    assert _on(cfg, ws, fp, "review") is None
+    assert _still_certified(cfg, ws) == {wid}
+
+
+# Records a rejection, and is killed as soon as that is written and the items are not.
+KILLED: Final = """
+import os, sys
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from harness_core import paths, radar, receipts, work
+home, ws = Path(sys.argv[1]), Path(sys.argv[2])
+cfg = paths.resolve({"HOME": str(home), "XDG_STATE_HOME": str(home / "state")})
+real = work.without_certificates
+@contextmanager
+def cut_off(*args, **named):
+    with real(*args, **named):
+        yield
+        os._exit(9)
+work.without_certificates = cut_off
+repo, tree = sys.argv[3:]
+fp = replace(receipts.compute_tree_fingerprint(ws, ["app.py"]),
+    repo=repo, tree_sha=tree, repo_trees={repo: tree})
+receipts.save_review_receipt(cfg, ws, radar.Actor("other", "claude", True),
+    fingerprint=fp, targets=["app.py"], author_provider="codex", reviewer_provider="claudeAgent", verdict="fail")
+"""
+
+
+def test_a_kill_between_the_two_stores_leaves_the_rejection_and_the_close_takes_the_certificate(
+    cfg: paths.HarnessPaths, ws: Path, tmp_path: Path
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = _certified(cfg, ws, ["app.py"], {fp.repo: fp.tree_sha})
+    given = [str(tmp_path), str(ws), fp.repo, fp.tree_sha]
+    killed = subprocess.run([sys.executable, "-c", KILLED, *given], timeout=60)
+    assert killed.returncode == 9
+    assert _on(cfg, ws, fp, "review").stands  # type: ignore[union-attr]
+    assert _still_certified(cfg, ws) == {wid}
+    refused = work.done_work(cfg, ws, WRITER, work_id=wid)
+    assert not refused["ok"] and not _still_certified(cfg, ws)
+    assert "a rejection has taken that" in refused["reasons"][-1]
+
+
+def test_taking_certificates_costs_the_same_for_one_item_and_for_a_thousand(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = _certified(cfg, ws, ["app.py"], {fp.repo: fp.tree_sha})
+    # A first write creates the store, which the measured ones do not.
+    _judge(cfg, ws, "review", fp, "pass", 30, assigned=False)
+    connect = sqlite3.connect
+
+    def measure(now: int) -> tuple[int, int]:
+        opened: list[int] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **named: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **named)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            _judge(cfg, ws, "review", fp, "fail", now, assigned=False)
+        assert not _still_certified(cfg, ws)
+        return len(opened), len(statements)
+
+    one = measure(40)
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute("UPDATE work_items SET certified=1")
+        for table, key in (("work_items", "id"), ("work_events", "work_id")):
+            names = [r["name"] for r in db.execute(f"PRAGMA table_info({table})")]
+            # An event gets a number of its own.
+            names = [name for name in names if (table, name) != ("work_events", "id")]
+            values = [f"{key} || '-' || n.value" if n == key else n for n in names]
+            values = [f"i.{v}" for v in values]
+            db.execute(
+                f"INSERT INTO {table}({', '.join(names)}) SELECT {', '.join(values)}"
+                f" FROM {table} i, json_each(?) n WHERE i.{key}=?",
+                (json.dumps(list(range(999))), wid),
+            )
+        copies = db.execute("SELECT count(*) FROM work_items WHERE certified=1")
+        assert copies.fetchone()[0] == 1000
+    assert measure(50) == one
+
+
+# Records failed runs until it is told to stop, and says how many.
+REJECTS: Final = """
+import select, sys
+from pathlib import Path
+from harness_core import paths, radar, receipts
+home, ws = Path(sys.argv[1]), Path(sys.argv[2])
+cfg = paths.resolve({"HOME": str(home), "XDG_STATE_HOME": str(home / "state")})
+actor = radar.Actor("other", "claude", True)
+fp = receipts.compute_tree_fingerprint(ws, ["app.py"])
+print("ready", flush=True)
+n = 0
+while not select.select([sys.stdin], [], [], 0)[0]:
+    receipts.save_receipt(cfg, ws, actor, fingerprint=fp, targets=["app.py"],
+        sensor_findings=[], steps=[], ok=False, duration_ms=1.0)
+    n += 1
+print(n)
+"""
+
+
+def test_two_processes_never_wait_for_each_others_store(
+    cfg: paths.HarnessPaths, ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One records against the items and holds both stores. The other writes the items, and evidence on its own."""
+    fp = _live(ws, ["app.py"])
+    wid = _certified(cfg, ws, ["app.py"], {fp.repo: fp.tree_sha})
+    work.define_contract(
+        cfg,
+        ws,
+        WRITER,
+        work_id=wid,
+        criteria=[
+            {"code": "AC-1", "text": "Read by a person", "proof_class": "manual"}
+        ],
+    )
+    inside: list[bool] = []
+    real = {module: module.open_db for module in (work, receipts)}
+
+    @contextmanager
+    def items(*args: Any, write: bool = False) -> Generator[Any]:
+        with real[work](*args, write=write) as db:
+            inside.append(write)
+            yield db
+            inside.pop()
+
+    @contextmanager
+    def evidence(*args: Any, write: bool = False) -> Generator[Any]:
+        # Whoever has the items never asks for this store to write to it.
+        assert not (write and any(inside))
+        with real[receipts](*args, write=write) as db:
+            yield db
+
+    monkeypatch.setattr(work, "open_db", items)
+    monkeypatch.setattr(receipts, "open_db", evidence)
+    with subprocess.Popen(
+        [sys.executable, "-c", REJECTS, str(tmp_path), str(ws)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as other:
+        assert other.stdin and other.stdout
+        assert other.stdout.readline() == "ready\n"
+        for n in range(25):
+            work.record_proof_attempt(
+                cfg,
+                ws,
+                WRITER,
+                work_id=wid,
+                criterion_codes=["AC-1"],
+                evidence_kind="manual",
+                note="Read",
+                candidate_sha=fp.tree_sha,
+                ok=True,
+            )
+            _failed_run(cfg, ws, fp, 100 + n, ok=bool(n % 2))
+            with real[work](cfg, ws, write=True) as db:
+                db.execute("UPDATE work_items SET certified=1 WHERE id=?", (wid,))
+        said, _ = other.communicate("\n", timeout=60)
+    assert other.returncode == 0 and int(said) > 0

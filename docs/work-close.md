@@ -22,6 +22,14 @@ judged, the certificate stays, and `certificate_kept` names what this close coul
 as a folder that was tidied up. New proof, a new contract or a waiver takes the certificate when it is
 recorded, and `--unverified-close` takes it where the close is refused.
 
+**What is recorded against certified work takes its certificate in the same step**: a rejected code
+review, walkthrough or visual proof, and a failed run. It is taken from every item that was closed on that
+tree and has one of the files. A walkthrough that fails takes it from its own item. A record that does not
+say its files, such as the rejection of a visual proof that was made for no item, counts for all of them
+on that tree. A rejection of other files on the same tree still stops the next close, but it takes
+nothing. An older version records a rejection and leaves the certificate. The next close, which is refused
+for it, takes it then. The certificate comes back only with a new close.
+
 ## Which tree and which commit a close is about
 
 A close judges one tree for every repository the item touches. A folder that has no checkout of one of
@@ -271,7 +279,8 @@ which item it is for, so it does not act on another open item of the same caller
   out, so the line for one names the commit to have there first.
 - New proof, a new contract or a waiver is taken on a closed item too. It takes the certification away,
   because that is worked out when an item is closed. The answer says so and names the close as it was
-  asked for, and the item's history keeps it (`certification_gone`).
+  asked for. The item's history keeps every certificate that went, and what took it
+  (`certification_gone`).
 - Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where
   it takes that option. Without it the command would be refused.
 
