@@ -477,6 +477,35 @@ def test_behind_a_sign_the_name_of_an_encoding_is_a_password(
 
 
 @pytest.mark.parametrize(
+    ("before", "value"),
+    [
+        ("the password is: ", "tulipfield"),
+        ("the password was : ", "tulipfield"),
+        ("Das Passwort ist: ", "tulipfield"),
+        ("my password is:\n", "Tulip-4821x"),
+        ("the api key is: ", "Tulip4821Field7730"),
+    ],
+)
+def test_a_sign_can_follow_the_word_is(before: str, value: str) -> None:
+    text = clean(f"{before}{value}\nThen go on.")
+    assert value not in text and text.endswith("Then go on.")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the password is: case sensitive",
+        "The password is: not stored",
+        "the password is: at least 8 characters",
+        "what the token is: a word",
+        "the key is: ask first",
+    ],
+)
+def test_an_explanation_after_the_word_is_stays(text: str) -> None:
+    assert clean(text) == text
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "the password is Argon2id!",

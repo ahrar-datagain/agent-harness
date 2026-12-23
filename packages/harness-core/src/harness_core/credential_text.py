@@ -217,7 +217,7 @@ _VALUE: Final = rf"[^\s\"`“”<>]{{3,{_LIMIT}}}"
 _STATED: Final = re.compile(
     rf"(?i)(?<![\w/.-]){_PASSWORD}{_QUOTE}"
     r"(?:[ \t]+(?:for|of|on|to|ka|ki)[ \t][^\n.!?:=]{1,40}?)?"
-    rf"[ \t]{{0,4}}{_IS}[ \t]{{0,4}}(?:(?:now|still|just|simply)[ \t]+)?{_QUOTE}(?P<v>{_VALUE})"
+    rf"[ \t]{{0,4}}{_IS}(?:[ \t]{{0,2}}[:=])?[ \t]{{0,4}}(?:(?:now|still|just|simply)[ \t]+)?{_QUOTE}(?P<v>{_VALUE})"
 )
 _NEAR: Final = re.compile(
     rf"(?i)(?<![\w/.-])(?:{_PASSWORD}s?|log(?:in|[ \t]in)|sign[ \t-]?in|credentials?|creds)(?![\w/-])"
@@ -440,7 +440,11 @@ _SIGN: Final = r"(?::=|=>|->|[:=→])"
 _BESIDE: Final = {
     stem: re.compile(
         rf"(?i){name}\b{_CLOSED}"
-        + (_SIGN if stem == "auth" else rf"(?:{_SIGN}|\b(?:is|was|are)\b)")
+        + (
+            _SIGN
+            if stem == "auth"
+            else rf"(?:{_SIGN}|\b(?:is|was|are)\b(?:[ \t]{{0,2}}[:=])?)"
+        )
         + _BELOW
         + _OPEN
     )
