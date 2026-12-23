@@ -59,7 +59,12 @@ def ask(
     code = harness_cli.main(["candidate", *args, "--workspace", str(repo), "--json"])
     out = cap.readouterr()
     assert code == (0 if ok else 3), out
-    return json.loads(out.out)
+    record: dict[str, Any] = json.loads(out.out)
+    # Compare the durable candidate only. Live check verdicts and elapsed
+    # times change independently and are exercised in test_candidate_results.
+    for field in ("checks", "github_seconds", "release_state", "testing_state"):
+        record.pop(field, None)
+    return record
 
 
 def test_preview_is_disposable_and_accept_is_idempotent(
@@ -467,7 +472,7 @@ def test_linked_writer_status_uses_the_canonical_record_and_names_the_hold(
     monkeypatch.chdir(writer)
     assert harness_cli.main(["candidate", "status"]) == 0
     shown = capsys.readouterr().out
-    assert "prepared, unchecked" in shown and "review H" in shown
+    assert "not confirmed" in shown and "review H" in shown
     assert f"Build on {held['testing']['repo']}" in shown
     assert f"Release  {held['release']['repo']}" in shown
 

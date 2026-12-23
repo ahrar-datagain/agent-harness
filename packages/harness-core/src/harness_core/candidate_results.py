@@ -1,316 +1,158 @@
-"""GitHub attempts are evidence about exact commit vectors. The label is descriptive."""
+"""Inspect current GitHub evidence without persisting an approval or run history."""
 
-import json
-import sqlite3
 import time
-from datetime import UTC, date, datetime, timedelta
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from secrets import token_hex
+from typing import cast
 
 from harness_core import candidate_github as github
-from harness_core import parity, work
+from harness_core import leak, parity, work, workspace_policy
 from harness_core.candidate_store import Row, Store
 from harness_core.errors import HarnessError
 from harness_core.leak.review import WorkspaceScan
 
-
-def _tables(db: sqlite3.Connection) -> None:
-    db.execute("""CREATE TABLE IF NOT EXISTS candidate_requests(
-        request TEXT PRIMARY KEY, label TEXT NOT NULL, pins TEXT NOT NULL, created INTEGER NOT NULL
-    ) STRICT""")
-    db.execute("""CREATE TABLE IF NOT EXISTS candidate_runs(
-        subject TEXT NOT NULL, repo TEXT NOT NULL, run INTEGER NOT NULL, attempt INTEGER NOT NULL,
-        started TEXT NOT NULL, scope TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT NOT NULL, recorded INTEGER NOT NULL,
-        PRIMARY KEY(subject,repo,run,attempt)
-    ) STRICT""")
-    db.execute(
-        """CREATE INDEX IF NOT EXISTS candidate_latest ON candidate_runs(subject,repo,started,run,attempt)"""
-    )
-    db.execute("""CREATE INDEX IF NOT EXISTS candidate_passes ON candidate_runs(scope,started,run,attempt)
-                  WHERE state='passed'""")
-    db.execute("""CREATE TABLE IF NOT EXISTS candidate_known(
-        scope TEXT NOT NULL, failure TEXT NOT NULL, owner TEXT NOT NULL, until TEXT NOT NULL,
-        started TEXT NOT NULL, run INTEGER NOT NULL, attempt INTEGER NOT NULL, PRIMARY KEY(scope,failure)
-    ) STRICT""")
+DEFAULT_TIMEOUT = 10.0
 
 
-def _pins(record: Row, label: str) -> Row:
-    return {"lines": record["lines"], "tips": record[label]}
-
-
-def begin(store: Store, record: Row, label: str) -> Row:
-    request = token_hex(12)
-    pins = _pins(record, label)
-    with work.open_db(store.config, store.workspace, write=True) as db:
-        _tables(db)
-        db.execute(
-            "INSERT INTO candidate_requests VALUES(?,?,?,?)",
-            (request, label, json.dumps(pins), int(time.time())),
-        )
-    return {"ok": True, "request": request, "label": label, **pins}
-
-
-def _request(db: sqlite3.Connection | None, request: str) -> Row:
-    if (
-        db is not None
-        and db.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name='candidate_requests'"
-        ).fetchone()
+def validate(section: object) -> list[str]:
+    if not isinstance(section, dict):
+        raise workspace_policy.invalid(".harness.toml", "candidate", "expected_table")
+    data = cast(Row, section)
+    for key in data:
+        if key != "required_checks":
+            raise workspace_policy.invalid(
+                ".harness.toml", "candidate." + key, "unknown_key"
+            )
+    values: object = data.get("required_checks", [])
+    if not isinstance(values, list) or any(
+        not isinstance(v, str) or not v or v != v.strip() or not v.isprintable()
+        for v in cast(list[object], values)
     ):
-        row = db.execute(
-            "SELECT pins FROM candidate_requests WHERE request=?", (request,)
-        ).fetchone()
-        if row:
-            return json.loads(row[0])
-    raise HarnessError("candidate_unknown_request")
-
-
-def _member(pins: Row, name: str) -> str:
-    if not name and len(pins["tips"]) == 1:
-        return next(iter(pins["tips"]))
-    if name not in pins["tips"]:
-        raise work.LocalRefusal(
-            "candidate_repo_required",
-            "Use --repo with a repository named by this request.",
+        raise workspace_policy.invalid(
+            ".harness.toml", "candidate.required_checks", "expected_check_names"
         )
-    return name
+    return cast(list[str], values)
 
 
-def _settings(repo: Path, tip: str) -> str:
-    # The tip binds all tracked inputs. This narrower comparison only groups
-    # known failures across commits that share the same verification settings.
-    files = parity.read(
-        repo,
-        "ls-tree",
-        "-z",
-        tip,
-        "--",
-        ".harness.toml",
-        ".github/workflows",
-        "pyproject.toml",
-        "pytest.ini",
-        "uv.lock",
-        "package.json",
-        "package-lock.json",
+def approved(repo: Path, base: str) -> list[str]:
+    """The settings belong to the published tree, even when a branch changes them."""
+    entry = parity.read(repo, "ls-tree", "-z", base, "--", ".harness.toml")
+    if not entry:
+        return []
+    if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+        raise HarnessError("candidate_settings_invalid")
+    doc = tomllib.loads(
+        parity.read(repo, "cat-file", "blob", base + ":.harness.toml").decode()
     )
-    return github.digest(files.hex())
+    return validate(doc.get("candidate", {}))
 
 
-def record(
-    store: Store, request: str, repo: str, run: int | None, attempt: int | None
+def _unconfirmed(exc: Exception, what: str) -> Row:
+    result: Row = dict(
+        state="unconfirmed", jobs=[], other=[], message=f"Could not verify {what}."
+    )
+    if isinstance(exc, work.LocalRefusal):
+        result["message"] = exc.said
+        if "http_status" in exc.detail:
+            result["http_status"] = exc.detail["http_status"]
+    return result
+
+
+def _lookup(
+    repo: Path,
+    line: str,
+    base: str,
+    tips: dict[str, str],
+    rules: leak.Ruleset,
+    deadline: float,
 ) -> Row:
-    with work.open_db(store.config, store.workspace) as db:
-        pins = _request(db, request)
-        name = _member(pins, repo)
-        subject = github.digest(pins)
-        if run is None and attempt is None:
-            row = db.execute(
-                """SELECT run,attempt FROM candidate_runs WHERE subject=? AND repo=?
-                ORDER BY started DESC,run DESC,attempt DESC LIMIT 1""",
-                (subject, name),
-            ).fetchone()
-            if row:
-                run, attempt = row
-    if not run or not attempt:
-        raise work.LocalRefusal(
-            "candidate_run_required", "Supply --github RUN_ID and --attempt NUMBER."
-        )
-    if name not in store.repos:
-        raise HarnessError("candidate_repositories_changed")
-    folder = store.repos[name]
-    tip = pins["tips"][name]
-    # No SQLite transaction or candidate lock over GitHub or Git.
-    result = github.read(
-        folder,
-        pins["lines"][name],
-        tip,
-        run,
-        attempt,
-        WorkspaceScan(store.config).ruleset(store.workspace),
-    )
-    result["settings"] = _settings(folder, tip)
-    result["request"] = request
-    scope = github.digest(
-        [result[k] for k in ("repository", "workflow", "settings", "checks")]
-    )
-    ids = (subject, name, run, attempt)
-    with work.open_db(store.config, store.workspace, write=True) as db:
-        prior = db.execute(
-            "SELECT evidence FROM candidate_runs WHERE subject=? AND repo=? AND run=? AND attempt=?",
-            ids,
-        ).fetchone()
-        if prior:
-            seen: Row = json.loads(prior[0])
-            if seen["terminal"]:
-                if any(
-                    seen[field] != result[field]
-                    for field in (
-                        "state",
-                        "jobs",
-                        "repository",
-                        "workflow",
-                        "checks",
-                        "policy",
-                    )
-                ):
-                    raise HarnessError("candidate_conflicting_result")
-                result = seen
-        db.execute(
-            """INSERT INTO candidate_runs VALUES(?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(subject,repo,run,attempt) DO UPDATE SET
-            started=excluded.started,scope=excluded.scope,state=excluded.state,evidence=excluded.evidence,recorded=excluded.recorded
-            WHERE json_extract(candidate_runs.evidence,'$.terminal')=0""",
-            (
-                *ids,
-                result["started"],
-                scope,
-                result["state"],
-                json.dumps(result),
-                int(time.time()),
-            ),
-        )
-        newest = db.execute(
-            """SELECT run,attempt FROM candidate_runs WHERE subject=? AND repo=?
-                           ORDER BY started DESC,run DESC,attempt DESC LIMIT 1""",
-            (subject, name),
-        ).fetchone()
-    return dict(
-        result,
-        request=request,
-        repo=name,
-        latest=tuple(newest) == (run, attempt),
-        ok=result["state"] == "passed" and tuple(newest) == (run, attempt),
-    )
-
-
-def known(
-    store: Store, request: str, repo: str, failure: str, owner: str, until: str
-) -> Row:
-    today = datetime.now(UTC).date()
+    start = time.monotonic()
+    stage = "approved .harness.toml on the published line"
     try:
-        expiry = date.fromisoformat(until)
-    except ValueError:
-        raise HarnessError("candidate_invalid_expiry") from None
-    if (
-        not owner.strip()
-        or not owner.isprintable()
-        or not today < expiry <= today + timedelta(days=7)
-    ):
-        raise work.LocalRefusal(
-            "candidate_invalid_known",
-            "Name the owner and an expiry date within the next seven days (UTC).",
+        extra = approved(repo, base)
+        stage = "the GitHub repository and branch rules"
+        slug = github.repository(repo, line)
+        checks, limited = github.required(
+            repo, slug, line, base, extra, rules, deadline
         )
-    with work.open_db(store.config, store.workspace, write=True) as db:
-        pins = _request(db, request)
-        name = _member(pins, repo)
-        row = db.execute(
-            """SELECT scope,started,run,attempt,evidence,state FROM candidate_runs
-            WHERE subject=? AND repo=? ORDER BY started DESC,run DESC,attempt DESC LIMIT 1""",
-            (github.digest(pins), name),
-        ).fetchone()
-        if (
-            not row
-            or row[5] != "failed"
-            or not any(f["id"] == failure for f in json.loads(row[4])["failures"])
-        ):
-            raise HarnessError("candidate_failure_unproven")
-        if db.execute(
-            """SELECT 1 FROM candidate_runs WHERE scope=? AND state='passed'
-            AND (started,run,attempt)>(?,?,?) LIMIT 1""",
-            tuple(row[:4]),
-        ).fetchone():
-            raise HarnessError("candidate_failure_resolved")
-        db.execute(
-            """INSERT INTO candidate_known VALUES(?,?,?,?,?,?,?)
-            ON CONFLICT(scope,failure) DO UPDATE SET owner=excluded.owner,until=excluded.until,
-                started=excluded.started,run=excluded.run,attempt=excluded.attempt""",
-            (row[0], failure, owner, expiry.isoformat(), row[1], row[2], row[3]),
-        )
-    return dict(ok=True, owner=owner, until=expiry.isoformat(), failure=failure)
+    except (
+        HarnessError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        IndexError,
+    ) as exc:
+        by_tip = {tip: _unconfirmed(exc, stage) for tip in tips.values()}
+    else:
+        by_tip = {}
+        for tip in dict.fromkeys(tips.values()):
+            try:
+                result = github.read(repo, slug, tip, checks, rules, deadline)
+                if time.monotonic() > deadline:
+                    raise work.LocalRefusal(
+                        "candidate_github_timeout",
+                        f"Timed out waiting for checks for {tip[:12]}.",
+                    )
+                by_tip[tip] = dict(result, plan_limited=limited)
+            except (
+                HarnessError,
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                IndexError,
+            ) as exc:
+                by_tip[tip] = _unconfirmed(
+                    exc, f"the latest GitHub checks for {tip[:12]}"
+                )
+    elapsed = round(time.monotonic() - start, 3)
+    return {
+        label: dict(by_tip[tip], elapsed_seconds=elapsed, tip=tip)
+        for label, tip in tips.items()
+    }
 
 
-def overall(checks: Row, tips: Row) -> str:
-    states = {checks.get(name, {}).get("state", "incomplete") for name in tips}
+def overall(checks: Row) -> str:
+    states = {item["state"] for item in checks.values()}
     if states == {"passed"}:
         return "passed"
-    for state in ("failed", "stale", "running"):
+    for state in ("failed", "unconfirmed", "running"):
         if state in states:
             return state
     return "incomplete"
 
 
-def status(store: Store, record: Row) -> Row:
-    subjects = {
-        label: github.digest(_pins(record, label)) for label in ("release", "testing")
-    }
-    with work.open_db(store.config, store.workspace) as db:
-        if (
-            db is None
-            or not db.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name='candidate_runs'"
-            ).fetchone()
-        ):
-            return {}
-        names = db.execute(
-            """SELECT r.value FROM json_each(?) r WHERE EXISTS(
-                 SELECT 1 FROM candidate_runs WHERE subject IN (SELECT value FROM json_each(?))
-                 AND repo=r.value)""",
-            (
-                json.dumps(sorted(store.repos)),
-                json.dumps(sorted(set(subjects.values()))),
-            ),
-        ).fetchall()
-    if not names:
-        return {}
-    # Revalidate the live branch rules before taking the final snapshot.
-    # A newer result may arrive while GitHub answers. Keep no DB transaction open.
-    policies: dict[str, tuple[str, str, bool]] = {}
-    for (name,) in names:
-        folder = store.repos[name]
-        line = record["lines"][name]
-        slug = github.repository(folder, line)
-        required = github.required(folder, slug, line)
-        policies[name] = (slug, github.digest(required or []), required is None)
-    with work.open_db(store.config, store.workspace) as db:
-        if db is None:
-            raise HarnessError("candidate_changed")
-        db.execute("BEGIN")
-        # One indexed latest-attempt lookup per requested subject in a single query.
-        rows = db.execute(
-            """WITH wanted AS (
-          SELECT s.value AS subject,r.value AS repo FROM json_each(?) s CROSS JOIN json_each(?) r
-        )
-        SELECT c.subject,c.repo,c.scope,c.evidence FROM wanted w JOIN candidate_runs c
-        ON c.rowid=(SELECT x.rowid FROM candidate_runs x WHERE x.subject=w.subject AND x.repo=w.repo
-                    ORDER BY x.started DESC,x.run DESC,x.attempt DESC LIMIT 1)""",
-            (
-                json.dumps(sorted(set(subjects.values()))),
-                json.dumps(sorted(policies)),
-            ),
-        ).fetchall()
-        if not rows:
-            return {}
-        labels = {
-            (r[0], r[1]): dict(owner=r[2], until=r[3])
-            for r in db.execute(
-                """
-            SELECT k.scope,k.failure,k.owner,k.until FROM candidate_known k
-            WHERE k.scope IN (SELECT value FROM json_each(?)) AND k.until>?
-            AND NOT EXISTS(SELECT 1 FROM candidate_runs p WHERE p.scope=k.scope AND p.state='passed'
-                AND (p.started,p.run,p.attempt)>(k.started,k.run,k.attempt))""",
-                (
-                    json.dumps([r[2] for r in rows]),
-                    datetime.now(UTC).date().isoformat(),
-                ),
+def status(store: Store, record: Row, timeout: float) -> Row:
+    start = time.monotonic()
+    deadline = start + timeout
+    labels = ("release", "testing")
+    results: Row = {label: {} for label in labels}
+    rules = WorkspaceScan(store.config).ruleset(store.workspace)
+    # One task per participating repository. Queuing and every page share
+    # one deadline. No database or candidate lock while awaiting GitHub.
+    with ThreadPoolExecutor() as pool:
+        tasks = {
+            key: pool.submit(
+                _lookup,
+                store.repos[key],
+                record["lines"][key],
+                base,
+                {label: record[label][key] for label in labels},
+                rules,
+                deadline,
             )
+            for key, base in record["base"].items()
         }
-    by_subject: dict[str, Row] = {}
-    for subject, name, scope, raw in rows:
-        result: Row = json.loads(raw)
-        slug, policy, result["plan_limited"] = policies[name]
-        if (slug, policy) != (result["repository"], result["policy"]):
-            result["state"] = "stale"
-        for failure in result["failures"]:
-            failure["known"] = labels.get((scope, failure["id"]))
-        by_subject.setdefault(subject, {})[name] = result
-    return {label: by_subject.get(subject, {}) for label, subject in subjects.items()}
+        for key, future in tasks.items():
+            for label, verdict in future.result().items():
+                results[label][key] = verdict
+    return dict(
+        checks=results,
+        github_seconds=round(time.monotonic() - start, 3),
+        release_state=overall(results["release"]),
+        testing_state=overall(results["testing"]),
+    )

@@ -85,64 +85,68 @@ row and refresh removes inactive refs by expected ID. A mismatched ref or
 unreadable record requires inspection. Never delete a writer's branch or
 worktree to repair a candidate.
 
-## Attach the results of a trial
+## Check a candidate on GitHub
 
-A check request records the intended commits. It never pushes, opens a pull
-request or starts a workflow. The lead sends those exact commits through the
-usual GitHub gate. Run these commands in the same workspace.
-
-```sh
-harness candidate check release
-harness candidate record REQUEST --github RUN_ID --attempt 1
-harness candidate record REQUEST
-harness candidate status --json
-```
-
-Replace REQUEST with the ID from the first command and RUN_ID with the numeric
-Actions run ID. In a workspace of siblings, add `--repo NAME` to each record
-command and supply each repository's run. Repeat with the new attempt number
-after a rerun. Omitting both numbers refreshes the latest recorded run and
-attempt for those commits in that repository. The command uses the GitHub CLI
-in the owning checkout. The result belongs to that repository and exact head.
-A record command returns 3 for a non-passing or superseded attempt. Status is
-an inspection command. Read the release verdict before relying on a result.
-
-Use `check testing` for the line that includes held work. A result counts
-for both purposes when all repository tips, tracked settings and required
-checks agree. Moving any sibling to another commit changes the combination.
-A check cannot lift a hold. Status starts with the release result and points
-to the recorded evidence. An absent result leaves that member unchecked.
-A changed required list makes an earlier verdict stale.
-
-GitHub's branch rules supply required check names and any application
-restrictions. Every required job must finish successfully on the same
-attempt. A skipped required check cannot count. All jobs count if GitHub
-returns a complete list with no required checks or explicitly says the
-repository's plan has no branch rules. The latter requires HTTP 403, a
-message starting with `Upgrade to GitHub` and the documentation link for
-the branch rules endpoint. At least one job must succeed, and the rest must
-succeed or be skipped. Skips are shown.
-
-An unreadable rules response blocks both recording and confirming a pass.
-Prior evidence stays in history. Resolve the reported sign-in, permission,
-rate limit or network issue, then retry the same run and attempt. On a
-404 the command checks whether the checkout's account can see the repository
-before reporting a missing run, attempt or rules response.
-
-The job that reconciles the pytest
-parts already checks that each collected test reported exactly once.
-The reader uses GitHub job conclusions. It reads logs only after failure
-to identify test cases. Missing logs leave a failure red.
-
-To identify a previously recorded failure for the next few days, use the
-failure ID and the request that demonstrates it.
+The lead pushes the exact trial heads and starts the workflows. The harness
+only reads GitHub. From the workspace, run one of these commands.
 
 ```sh
-harness candidate known FAILURE --from REQUEST --owner writer-a --until YYYY-MM-DD
+harness candidate status
+harness candidate check release --timeout 10
+harness candidate check testing --json
 ```
 
-Add `--repo NAME` for sibling workspaces. The label expires at the start of
-that UTC date, at most seven days away, or on the first subsequent comparable
-passing run. It applies to the same repository, workflow, check set, settings
-and failure signature. A different failure stays new. Labels never waive
-failures. Only GitHub Actions results are supported.
+Status starts with the release result and keeps the local commits, holds and
+owners visible if GitHub cannot answer. Status is an inspection command.
+Use `check release` as a gate. It returns 0 only for a complete pass of
+every participating repository, and 3 for a red or unconfirmed release.
+`check testing` judges Build on. Both read current results each time.
+No verdict or failure exemption is stored. The former `record` and `known`
+commands are retired. Previous attempts in older stores cannot grant a pass.
+
+The GitHub CLI uses the checkout's account. Repositories are checked in
+parallel. All lookups share a ten-second budget by default. Change it with
+`--timeout SECONDS`. The output gives elapsed time and names unanswered
+requests. Each repository needs the branch rules, the branch itself for
+classic protection and published commit identity, and the latest check runs
+for each distinct tip across workflows. Additional pages share that budget.
+
+### Which checks count
+
+The required names come from GitHub branch rules and classic branch
+protection. Where the application is specified, the matching check must
+come from that application. Unreadable protection, conflicting applications
+or requirements this command cannot confirm, such as a required workflow,
+withhold a pass. A private repository's explicit GitHub plan restriction on
+rulesets still requires the separate classic protection check.
+
+To add requirements, commit the following section to the **published line**
+of the repository. Replace the example names with the actual check names.
+
+```toml
+[candidate]
+required_checks = ["tests", "lint"]
+```
+
+The list can add checks to GitHub's rules. It cannot remove a check or change
+the required application. A proposed branch cannot approve itself by changing
+its settings. If neither source names a check, the result stays unconfirmed.
+
+For each required name, the latest rows from all matching check suites must
+include at least one success. Other matching rows must be successes or skips.
+A skipped push job beside a successful PR job is acceptable. A skip alone,
+missing result, failure, cancellation or unfinished row blocks a pass.
+Additional failures are listed separately with links to their runs.
+
+### What the commit ID proves
+
+The check run must name the exact tip. A workflow that checks out a synthetic
+merge with the target branch tests a different commit, even if GitHub links
+the result to the PR head. Ensure the workflow checks out the explicit head
+SHA before relying on its result. The harness cannot inspect the runner's
+checkout through the checks API.
+
+The branch protection reader has been tested with simulated branch responses.
+The test cases for latest check runs and branch rules include shortened
+responses from two real commits. No live classic-protection response was
+available for this verification.

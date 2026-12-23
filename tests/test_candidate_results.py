@@ -1,4 +1,4 @@
-"""GitHub outcomes belong to the exact candidate, independent of the requested label."""
+"""Live GitHub evidence for a candidate. No sign-in or stored approval."""
 
 import json
 import subprocess
@@ -47,377 +47,349 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
-def test_begin_does_not_change_the_candidate_or_hold_the_lock(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from harness_core import locks, paths
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    ).stdout.strip()
 
-    before = ask(
-        repo, capsys, "accept", "tax", "--source", "feature", "--owner", "writer"
+
+def check(
+    name: str, tip: str, conclusion: str = "success", *, ident: int = 1, app: int = 17
+) -> dict[str, Any]:
+    return dict(
+        name=name,
+        id=ident,
+        app={"id": app},
+        head_sha=tip,
+        status="in_progress" if conclusion == "running" else "completed",
+        conclusion=conclusion,
     )
-    request = ask(repo, capsys, "check", "testing")
-    assert request["tips"] == before["release"]
-    assert request["request"]
-    assert locks.list_locks(paths.resolve(), repo) == []
-    assert ask(repo, capsys, "status")["generation"] == before["generation"]
 
 
 class GitHub:
-    """Synthetic attempt API, including separate pages and a disposable logs archive."""
-
-    def __init__(self, head: str):
-        self.head = head
-        self.required = ["lint", "tests"]
-        self.checks = {"lint": "success", "tests": "success", "optional": "skipped"}
-        self.total: int | None = None
-        self.done = True
-        self.log = "FAILED tests/test_names.py::test_order - AssertionError: reversed"
-        self.available = True
+    def __init__(self, base: str, tip: str):
+        self.base = base
+        self.tip = tip
         self.calls: list[str] = []
-        self.job_attempt: int | None = None
-        self.app = 17
-        self.rule_app = 0
-        self.slug = "org/repo"
+        self.rules: list[dict[str, Any]] = [
+            dict(
+                type="required_status_checks",
+                parameters=dict(
+                    required_status_checks=[dict(context="tests", integration_id=17)]
+                ),
+            )
+        ]
+        self.branch: dict[str, Any] = {
+            "commit": {"sha": base},
+            "protection": {"required_status_checks": {"contexts": [], "checks": []}},
+        }
+        self.runs = [check("tests", tip)]
+        self.count: int | None = None
+        self.unavailable = ""
 
     def api(
-        self, repo: Path, endpoint: str, *, pages: bool = False, output: Any = None
+        self, repo: Path, endpoint: str, *, deadline: float, pages: bool = False
     ) -> bytes:
-        import zipfile
+        from harness_core import work
 
         self.calls.append(endpoint)
-        if "/rules/branches/" in endpoint:
-            assert pages
-            return json.dumps(
-                [
-                    [
-                        {
-                            "type": "required_status_checks",
-                            "parameters": {
-                                "required_status_checks": [
-                                    {"context": key, "integration_id": self.rule_app}
-                                    for key in self.required
-                                ]
-                            },
-                        }
-                    ]
-                ]
-            ).encode()
-        if "/check-suites/" in endpoint:
-            return json.dumps(
-                {"id": 29, "head_sha": self.head, "app": {"id": self.app}}
-            ).encode()
-        _, _, _, _, _, ident, _, number, *_ = endpoint.split("/")
-        run, attempt = int(ident), int(number)
-        if endpoint.endswith("/logs"):
-            from harness_core.errors import HarnessError
-
-            if not self.available:
-                raise HarnessError("candidate_github_unavailable")
-            with zipfile.ZipFile(output, "w") as archive:
-                archive.writestr("part.txt", self.log)
-            return b""
-        if "/jobs?" in endpoint:
-            assert pages
-            return json.dumps(
-                [
-                    {
-                        "total_count": self.total or len(self.checks),
-                        "jobs": [
-                            dict(
-                                id=i,
-                                run_id=run,
-                                run_attempt=self.job_attempt or attempt,
-                                head_sha=self.head,
-                                name=job,
-                                status="in_progress"
-                                if outcome == "running"
-                                else "completed",
-                                conclusion=None if outcome == "running" else outcome,
-                            )
-                        ],
-                    }
-                    for i, (job, outcome) in enumerate(self.checks.items(), 1)
-                ]
-            ).encode()
-        return json.dumps(
-            dict(
-                id=run,
-                run_attempt=attempt,
-                head_sha=self.head,
-                repository={"full_name": self.slug},
-                head_repository={"full_name": self.slug},
-                status="completed" if self.done else "in_progress",
-                check_suite_id=29,
-                conclusion="failure"
-                if "failure" in self.checks.values()
-                else "success",
-                workflow_id=7,
-                run_started_at="2026-12-22T13:13:00Z",
+        if self.unavailable and self.unavailable in endpoint:
+            raise work.LocalRefusal(
+                "candidate_github_unavailable", "GitHub is unavailable."
             )
+        if "/rules/" in endpoint:
+            assert pages
+            return json.dumps([self.rules]).encode()
+        if "/branches/" in endpoint:
+            return json.dumps(self.branch).encode()
+        assert pages and endpoint.endswith("/check-runs?filter=latest")
+        sha = endpoint.split("/commits/")[1].split("/")[0]
+        rows = [r for r in self.runs if r["head_sha"] == sha]
+        count = self.count if self.count is not None else len(rows)
+        return json.dumps(
+            [dict(total_count=count, check_runs=[row]) for row in rows]
+            or [dict(total_count=count, check_runs=[])]
         ).encode()
 
 
 @pytest.fixture
 def bench(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> tuple[GitHub, str]:
+) -> GitHub:
     from harness_core import candidate_github as github
 
     current = ask(
         repo, capsys, "accept", "tax", "--source", "feature", "--owner", "writer"
     )
-    trial = GitHub(current["release"]["repo"])
+    trial = GitHub(current["base"]["repo"], current["release"]["repo"])
 
-    def slug(_repo: Path, _line: str) -> str:
+    def slug(_folder: Path, _line: str) -> str:
         return "org/repo"
 
     monkeypatch.setattr(github, "repository", slug)
     monkeypatch.setattr(github, "api", trial.api)
-    request = ask(repo, capsys, "check", "testing")["request"]
-    return trial, request
+    return trial
 
 
-def test_same_subject_shares_a_pass_and_drift_removes_it(
-    repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
+def test_live_checks_require_approved_names(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    trial, key = bench
-    answer = ask(repo, capsys, "record", key, "--github", "11", "--attempt", "1")
-    assert answer["state"] == "passed" and answer["latest"]
-    status = ask(repo, capsys, "status")
-    assert status["checks"]["testing"] == status["checks"]["release"]
-    assert status["checks"]["release"]["repo"]["state"] == "passed"
-    assert all(not path.endswith("/logs") for path in trial.calls)
-    assert ask(repo, capsys, "record", key) == answer
-    trial.required.append("extra")
-    assert ask(repo, capsys, "status")["checks"]["release"]["repo"]["state"] == "stale"
-    trial.required.pop()
-    ask(repo, capsys, "hold", "tax", "--reason", "review H")
-    result = ask(repo, capsys, "status")
-    assert result["checks"]["release"] == {}
-    assert result["checks"]["testing"]["repo"]["state"] == "passed"
+    bench.rules = []
+    bench.runs = [check("labels", bench.tip)]
+    (repo / ".harness.toml").write_text('[candidate]\nrequired_checks=["labels"]\n')
+    result = ask(repo, capsys, "check", "release", ok=False)
+    assert result["release_state"] == "unconfirmed"
+    assert "required_checks" in result["checks"]["release"]["repo"]["message"]
 
 
-def test_unreadable_rules_cannot_create_or_confirm_a_pass(
-    repo: Path,
-    bench: tuple[GitHub, str],
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+def test_live_checks_refuse_required_workflows(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from harness_core import candidate_github as github
-    from harness_core.errors import HarnessError
-
-    trial, key = bench
-    trial.required = []
-    args = ["record", key, "--github", "11", "--attempt"]
-    ask(repo, capsys, *args, "1")
-
-    def outage(
-        folder: Path, endpoint: str, *, pages: bool = False, output: Any = None
-    ) -> bytes:
-        if "/rules/" in endpoint:
-            raise HarnessError("candidate_github_unavailable")
-        return trial.api(folder, endpoint, pages=pages, output=output)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(github, "api", outage)
-        assert (
-            ask(repo, capsys, *args, "2", ok=False)["code"]
-            == "candidate_github_unavailable"
-        )
-        assert (
-            ask(repo, capsys, "status", ok=False)["code"]
-            == "candidate_github_unavailable"
-        )
-
-    assert ask(repo, capsys, "status")["checks"]["release"]["repo"]["attempt"] == 1
-    assert ask(repo, capsys, *args, "2")["state"] == "passed"
-
-
-def test_reject_mismatched_repository_tip_attempt_and_missing_page(
-    repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    trial, key = bench
-    args = ["record", key, "--github", "55", "--attempt", "2"]
-    for field, wrong in (
-        ("slug", "org/other"),
-        ("head", "0" * 40),
-        ("job_attempt", 1),
-        ("total", 4),
+    for kind in (
+        "workflows",
+        "required_deployments",
+        "code_scanning",
+        "unknown_future_check",
     ):
-        old = getattr(trial, field)
-        setattr(trial, field, wrong)
-        result = ask(repo, capsys, *args, ok=False)
-        assert result["code"] in ("candidate_wrong_run", "candidate_github_invalid")
-        setattr(trial, field, old)
-    assert "checks" not in ask(repo, capsys, "status")
+        bench.rules = [{"type": kind}]
+        row = ask(repo, capsys, "check", "testing", ok=False)
+        assert kind in row["checks"]["testing"]["repo"]["message"]
 
 
-def test_required_and_fallback_skip_rules(
-    repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
+def test_status_tracks_a_rerun(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    trial, key = bench
-    trial.checks["tests"] = "skipped"
-    for attempt in range(1, 7):
-        match attempt:
-            case 2:
-                trial.required = []
-            case 3:
-                trial.checks["lint"] = "skipped"
-            case 4:
-                trial.checks = {"lint": "success", "tests": "cancelled"}
-            case 5:
-                trial.checks["tests"] = "success"
-                trial.required = ["tests"]
-                trial.rule_app = 18
-            case 6:
-                trial.rule_app = trial.app
-            case _:
-                pass
-        expected = attempt in (2, 6)
-        result = ask(
-            repo,
-            capsys,
-            "record",
-            key,
-            "--github",
-            "3",
-            "--attempt",
-            str(attempt),
-            ok=expected,
-        )
-        assert (result["state"] == "passed") == expected
-        if attempt == 2:
-            assert {j["name"] for j in result["jobs"] if j["result"] == "skipped"} == {
-                "optional",
-                "tests",
-            }
-
-
-def test_running_red_and_late_pass_are_distinct(
-    repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    trial, key = bench
-    trial.done = False
-    trial.checks["tests"] = "running"
-    args = ["record", key, "--github", "50", "--attempt", "2"]
-    assert ask(repo, capsys, *args, ok=False)["state"] == "running"
-    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
-    assert "1 of 2 checks passed, 1 running" in capsys.readouterr().out.splitlines()[0]
-    trial.done = True
-    trial.checks["tests"] = "failure"
-    trial.available = False
-    failed = ask(repo, capsys, "record", key, ok=False)
-    assert failed["logs"] == "unavailable" and failed["state"] == "failed"
-    trial.checks["tests"] = "success"
-    assert ask(repo, capsys, *args, ok=False)["code"] == "candidate_conflicting_result"
-    early = ask(repo, capsys, *args[:-1], "1", ok=False)
-    assert not early["latest"]
-    assert ask(repo, capsys, "status")["checks"]["release"]["repo"]["state"] == "failed"
-
-
-def test_known_failure_expires_and_cannot_waive_the_result(
-    repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    from datetime import UTC, datetime, timedelta
-
     from harness_core import paths, work
 
-    trial, key = bench
-    trial.checks["tests"] = "failure"
-    today = datetime.now(UTC).date()
-
-    def days(n: int) -> str:
-        return (today + timedelta(days=n)).isoformat()
-
-    failed = ask(
-        repo, capsys, "record", key, "--github", "17", "--attempt", "1", ok=False
-    )
-    assert failed["logs"] == "available" and len(failed["failures"]) == 1
-    failure = failed["failures"][0]
-    assert failure["test"] == "tests/test_names.py::test_order"
-    cmd = ["known", failure["id"], "--owner", "writer-a", "--from", key, "--until"]
-    for end in (days(0), days(8), "never"):
-        assert not ask(repo, capsys, *cmd, end, ok=False)["ok"]
-    ask(repo, capsys, *cmd, days(7))
-
-    def current() -> dict[str, Any]:
-        return ask(repo, capsys, "status")["checks"]["release"]["repo"]
-
-    labeled = current()
-    assert labeled["state"] == "failed"
-    assert labeled["failures"][0]["known"] == {"owner": "writer-a", "until": days(7)}
-    with work.open_db(paths.resolve(), repo, write=True) as db:
-        db.execute("UPDATE candidate_known SET until=?", (days(0),))
-    assert current()["failures"][0]["known"] is None
-    ask(repo, capsys, *cmd, days(3))
-    trial.checks["tests"] = "success"
-    ask(repo, capsys, "record", key, "--github", "18", "--attempt", "1")
-    trial.checks["tests"] = "failure"
-    ask(repo, capsys, "record", key, "--github", "19", "--attempt", "1", ok=False)
-    assert current()["failures"][0]["known"] is None
+    assert ask(repo, capsys, "status")["release_state"] == "passed"
+    assert len(bench.calls) == 3
+    bench.runs.append(check("tests", bench.tip, "failure", ident=2))
+    answer = ask(repo, capsys, "status")
+    assert answer["release_state"] == answer["testing_state"] == "failed"
+    assert len(bench.calls) == 6
+    with work.open_db(paths.resolve(), repo) as db:
+        assert (
+            db.execute(
+                "SELECT name FROM sqlite_schema WHERE name IN ('candidate_requests','candidate_runs','candidate_known')"
+            ).fetchall()
+            == []
+        )
 
 
-def test_github_program_reads_the_configured_remote_and_all_pages(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+def test_status_keeps_local_hold_on_an_outage(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import os
-    import sys
+    ask(repo, capsys, "hold", "tax", "--reason", "review H")
+    bench.unavailable = "/rules/"
+    shown = ask(repo, capsys, "status")
+    assert shown["members"][0]["hold"] == "review H"
+    assert (
+        shown["testing"]["repo"] == bench.tip
+        and shown["release_state"] == "unconfirmed"
+    )
+    assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
+    text = capsys.readouterr().out
+    assert (
+        "not confirmed" in text.splitlines()[0]
+        and "review H" in text
+        and "Build on" in text
+    )
+    bench.unavailable = "org/repo/branches/main"
+    assert (
+        "classic branch protection"
+        in ask(repo, capsys, "status")["checks"]["release"]["repo"]["message"]
+    )
+
+
+def test_rule_names_are_combined_with_classic_protection_and_the_approved_file(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / ".harness.toml").write_text(
+        '[candidate]\nrequired_checks=["tests","format"]\n'
+    )
+    git(repo, "add", "--", ".harness.toml")
+    git(repo, "commit", "-qm", "approved checks")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    result = ask(repo, capsys, "refresh")
+    bench.branch["commit"]["sha"] = result["base"]["repo"]
+    bench.branch["protection"]["required_status_checks"] = {"contexts": ["classic"]}
+    tip = result["release"]["repo"]
+    bench.runs = [
+        check("tests", tip, app=18),
+        check("classic", tip, ident=2),
+        check("format", tip, ident=3),
+    ]
+    result = ask(repo, capsys, "check", "release", ok=False)
+    assert result["release_state"] == "incomplete"
+    bench.runs[0] = check("tests", tip)
+    assert ask(repo, capsys, "check", "release")["release_state"] == "passed"
+    bench.runs.pop()
+    assert (
+        ask(repo, capsys, "check", "release", ok=False)["release_state"] == "incomplete"
+    )
+    bench.rules = []
+    bench.branch["protection"] = {}
+    result = ask(repo, capsys, "check", "release", ok=False)
+    assert "classic branch protection" in result["checks"]["release"]["repo"]["message"]
+
+
+def test_skips_reruns_pagination_and_optional_failures(
+    repo: Path, bench: GitHub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bench.runs = [check("tests", bench.tip, "skipped")]
+    assert (
+        ask(repo, capsys, "check", "release", ok=False)["release_state"] == "incomplete"
+    )
+    bench.runs.append(check("tests", bench.tip, ident=2))
+    bench.runs.append(check("extra", bench.tip, "failure", ident=3))
+    assert (
+        harness_cli.main(["candidate", "check", "release", "--workspace", str(repo)])
+        == 0
+    )
+    shown = capsys.readouterr().out
+    assert (
+        "green" in shown.splitlines()[0]
+        and "Not required" in shown
+        and "extra" in shown
+    )
+    for result in ("failure", "cancelled", "running"):
+        bench.runs[0] = check("tests", bench.tip, result)
+        assert (
+            harness_cli.main(
+                ["candidate", "check", "release", "--workspace", str(repo)]
+            )
+            == 3
+        )
+        assert "/runs/1" in capsys.readouterr().out
+    bench.count = 4
+    assert ask(repo, capsys, "status")["release_state"] == "unconfirmed"
+    bench.count = None
+    bench.runs[0] = bench.runs[1]
+    assert ask(repo, capsys, "status")["release_state"] == "unconfirmed"
+
+
+# Shortened from two recorded filter=latest responses. The protections of
+# the classic branch endpoint are supplied separately by the test.
+RECORDED = {
+    "12e46c156ad9682fc84e4377f9c1bcafab931b3a": [
+        (
+            157558136390,
+            137872225663,
+            "Mapped Node tests (${{ matrix.node }})",
+            "skipped",
+            15368,
+        ),
+        (
+            157558136156,
+            137872225663,
+            "lock, lint, format, types, tests",
+            "skipped",
+            15368,
+        ),
+        (
+            157558074131,
+            137872225663,
+            "Check for a verified pull request",
+            "success",
+            15368,
+        ),
+        (
+            157536285243,
+            137854785197,
+            "Check for a verified pull request",
+            "skipped",
+            15368,
+        ),
+        (157536283219, 137854785197, "Mapped Node tests (26)", "success", 15368),
+        (157536283183, 137854785197, "Mapped Node tests (22)", "success", 15368),
+        (
+            157536282999,
+            137854785197,
+            "lock, lint, format, types, tests",
+            "success",
+            15368,
+        ),
+        (157536282411, 137854785197, "Mapped Node tests (24)", "success", 15368),
+    ],
+    "cfa83a9d130c78166d31c56f52ca85f169f31456": [
+        (157060543536, 137474758650, "Mapped Node tests (24)", "success", 15368),
+        (157060543495, 137474758650, "Mapped Node tests (26)", "success", 15368),
+        (
+            157060543469,
+            137474758650,
+            "lock, lint, format, types, tests",
+            "cancelled",
+            15368,
+        ),
+        (157060543453, 137474758650, "Mapped Node tests (22)", "success", 15368),
+        (
+            157060472143,
+            137474758650,
+            "Check for a verified pull request",
+            "success",
+            15368,
+        ),
+    ],
+}
+RULES = [
+    {"type": "deletion"},
+    {"type": "non_fast_forward"},
+    {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": False,
+            "do_not_enforce_on_create": False,
+            "required_status_checks": [
+                {
+                    "context": "lock, lint, format, types, tests",
+                    "integration_id": 15368,
+                },
+                {"context": "Mapped Node tests (22)", "integration_id": 15368},
+                {"context": "Mapped Node tests (24)", "integration_id": 15368},
+                {"context": "Mapped Node tests (26)", "integration_id": 15368},
+            ],
+        },
+    },
+]
+
+
+def test_recorded_latest_suites_confirm_the_published_tip_and_reject_the_cancelled_rerun(
+    repo: Path, bench: GitHub
+) -> None:
+    import time
 
     from harness_core import candidate_github as github
     from harness_core import leak
 
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "remote",
-            "set-url",
-            "origin",
-            "git@github.com:Org/Example.git",
-        ],
-        timeout=10,
-        check=True,
+    bench.rules = RULES
+    rules = leak.Ruleset.local()
+    deadline = time.monotonic() + 10
+    required, _ = github.required(
+        repo, "org/repo", "refs/remotes/origin/main", bench.base, [], rules, deadline
     )
-    gh = repo.parent / "gh"
-    gh.write_text(
-        f"#!{sys.executable}\n"
-        + r"""
-import sys,json
-assert sys.argv[1:6]==['api','--hostname','github.com','--method','GET']
-assert '--include' in sys.argv
-path=sys.argv[-1]
-assert path.startswith('repos/org/example/')
-def page(body, headers=''):
-    print('HTTP/2.0 200 OK\n' + headers + '\r\n' + json.dumps(body))
-if '/rules/' in path:
-    assert path.endswith('/rules/branches/release%2Fstable?per_page=100')
-    page([])
-elif '/jobs?' in path:
-    assert '--paginate' in sys.argv
-    for i,name,state in [(3,'run','success'),(4,'conditional','skipped')]:
-        page({'total_count':2,'jobs':[dict(id=i,run_id=11,head_sha='a'*40,name=name,status='completed',conclusion=state)]},
-             'Link: <next>; rel="next"\r\n' if i == 3 else '')
-else:
-    assert path.endswith('/runs/11/attempts/2')
-    project={'full_name':'org/example'}
-    page(dict(id=11,run_attempt=2,head_sha='a'*40,status='completed',conclusion='success',workflow_id=2,run_started_at='2026-12-22T13:13:00Z',
-              repository=project,head_repository=project))
-"""
-    )
-    gh.chmod(0o700)
-    monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
-    result = github.read(
-        repo,
-        "refs/remotes/origin/release/stable",
-        "a" * 40,
-        11,
-        2,
-        leak.Ruleset.local(),
-    )
-    assert (
-        result["state"] == "passed" and result["fallback"] and len(result["jobs"]) == 2
-    )
+    for sha, items in RECORDED.items():
+        bench.runs = [
+            dict(
+                check(name, sha, outcome, ident=identifier, app=app),
+                check_suite={"id": suite},
+            )
+            for identifier, suite, name, outcome, app in items
+        ]
+        result = github.read(repo, "org/repo", sha, required, rules, deadline)
+        if sha.startswith("12e46c15"):
+            assert result["state"] == "passed"
+            assert len(result["jobs"]) == 4
+        else:
+            assert result["state"] == "failed"
+            assert any(
+                row["result"] == "cancelled"
+                for job in result["jobs"]
+                for row in job["runs"]
+            )
 
 
 _UPGRADE = {
@@ -441,16 +413,16 @@ def test_only_the_observed_plan_refusal_allows_fallback(
         return "org/repo"
 
     monkeypatch.setattr(github, "repository", slug)
-    req = ask(repo, capsys, "check", "release")
-    trial = GitHub(req["tips"]["repo"])
+    req = ask(repo, capsys, "accept", "tax", "--source", "feature", "--owner", "writer")
+    trial = GitHub(req["base"]["repo"], req["testing"]["repo"])
     get = github.api
 
     def routed(
-        folder: Path, endpoint: str, *, pages: bool = False, output: Any = None
+        folder: Path, endpoint: str, *, deadline: float, pages: bool = False
     ) -> bytes:
         if "/rules/" in endpoint:
-            return get(folder, endpoint, pages=pages)
-        return trial.api(folder, endpoint, pages=pages, output=output)
+            return get(folder, endpoint, pages=pages, deadline=deadline)
+        return trial.api(folder, endpoint, pages=pages, deadline=deadline)
 
     monkeypatch.setattr(github, "api", routed)
     gh = repo.parent / "gh"
@@ -459,7 +431,7 @@ def test_only_the_observed_plan_refusal_allows_fallback(
     )
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
-    args = ["record", req["request"], "--github", "11", "--attempt", "1"]
+    args = ["check", "release"]
     body = json.dumps(_UPGRADE)
     for response in (
         "HTTP/2.0 403 Forbidden\n\n"
@@ -474,8 +446,13 @@ def test_only_the_observed_plan_refusal_allows_fallback(
         monkeypatch.setenv("ANSWER", response)
         assert not ask(repo, capsys, *args, ok=False)["ok"]
     monkeypatch.setenv("ANSWER", "HTTP/2.0 403 Forbidden\n\n" + body)
+    incomplete = ask(repo, capsys, *args, ok=False)
+    assert (
+        "plan has no branch rules" in incomplete["checks"]["release"]["repo"]["message"]
+    )
+    trial.branch["protection"]["required_status_checks"]["contexts"] = ["tests"]
     result = ask(repo, capsys, *args)
-    assert result["fallback"] and result["plan_limited"]
+    assert result["checks"]["release"]["repo"]["plan_limited"]
     assert harness_cli.main(["candidate", "status", "--workspace", str(repo)]) == 0
     assert "plan has no branch rules" in capsys.readouterr().out
 
@@ -513,11 +490,11 @@ sys.exit(1)
     )
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
-    req = ask(repo, capsys, "check", "release")
+    ask(repo, capsys, "accept", "tax", "--source", "feature", "--owner", "writer")
     calls = repo.parent / "calls"
     for code, visible, expected in (
         ("404", "no", "cannot access org/repo"),
-        ("404", "yes", "run 11, attempt 2"),
+        ("404", "yes", "branch rules"),
         ("401", "no", "sign in"),
         ("403", "no", "permission"),
         ("429", "no", "rate limit"),
@@ -527,17 +504,9 @@ sys.exit(1)
         calls.write_text("")
         monkeypatch.setenv("CODE", code)
         monkeypatch.setenv("VISIBLE", visible)
-        answer = ask(
-            repo,
-            capsys,
-            "record",
-            req["request"],
-            "--github",
-            "11",
-            "--attempt",
-            "2",
-            ok=False,
-        )
+        answer = ask(repo, capsys, "check", "release", ok=False)["checks"]["release"][
+            "repo"
+        ]
         assert expected in answer["message"].lower()
         assert answer.get("http_status") == (int(code) if code else None)
         assert "sensitive" not in json.dumps(answer)
@@ -546,212 +515,94 @@ sys.exit(1)
         )
 
 
-def test_a_failure_needs_no_logs_and_private_parameters_are_withheld(
-    repo: Path, bench: tuple[GitHub, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    trial, key = bench
-    trial.checks["lint"] = "failure"
-    trial.log = "2026-12-22T01:23:45Z ERROR tests/test_total.py::test_total[one] - unsafe\u001b text"
-    data = ask(repo, capsys, "record", key, "--github", "9", "--attempt", "1", ok=False)
-    assert data["state"] == "failed" and data["failures"][0]["reason"] == "[withheld]"
-    assert "unsafe" not in json.dumps(data)
-    trial.available = False
-    assert ask(repo, capsys, "record", key, ok=False)["failures"] == data["failures"]
-
-
-def test_duplicate_job_name_and_inconsistent_app_rules_cannot_pass(
-    repo: Path,
-    bench: tuple[GitHub, str],
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from harness_core import candidate_github as github
-
-    trial, key = bench
-    args = ["record", key, "--github", "17", "--attempt", "1"]
-
-    def doubled(
-        folder: Path, endpoint: str, *, pages: bool = False, output: Any = None
-    ) -> bytes:
-        if "/rules/" in endpoint:
-            return json.dumps(
-                [
-                    [
-                        {
-                            "type": "required_status_checks",
-                            "parameters": {
-                                "required_status_checks": [
-                                    {"context": "tests", "integration_id": 12},
-                                    {"context": "tests", "integration_id": 17},
-                                ]
-                            },
-                        }
-                    ]
-                ]
-            ).encode()
-        return trial.api(folder, endpoint, pages=pages, output=output)
-
-    monkeypatch.setattr(github, "api", doubled)
-    assert not ask(repo, capsys, *args, ok=False)["ok"]
-
-
-def test_one_green_sibling_cannot_approve_the_vector(
+def test_live_github_program_checks_every_page_and_stops_at_one_deadline(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from harness_core import candidate_github as github
+    import os
+    import sys
 
-    group = repo.parent / "siblings"
-    group.mkdir()
-    api, web = group / "api", group / "web"
-    for folder in (api, web):
-        folder.mkdir()
-        for args in (
-            ["init", "-qb", "main"],
-            [
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.test",
-                "commit",
-                "-qm",
-                folder.name,
-                "--allow-empty",
-            ],
-            ["remote", "add", "origin", str(folder)],
-            ["update-ref", "refs/remotes/origin/main", "HEAD"],
-            ["switch", "-qc", "unit"],
-            [
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.test",
-                "commit",
-                "-qm",
-                "unit",
-                "--allow-empty",
-            ],
-            ["switch", "-q", "main"],
-        ):
-            subprocess.run(
-                ["git", "-C", str(folder), *args],
-                capture_output=True,
-                check=True,
-                timeout=10,
-            )
-    ask(
-        group,
-        capsys,
-        "accept",
-        "both",
-        "--owner",
-        "writer",
-        "--source",
-        "api=unit",
-        "--source",
-        "web=unit",
+    ask(repo, capsys, "accept", "tax", "--source", "feature", "--owner", "writer")
+    initial = ask(repo, capsys, "hold", "tax", "--reason", "review H")
+    git(repo, "remote", "set-url", "origin", "git@github.com:Org/Example.git")
+    monkeypatch.setenv("BASE", initial["base"]["repo"])
+    gh = repo.parent / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        + r"""
+import os,json,sys,time
+assert sys.argv[1:7]==['api','--hostname','github.com','--method','GET','--include']
+path=sys.argv[-1]
+assert path.startswith('repos/org/example/')
+def page(body, headers=''):
+    print('HTTP/2.0 200 OK\n' + headers + '\r\n' + json.dumps(body))
+if '/rules/' in path:
+    assert '--paginate' in sys.argv
+    page([])
+elif '/branches/' in path:
+    if 'SLOW_BRANCH' in os.environ:
+        time.sleep(30)
+    page(dict(commit=dict(sha=os.environ["BASE"]),protection=dict(required_status_checks=dict(contexts=["lint"]))))
+else:
+    assert '--paginate' in sys.argv and path.endswith('check-runs?filter=latest&per_page=100')
+    sha=path.split('/commits/')[1].split('/')[0]
+    for i,state in [(3,'success'),(4,'cancelled')]:
+        page({'total_count':2,'check_runs':[dict(id=i,head_sha=sha,name="lint",status="completed",conclusion=state)]},
+             'Link: <next>; rel="next"\r\n' if i == 3 else '')
+"""
     )
-    req = ask(group, capsys, "check", "release")
-    trial = GitHub(req["tips"]["api"])
-
-    def slug(folder: Path, line: str) -> str:
-        return "org/" + folder.name
-
-    monkeypatch.setattr(github, "repository", slug)
-    monkeypatch.setattr(github, "api", trial.api)
-    trial.slug = "org/api"
-    ask(
-        group,
-        capsys,
-        "record",
-        req["request"],
-        "--repo",
-        "api",
-        "--github",
-        "9",
-        "--attempt",
-        "1",
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(repo.parent) + os.pathsep + os.environ["PATH"])
+    status = ask(repo, capsys, "status")
+    assert status["release_state"] == status["testing_state"] == "failed"
+    monkeypatch.setenv("SLOW_BRANCH", "yes")
+    result = ask(repo, capsys, "check", "testing", "--timeout", "1", ok=False)
+    assert result["testing_state"] == "unconfirmed" and result["github_seconds"] >= 1
+    assert "Timed out" in result["checks"]["testing"]["repo"]["message"]
+    assert (
+        result["testing"] == initial["testing"]
+        and result["members"] == initial["members"]
     )
-    status = ask(group, capsys, "status")
-    assert status["release_state"] == "incomplete"
-    assert harness_cli.main(["candidate", "status", "--workspace", str(group)]) == 0
-    assert "1 of 2 repositories" in capsys.readouterr().out.splitlines()[0]
-    trial.slug = "org/web"
-    trial.head = req["tips"]["web"]
-    ask(
-        group,
-        capsys,
-        "record",
-        req["request"],
-        "--repo",
-        "web",
-        "--github",
-        "10",
-        "--attempt",
-        "1",
-    )
-    assert ask(group, capsys, "status")["release_state"] == "passed"
 
 
-def test_new_failure_while_status_reads_rules_cannot_leave_a_green(
+def test_siblings_share_one_deadline_and_each_has_a_veto(
     repo: Path,
-    bench: tuple[GitHub, str],
-    capsys: pytest.CaptureFixture[str],
+    bench: GitHub,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from harness_core import candidate_github as github
-
-    trial, key = bench
-    ask(repo, capsys, "record", key, "--github", "11", "--attempt", "1")
-    fetch = github.required
-
-    def during(folder: Path, slug: str, line: str) -> github.Rules:
-        with monkeypatch.context() as patch:
-            patch.setattr(github, "required", fetch)
-            trial.checks["tests"] = "failure"
-            ask(
-                repo,
-                capsys,
-                "record",
-                key,
-                "--github",
-                "11",
-                "--attempt",
-                "2",
-                ok=False,
-            )
-        return fetch(folder, slug, line)
-
-    monkeypatch.setattr(github, "required", during)
-    assert ask(repo, capsys, "status")["release_state"] == "failed"
-
-
-def test_a_later_rerun_of_an_older_run_wins_by_start_time(
-    repo: Path,
-    bench: tuple[GitHub, str],
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import threading
+
     from harness_core import candidate_github as github
+    from harness_core import candidate_results, paths
+    from harness_core.candidate_store import Store
 
-    trial, key = bench
+    store = Store(paths.resolve(), repo, {"api": repo, "web": repo})
+    ready = threading.Barrier(2, timeout=5)
+    limits: set[float] = set()
 
-    def timestamp(
-        folder: Path, endpoint: str, *, pages: bool = False, output: Any = None
+    def per_repo(
+        folder: Path, endpoint: str, *, deadline: float, pages: bool = False
     ) -> bytes:
-        raw = trial.api(folder, endpoint, pages=pages, output=output)
-        if not pages and not output:
-            row = json.loads(raw)
-            row["run_started_at"] = (
-                "2026-12-22T13:00:00Z" if row["id"] == 20 else "2026-12-22T14:00:00Z"
-            )
-            return json.dumps(row).encode()
-        return raw
+        limits.add(deadline)
+        if "/rules/" in endpoint:
+            ready.wait()
+        if "/branches/web" in endpoint and "/rules/" not in endpoint:
+            return b"{}"
+        return bench.api(folder, endpoint, deadline=deadline, pages=pages)
 
-    monkeypatch.setattr(github, "api", timestamp)
-    trial.checks["tests"] = "failure"
-    ask(repo, capsys, "record", key, "--github", "11", "--attempt", "2", ok=False)
-    trial.checks["tests"] = "success"
-    assert not ask(
-        repo, capsys, "record", key, "--github", "20", "--attempt", "1", ok=False
-    )["latest"]
-    assert ask(repo, capsys, "status")["release_state"] == "failed"
+    monkeypatch.setattr(github, "api", per_repo)
+    names = list(store.repos)
+    tips = dict.fromkeys(names, bench.tip)
+    result = candidate_results.status(
+        store,
+        dict(
+            lines={n: "refs/remotes/origin/" + n for n in names},
+            base=dict.fromkeys(names, bench.base),
+            testing=tips,
+            release=tips,
+        ),
+        10,
+    )
+    assert len(limits) == 1
+    assert result["checks"]["release"]["api"]["state"] == "passed"
+    assert result["release_state"] == "unconfirmed"

@@ -583,6 +583,7 @@ def run(
     again: bool = False,
     rechain: bool = False,
     expected: str = "",
+    timeout: float = candidate_results.DEFAULT_TIMEOUT,
 ) -> Row:
     store, local = locate(config, workspace)
     ws = store.workspace
@@ -596,7 +597,18 @@ def run(
     if not keys <= store.repos.keys():
         raise HarnessError("candidate_repositories_changed")
     repos = {k: store.repos[k] for k in sorted(keys)}
-    lines, bases = _published(ws, repos)
+    # A cached candidate remains useful during a remote outage. Check the
+    # published SHA through the same bounded branch read as classic protection.
+    if not writing and action != "preview" and current and existing:
+        lines = {k: current.lines[k] for k in repos}
+        bases = {k: current.base[k] for k in repos}
+        moved_here = any(
+            parity.ref_inventory(repo)[0].get(lines[k]) != bases[k]
+            for k, repo in repos.items()
+        )
+    else:
+        lines, bases = _published(ws, repos)
+        moved_here = False
     old = current or Candidate("", lines, bases, [])
     if current:
         store.refs(current, "check")
@@ -616,21 +628,26 @@ def run(
     if action in ("status", "check"):
         visible = replace(old, lines=lines, base=bases)
         answer = _answer(visible)
-        if action == "check":
-            if not bases:
+        if not existing:
+            if action == "check":
                 raise work.LocalRefusal(
-                    "candidate_empty",
-                    "Accept a source before requesting a sibling check.",
+                    "candidate_empty", "Accept a source before requesting checks."
                 )
-            return candidate_results.begin(store, answer, unit)
-        if checks := candidate_results.status(store, answer):
-            if store.read()[0] != raw:
-                raise HarnessError("candidate_changed")
-            answer["checks"] = checks
-            for label, results in checks.items():
-                answer[label + "_state"] = candidate_results.overall(
-                    results, answer[label]
-                )
+            return answer
+        if moved_here:
+            return dict(
+                answer,
+                ok=False,
+                code="candidate_base_moved",
+                message="The cached line moved. Run harness candidate refresh.",
+                release_state="unconfirmed",
+                testing_state="unconfirmed",
+            )
+        answer.update(candidate_results.status(store, answer, timeout))
+        if store.read()[0] != raw:
+            raise HarnessError("candidate_changed")
+        if action == "check":
+            answer["ok"] = answer[unit + "_state"] == "passed"
         return answer
 
     pairs: dict[str, list[landings.Published]] = {}

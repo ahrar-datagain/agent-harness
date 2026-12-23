@@ -1,22 +1,19 @@
-"""Read the jobs of one GitHub Actions attempt. Logs can only explain a failure."""
+"""Live branch requirements and latest check runs for pinned commits."""
 
-import hashlib
 import json
 import re
 import subprocess
-import zipfile
-from collections.abc import Iterator
-from datetime import UTC, datetime
+import time
+from collections import defaultdict
 from pathlib import Path
-from tempfile import TemporaryFile
-from typing import Any, BinaryIO, cast
+from typing import Any, cast
 from urllib.parse import quote
 
 from harness_core import credential_text, leak, parity, processes, work
 from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
-type Rules = list[tuple[str, int]] | None  # None only for the explicit plan refusal.
+type Rules = dict[str, int]
 _RULES_DOC = "https://docs.github.com/rest/repos/rules#get-rules-for-a-branch"
 
 
@@ -42,7 +39,14 @@ def repository(repo: Path, line: str) -> str:
 
 
 def _failure(
-    repo: Path, endpoint: str, status: int, headers: bytes, body: bytes, *, first: bool
+    repo: Path,
+    endpoint: str,
+    status: int,
+    headers: bytes,
+    body: bytes,
+    *,
+    first: bool,
+    deadline: float,
 ) -> work.LocalRefusal:
     """Keep only the status and a diagnosis. Neither GitHub nor gh supplies display text."""
     root = "/".join(endpoint.split("/")[:3])
@@ -78,16 +82,8 @@ def _failure(
                 f"The GitHub account for this checkout cannot access {slug}.",
             )
         else:
-            # A private repository and a missing attempt can both give 404.
-            api(repo, root)
-            run = re.search(r"/runs/(\d+)/attempts/(\d+)", endpoint)
-            item = (
-                f"run {run[1]}, attempt {run[2]}"
-                if run
-                else "branch rules"
-                if rules
-                else "check suite"
-            )
+            api(repo, root, deadline=deadline)
+            item = _operation(endpoint)
             code, reason = (
                 "missing",
                 f"Cannot read {item} in {slug}. Check the reference and permissions.",
@@ -108,7 +104,7 @@ def _failure(
             if rules:
                 reason += " The repository plan may also limit branch rules."
     else:
-        code, reason = "unavailable", "GitHub is unavailable. Retry the same attempt."
+        code, reason = "unavailable", "GitHub is unavailable. Retry the check."
     return work.LocalRefusal(
         "candidate_github_" + code,
         f"{reason} (HTTP {status})",
@@ -116,7 +112,9 @@ def _failure(
     )
 
 
-def _responses(repo: Path, endpoint: str, raw: bytes, pages: bool) -> bytes:
+def _responses(
+    repo: Path, endpoint: str, raw: bytes, pages: bool, deadline: float
+) -> bytes:
     """gh --include emits a separate status and header block for every page."""
     blocks = re.split(rb"\n(?=HTTP/)", raw.replace(b"\r\n", b"\n"))
     bodies: list[bytes] = []
@@ -128,7 +126,13 @@ def _responses(repo: Path, endpoint: str, raw: bytes, pages: bool) -> bytes:
         status = int(match[1])
         if status != 200:
             raise _failure(
-                repo, endpoint, status, headers, body, first=len(blocks) == 1
+                repo,
+                endpoint,
+                status,
+                headers,
+                body,
+                first=len(blocks) == 1,
+                deadline=deadline,
             )
         more = re.search(rb'(?im)^link:.*rel="next"', headers)
         _require(bool(more) == (len(bodies) + 1 < len(blocks)))
@@ -139,93 +143,59 @@ def _responses(repo: Path, endpoint: str, raw: bytes, pages: bool) -> bytes:
     return bodies[0]
 
 
-def api(
-    repo: Path, endpoint: str, *, pages: bool = False, output: BinaryIO | None = None
-) -> bytes:
-    args = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
-    if output is None:
-        args.append("--include")
+def _operation(endpoint: str) -> str:
+    if "/rules/branches/" in endpoint:
+        return "branch rules"
+    if "/branches/" in endpoint:
+        return "classic branch protection"
+    if "/check-runs" in endpoint:
+        return "latest checks for " + endpoint.split("/commits/")[1][:12]
+    return "repository access"
+
+
+def api(repo: Path, endpoint: str, *, deadline: float, pages: bool = False) -> bytes:
+    args = ["gh", "api", "--hostname", "github.com", "--method", "GET", "--include"]
     if pages:
         args.append("--paginate")
+        endpoint += ("&" if "?" in endpoint else "?") + "per_page=100"
     try:
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(args, 0)
         with subprocess.Popen(
             [*args, endpoint],
             cwd=repo,
             stdin=subprocess.DEVNULL,
-            stdout=output or subprocess.PIPE,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
         ) as proc:
             try:
-                raw, diagnostic = proc.communicate(timeout=60)
-                if output is not None:
-                    if proc.returncode:
-                        raise HarnessError("candidate_github_unavailable")
-                    return b""
-                if raw:
-                    data = _responses(repo, endpoint, raw, pages)
-                    if proc.returncode == 0:
-                        return data
-                if b"gh auth login" in diagnostic or b"GH_TOKEN" in diagnostic:
-                    raise work.LocalRefusal(
-                        "candidate_github_sign_in",
-                        "Sign in to GitHub for this checkout, then retry.",
-                    )
+                raw, diagnostic = proc.communicate(
+                    timeout=max(0, deadline - time.monotonic())
+                )
             finally:
                 processes.finish_group(proc)
+        if raw:
+            data = _responses(repo, endpoint, raw, pages, deadline)
+            if proc.returncode == 0:
+                return data
+        if b"gh auth login" in diagnostic or b"GH_TOKEN" in diagnostic:
+            raise work.LocalRefusal(
+                "candidate_github_sign_in",
+                "Sign in to GitHub for this checkout, then retry.",
+            )
     except OSError:
         raise work.LocalRefusal(
             "candidate_github_cli", "Could not start the GitHub CLI in this checkout."
         ) from None
     except subprocess.TimeoutExpired:
         raise work.LocalRefusal(
-            "candidate_github_timeout",
-            "GitHub request timed out. Check the network and retry.",
+            "candidate_github_timeout", f"Timed out waiting for {_operation(endpoint)}."
         ) from None
     raise work.LocalRefusal(
         "candidate_github_network",
         "GitHub request failed. Check the network and retry.",
     )
-
-
-def _pages(repo: Path, path: str) -> list[Any]:
-    data = json.loads(api(repo, path + "?per_page=100", pages=True))
-    _require(type(data) is list and bool(data))
-    return data
-
-
-def required(repo: Path, slug: str, line: str) -> Rules:
-    branch = line.removeprefix("refs/remotes/").partition("/")[2]
-    try:
-        pages = _pages(repo, f"repos/{slug}/rules/branches/{quote(branch, safe='')}")
-    except HarnessError as exc:
-        if exc.code != "candidate_github_plan":
-            raise
-        return None
-    checks: set[tuple[str, int]] = set()
-    for page in pages:
-        _require(type(page) is list)
-        for rule in cast(list[Row], page):
-            if rule["type"] == "required_status_checks":
-                rules = rule["parameters"]["required_status_checks"]
-                _require(type(rules) is list)
-                for spec in cast(list[Row], rules):
-                    name = spec["context"]
-                    app = spec.get("integration_id")
-                    _require(
-                        type(name) is str
-                        and bool(name)
-                        and (app is None or type(app) is int)
-                    )
-                    checks.add((name, app or 0))
-    # Two rules can constrain the same context. An unscoped rule accepts
-    # the stricter one, but one job cannot come from two different apps.
-    by_context: dict[str, int] = {}
-    for name, app in sorted(checks):
-        previous = by_context.get(name, 0)
-        _require(previous <= 0 or previous == app)
-        by_context[name] = max(app, previous)
-    return sorted(by_context.items())
 
 
 def _safe(text: str, rules: leak.Ruleset) -> str:
@@ -238,181 +208,189 @@ def _safe(text: str, rules: leak.Ruleset) -> str:
     return text
 
 
-def _failures(archive: zipfile.ZipFile, rules: leak.Ruleset) -> Iterator[Row]:
-    for entry in archive.infolist():
-        if not entry.filename.endswith(".txt"):
-            continue
-        with archive.open(entry) as stream:
-            for raw in stream:
-                text = re.sub(
-                    r"\x1b\[[0-9;]*m", "", raw.decode("utf-8", "replace")
-                ).strip()
-                summary = re.match(
-                    r"^(?:\d{4}-\d\d-\d\dT\S+ +)?(FAILED|ERROR) +(.+)$", text
-                )
-                if summary:
-                    phase, detail = summary.groups()
-                    node, _, reason = detail.partition(" - ")
-                    if "::" in node:
-                        yield {
-                            "id": digest([phase, node, reason]),
-                            "test": _safe(node, rules),
-                            "phase": phase,
-                            "reason": _safe(reason, rules),
-                        }
+def _list(value: object) -> list[Any]:
+    _require(type(value) is list)
+    return cast(list[Any], value)
 
 
-def digest(value: object) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+def _add(checks: Rules, name: str, app: int | None = None) -> None:
+    _require(
+        type(name) is str and bool(name.strip()) and (app is None or type(app) is int)
+    )
+    # A name alone must never lose a GitHub requirement for a particular app.
+    required = max(app or 0, 0)
+    prior = checks.get(name, 0)
+    _require(not (required and prior) or prior == required)
+    checks[name] = prior or required
 
 
-def _logs(repo: Path, endpoint: str, rules: leak.Ruleset) -> tuple[str, list[Row]]:
+def required(
+    repo: Path,
+    slug: str,
+    line: str,
+    base: str,
+    additional: list[str],
+    rules: leak.Ruleset,
+    deadline: float,
+) -> tuple[Rules, bool]:
+    branch = quote(line.removeprefix("refs/remotes/").partition("/")[2], safe="")
+    checks: Rules = {}
+    limited = False
     try:
-        with TemporaryFile() as logs:
-            api(repo, endpoint + "/logs", output=logs)
-            with zipfile.ZipFile(logs) as archive:
-                failures = {f["id"]: f for f in _failures(archive, rules)}
-        return ("available" if failures else "no test names", list(failures.values()))
-    except (
-        OSError,
-        HarnessError,
-        zipfile.BadZipFile,
-        RuntimeError,
-        EOFError,
-        ValueError,
-    ):
-        return "unavailable", []
-
-
-def _jobs(
-    repo: Path, endpoint: str, run: int, attempt: int, tip: str
-) -> dict[str, Row]:
-    jobs: dict[str, Row] = {}
-    ids: set[int] = set()
-    total = None
-    for page in _pages(repo, endpoint + "/jobs"):
-        if total is None:
-            total = page["total_count"]
-        _require(
-            type(total) is int
-            and page["total_count"] == total
-            and type(page["jobs"]) is list
-        )
-        for job in page["jobs"]:
-            name = job["name"]
-            _require(
-                type(name) is str
-                and bool(name)
-                and name not in jobs
-                and type(job["id"]) is int
-                and job["id"] not in ids
+        pages = _list(
+            json.loads(
+                api(
+                    repo,
+                    f"repos/{slug}/rules/branches/{branch}",
+                    deadline=deadline,
+                    pages=True,
+                )
             )
-            _require(
-                job["run_id"] == run
-                and job.get("run_attempt", attempt) == attempt
-                and job["head_sha"] == tip
-            )
-            ids.add(job["id"])
-            jobs[name] = job
-    _require(total == len(ids))
-    return jobs
-
-
-def _read(
-    repo: Path, line: str, tip: str, run: int, attempt: int, rules: leak.Ruleset
-) -> Row:
-    _require(0 < run <= 2**63 - 1 and 0 < attempt <= 2**63 - 1)
-    slug = repository(repo, line)
-    root = f"repos/{slug}"
-    endpoint = f"{root}/actions/runs/{run}/attempts/{attempt}"
-    info = json.loads(api(repo, endpoint))
-    if (
-        info["id"] != run
-        or info["run_attempt"] != attempt
-        or info["head_sha"] != tip
-        or any(
-            info[key]["full_name"].lower() != slug
-            for key in ("repository", "head_repository")
         )
-    ):
+        _require(bool(pages))
+    except HarnessError as exc:
+        if exc.code != "candidate_github_plan":
+            raise
+        pages = []
+        limited = True
+    for page in pages:
+        for rule in _list(page):
+            kind = rule["type"]
+            if kind == "required_status_checks":
+                for spec in _list(rule["parameters"]["required_status_checks"]):
+                    _add(checks, spec["context"], spec.get("integration_id"))
+            elif kind not in ("creation", "update", "deletion", "non_fast_forward"):
+                raise work.LocalRefusal(
+                    "candidate_rule_unsupported",
+                    f"The branch requires {_safe(kind, rules)}. This command cannot confirm that requirement.",
+                )
+    # Classic protection is separate from rulesets. A failure to read it
+    # cannot be treated as an empty list of checks.
+    try:
+        info = json.loads(
+            api(repo, f"repos/{slug}/branches/{branch}", deadline=deadline)
+        )
+        if info["commit"]["sha"] != base:
+            raise work.LocalRefusal(
+                "candidate_base_moved",
+                "The published line moved. Fetch and run harness candidate refresh.",
+            )
+        protection = info["protection"]["required_status_checks"]
+        if "checks" not in protection and "contexts" not in protection:
+            raise ValueError
+        for spec in _list(protection.get("checks", [])):
+            _add(checks, spec["context"], spec.get("app_id"))
+        for name in _list(protection.get("contexts", [])):
+            _add(checks, name)
+    except work.LocalRefusal as exc:
         raise work.LocalRefusal(
-            "candidate_wrong_run",
-            "GitHub did not confirm the requested repository, commit and attempt.",
+            exc.code,
+            "Cannot confirm classic branch protection. " + exc.said,
+            detail=exc.detail,
+        ) from None
+    except ValueError, TypeError, KeyError, HarnessError:
+        raise work.LocalRefusal(
+            "candidate_protection_unknown", "Cannot confirm classic branch protection."
+        ) from None
+    for name in additional:
+        _add(checks, name)
+    if not checks:
+        raise work.LocalRefusal(
+            "candidate_checks_missing",
+            ("This repository's plan has no branch rules. " if limited else "")
+            + 'Nobody says which checks are required. On the published line add [candidate] with required_checks = ["NAME"] to .harness.toml.',
         )
-    started = datetime.fromisoformat(info.get("run_started_at") or info["created_at"])
-    _require(started.tzinfo is not None)
-    jobs = _jobs(repo, endpoint, run, attempt, tip)
-    required_checks = required(repo, slug, line)
-    checks = required_checks or []
-    app = 0
-    if any(ident > 0 for _, ident in checks):
-        suite = json.loads(api(repo, f"{root}/check-suites/{info['check_suite_id']}"))
-        _require(suite["id"] == info["check_suite_id"] and suite["head_sha"] == tip)
-        app = suite["app"]["id"]
-    expected = checks or [(name, 0) for name in sorted(jobs)]
-    results: dict[str, str] = {}
-    for name, ident in expected:
-        job = jobs.get(name)
-        if not job or (ident > 0 and ident != app):
-            outcome = "missing"
-        elif job["status"] != "completed":
-            outcome = "running"
-        else:
-            outcome = job["conclusion"] or "incomplete"
-        results[name] = outcome
-    done = info["status"] == "completed"
-    states = set(results.values())
-    if states.intersection(
-        {"failure", "timed_out", "action_required", "startup_failure"}
-    ):
-        state = "failed"
-    elif not done:
-        state = "running"
-    elif info["conclusion"] in ("cancelled", "timed_out", "stale", None):
-        state = "incomplete"
-    elif (
-        states == {"success"}
-        if checks
-        else "success" in states
-        and states <= {"success", "skipped"}
-        and info["conclusion"] == "success"
-    ):
-        state = "passed"
-    else:
-        state = "incomplete"
-    job_list = [
-        {"name": _safe(name, rules), "result": status}
-        for name, status in results.items()
-    ]
-    log_state, failures = (
-        _logs(repo, endpoint, rules) if state == "failed" else ("not needed", [])
-    )
-    return dict(
-        repository=slug,
-        tip=tip,
-        run=run,
-        attempt=attempt,
-        workflow=info["workflow_id"],
-        started=started.astimezone(UTC).isoformat(timespec="microseconds"),
-        url=f"https://github.com/{slug}/actions/runs/{run}/attempts/{attempt}",
-        jobs=job_list,
-        state=state,
-        terminal=done,
-        logs=log_state,
-        failures=failures,
-        policy=digest(checks),
-        checks=digest(expected),
-        fallback=not checks,
-        plan_limited=required_checks is None,
-    )
+    return checks, limited
 
 
 def read(
-    repo: Path, line: str, tip: str, run: int, attempt: int, rules: leak.Ruleset
+    repo: Path, slug: str, tip: str, checks: Rules, rules: leak.Ruleset, deadline: float
 ) -> Row:
-    try:
-        return _read(repo, line, tip, run, attempt, rules)
-    except ValueError, TypeError, KeyError, AttributeError, IndexError:
-        raise HarnessError("candidate_github_invalid") from None
+    pages = _list(
+        json.loads(
+            api(
+                repo,
+                f"repos/{slug}/commits/{tip}/check-runs?filter=latest",
+                deadline=deadline,
+                pages=True,
+            )
+        )
+    )
+    _require(bool(pages))
+    total = pages[0]["total_count"]
+    seen: set[int] = set()
+    grouped: dict[str, list[Row]] = defaultdict(list)
+    other: list[Row] = []
+    for page in pages:
+        _require(type(total) is int and page["total_count"] == total)
+        for run in _list(page["check_runs"]):
+            ident = run["id"]
+            _require(
+                type(ident) is int
+                and ident > 0
+                and ident not in seen
+                and run["head_sha"] == tip
+            )
+            seen.add(ident)
+            name = run["name"]
+            _require(type(name) is str and bool(name))
+            state = run["conclusion"] if run["status"] == "completed" else "running"
+            if state not in (
+                "success",
+                "skipped",
+                "failure",
+                "cancelled",
+                "running",
+                "timed_out",
+                "neutral",
+                "action_required",
+                "stale",
+                "startup_failure",
+            ):
+                state = "incomplete"
+            row = dict(
+                name=_safe(name, rules),
+                result=state,
+                url=f"https://github.com/{slug}/runs/{ident}",
+            )
+            if name in checks and (
+                not checks[name] or run["app"]["id"] == checks[name]
+            ):
+                grouped[name].append(row)
+            elif state in (
+                "failure",
+                "timed_out",
+                "cancelled",
+                "action_required",
+                "startup_failure",
+            ):
+                other.append(row)
+    _require(len(seen) == total)
+    jobs: list[Row] = []
+    for name in sorted(checks):
+        rows = grouped[name]
+        states = {row["result"] for row in rows}
+        if not rows:
+            outcome = "missing"
+        elif states <= {"success", "skipped"}:
+            outcome = "success" if "success" in states else "skipped"
+        elif states.intersection(
+            {"failure", "timed_out", "action_required", "startup_failure", "cancelled"}
+        ):
+            outcome = "failed"
+        elif "running" in states:
+            outcome = "running"
+        else:
+            outcome = "incomplete"
+        jobs.append(dict(name=_safe(name, rules), result=outcome, runs=rows))
+    outcomes = {job["result"] for job in jobs}
+    state = (
+        "passed"
+        if outcomes == {"success"}
+        else "failed"
+        if "failed" in outcomes
+        else "running"
+        if "running" in outcomes
+        else "incomplete"
+    )
+    return dict(state=state, tip=tip, jobs=jobs, other=other)

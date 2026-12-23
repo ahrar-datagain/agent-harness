@@ -340,6 +340,7 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             "handoff",
             "verify",
             "memory",
+            "candidate",
         }
         if not isinstance(section, dict) and (
             known
@@ -389,6 +390,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import handoff_interval
 
             handoff_interval.validate_handoff(doc["handoff"])
+        if "candidate" in doc:
+            from harness_core import candidate_results
+
+            candidate_results.validate(doc["candidate"])
         if "memory" in doc:
             from harness_core.memory import policy as memory_policy
 

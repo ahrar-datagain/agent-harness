@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sqlite3
 import subprocess
 from collections import Counter
@@ -23,8 +24,8 @@ from harness_core.errors import HarnessError
 def _progress(result: dict[str, Any]) -> str:
     if result["state"] == "passed":
         return "green"
-    if result["state"] == "stale":
-        return "required checks or repository changed · run a new check"
+    if result["state"] == "unconfirmed":
+        return "results not confirmed · " + str(result["message"])
     counts = Counter(job["result"] for job in result["jobs"])
     passed = counts.pop("success", 0)
     return (
@@ -34,43 +35,27 @@ def _progress(result: dict[str, Any]) -> str:
 
 
 def _details(result: dict[str, Any]) -> list[str]:
-    lines = [f"  {result['url']} · request {result['request']}"]
+    lines: list[str] = []
     if result.get("plan_limited"):
-        lines.append("  This repository's plan has no branch rules. Counting all jobs.")
-    elif result["fallback"]:
-        lines.append("  No required checks in the branch rules. Counting all jobs.")
+        lines.append("  This repository's plan has no branch rules.")
     for job in result["jobs"]:
-        if job["result"] != "success":
-            lines.append(f"  {job['name']} · {job['result']}")
-    if result["logs"] not in ("available", "not needed"):
-        lines.append(f"  Failure logs · {result['logs']}")
-    for failure in result["failures"]:
-        item = f"  {failure['id']} · {failure['test']} · {failure['reason']}"
-        if known := failure.get("known"):
-            item += f" · known until {known['until']} · {known['owner']}"
-        lines.append(item)
+        if not job["runs"]:
+            lines.append(f"  {job['name']} · missing")
+        for run in job["runs"]:
+            if run["result"] != "success" or job["result"] == "success":
+                lines.append(f"  {job['name']} · {run['result']} · {run['url']}")
+    for run in result["other"]:
+        lines.append(f"  Not required · {run['name']} · {run['result']} · {run['url']}")
     return lines
 
 
 def _render(result: dict[str, Any]) -> str:
-    if "tips" in result:
-        return "\n".join(
-            [
-                f"{result['label']} request {result['request']}",
-                *(f"  {key} {tip}" for key, tip in result["tips"].items()),
-            ]
-        )
-    if "latest" in result:
-        label = "Recorded" if result["latest"] else "Historical attempt"
-        return "\n".join(
-            [f"{label} {result['tip'][:12]} · {_progress(result)}", *_details(result)]
-        )
-    if "until" in result:
-        return f"Known until {result['until']} · {result['owner']} · still failing"
-    if not result["ok"]:
+    if not result["ok"] and "members" not in result:
         return result["message"]
     checks = result.get("checks", {})
     lines: list[str] = []
+    if "message" in result:
+        lines.append("Results not confirmed · " + result["message"])
     if checks:
         if len(result["release"]) > 1:
             count = sum(row["state"] == "passed" for row in checks["release"].values())
@@ -84,10 +69,14 @@ def _render(result: dict[str, Any]) -> str:
                 job = checks[label].get(key)
                 status = _progress(job) if job else "unchecked"
                 lines.append(f"{label} {tip[:12]} · {key} · {status}")
-        lines.append(f"Generation {result['generation'] or 'empty'}")
+        lines.append(
+            f"GitHub · {result['github_seconds']:.3f}s · generation {result['generation']}"
+        )
     else:
         prefix = ""
-        if result["retained"]:
+        if not result["members"]:
+            lines.append("No units accepted.")
+        if result["retained"] and result["release"]:
             tips = ", ".join(tip[:12] for tip in result["release"].values())
             prefix = f"release {tips} · "
         lines.append(
@@ -172,24 +161,17 @@ def run(argv: Sequence[str]) -> int:
         "withdraw",
         "refresh",
         "check",
-        "record",
-        "known",
     ):
         p = sub.add_parser(action, allow_abbrev=False)
         p.add_argument("--workspace", type=Path)
         p.add_argument("--json", action="store_true")
-        if action in ("record", "known"):
-            p.add_argument("--repo", default="")
-            if action == "record":
-                p.add_argument("request")
-                p.add_argument("--github", type=int)
-                p.add_argument("--attempt", type=int)
-            else:
-                p.add_argument("failure")
-                p.add_argument("--from", dest="request", required=True)
-                p.add_argument("--until", required=True)
-                p.add_argument("--owner", required=True)
-            continue
+        if action in ("status", "check"):
+            p.add_argument(
+                "--timeout",
+                type=float,
+                default=candidate_results.DEFAULT_TIMEOUT,
+                metavar="SECONDS",
+            )
         if action == "check":
             p.add_argument("unit", choices=("testing", "release"))
         elif action not in ("status", "refresh"):
@@ -212,37 +194,25 @@ def run(argv: Sequence[str]) -> int:
     try:
         with workspace_policy.command_scope():
             workspace = opts.workspace or _workspace(config)
-            if opts.action in ("known", "record"):
-                store, _ = candidate.locate(config, workspace)
-                if opts.action == "record":
-                    result = candidate_results.record(
-                        store, opts.request, opts.repo, opts.github, opts.attempt
-                    )
-                else:
-                    result = candidate_results.known(
-                        store,
-                        opts.request,
-                        opts.repo,
-                        opts.failure,
-                        opts.owner,
-                        opts.until,
-                    )
-            else:
-                result = candidate.run(
-                    config,
-                    workspace,
-                    radar.current_actor(),
-                    opts.action,
-                    unit=getattr(opts, "unit", ""),
-                    owner=getattr(opts, "owner", None) or "",
-                    sources=getattr(opts, "source", ()),
-                    reason=getattr(opts, "reason", ""),
-                    again=getattr(opts, "again", False),
-                    rechain=getattr(opts, "rechain_migrations", False),
-                    expected=getattr(opts, "expect", None) or "",
-                )
-                if opts.action == "accept" and not opts.json:
-                    result["accepted"] = opts.unit
+            timeout = getattr(opts, "timeout", candidate_results.DEFAULT_TIMEOUT)
+            if not math.isfinite(timeout) or timeout <= 0:
+                cli.error("--timeout needs a positive number of seconds")
+            result = candidate.run(
+                config,
+                workspace,
+                radar.current_actor(),
+                opts.action,
+                timeout=timeout,
+                unit=getattr(opts, "unit", ""),
+                owner=getattr(opts, "owner", None) or "",
+                sources=getattr(opts, "source", ()),
+                reason=getattr(opts, "reason", ""),
+                again=getattr(opts, "again", False),
+                rechain=getattr(opts, "rechain_migrations", False),
+                expected=getattr(opts, "expect", None) or "",
+            )
+            if opts.action == "accept" and not opts.json:
+                result["accepted"] = opts.unit
     except HarnessError as exc:
         result = {
             "ok": False,
