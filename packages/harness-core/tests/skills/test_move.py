@@ -112,7 +112,7 @@ def shape(*roots: Path) -> dict[str, object]:
 
 
 def aside(world: World, home: skills.Home) -> kept.Kept:
-    return kept.look([world.state, records(world)], [home.skills_dir])
+    return kept.look(records(world), [home.skills_dir], [world.state])
 
 
 def back(step: move.Step, home: skills.Home) -> None:
@@ -271,14 +271,18 @@ def test_a_move_stopped_after_its_exchange_is_settled_by_whoever_comes_next(
             run(world, home, names=ONLY)
     placed = (home.skills_dir / "example").lstat().st_ino
     assert placed != first
+    said = None
     if by == "move":
-        assert run(world, home, names=ONLY).steps == ()
+        (step,) = run(world, home, names=ONLY).steps
+        assert (step.action, step.reason) == ("ended", None)
+        said = step.kept
     else:
         assert repaired(world, home, world.reference).rows[0].action == "recovered"
     # The one exchange was made, and no second one.
     assert (home.skills_dir / "example").lstat().st_ino == placed
     ((entry,), _) = kept.entries(new.private)
     assert (entry.why, entry.place.lstat().st_ino) == ("move", first)
+    assert said in (None, entry.place) and (said is None) is (by == "repair")
     held = new.read({})
     assert held is not None and held.pending is None and aside(world, home).clear
 
@@ -826,7 +830,7 @@ def measured(
         assert Counter(step.action for step in result.steps) == {"moved": count}
 
     def looking() -> None:
-        asked = kept.look([state, release_state], [home.skills_dir])
+        asked = kept.look(release_state, [home.skills_dir], [state])
         assert asked.clear and len(asked.entries) == count
 
     def repairing() -> None:

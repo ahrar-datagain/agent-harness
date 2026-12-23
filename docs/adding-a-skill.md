@@ -351,7 +351,7 @@ uv run harness skills install
 ```
 
 Git updates `main` or reports it's current. Installation links new skills
-and removes links to retired skills. Skills found only in another copy
+and deletes links to retired skills. Skills found only in another copy
 keep their links. On a machine with an installed release the new skill
 arrives with the next release instead, and the output says so.
 
@@ -372,7 +372,7 @@ For `left alone` (exit 3), check the reason. Only `install` adds the error code.
 | What you see | What to do |
 | --- | --- |
 | `left as it is. It comes from another checkout.` | No action needed. Only the other copy has this skill. |
-| `left alone. Cannot read the installation record` followed by a path (`skill_receipt_invalid`) | `Delete that file and run uv run harness skills install again.` Delete only the named `receipt.json`. |
+| `left alone. Cannot read the installation record` followed by a path (`skill_receipt_invalid`) | `If its permissions are not 0600, set them to that and run the same command again. Otherwise delete that file and run uv run harness skills install again.` Delete only the named `receipt.json`. |
 | `left alone. Something else has that name.` (`skill_path_occupied`) | `If this is your own older copy, move it outside the agent's skills folder and run uv run harness skills install again. If it is your own outdated link, delete just that link and run uv run harness skills install again. Otherwise, pick another name.` [Backup steps](#switch-to-the-shared-copy). |
 | `left as it is.` or `not closed yet` with a code that starts `skill_checkout_`, `skill_move_` or `skill_retired`, or `carries no skill bundle` | This machine has an installed release. See [Skills on a machine with an installed release](release-check.md#skills-on-a-machine-with-an-installed-release). |
 | Git says `Repository not found` | Check the URL under **Code**. Git may be using the wrong account. For SSH, `ssh -T -l git github.com` names the account in its greeting. For HTTPS, check the account saved for GitHub in your credential manager. If Git uses GitHub CLI to sign in, run `gh auth status --active --hostname github.com`. |

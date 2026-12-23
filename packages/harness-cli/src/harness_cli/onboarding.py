@@ -65,9 +65,7 @@ class Links:
     scanner: Scanner
     found: bundle.Reference | None = None
     store: bundle.Store | None = None
-    retired: list[tuple[str, authoring.Refusal]] = field(
-        default_factory=list[tuple[str, authoring.Refusal]]
-    )
+    retired: list[str] = field(default_factory=list[str])
     # True where this repair took the write permission from the release's bundle.
     shut: bool = False
 
@@ -89,8 +87,8 @@ class Links:
             names, rows, notes = report.names, report.rows, report.notes
             self.shut = report.found.closed
             self.retired = [
-                (f"{self.homes[home].provider} / {self.scanner.display(name)}", note)
-                for home, name, note in report.retired
+                f"{self.homes[home].provider} / {self.scanner.display(name)}"
+                for home, name in report.retired
             ]
         else:
             if self.root is None:
@@ -152,6 +150,11 @@ def first_problem(
             # The validation finding still holds if the old inventory can't be decoded.
             pass
     return authoring.message(problem, scanner)
+
+
+def _scanner() -> Scanner:
+    """What hides private names, where no checkout was validated with it."""
+    return Scanner(authoring.rules(argparse.Namespace(action="install"), quiet=True)[0])
 
 
 def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] | None:
@@ -1117,6 +1120,9 @@ def inspect(
     # The machine decides where skills come from. A managed one never uses a checkout.
     found, store = bundle.source(config)
     managed = found.state != "unmanaged"
+    scanner = verified[1] if verified is not None else None
+    # Places with a line of their own, which a repair settles.
+    covered: set[Path | None] = set()
     if managed and found.manifest is None:
         refusal = authoring.release_blocked(found)
         result.checks.append(
@@ -1144,13 +1150,7 @@ def inspect(
         )
     else:
         if managed and found.manifest is not None:
-            scanner = (
-                verified[1]
-                if verified is not None
-                else Scanner(
-                    authoring.rules(argparse.Namespace(action="install"), quiet=True)[0]
-                )
-            )
+            scanner = scanner or _scanner()
             result.links = Links(
                 root,
                 found.manifest,
@@ -1194,20 +1194,16 @@ def inspect(
                         message=item.message
                         + " This link points into the checkout. Saved edits are immediately live.",
                     )
+                if item.state != "ok":
+                    covered.add(path.parent.resolve() / path.name)
                 result.checks.append(item)
-            for item in authoring.kept_issues(
-                authoring.kept_now(skill_homes(result.agents, absent=True)),
-                links.scanner.display,
-            ):
-                result.checks.append(
-                    Check("skills", "skills.kept", "you", item.what, item.fix)
-                )
-            for label, note in links.retired:
+            for label in links.retired:
+                note = authoring.RETIRED
                 result.checks.append(
                     Check(
                         "skills",
                         "skills.retired",
-                        "fix" if note.repair else "you",
+                        "you",
                         f"{label}  {note.what}",
                         note.fix,
                     )
@@ -1223,6 +1219,28 @@ def inspect(
                     "Run uv run harness skills install --dry-run to check the folders.",
                 )
             )
+    # Whatever the machine has or lacks: what is kept is somebody's.
+    everywhere = skill_homes(result.agents, absent=True)
+    try:
+        display = (scanner or _scanner()).display
+    except OSError, HarnessError:
+        result.failed = True
+        result.checks.append(
+            Check(
+                "skills",
+                "skills.kept",
+                "unknown",
+                "What is kept was not looked at, because the list of private names cannot be read.",
+                "Run harness skills inventory --kept. It says what is wrong with that list.",
+            )
+        )
+    else:
+        result.checks.extend(
+            Check("skills", "skills.kept", "you", item.what, item.fix)
+            for item in authoring.kept_issues(
+                authoring.kept_now(everywhere), everywhere, display, covered
+            )
+        )
     result.checks.append(t3_check())
     bridge = t3_sync.doctor_check(config)
     if bridge is not None:

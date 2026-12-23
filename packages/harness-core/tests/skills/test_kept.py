@@ -31,7 +31,7 @@ def about(folder: Folder, name: str = "example") -> tuple[list[Entry], list[Path
 def look(folder: Folder) -> kept.Kept:
     """What the listing, restore and doctor ask. Asking changes nothing."""
     before = surface(folder.world.base)
-    found = kept.look([folder.records], [folder.home.skills_dir])
+    found = kept.look(folder.records, [folder.home.skills_dir])
     assert surface(folder.world.base) == before
     return found
 
@@ -372,8 +372,15 @@ def test_only_what_is_there_is_listed_and_an_unfinished_installation_is_told_apa
             folder.install(2)
     # Exchanged, and no run has ended it: whoever puts it back now has it replaced once more.
     ((entry,), _) = about(folder)
-    found = look(folder)
-    assert (found.entries, found.unfinished) == ([], [entry.place]) and found.clear
+    begun = kept.Begun(
+        "example", folder.dest("example").private, entry.path, entry.place, entry.file
+    )
+    for homes in ([folder.home.skills_dir], []):
+        found = kept.look(folder.records, homes)
+        assert (found.entries, found.unfinished) == ([], [begun]) and found.clear
+    # No command ends one in a folder of records that this machine writes by no more.
+    found = kept.look(world.base / "none", [], [folder.records])
+    assert (found.entries, found.unfinished) == ([entry], []) and found.clear
     assert folder.install(2).ok and folder.settled(2)
     found = look(folder)
     assert not found.unfinished
@@ -429,7 +436,30 @@ def test_the_place_itself_is_asked_and_not_only_the_list(
     # Found also where the agent's folder is not one that was asked about.
     entry.file.write_text(entry.file.read_text().replace('"proof"', '"proved"'))
     assert look(folder).unresolved == [entry.place]
-    assert kept.look([folder.records], []).damaged == [entry.file]
+    assert kept.look(folder.records, []).damaged == [entry.file]
+
+
+def test_one_begun_where_nothing_stood_is_named_by_the_homes_that_are_asked_about(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = Folder(world, "link")
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*_: object) -> None:
+        raise Killed
+
+    monkeypatch.setattr(placing, "settle", killed)
+    with pytest.raises(Killed):
+        folder.install(1)
+    live = folder.home.skills_dir / "example"
+    private = folder.dest("example").private
+    assert not about(folder)[0] and live.is_symlink()
+    # Exchanged with nothing, so the place it was made in is empty by now.
+    assert look(folder).unfinished == [kept.Begun("example", private, live, None, None)]
+    (unknown,) = kept.look(folder.records, []).unfinished
+    assert (unknown.skill, unknown.path) == ("example", None)
 
 
 @needs_copy
@@ -443,7 +473,7 @@ def test_a_place_that_cannot_be_read_never_counts_as_empty(world: World) -> None
     for name in ("backups", "kept"):
         (private / name).chmod(0)
         try:
-            found = kept.look([folder.records], [folder.home.skills_dir])
+            found = kept.look(folder.records, [folder.home.skills_dir])
             assert found.unread == [private / name] and not found.clear
         finally:
             (private / name).chmod(0o700)

@@ -641,7 +641,8 @@ def test_a_move_names_the_record_that_it_cannot_read(
     assert (
         "Claude Code / second  left alone. Cannot read the installation record "
         f"~/.local/state/agent-harness/{records}/{new.key}/receipt.json. "
-        "Delete that file and run harness doctor for the next step. [skill_receipt_invalid]"
+        "If its permissions are not 0600, set them to that and run the same command again. "
+        "Otherwise delete that file and run harness doctor for the next step. [skill_receipt_invalid]"
     ) in out
 
 

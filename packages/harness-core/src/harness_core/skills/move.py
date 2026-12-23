@@ -42,7 +42,8 @@ LOCK = "move.lock"
 # How long a run waits for another move or repair before it gives up, having changed nothing.
 LOCK_WAIT_S = 5.0
 
-type Action = Literal["moved", "would_move", "refused", "failed"]
+# ended   an installation that was interrupted there, and nothing else was to be done
+type Action = Literal["moved", "would_move", "ended", "refused", "failed"]
 
 
 @dataclass(frozen=True)
@@ -187,11 +188,11 @@ class _Run:
         old = Destination(path, self.state, path, None, "link")
         new = Destination(path, self.records, path, None, "link")
         with _held(old, new) if self.write else nullcontext():
-            held = new.read({})
+            held, ended = new.read({}), None
             if held is not None and held.pending is not None:
                 if not self.write:
                     return Step(row, "refused", "skill_pending")
-                placing.settle(new, held, self.clock)
+                ended = placing.settle(new, held, self.clock)
                 held = new.read({})
             obj = identify(path)
             record = standing(old.read({}), None, obj)
@@ -199,11 +200,11 @@ class _Run:
                 obj is not None, record, standing(held, None, obj)
             )
             if obj is None or writer == "repair":
-                return None
+                return Step(row, "ended", kept=ended.kept) if ended else None
             taken = writer == "person"
             why = self.refuses(path, obj, writer, record)
             if why is not None:
-                return Step(row, "refused", why)
+                return Step(row, "refused", why, kept=ended.kept if ended else None)
             if not self.write:
                 return Step(row, "would_move", taken=taken)
             mode = self.take if taken and self.take else obj.mode

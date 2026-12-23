@@ -184,15 +184,15 @@ one without where the launcher leads elsewhere.
 | `[you] … It is a copy made from a checkout` that matches or differs from the installed release. | A copy placed from a checkout. | `harness skills move --home PROVIDER=DIR` |
 | `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | The row gives the command: `harness skills move --take --home PROVIDER=DIR --skill NAME`, first with `--dry-run`. |
 | `[fix] … An installation from the release was interrupted here, and its place holds something else now.` | A repair stopped half-way, and somebody replaced what it had placed. | `harness doctor --fix`. It ends the installation, leaves what is there and names the next step. |
-| `[fix] … An installation from the release was interrupted here.` | A repair stopped half-way, and the next release dropped the skill. | `harness doctor --fix`. It ends the installation and leaves what is there. |
+| `[you] … An installation was interrupted. Its place is …` | An installation stopped half-way where no repair comes by itself: the next release dropped the skill, or somebody had named the folder with `--home`. | The command in the row. It ends this one installation and touches no other placement. What is there stays, but the move of a copy from a checkout goes on. |
 | `[you] … An installation was interrupted here, and its record does not fit what is there.` | The record was changed by hand. | Delete the record file that the row names and run `harness doctor`. What was kept stays on the list. |
-| `[you] … The system refused a step here.` | No space, or an agent's skills folder that does not let its owner write. | Check the folders the row names, then `harness doctor --fix`. The other placements were served all the same. |
+| `[you] … The system refused a step here.` | No space, or a folder that does not let its owner write: the agent's, or the harness's own for this placement. | Check the folders the row names, then run the same command again. The other placements were served all the same. Delete nothing. |
 | `[you] … Its folder has no write permission, and the system moves no such folder.` | A folder made read-only, or a copy made by hand from a bundle. The harness changes nobody's permissions. | Give that folder write permission yourself, then run the same command again. |
 | `[you] … This agent's skills folder could not be read, so nothing is written there.` | A failed read, or a link to a volume that is not there. A repair writes only where it has read. | Bring the folder back or make it readable, then `harness doctor --fix`. |
 | `[you] … This volume cannot exchange folders and links safely.` | The agent's skills folder is on a volume that lacks the one step every change here is made of. | Put the whole folder aside, make an empty one on another volume and link to it from the old place. Copy only your own skills into it, then run `harness doctor --fix`. Do not move the folder itself: a record belongs to one place, so everything in it would become nobody's. |
 | `[you] … This run could not prove that the volume tells a new folder from an old one.` | Mostly other programs that made files there at the same moment. Each run asks the volume again. | Run the same command again. Only if it says so every time, do what the row above says. |
 | `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | If agents no longer need it, move it out of the agent's skills folder. A later release that ships it again takes it up again. |
-| `[you] Something is kept in …`, `… is damaged` or `… could not be looked at` | Not about a placement but about what is kept. | [As below](#what-is-kept). |
+| `[you] Something is kept in …`, `… is damaged` or `… could not be looked at` | Not about a placement but about what is kept. They come also where no agent is set up. | [As below](#what-is-kept). |
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
 
 `harness skills install`, `harness onboard` and `harness doctor --fix` do the
@@ -278,8 +278,8 @@ The move leaves these as they are, prints a line for each and exits 3.
 | `It belongs to another user.` (`skill_take_owner`) | A folder or link of neither yours nor root's. | The same, by its owner. |
 | `Its folder has no write permission` (`skill_folder_closed`) | The system moves no such folder, and the harness never changes its permissions. A copy made by hand from a bundle is like that. | Give that folder write permission yourself, then run the move again. |
 | `It equals its record, but a link's record cannot prove it is the same link.` (`skill_move_link`) | A link into a checkout, as the harness made it, or an equal one made since. | Run the move with `--accept-links`. |
-| `An installation from the release was interrupted here.` (`skill_pending`) | Only in a preview. A move that writes ends it first. | `harness doctor --fix`, or the move itself. |
-| `Cannot read the installation record` and the file's path | Whose the placement is cannot be told. | Delete the named file and run `harness doctor`. It names the next step. |
+| `An installation from the release was interrupted here.` (`skill_pending`) | Only in a preview. A move that writes ends it first. | The command in the line. |
+| `Cannot read the installation record` and the file's path | Whose the placement is cannot be told. | If the permissions of the named file are not 0600, set them to that and run the move again. Otherwise delete the file and run `harness doctor`. It names the next step. |
 | `The installed release does not ship this skill.` (`skill_not_shipped`) | A checkout's skill that no installed release carries. | Nothing. It stays until a release ships it. |
 
 One line can say that a step was done and still exit 1: `Something else had come
@@ -290,12 +290,16 @@ place, what came is kept where the line says, and nothing puts it back by itself
 ### What is kept
 
 What stood in an agent's skills folder is never deleted when a release's skill
-takes its place, a folder and a link alike. An agent or an editor can have a
-folder open or write in it up to the last moment. So it is moved whole and stays
-the same folder, and whoever has it open goes on in it. The line of the command
-that moved it says where: `Kept, not deleted: …`. `doctor --fix --json` has that
-sentence in `changes`. A repair says it only for a folder. The links it replaces
-at every release are on the list like everything else.
+takes its place, a folder and a link alike, whoever made it. Whether it is the
+harness's own only decides if anybody is asked first. An agent or an editor can
+have a folder open or write in it up to the last moment. So it is moved whole
+and stays the same folder, and whoever has it open goes on in it. The line of
+the command that moved it says where: `Kept, not deleted: …`. `doctor --fix
+--json` has that sentence in `changes`. A repair says it only for a folder. The
+links it replaces at every release are on the list like everything else.
+
+On a machine without an installed release, the harness still deletes a link into
+a checkout when it replaces or removes it.
 
 The place is `backups` beside the placement's record in the harness state
 folder. If the agent's skills folder is on another volume than the state
@@ -315,9 +319,15 @@ each placement that a new release replaces.
 put: which skill it was and for which agent, since when and why it is kept,
 where it lies and where it stood. What a stopped command had only prepared
 never stood anywhere, and the list says what it was meant for. A link or folder
-that the system cannot tell from an equal one says so, as on every Mac. What an
-interrupted installation still holds is only counted there: run
-`harness doctor --fix` first, or the next repair replaces what you put back.
+that the system cannot tell from an equal one says so, as on every Mac.
+
+A place is named by its folder and its own name, never by what a link there
+leads to. If the folder is not shown, as one outside your home folder, the line
+says that it is the agent's skills folder, or names the file of the list that has
+the whole path.
+
+The links that repairs have replaced and that only name a skill in an earlier
+release are one line with their number. `--json` names each of them.
 
 To put one back, look at both places first and move what stands there now
 aside, to where no agent reads skills. Then move the kept one to where it stood.
@@ -329,8 +339,9 @@ the release again, use the [move](#move-placements-made-from-a-checkout).
 
 | Line | What it is | What to do |
 | --- | --- | --- |
+| `An installation was interrupted. Its place is …` (`skill_pending`) | An installation that stopped half-way, whatever folder it was for. What had stood there can lie in the place the line names. | Run the command in the line first. It ends that installation and says where what had stood there is kept. Put nothing back before that. |
 | `Something is kept in … that nobody had meant to put there` (`skill_kept_unresolved`) | Another program put something under the skill's name in the moment before an exchange, or no entry of the list fits what lies there. A version from before the list kept folders there too. | Look at it and take what you need. The harness neither puts it back nor deletes it. Delete it by hand when nobody needs it, and the line goes. |
-| `An entry in the list of kept objects is damaged` (`skill_kept_invalid`) | One file of the list that cannot be read, or that names another placement or a place where nothing is kept. | Delete that file. What it named stays, and has the line above from then on. |
+| `An entry in the list of kept objects is damaged` (`skill_kept_invalid`) | One file of the list that cannot be read, or that names another placement or a place where nothing is kept. | If its permissions are not 0600, set them to that and look again. Otherwise delete that file. What it named stays, and has the line above from then on. |
 | `What is kept in … could not be looked at` (`skill_kept_unread`) | A folder without permission or of another user. | Correct that and look again. |
 
 You may delete by hand anything in `backups` or in a `.harness-…` folder that no

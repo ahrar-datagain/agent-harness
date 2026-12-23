@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import clock, files, fs
+from harness_core import clock, fs
 from harness_core.errors import HarnessError
 
 from . import install, kept, ownership, swap, tree
@@ -91,14 +91,6 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
     if entry is not None and entry.why == "unexpected":
         raise Unexpected(place)
     return Ended(placed, place if entry else None)
-
-
-def end(dest: Destination, timer: clock.Clock) -> None:
-    """End what was begun in a place that the installed release has no skill for. It puts nothing there."""
-    with files.exclusive_lock(dest.private / "install.lock"):
-        record = dest.read({})
-        if record is not None and record.pending is not None:
-            settle(dest, record, timer)
 
 
 def _withdraw(

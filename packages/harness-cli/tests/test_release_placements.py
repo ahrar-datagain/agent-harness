@@ -757,10 +757,12 @@ def left(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     return line
 
 
-def take(line: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+def take(
+    line: dict[str, Any], capsys: pytest.CaptureFixture[str], option: str = "--take"
+) -> None:
     """Do what the line says as a person would: paste its last command."""
     command = line["next"].rpartition("run ")[2].rstrip(".")
-    assert command.startswith("harness skills move --take ")
+    assert command.startswith(f"harness skills move {option} ")
     argv = [os.path.expandvars(word) for word in shlex.split(command)[1:]]
     assert run(capsys, *argv)[0] == 0
 
@@ -1001,13 +1003,17 @@ def test_an_installation_that_was_stopped_is_ended_also_when_the_next_release_dr
     (key,) = [
         key for key, record in ownership.records(records).items() if record.pending
     ]
-    for _ in range(2):
-        code, rows = doctor(capsys, "doctor", "--fix")
-        assert (code == 3) is still_there
-        dropped = [item for item in rows if item["code"] == "skills.retired"]
-        assert len(dropped) == still_there and live.exists() is still_there
-        record = ownership.records(records).get(key)
-        assert record is None or record.pending is None
+    # No row of a repair is about a skill the release has no more. The line has the command.
+    code, rows = doctor(capsys, "doctor", "--fix")
+    (line,) = [item for item in rows if item["state"] != "ok"]
+    assert (code, line["code"]) == (3, "skills.kept")
+    take(line, capsys, "--home")
+    record = ownership.records(records).get(key)
+    assert record is None or record.pending is None
+    code, rows = doctor(capsys)
+    left_over = [item["code"] for item in rows if item["state"] != "ok"]
+    assert left_over == ["skills.retired"] * still_there
+    assert live.exists() is still_there
     # What the stopped command had prepared is found, as whatever else is kept.
     out = run(capsys, "skills", "inventory", "--kept")[1]
     assert "second  folder, prepared by a command that was interrupted" in out
@@ -1100,13 +1106,14 @@ def test_an_unreadable_release_record_is_named_in_the_folder_it_is_in(
     assert code == 3
     assert (
         f"Claude Code / second  left alone. Cannot read the installation record {where}. "
-        "Delete that file and run harness doctor for the next step. [skill_receipt_invalid]"
+        "If its permissions are not 0600, set them to that and run the same command again. "
+        "Otherwise delete that file and run harness doctor for the next step. [skill_receipt_invalid]"
     ) in out
     _, rows = doctor(capsys)
     broken = row(rows, "Claude Code / second")
     assert broken["state"] == "you" and where in broken["message"]
-    assert (
-        broken["next"] == "Delete that file and run harness doctor for the next step."
+    assert broken["next"].endswith(
+        "delete that file and run harness doctor for the next step."
     )
     # Without its record nothing proves the link is the harness's own, although it
     # leads into the bundle. The other folder's record was never the one meant.

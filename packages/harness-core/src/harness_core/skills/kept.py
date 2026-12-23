@@ -24,7 +24,7 @@ from harness_core.errors import HarnessError
 
 from . import ownership, tree
 from .manifest import DIGEST
-from .ownership import Destination, Identity, identify
+from .ownership import Destination, Identity, Pending, Receipt, identify
 
 SCHEMA = "agent-harness/skill-kept/1"
 # Below a placement's own folder of records: what is kept, and the list of it.
@@ -193,14 +193,29 @@ def fitting(listed: Iterable[Entry], place: Path) -> Entry | None:
     return next((entry for entry in reversed(about) if entry.names(place, found)), None)
 
 
+@dataclass(frozen=True)
+class Begun:
+    """An interrupted installation, by its record. Nothing in its place is anybody's to put back before it is ended."""
+
+    skill: str
+    # The folder of its record, in the folder of all records it is one of.
+    private: Path
+    # Where the skill was to stand. None: no entry says it, and it is in none of the homes that were asked about.
+    path: Path | None
+    # What it has prepared or taken out, as long as that is there.
+    place: Path | None
+    # An entry of the list, which has the path in full.
+    file: Path | None
+
+
 @dataclass
 class Kept:
     """All that is kept, asked of the list and of the places themselves."""
 
     # What an entry names and what is really there.
     entries: list[Entry] = field(default_factory=list[Entry])
-    # Places of an installation that no run has ended yet. Nothing in them is anybody's to put back.
-    unfinished: list[Path] = field(default_factory=list[Path])
+    # Installations that no run has ended yet.
+    unfinished: list[Begun] = field(default_factory=list[Begun])
     # Files of the list that cannot be read as an entry.
     damaged: list[Path] = field(default_factory=list[Path])
     # What lies in a place for kept objects and is named by no entry that fits,
@@ -214,36 +229,70 @@ class Kept:
         return not (self.damaged or self.unresolved or self.unread)
 
 
-def look(states: Collection[Path], homes: Collection[Path]) -> Kept:
-    """Everything kept for the placements recorded in ``states`` and beside the agents' folders ``homes``. Reads only.
+def _begun(
+    private: Path,
+    record: Receipt,
+    plan: Pending,
+    listed: list[Entry],
+    homes: Collection[Path],
+) -> Begun:
+    last = listed[-1] if listed else None
+    wanted = (home / record.skill for home in homes)
+    path = (
+        last.path
+        if last
+        else next((at for at in wanted if ownership.key(at) == private.name), None)
+    )
+    folder = private / AREA
+    if plan.cross and path is not None:
+        folder = path.parent.parent / (BESIDE + private.name)
+    place = folder / plan.stage
+    return Begun(
+        record.skill,
+        private,
+        path,
+        place if os.path.lexists(place) else None,
+        last.file if last else None,
+    )
 
-    What an interrupted installation still holds is told apart: its record
-    names that, and the next repair ends it.
+
+def look(state: Path, homes: Collection[Path], older: Collection[Path] = ()) -> Kept:
+    """Everything kept for the recorded placements and beside the agents' folders ``homes``. Reads only.
+
+    ``state`` holds the records this machine's commands write by. What an
+    interrupted installation in it still holds is told apart, and a command
+    ends it. No command ends one in an ``older`` folder of records, so what
+    that holds is like everything else.
     """
     result = Kept()
     known: dict[Path, list[Entry]] = {}
     # Every folder with kept objects and the key of its placement.
     places: dict[Path, str] = {}
     busy: set[tuple[str, str]] = set()
-    for state in states:
+    for records in (state, *older):
         try:
-            keys = [key for key in _listed(state) if DIGEST.fullmatch(key)]
-            for key, record in ownership.records(state).items():
-                if record.pending:
-                    busy.add((key, record.pending.stage))
+            keys = [key for key in _listed(records) if DIGEST.fullmatch(key)]
+            open_ones = ownership.records(records) if records == state else {}
         except OSError, HarnessError:
-            result.unread.append(state)
+            result.unread.append(records)
             continue
         for key in keys:
-            places[state / key / AREA] = key
+            private = records / key
+            places[private / AREA] = key
+            good: list[Entry] = []
             try:
-                good, damaged = entries(state / key)
+                good, damaged = entries(private)
+                result.damaged += damaged
             except OSError, HarnessError:
-                result.unread.append(state / key / LIST)
-                continue
-            result.damaged += damaged
+                result.unread.append(private / LIST)
             for entry in good:
                 known.setdefault(entry.place, []).append(entry)
+            record = open_ones.get(key)
+            if record is not None and record.pending is not None:
+                busy.add((key, record.pending.stage))
+                result.unfinished.append(
+                    _begun(private, record, record.pending, good, homes)
+                )
     # An agent's folder can be gone by now, and what was beside it still there.
     beside = {place.parent for place in known if place.parent.name.startswith(BESIDE)}
     for parent in {home.parent for home in homes}:
@@ -263,10 +312,7 @@ def look(states: Collection[Path], homes: Collection[Path]) -> Kept:
         try:
             for name in _listed(folder):
                 place = folder / name
-                if name == "quarantine":
-                    continue
-                if (key, name) in busy:
-                    result.unfinished.append(place)
+                if name == "quarantine" or (key, name) in busy:
                     continue
                 entry = fitting(known.get(place, ()), place)
                 if entry is not None:

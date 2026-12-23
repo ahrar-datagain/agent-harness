@@ -162,7 +162,11 @@ class Trial:
         if any(entry.object.ino == first for entry in found.entries):
             return True
         listed = kept.entries(pair(self.world, self.home, "example")[1].private)[0]
-        entries = [kept.fitting(listed, place) for place in found.unfinished]
+        entries = [
+            kept.fitting(listed, begun.place)
+            for begun in found.unfinished
+            if begun.place
+        ]
         return any(entry and entry.object.ino == first for entry in entries)
 
 
