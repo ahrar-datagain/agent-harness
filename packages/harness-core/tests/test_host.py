@@ -51,3 +51,12 @@ def test_an_unknown_part_is_refused_by_every_reader(
             read(config)
         assert error.value.code == "host_settings_invalid"
         assert error.value.detail["reason"] == reason
+
+
+def test_a_folder_in_its_place_is_refused_too(config: paths.HarnessPaths) -> None:
+    """A folder can be opened. Only reading it fails, with an error of another kind."""
+    config.host_toml.mkdir()
+    before = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(HarnessError, match="host_settings_invalid"):
+        host.settings(config)
+    assert len(os.listdir("/proc/self/fd")) == before

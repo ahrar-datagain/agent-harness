@@ -36,11 +36,17 @@ def read(path: Path) -> bytes | None:
         return None
     except OSError:
         raise _invalid("not_a_plain_file") from None
-    with open(fd, "rb") as stream:
+    try:
+        # Asked before it is wrapped: a folder can be opened, and only that fails with it.
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise _invalid("not_a_plain_file")
-        return stream.read()
+        with open(fd, "rb", closefd=False) as stream:
+            return stream.read()
+    except OSError:
+        raise _invalid("not_readable") from None
+    finally:
+        os.close(fd)
 
 
 def _invalid(reason: str, **more: str) -> HarnessError:
