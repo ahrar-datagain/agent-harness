@@ -123,7 +123,8 @@ its full size from its start to the end of its last process. That errs on the
 full side. A run that needs many cores waits at the front of its line until enough
 others are through. A small one behind it does not pass. `--wait` holds for all of
 that together. Everybody in line is told what is in the way, and not only whoever
-is first.
+is first. The first time, a line also says how long it waits at most. An agent
+whose own command may not take that long gives a shorter `--wait`.
 
 **Processors.** A run stays on the processors its caller is kept to, and with
 `only_on_cpus` on those that are in both. Idle cores are counted on the same
@@ -285,8 +286,9 @@ the proof there, before anything runs.
 ### Allow a machine
 
 **`[machines]` in `host.toml` is the switch for everything with `--on`**, also for
-`here`, `any` and `--parts`. Without it nothing goes anywhere. One table for each
-machine, on this machine:
+`here`, `any` and `--parts`. Without it nothing goes anywhere, and neither if it is
+no table or one of its entries is wrong. One table for each machine, on this
+machine:
 
 ```toml
 [machines.big]

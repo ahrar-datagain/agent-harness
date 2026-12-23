@@ -328,13 +328,6 @@ def obstacle(
         return "load_limit"
     if now.disk_wait > limits.disk_wait:
         return "disk_wait_limit"
-    if limits.keep_idle:
-        if minute is None:
-            return "minute_unknown"
-        # The last minute has seen a run of this age only in part.
-        unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
-        if minute - unseen < ask.cores + limits.keep_idle:
-            return "idle_limit"
     span = now.at - before.at
     if not WINDOW_S <= span <= STALE_S:
         return "measuring"
@@ -345,6 +338,14 @@ def obstacle(
         expected += max(0.0, run.size.cores - rate)
     if idle_cores(before, now) - expected < min(ask.cores, now.cpus - NOISE):
         return "cores_in_use"
+    # Last, because it may be unknown, and what is in use right now is known all the same.
+    if limits.keep_idle:
+        if minute is None:
+            return "minute_unknown"
+        # The last minute has seen a run of this age only in part.
+        unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
+        if minute - unseen < ask.cores + limits.keep_idle:
+            return "idle_limit"
     return ""
 
 
@@ -458,8 +459,8 @@ class Room:
         finally:
             os.close(fd)
 
-    def _minute(self, now: Reading) -> float | None:
-        """Cores idle on average over the last minute, from what callers have seen. Only under the gate.
+    def _minute(self, now: Reading, *, keep: bool = True) -> float | None:
+        """Cores idle on average over the last minute, from what callers have seen. Kept only under the gate.
 
         Each look is kept for two minutes, so a line that moves need not measure anew. None until one is a minute old.
         """
@@ -476,7 +477,7 @@ class Room:
         except OSError, ValueError, LookupError, TypeError, AttributeError:
             every = {}
         looks = every.setdefault(mine, [])
-        if not looks or now.at - looks[-1][0] >= 5:
+        if keep and (not looks or now.at - looks[-1][0] >= 5):
             looks.append((now.at, now.idle))
             row = {"boot": boot, "looks": {k: v for k, v in every.items() if v}}
             files.atomic_write(path, json.dumps(row).encode())
@@ -650,11 +651,12 @@ class Room:
             paused = not free
         known = {run.name for run in held}
         first = "paused" if paused else "in_line" if waiting else ""
+        minute = self._minute(now, keep=False)
         blocked = [way_out(unknown(run)) for run in held if run.unknown]
         held = [run for run in held if not run.unknown]
         return {
             "blocked": blocked,
-            "obstacle": first or obstacle(size, self.limits, runs, before, now),
+            "obstacle": first or obstacle(size, self.limits, runs, before, now, minute),
             "ceiling": self.limits.size.shown(),
             "only_on_cpus": self.limits.only_on,
             "against_sessions": against_sessions(USER_SLICE),

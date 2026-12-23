@@ -123,6 +123,18 @@ def test_what_is_typed_is_what_is_asked(monkeypatch: pytest.MonkeyPatch) -> None
         # Nothing can be left of what never began. Of anything else somebody has to have seen the end.
         (Outcome("cancelled", reason="before_the_command"), 130, "it had not begun"),
         (Outcome("cancelled"), 70, "nobody has seen the end"),
+        # A service was made, and it may be there still, though the command has not begun.
+        (
+            Outcome("cancelled", reason="before_the_command", run="x"),
+            70,
+            "nobody has seen the end",
+        ),
+        (Outcome("not_started", reason="x", run="x"), 70, "nobody has seen the end"),
+        (
+            Outcome("finished", 0, reason="before_the_command"),
+            0,
+            "nobody has seen the end",
+        ),
         (over("out_of_memory"), 137, "--memory"),
         (
             over("lost", reason="no_result"),
@@ -155,7 +167,10 @@ def test_every_ending_has_a_code_and_a_line(
         "harness run: waiting: others are before this one",
         "harness run: waiting: the cores for runs are taken",
     ]
-    assert len(lines) == (3 if said else 2) and said in lines[-1]
+    # Once, and at the very beginning. Whoever starts it may not wait that long.
+    assert "it waits up to 60 min (--wait). `harness machines`" in lines[1]
+    more = "nobody has seen the end" in said and code == 70
+    assert len(lines) == 3 + bool(said) + more and said in lines[3 if more else -1]
     row = json.loads(report.read_text())
     if isinstance(done, HarnessError):
         assert row == {"outcome": "refused", "reason": "room_too_large"}

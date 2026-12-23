@@ -224,6 +224,10 @@ def run(argv: Sequence[str]) -> int:
         nonlocal last
         if reason != last and reason in _WHY:
             _say(f"waiting: {_WHY[reason]}")
+            if not last:
+                _say(
+                    f"it waits up to {args.wait / 60:.3g} min (--wait). `harness machines` shows who has room"
+                )
             last = reason
 
     more: dict[str, Any] = {}
@@ -346,7 +350,8 @@ def _because(reason: str) -> str:
 
 
 def _finish(done: Outcome) -> int:
-    unseen = not done.ended and not done.never_began
+    # Where a service was made, something of it may be left, also if the command has not begun.
+    unseen = not done.ended and (bool(done.run) or not done.never_began)
     if unseen:
         _say(
             "nobody has seen the end of all that it started. What still runs keeps its place"

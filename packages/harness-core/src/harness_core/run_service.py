@@ -215,8 +215,8 @@ class Outcome:
     @property
     def never_began(self) -> bool:
         """Whether it says that the command has not begun. On a trip that is the word of the other end."""
-        why = self.reason == "before_the_command"
-        return why or self.outcome in ("not_started", "no_room")
+        early = self.outcome == "cancelled" and self.reason == "before_the_command"
+        return early or self.outcome in ("not_started", "no_room")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

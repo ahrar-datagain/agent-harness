@@ -1276,6 +1276,17 @@ def test_only_an_end_that_can_be_is_made_or_read(how: Any) -> None:
             Outcome.read(row)
 
 
+def test_only_an_end_that_says_so_never_began() -> None:
+    def ends(how: Any, reason: str = "") -> bool:
+        code = 0 if how == "finished" else None
+        return Outcome(how, code, reason).never_began
+
+    never = {how for how in CAN if ends(how)}
+    assert never == {"not_started", "no_room"}
+    early = {how for how in CAN if ends(how, "before_the_command")}
+    assert early == never | {"cancelled"}
+
+
 def test_without_a_manager_nothing_is_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

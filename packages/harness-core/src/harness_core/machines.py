@@ -89,10 +89,10 @@ def for_checkout(
     """
     if "machines" not in host.settings(config):
         raise HarnessError("machines_not_set")
+    row = load(config).get(name)
     if name == HERE:
         uv = shutil.which("uv") or "uv"
         return Machine(("sh", "-c"), sys.executable, uv, str(config.state / "trips"))
-    row = load(config).get(name)
     if row is None:
         raise HarnessError("machine_unknown")
     listed = {

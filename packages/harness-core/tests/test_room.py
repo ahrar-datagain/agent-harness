@@ -540,6 +540,32 @@ def test_both_limits_are_off_unless_set_and_are_passed_on(
     assert (room.ceiling(config).keep_idle, room.ceiling(config).disk_wait) == (1.5, 10)
 
 
+def test_whoever_only_asks_hears_of_the_last_minute_too(
+    config: paths.HarnessPaths,
+) -> None:
+    """`--on any` goes by this answer. "Not known yet" must not hide a machine that is busy at this very moment."""
+    settings(config, given(keep_idle_cores=2))
+    idle, clock = 0.0, [1000.0, 0.0]
+
+    def read(_folder: Path, _runs: object) -> Reading:
+        clock[0] += 1
+        clock[1] += idle
+        return look(*clock)
+
+    place = room.Room(config, services=Stand(), read=read)
+    looks = place.folder / "looks"
+    assert place.view()["obstacle"] == "cores_in_use" and not looks.exists()
+    idle = 8.0
+    assert place.view()["obstacle"] == "minute_unknown" and not looks.exists()
+    # Somebody has begun to wait here, and a minute later only one core was idle on average.
+    place._minute(look(*clock))  # pyright: ignore[reportPrivateUsage]
+    kept = looks.read_text()
+    clock = [clock[0] + 60, clock[1] + 60]
+    assert place.view()["obstacle"] == "idle_limit"
+    clock = [clock[0] + 1, clock[1] + 400]
+    assert place.view()["obstacle"] == "" and looks.read_text() == kept
+
+
 def test_a_limit_that_cannot_be_measured_is_refused(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:

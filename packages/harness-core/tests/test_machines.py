@@ -189,6 +189,13 @@ def test_without_a_table_of_machines_nothing_goes_anywhere(
                 machines.for_checkout(config, name, code)
         with pytest.raises(HarnessError, match="machines_not_set"):
             machines.first_free(config, code, size)
+    # What is no table, or has a wrong entry, is no switch that is on.
+    for text in ('machines = "off"', "machines = false", "[machines.bad]\nssh = 1"):
+        config.host_toml.write_text(text)
+        with pytest.raises(HarnessError, match="machine_settings_invalid"):
+            machines.for_checkout(config, "here", code)
+        with pytest.raises(HarnessError, match="machine_settings_invalid"):
+            machines.first_free(config, code, size)
     config.host_toml.write_text("[machines]\n")
     assert machines.first_free(config, code, size)[0] == "here"
     with pytest.raises(HarnessError, match="machine_unknown"):
