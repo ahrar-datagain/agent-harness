@@ -7846,6 +7846,13 @@ def _not_shown_to_be_in(
             " else gets it.",
         ),
         (
+            "unknown",
+            "bring it here (`git submodule update --init --recursive` in the repository"
+            f" above asks its remote), then close again: `{call.command()}`.",
+            "work_elsewhere: nobody here can tell whether others get {at}, because no"
+            " checkout here has the commit that is named for that submodule.",
+        ),
+        (
             "gone",
             together,
             "source_gone: the item was also worked on in {at}, gone since. Nobody can say"

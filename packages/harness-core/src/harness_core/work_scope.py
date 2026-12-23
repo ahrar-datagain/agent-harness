@@ -37,6 +37,7 @@ type Doubt = Literal[
     "handed in",
     "not named",
     "not pushed",
+    "unknown",
 ]
 
 
@@ -48,7 +49,7 @@ class WorkElsewhere(NamedTuple):
     what it was, or something is not published and can be the item's (local where there is
     no remote to publish it to), or nothing shows that the last hand-in was the same. Or
     it is a submodule's own commit that nobody else gets: the line of the repository above
-    does not name it, or no remote branch has it.
+    does not name it, or no remote branch has it, or nobody here can tell (unknown).
     `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
     them, and `commit` where the work is in none. A folder and the files are not named,
     because this is stored.
@@ -159,6 +160,12 @@ class Part:
         """
         return sorted({*self.files, *self.pointers})
 
+    @property
+    def names(self) -> list[str]:
+        """Every file of the item below its folder, those in its submodules too."""
+        inside = self.pointers.items()
+        return self.files + [f"{at}/{name}" for at, p in inside for name in p.names]
+
 
 def owners(
     ws: Path, files: Sequence[str], commits: Mapping[str, str] | None = None
@@ -179,11 +186,18 @@ def owners(
     }
 
 
-def _held(ws: Path, key: str, repo: Path, commit: str, names: set[str]) -> Part:
+def _held(
+    ws: Path,
+    key: str,
+    repo: Path,
+    commit: str,
+    names: set[str],
+    store: Path | None = None,
+) -> Part:
+    """`store` is another checkout or store of this repository that is asked for it."""
     folders = {str(up) for name in names for up in PurePosixPath(name).parents} - {"."}
-    return _split(
-        ws, key, repo, commit, names, parity.submodules(repo, folders, commit)
-    )
+    named = parity.submodules(store or repo, folders, commit)
+    return _split(ws, key, repo, commit, names, named)
 
 
 def _split(
@@ -246,14 +260,16 @@ class Unshared(NamedTuple):
     """A commit of a submodule that others do not get with the line of the repository above."""
 
     key: str
-    # Its folder below the repository that is landed.
+    # The submodule in the repository that is landed which it is, or in which it is.
     path: str
     commit: str
-    # What the line names for it. Empty where the line has no such submodule. Where it is
-    # this very commit, no remote branch of the submodule is known to have it.
+    why: Literal["not named", "not pushed", "unknown"]
+    # What the repository above names for it. Empty where it has no such submodule there.
     named: str
+    # Where to ask its remote. None where it has to be brought here first.
+    store: Path | None
     # The line of the submodule itself, where that has the commit.
-    own_line: str
+    own_line: str = ""
 
 
 def _unshared(
@@ -263,7 +279,7 @@ def _unshared(
     judged: str,
     line: str,
     given: Mapping[str, str],
-    folders: Sequence[str],
+    folders: Sequence[Path],
 ) -> Iterator[Unshared]:
     """What a submodule is judged by is published where the line of the one above names it, or a later one.
 
@@ -278,55 +294,66 @@ def _unshared(
     if above is None:
         # This folder has no checkout of the repository.
         return
-    top = above.repo
 
-    def has(path: str, head: str, commit: str) -> bool:
-        for folder in folders:
+    def has(stores: Sequence[Path], head: str, commit: str) -> bool | None:
+        for store in stores:
+            asked = ("rev-list", "-1", commit, "^" + head, "--")
             try:
-                if not parity.read(
-                    Path(folder, path), "rev-list", "-1", commit, "^" + head, "--"
-                ):
-                    return True
+                return not parity.read(store, *asked)
             except HarnessError:
-                # One of the two is not in this store.
+                # It lacks one of the two.
                 continue
-        return False
+        return None
 
-    def own_line(part: Part, path: str, commit: str) -> str:
+    def own_line(part: Part, stores: Sequence[Path], commit: str) -> str:
         setting = parity.line_override(parity.policy(ws), part.repo.name)
-        for folder in folders:
+        for store in stores:
             try:
-                refs, _ = parity.ref_inventory(Path(folder, path))
+                refs, _ = parity.ref_inventory(store)
             except HarnessError:
                 continue
             line, _ = parity.resolve_line(refs, {}, "", setting)
-            if line in refs and has(path, refs[line], commit):
+            if line in refs and has(stores, refs[line], commit):
                 return line
         return ""
 
-    def ask(part: Part) -> Iterator[Unshared]:
-        path = part.repo.relative_to(top).as_posix()
+    def ask(top: str, at: str, part: Part, above: Sequence[Path]) -> Iterator[Unshared]:
+        """`at` is its folder in the one above, and `above` where that one can be asked."""
+        stores = [*land.stores(above, at)]
+        first = next(iter(stores), None)
         commit = given.get(part.key, part.commit)
         if commit != part.commit:
             # Somebody named a commit of the submodule itself.
-            published = owners(ws, files, {name: line})[name].parts
-            there = next((p for p in published if p.key == part.key), None)
-            if there is None or not has(path, there.commit, commit):
-                named = there.commit if there else ""
-                yield Unshared(
-                    part.key, path, commit, named, own_line(part, path, commit)
-                )
+            there = owners(ws, files, {name: line})[name].pointers.get(at)
+            named = there.commit if there else ""
+            known = has(stores, named, commit) if there else False
+            if not there or not known:
+                why, own = "unknown", ""
+                if known is not None:
+                    why, own = "not named", own_line(part, stores, commit)
+                yield Unshared(part.key, top, commit, why, named, first, own)
                 return
             part = there
-        if part.commit and land.unpushed(
-            [Path(folder) for folder in folders], {path: part.commit}
-        ):
-            yield Unshared(part.key, path, part.commit, part.commit, "")
-        for inner in part.parts:
-            yield from ask(inner)
+        commit = part.commit
+        pushed = land.pushed(stores, commit)
+        if pushed is None:
+            # Then nobody can say what is in it either.
+            yield Unshared(part.key, top, commit, "unknown", commit, None)
+            return
+        if not pushed:
+            yield Unshared(part.key, top, commit, "not pushed", commit, first)
+        for store in stores:
+            try:
+                held = _held(ws, part.key, part.repo, commit, set(part.names), store)
+            except HarnessError:
+                # It has another state of the submodule.
+                continue
+            for inside, inner in held.pointers.items():
+                yield from ask(top, inside, inner, stores)
+            return
 
-    for part in above.parts:
-        yield from ask(part)
+    for at, part in above.pointers.items():
+        yield from ask(at, at, part, folders)
 
 
 type StartHeads = dict[str, list[str]]
@@ -1032,38 +1059,46 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
     }
 
 
-type Open = Literal["own", "behind", "other"]
+type Open = Literal["own", "behind", "in the way", "other"]
 
 
-def _submodule(checkout: Path, pointer: str, part: Part) -> Open:
-    """What it means that Git calls a submodule modified. It looks the same for all three.
+def _submodule(inside: Path, named: str, part: Part) -> tuple[Open, list[str]]:
+    """What it means that Git calls a submodule modified. It looks the same for all of these.
 
     It is changed for this item. Or nobody changed it, and only the repository above names
-    a later commit by now: a landing and a pull leave its files as they are. Or somebody
-    else has an open file in it.
+    another commit by now: a landing and a pull leave its files as they are. An update
+    brings it there, but not while files are open that it changes (in the way, with these
+    files). Or somebody else has an open file in it.
     """
-    ways = ("diff-files", "--raw", "--no-abbrev", "-z", "--ignore-submodules=dirty")
-    inside = checkout / pointer
     found: Open = "other"
-    if moved := parity.read(checkout, "--literal-pathspecs", *ways, "--", pointer):
-        named = moved.split(maxsplit=3)[2].decode("ascii")
+    stuck: list[str] = []
+    changed: set[str] = set()
+    head = parity.read(inside, "rev-parse", "HEAD").decode("ascii").strip()
+    if head != named:
+        found, ways = "behind", ("--name-only", "--no-renames", "--no-ext-diff", "-z")
         try:
-            more = parity.read(inside, "rev-list", "-1", "HEAD", "^" + named, "--")
+            more = parity.read(inside, "rev-list", "-1", head, "^" + named, "--")
+            files = parity.read(inside, "diff", *ways, head, named, "--")
+            changed = {*os.fsdecode(files).split("\0")}
         except HarnessError:
-            # The commit that is named is not here, so nobody can tell.
-            return "own"
+            # What is named is not here yet. What a remote branch has is nobody's own.
+            has = ("for-each-ref", "--count=1", "--contains", head, "refs/remotes")
+            more, named = not parity.read(inside, *has), ""
         if more:
-            return "own"
-        found = "behind"
+            return "own", []
+    below = part.pointers
+    pointers = parity.submodules(inside, below, named)
     for path, code in parity.dirty_entries(inside):
-        below = part.pointers.get(path)
         state: Open = "own" if _matches(set(part.paths), path) else "other"
-        if below and code == " M":
-            state = _submodule(inside, path, below)
+        if path in pointers and code == " M":
+            state, files = _submodule(inside / path, pointers[path], below[path])
+            stuck += [f"{path}/{name}" for name in files]
+        elif path in changed:
+            stuck.append(path)
         if state == "own":
-            return state
+            return state, []
         found = "behind" if state == "behind" else found
-    return found
+    return ("in the way", stuck) if stuck else (found, [])
 
 
 def _open(
@@ -1077,11 +1112,14 @@ def _open(
     found: dict[tuple[str, Open], list[str]] = {}
     for entry in repo["dirty"]:
         path, folder = entry["path"].removeprefix(prefix), entry["checkout"]
-        part = pointers.get(path)
+        part, stuck = pointers.get(path), list[str]()
         state: Open = "own" if _matches(files, path) else "other"
         if part and entry["code"] == " M":
-            state = _submodule(Path(folder), path, part)
-        found.setdefault((folder, state), []).append(entry["path"])
+            # Each checkout has an index of its own.
+            if named := parity.submodules(Path(folder), [path]).get(path):
+                state, stuck = _submodule(Path(folder, path), named, part)
+        paths = [f"{entry['path']}/{name}" for name in stuck] or [entry["path"]]
+        found.setdefault((folder, state), []).extend(paths)
     return found
 
 
@@ -1346,18 +1384,23 @@ def _member_issues(
         )
 
     if owner and owner.parts:
-        folders = dict.fromkeys(
-            [here, str(root), *(s["checkout"] for s in sources[:1])]
-        )
-        ws = Path(snap["workspace"])
-        for sub in _unshared(ws, name, files, judged, target, given, [*folders]):
-            why = "not pushed" if sub.named == sub.commit else "not named"
-            if why == "not pushed":
-                fetch = shlex.join(["git", "-C", str(Path(here, sub.path)), "fetch"])
+        ws, first = Path(snap["workspace"]), [s["checkout"] for s in sources[:1]]
+        folders = [*dict.fromkeys(map(Path, [here, root, *first]))]
+        for sub in _unshared(ws, name, files, judged, target, given, folders):
+            how = ("submodule", "update", "--init", "--recursive", "--", sub.path)
+            ways = [*how] if sub.store is None else ["fetch"]
+            asks = shlex.join(["git", "-C", str(sub.store or here), *ways])
+            if sub.why == "not pushed":
                 how = (
                     " No remote branch of it that is known here has that commit, so nobody"
                     f" else can check {name} out. Have the lead push it. Where somebody"
-                    f" pushed it from another folder, `{fetch}` makes that known here."
+                    f" pushed it from another folder, `{asks}` makes that known here."
+                )
+            elif sub.why == "unknown":
+                how = (
+                    f" No checkout here has the commit that is named for it, {sub.named},"
+                    f" so nobody here can tell whether others get this. `{asks}` asks its"
+                    " remote."
                 )
             else:
                 how = f" {label} has no such submodule."
@@ -1376,7 +1419,7 @@ def _member_issues(
                 )
             said = f"{about} The submodule {sub.key!r} counts by {sub.commit}.{how}"
             report("parity_work_elsewhere", said, warn=True, paths=[sub.key])
-            elsewhere.append(WorkElsewhere(sub.key, why, sub.commit, sub.own_line))
+            elsewhere.append(WorkElsewhere(sub.key, sub.why, sub.commit, sub.own_line))
 
     if named and (why := not_as_handed_in()):
         tell(why, "handed in", "", next((s["branch"] for s in sources), ""))
@@ -1385,13 +1428,25 @@ def _member_issues(
 
         inside = root.relative_to(workspace)
         moved = [Path(path).relative_to(inside).as_posix() for path in behind]
+        update = land.submodule_update(Path(here), moved)
+        asks = " What is named is not here yet, so this asks the remote for it."
         report(
             "parity_item_dirty",
-            f"{about} The submodule {landed_sources.named(moved)} in {here!r} stands at"
-            " an older commit than the one named there. Nobody changed it: a landing and"
-            " a pull leave its files as they are.",
-            land.submodule_update(Path(here), moved),
+            f"{about} The submodule {landed_sources.named(moved)} in {here!r} does not"
+            " stand at the commit that is named there. Nobody changed it: a landing and a"
+            f" pull leave its files as they are.{'' if '--no-fetch' in update else asks}",
+            update,
             paths=behind,
+        )
+    if not chosen and (stuck := opened.get((here, "in the way"))):
+        report(
+            "parity_item_dirty",
+            f"{about} A submodule in {here!r} does not stand at the commit that is named"
+            f" there. An update cannot bring it there: {landed_sources.named(stuck)} is"
+            " open, and the update would change it. Leave that to whoever has it open, and"
+            " close by the commit.",
+            close_at(judged),
+            paths=stuck,
         )
     for folder, branch in {
         p.checkout: p.branch for p in places if p.checked_out

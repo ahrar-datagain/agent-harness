@@ -1016,6 +1016,106 @@ def test_a_submodule_in_a_submodule_that_nobody_pushed_is_named_too(
         assert all(f"comp/inner at commit {new[:12]}" in why for why in named)
 
 
+def run(said: str) -> None:
+    """Do what the last command in a sentence says. Here the remote is a folder."""
+    allowed = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
+    way = shlex.split(said.split("`")[-2])
+    subprocess.run(way, env=allowed, check=True, capture_output=True, timeout=20)
+
+
+@pytest.mark.parametrize("deeper", [False, True], ids=["comp", "comp/inner"])
+def test_a_submodule_that_is_checked_out_nowhere_is_asked_whether_it_is_pushed(
+    cfg: paths.HarnessPaths, root: Path, deeper: bool
+) -> None:
+    """M-37: Git keeps its store. Where no store can answer, nothing is certified, and it says so."""
+    kept, source = root / ".git/modules/comp", root.parent / "source"
+    if deeper:
+        comp, inner = nested(root)
+        git(root, "remote", "add", "origin", str(root.parent / "never"))
+        git(root, "update-ref", LINE, "HEAD")
+        item = work.start_work(
+            cfg, root, ACTOR, title="Deep", offline=True, raw_files=["comp/inner/a.py"]
+        )
+        wid, new = item["item"]["id"], commit(inner, "a.py", "A = 2")
+        git(comp, "commit", "-qm", "next", "inner")
+        git(source, "fetch", "-q", str(comp), "HEAD:refs/heads/next")
+        git(comp, "fetch", "-q")
+        git(root, "commit", "-qm", "next", "comp")
+        git(root, "update-ref", LINE, "HEAD")
+        kept, source = kept / "modules/inner", root.parent / "inner"
+    else:
+        wid, new = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+        git(root, "worktree", "remove", "--force", str(root.parent / "task"))
+    git(root, "submodule", "deinit", "-q", "-f", "--", "comp")
+
+    def said() -> str:
+        closed = work.done_work(cfg, root, ACTOR, work_id=wid)
+        assert closed["ok"], closed["reasons"]
+        lacks = closed["decision"]["certification"]["reasons"]
+        about = [why for why in lacks if why.startswith("work_elsewhere")]
+        warned = closed["decision"]["parity"]["warnings"]
+        told = [w["message"] for w in warned if "elsewhere" in w["code"]]
+        assert len(about) == len(told) < 2, (about, told)
+        return "".join(told)
+
+    if deeper:
+        # Git does not read this one while its folder is gone. The update brings it back.
+        assert "nobody here can tell" in (unknown := said())
+        run(unknown)
+    nobody = said()
+    assert f"counts by {new}. No remote branch" in nobody
+    git(source, "fetch", "-q", str(kept), f"{new}:refs/heads/next")
+    run(nobody)
+    assert not said()
+    git(root, "submodule", "deinit", "-q", "-f", "--", "comp")
+    shutil.rmtree(root / ".git/modules/comp")
+    unknown = said()
+    assert (
+        "The submodule 'comp' counts" in unknown and "nobody here can tell" in unknown
+    )
+    run(unknown)
+    assert not said() and (root / "comp/a.py").exists()
+
+
+def test_a_close_says_that_the_commit_of_a_submodule_is_not_here_and_how_it_comes(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """M-38: after a pull of the root alone its store of the submodule lacks what is named."""
+    comp = below(root, "new submodule")
+    git(root, "remote", "add", "origin", str(root.parent / "never"))
+    git(root, "update-ref", LINE, "HEAD")
+    wid = work.start_work(
+        cfg, root, ACTOR, title="Sub", offline=True, raw_files=["comp/a.py"]
+    )["item"]["id"]
+    old = git(comp, "rev-parse", "HEAD")
+    new = commit(root.parent / "source", "a.py", "A = 9")
+    git(root, "update-index", "--cacheinfo", f"160000,{new},comp")
+    git(root, "commit", "-qm", "pulled")
+    git(root, "update-ref", LINE, "HEAD")
+
+    def refused() -> tuple[str, str]:
+        closed = work.done_work(cfg, root, ACTOR, work_id=wid)
+        assert not closed["ok"]
+        [why] = closed["reasons"]
+        warned = closed["decision"]["parity"]["warnings"]
+        return why, " ".join(w["message"] for w in warned)
+
+    # What nobody pushed is somebody's work, whatever is named.
+    commit(comp, "b.py", "B = 1")
+    assert "another writer" in refused()[0]
+    git(comp, "checkout", "-q", old)
+    why, beside = refused()
+    assert "another writer" not in why and "What is named is not here yet" in why
+    assert new in beside and "nobody here can tell" in beside
+    assert "only root is behind" not in beside
+    run(why)
+    assert git(comp, "rev-parse", "HEAD") == new
+    closed = work.done_work(cfg, root, ACTOR, work_id=wid)
+    assert closed["ok"], closed["reasons"]
+    lacks = closed["decision"]["certification"]["reasons"]
+    assert not [why for why in lacks if why.startswith("work_elsewhere")], lacks
+
+
 def test_an_older_submodule_in_the_root_is_not_closed_for_the_work_that_was_landed(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:
@@ -1121,6 +1221,7 @@ def test_a_close_says_that_a_submodule_only_stands_behind_and_how_it_catches_up(
     wid = item["item"]["id"]
     task = task_with_submodules(root)
     commit(task / changed, "a.py", "A = 2")
+    commit(task / changed, "b.py", "B = 1")
     if deeper:
         git(task / "comp", "commit", "-qm", "next", "inner")
     git(task, "commit", "-qm", "next", "comp")
@@ -1141,8 +1242,8 @@ def test_a_close_says_that_a_submodule_only_stands_behind_and_how_it_catches_up(
         return said
 
     said = refused()
-    assert "The submodule 'comp' in" in said and "stands at an older commit" in said
-    assert "another writer" not in said
+    assert "The submodule 'comp' in" in said and "Nobody changed it" in said
+    assert "another writer" not in said and "--no-fetch" in said
     # With an edit of the item's file in it, it is somebody's work again.
     (root / file).write_text("A = 3\n")
     assert "Uncommitted edits in" in refused()
@@ -1150,6 +1251,14 @@ def test_a_close_says_that_a_submodule_only_stands_behind_and_how_it_catches_up(
     # Whoever names the commit is not told of work that nobody did.
     named = work.close_subject(cfg, root, item["item"], {"root": head})
     assert not named.work_elsewhere and not named.stops
+    # No update works while somebody has a file open that it changes. The commit does.
+    (root / changed / "b.py").write_text("B = 'open'\n")
+    stuck = refused()
+    assert f"'{changed}/b.py' is open" in stuck and "submodule update" not in stuck
+    assert f"--sha {head}" in stuck
+    named = work.close_subject(cfg, root, item["item"], {"root": head})
+    assert not named.work_elsewhere and not named.stops
+    (root / changed / "b.py").unlink()
     assert said == refused()
     way = shlex.split(said.split("`")[1])
     subprocess.run(way, check=True, capture_output=True, timeout=20)

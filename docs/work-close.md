@@ -116,6 +116,9 @@ Where one of the two is missing, the close goes through, names the commit and ce
 that was only pushed to a branch of the submodule is not landed: the repository above goes on naming another
 one. The close says whether the submodule's own line has it, because then only the repository above is
 behind. No remote is asked. A push from another folder is known here after a `git fetch` in the submodule.
+Git keeps the store of a submodule that is not checked out any more, and that one is asked too. If no
+store here has the commit, the close says that nobody here can tell, prints the `git submodule update`
+that asks the remote, and certifies nothing.
 
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item

@@ -26,7 +26,14 @@ import stat
 import subprocess
 import tarfile
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1549,31 +1556,48 @@ def _lacking(
     return found
 
 
-def unpushed(folders: Sequence[Path], links: Mapping[str, str]) -> dict[str, str]:
-    """The commits of submodules that no remote branch holds, as far as is known here.
+def stores(folders: Sequence[Path], path: str) -> Iterator[Path]:
+    """Where Git can be asked about this submodule: each checkout has a store of its own for it.
 
-    It asks no remote. A push from one checkout is not known in the others, so any of
-    these folders can answer. An unknown is no reason to say anything.
+    Git keeps the store of one that is not checked out any more. Inside such a store it
+    keeps those of the submodules in it, and does not read them while their folder is gone.
     """
-    asked = ["for-each-ref", "--count=1", "--format=%(refname)"]
-    found: dict[str, str] = {}
-    for path, commit in links.items():
-        for at in (folder / path for folder in folders):
-            if not os.path.lexists(at / ".git"):
-                continue
-            try:
-                holds = _run_git(at, [*asked, "--contains", commit, "refs/remotes"])
-                if holds.returncode:
-                    # This one does not have the commit.
-                    continue
-                if holds.stdout:
-                    found.pop(path, None)
-                    break
-                if _run_git(at, [*asked, "refs/remotes"]).stdout:
-                    found[path] = commit
-            except OSError, subprocess.SubprocessError:
-                continue
-    return found
+    names = ("config", "-z", "--blob", ":.gitmodules", "--get-regexp", r"\.path$")
+    where = ("rev-parse", "--path-format=absolute", "--git-path")
+    for folder in folders:
+        if os.path.lexists(folder / path / ".git"):
+            yield folder / path
+            continue
+        try:
+            listed = os.fsdecode(parity.read(folder, *names)).split("\0")
+            asked = (entry.partition("\n") for entry in listed)
+            if name := next((name for name, _, at in asked if at == path), ""):
+                name = name.removeprefix("submodule.").removesuffix(".path")
+                kept = os.fsdecode(parity.read(folder, *where, f"modules/{name}"))
+                if (store := Path(kept.rstrip("\n"))).is_dir():
+                    yield store
+        except HarnessError:
+            continue
+
+
+def pushed(stores: Iterable[Path], commit: str) -> bool | None:
+    """Whether a remote branch has this commit of a submodule, as far as is known here.
+
+    It asks no remote. A push from one checkout is not known in the others, so any store
+    can answer. None where the commit is in none of them.
+    """
+    asked = ("for-each-ref", "--count=1", "--format=%(refname)")
+    known: bool | None = None
+    for store in stores:
+        try:
+            if parity.read(store, *asked, "--contains", commit, "refs/remotes"):
+                return True
+            # Without any remote branch there is nobody to push it for.
+            alone = not parity.read(store, *asked, "refs/remotes")
+        except HarnessError:
+            continue
+        known = alone and known is not False
+    return known
 
 
 def _bring(lacking: Lacking) -> str:
@@ -2950,11 +2974,12 @@ def land_branch(
             f" After the landing, {update} asks its remote for it."
         )
     folders = [*filter(None, [cleanup_wt or source_wt]), repo]
-    for path, oid in unpushed(folders, comes.links).items():
-        warnings.append(
-            f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
-            " known here. Push it before the root, or nobody else can check the root out."
-        )
+    for path, oid in comes.links.items():
+        if pushed(stores(folders, path), oid) is False:
+            warnings.append(
+                f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
+                " known here. Push it before the root, or nobody else can check the root out."
+            )
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
     if unowned:
