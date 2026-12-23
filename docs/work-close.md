@@ -97,6 +97,9 @@ refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
 | `harness ui walkthrough --work <ID> --env <name> --flow <flow.json>` | Walks the environment at the addresses the settings give for it |
 | `harness work done`, `harness work land --sha <commit>` | Refused without such a walkthrough (`deployment_unproven`). With one the item closes, and the evaluation of that walkthrough certifies it |
 
+The walkthrough has to be one of the environment the settings require, by its name, whether or not
+`--env` is given at the close: two environments can have the same address.
+
 The commit that runs has to be the one being closed. Where others landed before the deployment, close
 the item at the deployed commit: verify it there first (`harness work verify <ID>`), since a run
 counts for the tree it ran on. A repository set to `[]` is never asked for, and one the settings do

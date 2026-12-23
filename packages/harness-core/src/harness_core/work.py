@@ -7518,6 +7518,9 @@ def evaluate_completion_decision(
             f" deployed in {stages[0]}, and this command names {named}. Name"
             f" {stages[0]} (`--env {stages[0]}`) or leave the option out."
         )
+    if must and len(stages) == 1 and not named:
+        # The one the settings require, by its name: another one can have its address.
+        expected_environment = stages[0]
     # A repository that is never deployed is not missed beside one that is. Where there
     # is no other, a walkthrough of it is worth what it shows, as without that setting.
     spared = never if set(subject.trees) - never else set[str]()
@@ -7917,8 +7920,9 @@ def evaluate_completion_decision(
             dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
         )
         said = cast(list[str], wt_gate.get("reasons", []))
+        elsewhere = ("deployment_", "Walkthrough environment mismatch")
         if must and (
-            evaluator_receipt is None or any(r.startswith("deployment_") for r in said)
+            evaluator_receipt is None or any(r.startswith(elsewhere) for r in said)
         ):
             reasons.append(
                 f"deployment_unproven: {', '.join(must)}: a"

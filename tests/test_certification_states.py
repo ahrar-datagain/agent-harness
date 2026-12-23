@@ -644,14 +644,18 @@ def _walked(
     now: int,
     given: list[str] = TARGET,
     by: radar.Actor = WRITER,
+    environment: str = "",
     **reported: Any,
 ) -> dict[str, Any]:
     """A passing walkthrough of the item against the deployment of this commit.
 
     It is recorded for the files `given`. `reported` is what else that deployment says
-    of itself.
+    of itself. It ran in `stage` where the settings have one, unless another is named.
     """
     shot = _picture(group)
+    settings = group / ".harness.toml"
+    told = settings.read_text() if settings.is_file() else ""
+    staged = "[land.environments.stage]" in told
     started = receipts.save_walkthrough_receipt(
         cfg,
         group,
@@ -661,7 +665,7 @@ def _walked(
         routes=["/"],
         work_id=wid,
         contract_gen=1 if wid else 0,
-        environment="test",
+        environment=environment or ("stage" if staged else "test"),
         deployed_frontend_sha=commit,
         now=now,
         **reported,
@@ -1062,6 +1066,31 @@ def test_a_landed_item_is_held_to_the_line_it_went_to_whatever_the_root_checks_o
     # Settings that require nothing any more hold nobody to what was kept.
     _settings(group)
     types(0, *close)
+
+
+def test_a_walkthrough_of_another_environment_shows_no_required_deployment(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    """Two environments can have one address. Which of them was walked is said by its name."""
+    test = f'[land.environments.test]\nbase_url = "{APP}"\n'
+    _deployed_in_stage(group, more=test)
+    commit = _head(group)
+    wid = _open_item(cfg, group, "Walked", WALKED)
+    _evaluated(
+        cfg, group, _attached(cfg, group, wid, commit, 1000, environment="test"), 1001
+    )
+    # Nobody has to name the environment for that: the settings require it.
+    for named in ("", "stage"):
+        refused = _decide(cfg, group, wid, 1002, expected_environment=named)
+        assert not refused["ok"]
+        assert "got 'test', expected 'stage'" in "\n".join(refused["reasons"])
+        (line,) = [r for r in refused["reasons"] if r.startswith("deployment_unproven")]
+        assert f"`harness ui walkthrough --work {wid} --env stage --flow" in line
+    _evaluated(cfg, group, _attached(cfg, group, wid, commit, 1003), 1004)
+    shown = _decide(cfg, group, wid, 1005)
+    assert _state(shown) == "certified"
+    basis = shown["certification"]["basis"]["deployment"]
+    assert basis["shown"] and basis["environment"] == "stage"
 
 
 def test_an_item_waits_for_its_deployment_and_closes_once_that_is_shown(
@@ -2932,7 +2961,7 @@ def test_an_item_the_installed_build_made_is_judged_by_what_its_store_says(
 
 
 def _walked_item(
-    cfg: paths.HarnessPaths, group: Path, now: int
+    cfg: paths.HarnessPaths, group: Path, now: int, **reported: Any
 ) -> tuple[str, str, dict[str, Any]]:
     """An item whose one criterion is a walkthrough, walked against this commit's deployment."""
     _settings(group, f'[ui]\nbase_url = "{APP}"\n')
@@ -2941,7 +2970,7 @@ def _walked_item(
         cfg, group, WRITER, title="Walked", offline=True, raw_files=TARGET, now=now
     )["item"]["id"]
     work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=now)
-    return wid, commit, _attached(cfg, group, wid, commit, now + 1)
+    return wid, commit, _attached(cfg, group, wid, commit, now + 1, **reported)
 
 
 def _attached(
@@ -2963,7 +2992,7 @@ def _attached(
         evidence_ref=walked["walkthrough_id"],
         candidate_sha=walked["tree_sha"],
         deployed_frontend_sha=commit,
-        environment="test",
+        environment=walked["environment"],
         ok=True,
         now=now,
     )
@@ -3270,7 +3299,8 @@ def test_a_staged_change_that_the_file_no_longer_shows_is_still_uncommitted(
         cfg, group, WRITER, title="Staged", offline=True, raw_files=TARGET, now=1000
     )["item"]["id"]
     work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
-    _evaluated(cfg, group, _attached(cfg, group, wid, _head(group), 1001), 1002)
+    walked = _attached(cfg, group, wid, _head(group), 1001, environment="stage")
+    _evaluated(cfg, group, walked, 1002)
     assert _state(_decide(cfg, group, wid, 1002, require_walkthrough=True)) == (
         "certified"
     )
@@ -3492,7 +3522,7 @@ def test_a_landing_for_an_item_shows_a_review_by_its_own_producers_for_what_it_i
 def test_the_commit_that_names_the_tree_binds_only_a_deployment_the_settings_require(
     cfg: paths.HarnessPaths, group: Path, commit: str
 ) -> None:
-    wid, deployed, _ = _walked_item(cfg, group, 1000)
+    wid, deployed, _ = _walked_item(cfg, group, 1000, environment="stage")
     named = {"api": deployed if commit == "HEAD" else commit}
     tree = receipts.git_tree_sha_for_commit(group / "api")
     judged = _landed(group, named["api"])
@@ -7576,6 +7606,7 @@ def test_what_a_caller_names_is_compared_and_the_address_decides_only_the_grade(
         1001,
         deployed_backend_sha=commit,
         deployment_id="build-42",
+        environment="stage",
     )
     _evaluated(cfg, group, walked, 1002)
     recorded = "build-42" if option == "expected_deployment_id" else commit
