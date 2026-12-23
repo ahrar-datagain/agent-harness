@@ -298,7 +298,8 @@ def test_a_version_that_is_called_like_its_line(host: Host, capsys: Capture) -> 
     assert host.act("use", "sky-astra") == ["use"] and host.model() == "sky-astra"
     host.lists(A, "sky-astra")
     host.act("release", "sky-astra")
-    host.look(line_versions.row(LINE, "back", A, "sky-astra", "owner", "no"))
+    left = {"failed": list[str]()}
+    host.look(line_versions.row(LINE, "back", A, "sky-astra", "owner", "no", left))
     host.lists("sky-astra")
     assert host.model() == "line_versions_sent_back"
     # No kind of asking takes the name for permission to use that very version.
@@ -818,6 +819,7 @@ SAID = {
     "use": ("hours", "finished_count", "clean_count", "returned_count"),
     "ready": ("hours", "finished_count", "clean_count", "returned_count"),
     "back": ("served", "rule"),
+    "left": ("failed",),
     "noted": ("noted",),
 }
 
@@ -831,26 +833,29 @@ def test_a_step_without_what_is_said_of_it_is_damage(
     if step == "noted":
         (used,) = tried.rule("use", B, A)
         version_news.note(version_trials.view(tried.catalog()), [used["id"]])
+    elif step == "left":
+        tried.act("back", B, "owner")
     else:
         tried.rule(step, *((A, B) if step == "back" else (B, A)))
+    at = steps()[-1]["n"]
     tried.rule("seen", C, A)
     assert line_versions.load().broken == ""
     for name in SAID[step]:
         with closing(sqlite3.connect(line_versions.store())) as db:
-            where = "WHERE kind=?"
-            (kept,) = db.execute(f"SELECT step FROM steps {where}", (step,)).fetchone()
+            where = "WHERE n=?"
+            (kept,) = db.execute(f"SELECT step FROM steps {where}", (at,)).fetchone()
             row = json.loads(kept)
             wrong: list[Row] = [{name: None}, {name: {}}, {}]
             for facts in wrong:
                 rest = {k: v for k, v in row["facts"].items() if k != name}
                 row["facts"] = rest | facts
-                db.execute(f"UPDATE steps SET step=? {where}", (json.dumps(row), step))
+                db.execute(f"UPDATE steps SET step=? {where}", (json.dumps(row), at))
                 db.commit()
                 assert (
                     line_versions.load().broken
                     == "is damaged (a step has another form)"
                 )
-            db.execute(f"UPDATE steps SET step=? {where}", (kept, step))
+            db.execute(f"UPDATE steps SET step=? {where}", (kept, at))
             db.commit()
 
 

@@ -59,11 +59,6 @@ class Evidence:
     worked: str | None = None
 
     @property
-    def sound(self) -> bool:
-        """The rule may go back to it: it is known to work, and nothing speaks against it."""
-        return bool(self.worked and not self.bad)
-
-    @property
     def bad(self) -> str | None:
         """Why it plainly does not work here."""
         if self.silent:

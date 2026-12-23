@@ -209,8 +209,9 @@ too old to be kept takes nothing back.
 
 **What plainly does not work here is sent back**, on trial or left behind long ago, whether
 T3 lists it at that moment or not, also in the same look in which another one passes. So it
-never stands in for anybody. A person's `back` does not land on one either, even if no look
-has sent it back yet. The version
+never stands in for anybody. A person's `back` does not land on one either, also while
+nothing is judged. What it passed over is sent back in the same step, and the command says
+so. The version
 that everybody gets is left only for the newest older one that T3 lists, that has worked
 here and that nothing speaks against. If there is none, it stays. So does everything that a
 person chose and has not given back. Then `roster versions`, doctor and every session

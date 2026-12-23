@@ -1,9 +1,11 @@
 """Which steps the rule may take: never against a person, and only back to what works here."""
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
+import harness_cli
 from harness_core import selection, version_news, version_trials
 
 from .test_line_versions import A, B, C, Host, cli, in_use, state, steps
@@ -201,6 +203,15 @@ def test_a_line_does_not_begin_with_one_that_failed(host: Host, bare: Ledger) ->
     assert host.model() == B and state().sent_back == {C: "rule"}
 
 
+def test_a_line_begins_rather_with_an_old_one_than_with_one_that_failed(
+    host: Host, bare: Ledger
+) -> None:
+    """T3 calls A old and still lists it. Nobody has tried it here, and C has failed."""
+    breaks(bare, C, -3, -2)
+    look(host, 1, {"slug": A, "isLegacy": True}, C)
+    assert in_use()[0] == host.model() == A and state().sent_back == {C: "rule"}
+
+
 def test_a_line_begins_with_the_newest_one_if_all_of_them_failed(
     host: Host, bare: Ledger
 ) -> None:
@@ -212,24 +223,76 @@ def test_a_line_begins_with_the_newest_one_if_all_of_them_failed(
     assert state().sent_back == {B: "rule"}
 
 
-def test_a_person_does_not_land_on_one_that_failed(host: Host, ledger: Ledger) -> None:
-    """B worked, and it has failed since the last look. Then a person leaves C."""
-    ledger.add(A, hours=-1)
-    ledger.add(B, hours=-1)
-    ledger.add(C, hours=1, clean=True)
-    host.lists(A, B)
+@pytest.mark.parametrize("while_", ["judged", "no list", "old list", "old sync"])
+def test_a_person_does_not_land_on_one_that_failed(
+    host: Host, ledger: Ledger, while_: str
+) -> None:
+    """B worked, and it has failed since the last look. Then a person leaves C, also while
+    the rule itself decides nothing."""
+    for model in (A, B):
+        ledger.add(model, hours=-1)
     advance(host, 0.5, A, B)
     act(host, "use", B)
     advance(host, 2, A, B, C)
     act(host, "use", C)
     breaks(ledger, B, 3, 4)
     at(host, 5, A, B, C)
+    if while_ == "no list":
+        (host.root / "caches/north.json").write_text("{")
+    elif while_ != "judged":
+        host.now += timedelta(days=3)
+        synced(host) if while_ == "old list" else host.lists(A, B, C)
+    look_now = version_trials.view(host.catalog())
+    assert bool(look_now.due) == (while_ == "judged")
     assert state().sent_back == {}
     assert act(host, "back", C) == ["back"]
-    assert host.model() == A and in_use() == (A, "lead", False)
-    # The look that follows sends B back, and nothing changes for anybody.
-    assert advance(host, 6, A, B, C) == [("back", A, "breaks_rules")]
-    assert host.model() == A and state().sent_back == {B: "rule", C: "lead"}
+    assert in_use() == (A, "lead", False)
+    # The same step says what it passed over, so nothing is left for the next look.
+    assert steps()[-1]["facts"] == {"failed": [B]}
+    assert state().sent_back == {B: "rule", C: "lead"}
+    assert advance(host, 90, A, B, C) == [] and host.model() == A
+
+
+def test_a_person_leaves_one_before_any_look(
+    host: Host, bare: Ledger, capsys: Capture
+) -> None:
+    """There is no version in use yet, and what stands in next has failed."""
+    breaks(bare, B, -3, -2)
+    at(host, 1, A, B, C)
+    command = ("back", f"north/{C}", "--by", "owner", "--reason", "no")
+    assert harness_cli.main(["roster", *command]) == 0
+    assert f"also left because it fails here: {B}" in capsys.readouterr().out
+    assert host.model() == steps()[-1]["model"] == A
+
+
+def test_one_that_failed_does_not_stand_in_because_it_once_worked(
+    host: Host, bare: Ledger
+) -> None:
+    """The same look finds that B has worked and that it broke a rule twice."""
+    advance(host, 0, A)
+    advance(host, 1, A, B, C)
+    act(host, "use", C)
+    breaks(bare, B, 2, 3)
+    host.lists(A, B)
+    assert host.model() == A
+    assert advance(host, 4, A, B) == [("back", A, "breaks_rules")]
+    assert host.model() == A and state().sent_back == {B: "rule"}
+
+
+def test_the_one_in_use_that_failed_unlisted_is_sent_back_once_it_is_left(
+    host: Host, ledger: Ledger
+) -> None:
+    """A fails and T3 stops to list it. C passes. Then T3 lists A again, and C no more."""
+    advance(host, 1, A, B, C)
+    breaks(ledger, A, 2, 3)
+    ledger.add(C, hours=4, clean=True)
+    assert advance(host, 26, B, C) == [
+        ("use", C, "conditions_met"),
+        ("back", C, "breaks_rules"),
+    ]
+    assert state().sent_back == {A: "rule"}
+    host.lists(A, B)
+    assert host.model() == B
 
 
 def test_one_that_failed_is_sent_back_also_while_nothing_answers(
@@ -423,6 +486,11 @@ def test_a_run_that_counts_no_longer_takes_the_fact_back(
         db.execute("DELETE FROM runs")
     advance(host, 5)
     assert set(state().worked) == {A}
+    # And it stays the way back.
+    ledger.add(B, hours=6, clean=True)
+    assert advance(host, 30) == [("use", B, "conditions_met")]
+    breaks(ledger, B, 31, 32)
+    assert advance(host, 33) == [("back", A, "breaks_rules")]
 
 
 # --- whether one is ready is asked of the runs each time ---------------------------------------

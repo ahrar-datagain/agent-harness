@@ -114,17 +114,14 @@ def ready(key: Key, state: State, model: str, look: Look) -> bool | None:
 def _start(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
     """What a line begins with: the newest version that is known to work here, else the
     newest one that T3 lists and that has not failed here, else the newest one."""
-    worked = newest_of(
-        m.key
-        for m in listed.models
-        if m.key not in state.sent_back and look.of(key, m.key).sound
-    )
     bad = {m.key for m in listed.models if look.of(key, m.key).bad}
-    model = (
-        worked
-        or listed.newest({*state.sent_back, *bad})
-        or listed.newest(state.sent_back)
-    )
+    out = {*state.sent_back, *bad}
+    left = [m.key for m in listed.models if m.key not in out]
+    worked = newest_of(m for m in left if look.of(key, m).worked)
+    model = worked or listed.newest(out)
+    if bad and not model:
+        # Rather one that T3 calls old than one that failed.
+        model = listed.fallback(out) or listed.newest(state.sent_back)
     reason = "worked_here" if worked else "newest_listed"
     facts = {"list": listed.checked_at, "worked": look.of(key, model).worked}
     found = [line_versions.row(key, "start", model or "", "", "rule", reason, facts)]
@@ -164,7 +161,7 @@ def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
     """What follows from the evidence for one line. What failed is sent back first, then at
     most one goes into use. Each target is what everybody gets after that very step."""
     steps: list[Step] = []
-    current, tried = state.served(listed) or "", state.tried(listed)
+    tried, was = state.tried(listed), look.recorded.lines.get(key) or state
 
     def add(step: str, model: str, before: str, reason: str) -> None:
         nonlocal state
@@ -178,13 +175,23 @@ def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
         steps.append(row)
         state = line_versions.after(state, {**row, "n": 0})
 
+    def without(model: str) -> State:
+        return replace(state, sent_back={**state.sent_back, model: "rule"})
+
+    def sweep(served: str | None) -> None:
+        """Send back all that failed but the one in use and the one that everybody gets,
+        whether it was ever on trial or not, and whether T3 lists it now or not."""
+        spared = {served, state.in_use, *state.sent_back}
+        for model in sorted(state.known(listed) - spared):
+            if bad := look.of(key, model).bad:
+                add("back", without(model).served(listed) or "", model, bad)
+
     passed = next((m for m in tried if ready(key, state, m, look)), None)
-    others = state.known(listed) - {current, state.in_use, *state.sent_back}
-    for model in sorted(others):
-        # Whether it was ever on trial or not, and whether T3 lists it now or not.
-        if bad := look.of(key, model).bad:
-            add("back", current, model, bad)
-    taken = "" if state.held else passed
+    # What everybody got until now is judged below. One that stands in only since the facts
+    # of this very look is not spared.
+    sweep(was.served(listed))
+    current, taken = state.served(listed) or "", "" if state.held else passed
+    bad, chosen = look.of(key, current).bad, state.held and current == state.in_use
     if taken:
         # Also if it stands in already: now it is decided.
         add("use", taken, current, "conditions_met")
@@ -192,15 +199,14 @@ def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
         add("ready", passed, current, "conditions_met")  # a person decides
     elif not passed and state.ready in tried:
         add("unready", state.ready, current, "conditions_lost")
-    bad, chosen = look.of(key, current).bad, state.held and current == state.in_use
-    if bad and not chosen:
-        left = replace(state, sent_back={**state.sent_back, current: "rule"})
-        after = left.served(listed)
-        # Only to one that is known to work, and only if it is what everybody then gets.
-        sound = {m.key for m in listed.models if look.of(key, m.key).sound}
-        model = taken or left.older(listed, sound)
-        if model and (current == state.in_use or after == model):
+    if bad and not taken and not chosen:
+        left = without(current)
+        # Only to one that is known to work, also if its run is too old to be kept, and only
+        # if it is what everybody then gets.
+        model = left.older(listed, left.worked)
+        if model and (current == state.in_use or left.served(listed) == model):
             add("back", model, current, bad)
+    sweep(state.served(listed))
     return steps
 
 
@@ -217,12 +223,7 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
         return look.record.lines.get(key) or State()
 
     def read(keys: Iterable[Key]) -> None:
-        look.targets = [
-            Target(key[0], m, was.seen.get(m, 0), was.allowed.get(m, 0), synced)
-            for key in keys
-            for was in (state(key),)
-            for m in was.known(lists[key])
-        ]
+        look.targets = _targets(look, {key: lists[key] for key in keys}, synced)
         look.evidence = version_evidence.read(db, look.targets)
 
     def take(steps: Iterable[Step]) -> None:
@@ -242,14 +243,39 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
     ]
     kept = version_evidence.kept(db, lost) if lost else set[str]()
     take([s for key in lists for s in _worked(key, state(key), lists[key], look, kept)])
-    look.recorded.failed = {
-        key: {m for m in state(key).known(lists[key]) if look.of(key, m).bad}
-        for key in lists
-    }
     look.counts = version_evidence.counts(db, _on_trial(look, lists))
     take([s for key in lists for s in _verdicts(key, state(key), lists[key], look)])
     waits = [t for t in _on_trial(look, lists) if not look.evidence[t[:2]].clean]
     version_evidence.unmarked(db, look.evidence, waits)
+
+
+def _targets(
+    look: Look, lists: Mapping[Key, Listed | None], until: float
+) -> list[Target]:
+    return [
+        Target(key[0], m, was.seen.get(m, 0), was.allowed.get(m, 0), until)
+        for key, listed in lists.items()
+        for was in (look.record.lines.get(key) or State(),)
+        for m in was.known(listed)
+    ]
+
+
+def _failed(look: Look, db: sqlite3.Connection) -> Failed:
+    """What plainly does not work here, of every line. A person who leaves a version has to
+    know that also while nothing is judged, because T3's list or the last sync is no good."""
+    keys = look.record.lines.keys() | look.plan.lines
+    lists = {key: look.snapshot.listed(*key) for key in keys}
+    targets = _targets(look, lists, line_versions.now().timestamp())
+    unread = [t for t in targets if t[:2] not in look.evidence]
+    try:
+        found = look.evidence | version_evidence.read(db, unread)
+    except sqlite3.Error:
+        return {}  # No sync of this build has read our runs yet, and that is said.
+    lines = {key: look.record.lines.get(key) or State() for key in keys}
+    return {
+        key: {m for m in lines[key].known(listed) if found[key[0], m].bad}
+        for key, listed in lists.items()
+    }
 
 
 def _on_trial(look: Look, lists: Mapping[Key, Listed]) -> list[Target]:
@@ -285,6 +311,7 @@ def _look(
                 look.stopped = selection.stopped(db)
             if look.stopped is None:
                 _judge(look, db)
+            look.recorded.failed = _failed(look, db)
     except (HarnessError, sqlite3.Error) as exc:
         code = getattr(exc, "code", "selection_unreadable")
         if code.startswith("line_versions"):

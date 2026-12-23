@@ -62,6 +62,8 @@ _FACTS: Final[Mapping[tuple[str, str], Mapping[str, Any]]] = {
     ("rule", "use"): _PASSED,
     ("rule", "ready"): _PASSED,
     ("rule", "back"): {"served": True, "rule": ""},
+    ("lead", "back"): {"failed": []},
+    ("owner", "back"): {"failed": []},
     ("lead", "noted"): {"noted": []},
 }
 # What somebody hears of, or has answered. The silent steps are many.
@@ -173,7 +175,9 @@ def after(was: State, step: Step) -> State:
     elif chosen or kind == "seen":
         seen.setdefault(model, at)
     elif kind == "back":
-        sent_back[step["before"]] = by
+        # With what a person passed over, because it plainly fails and no look had said so.
+        over = dict.fromkeys(step["facts"].get("failed", ()), "rule")
+        sent_back = over | sent_back | {step["before"]: by}
     elif kind == "worked":
         worked |= step["facts"]["worked"]
         worked = {m: run for m, run in worked.items() if run}
@@ -511,7 +515,7 @@ def decided(
         raise HarnessError("line_versions_two_readings")
     state = record.lines.get(key) or State()
     served, refused = state.served(listed), state.sent_back.get(name)
-    model, before = name, ""
+    model, before, facts = name, "", dict[str, object]()
     if step in ("use", "pin"):
         if listed is None and name != served:
             raise HarnessError("line_versions_no_list")
@@ -524,12 +528,14 @@ def decided(
         here = name in state.seen or (listed is not None and name in listed)
         if not here or refused in (by, "owner"):
             raise HarnessError("line_versions_never_here")
-        model, before = served, name
+        model, before, bad = served, name, list[str]()
         if name == served:
             # Nobody lands on one that plainly failed and that no look has sent back yet.
-            bad = dict.fromkeys(record.failed.get(key, ()), "rule")
-            out = bad | {**state.sent_back, name: by}
-            model = replace(state, sent_back=out).served(listed)
+            gone = {name: by, **state.sent_back}
+            bad = sorted({*record.failed.get(key, ())} - {state.in_use, *gone})
+            gone |= dict.fromkeys(bad, "rule")
+            model = replace(state, sent_back=gone).served(listed)
+        facts["failed"] = bad
         if model is None:
             missing = "no_list" if listed is None else "nothing_left"
             raise HarnessError(f"line_versions_{missing}")
@@ -541,7 +547,7 @@ def decided(
         raise HarnessError("line_versions_step")
     elif name not in {*state.sent_back, state.in_use, served}:
         raise HarnessError("line_versions_not_sent_back")
-    return [row(key, step, model, before, by, reason)]
+    return [row(key, step, model, before, by, reason, facts)]
 
 
 def works(record: Record, snapshot: Catalog, step: str, target: str, by: str) -> bool:

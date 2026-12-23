@@ -184,6 +184,8 @@ def _step(row: Mapping[str, Any]) -> str:
     if before and before != model:
         left = "after leaving" if row["step"] == "back" else "before"
         what += f" ({left} {before})"
+    if over := row["facts"].get("failed"):
+        what += f", also left because it fails here: {', '.join(over)}"
     return f"{what} · by the {row['by']}: {_why(row)}"
 
 
