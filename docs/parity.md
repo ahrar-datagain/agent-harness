@@ -131,7 +131,10 @@ The last of them counts, also for a close that names no commit and once the item
 Opening a closed item again (`harness work start --ticket <KEY>`) ends what was said
 before: the second round is judged as it lies until somebody says something of it. A start
 of an open item ends nothing. An older version can have opened it again and left the commit
-of the first round with it. That one does not count either.
+of the first round with it. That one does not count either. Where no hand-in, landing or
+close has named a commit since the opening, and the line has newer changes of the item's
+files than this folder, the close names them and certifies nothing: update the folder, or
+name the commit. The tests and the review of the first round are about the old files.
 
 What stays outside is only named then. After `--sha` the certificate goes all the same
 where unpublished work is in the item's own files, where the last hand-in had changes

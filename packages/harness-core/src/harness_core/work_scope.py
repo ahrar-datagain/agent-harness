@@ -28,16 +28,16 @@ type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
 
 
-type Doubt = Literal["published", "gone", "unpublished", "local", "handed in"]
+type Doubt = Literal["published", "newer", "gone", "unpublished", "local", "handed in"]
 
 
 class WorkElsewhere(NamedTuple):
     """Work of the item that the judged commit is not shown to have.
 
-    The close goes through and certifies nothing: the work is published, or nobody can
-    say any more what it was, or something is not published and can be the item's (local
-    where there is no remote to publish it to), or nothing shows that the last hand-in
-    was the same.
+    The close goes through and certifies nothing: the work is published, or the item was
+    opened again and the line has newer changes of its files, or nobody can say any more
+    what it was, or something is not published and can be the item's (local where there is
+    no remote to publish it to), or nothing shows that the last hand-in was the same.
     `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
     them, and `commit` where the work is in none. A folder and the files are not named,
     because this is stored.
@@ -984,6 +984,7 @@ def _member_issues(
     selected: str,
     named: bool,
     saved_tree: str | None,
+    again: bool,
     can_publish: bool,
     escape: str,
     by_commit: str,
@@ -1052,7 +1053,8 @@ def _member_issues(
         workspace,
         set(owner.paths if owner else ()),
         {judged, target},
-        {judged, fixed, *(p.commit for p in places if p.commit.strip("0"))},
+        {judged, fixed, *(p.commit for p in places if p.commit.strip("0"))}
+        | ({line} if again else set()),
         starts,
         there,
     )
@@ -1155,7 +1157,26 @@ def _member_issues(
     )
     text = f"{about} As of the last fetch or push, {label} does not contain it."
     text += apart(line, judged, left)
-    if held and not checks.same(judged, line):
+    if (
+        again
+        and line
+        and not chosen
+        and checks.own(newer := checks.ask(judged, line, since=True))
+    ):
+        # What was proved of an earlier round can be about the very files that lie here.
+        what = landed_sources.named(newer.changes)
+        update = f"Bring them into {here!r}"
+        if holds(line, judged):
+            update = f"Update this folder with `{shlex.join(['git', '-C', here, 'merge', '--ff-only', label])}`"
+        report(
+            "parity_work_elsewhere",
+            f"{about} The item was opened again, and {label} has newer changes of its"
+            f" files at {line}: {what}.{apart(judged, line, newer)} {update}, or name"
+            f" that commit: `{close_at(line)}`.",
+            warn=True,
+        )
+        elsewhere.append(WorkElsewhere(name, "newer", line, label))
+    elif held and not checks.same(judged, line):
         report(
             "parity_item_changed_since",
             f"{judged} was published. The item's files changed again on {label}.",
@@ -1501,6 +1522,7 @@ def close_projection(
                 there=said.there.get(name, ()),
                 elsewhere=elsewhere,
                 saved_tree=said.handed_in.get(name),
+                again=said.again,
                 can_publish=can_publish and repo["line_source"] != "approved",
                 escape=escape,
                 by_commit=by_commit,

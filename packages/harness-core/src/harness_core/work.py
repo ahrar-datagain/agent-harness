@@ -7809,6 +7809,12 @@ def _not_shown_to_be_in(
             " nothing is lost, and it is not in what is judged here.",
         ),
         (
+            "newer",
+            together,
+            "work_elsewhere: {at} has newer changes of this item's files. The item was"
+            " opened again, and nobody said whether they belong to it.",
+        ),
+        (
             "unpublished",
             publish,
             "work_elsewhere: changes that are not published are in {at}. Nobody said"

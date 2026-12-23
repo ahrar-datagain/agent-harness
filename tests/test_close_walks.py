@@ -78,6 +78,7 @@ class Day:
         # what landings made of theirs.
         self.meant = ""
         self.became: dict[str, str] = {}
+        self.opened_again = False
         self.who = WRITER
         self._read: dict[str, Slots] = {}
         self.root.mkdir()
@@ -306,6 +307,7 @@ class Day:
             self.then = [self.head(folder), self.head(self.root)]
             # Nobody wrote down where 6731eaba started it. Then the line says nothing either.
             self.then += [self.line] if self.starts else []
+            self.opened_again = True
 
     def again(self, name: str, by: str = "") -> bool:
         """Somebody goes on with it, and opens it again where it is closed."""
@@ -534,6 +536,13 @@ class Day:
         meant = named or self.meant or lies
         if (judged := self.judged()) not in (meant, self.became.get(meant)):
             raise Wrong("the last word counts", f"{judged} for {meant}\n{said}")
+        nobody = self.opened_again and not (named or self.meant)
+        if nobody and self.certified(said):
+            line, there = self.slots(self.line, self.head(here))
+            for at, mark in self._own(line).items():
+                if there.get(at) != mark and int(mark[1:]) > self.before:
+                    why = f"{mark} is on the line and not here\n{said}"
+                    raise Wrong("never a false certificate", why)
         left = self.left(here)
         for (mark, file), names in left.items():
             if not any(
@@ -903,6 +912,16 @@ WENT_WRONG: dict[str, list[Event]] = {
         ("publish", "root", "push"),
         ("done", "root"),
     ],
+    "a second round that is only on the line": [
+        ("start", "root"),
+        ("commit", "root", "item", "1"),
+        ("submit", "root"),
+        ("publish", "root", "push"),
+        ("shut", "root"),
+        ("again", "root"),
+        ("peer", "item", "2"),
+        ("done", "root"),
+    ],
     "closed by a later commit, then by the hand-in before it": [
         ("start", "root"),
         ("commit", "root", "item", "1"),
@@ -956,6 +975,7 @@ MUCH_LIKE_ANOTHER = {
     "a hand-in from another branch of the same folder",
     "named over a later hand-in without a commit",
     "a branch that is gone",
+    "a second round that is only on the line",
     "closed by a later commit, then by the hand-in before it",
     "handed in and landed by 6731eaba",
     "opened again by 6731eaba after a hand-in and a landing",

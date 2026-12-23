@@ -6171,6 +6171,54 @@ def test_a_start_writes_down_the_line_of_each_repository_that_has_one(
     assert again["heads"]["api"] == [_head(group)]
 
 
+@pytest.mark.parametrize("again", [False, True], ids=["first round", "second round"])
+def test_newer_changes_on_the_line_count_for_an_item_that_was_opened_again(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    again: bool,
+) -> None:
+    here, api = _at_the_command_line(monkeypatch, group), group / "api"
+    at = int(time.time())
+    wid = _proved(cfg, group, at, ticket="DEMO-1")
+    _review(cfg, group, TARGET, at)
+    _pushed(api)
+    if again:
+        assert work.done_work(cfg, group, WRITER, work_id=wid)["certified"]
+        work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True)
+    # The fix comes from a folder that nobody told the harness about.
+    other = group.parent / "other"
+    _git(api, "worktree", "add", "-qb", "other", str(other))
+    (other / "a.txt").write_text("the fix")
+    _git(other, "commit", "-qam", "the fix")
+    _pushed(other)
+    closed = work.done_work(cfg, group, WRITER, work_id=wid)
+    assert closed["ok"] and closed["certified"] is not again, closed["reasons"]
+    if not again:
+        # A peer went on with the file. What was done here is as good as before.
+        return
+    [why] = _why(closed["decision"])
+    newer = (
+        f"refs/remotes/origin/main of api at commit {_head(other.parent, 'other')[:12]}"
+    )
+    assert why.startswith(f"work_elsewhere: {newer} has newer changes")
+    [said] = [
+        w["message"]
+        for w in closed["decision"]["parity"]["warnings"]
+        if w["code"] == "parity_work_elsewhere"
+    ]
+    assert "'a.txt'" in said
+    # Each of the two ways out leads to the fix, and nobody has tested that.
+    update, name = [shlex.split(way) for way in re.findall("`([^`]*)`", said)]
+    assert harness_cli.main([*name[1:], *here]) == 3
+    assert "is for another tree of api" in capsys.readouterr().out
+    assert update[:3] == ["git", "-C", str(api)]
+    _git(api, *update[3:])
+    assert harness_cli.main(["work", "done", wid, *here]) == 3
+    assert "is for another tree of api" in capsys.readouterr().out
+
+
 def _worked_elsewhere(
     patch: pytest.MonkeyPatch,
     *places: work_scope.WorkElsewhere,
