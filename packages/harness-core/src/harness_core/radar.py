@@ -1622,8 +1622,8 @@ def _policy_warning(error: str) -> str:
 
 
 def _model_reminders(config: paths.HarnessPaths) -> list[str]:
-    """Notice and judge new versions, and name each one that waits, once."""
-    from harness_core import catalog, version_trials
+    """Notice and judge new versions. Say what changed, then what waits, each once."""
+    from harness_core import catalog, version_news, version_trials
 
     if config.state != paths.resolve().state:
         # The record belongs to this machine's own state. A brief for another
@@ -1635,7 +1635,7 @@ def _model_reminders(config: paths.HarnessPaths) -> list[str]:
         return []
     try:
         look = version_trials.advance(snapshot, brief=True)
-        return version_trials.waiting(look)
+        return [*version_news.lines(look), *version_trials.waiting(look)]
     except HarnessError as exc:
         return [f"Model versions were not checked ({exc.code})."]
 

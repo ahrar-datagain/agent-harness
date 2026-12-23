@@ -21,6 +21,7 @@ from harness_core import (
     paths,
     selection,
     t3_runs,
+    version_news,
     version_trials,
 )
 from harness_core.errors import HarnessError
@@ -462,8 +463,10 @@ def test_nothing_is_decided_from_runs_that_are_not_up_to_date(
     found = version_trials.advance(host.catalog())
     assert found.steps == []
     assert found.stopped and says in version_trials.way_out(found.stopped)
-    (line,) = said(host)
-    assert says in line and f"harness roster use north/{B} --by lead" in line
+    *alarm, line = said(host)
+    assert f"harness roster use north/{B} --by lead" in line
+    # The reason is said once: for all of them, or for the one on trial.
+    assert " ".join([*alarm, line]).count(says) == 1
     assert host.model() == A
 
 
@@ -591,13 +594,12 @@ def test_a_person_decides_what_the_rule_found_ready(
     assert advance(host, 26, A, B, C) == [("ready", C, "conditions_met")]
     assert advance(host, 27, A, B, C) == []
     assert host.model() == B and (held := state().held) and held.by == "owner"
-    (line,) = said(host)
-    assert (
-        f"{C} (north). {B} stays in use. It is ready, and the owner chose {B}" in line
-    )
+    assert said(host) == []
+    (line,) = version_news.lines(version_trials.view(host.catalog()))
+    assert f"Nothing changed, because the owner chose {B}." in line
     assert f"To use it: harness roster use north/{C} --by owner" in line
     assert (
-        "To let the rule decide again: harness roster release north/sky-astra --by owner"
+        "To let the rule decide: harness roster release north/sky-astra --by owner"
         in line
     )
     # It is asked anew each time: a mark that is taken back takes this back.
@@ -877,7 +879,7 @@ def test_undo_of_what_the_rule_did_names_the_model(
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
     # A session start takes the step. Whoever shows it later finds it in the record.
-    assert _brief(tmp_path) == []
+    assert _changed(tmp_path)
     assert steps()[-1]["step"] == "use" and host.model() == B
     undo = f"back north/{B} --by owner --reason worse"
     assert cli(capsys, *undo.split())["steps"][0]["model"] == A
@@ -885,6 +887,12 @@ def test_undo_of_what_the_rule_did_names_the_model(
 
 
 # --- what a session start and the commands say ---------------------------------------------
+
+
+def _changed(tmp_path: Path) -> bool:
+    """The session start says that B is in use now, and nothing else about versions."""
+    (line,) = _brief(tmp_path)
+    return line.startswith("Model version changed") and f"{B} (north) is in use" in line
 
 
 def _brief(tmp_path: Path) -> list[str]:
@@ -935,7 +943,7 @@ def test_what_is_missing_is_said(
     assert f"-- {runs[3]}" in text
     # The command can be pasted, and settles it.
     cli(capsys, "handback", "--clean", "yes", "--", runs[1])
-    assert reminder() == ""
+    assert _changed(tmp_path)
     assert host.model() == B
 
 
@@ -1326,7 +1334,7 @@ def test_a_session_that_may_only_read(
     assert everything() == before
 
     read_only(True)
-    assert _brief(tmp_path) == []
+    assert _changed(tmp_path)
     assert host.model() == B and steps()[-1]["step"] == "use"
 
 
@@ -1340,7 +1348,7 @@ def test_a_session_start_does_not_wait_for_a_sync(
         other.execute("BEGIN IMMEDIATE")
         other.execute("UPDATE runs SET rounds=1")
         start = time.monotonic()
-        assert _brief(tmp_path) == []
+        assert _changed(tmp_path)
         assert time.monotonic() - start < 1.5
         other.execute("ROLLBACK")
     assert host.model() == B
@@ -1368,7 +1376,7 @@ def test_a_session_start_waits_for_nobody_at_all(
         assert time.monotonic() - start < 1.5
         assert "All conditions are met. The next session" in line
         assert host.model() == A
-    assert _brief(tmp_path) == [] and host.model() == B
+    assert _changed(tmp_path) and host.model() == B
 
 
 def test_the_length_of_the_trial_is_a_setting(

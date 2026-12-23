@@ -65,6 +65,7 @@ harness roster back INSTANCE/MODEL --by lead --reason "what went wrong"
 harness roster allow INSTANCE/MODEL --by lead --reason "why again"
 harness roster pin INSTANCE/MODEL --by owner --reason "why"
 harness roster release INSTANCE/LINE --by owner --reason "why"
+harness roster noted INSTANCE/MODEL
 harness roster rebuild --by lead --reason "what was wrong"
 ```
 
@@ -95,6 +96,22 @@ If T3 stops listing the version in use, an earlier one stands in. One that was
 never in use here is taken only when no earlier one is left. The version comes
 back by itself as soon as T3 lists it. While T3's list cannot be read, what does
 not need another version still works.
+
+### How you hear of a change
+
+Nothing is sent. Every session start has one line for each version that the rule put
+into use, sent back or found ready beside a person's choice, and for each one that
+stands in because T3 dropped another. It says what changed, why, and the command that
+takes it back, and asks the session to tell its user. `versions` and doctor show the
+same line.
+
+It stays until a person decides anything about that model line, for at most seven days.
+Only the outcome is said: a version that was put into use and sent back before anybody
+answered is one line. `noted` takes the line away and changes nothing else. If that note
+is lost, the line comes back for the rest of its days.
+
+If no sync has worked for a day, the session start says that no version is judged and
+what settles it. A version that does not work and stays is named until it is settled.
 
 ### How a line begins
 

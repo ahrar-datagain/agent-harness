@@ -35,6 +35,8 @@ from harness_core import (
     skills,
     t3_runs,
     ui_proof,
+    version_news,
+    version_trials,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -525,6 +527,13 @@ def line_versions_check() -> Check:
         text = " ".join(f"{'/'.join(key)}: {why}" for key, why in paused.items())
         return Check("t3", code, "you", text, "harness roster versions shows the rest.")
     snapshot = catalog.Catalog()
+    try:
+        news = version_news.lines(version_trials.view(snapshot))
+    except HarnessError as exc:
+        text = f"Model versions were not judged ({exc.code})."
+        return Check("t3", code, "you", text, "harness roster versions says why.")
+    if news:
+        return Check("t3", code, "you", " ".join(news), note=True)
     tried = [k for k, s in record.lines.items() if s.trial(snapshot.listed(*k))]
     return Check(
         "t3",

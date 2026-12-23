@@ -6,7 +6,13 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from harness_core import catalog, line_versions, selection, version_trials
+from harness_core import (
+    catalog,
+    line_versions,
+    selection,
+    version_news,
+    version_trials,
+)
 from harness_core.errors import HarnessError
 
 from .roster_runs import age
@@ -19,6 +25,7 @@ _HELP = {
     "pin": "Keep a line on one version, and try nothing newer.",
     "release": "End what a person chose for a line. The rule decides again from then on.",
     "allow": "Let a version that was sent back be tried again, or count one anew from now.",
+    "noted": "Take away the line about a change of the rule. Nothing else changes.",
     "rebuild": "Go on with what can still be read when both files are damaged. Both are kept.",
 }
 ACTIONS = tuple(_HELP)
@@ -39,6 +46,7 @@ _HINTS = {
     "line_versions_readonly": "This session may not write the harness state. Run it in one that may.",
     "line_versions_sound": "The record of versions can be read. Nothing was changed.",
     "line_versions_closed": "A file cannot be opened or kept. Look at the disk and the rights of the two folders that harness roster versions names.",
+    "version_news_none": "No line about this version is shown. Nothing was changed.",
     "selection_readonly": "This session may not write the harness state. Run it in one that may.",
     "selection_locked": "Another session is writing to the ledger. Try again.",
     "state_lock_busy": "Another session is writing to the record of versions. Try again.",
@@ -75,6 +83,8 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
             sub.add_argument(
                 "target", metavar="INSTANCE/LINE" if whole else "INSTANCE/MODEL"
             )
+        if name == "noted":
+            continue
         sub.add_argument("--by", required=True, choices=line_versions.PEOPLE)
         sub.add_argument(
             "--reason", required=True, help="Why, in the words of who decided."
@@ -126,6 +136,7 @@ def _versions(snapshot: catalog.Catalog) -> dict[str, Any]:
             row["list"] = trouble
         lines.append(row)
     return {
+        "news": version_news.lines(look),
         "lines": lines,
         "notes": look.record.notes(),
         "unreadable": look.record.unreadable,
@@ -142,7 +153,7 @@ def _upgrade(snapshot: catalog.Catalog) -> dict[str, Any]:
         "steps": look.steps,
         "due": look.due,
         "short": look.short,
-        "waiting": version_trials.waiting(look),
+        "waiting": [*version_news.lines(look), *version_trials.waiting(look)],
         "lists": {
             "/".join(key): trouble
             for key, trouble in sorted(look.lists.items())
@@ -223,6 +234,11 @@ def _show_stopped(stopped: dict[str, Any] | None) -> None:
         print(f"Nothing is decided by itself now. {stopped['way_out']}")
 
 
+def _show_noted(result: dict[str, Any]) -> None:
+    changes = "change" if len(result["noted"]) == 1 else "changes"
+    print(f"Noted. No session speaks of this {changes} any more.")
+
+
 def _show_rebuild(result: dict[str, Any]) -> None:
     _show_steps(result)
     for row in result["kept"]:
@@ -239,6 +255,8 @@ def _show_rebuild(result: dict[str, Any]) -> None:
 def _show_versions(result: dict[str, Any]) -> None:
     for note in result["notes"]:
         print("Warning:", note)
+    for line in result["news"]:
+        print(line)
     for row in result["lines"]:
         _show_line(row)
     if not result["lines"] and not result["unreadable"]:
@@ -298,6 +316,10 @@ def run(argv: Sequence[str]) -> int:
         elif args.action == "upgrade":
             result, show = _upgrade(snapshot), _show_upgrade
             status = int(not result["settled"])
+        elif args.action == "noted":
+            look = version_trials.view(snapshot)
+            result = {"noted": version_news.note(look, args.target)}
+            show = _show_noted
         elif args.action == "rebuild":
             result, show = _rebuild(args.by, args.reason), _show_rebuild
         else:

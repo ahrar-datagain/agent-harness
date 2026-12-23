@@ -347,22 +347,24 @@ def _hand_ins(of: Evidence) -> list[str]:
     return said
 
 
-def _ways(ways: Iterable[tuple[str, str]]) -> str:
+def offer(found: Iterable[tuple[str, str]]) -> str:
     """Only commands that work now, each with what it is for."""
-    return " ".join(f"{what}: {command}." for what, command in ways if command)
+    return " ".join(f"{what}: {command}." for what, command in found if command)
 
 
-def explain(key: Key, state: State, look: Look) -> str:
-    """Why a version is not in use yet, and what a person can do about it."""
+def explain(key: Key, state: State, look: Look, *, why: bool = True) -> str:
+    """Why a version is not in use yet, and what a person can do about it.
+
+    Without `why` if what holds for every line has been said already."""
     model = state.trial(look.snapshot.listed(*key)) or ""
-    by_hand = _ways(
+    by_hand = offer(
         [("To decide it yourself", look.command("use", f"{key[0]}/{model}"))]
     )
     if trouble := look.lists.get(key):
         return f"Nothing is decided about it now. {trouble['text']} {by_hand}".strip()
     if look.stopped:
-        why = way_out(look.stopped)
-        return f"It is not decided by itself now. {why} {by_hand}".strip()
+        reason = f"It is not decided by itself now. {way_out(look.stopped)}"
+        return f"{reason if why else ''} {by_hand}".strip()
     of = look.of(key, model)
     lacks = missing(state, model, of, look.plan.hours)
     if state.held and not lacks:
@@ -370,7 +372,7 @@ def explain(key: Key, state: State, look: Look) -> str:
             ("To use it", look.command("use", f"{key[0]}/{model}")),
             ("To let the rule decide again", look.command("release", "/".join(key))),
         ]
-        return f"It is ready, and the {state.held.by} chose {state.held.model}, so nothing changes by itself. {_ways(ways)}".strip()
+        return f"It is ready, and the {state.held.by} chose {state.held.model}, so nothing changes by itself. {offer(ways)}".strip()
     reasons: list[str] = []
     if "finished_run" in lacks:
         reasons.append("no run on it has finished")
@@ -381,15 +383,15 @@ def explain(key: Key, state: State, look: Look) -> str:
             reasons.append("it has no clean hand-in of written code")
         else:
             reasons.append("no writing was given to it")
-    why = " and ".join(reasons)
+    lacking = " and ".join(reasons)
     said: list[str] = []
     if "full_day" in lacks:
         left = _span(look.plan.hours * 3600 - _age(state, model))
         said.append(f"It is decided in {left} at the earliest.")
-        if why:
-            said.append(f"So far {why}.")
-    elif why:
-        said.append(f"It is not decided yet, because {why}.")
+        if lacking:
+            said.append(f"So far {lacking}.")
+    elif lacking:
+        said.append(f"It is not decided yet, because {lacking}.")
     if "clean_hand_in" in lacks:
         said += _hand_ins(of)
     if "finished_run" in lacks and of.unclear:
@@ -416,7 +418,7 @@ def remedy(key: Key, state: State, look: Look) -> str:
             look.command("allow", f"{key[0]}/{model}"),
         ),
     ]
-    return _ways((what, command or "") for what, command in ways)
+    return offer((what, command or "") for what, command in ways)
 
 
 def _said_once(texts: Iterable[tuple[str, str, str]], start: str) -> list[str]:
@@ -436,11 +438,22 @@ def _said_once(texts: Iterable[tuple[str, str, str]], start: str) -> list[str]:
     return lines
 
 
+def _overdue(stopped: Mapping[str, Any]) -> bool:
+    """Not judged for longer than a day, or until somebody sets something right."""
+    age = stopped.get("age_seconds", 0)
+    late = age > selection.MAX_SYNC_AGE
+    return late or stopped["code"] in ("no_sync", "sync_ahead", "unreadable")
+
+
 def waiting(look: Look) -> list[str]:
     """What a session start says: what is damaged, what does not work, what is on trial."""
     said = [*look.record.notes(), *look.short]
     if look.record.unreadable:
         return said
+    stopped = look.stopped
+    alarm = bool(look.record.lines and stopped and _overdue(stopped))
+    if stopped and alarm:
+        said.append(f"No model version is judged now. {way_out(stopped)}")
     trouble: list[tuple[str, str, str]] = []
     trials: list[tuple[str, str, str]] = []
     later = "The next session that can record it"
@@ -472,10 +485,15 @@ def waiting(look: Look) -> list[str]:
             stays = f"{current} stays in use."
         if (*key, "seen") in due:
             text = "Its trial starts with the next session that can record it."
-        elif tried == current and state.ready == tried:
-            continue
+        elif state.ready == tried and (
+            tried == current
+            or look.stopped
+            or key in look.lists
+            or not missing(state, tried, look.of(key, tried), look.plan.hours)
+        ):
+            continue  # said by `version_news` for its seven days
         else:
-            text = explain(key, state, look)
+            text = explain(key, state, look, why=not alarm)
         trials.append((tried, key[0], f"{stays} {text}".strip()))
     return [
         *said,
