@@ -57,12 +57,18 @@ class Preview(NamedTuple):
     tree: str
     conflicts: tuple[str, ...]
     error: str
+    # Only from `compare`: what the merge would change in the target, also in a conflict.
     changes: tuple[str, ...] = ()
     base_conflict: bool = False
 
 
-def parse_previews(data: bytes, count: int) -> list[Preview]:
-    """The stdin protocol uses 1 for clean and 0 for conflict, regardless of exit 0."""
+def parse_previews(
+    data: bytes, count: int, written: list[str] | None = None
+) -> list[Preview]:
+    """The stdin protocol uses 1 for clean and 0 for conflict, regardless of exit 0.
+
+    `written` gets every tree as Git wrote it, also one with a conflict left in it.
+    """
     records = data.split(b"\0\0")
     if len(records) != count + 1 or records.pop():
         raise ValueError
@@ -77,6 +83,8 @@ def parse_previews(data: bytes, count: int) -> list[Preview]:
             or any(not p for p in paths)
         ):
             raise ValueError
+        if written is not None:
+            written.append(tree)
         parsed.append(
             Preview(
                 tree if status == b"1" else "", tuple(os.fsdecode(p) for p in paths), ""
@@ -109,7 +117,11 @@ def compare(repo: Path, merges: Sequence[Merge], workspace: Path) -> list[Previe
     return _previews(repo, merges, workspace, 30, None, compare_entries=True)
 
 
-def _batch(stream: subprocess.Popen[bytes], rows: Sequence[str]) -> list[Preview]:
+def _batch(
+    stream: subprocess.Popen[bytes],
+    rows: Sequence[str],
+    written: list[str] | None = None,
+) -> list[Preview]:
     """Git flushes each result. Drain while writing, including for large batches."""
     if not rows:
         return []
@@ -132,7 +144,7 @@ def _batch(stream: subprocess.Popen[bytes], rows: Sequence[str]) -> list[Preview
             complete += (answer[-1:] + chunk).count(b"\0\0")
             answer.extend(chunk)
         sent.result()
-    return parse_previews(bytes(answer), len(rows))
+    return parse_previews(bytes(answer), len(rows), written)
 
 
 def _combined(
@@ -203,7 +215,7 @@ def _questions() -> None:
         Merge(oid(a), oid(b), tuple(oid(v) for v in bases))
         for a, b, bases in json.load(sys.stdin)
     ]
-    commits = sorted({x for q in asks for x in (q.other, *q.bases)})
+    commits = sorted({x for q in asks for x in (q.target, *q.bases)})
     trees = (
         subprocess.check_output(
             ["git", "cat-file", "--batch-check=%(objectname)"],
@@ -224,37 +236,26 @@ def _questions() -> None:
                 else combined[q.bases]
                 for q in asks
             ]
-            pairs = [
-                (base.tree, tree[q.other])
-                for base, q in zip(bases, asks, strict=True)
-                if base.tree
-            ]
-            changed = _tree_changes(pairs)
-            results = iter(
-                _batch(
-                    stream,
-                    [
-                        f"{b.tree} -- {q.target} {q.other}"
-                        for b, q in zip(bases, asks, strict=True)
-                        if b.tree
-                    ],
-                )
+            sure = [(b, q) for b, q in zip(bases, asks, strict=True) if b.tree]
+            written: list[str] = []
+            merged = _batch(
+                stream, [f"{b.tree} -- {q.target} {q.other}" for b, q in sure], written
             )
-            output: list[Preview] = []
-            for base, q in zip(bases, asks, strict=True):
-                if not base.tree:
-                    output.append(Preview("", base.conflicts, "", (), True))
-                else:
-                    output.append(
-                        next(results)._replace(
-                            changes=tuple(changed.get((base.tree, tree[q.other]), ()))
-                        )
-                    )
         finally:
             assert stream.stdin is not None
             stream.stdin.close()
     if stream.returncode:
         raise ValueError("merge-tree failed")
+    pairs = [(tree[q.target], new) for (_, q), new in zip(sure, written, strict=True)]
+    changed = _tree_changes(pairs)
+    results = iter(
+        one._replace(changes=tuple(sorted({*changed.get(pair, ()), *one.conflicts})))
+        for one, pair in zip(merged, pairs, strict=True)
+    )
+    output = [
+        next(results) if b.tree else Preview("", b.conflicts, "", b.conflicts, True)
+        for b in bases
+    ]
     json.dump(output, sys.stdout)
 
 
@@ -330,6 +331,8 @@ def _previews(
         "--write-tree",
         "--name-only",
         "--no-messages",
+        # The caller of `compare` names the bases, and two of them can be of two roots.
+        *(["--allow-unrelated-histories"] if compare_entries else []),
         "-z",
     ]
     command = ["git", *argv]

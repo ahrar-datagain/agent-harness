@@ -109,27 +109,54 @@ source's place. A candidate prepared only for testing does not count.
 or edit, even in the same file, does not hold a published result open. If the line
 has changed the files again since publication, the close reports that too.
 Without a fixed result the close judges [the caller’s checkout](work-close.md#which-tree-and-which-commit-a-close-is-about).
-It checks the present branch in every bound folder and the branches previously seen
-there. Uncommitted edits to the item or unpublished work elsewhere hold the close.
-Other published work missing from the result, or a vanished source, allows the close
-but prevents certification. A recorded hand-in or explicit choice leaves competing
-edits outside the close and reports them. The close removes nothing.
 
-For another commit that changed the listed paths, Git answers whether merging it
-would add anything to the judged tree. An identical result covers a squash or rebase
-even when a peer also edited that file. A conflict counts as a difference. A hand-in
-is compared in full, including helper files, later tests, renames and deletions.
-The comparison uses a private object directory with rename detection disabled.
-It includes the original starting commit as a base where the source descends from it,
-so work inherited from a parent branch stays with that parent. Git combines
-incomparable bases in the same private directory. A submodule counts by the commit
-named in the parent. Edits to unrelated paths inside it do not count.
+**Nothing unpublished is passed over in silence.** The close looks at every place it
+knows of the item: the caller's checkout, each folder the item was worked on in, as that
+stands now, each branch that was seen there, and the hand-in. For each one Git answers
+what a merge of it would still change in the remote line:
+
+1. by everything since the two parted. That is every file, and also what was committed
+   before the item was started.
+2. by what was done since the start of the item, in the item's own files.
+
+Where both answers have one of the item's files, that is certainly its work, and the
+close is refused. So it is for uncommitted edits to these files. Where only the first one
+has something, the close goes through. It names the place and the first few files
+(`parity_work_elsewhere`) and certifies nothing. A helper that is not on the item's list,
+a commit from before the start and the base of a stacked branch all look like somebody
+else's work to Git, so they stop nobody.
+
+A hand-in, a recorded landing and a commit named with `--sha` say which work is meant.
+What stays outside is only named then. After `--sha` the certificate goes all the same
+where unpublished work is in the item's own files, where the last hand-in had changes
+that were in no commit, and where another place has more of the item's files and the
+item has no recorded start, which older versions did not write down.
+
+In a linked folder every uncommitted file counts that Git shows. In the shared root only
+the item's own files do. Other published work of the item that is missing from the result,
+or a vanished source, allows the close and prevents certification too. The close removes
+nothing.
+
+An identical result covers a squash or a rebase, also where somebody else edited the same
+file. A conflict counts as a difference. A hand-in is compared in full since the start,
+with helper files, later tests, renames and deletions. The comparison uses a private object
+directory with rename detection disabled. The start counts as a base only where it shares
+history with the other side, so work inherited from a parent branch stays with that parent.
+Git combines incomparable bases in the same private directory. A submodule counts by the
+commit named in the parent. Edits to unrelated paths inside it do not count.
+
+A hand-in replaces an earlier one from the same folder and branch, also after an amended
+commit. From anywhere else it has to have what the earlier one has. A folder with nothing
+unpublished of its own cannot hand in while another one has unpublished work in the item's
+files. With `--allow-cross-thread` the claims of the item's own owner do not stop a hand-in.
+Everybody else's do.
 
 `harness work land ID --repo NAME --sha COMMIT` judges the named, published commit.
-It must carry any hand-in. Naming a pre-work result cannot hide a later committed change.
-For a shallow history, restore missing commits and retry. If Git has no common ancestor,
-`parity_base_unknown` names the commits. To abandon work, record why with
-`harness work done ID --unverified-close --reason "why"`.
+It must carry any hand-in. A commit that has the item's files as they were at the start is
+refused while a place has later work on them, committed or not. For a shallow history,
+restore missing commits and retry. If Git has no common ancestor for the line and a place,
+the close is refused and `parity_base_unknown` names the commits. To abandon work, record
+why with `harness work done ID --unverified-close --reason "why"`.
 
 ## Deployment lines
 

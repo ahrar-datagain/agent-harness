@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -1971,10 +1971,14 @@ def land_check(
     use_receipt: bool = True,
     submitting: bool = False,
     require_visual: bool = False,
+    on_behalf_of: Collection[str] = (),
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation."""
+    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
+
+    The claims of the threads in `on_behalf_of` stop nothing: the check is made for them.
+    """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
     from harness_core import telemetry
@@ -1996,7 +2000,7 @@ def land_check(
     # that the comparison left apart still collide, even in my own check.
     mine = {me} if any(c.thread_id == me for c in visible) else own_ids
     for c in visible:
-        if c.thread_id not in mine:
+        if c.thread_id not in mine and c.thread_id not in on_behalf_of:
             peer_map.setdefault(c.path, []).append(c)
 
     collisions: list[dict[str, Any]] = []

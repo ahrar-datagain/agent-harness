@@ -8,10 +8,19 @@ import re
 import shlex
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, NamedTuple, cast
 
-from harness_core import landings, merge_preview, parity, paths, radar, receipts
+from harness_core import (
+    landed_sources,
+    landings,
+    merge_preview,
+    parity,
+    paths,
+    radar,
+    receipts,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines
 
@@ -19,12 +28,17 @@ type Row = dict[str, Any]
 type Scope = dict[str, list[dict[str, str]]]
 
 
+type Doubt = Literal["published", "gone", "unpublished"]
+
+
 class WorkElsewhere(NamedTuple):
     """Work of the item that the judged commit is not shown to have.
 
     The close goes through and certifies nothing: the work is published, or nobody can
-    say any more what it was. `repo` is the repository's key. `commit` and `branch` are
-    empty where nobody knows them. A folder is not named, because this is stored.
+    say any more what it was, or something is not published and can be the item's.
+    `repo` is the repository's key. `commit` and `branch` are empty where nobody knows
+    them, and `commit` where the work is in none. A folder and the files are not named,
+    because this is stored.
     """
 
     repo: str
@@ -510,22 +524,6 @@ def _branch(here: Path) -> str:
     return os.fsdecode(branch).strip().removeprefix("refs/heads/")
 
 
-def has_other_places(ws: Path, scope: Scope, live: Collection[str]) -> bool:
-    root = radar.canonical_workspace(ws)
-    for repo in parity.members(root):
-        key = receipts.canonical_repo_key(repo, root)
-        if key in live:
-            here = ws / repo.relative_to(root)
-            first = scope[key][0]
-            if (
-                len(scope[key]) > 1
-                or first["checkout"] != str(here)
-                or first["branch"] != _branch(here)
-            ):
-                return True
-    return False
-
-
 class _History:
     """Reachability between all named commits, in one walk above their common history."""
 
@@ -560,16 +558,12 @@ class _History:
     def holds(self, head: str, other: str) -> bool:
         return bool(self.bits.get(head, 0) & self.reach.get(other, 0))
 
-    def bases(self, target: str, start: str) -> dict[str, list[str]]:
-        """Maximal ancestors shared with the target or inherited at the start.
-
-        For each source a common ancestor counts only when no child was
-        already common. The start can replace an older base or join
-        incomparable bases. Keep it alone for an already merged source,
-        so we see a later revert in the target.
-        """
+    def bases(self, heads: Sequence[str]) -> dict[str, tuple[str, ...]]:
+        """For each name the latest of its ancestors that one of these heads has too."""
         found: dict[str, list[str]] = {name: [] for name in self.names}
-        common = self.bits[target] | self.bits.get(start, 0)
+        common = 0
+        for head in heads:
+            common |= self.bits[head]
         below: dict[str, int] = {}
         for commit, parents in self.parents.items():
             mask = self.reach[commit]
@@ -582,22 +576,24 @@ class _History:
                 fresh ^= bit
             for parent in parents:
                 below[parent] = below.get(parent, 0) | mask
-        if start:
-            for other in self.names:
-                if self.holds(target, other) and self.holds(other, start):
-                    found[other] = [start]
-        return found
+        return {name: tuple(sorted(bases)) for name, bases in found.items()}
 
 
-@dataclass(frozen=True)
-class _Answer:
-    brings: bool = False
-    conflict: bool = False
-    unrelated: bool = False
+_NOTHING = merge_preview.Preview("", (), "")
+_UNRELATED = merge_preview.Preview("", (), "unrelated")
+
+
+def _brings(answer: merge_preview.Preview) -> bool:
+    """Whether the target lacks anything. Without a common history nobody can say so."""
+    return bool(answer.changes or answer.error)
 
 
 class _Comparisons:
-    """Would merging another place add anything to this tree? One isolated batch."""
+    """What would merging one commit change in another? One batch for all of them.
+
+    Each pair gets two answers. From where the two parted, it is everything that the
+    target does not have. From the start of the work, it is what was done since.
+    """
 
     def __init__(
         self,
@@ -608,79 +604,87 @@ class _Comparisons:
         tips: set[str],
         starts: Sequence[str],
     ) -> None:
+        self.repo, self.files = repo, files
         self.trees: dict[str, str] = {}
-        head = next(iter(targets))
-        parity.reached(repo, head, tips | targets | set(starts), trees=self.trees)
-        if not (targets | tips) <= self.trees.keys():
+        asked = {*tips, *targets, *starts} - {""}
+        parity.reached(repo, next(iter(targets)), asked, trees=self.trees)
+        if not targets <= self.trees.keys():
             raise HarnessError("parity_scan_failed")
-        self.start = starts[0] if starts and starts[0] in self.trees else ""
+        self.starts = [start for start in starts if start in self.trees]
         self.history = _History(repo, set(self.trees))
-        self.files = files
-        self.previews: dict[tuple[str, str], merge_preview.Preview] = {}
-        queries: list[merge_preview.Merge] = []
-        for target in sorted(targets):
-            bases = self.history.bases(target, self.start)
-            if self.start and self.start != target:
-                # The start itself can be unpublished. It cannot be its own comparison base.
-                bases[self.start] = self.history.bases(target, "")[self.start]
-            for tip in sorted(tips - {target}):
-                if not bases[tip]:
-                    continue
-                queries.append(
-                    merge_preview.Merge(target, tip, tuple(sorted(bases[tip])))
-                )
-        for q, preview in zip(
-            queries, merge_preview.compare(repo, queries, ws), strict=True
-        ):
-            if preview.error:
-                raise HarnessError(
-                    "parity_scan_failed", detail={"cause": preview.error}
-                )
-            self.previews[q.target, q.other] = preview
+        self.bases: dict[tuple[str, str, bool], tuple[str, ...]] = {}
+        begun = self.history.bases(self.starts)
+        for target in targets:
+            parted = self.history.bases([target])
+            # A start with no history in common with the target is no way from one to the other.
+            known = [target, *(start for start in self.starts if parted[start])]
+            since = self.history.bases(known)
+            for tip in (tips & self.trees.keys()) - {target}:
+                self.bases[target, tip, False] = parted[tip]
+                # What the target took back again counts, where it has the commit itself.
+                held = begun[tip] if self.history.holds(target, tip) else ()
+                self.bases[target, tip, True] = held or since[tip]
+        merges = sorted(
+            {
+                merge_preview.Merge(target, tip, bases)
+                for (target, tip, _), bases in self.bases.items()
+                if bases and bases != (tip,)
+            }
+        )
+        found = merge_preview.compare(repo, merges, ws)
+        if error := next((one.error for one in found if one.error), ""):
+            raise HarnessError("parity_scan_failed", detail={"cause": error})
+        self.found = dict(zip(merges, found, strict=True))
 
-    def ask(self, target: str, other: str, *, whole: bool = False) -> _Answer:
+    def ask(
+        self, target: str, other: str, *, since: bool = False
+    ) -> merge_preview.Preview:
+        """What the other would change in the target. `changes` is empty where that has it all."""
         if target == other:
-            return _Answer()
-        preview = self.previews.get((target, other))
-        if not preview:
-            return _Answer(True, unrelated=True)
-        if (
-            not whole
-            and not preview.base_conflict
-            and not any(_matches(self.files, path) for path in preview.changes)
-        ):
-            return _Answer()
-        return _Answer(
-            preview.tree != self.trees[target],
-            preview.base_conflict or bool(preview.conflicts),
+            return _NOTHING
+        if (bases := self.bases.get((target, other, since))) is None:
+            raise HarnessError("parity_scan_failed")
+        if not bases:
+            return _UNRELATED
+        if bases == (other,):
+            return _NOTHING
+        answer = self.found[merge_preview.Merge(target, other, bases)]
+        if since and answer.base_conflict:
+            # The start does not go together with what the two have in common.
+            return self.ask(target, other)
+        return answer
+
+    def lacks(
+        self, line: str, commit: str, *, since: bool = False
+    ) -> merge_preview.Preview:
+        """What the line does not have of a commit. What it got and took back is published."""
+        held = self.history.holds(line, commit)
+        return _NOTHING if held else self.ask(line, commit, since=since)
+
+    def own(self, answer: merge_preview.Preview) -> bool:
+        """Whether one of the item's files is among it. Where Git cannot say, it can be."""
+        return bool(answer.error or answer.base_conflict) or any(
+            _matches(self.files, path) for path in answer.changes
         )
 
-    def published(self, line: str, source: str, *, whole: bool) -> bool:
-        return bool(line) and (
-            self.history.holds(line, source)
-            or not self.ask(line, source, whole=whole).brings
+    def same(self, left: str, right: str) -> bool:
+        """Whether the item's files are the same in both, whatever else is."""
+        if not left or not right:
+            return False
+        if left == right:
+            return True
+        how = ("--name-only", "--no-renames", "--no-ext-diff", "-z")
+        whole = "--ignore-submodules=none"
+        raw = parity.read(self.repo, "diff", *how, whole, left, right, "--")
+        names = (os.fsdecode(name) for name in raw.split(b"\0") if name)
+        return not any(_matches(self.files, name) for name in names)
+
+    def before_the_work(self, commit: str) -> bool:
+        """Whether it has the item's files as they were at the start, or is older."""
+        return any(
+            self.history.holds(start, commit) or self.same(start, commit)
+            for start in self.starts
         )
-
-
-def _same_entries(repo: Path, left: str, right: str, files: set[str]) -> bool:
-    """Compare only listed paths for the untouched-start notice and pre-work guard."""
-    if not left or not right:
-        return False
-    if left == right:
-        return True
-    raw = parity.read(
-        repo,
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "--no-ext-diff",
-        "--ignore-submodules=none",
-        "-z",
-        left,
-        right,
-        "--",
-    )
-    return not any(_matches(files, os.fsdecode(p)) for p in raw.split(b"\0") if p)
 
 
 def check_submission(
@@ -724,32 +728,52 @@ def check_submission(
         offer = places[0]
         if not offer.commit:
             raise HarnessError("parity_scan_failed")
-        start = starts.get(key, [])
-        files = set(part.paths)
-        if start and not _same_entries(part.repo, start[0], offer.commit, files):
-            continue
-        prefix = (
-            "" if root == part.repo else part.repo.relative_to(root).as_posix() + "/"
+        line = repo["line_oid"] or offer.commit
+        pinned = next((s for s in scope[key] if s["commit"]), None)
+        pin = pinned["commit"] if pinned else ""
+        check = _Comparisons(
+            part.repo,
+            root,
+            set(part.paths),
+            {offer.commit, line},
+            {pin, *(p.commit for p in places)},
+            starts.get(key, []),
         )
-        dirty = {
-            e["checkout"]
-            for e in repo["dirty"]
-            if _matches(files, e["path"].removeprefix(prefix))
-        }
-        if str(here) in dirty:
+        # Its own folder and branch can replace it: that is what an amended fix does.
+        if (
+            pinned
+            and (pinned["checkout"], pinned["branch"]) != (str(here), offer.branch)
+            and pin in check.trees
+            and _brings(check.ask(offer.commit, pin))
+        ):
+            show = shlex.join(["git", "-C", str(part.repo), "show", "--stat", pin])
+            join = shlex.join(["git", "-C", str(here), "merge", "-s", "ours", pin])
+            raise UnclearSource(
+                key,
+                f"item_source_unclear: {key}. The earlier hand-in at {pin} is missing from this folder. Inspect it with `{show}` and hand in from the folder that has it. If this one replaces it on purpose, record that with `{join}` and submit again.",
+            )
+        opened = {folder for folder, own in _open(repo, root, part) if own}
+        start = next(iter(check.starts), "")
+        unchanged = check.same(start, offer.commit)
+        # What it has of its own is unpublished, or without a line newer than the start.
+        if str(here) in opened or (
+            check.own(check.lacks(line, offer.commit, since=True))
+            if repo["line_oid"]
+            else start and not unchanged
+        ):
             continue
-        pin = next((s["commit"] for s in scope[key] if s["commit"]), "")
-        tips = {p.commit for p in places if p.commit}
-        if pin:
-            tips.add(pin)
-        check = _Comparisons(part.repo, root, files, {offer.commit}, tips, start)
-        conflicts = [
-            f
-            for f in places[1:]
-            if (f.checked_out and f.checkout in dirty)
-            or (f.commit and check.ask(offer.commit, f.commit).brings)
-        ]
-        if conflicts:
+
+        def competes(f: _Folder) -> bool:
+            """Whether this place has work on the item's files that the offer does not have."""
+            if f.checked_out and f.checkout in opened:
+                return True
+            return (
+                bool(f.commit)
+                and check.own(check.ask(offer.commit, f.commit, since=True))
+                and (unchanged or check.own(check.lacks(line, f.commit, since=True)))
+            )
+
+        if conflicts := [f for f in places[1:] if competes(f)]:
             choices = " ".join(
                 f"{f.branch or 'detached'} in {f.checkout!r} (`{f.submit(str(item['id']), root, part.repo, flags)}`)."
                 for f in conflicts
@@ -757,12 +781,6 @@ def check_submission(
             raise UnclearSource(
                 key,
                 f"item_source_unclear: {key}. The offered {offer.commit} in {str(here)!r} would leave work elsewhere. Hand in from the right folder. {choices}",
-            )
-        if pin and check.ask(offer.commit, pin, whole=True).brings:
-            show = shlex.join(["git", "-C", str(part.repo), "show", "--stat", pin])
-            raise UnclearSource(
-                key,
-                f"item_source_unclear: {key}. The earlier hand-in at {pin} is missing from this folder. Inspect it with `{show}` and restore the source before submitting again.",
             )
     return checked
 
@@ -786,13 +804,6 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
     }
 
 
-def scan_changed(repo: str, retry: str) -> Row:
-    return {
-        **_issue("parity_changed_during_scan", repo, [], retry),
-        "message": "The work in another folder changed. Check again.",
-    }
-
-
 def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     """Whether a submodule is changed for this item, and not only by somebody else's edit.
 
@@ -811,36 +822,23 @@ def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     return False
 
 
-def _dirty(repo: Row, prefix: str, owner: Part | None, folders: set[str]) -> list[Row]:
+def _open(
+    repo: Row, workspace: Path, owner: Part | None
+) -> dict[tuple[str, bool], list[str]]:
+    """What is uncommitted in each folder, the item's own files apart from all others."""
     files = set(owner.paths if owner else ())
     pointers = owner.pointers if owner else {}
-    dirty: dict[str, list[str]] = {}
+    inside = Path(repo["path"]).relative_to(workspace).as_posix()
+    prefix = "" if inside == "." else inside + "/"
+    found: dict[tuple[str, bool], list[str]] = {}
     for entry in repo["dirty"]:
-        path = entry["path"].removeprefix(prefix)
-        if entry["checkout"] not in folders or not _matches(files, path):
-            continue
+        path, folder = entry["path"].removeprefix(prefix), entry["checkout"]
         part = pointers.get(path)
-        if (
-            part
-            and entry["code"] == " M"
-            and not _edited(Path(entry["checkout"]), path, part)
-        ):
-            continue
-        dirty.setdefault(entry["checkout"], []).append(entry["path"])
-    return [
-        {
-            **_issue(
-                "parity_item_dirty",
-                repo["repo"],
-                changed,
-                shlex.join(
-                    ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
-                ),
-            ),
-            "checkout": folder,
-        }
-        for folder, changed in dirty.items()
-    ]
+        own = _matches(files, path) and not (
+            part and entry["code"] == " M" and not _edited(Path(folder), path, part)
+        )
+        found.setdefault((folder, own), []).append(entry["path"])
+    return found
 
 
 def _member_issues(
@@ -862,31 +860,45 @@ def _member_issues(
     warnings: list[Row],
     elsewhere: list[WorkElsewhere],
 ) -> None:
-    name = repo["repo"]
-    root = Path(repo["path"])
+    """Ask two things of what is judged and of every place where the item was worked on.
+
+    Does the line lack anything of it? That is always said. Does it lack a change of the
+    item's own files since the start? That is certainly the item's, and holds the close.
+    """
+    name, root = repo["repo"], Path(repo["path"])
     here = parity.own_checkout(snap, repo)
     places = _places(repo, here, sources)
     current = places[0]
     line = repo["line_oid"] or ""
     label = repo["line"] or "the unpublished line"
-    files = set(owner.paths if owner else ())
     judged = selected or fixed or current.commit
     retry = parity.topic_retry(snap["workspace"])
+    told: list[Row] = []
 
     def report(
-        code: str, message: str, command: str = "", *, warn: bool = False
+        code: str,
+        message: str,
+        command: str = "",
+        *,
+        warn: bool = False,
+        paths: Sequence[str] = (),
     ) -> None:
-        row = {**_issue(code, name, [], command or retry), "message": message}
+        row = {**_issue(code, name, paths, command or retry), "message": message}
         (warnings if warn else issues).append(row)
 
-    def close_at(commit: str) -> str:
+    def tell(message: str, why: Doubt | None, commit: str, branch: str) -> None:
+        """Say what stays outside. With `why` it can be the item's, and nothing is certified."""
+        report("parity_work_elsewhere", f"{about} {message}", warn=True)
+        told.append(warnings[-1])
+        if why and not fixed:
+            elsewhere.append(WorkElsewhere(name, why, commit, branch))
+
+    def close_at(commit: str = "") -> str:
         if not by_commit:
             return retry
-        return (
-            by_commit.replace("--sha <commit>", f"--sha {commit}", 1)
-            + " "
-            + shlex.quote("--repo=" + name)
-        )
+        at = f"--sha {commit}" if commit else "--sha <commit>"
+        again = by_commit.replace("--sha <commit>", at, 1)
+        return again + " " + shlex.quote("--repo=" + name)
 
     if not judged.strip("0") or (
         not line and repo["line_source"] not in {"no_remote", "line_unpublished"}
@@ -897,179 +909,108 @@ def _member_issues(
         report("parity_changed_during_scan", "The checkout moved. Check again.")
         return
 
-    tips = {p.commit for p in places if p.commit.strip("0")}
-    if fixed:
-        tips.add(fixed)
-    tips.add(judged)
-    if named and fixed and saved_tree:
-        trees: dict[str, str] = {}
-        parity.reached(root, judged, [fixed], trees=trees)
-        if fixed not in trees and trees.get(judged) == saved_tree:
-            tips.discard(fixed)
-            fixed = judged
+    # Without a line every place is compared with what is judged.
+    target = line or judged
+    workspace = Path(snap["canonical_workspace"])
     checks = _Comparisons(
         root,
-        Path(snap["canonical_workspace"]),
-        files,
-        {judged, line} - {""},
-        tips,
+        workspace,
+        set(owner.paths if owner else ()),
+        {judged, target},
+        {judged, fixed, *(p.commit for p in places if p.commit.strip("0"))},
         starts,
     )
-    start = checks.start
-    as_at_start = _same_entries(root, start, judged, files)
+    if named and saved_tree == checks.trees[judged] and fixed not in checks.trees:
+        # This is what was handed in, and Git has that commit no more.
+        fixed = judged
+    holds = checks.history.holds
+    held = holds(line, judged)
+    start = next(iter(checks.starts), "")
     chosen = bool(fixed or named)
+    before_the_work = cache(checks.before_the_work)
     about = f"Judging {judged} for {name}."
     if not chosen:
         about = f"Judging {current.branch or 'detached HEAD'} {judged} in {here!r}."
-    inside = root.relative_to(snap["canonical_workspace"]).as_posix()
-    prefix = "" if inside == "." else inside + "/"
-    dirty = _dirty(repo, prefix, owner, {p.checkout for p in places if p.checked_out})
-    if as_at_start and (chosen or all(e["checkout"] != here for e in dirty)):
+
+    def lacking(commit: str, *, since: bool = False) -> merge_preview.Preview:
+        """What the line does not have of it. Nothing where the line is known to have it."""
+        if any(holds(line, c) for c in records.became(commit)) or (
+            # The line can have changed the same places again since it got what is judged.
+            held
+            and not _brings(checks.ask(judged, commit))
+            and not checks.own(checks.ask(judged, commit, since=True))
+        ):
+            return _NOTHING
+        return checks.lacks(target, commit, since=since)
+
+    def as_handed_in() -> bool:
+        """Whether the item's files were these. Somebody else's open file is no difference."""
+        try:
+            return checks.same(saved_tree, judged)
+        except HarnessError:
+            # Git keeps a tree that is in no commit for some time only.
+            return False
+
+    def apart(left: str, right: str, answer: merge_preview.Preview) -> str:
+        if answer.error:
+            return f" Git found no common ancestor here for {left} and {right}."
+        if answer.conflicts:
+            return f" Git could not merge {left} and {right} or their bases."
+        return ""
+
+    def advice(commit: str) -> tuple[str, str]:
+        how = f" Have the lead publish {commit} on {label}, then name it."
+        if holds(line, commit):
+            how = " Name that published commit."
+        elif repo["line_source"] == "no_remote":
+            how = " Name that local commit."
+        return how, close_at(commit)
+
+    def otherwise() -> str:
+        """The way on where it is somebody else's. Never by a commit from before the work."""
+        if line and not before_the_work(line):
+            return f" If that belongs to someone else, name the current line with `{close_at(line)}`."
+        if escape:
+            return f" If the work was abandoned, close unverified with a reason using `{escape}`."
+        return ""
+
+    opened = _open(repo, workspace, owner)
+    if (chosen or (here, True) not in opened) and checks.same(start, judged):
         report(
             "parity_item_unchanged",
             f"{name} has the same item files as at the start ({start}).",
             warn=True,
         )
 
-    def conflict(left: str, right: str, answer: _Answer) -> str:
-        if answer.unrelated:
-            return f" Git found no common ancestor here for {left} and {right}."
-        if answer.conflict:
-            return f" Git could not merge {left} and {right} or their bases."
-        return ""
-
-    def on_line(commit: str) -> bool:
-        return bool(line) and (
-            checks.published(line, commit, whole=True)
-            or any(checks.history.holds(line, c) for c in records.became(commit))
+    # What is judged itself. A named commit has to be on the line, a hand-in with all its files.
+    left = lacking(judged)
+    stopped = (
+        not held
+        and repo["line_source"] != "no_remote"
+        and (
+            named
+            or not line
+            or (_brings if fixed else checks.own)(lacking(judged, since=True))
         )
-
-    def advice(commit: str) -> tuple[str, str]:
-        if not line and repo["line_source"] == "no_remote":
-            return "Name that local commit.", close_at(commit)
-        if checks.history.holds(line, commit):
-            return "Name that published commit.", close_at(commit)
-        return f"Have the lead publish {commit} on {label}, then name it.", close_at(
-            commit
+    )
+    text = f"{about} As of the last fetch or push, {label} does not contain it."
+    text += apart(line, judged, left)
+    if held and not checks.same(judged, line):
+        report(
+            "parity_item_changed_since",
+            f"{judged} was published. The item's files changed again on {label}.",
+            warn=True,
         )
-
-    for entry in dirty:
-        folder = entry.pop("checkout")
-        entry["message"] = (
-            f"{about} Uncommitted edits in {folder!r} may belong to another writer."
-        )
-        if chosen:
-            entry["code"] = "parity_work_elsewhere"
-            entry["message"] += " They are outside this close."
-            warnings.append(entry)
-        else:
-            if folder != here:
-                how, command = advice(judged)
-                entry["message"] += " " + how
-                entry["next_command"] = command
-            issues.append(entry)
-
-    for place in places:
-        other = place.commit
-        if place == current and not chosen:
-            continue
-        location = f"{place.branch or 'detached HEAD'} in {place.checkout!r}"
-        if not other:
-            if not chosen:
-                elsewhere.append(WorkElsewhere(name, "gone", "", place.branch))
-            else:
-                report(
-                    "parity_source_retained",
-                    f"{about} The former source {location} is gone.",
-                    warn=True,
-                )
-            continue
-        if (
-            other == judged
-            or other == fixed
-            or (
-                starts
-                and other == starts[-1]
-                and not checks.history.holds(other, judged)
-            )
-        ):
-            continue
-        answer = checks.ask(judged, other)
-        if not answer.brings:
-            continue
-        message = (
-            f"{about} {location} at {other} brings changes outside this result."
-            + conflict(judged, other, answer)
-        )
-        if fixed or (
-            named and not as_at_start and not checks.history.holds(start, judged)
-        ):
-            report("parity_work_elsewhere", message, warn=True)
-        elif not named and on_line(other):
-            elsewhere.append(WorkElsewhere(name, "published", other, place.branch))
-        else:
-            if not named and not as_at_start and checks.history.holds(line, judged):
-                report(
-                    "parity_item_unpublished",
-                    message + " To close only the published commit, name it.",
-                    close_at(judged),
-                )
-                continue
-            how, command = advice(other)
-            if named:
-                if (
-                    line
-                    and line != judged
-                    and not checks.history.holds(start, line)
-                    and not _same_entries(root, start, line, files)
-                ):
-                    how += f" If those changes belong to someone else, name the current line with `{close_at(line)}`."
-                elif escape:
-                    how += f" If the work was abandoned, close unverified with a reason using `{escape}`."
-            report("parity_item_unpublished", message + " " + how, command)
-
-    if fixed and named and fixed != judged and judged not in records.became(fixed):
-        answer = checks.ask(judged, fixed, whole=True)
-        if answer.brings or checks.history.holds(fixed, judged):
-            how, command = advice(fixed)
-            if answer.conflict and escape:
-                how, command = (
-                    "Resolve and hand in the result, or close unverified with a reason.",
-                    escape,
-                )
-            report(
-                "parity_item_unpublished",
-                f"{about} It does not carry the hand-in {fixed}."
-                + conflict(judged, fixed, answer)
-                + " "
-                + how,
-                command,
-            )
-            return
-    if repo["line_source"] == "no_remote":
-        return
-    held = checks.history.holds(line, judged)
-    if held:
-        if not _same_entries(root, judged, line, files):
-            report(
-                "parity_item_changed_since",
-                f"{judged} was published. The item's files changed again on {label}.",
-                warn=True,
-            )
-        return
-    publication = checks.ask(line, judged, whole=bool(fixed)) if line else _Answer(True)
-    if publication.unrelated:
+    elif stopped and left.error:
         report(
             "parity_base_unknown",
-            about
-            + conflict(judged, line, publication)
-            + " Restore the missing history and retry. If the histories are unrelated, close unverified with a reason.",
+            f"{about}{apart(judged, line, left)} Restore the missing history and retry."
+            " If the histories are unrelated, close unverified with a reason.",
             escape,
         )
-    elif not named and (not publication.brings or on_line(judged)):
-        return
     elif (
-        judged == repo["head_oid"]
+        stopped
+        and judged == repo["head_oid"]
         and repo["ahead"]
         and not repo["behind"]
         and repo.get("push_command")
@@ -1077,41 +1018,150 @@ def _member_issues(
         identified = repo["ahead"] == 1 and (
             bool(fixed) or (named and repo["line_source"] == "landed_on")
         )
-        command = (
-            repo["push_command"]
-            if can_publish and identified
-            else shlex.join(["git", "-C", str(root), "show", "--stat", judged])
-        )
-        ask = (
-            ""
-            if can_publish and identified
-            else " Ask the lead to publish this result."
-        )
+        push = can_publish and identified
         report(
             "parity_ahead",
-            f"{about} As of the last fetch or push, {label} does not contain it."
-            + conflict(line, judged, publication)
-            + ask,
-            command,
+            text + ("" if push else " Ask the lead to publish this result."),
+            repo["push_command"]
+            if push
+            else shlex.join(["git", "-C", str(root), "show", "--stat", judged]),
         )
         issues[-1]["commit"] = judged
-    else:
-        text = (
-            f"{about} As of the last fetch or push, {label} does not contain it."
-            + conflict(line, judged, publication)
+    elif stopped:
+        how, commit = " Have the lead publish this result first.", judged
+        if line and not _brings(left):
+            how = " Its changes are there under another commit. Name that one."
+            commit = next((c for c in records.became(judged) if holds(line, c)), "")
+        elif not named:
+            how = " If it was squashed, name the published commit. Otherwise have the lead publish the result first."
+            commit = ""
+        report("parity_item_unpublished", text + how, close_at(commit))
+    elif _brings(left):
+        what = landed_sources.named(left.changes)
+        tell(
+            f"{label} does not have these changes of it: {what}.",
+            "unpublished",
+            judged,
+            current.branch,
         )
-        if not named and by_commit:
+
+    if named and saved_tree and not fixed and not as_handed_in():
+        tell(
+            "The last hand-in was in no commit, and nothing shows that the item's files"
+            " in it were the same as these.",
+            "unpublished",
+            "",
+            next((s["branch"] for s in sources), ""),
+        )
+    for folder, branch in {
+        p.checkout: p.branch for p in places if p.checked_out
+    }.items():
+        own, others = opened.get((folder, True), []), opened.get((folder, False), [])
+        if own and not fixed and (not named or before_the_work(judged)):
+            look = ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
+            how, command = "", shlex.join(look)
+            if named:
+                how = " Commit what belongs to the item and name that commit."
+                how += otherwise()
+            elif folder != here and start and not before_the_work(judged):
+                how, command = advice(judged)
+            elif folder != here:
+                how = " If they do, name the commit that has this item's work."
+                command = close_at()
             report(
-                "parity_item_unpublished",
-                text
-                + " If it was squashed, name the published commit. Otherwise have the lead publish the result first.",
-                by_commit + " " + shlex.quote("--repo=" + name),
+                "parity_item_dirty",
+                f"{about} Uncommitted edits in {folder!r} may belong to another writer.{how}",
+                command,
+                paths=own,
             )
-        else:
-            report(
-                "parity_item_unpublished",
-                text + " Have the lead publish this result first.",
-                close_at(judged),
+        # In the shared root somebody else's open file is an ordinary day.
+        elif seen := [*own, *(others if folder != str(root) else ())]:
+            tell(
+                f"Uncommitted in {folder!r}: {landed_sources.named(seen)}.",
+                "unpublished" if own or not named else None,
+                "",
+                branch,
+            )
+
+    for place in places:
+        other = place.commit
+        if (place == current and not chosen) or (other and other in (judged, fixed)):
+            continue
+        if other and not other.strip("0"):
+            # A new branch without a commit. What lies open there is said already.
+            continue
+        where = f"{place.branch or 'detached HEAD'} in {place.checkout!r}"
+        if not other and chosen:
+            gone = f"{about} The former source {where} is gone."
+            report("parity_source_retained", gone, warn=True)
+            continue
+        if not other:
+            elsewhere.append(WorkElsewhere(name, "gone", "", place.branch))
+            continue
+        # Whoever publishes what is judged brings this one along.
+        if stopped and not _brings(checks.ask(judged, other)):
+            continue
+        left, later = lacking(other), checks.ask(judged, other, since=True)
+        more = checks.own(later) and not fixed
+        message = f"{where} at {other} brings changes outside this result"
+        if more and (
+            before_the_work(judged) if named else checks.own(lacking(other, since=True))
+        ):
+            code, (how, command) = "parity_item_unpublished", advice(other)
+            if left.error:
+                code, how, command = "parity_base_unknown", "", escape
+            elif not named and held and not before_the_work(judged):
+                how = " To close only the published commit, name it."
+                command = close_at(judged)
+            else:
+                how += otherwise()
+            clash = apart(judged, other, later)
+            report(code, f"{about} {message}.{clash}{how}", command)
+        elif _brings(left):
+            what = landed_sources.named(left.changes)
+            tell(
+                f"{where} at {other} has changes that {label} does not have: {what}."
+                + apart(target, other, left),
+                "unpublished" if not named or checks.own(left) else None,
+                other,
+                place.branch,
+            )
+        elif checks.own(later) and chosen:
+            # Whoever names a commit means it, where it is known to be from after the start.
+            tell(
+                f"{message}: {landed_sources.named(later.changes)}.",
+                None if start else "published",
+                other,
+                place.branch,
+            )
+        elif more:
+            elsewhere.append(WorkElsewhere(name, "published", other, place.branch))
+
+    if fixed and fixed != judged and judged not in records.became(fixed):
+        answer = checks.ask(judged, fixed, since=True)
+        if _brings(answer) or holds(fixed, judged):
+            how, command = advice(fixed)
+            if answer.conflicts and escape:
+                how = " Resolve and hand in the result, or close unverified with a reason."
+                command = escape
+            message = f"{about} It does not carry the hand-in {fixed}."
+            message += apart(judged, fixed, answer) + how
+            report("parity_item_unpublished", message, command)
+        elif _brings(left := lacking(fixed)):
+            what = landed_sources.named(left.changes)
+            message = f"The hand-in {fixed} has changes that {label} does not have"
+            tell(f"{message}: {what}.", None, fixed, "")
+    if told and line and not chosen:
+        # The latest commit on the line that has the item's work as it is judged here.
+        commit = judged
+        if not held:
+            bases = checks.bases[line, judged, False]
+            same = len(bases) == 1 and checks.same(bases[0], judged)
+            commit = bases[0] if same else line
+        if not before_the_work(commit):
+            told[0]["message"] += (
+                " Publish what belongs to the item. To close without it, name the"
+                f" published commit: `{close_at(commit)}`."
             )
 
 
@@ -1235,8 +1285,11 @@ def close_projection(
             issues.append(issue)
     for repo in snap["repos"]:
         name = repo["repo"]
-        if name in changed or any(
-            issue["code"] == "parity_line_missing" for issue in repo["issues"]
+        # What kept the scan from finding the line is an issue already.
+        if (
+            name in changed
+            or repo["line_source"] == "unknown"
+            or any(issue["code"] == "parity_line_missing" for issue in repo["issues"])
         ):
             continue
         sources = scope.get(name, [])
@@ -1261,7 +1314,10 @@ def close_projection(
                 or (name in fixed and (commits or {}).get(name) != fixed[name])
             )
         ):
-            issues.append(scan_changed(name, parity.topic_retry(root)))
+            moved = "The work in another folder changed. Check again."
+            retry = parity.topic_retry(root)
+            row = _issue("parity_changed_during_scan", name, [], retry)
+            issues.append({**row, "message": moved})
             continue
         try:
             _member_issues(
@@ -1301,5 +1357,5 @@ def close_projection(
         },
         "repos": sorted(keys),
         "mandatory": mandatory,
-        "work_elsewhere": elsewhere,
+        "work_elsewhere": list(dict.fromkeys(elsewhere)),
     }

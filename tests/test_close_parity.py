@@ -567,10 +567,9 @@ def test_a_published_pair_answers_for_that_commit_and_gives_no_right_to_remove(
             config, root, WRITER, work_id=wid, landed_sha=tip, on_screen=True
         )
 
-    # When the item paths differ, only the matching pair could establish publication.
     if later:
-        before = close()
-        assert not before["ok"] and source in str(before["reasons"])
+        refused = work.done_work(config, root, WRITER, work_id=wid)
+        assert not refused["ok"] and source in str(refused["reasons"])
     with radar.open_db(config, root, write=True) as db:
         kept = list(db.execute("SELECT key,value FROM meta ORDER BY key").fetchall())
         pair = landings.Published(comes.source, tip, onto, "origin/main")
@@ -582,7 +581,8 @@ def test_a_published_pair_answers_for_that_commit_and_gives_no_right_to_remove(
     if later:
         # What came with the combined line is left out, and only the rest comes in.
         assert (report["verdict"], report["ahead"]) == ("READY", 1), report
-        assert not close()["ok"]
+        # Whoever names the published commit means it. What stays outside is said.
+        assert source in left_outside(close())
         return
     assert (report["verdict"], report["ok"]) == ("UP_TO_DATE", True), report
     assert (
@@ -636,6 +636,30 @@ def test_local_only_close_still_needs_no_submit(
     wid = start(config, root, "item")
     change(root, "local")
     assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+@pytest.mark.parametrize("name", ["item", "helper"])
+def test_without_a_line_every_place_is_compared_with_what_is_judged(
+    config: paths.HarnessPaths, tmp_path: Path, name: str
+) -> None:
+    root = init(tmp_path / "local")
+    git(root, "update-ref", "-d", LINE)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, root, "item")
+    tip = change(linked, "only there", name)
+    work.verify_work(
+        config, linked, WRITER, work_id=wid, raw_paths=["item"], run_tests=False
+    )
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    if name == "item":
+        assert not closed["ok"] and tip in str(closed["reasons"])
+        git(root, "merge", "-q", "--ff-only", "topic")
+        closed = work.done_work(config, root, WRITER, work_id=wid)
+        assert closed["ok"] and not closed["decision"]["parity"]["work_elsewhere"]
+    else:
+        said = left_outside(closed)
+        assert tip in said and "'helper'" in said
 
 
 def test_a_fileless_item_does_not_inherit_the_repositories_work(
@@ -739,6 +763,19 @@ def test_only_the_item_landed_can_use_a_record_for_a_gone_branch(
         landings.remember(db, root.name, row)
     assert work_scope.results(config, root, item, {}) == {root.name: result}
     assert work_scope.results(config, root, {**item, "id": "another"}, {}) == {}
+
+
+def left_outside(closed: dict[str, Any]) -> str:
+    """What a close says that it leaves outside, where it goes through and certifies nothing."""
+    assert closed["ok"] and not closed["certified"], closed["reasons"]
+    decision = closed["decision"]
+    reasons = [r.partition(":")[0] for r in decision["certification"]["reasons"]]
+    assert "work_elsewhere" in reasons, reasons
+    return " ".join(
+        w["message"]
+        for w in decision["parity"]["warnings"]
+        if w["code"] == "parity_work_elsewhere"
+    )
 
 
 def submit(config: paths.HarnessPaths, root: Path, wid: str, *names: str) -> None:
@@ -860,11 +897,37 @@ def test_resubmission_replaces_the_old_result_even_when_dirty(
     submit(config, root, wid)
     item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
     assert item["scope"]["repo"][0]["commit"] == fixed
-    assert not work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)["ok"]
     if dirty:
+        assert not work.done_work(config, root, WRITER, work_id=wid)["ok"]
         fixed = change(root, "fix")
+    else:
+        older = work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)
+        assert not older["ok"] and fixed in str(older["reasons"])
     git(root, "update-ref", LINE, fixed)
     assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+@pytest.mark.parametrize("since", ["open", "committed", "published", "thrown away"])
+def test_a_commit_that_is_older_than_the_last_hand_in_certifies_nothing(
+    config: paths.HarnessPaths, tmp_path: Path, since: str
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    first = change(root, "first")
+    submit(config, root, wid)
+    git(root, "update-ref", LINE, first)
+    (root / "item").write_text("fix")
+    submit(config, root, wid)
+    if since == "thrown away":
+        git(root, "checkout", "-q", "--", "item")
+    elif since != "open":
+        change(root, "fix")
+        if since == "published":
+            git(root, "update-ref", LINE, "HEAD")
+    said = left_outside(
+        work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)
+    )
+    assert "The last hand-in was in no commit" in said
 
 
 def test_the_pushed_topic_cannot_certify_itself(
@@ -1131,8 +1194,12 @@ def test_separate_sources_for_the_same_item_require_a_hand_in(
     )
     item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
     assert work.close_subject(config, root, item).commits == {"repo": main}
-    submit(config, root, wid)
-    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    # What is published already does not put the unpublished work of another folder aside.
+    with pytest.raises(work.LocalRefusal, match="item_source_unclear") as wrong:
+        submit(config, root, wid)
+    assert "feature" in wrong.value.said and str(linked) in wrong.value.said
+    named = work.land_work(config, root, WRITER, work_id=wid, landed_sha=main)
+    assert str(linked) in left_outside(named)
 
 
 @pytest.mark.parametrize("how", ["helper", "named", "test added", "renamed", "squash"])
@@ -1380,7 +1447,8 @@ def test_a_close_rechecks_the_folder_it_judged(
     before = saved(config, root)
     with patch.object(work_scope, "close_projection", side_effect=advance):
         answer = work.done_work(config, root, WRITER, work_id=wid)
-    assert not answer["ok"] and "parity_changed_during_scan" in str(answer["reasons"])
+    assert not answer["ok"] and "parity_item_unpublished" in str(answer["reasons"])
+    assert git(linked, "rev-parse", "HEAD").decode().strip() in str(answer["reasons"])
     assert saved(config, root) == before
 
 
@@ -1601,6 +1669,161 @@ def test_unrelated_histories_name_the_missing_base_and_the_escape(
     )
 
 
+def test_a_shallow_boundary_cannot_be_bridged_by_the_saved_start(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    base = git(root, "rev-parse", "HEAD").decode().strip()
+    wid = start(config, root, "item")
+    tip = change(root, "work")
+    submit(config, root, wid)
+    tree = ("commit-tree", "HEAD^{tree}", "-p", base, "-m", "rewritten")
+    line = git(root, *tree).decode().strip()
+    git(root, "update-ref", LINE, line)
+    shallow = root / ".git/shallow"
+    shallow.write_text(line + "\n")
+    assert git(root, "rev-parse", "--is-shallow-repository").strip() == b"true"
+    assert not git(root, "merge-base", tip, line, missing=True)
+    before = saved(config, root)
+    refused = work.done_work(config, root, WRITER, work_id=wid)
+    assert not refused["ok"] and saved(config, root) == before
+    assert "parity_base_unknown" in str(refused["reasons"])
+    shallow.unlink()
+    assert git(root, "merge-base", tip, line).decode().strip() == base
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    assert closed["ok"], closed["reasons"]
+
+
+@pytest.mark.parametrize("where", ["here", "another folder", "a named commit"])
+def test_work_without_a_common_history_is_never_taken_for_published(
+    config: paths.HarnessPaths, tmp_path: Path, where: str
+) -> None:
+    root = remote(tmp_path)
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked))
+    wid = start(config, linked, "item")
+    # The start is an ancestor of the work, and the line has neither.
+    change(linked, "work")
+    tree = git(root, "commit-tree", "topic^{tree}", "-m", "another history")
+    git(root, "update-ref", LINE, tree.decode().strip())
+    git(root, "reset", "-q", "--hard", LINE)
+    if where == "a named commit":
+        tip = git(linked, "rev-parse", "HEAD").decode().strip()
+        closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=tip)
+    else:
+        folder = linked if where == "here" else root
+        closed = work.done_work(config, folder, WRITER, work_id=wid)
+    assert not closed["ok"] and "parity_base_unknown" in str(closed["reasons"])
+
+
+@pytest.mark.parametrize("handed", [True, False])
+def test_a_base_that_was_changed_in_review_is_named(
+    config: paths.HarnessPaths, tmp_path: Path, handed: bool
+) -> None:
+    root = remote(tmp_path)
+    fork = git(root, "rev-parse", "HEAD").decode().strip()
+    change(root, "inherited", "parent")
+    wid = start(config, root, "item")
+    tip = change(root, "work")
+    if handed:
+        submit(config, root, wid)
+    git(root, "switch", "-qc", "line", fork)
+    change(root, "reviewed", "parent")
+    git(root, "update-ref", LINE, change(root, "work"))
+    git(root, "switch", "-q", "main")
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    assert closed["ok"], closed["reasons"]
+    said = [
+        w["message"]
+        for w in closed["decision"]["parity"]["warnings"]
+        if w["code"] == "parity_work_elsewhere"
+    ]
+    assert len(said) == 1 and tip in said[0] and "'parent'" in said[0]
+    assert "'item'" not in said[0]
+    # After a hand-in it is only said. Without one it can be the item's.
+    assert bool(closed["decision"]["parity"]["work_elsewhere"]) is not handed
+
+
+def test_a_helper_from_before_the_start_is_named_where_the_hand_in_was_replaced(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    fork = git(root, "rev-parse", "HEAD").decode().strip()
+    shared = change(root, "needed", "helper")
+    change(root, "unrelated", "elsewhere")
+    wid = start(config, root, "item")
+    git(root, "switch", "-qc", "topic", shared)
+    tip = change(root, "work")
+    submit(config, root, wid)
+    git(root, "switch", "-qc", "line", fork)
+    line = change(root, "work")
+    git(root, "update-ref", LINE, line)
+    closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=line)
+    assert closed["ok"], closed["reasons"]
+    assert any(
+        tip in w["message"] and "'helper'" in w["message"]
+        for w in closed["decision"]["parity"]["warnings"]
+    )
+
+
+@pytest.mark.parametrize("broken", ["the saved line", "the checkout"])
+def test_a_repository_that_cannot_be_read_stops_the_close_and_not_the_page(
+    config: paths.HarnessPaths, tmp_path: Path, broken: str
+) -> None:
+    from harness_core import parity
+
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    check = parity.checked_checkout
+    if broken == "the saved line":
+        # In no form that any version writes.
+        with work.open_db(config, root, write=True) as db:
+            kept = json.dumps({root.name: "nowhere"})
+            db.execute("UPDATE work_items SET landed_on_json=?", (kept,))
+        item["landed_on"] = {root.name: "nowhere"}
+
+    def unsafe(path: Path, *, main: Path | None = None) -> Path:
+        if broken == "the checkout":
+            raise parity.UnsafeCheckout(path)
+        return check(path, main=main)
+
+    with patch.object(parity, "checked_checkout", side_effect=unsafe):
+        stops = work.close_subject(config, root, item).stops
+        refused = work.done_work(config, root, WRITER, work_id=wid)
+    assert [repo for repo, _ in stops] == [root.name] * len(stops) and stops
+    assert not refused["ok"] and stops[0][1] in str(refused["reasons"])
+
+
+def test_only_other_claims_stop_a_hand_in_for_the_owner(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    change(root, "work")
+    lead, peer = radar.Actor("lead", "codex", True), radar.Actor("peer", "codex", True)
+
+    def hand_in() -> dict[str, Any]:
+        return work.submit_work(
+            config,
+            root,
+            lead,
+            work_id=wid,
+            raw_paths=["item"],
+            publish_comment=False,
+            allow_cross_thread=True,
+        )
+
+    held, _ = radar.active_claims(config, root)
+    assert {c.thread_id for c in held} == {WRITER.thread_id}
+    assert hand_in()["ok"]
+    radar.claim_paths(config, root, peer, ["item"])
+    refused = hand_in()
+    assert not refused["ok"]
+    (collision,) = refused["land_check"]["collisions"]
+    assert [p["thread_id"] for p in collision["peers"]] == [peer.thread_id]
+
+
 def test_history_cost_follows_unshared_work(
     config: paths.HarnessPaths, tmp_path: Path
 ) -> None:
@@ -1663,6 +1886,55 @@ def test_history_cost_follows_unshared_work(
     print(
         "Source Git calls by shared and unshared counts", counts, "commits read", walks
     )
+
+
+@pytest.mark.parametrize("asked", ["done", "by the line", "by an older commit"])
+def test_the_cost_of_a_close_is_the_same_for_one_place_and_for_many(
+    config: paths.HarnessPaths, tmp_path: Path, asked: str
+) -> None:
+    import subprocess
+
+    root = remote(tmp_path)
+    first = git(root, "rev-parse", "HEAD").decode().strip()
+    wid = start(config, root, "item")
+    work.verify_work(config, root, WRITER, work_id=wid, run_tests=False)
+    peer = change(root, "peer", "other")
+    git(root, "update-ref", LINE, change(root, "ours"))
+    named = {"by the line": LINE, "by an older commit": peer}.get(asked, "")
+    counts: list[int] = []
+    for size in (1, 200):
+        # One half has the item's file changed, and the other half something else.
+        names = [f"{size}-{n}" for n in range(2 * size)]
+        payload = "".join(
+            f"commit refs/heads/{name}\ncommitter Writer <writer@example.org> 1800000000 +0000\n"
+            f"data 4\ntest\nfrom {first}\nM 100644 inline {('item', 'other')[n % 2]}\n"
+            f"data {len(name)}\n{name}\n\n"
+            for n, name in enumerate(names)
+        )
+        git(root, "fast-import", "--quiet", data=payload.encode())
+        places = [
+            {"checkout": str(root), "branch": name, "commit": ""}
+            for name in ["main", *names]
+        ]
+        with work.open_db(config, root, write=True) as db:
+            scope = json.dumps({"repo": places})
+            db.execute("UPDATE work_items SET scope_json=?", (scope,))
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs:
+            if named:
+                sha = git(root, "rev-parse", named).decode().strip()
+                closed = work.land_work(
+                    config, root, WRITER, work_id=wid, landed_sha=sha
+                )
+            else:
+                closed = work.done_work(config, root, WRITER, work_id=wid)
+        # Refused, except where the commit that has the work is named.
+        assert closed["ok"] is (asked == "by the line"), closed["reasons"]
+        assert str(closed["decision"]["parity"]).count(names[-2]) >= 1
+        counts.append(runs.call_count)
+        with work.open_db(config, root, write=True) as db:
+            db.execute("UPDATE work_items SET status='in_progress'")
+    assert counts[0] == counts[1]
+    print("Processes of a close at 2 and 400 places", asked, counts)
 
 
 def test_an_unreachable_commit_in_the_walk_stops_a_close(

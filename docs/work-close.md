@@ -40,20 +40,23 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   checkout, including its edits. Another folder can stop a close. It never supplies its commit.
   `judged_as_handed_in` says when that checkout differs from the hand-in. Hand the fix in
   again to replace it. A dirty hand-in clears the old commit.
-- `item_source_unclear` stops a submission from an unchanged folder when another holds
-  the work. Run the printed command from the right folder. A configuration that requires
-  a cross-thread override keeps that override on the command. If the same source landed
-  on two sides of a merge and neither result came first, inspect the named commits.
+- `item_source_unclear` stops a submission from a folder that has nothing unpublished of
+  its own while another one holds the work, and one that would replace an earlier hand-in
+  without having it. Run the printed command from the right folder. A configuration that
+  requires a cross-thread override keeps that override on the command. If the same source
+  landed on two sides of a merge and neither result came first, inspect the named commits.
 - `parity_item_unchanged` names the starting commit when the listed files still match
   it. It says nothing about the age of proof. The first start keeps the root and starting
   folder commits for comparison. Resuming the item preserves them. Older rows without
   them stay readable. A branch left before any operation observed it cannot be attributed.
-- `parity_work_elsewhere` names later or competing work outside a hand-in or named
-  commit. That work remains outside this close. A commit which Git no longer has
-  (`handed_in_commit_gone`) needs recovery or the commit that carries its work.
-- `work_elsewhere` and `source_gone` mean the close goes through and certifies nothing. Nobody named a
-  commit, and the item was also worked on somewhere else. For `work_elsewhere` that work is published and
-  not in what is judged, so nothing is lost. For `source_gone` its branch or folder is gone, and nobody
+- `parity_work_elsewhere` names what a close leaves outside: the place, the commit and the
+  first few files. The work stays where it is
+  ([which places, and what holds a close](parity.md#closing-a-work-item)). A commit which Git
+  no longer has (`handed_in_commit_gone`) needs recovery or the commit that carries its work.
+- `work_elsewhere` and `source_gone` mean the close goes through and certifies nothing, because the item
+  was also worked on somewhere else. For `work_elsewhere` that work is published and not in what is
+  judged, so nothing is lost. Or something there is not published, and nobody said whether it is the
+  item's: publish what belongs to it. For `source_gone` its branch or folder is gone, and nobody
   can say whether that work is in what is judged. Bring all of it into one checkout and hand the item in
   from it, or close by its commit. Both say which work is meant.
 - `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that

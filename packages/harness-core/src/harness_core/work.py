@@ -3298,13 +3298,13 @@ def close_subject(
         subject = subject._replace(lines=lines, made_on=made_on)
         if subject.unread or not files:
             return subject
+        starts: work_scope.StartHeads = {}
+        handed_in: dict[str, str] = {}
         with open_db(config, ws, write=False) as db:
-            starts = (
-                _start_heads(db, str(item["id"]))
-                if db is not None and item.get("id")
-                else {}
-            )
-        projection = subject.projection(config, ws, item, starts)
+            if db is not None and item.get("id"):
+                starts = _start_heads(db, str(item["id"]))
+                handed_in = _handed_in(db, item)
+        projection = subject.projection(config, ws, item, starts, handed_in=handed_in)
         return subject._replace(
             work_elsewhere=sorted(projection["work_elsewhere"]),
             stops=sorted({(i["repo"], i["code"]) for i in projection["issues"]}),
@@ -3747,6 +3747,39 @@ def _start_heads(conn: sqlite3.Connection, wid: str) -> work_scope.StartHeads:
     return cast(work_scope.StartHeads, heads)
 
 
+def _handed_in(conn: sqlite3.Connection, item: Mapping[str, Any]) -> dict[str, str]:
+    """The trees an item was last handed in with, also where one of them is in no commit.
+
+    Verification can have been repeated on another tree since, so only the hand-in itself
+    says it. Empty for an older version's: that wrote down neither the tree nor the commit.
+    """
+    if item.get("status") != "submitted":
+        return {}
+    event = conn.execute(
+        "SELECT meta_json FROM work_events WHERE work_id=? AND kind='submit' ORDER BY id DESC LIMIT 1",
+        (item["id"],),
+    ).fetchone()
+    return json.loads(event["meta_json"]).get("trees", {}) if event else {}
+
+
+def _owners(conn: sqlite3.Connection, work_id: str) -> list[str]:
+    """Each ID under which the owner of an item can have claimed something for it.
+
+    Whoever gave the item away is none of them. A store that no version has written since
+    before that was marked knows the stored thread only.
+    """
+    noted = conn.execute("PRAGMA table_info(work_producers)").fetchall()
+    recorded = (
+        " UNION SELECT thread_id FROM work_producers"
+        " WHERE work_id=?1 AND role='owner' AND displaced_at=0"
+        if "displaced_at" in {str(row["name"]) for row in noted}
+        else ""
+    )
+    asked = "SELECT thread_id FROM work_items WHERE id=?1" + recorded
+    rows = conn.execute(asked, (work_id,)).fetchall()
+    return [owner for row in rows if (owner := str(row[0]).strip())]
+
+
 # harness: commands-about reviewer
 def submit_work(
     config: paths.HarnessPaths,
@@ -3785,6 +3818,7 @@ def submit_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
         start_heads = _start_heads(conn, item["id"])
+        owners = _owners(conn, item["id"]) if allow_cross_thread else []
     _refuse_closed(item)
     _refuse_gone(ws, item)
 
@@ -3833,6 +3867,8 @@ def submit_work(
         strict=strict,
         submitting=strict,
         use_receipt=True,
+        # A hand-in changes no file, so for the owner it can be done while they hold them.
+        on_behalf_of=owners,
         now=ts,
     )
     # Whoever made a run that is only looked at here has no hand in the item: the item
@@ -4554,20 +4590,7 @@ def land_work(
         )
 
         start_heads = _start_heads(conn, item["id"])
-        # Verification may have been repeated on a different tree later.
-        # Only the hand-in itself can vouch for a source that is gone.
-        submitted_trees: dict[str, str] = {}
-        if item["status"] == "submitted":
-            event = conn.execute(
-                "SELECT meta_json FROM work_events WHERE work_id=? AND kind='submit' ORDER BY id DESC LIMIT 1",
-                (item["id"],),
-            ).fetchone()
-            if event:
-                saved = json.loads(event["meta_json"])
-                submitted_trees = saved.get("trees", {})
-                if "trees" not in saved and saved.get("receipt_id"):
-                    if receipt := receipts.get_receipt(config, ws, saved["receipt_id"]):
-                        submitted_trees = {receipt["repo"]: receipt["tree_sha"]}
+        submitted_trees = _handed_in(conn, item)
 
     call = Close(
         "done" if target_status == "done" else "land",
@@ -4905,13 +4928,9 @@ def land_work(
                 ts,
             ),
         ).lastrowid
-        # Under each ID it can have claimed something. Whoever gave the item away keeps
-        # what is theirs, and so does whoever takes it over while the ticket call runs.
-        owners = conn.execute(
-            "SELECT thread_id FROM work_producers"
-            " WHERE work_id=? AND role='owner' AND displaced_at=0",
-            (item["id"],),
-        ).fetchall()
+        # Whoever gave the item away keeps what is theirs, and so does whoever takes it
+        # over while the ticket call runs.
+        owners = _owners(conn, item["id"])
         if still is not None and (left := still()):
             # What was written above goes with it.
             raise LocalRefusal(
@@ -4965,15 +4984,14 @@ def land_work(
             assert conn is not None
             _drop_op(conn, str(item["id"]), op)
 
-    owner_thread = str(item.get("thread_id") or "").strip()
     release_repos = sorted(
         subject.landed
         or subject.trees
         or {subject.repo or str(item.get("repo") or "").strip()} - {""}
     )
     released = {"radar_claims": 0, "locks": 0, "migrations": 0}
-    if release_resources and owner_thread:
-        for owner in {owner_thread, *(str(row[0]) for row in owners)}:
+    if release_resources:
+        for owner in owners:
             of_this_id = _release_thread_resources(
                 config,
                 ws,

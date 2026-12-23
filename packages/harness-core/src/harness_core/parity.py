@@ -965,6 +965,8 @@ def _scan(
         "repo": name,
         "path": str(repo),
         "line": None,
+        # As long as nothing says it, also where the scan ends before that.
+        "line_source": "unknown",
         "line_oid": None,
         "head_oid": None,
         "branch": None,
