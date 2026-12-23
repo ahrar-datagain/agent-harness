@@ -2326,8 +2326,11 @@ def start_work(
                     {
                         "synced": synced,
                         "project_source": proj_source,
-                        **({"heads": start_heads} if existing is None else {}),
-                        **({"lines": start_lines} if existing is None or again else {}),
+                        **(
+                            {"heads": start_heads, "lines": start_lines}
+                            if existing is None or again
+                            else {}
+                        ),
                         # What was said before of where its work is ends with this (`_said`).
                         **({"opened_again": True} if again else {}),
                     }
@@ -3748,8 +3751,10 @@ def _start_heads(conn: sqlite3.Connection, wid: str) -> work_scope.StartHeads:
     try:
         events: list[dict[str, Any]] = [json.loads(row["meta_json"]) for row in rows]
         heads: work_scope.StartHeads = events[0].get("heads", {})
-        known_lines = (event["lines"] for event in reversed(events) if "lines" in event)
-        lines = next(known_lines, dict[str, str]())
+        lines: dict[str, str] = {}
+        for event in events:
+            # It can be opened again with the files of one of its repositories alone.
+            lines |= event.get("lines", {})
         there = {
             name: list(dict.fromkeys([*found, lines.get(name, found[0])]))
             for name, found in heads.items()
@@ -3793,7 +3798,11 @@ def _said(
         meta = json.loads(event["meta_json"] or "{}")
         if event["kind"] == "start":
             handed, closed = {}, False
-            said = work_scope.Said(again=True, older="opened_again" not in meta)
+            said = work_scope.Said(
+                again=True,
+                older="opened_again" not in meta,
+                there={**said.there, **meta.get("heads", {})},
+            )
         elif event["kind"] == "submit":
             handed, said = meta, said._replace(older=False)
         else:
@@ -3876,6 +3885,7 @@ def submit_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
         start_heads = _start_heads(conn, item["id"])
+        said = _said(config, ws, conn, item)
         owners = _owners(conn, item["id"]) if allow_cross_thread else []
     _refuse_closed(item)
     _refuse_gone(ws, item)
@@ -3898,7 +3908,9 @@ def submit_work(
             flags.append(f"--review-ref={review_ref}")
         if note:
             flags.append(f"--note={note}")
-        checked = work_scope.check_submission(config, ws, item, flags, start_heads)
+        checked = work_scope.check_submission(
+            config, ws, item, flags, start_heads, said
+        )
     except work_scope.UnclearSource as exc:
         raise LocalRefusal(exc.code, exc.why) from exc
 

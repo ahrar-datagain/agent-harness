@@ -5824,6 +5824,91 @@ def test_what_was_published_before_the_work_does_not_stand_for_it(
     assert closed["ok"] and closed["certified"], closed["reasons"]
 
 
+@pytest.mark.parametrize("by", ["hand-in", "commit"])
+@pytest.mark.parametrize("first", ["published", "no remote", "given up"])
+def test_a_second_round_is_not_closed_by_the_checkout_of_the_first(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, first: str, by: str
+) -> None:
+    """The fix lies in a task folder. The root still has the first round, with its run and its review."""
+    api, task = group / "api", tmp_path / "task"
+
+    def published(repo: Path) -> None:
+        if first != "no remote":
+            _pushed(repo)
+
+    def started(folder: Path) -> str:
+        return work.start_work(
+            cfg, folder, WRITER, ticket_key="DEMO-1", offline=True, raw_files=TARGET
+        )["item"]["id"]
+
+    def closed(**how: Any) -> dict[str, Any]:
+        return work.done_work(cfg, group, WRITER, work_id=wid, **how)
+
+    _write(api, 1, "nine lines")
+    published(api)
+    wid = started(group)
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=TESTED)
+    old = _write(api, 0, "the first round")
+    assert work.verify_work(cfg, group, WRITER, work_id=wid, use_cache=False)["ok"]
+    _review(cfg, group, TARGET, int(time.time()))
+    if first == "given up":
+        given_up = closed(unverified_close=True, unverified_reason="not now")
+        assert given_up["status"] == "closed_unverified"
+    else:
+        published(api)
+        assert closed()["certified"]
+    assert started(group) == wid
+    _git(api, "worktree", "add", "-q", "-b", "fix", str(task / "api"))
+    assert started(task) == wid
+    fix = _write(task / "api", 8, "the fix")
+    published(task / "api")
+    if by == "hand-in":
+        with pytest.raises(work.LocalRefusal, match="item_source_unclear"):
+            work.submit_work(cfg, group, WRITER, work_id=wid)
+    else:
+        named = work.land_work(
+            cfg, group, WRITER, work_id=wid, landed_sha=old, landed_repo="api"
+        )
+        assert not named["ok"] and not named["certified"], named["status"]
+    # Once the root has the fix as well, both go through there.
+    _git(api, "merge", "-q", "--ff-only", "fix")
+    assert work.verify_work(cfg, group, WRITER, work_id=wid, use_cache=False)["ok"]
+    _review(cfg, group, TARGET, int(time.time()))
+    if by == "hand-in":
+        assert work.submit_work(cfg, group, WRITER, work_id=wid)["ok"]
+        done = closed()
+    else:
+        done = work.land_work(
+            cfg, group, WRITER, work_id=wid, landed_sha=fix, landed_repo="api"
+        )
+    assert done["ok"] and done["certified"], done["reasons"]
+
+
+def test_a_first_round_that_nobody_published_holds_the_second_one(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    _write(api, 1, "nine lines")
+    _pushed(api)
+    wid = ""
+    for _ in "first", "second":
+        wid = work.start_work(
+            cfg, group, WRITER, ticket_key="DEMO-1", offline=True, raw_files=TARGET
+        )["item"]["id"]
+        if _head(group) == _git(api, "rev-parse", ORIGIN):
+            _write(api, 0, "not published")
+        held = work.done_work(cfg, group, WRITER, work_id=wid)
+        assert not held["ok"] and "parity_ahead" in "".join(held["reasons"])
+        work.done_work(
+            cfg,
+            group,
+            WRITER,
+            work_id=wid,
+            unverified_close=True,
+            unverified_reason="-",
+        )
+
+
 def test_work_from_behind_the_line_is_certified_once_it_joined_it(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -5893,7 +5978,9 @@ def test_a_start_writes_down_the_line_of_each_repository_that_has_one(
     work.done_work(cfg, group, WRITER, work_id=wid)
     before = _head(group)
     _git(group / "api", "commit", "-q", "--allow-empty", "-m", "not published")
-    assert written()["lines"] == {"api": before}
+    again = written()
+    assert again["lines"] == {"api": before}
+    assert again["heads"]["api"] == [_head(group)]
 
 
 def _worked_elsewhere(
