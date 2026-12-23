@@ -27,7 +27,15 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, radar, receipts, verify, work
+from harness_core import (
+    colophon_tickets,
+    locks,
+    paths,
+    radar,
+    receipts,
+    verify,
+    work,
+)
 from harness_core.errors import HarnessError
 
 Env = tuple[paths.HarnessPaths, Path, radar.Actor, Path]
@@ -926,6 +934,50 @@ def test_after_a_takeover_the_earlier_owners_change_is_recorded_like_any_other_t
         {"command": "start --ticket", "by": "someone-else", "override": False},
         {"command": command, "by": actor.thread_id, "override": True},
     ]
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_a_close_releases_what_its_own_owner_holds_and_nothing_of_a_later_one(
+    env: Env, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """The ticket call of a close can take long. Somebody can take the item over until it answers."""
+    cfg, ws, _actor, _state_file = env
+    (ws / "migrations/versions").mkdir(parents=True)
+    names = ("owner", "owner-before", "next-owner")
+    owner, before, later = (radar.Actor(name, "codex", True) for name in names)
+    work_id = _start(env, waiting=False, owner=_party("owner", "owner-before"))
+    key = str(_everything(env, work_id)[0]["colophon_key"])
+
+    def takes(who: radar.Actor) -> None:
+        radar.claim_paths(cfg, ws, who, ["note"])
+        locks.acquire_lock(cfg, ws, who, f"deploy-{who.thread_id}")
+        locks.allocate_migration(cfg, ws, who, versions_dir="migrations/versions")
+
+    def held() -> dict[str, tuple[bool, bool, bool]]:
+        """For each of them whether they have a claim, a lock and a reserved migration number."""
+        claims = {c.thread_id for c in radar.active_claims(cfg, ws)[0]}
+        has = {lock["owner_thread"] for lock in locks.list_locks(cfg, ws)}
+        slots = {slot["owner_thread"] for slot in locks.list_migrations(cfg, ws)}
+        return {name: (name in claims, name in has, name in slots) for name in names}
+
+    for who in (owner, before):
+        takes(who)
+    said = colophon_tickets.comment_issue
+
+    def meanwhile(*given: Any, **named: Any) -> Any:
+        if taken:
+            assert work.start_work(cfg, ws, later, ticket_key=key)["ok"]
+        takes(later)
+        return said(*given, **named)
+
+    monkeypatch.setattr(colophon_tickets, "comment_issue", meanwhile)
+    closed = work.done_work(cfg, ws, owner, work_id=work_id)
+    assert closed["ok"] and closed["comment_posted"], closed
+    assert closed["released"] == {"radar_claims": 2, "locks": 2, "migrations": 2}
+    nothing, everything = (False,) * 3, (True,) * 3
+    assert held() == dict(zip(names, (nothing, nothing, everything), strict=True))
+    if taken:
+        assert _owner_marks(env, work_id)["next-owner"] == 0
 
 
 def test_the_earlier_owner_stays_a_party_and_its_mark_is_the_instant_of_the_record(

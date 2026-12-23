@@ -4780,6 +4780,13 @@ def land_work(
                 ts,
             ),
         ).lastrowid
+        # Under each ID it can have claimed something. Whoever gave the item away keeps
+        # what is theirs, and so does whoever takes it over while the ticket call runs.
+        owners = conn.execute(
+            "SELECT thread_id FROM work_producers"
+            " WHERE work_id=? AND role='owner' AND displaced_at=0",
+            (item["id"],),
+        ).fetchall()
         if still is not None and (left := still()):
             # What was written above goes with it.
             raise LocalRefusal(
@@ -4841,15 +4848,6 @@ def land_work(
     )
     released = {"radar_claims": 0, "locks": 0, "migrations": 0}
     if release_resources and owner_thread:
-        with open_db(config, ws) as conn:
-            assert conn is not None
-            # Under each ID it can have claimed something. Whoever gave the item away
-            # keeps what is theirs.
-            owners = conn.execute(
-                "SELECT thread_id FROM work_producers"
-                " WHERE work_id=? AND role='owner' AND displaced_at=0",
-                (item["id"],),
-            ).fetchall()
         for owner in {owner_thread, *(str(row[0]) for row in owners)}:
             of_this_id = _release_thread_resources(
                 config,
