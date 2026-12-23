@@ -8,15 +8,22 @@ removes its own empty file, and nothing else.
 Whoever loses such a file sees a note too many, never one too few.
 """
 
+import contextlib
 import hashlib
 import os
+import re
+import secrets
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
 from harness_core import paths
 from harness_core.errors import HarnessError
 from harness_core.memory import folders, notes, sharing, stores
+
+_TAKEN: Final = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}")
+"""A mark that somebody took back, by the name it has until it is deleted. It is no mark any more."""
 
 
 def mark(rel: str, sha: str) -> str:
@@ -37,7 +44,10 @@ def put(store: stores.Store, rel: str, sha: str) -> bool:
 
 
 def take(store: stores.Store, rel: str, sha: str) -> bool:
-    """Take that back. ``False`` if it was not retired."""
+    """Take that back. ``False`` if it was not retired, or if somebody else took it back first.
+
+    Whoever gives the mark another name is the one. The deletion does not tell: macOS lets several callers delete one file.
+    A command that is killed in between leaves its renamed file, and the next one that takes something back deletes it."""
     name = mark(rel, sha)
     with (
         folders.opened(store) as top,
@@ -46,15 +56,25 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
         if where is None:
             return False
         try:
-            info = os.stat(name, dir_fd=where, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode) or info.st_size:
+            if not _empty(where, name):
                 raise HarnessError("memory_mark_not_ours")
-            # harness: allow-private-unlink The harness's own mark. It is empty, and the note it is about stays.
-            os.unlink(name, dir_fd=where)
+            mine = f"{name}.{secrets.token_hex(8)}"
+            os.rename(name, mine, src_dir_fd=where, dst_dir_fd=where)
         except FileNotFoundError:
             return False
+        for taken in filter(_TAKEN.fullmatch, os.listdir(where)):
+            with contextlib.suppress(FileNotFoundError):
+                if _empty(where, taken):
+                    # harness: allow-private-unlink The harness's own mark. It is empty, and the note it is about stays.
+                    os.unlink(taken, dir_fd=where)
         os.fsync(where)
     return True
+
+
+def _empty(where: int, name: str) -> bool:
+    """Whether it is as the harness made it."""
+    info = os.stat(name, dir_fd=where, follow_symlinks=False)
+    return stat.S_ISREG(info.st_mode) and not info.st_size
 
 
 def inside(
