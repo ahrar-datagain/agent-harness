@@ -108,6 +108,15 @@ def _workspace(dest: Destination, pending: Pending, discovery: set[Path]) -> Pat
     return work
 
 
+def closed(path: Path) -> bool:
+    """True for a folder without write permission. The system moves such a folder into no other one.
+
+    Its permissions are its owner's to change. A step that changed them for a
+    moment could stop before it had put them back.
+    """
+    return not path.is_symlink() and path.is_dir() and not os.access(path, os.W_OK)
+
+
 def _prepare(
     dest: Destination,
     old: Identity | None,
@@ -116,6 +125,8 @@ def _prepare(
     timer: clock.Clock,
     discovery: set[Path],
 ) -> Receipt:
+    if closed(dest.path):
+        raise HarnessError("skill_folder_closed")
     dest.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tree.directory(dest.path.parent):
         pass

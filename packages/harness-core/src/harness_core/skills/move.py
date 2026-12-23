@@ -232,6 +232,8 @@ class _Facts:
             if obj.mode not in ("link", "copy")
             else "skill_take_owner"
             if obj.owner_uid not in (0, os.geteuid())
+            else "skill_folder_closed"
+            if install.closed(dest.path)
             else None,
             _lost(dest, new) if now == "open" else None,
         )
@@ -247,7 +249,11 @@ class _Facts:
             row.release_record,
             new is not None and new.release_id == pin,
             _way_out(dest, present, new) if row.move == "conflict" else None,
-            "skill_take_type" if row.kind == "other" else None,
+            "skill_take_type"
+            if row.kind == "other"
+            else "skill_folder_closed"
+            if install.closed(dest.path)
+            else None,
             _lost(dest, new) if row.move == "open" else None,
         )
 
@@ -305,12 +311,14 @@ def _decide(
             return (False, "skill_pending") if interrupted else None
         if facts.writer == "nobody":
             return False, "skill_receipt_invalid"
-        if facts.writer == "move":
-            proven = facts.record == "current" or accept_links or take
-            return (True, None) if proven else (False, "skill_move_link")
+        if facts.writer == "move" and not (
+            facts.record == "current" or accept_links or take
+        ):
+            return False, "skill_move_link"
         if facts.odd is not None:
             return False, facts.odd
-        return (True, None) if take else (False, "skill_move_unproven")
+        allowed = take or facts.writer == "move"
+        return (True, None) if allowed else (False, "skill_move_unproven")
     if now == "none":
         return None
     if direction == "undo":
@@ -650,7 +658,7 @@ def run(
     ):
         raise HarnessError("skill_take_unchosen")
     state, records = state_dir.absolute(), release_state_dir.absolute()
-    presence.separate(homes, (store.releases, state, records))
+    presence.separate(homes, (store.releases, state, records), agents)
     for folder in (state, records):
         # Before anything is made there: the writers' rule, that no link leads to the records.
         try:

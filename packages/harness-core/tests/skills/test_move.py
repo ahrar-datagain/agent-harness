@@ -931,44 +931,39 @@ def test_a_copy_from_a_bundle_with_read_only_folders_can_be_moved_taken_back_and
 
 
 @pytest.mark.parametrize("kind", ["link", pytest.param("copy", marks=needs_copy)])
-def test_a_folder_its_owner_may_not_write_in_is_taken_and_comes_back_like_any_other(
-    world: World, kind: Literal["link", "copy"]
+def test_a_folder_without_write_permission_is_left_until_its_owner_gives_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: Literal["link", "copy"]
 ) -> None:
-    """A copy made by hand of a closed bundle's skill is one. It keeps its permissions wherever it goes."""
+    """The system moves no such folder. Nobody changes its permissions for its owner, not for a moment."""
     home = world.home("mine", kind)
     mine, only = home.skills_dir / "example", {"example"}
     mine.mkdir(parents=True)
     (mine / "SKILL.md").write_text("my own\n")
     mine.chmod(0o555)
-    before, original = shape(home.skills_dir), mine.lstat().st_ino
-    kept = mine
-    try:
-        for direction, action in (
-            ("move", "moved"),
-            ("undo", "undone"),
-            ("move", "moved"),
-            ("close", "closed"),
-        ):
-            taking = direction == "move"
-            (step,) = run(
-                world,
-                home,
-                names=only,
-                direction=cast(move.Direction, direction),
-                take=taking,
-            ).steps
-            assert (step.action, step.reason) == (action, None)
-            if direction == "undo":
-                assert shape(home.skills_dir) == before
-                assert stat.S_IMODE(mine.lstat().st_mode) == 0o555
-            if direction == "close":
-                assert step.backup is not None
-                kept = step.backup
-        assert kept.lstat().st_ino == original
-        assert stat.S_IMODE(kept.lstat().st_mode) == 0o555
-        assert (kept / "SKILL.md").read_text() == "my own\n"
-    finally:
-        kept.chmod(0o755)
+    before, original = shape(home.skills_dir), mine.lstat()
+    _, new = pair(world, home, "example")
+    changed: list[int] = []
+    real = os.fchmod
+
+    def watching(fd: int, mode: int) -> None:
+        changed.append(os.fstat(fd).st_ino)
+        real(fd, mode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fchmod", watching)
+        for write in (False, True):
+            result = run(world, home, names=only, take=True, write=write)
+            assert done(result) == [
+                ("example", "none", "refused", "skill_folder_closed")
+            ]
+    # Nothing was prepared for it either.
+    assert parked(new) == [] and new.read({}) is None
+    assert original.st_ino not in changed and shape(home.skills_dir) == before
+    assert mine.lstat().st_mode == original.st_mode
+    mine.chmod(0o755)
+    assert done(run(world, home, names=only, take=True))[0][2] == "moved"
+    assert done(run(world, home, names=only, direction="undo"))[0][2] == "undone"
+    assert mine.lstat().st_ino == original.st_ino
 
 
 @pytest.mark.parametrize("same", [True, False])

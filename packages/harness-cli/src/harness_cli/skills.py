@@ -8,11 +8,11 @@ import stat
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import NamedTuple, Never
+from typing import Literal, NamedTuple, Never
 
 from harness_core import files, leak, paths, skills
 from harness_core.errors import HarnessError, Roots, relativise
@@ -24,6 +24,7 @@ from harness_core.skills import (
     move,
     ownership,
     placements,
+    presence,
     tree,
     validation,
 )
@@ -299,6 +300,15 @@ _MESSAGES = {
     "skill_swap_unsupported": (
         "This volume cannot publish a folder in one step.",
         "Keep the harness data folder on a local volume.",
+    ),
+    "skill_state_exposed": (
+        "An agent reads skills in or around a folder where the harness keeps its own files, so nothing was changed.",
+        "A skill that is kept there would be one of that agent's. Check XDG_STATE_HOME, XDG_DATA_HOME "
+        "and the agents' folders, and set them apart.",
+    ),
+    "skill_folder_closed": (
+        "A folder without write permission cannot be replaced.",
+        "Give it the permission with chmod u+w and run the command again.",
     ),
     "skill_records_linked": (
         "A folder of installation records in the harness state folder is reached through a link.",
@@ -957,7 +967,7 @@ def check_homes(
     name_index = {name: idx for idx, name in enumerate(names)}
     merged_rows: list[skills.Row] = []
     issue: str | None = None
-    agents = agent_folders(paths.resolve().home)
+    agents = agent_folders(paths.resolve().home) if repair else ()
 
     if link_pairs:
         report = skills.check(
@@ -1042,13 +1052,14 @@ def _with_kept(words: str, row: skills.Row, display: Callable[[str], str]) -> st
     return words + ("." if kept and not words.endswith((".", "]")) else "") + kept
 
 
-def agent_folders(home: Path) -> set[Path]:
-    """Every folder an agent reads skills from, set up or not. Nothing that is kept may lie in one."""
-    try:
-        found = skill_homes(locations(home), absent=True)
-        return {item.skills_dir.resolve() for item in found}
-    except InvalidAgentHome, OSError:
-        return set()
+def agent_folders(home: Path) -> dict[Path, Literal["link", "copy"]]:
+    """Every folder an agent reads skills from, set up or not, with the kind that agent needs.
+
+    Nothing that is kept may lie in one. So a run that writes stops where one
+    agent's folder cannot be told, also if it is for another agent.
+    """
+    found = skill_homes(locations(home), absent=True)
+    return {item.skills_dir.resolve(): item.mode for item in found}
 
 
 @dataclass(frozen=True)
@@ -1104,6 +1115,9 @@ def _ways(
         "take": f"{MOVE} --take {where} --skill {skill if display(skill) == skill else 'NAME'}",
         "undo": f"{MOVE} --undo {where}",
         "close": f"{MOVE} --close {where}",
+        "open": f'chmod u+w "$HOME/{inner}/{skill}"'
+        if where != "--home PROVIDER=DIR" and display(skill) == skill
+        else "chmod u+w on that folder",
     }
 
 
@@ -1128,13 +1142,7 @@ def chosen(explicit: list[skills.Home] | None, home: Path) -> list[skills.Home]:
     """
     if not explicit:
         return discover(home)
-    try:
-        kinds = {
-            found.skills_dir.resolve(): found.mode
-            for found in skill_homes(locations(home), absent=True)
-        }
-    except InvalidAgentHome, OSError:
-        kinds = {}
+    kinds = agent_folders(home)
     return [
         replace(item, mode=kinds.get(item.skills_dir.resolve(), item.mode))
         for item in explicit
@@ -1242,6 +1250,10 @@ _ELSEWHERE = (
     "home folder, and link to it from the old place. Copy only your own skills into it, then run harness "
     "doctor --fix. It places the installed release's skills there.",
 )
+_UNREAD_HOME = (
+    "left alone. This agent's skills folder could not be read, so nothing is written there.",
+    "Check that the folder is there and can be read, and what it leads to if it is a link. Then run harness doctor --fix.",
+)
 _NOT_HERE = {
     "skill_identity_probe_failed": _ELSEWHERE,
     "skill_identity_unproven": _ELSEWHERE,
@@ -1253,6 +1265,10 @@ _NOT_HERE = {
     "skill_stage_exposed": (
         "left alone. What it replaces would be kept beside this folder, and an agent reads skills there.",
         "Put this agent's skills folder outside that agent's one and run harness doctor --fix.",
+    ),
+    "skill_folder_closed": (
+        "left as it is. Its folder has no write permission, and the system moves no such folder.",
+        "Run {open} and then the same command again.",
     ),
 }
 
@@ -1290,7 +1306,8 @@ def _unsettled(
     if row.action != "failed" or code == "skill_pending":
         return None
     if code in _NOT_HERE:
-        return Refusal(*_NOT_HERE[code], code)
+        what, fix = _NOT_HERE[code]
+        return Refusal(what, fix.format(**ways), code)
     if code in ("skill_io_error", "skill_stage_unavailable"):
         return Refusal(
             "left alone. The system refused a step here.",
@@ -1340,10 +1357,13 @@ def release_homes(
         return bundle.source(config)[0] if repair else found
 
     records = config.skill_release_records_dir
+    agents = agent_folders(config.home) if repair else {}
+    # Before the lock, which is a file in one of these folders already.
+    presence.separate((), (store.releases, config.skills_dir, records), agents)
     with move.door(records, installed, write=repair) as current:
         if repair:
             current = bundle.closed(current)
-        return _release_rows(current, store, homes, records, repair, display)
+        return _release_rows(current, store, homes, records, repair, display, agents)
 
 
 def _release_rows(
@@ -1353,6 +1373,7 @@ def _release_rows(
     records: Path,
     repair: bool,
     display: Callable[[str], str],
+    agents: Collection[Path],
 ) -> ReleaseRows:
     spec, root, pin = found.manifest, found.root, found.release_id
     if spec is None or root is None or pin is None:
@@ -1378,13 +1399,18 @@ def _release_rows(
     # Counted over every listed placement, a skill the release dropped included.
     stopped = {row.home for row in seen.placements if row.move in placements.UNFINISHED}
     inside = [home.skills_dir.resolve() for home in homes]
-    # A repair writes where the rule says so, and nowhere in a home with an unfinished move.
-    left = {
+    # A repair writes where the rule says so, and nowhere in a home with an unfinished
+    # move. A home that could not be read has no place in this list, so nothing there.
+    places = {
         inside[row.home] / row.skill
         for row in seen.placements
-        if row.writer != "repair"
+        if row.writer == "repair" and row.home not in stopped
     }
-    left |= {inside[home] / name for home in stopped for name in names}
+    unread = {
+        index: view.reason
+        for index, view in enumerate(seen.homes)
+        if view.state == "unreadable"
+    }
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
@@ -1412,8 +1438,8 @@ def _release_rows(
         earlier=earlier - {pin},
         state_dir=records,
         repair=repair,
-        agents=agent_folders(config.home),
-        left=left,
+        agents=agents,
+        places=places,
     )
     if report.issue:
         # Verified a moment ago and no longer what the digest names.
@@ -1421,7 +1447,11 @@ def _release_rows(
     for row in report.rows:
         if row.state == "ok":
             continue
-        if row.home in stopped:
+        if row.home in unread:
+            notes[row.home, row.skill] = Refusal(
+                *_UNREAD_HOME, unread[row.home] or "skill_io_error"
+            )
+        elif row.home in stopped:
             notes.setdefault(
                 (row.home, row.skill),
                 Refusal(
@@ -2320,7 +2350,8 @@ def _step_words(
         words = {**ways, "lost": lost}
         return f"{what.format(**words)} {fix.format(**words)} [{step.reason}]"
     if step.reason in _NOT_HERE:
-        return f"{' '.join(_NOT_HERE[step.reason])} [{step.reason}]"
+        what, fix = _NOT_HERE[step.reason]
+        return f"{what} {fix.format(**ways)} [{step.reason}]"
     if step.action in ("refused", "failed"):
         what, fix, code = link_refusal(
             step.reason,
@@ -2436,7 +2467,7 @@ def run(argv: Sequence[str]) -> int:
             state_dir=args.state_dir
             or bundle.records_dir(paths.resolve(), args.release_root),
             repair=repair,
-            agents=agent_folders(paths.resolve().home),
+            agents=agent_folders(paths.resolve().home) if repair else (),
         )
         kept = [[kept_place(at, str) for at in row.backups] for row in report.rows]
         if args.json:

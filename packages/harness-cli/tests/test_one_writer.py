@@ -268,6 +268,86 @@ def test_a_place_whose_checkout_record_cannot_be_read_is_nobodys(
         assert surface(link.parent) == before
 
 
+# --- only where it has looked ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stop", ["before_the_exchange", "open"])
+@pytest.mark.parametrize("home_is", ["unreadable_once", "renamed", "link_to_nothing"])
+@pytest.mark.parametrize("writer", [["skills", "install"], ["doctor", "--fix"]])
+def test_a_repair_writes_nothing_in_a_folder_that_it_could_not_list(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    writer: list[str],
+    home_is: str,
+    stop: str,
+) -> None:
+    """Without a row nobody has said whose a place is. That is no permission to write there."""
+    agent(home, "claude")
+    from_checkout(capsys)
+    release(tmp_path, REV_A)
+    folder = folders(home)["claude"]
+    link, only = folder / "second", ("--home", f"claude={folder}", "--skill", "second")
+    first = link.lstat().st_ino
+
+    def stopped(*args: object, **kwargs: object) -> None:
+        raise OSError(5, "stopped")
+
+    with monkeypatch.context() as patch:
+        if stop == "before_the_exchange":
+            patch.setattr(placing, "publish", stopped)
+        run(capsys, "skills", "move", "--accept-links", *only)
+    records = state_folders()[1]
+    before, held = surface(folder), surface(records)
+    aside = home / "aside"
+    real, failed = os.stat, 0
+
+    def failing(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        """One look at the folder fails, and everything after it works again. Doctor looks three times."""
+        nonlocal failed
+        if path == folder and (writer[0] == "doctor" or not failed):
+            failed += 1
+            raise OSError(5, "read error")
+        return real(path, *args, **kwargs)
+
+    if home_is != "unreadable_once":
+        folder.rename(aside)
+    if home_is == "link_to_nothing":
+        folder.symlink_to(tmp_path / "volume/skills")
+    with monkeypatch.context() as patch:
+        if home_is == "unreadable_once":
+            patch.setattr(os, "stat", failing)
+        code, out, _ = run(capsys, *writer)
+    assert code == 3 and bool(failed) == (home_is == "unreadable_once"), out
+    if home_is != "renamed":
+        assert "could not be read, so nothing is written there." in out
+    assert not (tmp_path / "volume").exists()
+    if home_is == "link_to_nothing":
+        folder.unlink()
+    if home_is != "unreadable_once":
+        # Nothing took its place, so it can come back.
+        assert not folder.exists()
+        aside.rename(folder)
+    assert surface(folder) == before and surface(records) == held
+    assert run(capsys, "skills", "move", "--undo", *only)[0] == 0
+    assert link.lstat().st_ino == first
+
+
+def test_a_folder_that_is_gone_is_made_again_where_nothing_waits_in_it(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    folder = folders(home)["claude"]
+    assert run(capsys, "skills", "install")[0] == 0
+    folder.rename(home / "aside")
+    assert (
+        run(capsys, "doctor", "--fix")
+        and RELEASE in (folder / "second/SKILL.md").read_text()
+    )
+
+
 # --- no third writer ----------------------------------------------------------------------------------------------
 
 

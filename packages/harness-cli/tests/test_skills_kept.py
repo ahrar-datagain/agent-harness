@@ -29,6 +29,8 @@ from .test_release_placements import (
     needs_copy,
     release,
     run,
+    state_folders,
+    surface,
 )
 
 home = shared.home
@@ -337,6 +339,70 @@ def test_nothing_is_kept_inside_another_agents_skills_folder(
     assert code == 1 and "[skill_stage_exposed]" in out
     assert "outside that agent's one" in out
     assert live.stat().st_ino == first and os.listdir(folder.parent) == ["skills"]
+
+
+@pytest.mark.parametrize("writer", ["take", "install", "onboard", "doctor"])
+def test_a_run_that_writes_stops_where_one_agents_folder_cannot_be_told(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    writer: str,
+) -> None:
+    """It could keep a folder where that agent reads skills, or give another agent the wrong kind."""
+    agent(home, "agy")
+    release(tmp_path, REV_A)
+    folder = folders(home)["antigravity"]
+    live = folder / "second"
+    live.mkdir(parents=True)
+    (live / "SKILL.md").write_text("My own.")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "somewhere/relative")
+    before = surface(home / ".gemini", *state_folders()[:2])
+    where = ("--home", f"agy={folder}")
+    argv = {
+        "take": ["skills", "move", "--take", *where, "--skill", "second"],
+        "install": ["skills", "install", *where],
+        "onboard": ["onboard"],
+        "doctor": ["doctor", "--fix"],
+    }[writer]
+    code, out, err = run(capsys, *argv)
+    assert code == 1 and "Set CLAUDE_CONFIG_DIR to a full path." in out + err
+    assert surface(home / ".gemini", *state_folders()[:2]) == before
+
+
+@pytest.mark.parametrize("folder", ["XDG_STATE_HOME", "XDG_DATA_HOME"])
+@pytest.mark.parametrize("writer", ["take", "install", "doctor"])
+def test_nothing_is_kept_where_the_harness_folders_and_an_agents_skills_meet(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    writer: str,
+    folder: str,
+) -> None:
+    """The run is for another agent, and nothing it was told names the one whose folder this is."""
+    agent(home, "agy")
+    codex = home / ".agents/skills"
+    codex.mkdir(parents=True)
+    monkeypatch.setenv(folder, str(codex))
+    release(tmp_path, REV_A)
+    live = folders(home)["antigravity"] / "second"
+    live.mkdir(parents=True)
+    (live / "SKILL.md").write_text("My own.")
+    first, skills_there = live.stat().st_ino, sorted(codex.rglob("SKILL.md"))
+    where = ("--home", f"agy={live.parent}")
+    argv = {
+        "take": ["skills", "move", "--take", *where, "--skill", "second"],
+        "install": ["skills", "install", *where],
+        "doctor": ["doctor", "--fix"],
+    }[writer]
+    code, out, err = run(capsys, *argv)
+    # Doctor looks at every agent, so for it the two folders overlap to begin with.
+    said = {"doctor": "could not verify the skill locations"}
+    why = said.get(writer, "An agent reads skills in or around a folder")
+    assert code == 1 and why in out + err
+    assert live.stat().st_ino == first and os.listdir(live.parent) == ["second"]
+    assert sorted(codex.rglob("SKILL.md")) == skills_there
 
 
 @needs_copy

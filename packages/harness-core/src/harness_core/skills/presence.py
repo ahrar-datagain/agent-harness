@@ -38,7 +38,11 @@ class Change(NamedTuple):
 
 
 def _locations(
-    root: Path, homes: Sequence[Home], state: Path, releases: Path | None
+    root: Path,
+    homes: Sequence[Home],
+    state: Path,
+    releases: Path | None,
+    agents: Collection[Path],
 ) -> dict[Path, str]:
     if not homes or (releases is not None and root.parent != releases):
         raise HarnessError("skill_locations_invalid")
@@ -50,14 +54,21 @@ def _locations(
             pass  # The manifest loader will report an unavailable installation.
         except OSError, HarnessError:
             raise HarnessError("skill_locations_invalid") from None
-    return separate(homes, (releases or root, state))
+    return separate(homes, (releases or root, state), agents)
 
 
-def separate(homes: Sequence[Home], protected: Sequence[Path]) -> dict[Path, str]:
+def separate(
+    homes: Sequence[Home], protected: Sequence[Path], agents: Collection[Path] = ()
+) -> dict[Path, str]:
     """Each home's folder with its kind.
 
-    No home may be, hold or lie inside another home or a protected folder.
+    No home may be, hold or lie inside another home or a protected folder. Nor
+    may a protected folder and one of ``agents``, where a skill that is kept
+    would be one that an agent reads.
     """
+    for folder in (folder.resolve() for folder in protected):
+        if any(folder.is_relative_to(a) or a.is_relative_to(folder) for a in agents):
+            raise HarnessError("skill_state_exposed")
     modes: dict[Path, str] = {}
     for home in homes:
         folder = home.skills_dir.resolve()
@@ -449,7 +460,7 @@ def check(
     repair: bool = False,
     checkout: bool = False,
     agents: Collection[Path] = (),
-    left: Collection[Path] = (),
+    places: Collection[Path] | None = None,
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
@@ -461,8 +472,8 @@ def check(
 
     Homes are actual discovery directories. ``agents`` names the others: every
     folder an agent reads skills from, whether this run looks there or not.
-    Nothing is staged or kept in one of them. ``left`` names the places that a
-    repair may only look at. Discovery inputs belong to this
+    Nothing is staged or kept in one of them. ``places`` names the only places
+    that a repair may write in, and None means all. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
     """
@@ -478,7 +489,7 @@ def check(
     if state != state_dir.resolve():
         raise HarnessError("skill_locations_invalid")
     releases = releases_root.absolute() if releases_root is not None else None
-    modes = _locations(root, homes, state, releases)
+    modes = _locations(root, homes, state, releases, agents)
     try:
         spec = manifest.load(root, pin)
     except HarnessError:
@@ -534,7 +545,7 @@ def check(
                     earlier,
                     clock,
                     discovery,
-                    repair and dest.path not in left,
+                    repair and (places is None or dest.path in places),
                     checkout,
                 )
             change = changes[dest.path]
