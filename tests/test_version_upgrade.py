@@ -1869,11 +1869,11 @@ def test_the_length_of_the_trial_is_a_setting(
 def test_one_command_does_it_all(
     host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pages = iter([{"more": True}, {"more": False, "facts_more": True}, {"more": False}])
-    count: list[int] = []
+    pages = iter([{"more": True}, {"more": True}, {"more": False, "facts_more": True}])
+    count: list[float] = []
 
-    def sync() -> Row:
-        count.append(1)
+    def sync(*, extra: float) -> Row:
+        count.append(extra)
         return next(pages)
 
     monkeypatch.setattr(selection, "drain", DRAIN)
@@ -1881,11 +1881,11 @@ def test_one_command_does_it_all(
     ledger.add(B, hours=2, clean=True)
     at(host, 26)
     result = cli(capsys, "upgrade")
-    assert len(count) == 3 and result["sync"] == {"pages": 3, "error": None}
+    assert count == [15, 15, 15] and result["sync"] == {"pages": 3, "error": None}
     assert [f["what"] for f in result["found"]] == ["passed"] and result["settled"]
 
     # A sync that fails does not keep it from looking. It is said, and decides nothing.
-    def broken() -> Row:
+    def broken(**_: float) -> Row:
         raise HarnessError("t3_run_locked")
 
     monkeypatch.setattr(selection, "sync", broken)
@@ -1903,7 +1903,11 @@ def test_a_sync_without_end_is_stopped(
 ) -> None:
     monkeypatch.setattr(selection, "drain", DRAIN)
     clock = iter(range(0, 10_000, 7))
-    monkeypatch.setattr(selection, "sync", lambda: {"more": True})
+
+    def more(**_: float) -> Row:
+        return {"more": True}
+
+    monkeypatch.setattr(selection, "sync", more)
     monkeypatch.setattr(selection, "elapsed", lambda: float(next(clock)))
     result = cli(capsys, "upgrade", rc=1)
     assert result["sync"]["error"] == "selection_sync_pending"

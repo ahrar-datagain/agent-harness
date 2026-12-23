@@ -5,10 +5,12 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from harness_core import t3_runs
+import harness_cli
+from harness_core import paths, selection, selection_facts, t3_runs
 
 DDL = """
 CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY);
@@ -190,7 +192,6 @@ def _populate(host: Path, n: int) -> None:
 @pytest.mark.parametrize("n", [1, 1000, 10000])
 def test_statement_count(ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
-    from typing import Any
 
     from harness_core import selection
 
@@ -377,7 +378,6 @@ def test_latest_finished_after_sync(
 
 
 def test_batch_same_rules(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from typing import Any
 
     start = NOW.timestamp()
     opened: list[int] = []
@@ -768,7 +768,6 @@ def test_recheck_stored_other_failures_paged_missing_and_annotations(
 def test_failed_sync_statement_counts(
     ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from typing import Any
 
     from harness_core import selection
 
@@ -964,3 +963,70 @@ def test_stop_rules_gate_applies_only_to_read_evidence(
     assert selection.handback("r", clean=False, kind="writer") == "r"
     with pytest.raises(HarnessError, match="selection_sync_pending"):
         selection.read_evidence("writer")
+
+
+def _receipts(files: int) -> None:
+    folder = paths.resolve().state / "receipts"
+    folder.mkdir(parents=True)
+    for n in range(files):
+        with closing(sqlite3.connect(folder / f"{n:064x}.sqlite3")) as db:
+            db.execute(
+                "CREATE TABLE receipts(receipt_id TEXT,thread_id TEXT,created_at INTEGER,ok INTEGER)"
+            )
+            db.execute("INSERT INTO receipts VALUES(?,'t',1,1)", (f"r{n}",))
+            db.commit()
+
+
+def test_the_results_of_checks_need_no_other_round_over_the_runs(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _receipts(40)
+    rounds: list[int] = []
+    read = t3_runs.read_page
+
+    def counted(**given: Any) -> Any:
+        rounds.append(1)
+        return read(**given)
+
+    monkeypatch.setattr(t3_runs, "read_page", counted)
+    first = selection.sync()
+    # It says how far it is.
+    assert (first["more"], first["facts_more"], first["facts_left"]) == (
+        False,
+        True,
+        39,
+    )
+    rest = selection.sync(extra=60)
+    assert (rest["facts_more"], rest["facts_left"]) == (False, 0)
+    assert len(rounds) == 2 and rest["facts_errors"] == 0
+
+
+def test_the_results_of_checks_stop_in_time_and_for_others(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _receipts(40)
+    clock = iter(range(0, 1000, 5))
+    monkeypatch.setattr(selection, "elapsed", lambda: next(clock))
+    # Three pages within 15 seconds, after the one that comes with the runs.
+    assert selection.sync(extra=15)["facts_left"] == 37
+    reconcile = selection_facts.reconcile
+
+    def begun(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
+        """Another session begins its round right after this page."""
+        found = reconcile(db, size=size)
+        db.execute("UPDATE state SET pending=1")
+        return found
+
+    monkeypatch.setattr(selection_facts, "reconcile", begun)
+    done = selection.sync(extra=60)
+    assert (done["more"], done["facts_left"]) == (False, 36)
+
+
+def test_a_sync_that_stops_in_time_says_what_is_left(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _receipts(3)
+    clock = iter(range(0, 1000, 20))
+    monkeypatch.setattr(selection, "elapsed", lambda: next(clock))
+    assert harness_cli.main(["roster", "sync"]) == 0
+    assert "2 files of receipts are still to be read." in capsys.readouterr().out

@@ -517,15 +517,39 @@ def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
     ]
 
 
-def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
+def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:
+    """One page of runs. After the last one the results of checks go on for `extra` seconds.
+
+    They need no other round over the runs, which costs far more than they do."""
     if size <= 0:
         raise HarnessError("selection_page_size")
     now = now_seconds()
     try:
-        return _sync(size, now)
+        result = _sync(size, now)
     except HarnessError as exc:
         _record_failure(exc.code, now)
         raise
+    start = elapsed()
+    while result.get("facts_more") and elapsed() - start < extra:
+        page = _more_facts(size)
+        if not page:
+            break
+        page["facts_read"] += result["facts_read"]
+        # A source that cannot be read fails on every page. It is one source.
+        page["facts_errors"] = max(page["facts_errors"], result["facts_errors"])
+        result |= page
+    return result
+
+
+def _more_facts(size: int) -> dict[str, Any] | None:
+    """One page, in a transaction of its own, so nobody waits for all of them. None if
+    somebody else is at it. The runs are in, so that is no failure of the sync."""
+    try:
+        with store(write=True) as db:
+            pending = db.execute("SELECT pending FROM state").fetchone()[0]
+            return None if pending else selection_facts.reconcile(db, size=size)
+    except HarnessError:
+        return None
 
 
 def drain(limit: float = 60, extra: float = 15) -> dict[str, Any]:
@@ -534,14 +558,12 @@ def drain(limit: float = 60, extra: float = 15) -> dict[str, Any]:
     pages = 0
     try:
         while True:
-            page = sync()
+            page = sync(extra=extra)
             pages += 1
-            spent = elapsed() - start
-            if page["more"]:
-                if spent > limit:
-                    return {"pages": pages, "error": "selection_sync_pending"}
-            elif not page.get("facts_more") or spent > extra:
+            if not page["more"]:
                 return {"pages": pages, "error": None}
+            if elapsed() - start > limit:
+                return {"pages": pages, "error": "selection_sync_pending"}
     except HarnessError as exc:
         return {"pages": pages, "error": exc.code}
 

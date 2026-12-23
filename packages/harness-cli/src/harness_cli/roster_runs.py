@@ -67,7 +67,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 
 def _act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "sync":
-        result = selection.sync()
+        result = selection.sync(extra=15)
         # Between two pages some runs still carry the names being corrected.
         if not result["more"]:
             result["unread"] = selection.unread_names(catalog.Catalog())
@@ -178,8 +178,10 @@ def _show(result: dict[str, Any]) -> None:
         if result["more"]:
             print("More pages pending. Run harness roster sync again.")
         if result.get("facts_more"):
+            files = result["facts_left"]
+            left = f"{files} files of receipts" if files else "some events"
             print(
-                "Local receipt pages remain. Run harness roster sync again to reconcile them."
+                f"Every run is in. Of the results of checks, {left} are still to be read. Run harness roster sync again."
             )
         if result.get("facts_errors"):
             print("Local evidence sources unavailable", result["facts_errors"])

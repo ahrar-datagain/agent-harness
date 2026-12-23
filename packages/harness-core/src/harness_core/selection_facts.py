@@ -205,7 +205,12 @@ def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
     config = paths.resolve()
     event_file = telemetry.db_path(config)
     root = config.state / "receipts"
-    result: dict[str, Any] = {"facts_errors": 0, "facts_more": False, "facts_read": 0}
+    result: dict[str, Any] = {
+        "facts_errors": 0,
+        "facts_more": False,
+        "facts_read": 0,
+        "facts_left": 0,  # files of receipts that this pass has not read to their end
+    }
     if not event_file.exists() and not root.exists():
         return result
     db.execute("""CREATE TABLE IF NOT EXISTS run_facts(
@@ -252,6 +257,7 @@ def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
             facts.extend(extra)
             if more:
                 shard = current
+            result["facts_left"] = len(shards) - index - (not more)
     except OSError, sqlite3.Error, TypeError, ValueError:
         result["facts_errors"] += 1
     _join(db, facts)
