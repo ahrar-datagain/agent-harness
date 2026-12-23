@@ -103,7 +103,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-SHORT = 5  # Long enough for the other end to start on a busy machine.
+SHORT = 10  # Long enough for the other end to start on a busy machine.
 
 
 # The same at the other end. Otherwise a test would wait there until this machine has an idle core.
@@ -523,7 +523,7 @@ def test_a_quiet_command_outlasts_the_silence(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(trip, "SILENCE_S", SHORT)
-    done = world.go("sleep 9; exit 8")
+    done = world.go(f"sleep {SHORT + 4}; exit 8")
     assert (done.outcome.outcome, done.outcome.exit_code) == ("finished", 8)
 
 
