@@ -173,10 +173,30 @@ with helper files, later tests, renames and deletions. The item's own files in i
 before the start too: whoever hands them in says that they are its work. Only where the line
 has changed the same lines of such older work, the close names it and goes through, because
 the work can be there. The comparison uses a private object directory with rename detection
-disabled. The start counts as a base only where it shares history with the other side, so
-work inherited from a parent branch stays with that parent. Where what is judged has the
-item's files only as they were at the start, or as an earlier close judged them, a place of
-the item is compared in full as well: the work can have been finished in it before.
+disabled. The start counts as a base only where it shares history with the other side. Where
+what is judged has the item's files only as they were at the start, or as an earlier close
+judged them, a place of the item is compared in full as well: the work can have been finished
+in it before.
+
+An item can be started on top of commits that nobody has published, on a parent branch for
+example. Whose they are is decided in this order:
+
+1. Another item handed the commit in, or was open in the same folder or branch when it was
+   made: it is that item's.
+2. Git's log of this item's own branch has it as a commit: it is this item's, whoever else
+   has it by now, for example an integration branch.
+3. Another branch has it, also one that is only on the remote, or another folder: it stays
+   there. The branch that is named like the line does not count, because a clone puts there
+   whatever it finds.
+4. Nobody else has it, or not any more: it counts as this item's. A parent branch that was
+   rebased or deleted meanwhile cannot say it was there, and a log that says nothing never
+   means that a commit is somebody else's.
+
+The close names somebody else's commits and goes through. Wherever a refusal sends somebody to
+publish commits from before the start or from another branch, it names them, and prints the
+way without them: a `git rebase --onto` in the item's folder and a new hand-in, or a close as
+unverified.
+
 Git combines incomparable bases in the same private directory. A submodule counts by the
 commit named in the parent. Edits to unrelated paths inside it do not count.
 

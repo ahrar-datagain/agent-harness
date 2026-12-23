@@ -61,6 +61,17 @@ class WorkElsewhere(NamedTuple):
     branch: str
 
 
+class Others(NamedTuple):
+    """What other items have in one repository.
+
+    `handed_in` has the commits that they handed in. `open` says from when to when one of
+    them was open that has a folder or a branch in common with this item.
+    """
+
+    handed_in: Sequence[str] = ()
+    open: Sequence[tuple[float, float]] = ()
+
+
 class Said(NamedTuple):
     """What was said of an item's work since the item was started or last opened again.
 
@@ -72,6 +83,7 @@ class Said(NamedTuple):
     that one left them there. `there` has the commits that were checked out when it was
     opened again, by repository. What they have is not the work of this round. `ended` has
     what each close before that judged there. It is empty where an older version closed it.
+    `others` is about the other items there, by repository.
     """
 
     handed_in: Mapping[str, str] = {}
@@ -80,6 +92,7 @@ class Said(NamedTuple):
     older: bool = False
     there: Mapping[str, Sequence[str]] = {}
     ended: Mapping[str, Sequence[str]] = {}
+    others: Mapping[str, Others] = {}
 
 
 NOTHING_SAID = Said()
@@ -697,6 +710,28 @@ def _places(repo: Row, here: str, sources: Sequence[dict[str, str]]) -> list[_Fo
     return list(result)
 
 
+class _Around(NamedTuple):
+    """Whoever else can have made what was there before the start."""
+
+    items: Others
+    # The tips of the other branches and folders, and the names of the item's own branches.
+    tips: Sequence[str]
+    mine: Collection[str]
+
+
+def _around(repo: Row, sources: Sequence[dict[str, str]], items: Others) -> _Around:
+    """The branch that is named like the line is left out. A clone puts there what it finds."""
+    folders = {s["checkout"] for s in sources}
+    root = {"path": repo["path"], "branch": repo["branch"], "oid": repo["head_oid"]}
+    trees = [root, *repo["worktrees"]]
+    mine = {s["branch"] for s in sources}
+    mine |= {t["branch"] or "" for t in trees if t["path"] in folders}
+    line = (repo["line"] or "").removeprefix(parity.REMOTE).partition("/")[2]
+    tips = [b["oid"] for b in repo["branches"] if b["branch"] not in {*mine, line}]
+    tips += [t["oid"] for t in trees if not t["branch"] and t["path"] not in folders]
+    return _Around(items, [tip for tip in tips if tip], mine - {""})
+
+
 def _branch(here: Path) -> str:
     branch = parity.read(here, "symbolic-ref", "-q", "HEAD", missing=True)
     return os.fsdecode(branch).strip().removeprefix("refs/heads/")
@@ -711,6 +746,7 @@ class _History:
         self.names = names
         self.reach = dict(self.bits)
         self.parents: dict[str, list[str]] = {}
+        self.times: dict[str, int] = {}
         if len(tips) < 2:
             return
         bottom = (
@@ -720,10 +756,17 @@ class _History:
         )
         data = lines([*names, *("^" + b for b in bottom)])
         raw = parity.read(
-            repo, "rev-list", "--parents", "--topo-order", "--stdin", data=data
+            repo,
+            "rev-list",
+            "--parents",
+            "--timestamp",
+            "--topo-order",
+            "--stdin",
+            data=data,
         )
         for row in raw.decode("ascii").splitlines():
-            commit, *parents = row.split()
+            when, commit, *parents = row.split()
+            self.times[commit] = int(when)
             mask = self.reach.get(commit, 0)
             if not mask:
                 raise HarnessError("parity_scan_failed")
@@ -735,6 +778,20 @@ class _History:
 
     def holds(self, head: str, other: str) -> bool:
         return bool(self.bits.get(head, 0) & self.reach.get(other, 0))
+
+    def below(self, *tips: str) -> dict[str, None]:
+        """These commits and all that they were made on, latest first."""
+        found = set(tips)
+        for commit, parents in self.parents.items():
+            if commit in found:
+                found.update(parents)
+        return dict.fromkeys(commit for commit in self.parents if commit in found)
+
+    def latest(self, known: Collection[str], tip: str) -> tuple[str, ...]:
+        """The latest ancestors of the tip among these."""
+        both = {commit for commit in self.below(tip) if commit in known}
+        older = {up for commit in both for up in self.parents[commit]}
+        return tuple(sorted(both - older))
 
     def bases(self, heads: Sequence[str]) -> dict[str, tuple[str, ...]]:
         """For each name the latest of its ancestors that one of these heads has too."""
@@ -770,7 +827,8 @@ class _Comparisons:
     """What would merging one commit change in another? One batch for all of them.
 
     Each pair gets two answers. From where the two parted, it is everything that the
-    target does not have. From the start of the work, it is what was done since.
+    target does not have. From the start of the work, it is what was done since. Where
+    commits from before the start are somebody else's, a third one leaves out those alone.
     """
 
     def __init__(
@@ -778,17 +836,20 @@ class _Comparisons:
         repo: Path,
         ws: Path,
         files: set[str],
-        targets: set[str],
+        judged: str,
+        line: str,
         tips: set[str],
         starts: Sequence[str],
         there: Sequence[str],
-        ended: Sequence[str] = (),
+        ended: Sequence[str],
+        around: _Around,
     ) -> None:
         self.repo, self.files = repo, files
         self.ended, self.opened = ended, there
         self.trees: dict[str, str] = {}
+        targets = {judged, line}
         asked = {*tips, *targets, *starts, *there, *ended} - {""}
-        parity.reached(repo, next(iter(targets)), asked, trees=self.trees)
+        parity.reached(repo, line, asked, trees=self.trees)
         if not targets <= self.trees.keys():
             raise HarnessError("parity_scan_failed")
         self.starts = [start for start in starts if start in self.trees]
@@ -797,9 +858,17 @@ class _Comparisons:
         # The line that an item was opened again on can have the work of its first round.
         self.before = [] if there else self.starts
         self.history = _History(repo, set(self.trees))
+        self.line, self.around = line, around
+        self.unpublished = {*self.history.parents} - {*self.history.below(line)}
+        # What was there before the start and nobody has published, latest first.
+        there_then = self.history.below(*self.starts)
+        self.older = [commit for commit in there_then if commit in self.unpublished]
+        theirs = self.history.below(*self._theirs())
+        self.own_bases: dict[tuple[str, str], tuple[str, ...]] = {}
         self.bases: dict[tuple[str, str, bool], tuple[str, ...]] = {}
         begun = self.history.bases(self.starts)
         for target in targets:
+            left_out = {**self.history.below(target), **theirs}
             parted = self.history.bases([target])
             # A start with no history in common with the target is no way from one to the other.
             known = [target, *(start for start in self.starts if parted[start])]
@@ -809,10 +878,13 @@ class _Comparisons:
                 # What the target took back again counts, where it has the commit itself.
                 held = begun[tip] if self.history.holds(target, tip) else ()
                 self.bases[target, tip, True] = held or since[tip]
+                if theirs:
+                    self.own_bases[target, tip] = self.history.latest(left_out, tip)
+        pairs = [*self.bases.items(), *self.own_bases.items()]
         merges = sorted(
             {
                 merge_preview.Merge(target, tip, bases)
-                for (target, tip, _), bases in self.bases.items()
+                for (target, tip, *_), bases in pairs
                 if bases and bases != (tip,)
             }
         )
@@ -823,6 +895,58 @@ class _Comparisons:
             raise HarnessError("parity_scan_failed", detail={"cause": error})
         self.found = dict(zip(merges, found, strict=True))
         self._leave_out_what_was_there()
+
+    def _own(self, tips: Sequence[str]) -> set[str]:
+        """Of what these have, what the item's own branches made or nobody else has.
+
+        Git logs a commit in the branch that it is made in. Anything else that the log says,
+        and no log at all, leaves it to the other branches and folders.
+        """
+        made = {
+            after
+            for name in self.around.mine
+            for _, after, _, why in parity.ref_moves(self.repo, "refs/heads/" + name)
+            if why.startswith(("commit:", "commit (amend):"))
+        }
+        apart = [f"--exclude=*/{name}" for name in sorted(self.around.mine)]
+        return made | self._without(
+            self.around.tips, tips, *apart, "--not", "--remotes"
+        )
+
+    def _without(
+        self, others: Sequence[str], tips: Sequence[str], *how: str
+    ) -> set[str]:
+        """What these tips have, and neither the line nor any of the others."""
+        asked = lines([*tips, "^" + self.line, *("^" + other for other in others)])
+        how = ("rev-list", "--ignore-missing", "--stdin", *how)
+        return {*parity.read(self.repo, *how, data=asked).decode("ascii").split()}
+
+    def _theirs(self) -> set[str]:
+        """What was there before the start, is not published, and is somebody else's.
+
+        First what other items say: one of them handed it in, or was open here when it was
+        made. Then whether the item's own branch made it, and who else has it.
+        """
+        if not self.older:
+            return set()
+        items = self.around.items
+        own = self._own(self.starts) & self._without(items.handed_in, self.starts)
+        older, theirs = {*self.older}, set[str]()
+        for commit in reversed(self.older):
+            when, below = self.history.times[commit], self.history.parents[commit]
+            open_here = any(a <= when <= b for a, b in items.open)
+            # On top of the item's own work it cannot be left out alone.
+            if (commit not in own or open_here) and older.intersection(below) <= theirs:
+                theirs.add(commit)
+        return theirs
+
+    def strange(self) -> list[str]:
+        """What nobody has published and can be somebody else's, latest first.
+
+        That is what was there before the start, and what came from another branch since.
+        """
+        own = self._own(self.history.names) - {*self.older}
+        return [c for c in self.history.parents if c in self.unpublished - own]
 
     def _leave_out_what_was_there(self) -> None:
         """What the target has had is no difference, also where the same lines changed again after it.
@@ -897,6 +1021,17 @@ class _Comparisons:
             return _NOTHING
         if (bases := self.bases.get((target, other, since))) is None:
             raise HarnessError("parity_scan_failed")
+        return self._from(target, other, bases, since=since)
+
+    def of_the_item(self, target: str, other: str) -> merge_preview.Preview:
+        """The same, older work too, without what somebody else had there before the start."""
+        if target == other or (target, other) not in self.own_bases:
+            return self.ask(target, other)
+        return self._from(target, other, self.own_bases[target, other], since=True)
+
+    def _from(
+        self, target: str, other: str, bases: tuple[str, ...], *, since: bool
+    ) -> merge_preview.Preview:
         if not bases:
             return _UNRELATED
         if bases == (other,):
@@ -909,7 +1044,9 @@ class _Comparisons:
 
     def beyond(self, judged: str, place: str, *, since: bool) -> merge_preview.Preview:
         """What a place has that what is judged does not have. What that took back is among it."""
-        return self.ask(judged, place, since=since or self.history.holds(judged, place))
+        if since or self.history.holds(judged, place):
+            return self.ask(judged, place, since=True)
+        return self.of_the_item(judged, place)
 
     def lacks(
         self, line: str, commit: str, *, since: bool = False
@@ -1027,18 +1164,20 @@ def check_submission(
             part.repo,
             root,
             set(part.paths),
-            {offer.commit, line},
+            offer.commit,
+            line,
             {pin, *(p.commit for p in places)},
             starts.get(key, ()),
             said.there.get(key, ()),
             said.ended.get(key, ()),
+            _around(repo, [*scope[key], *checked[key]], said.others.get(key, Others())),
         )
         # Its own folder and branch can replace it: that is what an amended fix does.
         if (
             pinned
             and (pinned["checkout"], pinned["branch"]) != (str(here), offer.branch)
             and pin in check.trees
-            and _brings(check.ask(offer.commit, pin))
+            and _brings(check.of_the_item(offer.commit, pin))
         ):
             show = shlex.join(["git", "-C", str(part.repo), "show", "--stat", pin])
             join = shlex.join(["git", "-C", str(here), "merge", "-s", "ours", pin])
@@ -1174,6 +1313,7 @@ def _member_issues(
     starts: Sequence[str],
     there: Sequence[str],
     ended: Sequence[str],
+    other_items: Others,
     files: Sequence[str],
     given: Mapping[str, str],
     named: bool,
@@ -1247,12 +1387,14 @@ def _member_issues(
         root,
         workspace,
         set(owner.paths if owner else ()),
-        {judged, target},
+        judged,
+        target,
         {judged, fixed, *(p.commit for p in places if p.commit.strip("0"))}
         | ({line} if again else set()),
         starts,
         there,
         ended,
+        _around(repo, sources, other_items),
     )
     if named and saved_tree == checks.trees[judged] and fixed not in checks.trees:
         # This is what was handed in, and Git has that commit no more.
@@ -1313,12 +1455,45 @@ def _member_issues(
             return f" Git could not merge {left} and {right} or their bases."
         return ""
 
+    @cache
+    def strange() -> dict[str, str]:
+        """The title of each commit that can be somebody else's, for all places at once."""
+        if not line or not (found := checks.strange()):
+            return {}
+        how = ("log", "--no-walk=unsorted", "--format=%H %h %s", "--stdin")
+        raw = os.fsdecode(parity.read(root, *how, data=lines(found)))
+        rows = raw.removesuffix("\n").split("\n")
+        return {commit: title for commit, _, title in (r.partition(" ") for r in rows)}
+
+    def with_it(commit: str) -> str:
+        """What else is published with a commit, and the way without that."""
+        under = checks.history.below(commit)
+        if not (along := [other for other in strange() if other in under]):
+            return ""
+        what = landed_sources.named([strange()[other][:60] for other in along])
+        without = "hand in a commit without them"
+        heads = checks.history.latest(along, commit)
+        folder = next(
+            (p for p in places if may_merge(p) and holds(p.commit, commit)), None
+        )
+        if folder and len(heads) == 1 and heads[0] != commit:
+            cut = ["git", "-C", folder.checkout, "rebase", "--onto", label, heads[0]]
+            without = f"leave them out with `{shlex.join(cut)}` and hand in the result"
+        if escape:
+            without += f", or close unverified with a reason using `{escape}`"
+        return (
+            f" With it come commits from before the start or from another branch that {label}"
+            f" does not have: {what}. If they are somebody else's, {without}."
+        )
+
     def advice(commit: str) -> tuple[str, str]:
         how = f" Have the lead publish {commit} on {label}, then name it."
         if holds(line, commit):
             how = " Name that published commit."
         elif repo["line_source"] == "no_remote":
             how = " Name that local commit."
+        else:
+            how += with_it(commit)
         return how, close_at(commit)
 
     def may_merge(place: _Folder) -> bool:
@@ -1341,6 +1516,7 @@ def _member_issues(
             how += " Otherwise " + then
         else:
             how += " Then " + then
+        how += with_it(place.commit)
         return how, shlex.join(["git", "-C", place.checkout, "merge", target])
 
     def otherwise() -> str:
@@ -1369,7 +1545,11 @@ def _member_issues(
             or not line
             or (_brings if fixed else checks.own)(lacking(judged, since=True))
             # What was handed in can have been finished before the item was started.
-            or (fixed and checks.surely_own(left))
+            or (
+                fixed
+                and checks.surely_own(left)
+                and checks.surely_own(checks.of_the_item(target, judged))
+            )
         )
     )
     text = f"{about} As of the last fetch or push, {label} does not contain it."
@@ -1421,7 +1601,9 @@ def _member_issues(
         push = can_publish and identified
         report(
             "parity_ahead",
-            text + ("" if push else " Ask the lead to publish this result."),
+            text
+            + ("" if push else " Ask the lead to publish this result.")
+            + with_it(judged),
             repo["push_command"]
             if push
             else shlex.join(["git", "-C", str(root), "show", "--stat", judged]),
@@ -1432,9 +1614,11 @@ def _member_issues(
         if line and not _brings(left):
             how = " Its changes are there under another commit. Name that one."
             commit = next((c for c in records.became(judged) if holds(line, c)), "")
-        elif not named:
-            how = " If it was squashed, name the published commit. Otherwise have the lead publish the result first."
-            commit = ""
+        else:
+            if not named:
+                how = " If it was squashed, name the published commit. Otherwise have the lead publish the result first."
+                commit = ""
+            how += with_it(judged)
         report("parity_item_unpublished", text + how, close_at(commit))
     elif _brings(left):
         what = landed_sources.named(left.changes)
@@ -1599,7 +1783,8 @@ def _member_issues(
             elsewhere.append(WorkElsewhere(name, "published", other, place.branch))
 
     if fixed and fixed != judged and judged not in records.became(fixed):
-        answer, whole = checks.ask(judged, fixed, since=True), checks.ask(judged, fixed)
+        answer = checks.ask(judged, fixed, since=True)
+        whole = checks.of_the_item(judged, fixed)
         # As above, what was handed in counts from before the start too. And a merge of the
         # line that adds nothing to it is there. Nobody publishes that.
         if not _brings(answer) and (holds(fixed, judged) or checks.surely_own(whole)):
@@ -1620,6 +1805,7 @@ def _member_issues(
                 how, command = merge_there(source[0])
             elif answer.conflicts and escape:
                 how = " Resolve and hand in the result, or close unverified with a reason."
+                how += with_it(fixed)
                 command = escape
             message = f"{about} It does not carry the hand-in {fixed}."
             message += apart(judged, fixed, answer) + how
@@ -1812,6 +1998,7 @@ def close_projection(
                 starts=(starts or {}).get(name, ()),
                 there=said.there.get(name, ()),
                 ended=said.ended.get(name, ()),
+                other_items=said.others.get(name, Others()),
                 elsewhere=elsewhere,
                 saved_tree=said.handed_in.get(name),
                 again=said.again,
