@@ -1,24 +1,28 @@
 """Look into a folder of notes without ever following a link.
 
-What the harness reads of a store it reaches from the folder's own open handle, one name at a time. A folder or a file
+What the harness reads of a folder it reaches from the folder's own open handle, one name at a time. A folder or a file
 that somebody puts in place of another while a command runs is then not found. It never leads elsewhere.
 """
 
 import contextlib
 import hashlib
 import os
+import re
 import stat
 from collections.abc import Generator
-from dataclasses import dataclass
-from functools import cached_property
+from dataclasses import dataclass, field
 from typing import Final
 
 from harness_core import _directories, files
 from harness_core.errors import HarnessError
+from harness_core.memory import notes
 from harness_core.memory.stores import Store
 
 AREA: Final = ".harness"
-"""The harness's own corner of a folder of notes. Nothing in it is a note, and nothing in it is ever deleted."""
+"""The harness's own corner of a folder of notes. Nothing in it is a note."""
+MARKS: Final = "retired"
+"""In that corner: one empty file for each version of a note that somebody retired by name (`retire`)."""
+_MARK: Final = re.compile(r"[0-9a-f]{64}")
 
 type Signature = tuple[int, int, int, int]
 
@@ -28,13 +32,28 @@ class File:
     data: bytes
     info: os.stat_result
     whole: bool
-    """``data`` is all of it. Of a file over the size limit only the first bytes are read."""
+    """``data`` is all of it. Of a file over the size limit only the first bytes are kept."""
+    sha: str
+    """The digest of everything in the file, whatever the size limit is."""
 
-    @cached_property
-    def sha(self) -> str:
-        """What the file says. Of one that was read in part, its size counts too, so that an edit further on is seen."""
-        size = b"" if self.whole else b"\0" + str(self.info.st_size).encode()
-        return sha256(self.data + size)
+
+@dataclass
+class Listing:
+    """What is in a folder of notes, by name. Two equal ones, with the reading between them, are one moment."""
+
+    notes: dict[str, Signature] = field(default_factory=dict[str, Signature])
+    marks: dict[str, int] = field(default_factory=dict[str, int])
+    """When each mark was made, in nanoseconds."""
+    index: bool = False
+    """There is a hand-kept index file."""
+    unopened: int = 0
+    """Credential-looking names. These files are never opened."""
+    linked: int = 0
+    other: int = 0
+    unreadable: int = 0
+    """Folders that this user may not open."""
+    moving: int = 0
+    """Names that were gone again before anybody could look."""
 
 
 def sha256(data: bytes) -> str:
@@ -74,25 +93,76 @@ def below(top: int, rel: str) -> Generator[int | None]:
 
 
 @contextlib.contextmanager
-def corner(top: int, *names: str) -> Generator[int]:
-    """The harness's own folder in an open store, or one below it. It is made where it is missing."""
-    rel = AREA
-    for name in ("", *names):
-        rel = f"{rel}/{name}" if name else rel
-        above, _, last = rel.rpartition("/")
+def marks(top: int) -> Generator[int]:
+    """The folder of marks in an open store. It is made where it is missing."""
+    for above, name in (("", AREA), (AREA, MARKS)):
         with below(top, above) as where:
             if where is not None:
                 with contextlib.suppress(FileExistsError):
-                    os.mkdir(last, files.DIR_MODE, dir_fd=where)
-    with below(top, rel) as where:
+                    os.mkdir(name, files.DIR_MODE, dir_fd=where)
+    with below(top, f"{AREA}/{MARKS}") as where:
         if where is None:
             raise HarnessError("memory_corner_unusable")
         yield where
 
 
+def listing(top: int) -> Listing:
+    """Every note and every mark by name, with what changes when it is saved. No file is opened."""
+    found = Listing()
+    pending = [""]
+    while pending:
+        inside = pending.pop()
+        try:
+            with below(top, inside) as where:
+                if where is None:
+                    found.moving += 1
+                    continue
+                with os.scandir(where) as entries:
+                    for entry in entries:
+                        rel = f"{inside}/{entry.name}" if inside else entry.name
+                        _sort(entry, rel, found, pending)
+        except PermissionError:
+            found.unreadable += 1
+    try:
+        with below(top, f"{AREA}/{MARKS}") as where:
+            if where is not None:
+                with os.scandir(where) as entries:
+                    for entry in entries:
+                        if _MARK.fullmatch(entry.name):
+                            with contextlib.suppress(FileNotFoundError):
+                                info = entry.stat(follow_symlinks=False)
+                                if stat.S_ISREG(info.st_mode):
+                                    found.marks[entry.name] = info.st_mtime_ns
+    except PermissionError:
+        found.unreadable += 1
+    return found
+
+
+def _sort(
+    entry: os.DirEntry[str], rel: str, found: Listing, pending: list[str]
+) -> None:
+    if entry.name.startswith("."):
+        return
+    if entry.is_symlink():
+        found.linked += 1
+    elif entry.is_dir(follow_symlinks=False):
+        pending.append(rel)
+    elif entry.name == notes.INDEX_NAME:
+        found.index = found.index or rel == entry.name
+    elif not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".md"):
+        found.other += 1
+    elif notes.credential_named(rel):
+        found.unopened += 1
+    else:
+        try:
+            found.notes[rel] = signature(entry.stat(follow_symlinks=False))
+        except FileNotFoundError:
+            found.moving += 1
+
+
 def read(top: int, rel: str, *, most: int, head: int = 0) -> File | None:
-    """A plain file as it stands. ``None`` when it is not there, is not a plain file, or changed while it was read. Over
-    ``most`` bytes only the first ``head`` are read. One that may not be opened raises ``PermissionError``."""
+    """A plain file as it stands. ``None`` when it is not there, is not a plain file, or changed while it was read. Of one
+    over ``most`` bytes only the first ``head`` are kept. One that may not be opened raises ``PermissionError``."""
     folder, _, name = rel.rpartition("/")
     with below(top, folder) as inside:
         if inside is None:
@@ -112,19 +182,17 @@ def read(top: int, rel: str, *, most: int, head: int = 0) -> File | None:
         if not stat.S_ISREG(before.st_mode):
             return None
         whole = before.st_size <= most
-        wanted = before.st_size if whole else min(head, before.st_size)
-        data = read_upto(fd, wanted)
+        kept = before.st_size if whole else min(head, before.st_size)
+        digest, parts, left = hashlib.sha256(), list[bytes](), before.st_size
+        while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
+            digest.update(chunk)
+            if kept > 0:
+                parts.append(chunk[:kept])
+                kept -= len(parts[-1])
+            left -= len(chunk)
         after = os.fstat(fd)
     finally:
         os.close(fd)
-    if signature(before) != signature(after) or len(data) != wanted:
+    if left or signature(before) != signature(after):
         return None
-    return File(data, before, whole)
-
-
-def read_upto(fd: int, size: int) -> bytes:
-    parts: list[bytes] = []
-    while size > 0 and (chunk := os.read(fd, min(size, 1 << 20))):
-        parts.append(chunk)
-        size -= len(chunk)
-    return b"".join(parts)
+    return File(b"".join(parts), before, whole, digest.hexdigest())

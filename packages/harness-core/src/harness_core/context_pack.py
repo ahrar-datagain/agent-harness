@@ -640,7 +640,7 @@ def build_work_handoff(
             draft=draft or notes is None or not verdict["safe"],
         )
         markdown = handoff.render(ctx, verdict, notes)
-        if asking := notice.hint(ws):
+        if asking := notice.hint(config, ws):
             markdown += f"\n## Project notes\n\n{asking}\n"
         hits = _handoff_hits(ws, ctx, markdown, markdown, (), ruleset)
         if hits:
@@ -735,7 +735,7 @@ def build_work_handoff(
     _add(
         "- `harness consult --mode evaluate` — dispatch independent cross-provider evaluation"
     )
-    if asking := notice.hint(ws):
+    if asking := notice.hint(config, ws):
         _add(f"- {asking}")
 
     markdown = "\n".join(brief_lines)

@@ -233,7 +233,7 @@ class HarnessPaths:
 
     @property
     def memory_dir(self) -> Path:
-        """Notes the harness owns (machine-wide notes, archive runs) and its rebuildable caches of project notes."""
+        """Notes the harness owns: the machine-wide ones, and an old archive."""
         return self.state / "memory"
 
     def evidence_dir(self, stream: str) -> Path:

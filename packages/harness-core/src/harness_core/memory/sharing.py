@@ -1,17 +1,22 @@
-"""What may be machine-wide: only a note that passes the leak scan with the private list.
+"""What may leave the harness: a machine-wide note only as a whole, and a finished line only without a credential.
 
-Machine-wide notes go to every caller in every project, so the gate is the same when a note is written and each
-time it is returned, against the private list as it is at that moment. A workspace that allows private names in
-its own files (``[leak] private_names = "allow"``) does not widen it. Without a private list nothing can be
-vouched for, so nothing is machine-wide.
+Machine-wide notes go to every caller in every project, so the gate is the same when a note is written and each time it is
+returned, against the private list as it is at that moment. A workspace that allows private names in its own files
+(``[leak] private_names = "allow"``) does not widen it. Without a private list nothing can be vouched for, so nothing is
+machine-wide.
 """
 
-from typing import TYPE_CHECKING
+import functools
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from harness_core import paths
+from harness_core.memory import notes
 
 if TYPE_CHECKING:
     from harness_core import leak
+
+NOT_PRINTED: Final = "[not shown: it matches a credential pattern]"
 
 
 def rules(config: paths.HarnessPaths) -> leak.Ruleset | None:
@@ -36,3 +41,41 @@ def hits(ruleset: leak.Ruleset, rel: str, data: bytes) -> list[leak.Hit]:
 
     named = rel.encode("utf-8", "surrogateescape") + b"\n"
     return list(leak.scan_text(ruleset, named + data, path="note").hits)
+
+
+class Screen:
+    """Which machine-wide notes may be given now. The private list is read once, and only if there is a note to screen."""
+
+    def __init__(self, config: paths.HarnessPaths) -> None:
+        self._config = config
+        self.no_list = False
+
+    @functools.cached_property
+    def _rules(self) -> leak.Ruleset | None:
+        return rules(self._config)
+
+    def passes(self, rel: str, data: bytes, note: notes.Note) -> bool:
+        """The file as it stands, and its name and description as they are shown: a quoted value can say with an escape
+        what its line does not."""
+        if self._rules is None:
+            self.no_list = True
+            return False
+        shown = f"\n{note.name}\n{note.description}\n{note.heading}"
+        return not hits(self._rules, rel, data + shown.encode())
+
+
+def line(text: str) -> str:
+    """The last look at a line before it is printed. It can say, put together, what none of its parts says."""
+    return NOT_PRINTED if notes.credential_lines(text) else notes.plain(text)
+
+
+def values[T](item: T) -> T:
+    """The same for every text in a document that is printed as JSON."""
+    if isinstance(item, str):
+        return cast(T, line(item))
+    if isinstance(item, Mapping):
+        found = cast(Mapping[str, Any], item)
+        return cast(T, {key: values(value) for key, value in found.items()})
+    if isinstance(item, Sequence):
+        return cast(T, [values(value) for value in cast(Sequence[Any], item)])
+    return item

@@ -145,7 +145,7 @@ effort = "xhigh"
 ]
 "packages/harness-core/src/harness_core/credential_text.py" = [
   "tests/test_credential_text.py", "tests/test_history_rules.py", "tests/test_history.py",
-  "packages/harness-core/tests/memory/test_notes_policy.py", "packages/harness-core/tests/memory/test_index.py",
+  "packages/harness-core/tests/memory/test_notes_policy.py", "packages/harness-core/tests/memory/test_ask.py",
 ]
 "packages/harness-core/src/harness_core/installation.py" = [
   "tests/test_handoff_intervals.py", "packages/harness-core/tests/skills/test_bundle.py",
@@ -234,32 +234,42 @@ effort = "xhigh"
 "packages/harness-cli/src/harness_cli/release_check.py" = [
   "packages/harness-cli/tests/test_release_check.py",
 ]
-"packages/harness-core/src/harness_core/memory/folders.py" = [
-  "packages/harness-core/tests/memory/test_index.py",
+"packages/harness-core/src/harness_core/memory/ask.py" = [
+  "packages/harness-core/tests/memory/test_ask.py",
   "packages/harness-core/tests/memory/test_retire.py",
-]
-"packages/harness-core/src/harness_core/memory/index.py" = [
-  "packages/harness-core/tests/memory/test_index.py",
-  "packages/harness-core/tests/memory/test_retire.py",
+  "packages/harness-core/tests/memory/test_write.py",
   "packages/harness-cli/tests/test_memory_cli.py",
+]
+"packages/harness-core/src/harness_core/memory/folders.py" = [
+  "packages/harness-core/tests/memory/test_ask.py",
+  "packages/harness-core/tests/memory/test_retire.py",
+  "packages/harness-cli/tests/test_memory_notice.py",
 ]
 "packages/harness-core/src/harness_core/memory/notes.py" = [
   "packages/harness-core/tests/memory/test_notes_policy.py",
-  "packages/harness-core/tests/memory/test_index.py",
-  "packages/harness-core/tests/memory/test_retire.py",
+  "packages/harness-core/tests/memory/test_ask.py",
   "packages/harness-core/tests/memory/test_write.py",
+  "packages/harness-cli/tests/test_memory_cli.py",
+]
+"packages/harness-core/src/harness_core/memory/notice.py" = [
+  "packages/harness-cli/tests/test_memory_notice.py",
+  "packages/harness-cli/tests/test_memory_cli.py",
 ]
 "packages/harness-core/src/harness_core/memory/old_archive.py" = [
   "packages/harness-cli/tests/test_memory_cli.py",
 ]
-"packages/harness-core/src/harness_core/memory/record.py" = [
-  "packages/harness-core/tests/memory/test_record.py",
-  "packages/harness-core/tests/memory/test_retire.py",
-  "packages/harness-core/tests/memory/test_write.py",
-  "packages/harness-cli/tests/test_memory_cli.py",
+"packages/harness-core/src/harness_core/memory/policy.py" = [
+  "packages/harness-core/tests/memory/test_notes_policy.py",
+  "packages/harness-core/tests/memory/test_stores.py",
 ]
 "packages/harness-core/src/harness_core/memory/retire.py" = [
   "packages/harness-core/tests/memory/test_retire.py",
+  "packages/harness-core/tests/memory/test_ask.py",
+  "packages/harness-cli/tests/test_memory_cli.py",
+]
+"packages/harness-core/src/harness_core/memory/sharing.py" = [
+  "packages/harness-core/tests/memory/test_write.py",
+  "packages/harness-core/tests/memory/test_ask.py",
   "packages/harness-cli/tests/test_memory_cli.py",
 ]
 "packages/harness-core/src/harness_core/memory/stores.py" = [
@@ -269,15 +279,6 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/memory/write.py" = [
   "packages/harness-core/tests/memory/test_write.py",
   "packages/harness-cli/tests/test_memory_cli.py",
-]
-"packages/harness-core/src/harness_core/memory/notice.py" = [
-  "packages/harness-cli/tests/test_memory_notice.py",
-]
-"packages/harness-core/src/harness_core/memory/policy.py" = [
-  "packages/harness-core/tests/memory/test_notes_policy.py",
-]
-"packages/harness-core/src/harness_core/memory/sharing.py" = [
-  "packages/harness-core/tests/memory/test_write.py", "packages/harness-cli/tests/test_memory_cli.py",
 ]
 "packages/harness-cli/src/harness_cli/memory.py" = [
   "packages/harness-cli/tests/test_memory_cli.py",

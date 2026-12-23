@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from harness_core import paths
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, render
 from harness_core.memory import policy, stores
 
 
@@ -59,7 +59,6 @@ def test_a_checkout_resolves_to_its_own_folder(home: Path, tmp_path: Path) -> No
     (only,) = found(checkout)
     assert (only.folder, only.present, only.checkout) == (folder, True, checkout)
     assert (only.unclear, only.foreign, only.scope) == ("", False, "project")
-    assert len(only.id) == 20
 
 
 def test_a_linked_worktree_resolves_to_the_main_checkout(
@@ -96,19 +95,18 @@ def test_each_repository_of_a_container_keeps_its_own_rules_unless_the_container
     for checkout in (container, backend, frontend):
         claude_folder(home, checkout)
     (backend / ".harness.toml").write_text(
-        '[memory]\nproject_readers = ["claude"]\nretire_after_days = 30\n'
+        '[memory]\nproject_readers = ["claude"]\nold_after_days = 30\n'
     )
 
     def rules() -> list[tuple[tuple[str, ...], int]]:
         return [
-            (s.rules.project_readers, s.rules.retire_after_days)
-            for s in found(container)
+            (s.rules.project_readers, s.rules.old_after_days) for s in found(container)
         ]
 
     unsaid = (policy.DEFAULT_PROJECT_READERS, 60)
     assert rules() == [unsaid, (("claude",), 30), unsaid]
     # One policy file at the container holds for all of it, as everywhere in the harness.
-    (container / ".harness.toml").write_text("[memory]\nretire_after_days = 90\n")
+    (container / ".harness.toml").write_text("[memory]\nold_after_days = 90\n")
     assert rules() == [(policy.DEFAULT_PROJECT_READERS, 90)] * 3
 
 
@@ -192,7 +190,7 @@ def test_claude_config_dir_is_followed_as_one_place(
     for named in (other, tmp_path / "door"):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(named))
         seen += found(checkout)
-    assert [s.folder for s in seen] == [folder, folder] and seen[0].id == seen[1].id
+    assert [s.folder for s in seen] == [folder, folder]
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "claude-config")
     with pytest.raises(HarnessError) as caught:
         found(checkout)
@@ -239,7 +237,84 @@ def test_a_policy_that_cannot_be_read_closes_a_folder_for_whoever_shares_it(
     with pytest.raises(HarnessError) as caught:
         found(one)
     assert caught.value.code == "workspace_policy_invalid"
+    # Which other project it is, or what stands in its table, is nobody's business here.
+    assert caught.value.detail == {"repository": "another_project"}
+    assert "readers" not in render(caught.value)
+    with pytest.raises(HarnessError) as caught:
+        found(two)
     assert caught.value.detail["repository"] == "x"
+    assert caught.value.detail["key"] == "memory.readers"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list anything")
+def test_who_cannot_be_ruled_out_as_an_owner_keeps_the_notes_closed(
+    home: Path, tmp_path: Path
+) -> None:
+    """``app`` can be passed through but not listed. What is in it may have the same notes folder."""
+    one = repo(tmp_path / "work" / "app-x", "any")
+    repo(tmp_path / "work" / "app" / "x", "claude")
+    folder = claude_folder(home, one)
+    assert stores.readers(found(one)[0]) == ("claude",)
+    (tmp_path / "work" / "app").chmod(0o111)
+    try:
+        (only,) = found(one)
+        held = stores.holding(paths.resolve(), tmp_path, folder / "a.md")
+        # A folder that is no part of the way is no reason.
+        other = repo(tmp_path / "work" / "shop", "any")
+        claude_folder(home, other)
+        assert stores.readers(found(other)[0]) == ("any",)
+    finally:
+        (tmp_path / "work" / "app").chmod(0o700)
+    assert only.unclear == "unknown" and not only.present
+    assert not any(stores.may_read(only, name) for name in ("claude", "shell", "codex"))
+    assert held is not None and held.unclear == "unknown"
+    assert found(one)[0].unclear == ""
+
+
+def test_a_file_among_the_notes_keeps_the_rules_of_its_project(
+    home: Path, tmp_path: Path
+) -> None:
+    """Whoever names it, from wherever and by whatever name."""
+    mine = repo(tmp_path / "work" / "app", "any")
+    closed = repo(tmp_path / "away" / "shop", "claude")
+    wide = repo(tmp_path / "away" / "my_site.v2", "codex", "claude")
+    own, theirs, open_ = (claude_folder(home, p) for p in (mine, closed, wide))
+    gone = claude_folder(home, tmp_path / "away" / "deleted")
+    config = paths.resolve()
+
+    def readers(file: Path) -> tuple[str, ...] | None:
+        held = stores.holding(config, mine, file.resolve())
+        return None if held is None else stores.readers(held)
+
+    assert readers(own / "a.md") == ("any",)
+    assert readers(theirs / "topic" / "a.md") == ("claude",)
+    assert readers(open_ / "a.md") == ("claude",)  # another project's: never for Codex
+    assert readers(gone / "a.md") == policy.KEEPERS
+    (tmp_path / "door").symlink_to(theirs)
+    assert readers(tmp_path / "door" / "a.md") == ("claude",)
+    for outside in (mine / "draft.md", theirs.parent / "x.md", home / "a.md"):
+        assert readers(outside) is None
+    machine = stores.machine_store(config).folder
+    assert not stores.kept_by_harness(config, own / "a.md")
+    config.ensure_state_dir(machine)
+    assert stores.kept_by_harness(config, machine / "a.md")
+
+
+def test_notes_in_the_folder_of_a_linked_worktree_are_named(
+    home: Path, tmp_path: Path
+) -> None:
+    checkout = repo(tmp_path / "work" / "app")
+    claude_folder(home, checkout)
+    for number in range(3):
+        tree = tmp_path / "trees" / f"t{number}"
+        known = checkout / ".git" / "worktrees" / f"t{number}"
+        known.mkdir(parents=True)
+        (known / "gitdir").write_text(f"{tree}/.git\n")
+    folder = claude_folder(home, tmp_path / "trees" / "t1")
+    claude_folder(home, tmp_path / "trees" / "nobodys")
+    (own,) = found(checkout)
+    assert stores.beside(own) == [folder]
+    assert stores.beside(stores.machine_store(paths.resolve())) == []
 
 
 def test_the_way_back_from_a_name_looks_at_no_more_folders_than_the_path_has(
@@ -281,18 +356,6 @@ def test_a_new_note_goes_to_the_store_of_the_checkout_the_caller_stands_in(
     assert target(container) == own
     # Claude has never opened it: there is no folder to write in.
     assert target(frontend) is None
-
-
-def test_machine_store_and_state_folders_are_under_the_harness_state(
-    home: Path,
-) -> None:
-    config = paths.resolve()
-    machine = stores.machine_store(config)
-    assert machine.scope == "machine" and not machine.present
-    assert machine.folder == config.memory_dir / "machine" / "notes"
-    state = stores.state_dir(config, machine)
-    assert state == config.memory_dir / "stores" / machine.id and state.is_dir()
-    assert (state.stat().st_mode & 0o777) == 0o700
 
 
 @pytest.mark.parametrize(

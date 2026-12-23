@@ -4,8 +4,9 @@ A note is one Markdown file in the format Claude Code writes: ``name`` and ``des
 time under ``metadata``. It is created only if no file has its name, so two writers never overwrite each other, and a note
 is never replaced under its own name.
 
-A note can take over from another one. That one stays where it is and is retired: `record` says so before the new note
-is written, and it counts from the moment the new note is there. Nobody adds a line to an index for a note.
+A note can take over from another one. The new note itself says so, with the other one's path and the digest of everything
+in it (`ask.claim`). So there is one file and one moment: either the new note is there and the old one no longer holds, or
+nothing happened. The old note stays where it is. Nobody adds a line to an index for a note.
 """
 
 import json
@@ -19,14 +20,7 @@ from typing import Final
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
-from harness_core.memory import (
-    folders,
-    notes,
-    record,
-    retire,
-    sharing,
-    stores,
-)
+from harness_core.memory import ask, notes, retire, sharing, stores
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NOT_TEXT: Final = frozenset(
@@ -43,23 +37,15 @@ class Draft:
 
 
 @dataclass(frozen=True)
-class Replaced:
-    path: Path
-    run: str
-    before: str
-    """The note that had already taken over from it, by its path in the store. Both new notes stand."""
-    saved_since: bool
-    """Somebody saved it in the same moment. What they saved is current, beside the new note."""
-
-
-@dataclass(frozen=True)
 class Written:
     path: Path
-    left_out: tuple[int, ...]
+    left_out: int
     """Lines of the new note that match a credential pattern and so will be neither searchable nor shown."""
-    replaced: Replaced | None = None
-    half: str = ""
-    """One of the two files of `record` could not be written, by this error code."""
+    replaced: Path | None = None
+    beside: tuple[str, ...] = ()
+    """Notes that had already taken over from the same one, by their paths in the store. All of them stand."""
+    saved_since: bool = False
+    """Somebody saved the old note in the same moment. What they saved is current, beside the new note."""
 
 
 def _refuse(code: str, **detail: int | str) -> HarnessError:
@@ -149,61 +135,34 @@ def add(
 ) -> Written:
     """Write ``draft`` into ``store``. ``replaces`` names the note it takes over from, the way `retire.inside` reads it."""
     check(draft)
+    stores.usable(store)
     new = f"{draft.name}.md"
     path = store.folder / new
-    with record.writing(config, store, clock=clock) as writer:
-        old = sha = supersedes = ""
-        if replaces:
-            writer.needs_record()
-            old, former = retire.inside(store, replaces)
-            if old.lower() == new.lower():
-                raise _refuse("memory_replace_same_name")
-            sha = former.sha
-            said = former.data.decode("utf-8", errors="replace")
-            supersedes = notes.read(said, file=Path(old).name).note.name
-        text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
-        _acceptable(config, store, draft, text)
-        if os.path.lexists(path):
-            raise _refuse("memory_note_exists")
-        data = text.encode("utf-8")
-        replaced = None
-        if old:
-            run, before = record.run_name(clock), ""
-            if (last := writer.record.retired.get((old, sha))) is not None:
-                before = last.by
-            # First that it is replaced, and by what. That counts only once the new note is there.
-            writer.add(
-                [
-                    record.Row(
-                        "retired",
-                        run,
-                        old,
-                        sha,
-                        record.REPLACED,
-                        by=new,
-                        by_sha=folders.sha256(data),
-                    )
-                ]
-            )
-            if not files.atomic_write(path, data, replace=False):
-                writer.close(run, "abandoned")
-                raise _refuse("memory_note_exists")
-            writer.close(run, "settled")
-            replaced = Replaced(
-                store.folder / old, run, before, _differs(store, old, sha)
-            )
-        elif not files.atomic_write(path, data, replace=False):
-            raise _refuse("memory_note_exists")
-        return Written(
-            path,
-            notes.read(text, file=new).hidden,
-            replaced,
-            half=writer.half,
-        )
-
-
-def _differs(store: stores.Store, rel: str, sha: str) -> bool:
-    try:
-        return retire.inside(store, rel)[1].sha != sha
-    except HarnessError:
-        return False  # it is gone, so there is nothing beside the new note
+    rel = sha = ""
+    beside: tuple[str, ...] = ()
+    if replaces:
+        rel, file = retire.inside(store, replaces)
+        if rel.lower() == new.lower():
+            raise _refuse("memory_replace_same_name")
+        sha = file.sha
+        seen = ask.look(config, store).notes
+        old = next((one for one in seen if (one.rel, one.sha) == (rel, sha)), None)
+        if old is None:
+            raise _refuse("memory_note_not_found", reason="withheld_or_changing")
+        beside = tuple(one.rel for one in old.replaced_by)
+    supersedes = ask.claim(rel, sha) if rel else ""
+    text = render(draft, now_ns=clock.now_ns(), supersedes=supersedes)
+    _acceptable(config, store, draft, text)
+    if os.path.lexists(path) or not files.atomic_write(
+        path, text.encode("utf-8"), replace=False
+    ):
+        raise _refuse("memory_note_exists")
+    return Written(
+        path,
+        notes.read(text, file=new).hidden,
+        store.folder / rel if rel else None,
+        beside,
+        bool(rel)
+        and os.path.lexists(store.folder / rel)
+        and not retire.stands(store, rel, sha),
+    )

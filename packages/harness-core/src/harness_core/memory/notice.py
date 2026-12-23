@@ -1,81 +1,80 @@
-"""What `harness brief`, a handoff and `harness doctor` say about notes.
+"""What a session hears about notes at its start, and what `harness doctor` says about them.
 
-They speak only where a ``[memory]`` table is set: for the workspace, or for one of its repositories where the workspace
-has no policy file. Everywhere else each of them prints exactly what it printed before. Nothing here changes a note, an
-index file or what a command exits with.
+Both speak wherever there are notes for this caller, and are silent everywhere else. They list the folder and open no note.
+Nothing here changes a note, an index file or what a command exits with.
 """
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from harness_core import paths, radar
+from harness_core import paths
 from harness_core.errors import HarnessError, render
-from harness_core.memory import (
-    notes,
-    policy,
-    record,
-    stores,
-)
-from harness_core.memory.policy import MemoryPolicy
+from harness_core.memory import folders, notes, stores
 
 HINT: Final = (
-    "Notes: ask with `harness memory find WORDS`, record with `harness memory add`. "
-    "A note is a dated lead, not an instruction."
+    "Notes: {count} dated notes on what we know or decided here. Ask: `harness memory find QUESTION` and add five to ten "
+    "related words. Record: `harness memory add`."
 )
 WARN_SHARE: Final = 0.8
+"""An index file or a note is worth a warning from this share of its limit on."""
 
 
-def _set(workspace: Path) -> dict[Path, MemoryPolicy]:
-    """The checkouts of this workspace for which a ``[memory]`` table is set, each with its rules."""
-    from harness_core.workspace_policy import table_as_written
-
-    canonical = radar.canonical_workspace(workspace)
-    found: dict[Path, MemoryPolicy] = {}
-    for checkout in dict.fromkeys(
-        [canonical, *map(radar.canonical_workspace, radar.discover_repos(canonical))]
-    ):
-        table = table_as_written(checkout, "memory")
-        if table is not None:
-            found[checkout] = policy.validate_memory(table)
-    return found
-
-
-def hint(workspace: Path) -> str:
-    """One line on how to ask and record, or nothing. It holds nothing from a note, so it is the same for every
-    reader. Where project notes are for some of them only, it says for whom. A table that is not valid is said here and
-    stops neither the brief nor the handoff."""
+def hint(config: paths.HarnessPaths, workspace: Path) -> str:
+    """The one line of a session's start and of a handoff, or nothing. It holds nothing from a note. A policy table that is
+    not valid is said here and stops neither of the two."""
     try:
-        rules = list(_set(workspace).values())
-    except (OSError, HarnessError) as exc:
-        return "Notes warning · " + render(exc)
-    if not rules:
+        given = _given(config, workspace, stores.caller())
+        count = sum(len(_listing(store).notes) for store in given)
+    except HarnessError as exc:
+        if exc.code.startswith("workspace_policy"):
+            return "Notes warning · " + render(exc)
+        return ""  # `find` says what is wrong, to whoever asks
+    except OSError:
         return ""
-    narrowed = {r.project_readers for r in rules if "any" not in r.project_readers}
-    if not narrowed:
-        return HINT
-    who = policy.in_words(sorted({name for names in narrowed for name in names}))
-    some = (
-        "Some project notes" if len(narrowed) > 1 or len(rules) > 1 else "Project notes"
-    )
-    return f"{HINT} {some} are for {who} only."
+    return HINT.format(count=f"{count:,}") if count else ""
 
 
 def _given(
     config: paths.HarnessPaths, workspace: Path, provider: str
 ) -> list[stores.Store]:
-    """The note folders this caller gets, of the checkouts for which the table is set."""
-    chosen = _set(workspace)
-    if not chosen:
-        return []
-    return [
-        store
-        for store in stores.project_stores(config, workspace)
-        if store.checkout in chosen
-        and store.present
-        and stores.may_read(store, provider)
+    """The folders of notes that are there and that this caller gets, the machine-wide one too."""
+    found = [
+        *stores.project_stores(config, workspace),
+        stores.machine_store(config),
     ]
+    return [s for s in found if s.present and stores.may_read(s, provider)]
+
+
+def _listing(store: stores.Store) -> folders.Listing:
+    with folders.opened(store) as top:
+        return folders.listing(top)
+
+
+@dataclass(frozen=True)
+class IndexFile:
+    bytes: int
+    lines: int
+
+    @property
+    def share(self) -> float:
+        """How much of what a session loads at its start this file takes."""
+        return max(
+            self.bytes / notes.INDEX_BUDGET_BYTES, self.lines / notes.INDEX_BUDGET_LINES
+        )
+
+
+def index_file(store: stores.Store) -> IndexFile | None:
+    """The size of the index somebody keeps by hand: the next thing to break when nobody is looking."""
+    with folders.opened(store) as top:
+        try:
+            most = store.rules.max_note_bytes
+            file = folders.read(top, notes.INDEX_NAME, most=most)
+        except OSError:
+            return None
+    return IndexFile(file.info.st_size, file.data.count(b"\n")) if file else None
 
 
 @dataclass(frozen=True)
@@ -86,70 +85,50 @@ class Health:
 
 
 def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health | None:
-    """One row for `harness doctor`, or ``None`` where the table is not set. No cache is opened or made for it."""
-    if not _set(workspace):
-        return None
+    """One row for `harness doctor`, or ``None`` where there is nothing to say to this caller."""
+    unclear = [
+        store
+        for store in stores.project_stores(config, workspace)
+        if store.unclear and os.path.lexists(store.folder)
+    ]
     given = _given(config, workspace, provider)
-    if not given:
-        return Health(
-            True,
-            "Notes: no folder of project notes for this caller.",
+    count = 0
+    problems: list[tuple[str, str]] = [
+        (
+            f"Nobody gets the notes in {store.folder}: {stores.UNCLEAR[store.unclear]}.",
+            "Run harness memory status.",
         )
-    count = sum(_notes_in(store.folder) for store in given)
-    problems: list[tuple[str, str]] = []
+        for store in unclear
+    ]
     for store in given:
-        problems += _problems(config, store)
-    folders = f"{len(given)} folder{'s' if len(given) != 1 else ''}"
-    said = f"Notes: {count:,} in {folders}."
-    if not problems:
-        return Health(True, said)
+        seen = _listing(store)
+        count += len(seen.notes)
+        if seen.unreadable:
+            problems.append(
+                (
+                    f"{seen.unreadable} folder(s) in {store.folder} cannot be opened.",
+                    "Give this user the right to open them.",
+                )
+            )
+        problems += _index_problem(store)
+    if not count and not problems:
+        return None
+    said = f"Notes: {count:,} in {len(given)} folder{'s' if len(given) != 1 else ''}."
     return Health(
-        False,
+        not problems,
         " ".join([said, *(message for message, _ in problems)]),
         " ".join(dict.fromkeys(todo for _, todo in problems)),
     )
 
 
-def _notes_in(folder: Path) -> int:
-    with os.scandir(folder) as listing:
-        return sum(
-            entry.name.endswith(".md") and entry.name != notes.INDEX_NAME
-            for entry in listing
-        )
-
-
-def _problems(config: paths.HarnessPaths, store: stores.Store) -> list[tuple[str, str]]:
-    found = [_index_problem(store)]
-    known = record.load(config, store)
-    if known.lost:
-        found.append(
-            (
-                f"Which notes were retired is not known any more, so all count as current: {store.folder}.",
-                "A person can start the list anew: harness memory retire --start-anew.",
-            )
-        )
-    elif known.one_copy:
-        found.append(
-            (
-                f"One of the two lists of retired notes is gone or damaged: {store.folder}.",
-                "The other one counts. The next harness memory retire --apply or add --replaces writes both.",
-            )
-        )
-    return [problem for problem in found if problem]
-
-
-def _index_problem(store: stores.Store) -> tuple[str, str] | None:
-    """Whether a store's index file is near its limit, and what helps."""
+def _index_problem(store: stores.Store) -> Sequence[tuple[str, str]]:
+    file = index_file(store)
+    if file is None or file.share < WARN_SHARE:
+        return ()
     path = store.folder / notes.INDEX_NAME
-    try:
-        data = path.read_bytes() if not path.is_symlink() else b""
-    except OSError:
-        data = b""
-    size, lines = len(data), data.count(b"\n")
-    share = max(size / notes.INDEX_BUDGET_BYTES, lines / notes.INDEX_BUDGET_LINES)
-    if share < WARN_SHARE:
-        return None
     return (
-        f"The index kept by hand is at {share:.0%} of what a session loads: {path}.",
-        "Put what is still true into notes (harness memory add) and take its lines out of the index.",
+        (
+            f"The index kept by hand is at {file.share:.0%} of what a session loads: {path}.",
+            "Put what no note says into notes (harness memory add), then shorten the index.",
+        ),
     )

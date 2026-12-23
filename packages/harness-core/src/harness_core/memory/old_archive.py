@@ -23,6 +23,8 @@ def parts(
         folder = run / store.folder.parent.name / "notes"
         with files.open_dir_below(folder, base=config.state) as there:
             if there is not None:
-                part = dataclasses.replace(store, folder=folder, base=config.state)
+                part = dataclasses.replace(
+                    store, folder=folder, base=config.state, present=True
+                )
                 found.append((run.name, part))
     return found

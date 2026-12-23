@@ -1807,7 +1807,7 @@ def build_brief(
 
     from harness_core.memory import notice
 
-    if not policy_error and (asking := notice.hint(workspace)):
+    if not policy_error and (asking := notice.hint(config, workspace)):
         reminders.append(asking)
 
     if (

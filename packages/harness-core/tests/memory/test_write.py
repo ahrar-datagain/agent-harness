@@ -1,14 +1,17 @@
 """Recording a note, replacing one, and what may be machine-wide. Every note and name here is synthetic."""
 
 import dataclasses
+import errno
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from harness_core import files, paths
 from harness_core.clock import ManualClock
 from harness_core.errors import HarnessError
-from harness_core.memory import folders, notes, policy, record, stores, write
+from harness_core.memory import ask, folders, notes, policy, retire, stores, write
 
 CLOCK = ManualClock(1_796_180_894_129_000_000)
 
@@ -45,7 +48,7 @@ def test_a_note_is_one_file_in_the_format_claude_writes(
 ) -> None:
     written = write.add(config, store, draft(), clock=CLOCK)
     assert written.path == store.folder / "build-cache.md"
-    assert (written.replaced, written.left_out) == (None, ())
+    assert written == write.Written(store.folder / "build-cache.md", 0)
     assert (written.path.stat().st_mode & 0o777) == 0o600
     assert written.path.read_text() == (
         "---\n"
@@ -75,14 +78,9 @@ def test_a_note_is_one_file_in_the_format_claude_writes(
 )
 def test_any_one_line_description_reads_back_as_written(description: str) -> None:
     text = write.render(draft(description=description), now_ns=CLOCK.now_ns())
-    note = notes.parse(text, stem="x")
+    note = notes.read(text, file="x.md").note
     assert note.description == description
-    assert (note.name, note.type, note.modified) == (
-        "build-cache",
-        "feedback",
-        1796180894,
-    )
-    assert notes.source_lines(text) == (2, 3)
+    assert (note.name, note.type) == ("build-cache", "feedback")
 
 
 @pytest.mark.parametrize("name", ["true", "2026", "v1.2", "No", "null", "plain-name"])
@@ -90,15 +88,7 @@ def test_a_name_reads_back_as_text_whatever_it_looks_like(name: str) -> None:
     text = write.render(draft(name), now_ns=CLOCK.now_ns())
     line = text.splitlines()[1]
     assert line == (f"name: {name}" if name == "plain-name" else f'name: "{name}"')
-    assert notes.parse(text, stem="x").name == name
-
-
-def test_the_name_of_the_replaced_note_is_kept_whatever_it_holds(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    (store.folder / "old.md").write_text("---\nname: a: b #c\n---\n\nText.\n")
-    new = write.add(config, store, draft(), replaces="old")
-    assert '  supersedes: "a: b #c"\n' in new.path.read_text()
+    assert notes.read(text, file="x.md").note.name == name
 
 
 @pytest.mark.parametrize(
@@ -158,7 +148,7 @@ def test_a_token_shaped_value_is_refused_and_a_credential_sentence_is_only_repor
         store,
         draft(body="first\nThe staging password is kept in the vault.\n"),
     )
-    assert said.left_out == (11,)
+    assert said.left_out == 1
 
 
 def test_a_missing_folder_or_one_of_an_unknown_owner_is_never_written(
@@ -179,13 +169,7 @@ def test_a_missing_folder_or_one_of_an_unknown_owner_is_never_written(
 
 
 def current(config: paths.HarnessPaths, store: stores.Store) -> list[str]:
-    """The notes that count as current, by what the files say now."""
-    retired = record.load(config, store).retired
-    return sorted(
-        path.name
-        for path in store.folder.glob("*.md")
-        if (path.name, folders.sha256(path.read_bytes())) not in retired
-    )
+    return sorted(s.rel for s in ask.look(config, store).notes if s.current)
 
 
 def test_replacing_a_note_leaves_it_where_it_is_and_no_longer_current(
@@ -194,23 +178,79 @@ def test_replacing_a_note_leaves_it_where_it_is_and_no_longer_current(
     old = write.add(config, store, draft("cache-rule"), clock=CLOCK).path
     index_file = store.folder / "MEMORY.md"
     index_file.write_text("- [Cache](cache-rule.md)\n")
-    before = {p: (p.read_bytes(), p.stat().st_ctime_ns) for p in (old, index_file)}
+    before = {p: (p.read_bytes(), p.stat()) for p in (old, index_file)}
     new = write.add(config, store, draft(), replaces=str(old), clock=CLOCK)
-    assert new.replaced == write.Replaced(old, new.replaced.run, "", False)  # pyright: ignore[reportOptionalMemberAccess]
-    assert {p: (p.read_bytes(), p.stat().st_ctime_ns) for p in before} == before
-    assert current(config, store) == ["MEMORY.md", "build-cache.md"]
-    assert "  supersedes: cache-rule\n" in new.path.read_text()
-    # The one that took over can be replaced itself. Each run takes back its own step.
+    assert new == write.Written(store.folder / "build-cache.md", 0, old)
+    assert current(config, store) == ["build-cache.md"]
+    sha = folders.sha256(old.read_bytes())
+    assert f'  supersedes: "cache-rule.md sha256:{sha}"\n' in new.path.read_text()
+    # The one that took over can be replaced itself. To take a step back, retire the note that made it.
     third = write.add(config, store, draft("third"), replaces="build-cache")
-    assert current(config, store) == ["MEMORY.md", "third.md"]
-    rows = record.load(config, store).rows
-    assert [(r.op, r.note, r.by) for r in rows] == [
-        ("retired", "cache-rule.md", "build-cache.md"),
-        ("settled", "", ""),
-        ("retired", "build-cache.md", "third.md"),
-        ("settled", "", ""),
-    ]
-    assert third.replaced and third.replaced.run == rows[2].run != rows[0].run
+    assert current(config, store) == ["third.md"]
+    file = folders.sha256(third.path.read_bytes())
+    assert retire.put(store, "third.md", file)
+    assert current(config, store) == ["build-cache.md"]
+    assert {p: (p.read_bytes(), p.stat()) for p in before} == before
+    # One file for each note and one mark. Nothing else was ever needed.
+    assert len([p for p in store.folder.rglob("*") if p.is_file()]) == 5
+
+
+def test_a_note_in_a_folder_with_a_name_that_yaml_reads_otherwise_is_replaced(
+    config: paths.HarnessPaths, store: stores.Store
+) -> None:
+    (store.folder / "login: walks #1").mkdir()
+    old = store.folder / "login: walks #1" / "how we sign in.md"
+    old.write_text("---\nname: a: b #c\n---\n\nText.\n")
+    write.add(config, store, draft(), replaces=str(old))
+    assert current(config, store) == ["build-cache.md"]
+
+
+@pytest.mark.parametrize("at", ["before", "after"])
+def test_a_command_that_stops_leaves_one_of_the_two_current(
+    config: paths.HarnessPaths,
+    store: stores.Store,
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+) -> None:
+    """Stopped right before the new note is there under its name, or right after it."""
+    write.add(config, store, draft("old"))
+    real = files.atomic_write
+
+    def stop(*given: Any, **how: Any) -> None:
+        if at == "after":
+            real(*given, **how)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            *((os, "link") if at == "before" else (files, "atomic_write")), stop
+        )
+        with pytest.raises(KeyboardInterrupt):
+            write.add(config, store, draft("new"), replaces="old")
+    assert current(config, store) == ["old.md" if at == "before" else "new.md"]
+    if at == "before":
+        write.add(config, store, draft("new"), replaces="old")
+    assert current(config, store) == ["new.md"]
+
+
+def test_nobody_sees_half_a_note(
+    config: paths.HarnessPaths, store: stores.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It gets its name when all of it is written and flushed. A full disk on the way leaves nothing behind."""
+    seen: list[list[str]] = []
+    real = os.write
+
+    def slowly(fd: int, data: bytes) -> int:
+        seen.append([one.rel for one in ask.look(config, store).notes])
+        if len(seen) == 3:
+            raise OSError(errno.ENOSPC, "full")
+        return real(fd, data[:40])
+
+    monkeypatch.setattr(os, "write", slowly)
+    with pytest.raises(HarnessError) as caught:
+        write.add(config, store, draft())
+    assert code_of(caught) == "file_no_space"
+    assert seen == [[], [], []] and not list(store.folder.iterdir())
 
 
 @pytest.mark.parametrize("name", ["cache-rule", "Cache-Rule"])
@@ -223,40 +263,6 @@ def test_a_note_is_never_replaced_under_its_own_name(
     with pytest.raises(HarnessError) as caught:
         write.add(config, store, draft(name, description="x"), replaces="cache-rule")
     assert code_of(caught) == "memory_replace_same_name" and old.read_bytes() == before
-    assert record.load(config, store) == record.Record()
-
-
-@pytest.mark.parametrize("at", ["before", "after"])
-def test_a_command_that_stops_leaves_one_of_the_two_current(
-    config: paths.HarnessPaths,
-    store: stores.Store,
-    monkeypatch: pytest.MonkeyPatch,
-    at: str,
-) -> None:
-    """Stopped right before the new note is written, or right after it."""
-    write.add(config, store, draft("old"))
-    real = files.atomic_write
-
-    def stop(path: Path, data: bytes, **how: bool) -> bool:
-        if path.name != "new.md":
-            return real(path, data, **how)  # pyright: ignore[reportArgumentType]
-        # What was announced is on disk before the note.
-        assert record.load(config, store).rows[-1].by == "new.md"
-        if at == "after":
-            real(path, data, **how)  # pyright: ignore[reportArgumentType]
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patched:
-        patched.setattr(files, "atomic_write", stop)
-        with pytest.raises(KeyboardInterrupt):
-            write.add(config, store, draft("new"), replaces="old")
-    assert current(config, store) == ["old.md" if at == "before" else "new.md"]
-    # The same command again does what is left to do, and nothing is ever hidden without its successor.
-    if at == "before":
-        write.add(config, store, draft("new"), replaces="old")
-    assert current(config, store) == ["new.md"]
-    write.add(config, store, draft("another"))
-    assert current(config, store) == ["another.md", "new.md"]
 
 
 def test_a_name_taken_in_the_same_moment_leaves_the_old_note_current(
@@ -276,7 +282,6 @@ def test_a_name_taken_in_the_same_moment_leaves_the_old_note_current(
     assert code_of(caught) == "memory_note_exists"
     assert (store.folder / "new.md").read_text() == "somebody else's\n"
     assert current(config, store) == ["new.md", "old.md"]
-    assert record.load(config, store).rows[-1].op == "abandoned"
 
 
 @pytest.mark.parametrize("how", ["saved", "removed"])
@@ -296,7 +301,7 @@ def test_a_save_in_the_same_moment_stays_current_and_is_told(
 
     monkeypatch.setattr(files, "atomic_write", meanwhile)
     done = write.add(config, store, draft("new"), replaces="old")
-    assert done.replaced and done.replaced.saved_since is (how == "saved")
+    assert done.replaced == old and done.saved_since is (how == "saved")
     assert current(config, store) == ["new.md", *(["old.md"] * (how == "saved"))]
 
 
@@ -306,7 +311,7 @@ def test_who_replaces_a_note_a_second_time_hears_by_what_it_was_replaced(
     write.add(config, store, draft("old"))
     write.add(config, store, draft("one"), replaces="old")
     second = write.add(config, store, draft("two"), replaces="old")
-    assert second.replaced and second.replaced.before == "one.md"
+    assert second.beside == ("one.md",)
     assert current(config, store) == ["one.md", "two.md"]
 
 
@@ -325,20 +330,6 @@ def test_a_replacement_that_cannot_happen_changes_nothing(
             write.add(config, store, draft(name), replaces=replaces)
         assert code_of(caught) == code
     assert {p.name: p.read_bytes() for p in store.folder.iterdir()} == state
-    assert record.load(config, store) == record.Record()
-
-
-def test_after_the_record_was_lost_a_note_is_recorded_and_none_is_replaced(
-    config: paths.HarnessPaths, store: stores.Store
-) -> None:
-    write.add(config, store, draft("old"))
-    write.add(config, store, draft("new"), replaces="old")
-    (config.config / "memory" / f"{store.id}.json").unlink()
-    (config.memory_dir / "stores" / store.id / "retired.json").unlink()
-    with pytest.raises(HarnessError) as caught:
-        write.add(config, store, draft("third"), replaces="new")
-    assert code_of(caught) == "memory_record_lost"
-    assert write.add(config, store, draft("third")).path.is_file()
 
 
 def machine(config: paths.HarnessPaths) -> stores.Store:

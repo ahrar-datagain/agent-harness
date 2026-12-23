@@ -12,7 +12,8 @@ READERS: Final = frozenset({"claude", "codex", "antigravity", "shell", "any"})
 of an agent at all), or ``any`` (every caller, named or not). A name no caller ever has would lock everybody out,
 so it is refused."""
 KEEPERS: Final = ("claude", "shell")
-"""A Claude session, whose program keeps the notes, and a person at a terminal. They alone get to another project's."""
+"""A Claude session, whose program keeps the notes, and a person at a terminal. They alone may name a file of another
+project's notes."""
 DEFAULT_PROJECT_READERS: Final[tuple[str, ...]] = ("any",)
 """Who gets a project's notes where no table names somebody: everybody, by the owner's ruling of 21 December 2026.
 This line is the whole default. With `KEEPERS` here, a project's notes stay closed until its table opens them."""
@@ -30,8 +31,8 @@ class MemoryPolicy:
     project_readers: tuple[str, ...] = field(
         default_factory=lambda: DEFAULT_PROJECT_READERS
     )
-    retire_after_days: int = 60
-    refresh_seconds: int = 300
+    old_after_days: int = 60
+    """A status note this many days behind the newest note of its folder is given after the others, and marked."""
     max_note_bytes: int = 4 << 20
 
 
@@ -47,9 +48,9 @@ def _bad(key: str, reason: str) -> HarnessError:
     )
 
 
-def _integer(key: str, value: object, low: int) -> int:
-    if type(value) is not int or value < low:
-        raise _bad(key, f"expected_integer_from_{low}")
+def _integer(key: str, value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise _bad(key, "expected_integer_from_1")
     return value
 
 
@@ -64,10 +65,8 @@ def validate_memory(raw: Mapping[str, Any]) -> MemoryPolicy:
             ):
                 raise _bad(key, "expected_known_providers")
             out[key] = tuple(dict.fromkeys(cast(list[str], names)))
-        elif key in ("retire_after_days", "max_note_bytes"):
-            out[key] = _integer(key, value, 1)
-        elif key == "refresh_seconds":
-            out[key] = _integer(key, value, 0)
+        elif key in ("old_after_days", "max_note_bytes"):
+            out[key] = _integer(key, value)
         else:
             raise _bad(key, "unknown_key")
     return MemoryPolicy(**out)

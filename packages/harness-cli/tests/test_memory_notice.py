@@ -1,4 +1,4 @@
-"""`brief`, a handoff and `doctor` speak of notes only where a workspace has set them up. Every note is synthetic."""
+"""`brief`, a handoff and `doctor` speak of notes wherever there are some. Every note is synthetic."""
 
 import os
 import subprocess
@@ -11,14 +11,12 @@ import pytest
 import harness_cli
 from harness_cli import onboarding
 from harness_core import context_pack, gc, paths, radar
-from harness_core.memory import notes, notice, record, retire, stores
+from harness_core.memory import folders, notes, notice, stores
 
 DAY = 86_400
 T0 = 1_700_000_000
-SET = '[memory]\nproject_readers = ["any"]\nretire_after_days = 60\n'
-KEPT = '[memory]\nproject_readers = ["claude", "shell"]\nretire_after_days = 60\n'
-SAID = f"{notice.HINT} Project notes are for Claude sessions and a person at a terminal only."
-READ_BY_CLAUDE = '[memory]\nproject_readers = ["claude"]\n'
+SET = '[memory]\nproject_readers = ["any"]\n'
+KEEPERS = '[memory]\nproject_readers = ["claude", "shell"]\n'
 
 type Repo = Callable[[str], tuple[Path, Path]]
 
@@ -110,146 +108,89 @@ def swept(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    "policy", ["", "[handoff]\nage_minutes = 90\n", "[ui]\nx = 1\n", "not toml"]
-)
-def test_nothing_is_said_or_made_where_no_table_is_set(
-    repo: Repo,
-    capsys: pytest.CaptureFixture[str],
-    policy: str,
-) -> None:
-    checkout, folder = repo("work/app")
-    if policy:
-        agree(
-            checkout, policy
-        )  # `harness gc` gives the age of an uncommitted file in seconds
-    before = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
-    config = paths.resolve()
-    assert notice.hint(checkout) == ""
-    assert notice.health(config, checkout, "claude") is None
-    assert "Notes" not in radar.build_brief(config, checkout, shm_root=checkout)[0]
-    if policy in ("", "[handoff]\nage_minutes = 90\n"):
-        assert not any("harness memory" in text for text in said(checkout).values())
-    with_it = [swept(capsys), swept(capsys, "--json")]
-    assert "otes" not in with_it[0][1] and '"notes"' not in with_it[1][1]
-    assert not config.memory_dir.exists()
-    assert {p.name: p.stat().st_mtime_ns for p in folder.iterdir()} == before
-
-
-def test_a_session_hears_at_its_start_how_to_ask_only_where_the_table_is_set(
-    repo: Repo,
-) -> None:
-    checkout, _ = repo("work/app")
-
-    def at_the_start() -> list[str]:
-        text, _ = radar.build_brief(
-            paths.resolve(), checkout, quiet_if_clean=True, shm_root=checkout
-        )
-        return text.splitlines()
-
-    assert at_the_start() == []
-    agree(checkout, SET)
-    # Where everybody may read there is nothing to say about it.
-    assert at_the_start()[1:] == [notice.HINT]
-    agree(checkout, KEPT)
-    assert at_the_start()[1:] == [SAID]
-
-
-def test_where_the_table_is_set_each_says_its_one_thing(
-    repo: Repo, capsys: pytest.CaptureFixture[str]
-) -> None:
-    checkout, folder = repo("work/app")
-    plain = said(checkout)
-    code, was = swept(capsys)
-    agree(checkout, SET)
-    now = said(checkout)
-    assert notice.HINT in now["brief"].splitlines()
-    assert len(now["brief"].splitlines()) == len(plain["brief"].splitlines()) + 1
-    assert now["work handoff"].endswith(f"- {notice.HINT}")
-    assert now["lead handoff"].endswith(f"## Project notes\n\n{notice.HINT}\n")
-    assert now["doctor"].startswith("ok Notes: 2 in 1 folder.") and not plain["doctor"]
-    again, out = swept(capsys)
-    assert (again, out) == (code, was)  # `gc` has nothing to say about notes
-    assert len(list(folder.iterdir())) == 2
-
-
-def test_doctor_says_when_the_list_of_retired_notes_is_not_whole(repo: Repo) -> None:
-    checkout, folder = repo("work/app")
-    (checkout / ".harness.toml").write_text(SET)
-    config = paths.resolve()
-    (store,) = stores.project_stores(config, checkout)
-    with record.writing(config, store) as writer:
-        retire.apply(writer, "run-1", [retire.one(store, "where-it-stood")])
-    # What is retired is still a note.
-    health = notice.health(config, checkout, "claude")
-    assert health == notice.Health(True, "Notes: 2 in 1 folder.")
-    first = config.config / "memory" / f"{store.id}.json"
-    second = config.memory_dir / "stores" / store.id / "retired.json"
-    first.unlink()
-    health = notice.health(config, checkout, "claude")
-    assert health is not None and not health.good
-    assert "One of the two lists of retired notes is gone" in health.message
-    second.unlink()
-    health = notice.health(config, checkout, "claude")
-    assert health is not None and not health.good
-    assert "Which notes were retired is not known any more" in health.message
-    assert "retire --start-anew" in health.next and str(folder) in health.message
-
-
-def test_who_does_not_get_the_notes_hears_nothing_from_them(repo: Repo) -> None:
-    checkout, folder = repo("work/app")
-    (checkout / ".harness.toml").write_text(READ_BY_CLAUDE)
-    config = paths.resolve()
-    health = notice.health(config, checkout, "codex")
-    assert (
-        health is not None
-        and str(folder) not in health.message
-        and "2" not in health.message
+def at_the_start(checkout: Path) -> list[str]:
+    text, _ = radar.build_brief(
+        paths.resolve(), checkout, quiet_if_clean=True, shm_root=checkout
     )
-    assert (
-        notice.hint(checkout)
-        == f"{notice.HINT} Project notes are for Claude sessions only."
-    )
+    return text.splitlines()
 
 
-def test_doctor_knows_an_agent_that_names_no_session(
+SAID = notice.HINT.format(count="2")
+
+
+def test_a_session_hears_at_its_start_how_many_notes_there_are_and_how_to_ask(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Without any setting, in one line, and no note is opened for it."""
     checkout, folder = repo("work/app")
-    agree(checkout, KEPT)
-    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
-    assert "2 in 1 folder" in said(checkout)["doctor"]  # a person at a terminal
-    monkeypatch.setenv("ANTIGRAVITY_HARNESS_PATH", "/opt/another-agent")
-    doctor = said(checkout)["doctor"]
-    assert "no folder of project notes for this caller" in doctor
-    assert str(folder) not in doctor
+
+    def closed(*_: object, **__: object) -> None:
+        raise AssertionError("a note was opened")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(folders, "read", closed)
+        assert at_the_start(checkout)[1:] == [SAID]
+    assert "harness memory find" in SAID and "related words" in SAID
+    now = said(checkout)
+    assert SAID in now["brief"].splitlines()
+    assert now["work handoff"].endswith(f"- {SAID}")
+    assert now["lead handoff"].endswith(f"## Project notes\n\n{SAID}\n")
+    (folder / "MEMORY.md").write_text("- by hand\n")
+    for file in folder.glob("where*.md"):
+        file.unlink()
+    assert at_the_start(checkout) == []
+    # Machine-wide notes are for this project too.
+    machine = paths.resolve().memory_dir / "machine" / "notes"
+    machine.mkdir(parents=True)
+    (machine / "tip.md").write_text("A tip\n")
+    assert at_the_start(checkout)[1:] == [notice.HINT.format(count="1")]
 
 
-def test_a_workspace_with_a_table_and_no_notes_yet_is_in_order(repo: Repo) -> None:
+def test_where_there_are_no_notes_nothing_is_said_or_made(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     checkout, folder = repo("work/app")
-    (checkout / ".harness.toml").write_text(SET)
+    with_notes = swept(capsys)
     for file in folder.iterdir():
         file.unlink()
     folder.rmdir()
+    for table in ("", SET):
+        (checkout / ".harness.toml").write_text(table)
+        texts = said(checkout)
+        assert not any("harness memory" in text for text in texts.values())
+        assert not texts["doctor"] and not folder.exists()
+    (checkout / ".harness.toml").unlink()
+    assert not paths.resolve().memory_dir.exists()
+    # `gc` has nothing to say about notes, with or without them.
+    assert swept(capsys) == with_notes and "otes" not in with_notes[1]
+
+
+def test_who_does_not_get_the_notes_hears_nothing_from_them(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout, folder = repo("work/app")
+    agree(checkout, KEEPERS)
     config = paths.resolve()
-    health = notice.health(config, checkout, "claude")
-    assert health == notice.Health(
-        True, "Notes: no folder of project notes for this caller."
-    )
-    assert not folder.exists()
+    assert notice.hint(config, checkout) == SAID
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert notice.hint(config, checkout) == SAID  # a person at a terminal
+    assert "ok Notes: 2 in 1 folder." in said(checkout)["doctor"]
+    monkeypatch.setenv("ANTIGRAVITY_HARNESS_PATH", "/opt/another-agent")
+    texts = said(checkout)
+    assert not any("harness memory" in text for text in texts.values())
+    assert not texts["doctor"] and str(folder) not in "".join(texts.values())
 
 
-def test_a_repository_in_a_container_speaks_for_itself(
+def test_the_repositories_of_a_folder_are_counted_together(
     repo: Repo, tmp_path: Path
 ) -> None:
     app, _ = repo("work/app")
     repo("work/shop")
-    (app / ".harness.toml").write_text(SET)
-    config, container = paths.resolve(), tmp_path / "work"
-    for where in (container, app):
-        assert notice.hint(where) == notice.HINT
-        health = notice.health(config, where, "claude")
-        assert health is not None and health.message == "Notes: 2 in 1 folder."
+    config = paths.resolve()
+    assert notice.hint(config, tmp_path / "work") == notice.HINT.format(count="4")
+    assert notice.hint(config, app) == SAID
+    health = notice.health(config, tmp_path / "work", "claude")
+    assert health == notice.Health(True, "Notes: 4 in 2 folders.")
 
 
 def test_a_table_that_is_not_valid_in_one_repository_stops_nothing(
@@ -257,21 +198,40 @@ def test_a_table_that_is_not_valid_in_one_repository_stops_nothing(
 ) -> None:
     app, _ = repo("work/app")
     repo("work/shop")
-    (app / ".harness.toml").write_text('[memory]\nretire_after_days = "many"\n')
-    container = tmp_path / "work"
-    for text in said(container).values():
-        assert "key=memory.retire_after_days" in text
+    (app / ".harness.toml").write_text('[memory]\nold_after_days = "many"\n')
+    for text in said(tmp_path / "work").values():
+        assert "key=memory.old_after_days" in text
 
 
 def test_doctor_warns_before_an_index_kept_by_hand_is_cut_off(repo: Repo) -> None:
     checkout, folder = repo("work/app")
-    (checkout / ".harness.toml").write_text(SET)
     path = folder / notes.INDEX_NAME
     path.write_text("- a line\n" * 119)
-    health = notice.health(paths.resolve(), checkout, "claude")
-    assert health is not None and health.good
+    config = paths.resolve()
+    assert notice.health(config, checkout, "claude") == notice.Health(
+        True, "Notes: 2 in 1 folder."
+    )
     path.write_text("- a line\n" * 120)
-    health = notice.health(paths.resolve(), checkout, "claude")
+    health = notice.health(config, checkout, "claude")
     assert health is not None and not health.good
-    assert "at 80% of what a session loads" in health.message
+    assert f"at 80% of what a session loads: {path}." in health.message
     assert "harness memory add" in health.next
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open anything")
+def test_doctor_says_what_nobody_can_read_or_place(repo: Repo, tmp_path: Path) -> None:
+    checkout, folder = repo("work/app")
+    config = paths.resolve()
+    (folder / "topic").mkdir(mode=0)
+    health = notice.health(config, checkout, "claude")
+    (folder / "topic").rmdir()
+    assert health is not None and not health.good
+    assert f"1 folder(s) in {folder} cannot be opened." in health.message
+    folder.rename(tmp_path / "elsewhere")
+    folder.symlink_to(tmp_path / "elsewhere")
+    health = notice.health(config, checkout, "codex")
+    assert health is not None and not health.good
+    assert f"Nobody gets the notes in {folder}: the folder, or one above" in (
+        health.message
+    )
+    assert notice.hint(config, checkout) == ""

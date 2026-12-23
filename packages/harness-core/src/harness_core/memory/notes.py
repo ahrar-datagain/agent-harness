@@ -1,8 +1,11 @@
-"""Read one memory note. A note is ordinary Markdown, usually with a small frontmatter block.
+"""Read one note. A note is ordinary Markdown, usually with a small frontmatter block.
 
 Claude Code writes ``name`` and ``description`` at the top level and the type either there or under ``metadata:``.
 Some notes have no frontmatter. A strict YAML parser rejects real notes (an unquoted colon in a description is
 enough), so the block is read line by line and whatever cannot be read is simply absent.
+
+`read` is the only way from a file to what the harness searches and shows. It takes out what looks like a credential
+before anybody asks anything, so that no hidden word can change an answer.
 """
 
 import functools
@@ -10,9 +13,10 @@ import json
 import re
 import unicodedata
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 if TYPE_CHECKING:
     from harness_core import leak
@@ -23,10 +27,8 @@ INDEX_NAME: Final = "MEMORY.md"
 INDEX_BUDGET_BYTES: Final = 20_000
 INDEX_BUDGET_LINES: Final = 150
 """The standing limit on a hand-kept index. Claude Code itself stops reading at 25 KB or 200 lines."""
-HUB_LINKS: Final = 10
-"""A note with this many links is a list of other notes, not a note that depends on them."""
 MAX_CITES: Final = 64
-"""Cited files kept per note. `Note.cites_total` keeps the real count, so a cut is always visible."""
+"""Cited files that are looked at for one note. `cites` tells the real count too, so a cut is always visible."""
 HEAD_BYTES: Final = 64 * 1024
 """What is read of a note whose body is over the size limit: enough for its name, description and heading."""
 
@@ -36,16 +38,12 @@ NOT_SHOWN: Final = (
 """What stands in for a note's description when the line it comes from is a credential line."""
 
 _LABEL: Final = re.compile(r"^\W*(SUPERSEDED|OBSOLETE|RETIRED|ARCHIVED|DEPRECATED)\b")
-_STANDING: Final = re.compile(
-    r"\b(owner|ruling|rule|rules|never|always|must|policy|decision|constraint|standing|do not|don't)\b",
-    re.I,
-)
 _CREDENTIAL_WORDS: Final = re.compile(
     r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
 )
 _FIELD: Final = re.compile(r"^([ \t]*)([A-Za-z_][\w-]*):[ \t]*(.*)$")
-_CLOSE: Final = re.compile(r"^---[ \t]*$", re.M)
-_HEADING: Final = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
+_CLOSE: Final = re.compile(r"---[ \t]*")
+_HEADING: Final = re.compile(r"#{1,6}[ \t]+(.+?)[ \t]*")
 _MD_LINK: Final = re.compile(r"\]\(<?([^)>#\s]+\.md)>?(?:#[^)]*)?\)")
 _WIKI: Final = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 _URL: Final = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
@@ -58,28 +56,31 @@ _TOKEN: Final = re.compile(r"[^\W_]+")
 
 @dataclass(frozen=True)
 class Note:
+    """What of a note may be searched and shown."""
+
     name: str
     description: str
     type: str
     heading: str
     body: str
-    modified: int | None
-    """The note's own ``modified`` stamp in seconds since the epoch, when it has a readable one."""
-    link_count: int
-    cites: tuple[str, ...]
-    cites_total: int
 
-    @property
-    def labelled(self) -> bool:
-        """Its name, description or first heading starts with a word that says it is over, such as OBSOLETE."""
-        return any(
-            _LABEL.search(text) for text in (self.name, self.description, self.heading)
-        )
 
-    @property
-    def standing(self) -> bool:
-        """Its name or description has a word of a standing rule, such as "never" or "owner"."""
-        return bool(_STANDING.search(f"{self.name} {self.description}"))
+@dataclass(frozen=True)
+class Reading:
+    note: Note
+    hidden: int
+    """How many lines were left out."""
+    labelled: bool
+    """Its author says that it is over: its name, description or first heading starts with a word such as OBSOLETE."""
+    supersedes: str
+    """The note it says it takes over from, as `write.claim` words it. Like ``labelled`` it comes from the whole note, also
+    from a line that is not shown: it decides what is current."""
+
+
+class _Field(NamedTuple):
+    value: str = ""
+    line: int = 0
+    """The 1-based number of the line it comes from. 0: from none."""
 
 
 @functools.cache
@@ -99,7 +100,7 @@ def token_shape_hits(text: str) -> list[leak.Hit]:
 
 
 def credential_lines(text: str) -> frozenset[int]:
-    """The 1-based numbers of the lines of a note that are never indexed and never printed, for any reader.
+    """The 1-based numbers of the lines of a note that are never searched and never printed, for any reader.
 
     `credential_text` says what a credential is. A note's line goes for every place it names, also a doubtful one such as
     "the token is expired": a harmless line left out costs one line in a search, and the note itself still has it."""
@@ -119,6 +120,7 @@ def credential_lines(text: str) -> frozenset[int]:
     )
 
 
+@functools.lru_cache(maxsize=1 << 14)
 def credential_named(rel: str) -> bool:
     """A file whose name, or whose folder inside the store, suggests credentials or holds one. Such a file is never
     opened or shown by name. The name is judged by a list of words and by the rule for a note's lines. A path with a
@@ -136,7 +138,7 @@ def credential_named(rel: str) -> bool:
 
 
 def fold(text: str) -> str:
-    """Case and accents folded the way the search index's tokenizer folds them."""
+    """Case and accents folded the way the search's tokenizer folds them."""
     plain = unicodedata.normalize("NFKD", text)
     return "".join(c for c in plain if not unicodedata.combining(c)).lower()
 
@@ -148,19 +150,6 @@ def tokens(text: str) -> list[str]:
 
 def utc_date(epoch_s: int) -> str:
     return datetime.fromtimestamp(epoch_s, UTC).strftime("%Y-%m-%d")
-
-
-def _split(text: str) -> tuple[str, str]:
-    """(frontmatter block, body). A block that never closes is not frontmatter."""
-    if not text.startswith("---"):
-        return "", text
-    first, _, rest = text.partition("\n")
-    if first.strip() != "---":
-        return "", text
-    close = _CLOSE.search(rest)
-    if close is None:
-        return "", text
-    return rest[: close.start()], rest[close.end() :].lstrip("\n")
 
 
 def _unquoted(value: str) -> str:
@@ -176,30 +165,93 @@ def _unquoted(value: str) -> str:
     return text if isinstance(text, str) else value[1:-1]
 
 
-def _fields(block: str) -> tuple[dict[str, str], dict[str, str]]:
-    top: dict[str, str] = {}
-    nested: dict[str, str] = {}
+def plain(text: str) -> str:
+    """One line that a terminal shows as it is. A quoted value can hold a line end, a control sequence or half a character."""
+    return (
+        text
+        if text.isprintable()
+        else "".join(c if c.isprintable() else " " for c in text)
+    )
+
+
+def _frontmatter(
+    lines: Sequence[str],
+) -> tuple[dict[str, _Field], dict[str, _Field], int]:
+    """The fields at the top level, those under ``metadata``, and how many lines the block takes. Of a key that is there
+    twice the first counts. A block that never closes is not frontmatter."""
+    top: dict[str, _Field] = {}
+    nested: dict[str, _Field] = {}
+    if lines[0].rstrip() != "---":
+        return top, nested, 0
+    close = next((n for n in range(1, len(lines)) if _CLOSE.fullmatch(lines[n])), 0)
     section = ""
-    for line in block.split("\n"):
+    for number, line in enumerate(lines[1:close], 2):
         match = _FIELD.match(line)
         if match is None:
             continue
         indent, key, value = match.groups()
-        value = _unquoted(value.strip())
+        field = _Field(plain(_unquoted(value.strip())), number)
         if not indent:
-            section = "" if value else key
-            top.setdefault(key, value)
+            section = "" if field.value else key
+            top.setdefault(key, field)
         elif section == "metadata":
-            nested.setdefault(key, value)
-    return top, nested
+            nested.setdefault(key, field)
+    return top, nested, close + 1 if close else 0
 
 
-def _seconds(value: str) -> int | None:
-    try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return int((stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp())
+def read(text: str, *, file: str) -> Reading:
+    """A note as the harness uses it. Never raises: what cannot be read as expected is still a note, with fewer known
+    fields.
+
+    Every line that `credential_lines` names goes, and so do a name and a description whose value the rule names once it is
+    unquoted, or once the two stand side by side. Something safe takes their place, never another line of the note."""
+    lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
+    hidden = set(credential_lines("\n".join(lines)))
+    top, nested, start = _frontmatter(lines)
+    body = enumerate(lines[start:], start + 1)
+    first = next((_Field(ln.strip(), n) for n, ln in body if ln.strip()), _Field())
+    heading = next(
+        (
+            _Field(plain(found.group(1)), n)
+            for n, line in enumerate(lines[start:], start + 1)
+            if line.startswith("#") and (found := _HEADING.fullmatch(line))
+        ),
+        _Field(),
+    )
+    none, stem = _Field(), plain(file.removesuffix(".md"))
+    named = top.get("name", none)
+    said = top.get("description", none)
+    if not said.value:
+        said = (
+            heading if heading.value else _Field(plain(first.value[:200]), first.line)
+        )
+    name, description = named.value or stem, said.value
+    labelled = any(_LABEL.search(text) for text in (name, description, heading.value))
+    if named.line in hidden or credential_lines(name):
+        hidden.add(named.line)
+        name = stem
+    if (
+        said.line in hidden
+        or credential_lines(description)
+        or credential_lines(f"{name}: {description}")
+    ):
+        hidden.add(said.line)
+        description = NOT_SHOWN.format(line=said.line, file=plain(file))
+    hidden.discard(0)
+    kind = (nested.get("type", none).value or top.get("type", none).value).lower()
+    claim = nested.get("supersedes", none).value or top.get("supersedes", none).value
+    rest = (
+        "" if number in hidden else line
+        for number, line in enumerate(lines[start:], start + 1)
+    )
+    note = Note(
+        name=name,
+        description=description,
+        type=kind if kind in TYPES else UNKNOWN,
+        heading="" if heading.line in hidden else heading.value,
+        body="\n".join(rest).lstrip("\n"),
+    )
+    return Reading(note, len(hidden), labelled, claim)
 
 
 def links_in(text: str) -> set[str]:
@@ -210,104 +262,9 @@ def links_in(text: str) -> set[str]:
     }
 
 
-def _cites(body: str) -> list[str]:
+def cites(body: str) -> tuple[tuple[str, ...], int]:
+    """The files a note names, at most `MAX_CITES` of them, and how many there are."""
     text = _URL.sub(" ", body)
     found = [p[2:] if p.startswith("./") else p for p in _PATH.findall(text)]
-    return list(dict.fromkeys([*found, *_BARE.findall(text)]))
-
-
-def source_lines(text: str) -> tuple[int, int]:
-    """The 1-based numbers of the lines `parse` takes a note's name and description from, in that order. 0 means
-    the note has no such line (its name is then the file's name)."""
-    lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
-    name = description = body = 0
-    if lines[0].strip() == "---":
-        close = next(
-            (n for n in range(1, len(lines)) if _CLOSE.fullmatch(lines[n])), None
-        )
-        if close is not None:
-            body = close + 1
-            seen: set[str] = set()
-            for n in range(1, close):
-                match = _FIELD.match(lines[n])
-                if match is None or match.group(1) or match.group(2) in seen:
-                    continue
-                seen.add(match.group(2))
-                if match.group(3).strip().strip("\"'"):
-                    if match.group(2) == "name":
-                        name = n + 1
-                    elif match.group(2) == "description":
-                        description = n + 1
-    if not description:
-        rest = range(body, len(lines))
-        heading = next((n for n in rest if _HEADING.fullmatch(lines[n])), None)
-        first = next((n for n in rest if lines[n].strip()), None)
-        chosen = heading if heading is not None else first
-        description = chosen + 1 if chosen is not None else 0
-    return name, description
-
-
-def parse(text: str, *, stem: str) -> Note:
-    """Never raises: a note that cannot be read as expected is still a note, with fewer known fields."""
-    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
-    block, body = _split(text)
-    top, nested = _fields(block)
-    kind = (nested.get("type") or top.get("type") or "").lower()
-    heading = _HEADING.search(body)
-    title = heading.group(1) if heading else ""
-    first_line = next((ln.strip() for ln in body.split("\n") if ln.strip()), "")
-    cited = _cites(body)
-    return Note(
-        name=top.get("name") or stem,
-        description=top.get("description") or title or first_line[:200],
-        type=kind if kind in TYPES else UNKNOWN,
-        heading=title,
-        body=body,
-        modified=_seconds(nested.get("modified") or top.get("modified") or ""),
-        link_count=len(_WIKI.findall(body)) + len(_MD_LINK.findall(body)),
-        cites=tuple(cited[:MAX_CITES]),
-        cites_total=len(cited),
-    )
-
-
-@dataclass(frozen=True)
-class Reading:
-    """A note as the harness uses it."""
-
-    note: Note
-    """The note without its hidden lines: all that is ever indexed or shown."""
-    hidden: tuple[int, ...]
-    """The 1-based numbers of the lines left out."""
-    labelled: bool
-    standing: bool
-    links: int
-    """These three come from the whole note, hidden lines too: they decide whether it may retire, and tell no text."""
-
-
-def read(text: str, *, file: str) -> Reading:
-    """Take out every line that `credential_lines` names, and the lines the name and the description come from where
-    the rule matches what would be shown of them. A quoted value can say with an escape what its line does not
-    say, and a name and a description are shown side by side."""
-    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
-    stem = file.removesuffix(".md")
-    whole = parse(text, stem=stem)
-    named, described = source_lines(text)
-    hidden = set(credential_lines(text))
-    if credential_lines(whole.name):
-        hidden.add(named)
-    name = stem if named in hidden else whole.name
-    if credential_lines(whole.description) or credential_lines(
-        f"{name}: {whole.description}"
-    ):
-        hidden.add(described)
-    hidden.discard(0)
-    note = whole
-    if hidden:
-        kept = enumerate(text.split("\n"), 1)
-        note = parse("\n".join("" if n in hidden else s for n, s in kept), stem=stem)
-    if described in hidden:
-        marker = NOT_SHOWN.format(line=described, file=file)
-        note = replace(note, description=marker)
-    return Reading(
-        note, tuple(sorted(hidden)), whole.labelled, whole.standing, whole.link_count
-    )
+    every = list(dict.fromkeys([*found, *_BARE.findall(text)]))
+    return tuple(every[:MAX_CITES]), len(every)

@@ -295,7 +295,7 @@ def link_check(
 
 
 def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
-    """The notes of this workspace, only where they are set up in its policy."""
+    """The notes of this workspace, only where there are any."""
     from harness_core.memory import notice, stores
 
     try:

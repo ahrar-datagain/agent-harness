@@ -1,4 +1,4 @@
-"""Whose a folder of notes is, who gets what is in it, and where the harness keeps its own files for it.
+"""Whose a folder of notes is, and who gets what is in it.
 
 Claude Code keeps a project's notes in ``<its folder>/projects/<name>/memory``. ``<name>`` is the path of the checkout with
 every character outside ``A-Za-z0-9`` turned into ``-``. A linked git worktree shares the main checkout's folder. A folder
@@ -10,17 +10,19 @@ machine that it can stand for. That is one, except where two paths differ only i
 notes are both projects', and who gets them must be allowed by both. A store gets its rules this way before anything in it
 is read, whoever asks and from wherever.
 
-What cannot be placed like this is given to nobody, and said by name (`UNCLEAR`).
+What cannot be placed like this is given to nobody, and said by name (`UNCLEAR`). "Nobody else has this name" is a finding
+like any other: where a folder on the way cannot be listed, nobody knows it.
 
 A project's own rules are its ``[memory]`` table: the one of the folder around the repositories holds for all of them, and
-without one each repository's own. Another project's notes are only for a Claude session, whose program keeps those folders,
-and for a person at a terminal (`policy.KEEPERS`), and only as far as that project's own rules allow it.
+without one each repository's own. No command looks into the notes of a project outside its workspace. Somebody can still
+name a file there (`holding`). Then these are only for a Claude session, whose program keeps those folders, and for a person
+at a terminal (`policy.KEEPERS`), and only as far as that project's own rules allow it.
 
 The reader rule is a default, not a boundary: the caller is known only by its environment, and every agent runs
 as the same OS user, so any of them can read the files directly.
 """
 
-import hashlib
+import contextlib
 import json
 import os
 import re
@@ -36,14 +38,13 @@ from harness_core.memory.policy import MemoryPolicy
 
 MAX_FOLDER_NAME: Final = 200
 """Claude Code shortens longer names in a way this module does not reproduce, so it refuses them."""
-LOCK: Final = "write.lock"
-"""The lock, in a store's state folder, that every command which writes for the store holds. One at a time per store."""
 UNCLEAR: Final = {
     "link": "the folder, or one above it, is a link",
     "owner": "the folder belongs to another user of this machine",
     "not_folder": "there is something else in place of the folder",
     "closed": "this user has no right to open the folder",
     "moved": "a setting of Claude Code keeps this project's notes in another folder (autoMemoryDirectory)",
+    "unknown": "a folder on the way to this project cannot be listed, so another project may have the same notes folder",
     "renamed": "this session's notes have a folder name of its own choice (CLAUDE_CODE_PROJECT_DIR_NAME)",
 }
 """Why nobody can say whose notes a folder holds, or read them. Each of these is refused for every caller."""
@@ -73,10 +74,6 @@ class Store:
     base: Path | None = None
     """No name on the way from here down to ``folder`` may be a link. Without it only ``folder`` itself may not."""
 
-    @property
-    def id(self) -> str:
-        return hashlib.sha256(os.fsencode(self.folder)).hexdigest()[:20]
-
 
 def _dashed(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", text)
@@ -95,20 +92,26 @@ class _Owners:
 
     def __init__(self) -> None:
         self._inside: dict[Path, list[tuple[str, str]]] = {}
+        self._closed: set[Path] = set()
 
     def _folders(self, where: Path) -> list[tuple[str, str]]:
         if where not in self._inside:
             try:
                 with os.scandir(where) as listing:
                     names = [e.name for e in listing if e.is_dir(follow_symlinks=False)]
+            except FileNotFoundError, NotADirectoryError:
+                names = []
             except OSError:
-                names = []  # whoever cannot be listed by this user has no session of this user
+                names = []
+                self._closed.add(where)
             self._inside[where] = [(name, "-" + _dashed(name)) for name in names]
         return self._inside[where]
 
-    def of(self, name: str) -> list[Path]:
-        """Every main checkout, or folder outside git, that Claude Code calls by this name."""
+    def of(self, name: str) -> tuple[list[Path], bool]:
+        """Every main checkout, or folder outside git, that Claude Code calls by this name, and whether these are certainly
+        all: every folder on the way could be listed."""
         found: list[Path] = []
+        certain = True
         pending = [(Path("/"), name)]
         while pending:
             where, rest = pending.pop()
@@ -117,7 +120,8 @@ class _Owners:
                     found.append(where / entry)
                 elif rest.startswith(part + "-"):
                     pending.append((where / entry, rest[len(part) :]))
-        return sorted(p for p in found if radar.canonical_workspace(p) == p)
+            certain = certain and where not in self._closed
+        return sorted(p for p in found if radar.canonical_workspace(p) == p), certain
 
 
 def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:
@@ -126,13 +130,16 @@ def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:
     return one if "any" in other else tuple(name for name in one if name in other)
 
 
-def _rules(checkout: Path) -> MemoryPolicy:
+def _rules(checkout: Path, *, own: bool) -> MemoryPolicy:
     try:
         return policies.load(checkout)
     except HarnessError as exc:
-        # Closed until it is corrected. Which repository it is, is said.
-        where = {**exc.detail, "repository": checkout.name}
-        raise HarnessError(exc.code, detail=where) from None
+        # Closed until it is corrected. Which repository of this workspace it is, is said. Of another one only that it is
+        # another one: its name and its table are nobody's business here.
+        named = {**exc.detail, "repository": checkout.name}
+        raise HarnessError(
+            exc.code, detail=named if own else {"repository": "another_project"}
+        ) from None
 
 
 def _place(
@@ -151,16 +158,19 @@ def _place(
             if not unclear:
                 raise
     # This checkout's rules first. Those of another project with the same folder can only take readers away.
+    others, certain = owners.of(name)
     known = [checkout] if checkout else []
-    known += [path for path in owners.of(name) if path != checkout]
-    rules = [_rules(path) for path in known] or [MemoryPolicy()]
+    known += [path for path in others if path != checkout]
+    rules = [_rules(path, own=path == checkout) for path in known] or [MemoryPolicy()]
+    if not certain:
+        unclear = unclear or "unknown"
     readers = rules[0].project_readers
     for more in rules[1:]:
         readers = _both(readers, more.project_readers)
     return Store(
         "project",
         folder,
-        present,
+        present and not unclear,
         checkout,
         replace(rules[0], project_readers=readers),
         foreign=checkout is None,
@@ -233,6 +243,58 @@ def writing_store(found: Sequence[Store], cwd: Path) -> Store:
     return found[0]
 
 
+def _below(path: Path, top: Path) -> tuple[str, ...] | None:
+    """The names from ``top`` down to ``path``, or ``None`` if it is not in there. It goes by what the folders are, not by
+    how somebody spells them."""
+    try:
+        wanted = os.stat(top)
+    except OSError:
+        return None
+    for above in path.parents:
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.stat(above), wanted):
+                return path.relative_to(above).parts
+    return None
+
+
+def holding(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    file: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Store | None:
+    """The folder of notes that ``file`` lies in, with the rules of whoever owns it. ``None`` if it is in none."""
+    root = _projects(config, os.environ if env is None else env)
+    names = _below(file, root)
+    if names is None or len(names) < 3 or names[1] != "memory":
+        return None
+    own = project_stores(config, workspace, env=env)
+    return next(
+        (store for store in own if store.folder == root / names[0] / "memory"), None
+    ) or _place(root, names[0], _Owners(), None)
+
+
+def kept_by_harness(config: paths.HarnessPaths, file: Path) -> bool:
+    """Whether a file is one of the harness's own notes: machine-wide, or in the old archive."""
+    return _below(file, config.memory_dir) is not None
+
+
+def beside(store: Store) -> list[Path]:
+    """Folders of notes named after a linked worktree of this store's checkout. Claude Code reads and writes the main
+    checkout's folder there, so nobody finds what is in these. A worktree is known here until Git forgets it."""
+    if store.checkout is None or store.base is None:
+        return []
+    found: list[Path] = []
+    for known in sorted((store.checkout / ".git" / "worktrees").glob("*/gitdir")):
+        with contextlib.suppress(OSError, ValueError, HarnessError):
+            tree = Path(known.read_text().strip()).parent
+            folder = store.base / folder_name(tree) / "memory"
+            if folder != store.folder and folder.is_dir() and not folder.is_symlink():
+                found.append(folder)
+    return found
+
+
 def machine_store(
     config: paths.HarnessPaths, policy: MemoryPolicy | None = None
 ) -> Store:
@@ -246,11 +308,6 @@ def machine_store(
             rules=policy or MemoryPolicy(),
             base=config.state,
         )
-
-
-def state_dir(config: paths.HarnessPaths, store: Store) -> Path:
-    """The harness's own private folder for one store."""
-    return config.ensure_state_dir(config.memory_dir / "stores" / store.id)
 
 
 def roots(workspace: Path) -> list[Path]:
