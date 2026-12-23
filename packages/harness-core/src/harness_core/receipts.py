@@ -743,14 +743,7 @@ def targets_hash_for(targets: Sequence[str]) -> str:
 
 def canonical_repo_key(repo: Path, workspace: Path) -> str:
     """Return a stable repository identifier shared across root checkouts and linked worktrees."""
-    r = repo.resolve()
-    ws = workspace.resolve()
-    if r == ws:
-        return radar.canonical_workspace(r).name
-    try:
-        return r.relative_to(ws).as_posix()
-    except ValueError:
-        return radar.canonical_workspace(r).name
+    return radar.repo_key(repo, workspace)
 
 
 def _git_all_dirty_paths(repo: Path) -> tuple[bool, list[str]]:

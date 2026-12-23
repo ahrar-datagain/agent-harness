@@ -132,11 +132,6 @@ class Records:
                 yield landing
 
 
-def _name(repo: str) -> str:
-    """What earlier builds called this repository. Two of them can have had one name."""
-    return repo.rpartition("/")[2]
-
-
 def _tables(db: sqlite3.Connection) -> set[str]:
     asked = "SELECT name FROM sqlite_master WHERE type='table'"
     return {str(row[0]) for row in db.execute(asked)}
@@ -149,7 +144,7 @@ def _earlier(
     raw = dict(
         db.execute(
             "SELECT key,value FROM meta WHERE key IN (SELECT value FROM json_each(?))",
-            (json.dumps([k + _name(r) for r in repos for k in (_LAST, _SOURCES)]),),
+            (json.dumps([k + r for r in repos for k in (_LAST, _SOURCES)]),),
         ).fetchall()
     )
     found: dict[str, tuple[list[Landing], list[Landing], bool]] = {}
@@ -158,12 +153,12 @@ def _earlier(
         each: list[Landing] = []
         damaged = False
         try:
-            if (text := raw.get(_LAST + _name(repo))) is not None:
+            if (text := raw.get(_LAST + repo)) is not None:
                 last = [_landing(json.loads(text))]
         except ValueError, TypeError:
             damaged = True
         try:
-            if (text := raw.get(_SOURCES + _name(repo))) is not None:
+            if (text := raw.get(_SOURCES + repo)) is not None:
                 each = [
                     _landing(row)
                     for rows in json.loads(text).values()
@@ -223,11 +218,14 @@ def remember(db: sqlite3.Connection, repo: str, landing: Landing) -> None:
     )
     last, each, _ = _earlier(db, [repo])[repo]
     # The oldest first. What the table has already is the better row.
-    db.executemany(
-        "INSERT OR IGNORE INTO landings(repo,source_oid,row) VALUES(?,?,?)",
-        [(repo, x.source_oid, json.dumps(asdict(x))) for x in (*each[::-1], *last)],
+    earlier = [[x.source_oid, json.dumps(asdict(x))] for x in (*each[::-1], *last)]
+    db.execute(
+        "INSERT OR IGNORE INTO landings(repo,source_oid,row)"
+        " SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]')"
+        " FROM json_each(?) ORDER BY key",
+        (repo, json.dumps(earlier)),
     )
-    db.execute("DELETE FROM meta WHERE key=?", (_SOURCES + _name(repo),))
+    db.execute("DELETE FROM meta WHERE key=?", (_SOURCES + repo,))
     db.execute(
         "INSERT OR REPLACE INTO landings(repo,source_oid,row) VALUES(?,?,?)",
         (repo, landing.source_oid, json.dumps(asdict(landing))),
@@ -235,7 +233,7 @@ def remember(db: sqlite3.Connection, repo: str, landing: Landing) -> None:
     first = [landing.source, landing.commit, landing.source_oid, landing.names]
     db.execute(
         "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
-        (_LAST + _name(repo), json.dumps(first)),
+        (_LAST + repo, json.dumps(first)),
     )
 
 
@@ -246,7 +244,7 @@ def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> No
     It changes no landing, and no right to remove or to finish anything follows from it.
     """
     rows = [
-        (repo, oid(x.source_oid), oid(x.commit), x.onto and oid(x.onto), x.line)
+        (oid(x.source_oid), oid(x.commit), x.onto and oid(x.onto), x.line)
         for x in pairs
     ]
     db.execute(
@@ -255,10 +253,12 @@ def publish(db: sqlite3.Connection, repo: str, pairs: Sequence[Published]) -> No
         " onto_oid TEXT NOT NULL, line TEXT NOT NULL,"
         " UNIQUE(repo, source_oid, commit_oid))"
     )
-    db.executemany(
+    db.execute(
         "INSERT OR IGNORE INTO published(repo,source_oid,commit_oid,onto_oid,line)"
-        " VALUES(?,?,?,?,?)",
-        rows,
+        " SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),"
+        "json_extract(value,'$[2]'),json_extract(value,'$[3]')"
+        " FROM json_each(?) ORDER BY key",
+        (repo, json.dumps(rows)),
     )
     db.execute(
         "DELETE FROM published WHERE repo=?1 AND id NOT IN"

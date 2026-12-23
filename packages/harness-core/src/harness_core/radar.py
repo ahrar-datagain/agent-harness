@@ -321,6 +321,21 @@ def canonical_workspace(root: Path) -> Path:
     return r
 
 
+def repo_key(repo: Path, workspace: Path) -> str:
+    """What a repository is called here: the workspace by its name, a child by its folder.
+
+    It is the same in the root and in every linked checkout. A child that has the name of
+    its root is `./<name>`, which is a path of it as well.
+    """
+    at, ws = repo.resolve(), workspace.resolve()
+    if at == ws or not at.is_relative_to(ws):
+        return canonical_workspace(at).name
+    inner = at.relative_to(ws).as_posix()
+    if (ws / ".git").exists() and inner == canonical_workspace(ws).name:
+        return "./" + inner
+    return inner
+
+
 def checkout_label(root: Path) -> str:
     """Human-readable checkout tag ('root' vs 'worktree:<name>')."""
     r = root.resolve()

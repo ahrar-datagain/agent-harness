@@ -710,13 +710,17 @@ class UnitRefs:
     item: Row | None = None
 
     def dependencies(
-        self, repo: Path, trees: list[dict[str, str]], refs: Mapping[str, str]
+        self,
+        repo: Path,
+        key: str,
+        trees: list[dict[str, str]],
+        refs: Mapping[str, str],
     ) -> tuple[set[str], set[str]] | None:
         names: set[str] = set()
         paths = {str(repo)}
         if self.item is not None:
             names.add("refs/stash")
-            for source in self.item.get("scope", {}).get(repo.name, ()):
+            for source in self.item.get("scope", {}).get(key, ()):
                 paths.add(source["checkout"])
                 if source["branch"]:
                     names.add("refs/heads/" + source["branch"])
@@ -772,7 +776,9 @@ def _recheck(
     """Two bulk reads even when many local refs or participants are present."""
     current, live = _refs(repo), worktrees(repo)
     selected = (
-        unit.dependencies(repo, trees, initial_refs) if unit is not None else None
+        unit.dependencies(repo, result["repo"], trees, initial_refs)
+        if unit is not None
+        else None
     )
     names, paths = selected if selected is not None else (set[str](), set[str]())
     if selected is not None:
@@ -845,8 +851,9 @@ def _scan(
     comparison: TopicComparison,
     unit: UnitRefs | None,
 ) -> Row:
-    name = repo.name
-    prefix = "" if repo == ws else name + "/"
+    # Settings name a repository by its folder, and everything else by its key.
+    folder, name = repo.name, radar.repo_key(repo, ws)
+    prefix = "" if repo == ws else folder + "/"
     result: Row = {
         "repo": name,
         "path": str(repo),
@@ -904,14 +911,14 @@ def _scan(
         result.update(
             branch=branch.removeprefix("refs/heads/") or None, head_oid=head or None
         )
-        override = line_override(settings, name)
+        override = line_override(settings, folder)
         line, source = resolve_line(refs, upstreams, branch, override)
         if override and line not in refs:
             issue(
                 "config_invalid",
                 "harness doctor --workspace " + shlex.quote(str(ws)),
-                message="parity.repos." + name
-                if name in settings["repos"]
+                message="parity.repos." + folder
+                if folder in settings["repos"]
                 else "parity.line",
             )
         # An item waiting for deployment has a destination of its own.

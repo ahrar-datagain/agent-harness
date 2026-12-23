@@ -349,29 +349,17 @@ def _resolve_migration_repo(
             canon_name = radar.canonical_workspace(r).name
             if repo_rel in (r.name, rel, canon_name):
                 vdir = r / versions_dir
-                return r, rel or canon_name, vdir
+                return r, radar.repo_key(r, ws), vdir
         cand = (ws / repo_rel).resolve()
         if cand.is_dir():
-            rel_cand = ""
-            if cand != ws:
-                try:
-                    rel_cand = cand.relative_to(ws).as_posix()
-                except ValueError:
-                    rel_cand = ""
-            return (
-                cand,
-                rel_cand or radar.canonical_workspace(cand).name,
-                cand / versions_dir,
-            )
+            return cand, radar.repo_key(cand, ws), cand / versions_dir
         raise HarnessError(
             "repo_not_found", detail={"repo": repo_rel, "workspace": str(ws)}
         )
     for r in repos:
         vdir = r / versions_dir
         if vdir.is_dir():
-            rel = "" if r == ws else r.relative_to(ws).as_posix()
-            canon_name = radar.canonical_workspace(r).name
-            return r, rel or canon_name, vdir
+            return r, radar.repo_key(r, ws), vdir
     raise HarnessError(
         "migrations_dir_not_found",
         detail={"versions_dir": versions_dir, "workspace": str(ws)},

@@ -851,9 +851,13 @@ def test_an_interruption_is_about_what_was_landed_and_not_about_later_work(
             f"Interrupted after that. {told} This finishes the landing without them:"
             f" `{again}`.",
         ]
-    # Without --keep the branch stays as well: somebody works on it.
+    # Without --keep the branch stays as well: somebody works on it. So it is not done.
     command = [word for word in shlex.split(again)[1:] if word != "--keep"]
-    assert harness_cli.main(command) == 0
+    assert harness_cli.main(command) == 3
+    assert f"name its own commit {tip} as the source, with --keep." in (
+        capsys.readouterr().out
+    )
+    assert harness_cli.main(shlex.split(again)[1:]) == 0
     assert subjects(root) == ["a initial", "b feature"]
     assert git(root, "rev-parse", "topic") == later and task(root).is_dir()
 
@@ -1196,10 +1200,17 @@ def test_published_pairs_are_kept_beside_the_landings_and_bounded(
     assert found.became(row.source_oid) == [row.commit, "f" * 40]
     assert found.became("e" * 40) == []
     monkeypatch.setattr(landings, "KEPT", 2)
+    asked: list[str] = []
+    counts: list[int] = []
     with radar.open_db(cfg, root, write=True) as db:
-        landings.publish(db, "repo", pairs(*range(10, 1000)))
+        db.set_trace_callback(asked.append)
+        for many in (range(9, 10), range(10, 1010)):
+            asked.clear()
+            landings.publish(db, "repo", pairs(*many))
+            counts.append(len(asked))
         both = landings.read(db, ["repo", "other"])
-    assert both["repo"].published == pairs(999, 998)
+    assert counts == [3, 3]
+    assert both["repo"].published == pairs(1009, 1008)
     assert both["other"].published == pairs(1)
 
 

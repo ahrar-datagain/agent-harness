@@ -3905,7 +3905,8 @@ STILL_OPEN = {
     "the source is not cleaned up": (
         "landing_not_finished",
         "the landing is not finished. Applied locally. The source is still here:"
-        " 'feat' is at another commit now. Then run the same landing again.",
+        " 'feat' is at another commit now, which is not in this landing. To finish this one"
+        " without it, name its own commit {source} as the source, with --keep.",
     ),
 }
 
@@ -3927,9 +3928,11 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
         cfg, group, WRITER, title="Landed", offline=True, raw_files=BOTH
     )["item"]["id"]
     code, why = STILL_OPEN[case]
+    source = _git(group / "api", "rev-parse", "feat").strip()
+    why = why.format(wid=wid, source=source)
     stopped = {
-        "ambiguous_landed_sha": work.LocalRefusal(code, why.format(wid=wid)),
-        "invalid_landed_sha": work.LocalRefusal(code, why.format(wid=wid)),
+        "ambiguous_landed_sha": work.LocalRefusal(code, why),
+        "invalid_landed_sha": work.LocalRefusal(code, why),
         "issue_move_failed": colophon_tickets.TicketCallError(
             code,
             uncut="That status is not allowed here.",
@@ -3969,7 +3972,7 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     assert landed != line and "error" not in said.err
     assert "another-agents-draft" not in said.out + said.err
     first = f"APPLIED, do not re-apply: commit {landed} is on the root checkout of api."
-    second = f"Work {wid} is still open: {why.format(wid=wid)}"
+    second = f"Work {wid} is still open: {why}"
     if as_json:
         told = json.loads(said.out)
         assert told["ok"] is False and told["applied"] is True

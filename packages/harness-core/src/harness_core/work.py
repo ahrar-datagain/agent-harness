@@ -6702,8 +6702,10 @@ class _Checkout:
             # A path of the run is one of its targets or lies under a folder among them.
             own = {target.rstrip("/") for target in targets}
             found: list[str] = []
-            for member, repo in self.members(targets).items():
-                prefix = "" if repo == self._ws else f"{member}/"
+            for repo in self.members(targets).values():
+                # A key is no path: a child can have the name of its root.
+                inner = repo.relative_to(self._ws).as_posix()
+                prefix = "" if repo == self._ws else f"{inner}/"
                 for name in receipts.uncommitted_paths(repo) or []:
                     parts = f"{prefix}{name}".split("/")
                     if own.isdisjoint(

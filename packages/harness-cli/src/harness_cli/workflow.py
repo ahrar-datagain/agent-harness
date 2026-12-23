@@ -1394,6 +1394,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         refusal = land.unsafe_result(exc)
         print(json.dumps(refusal) if opts.json else refusal["apply_error"])
         return 3
+    # A linked checkout means its workspace. It is not removed for whoever named it.
+    here, ws = ws, radar.canonical_workspace(ws)
     # Invalid files are command errors. Deployment requirements are evaluated
     # by the landing decision for both renderers.
     try:
@@ -1416,7 +1418,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             cli.error(
                 "--ff-only requires --apply and accepts only --workspace, --repo and --json"
             )
-        result = land.fast_forward(config, ws, repo_rel=opts.repo)
+        result = land.fast_forward(config, here, repo_rel=opts.repo)
         watchdog.command_result(config, ws, radar.current_actor(), "land", result)
         print(
             json.dumps(result)
@@ -1436,7 +1438,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     try:
         report = land.land_branch(
             config,
-            ws,
+            here,
             actor,
             opts.source,
             into_ref=opts.into_ref,

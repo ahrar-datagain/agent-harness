@@ -180,6 +180,18 @@ Git is too slow or a branch file cannot be read, is never taken for one without 
 source: the landing asks for `--repo` then. With `--repo` no other repository is asked.
 `--ff-only --apply` without `--repo` means the workspace.
 
+A repository below the workspace can have the workspace's own name. It is then called
+`./NAME` everywhere, in `--repo`, in items, receipts, claims and migration numbers, and
+the workspace keeps the plain `NAME`. `--repo NAME` is refused for a landing there, with
+both ways to say it: `--repo=.` and `--repo=./NAME`. Earlier versions wrote the plain name
+for both. An open item is still read right, by its checkout. Receipts, migration numbers
+and landings from then count for the workspace. Settings by folder name apply to both.
+
+`--workspace` can name a linked checkout of a repository, or the command can run in one.
+A landing means its repository then, with the root checkout, the settings, the items and
+the records of it. That linked checkout stays, also when it is the source: a landing does
+not remove the folder it was asked from.
+
 The sensors read each file as it would stand on the root, merged with what is there. A
 finding that somebody else brought onto the root in a file that this source changed too
 stops the landing as well, and the reason says that it can come from there. Tests,
@@ -278,7 +290,8 @@ Where neither the root nor the source has the commit, the landing says so and gi
 command that asks the submodule's remote. A commit that came this way is on no branch
 until the submodule stands there. An ordinary `git gc` keeps such a commit for two weeks.
 The commit still has to be pushed in the submodule's own repository, or nobody but this
-machine can check the root out.
+machine can check the root out. The landing warns where no remote branch that is known
+here holds it. It asks no remote for that.
 A source checkout whose submodules were initialised stays after the landing: commits
 can be in those submodules alone, and Git does not remove such a checkout by itself.
 The landing prints the command that does.
@@ -329,10 +342,14 @@ says what it was published as, and leaves the branch.
 **What is removed** is the very branch and the very checkout that were landed. Both are
 looked at when the source is chosen and once more right before their removal. A
 checkout or a branch that somebody made since under the same name stays, the first time
-as well as on every later try, and the landing says so. So does a branch with new
-commits. Git tells two branches of one name apart by the first line of their log. Where
+as well as on every later try, and the landing says so. Git tells two branches of one name apart by the first line of their log. Where
 it keeps no log (`core.logAllRefUpdates` is off), a later try leaves the branch alone
 and prints the command that removes it.
+
+A branch that its writer went on in stays too, and the landing is not finished then: it
+exits 3 and closes no item, because there is work in the branch that is not on the line.
+Land the branch again to bring that in. To finish the earlier landing without it, name
+the commit that was landed instead of the branch, with `--keep`. The text gives its ID.
 
 After a landing from a task folder the checkouts of other repositories in it can be
 left, because they are busy or have work of their own. Every later try looks at them

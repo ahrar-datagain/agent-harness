@@ -1688,7 +1688,9 @@ def _once_moved(happens: Callable[[], object], *, seconds: int = 60) -> Generato
 def _again(cfg: paths.HarnessPaths, repo: Path) -> None:
     """A second try applies nothing, and finishes what the first one left."""
     head = git(repo, "rev-parse", "HEAD")
-    if (repo / ".gitmodules").exists() and git(repo, "diff-files", "--raw"):
+    if (repo / ".gitmodules").exists() and git(
+        repo, "diff-files", "--raw", "--ignore-submodules=dirty"
+    ):
         waits = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
         assert not waits["ok"] and "submodule update" in waits["apply_error"], waits
         git(repo, "submodule", "update", "-q", "--recursive")

@@ -254,6 +254,16 @@ def read_scopes(ws: Path, saved: Sequence[Scope]) -> list[tuple[Scope, list[str]
             if name in members
         }
         lost: list[str] = []
+        # A child with the name of its root had the key of the root until now.
+        twin = members.get("./" + root)
+        if twin and (
+            theirs := [s for s in counts.get(root, ()) if s["checkout"] == str(twin)]
+        ):
+            counts["./" + root] = [*counts.get("./" + root, ()), *theirs]
+            if not (rest := [s for s in counts[root] if s not in theirs]):
+                del counts[root]
+            else:
+                counts[root] = rest
         for name in sorted(scope.keys() - members.keys()):
             for source in scope[name]:
                 place = Path(source["checkout"])
@@ -324,6 +334,7 @@ def _landing(
 
 def _fixed(
     repo: Path,
+    key: str,
     sources: Sequence[dict[str, str]],
     records: landings.Records,
     item: Mapping[str, Any],
@@ -342,7 +353,7 @@ def _fixed(
         # A landing is written before the root moves. A combined release
         # can count only on the line it was actually published on.
         pairs = [p for p in records.known if p.source_oid == source]
-        target = item.get("landed_on", {}).get(repo.name) or next(
+        target = item.get("landed_on", {}).get(key) or next(
             (p.line for p in pairs if p.line), ""
         )
         line = parity.REMOTE + target.removeprefix(parity.REMOTE) if target else ""
@@ -384,7 +395,9 @@ def results(
     for repo in parity.members(root):
         key = receipts.canonical_repo_key(repo, root)
         if key in keys:
-            fixed = _fixed(repo, scope[key], history.get(key, landings.Records()), item)
+            fixed = _fixed(
+                repo, key, scope[key], history.get(key, landings.Records()), item
+            )
             if fixed:
                 chosen[key] = fixed.commit
     return chosen
@@ -532,7 +545,8 @@ def _member_issues(
             # It is about this very commit, so it does not matter who has it checked out.
             alternatives.update(records.became(tip))
 
-    prefix = "" if path == snap["canonical_workspace"] else name + "/"
+    inside = Path(path).relative_to(snap["canonical_workspace"]).as_posix()
+    prefix = "" if inside == "." else inside + "/"
     dirty: dict[str, list[str]] = {}
     for entry in repo["dirty"]:
         changed_path = entry["path"].removeprefix(prefix)

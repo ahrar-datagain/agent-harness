@@ -20,6 +20,7 @@ import harness_cli
 from harness_core import (
     gc,
     land,
+    landings,
     parity,
     paths,
     radar,
@@ -268,6 +269,132 @@ def test_a_repository_that_does_not_answer_is_never_taken_for_one_without_the_so
     (comp / ".git/packed-refs").unlink(missing_ok=True)
     assert [git(repo, "rev-parse", "HEAD") for repo in (root, comp)] == before
     assert all(task.exists() for task in tasks)
+
+
+@pytest.fixture
+def twins(root: Path) -> dict[str, Path]:
+    """A root and an independent repository below it that has the same name."""
+    child = root / "root"
+    git(root, "clone", "-q", str(init(root.parent / "source")), str(child))
+    git(child, "config", "user.email", "user@example.org")
+    git(child, "config", "user.name", "Writer")
+    (root / ".git/info/exclude").write_text("/root\n")
+    for repo, at in ((root, "of-root"), (child, "of-child")):
+        git(repo, "worktree", "add", "-qb", "topic", str(root.parent / at))
+        commit(root.parent / at, f"{at}.py", "X = 1")
+    return {".": root, "./root": child}
+
+
+@pytest.mark.parametrize("meant", [".", "./root"])
+def test_a_child_with_the_name_of_its_root_is_told_apart_everywhere(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    twins: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    meant: str,
+) -> None:
+    monkeypatch.chdir(root.parent)
+    typed = ["topic", "--apply", "--workspace", str(root)]
+
+    def types(status: int, *words: str) -> str:
+        capsys.readouterr()
+        assert harness_cli.main(["land", *words, *typed]) == status
+        return capsys.readouterr().out
+
+    heads = {name: git(repo, "rev-parse", "HEAD") for name, repo in twins.items()}
+    both = "Name it with `--repo=.` or `--repo=./root`.\n"
+    assert types(3) == (
+        "root BLOCKED 'topic' is in ., ./root, and a landing is of one. " + both
+    )
+    assert types(3, "--repo=root") == (
+        "root BLOCKED 'root' is the name of two repositories here: ., ./root. " + both
+    )
+    assert json.loads(types(3, "--json"))["repos"] == [".", "./root"]
+    out = types(0, f"--repo={meant}")
+    now = {name: git(repo, "rev-parse", "HEAD") for name, repo in twins.items()}
+    assert [name for name in twins if now[name] != heads[name]] == [meant]
+    key = "root" if meant == "." else "./root"
+    assert out.startswith(
+        f"APPLIED, do not re-apply: commit {now[meant]} is on the root"
+    )
+    assert f" checkout of {key}." in out
+    # The other source is as it was, and so is what is recorded about it.
+    other = next(name for name in twins if name != meant)
+    assert git(twins[other], "branch", "--list", "topic")
+    assert not git(twins[meant], "branch", "--list", "topic")
+    with radar.open_db(cfg, root) as db:
+        found = landings.read(db, ["root", "./root"])
+    assert {name for name, records in found.items() if records.rows} == {key}
+    assert types(0, f"--repo={meant}").startswith("ALREADY APPLIED")
+    assert types(0, f"--repo={other}").startswith("APPLIED")
+
+
+def test_an_item_in_a_child_with_the_name_of_its_root_is_about_that_child(
+    cfg: paths.HarnessPaths, root: Path, twins: dict[str, Path]
+) -> None:
+    child = twins["./root"]
+    (child / "a.py").write_text("A = 2\n")
+    (child / "b.py").write_text("B = 1\n")
+    checkout = work._Checkout(root)  # pyright: ignore[reportPrivateUsage]
+    # The item's own uncommitted file is not somebody else's.
+    assert checkout.others(["root/a.py"]) == ["root/b.py"]
+    item = work.start_work(
+        cfg, root, ACTOR, title="Child", offline=True, raw_files=["root/a.py"]
+    )["item"]
+    assert {key: at[0]["checkout"] for key, at in item["scope"].items()} == {
+        "./root": str(child)
+    }
+    # Until now both had one key. The folder says which one was meant.
+    old = {"root": [{"checkout": str(child), "branch": "main", "commit": ""}]}
+    assert work_scope.read_scope(root, old) == ({"./root": old["root"]}, [])
+    close = work_scope.close_projection(cfg, root, {**item, "scope": old})
+    assert close["repos"] == ["./root"], close
+    (dirty,) = close["issues"]
+    assert (dirty["code"], dirty["paths"]) == ("parity_item_dirty", ["root/a.py"])
+    # Each was landed on a line of its own.
+    on = {"root": "refs/remotes/origin/one", "./root": "refs/remotes/origin/two"}
+    for repo, line in ((root, on["root"]), (child, on["./root"])):
+        git(repo, "update-ref", line, "HEAD")
+    unit = parity.UnitRefs(item={**item, "landed_on": on})
+    states = parity.unit_snapshot(cfg, root, unit=unit)["repos"]
+    assert {state["repo"]: state["line"] for state in states} == on
+    radar.claim_paths(cfg, root, radar.Actor("peer", "codex", True), ["root/b.py"])
+    board = unit_board.observe(cfg, root, now=int(time.time()))
+    assert {u["repo"] for u in board["units"] if u["kind"] == "claim"} == {"./root"}
+    assert len({u["id"] for u in board["units"]}) == len(board["units"])
+
+
+@pytest.mark.parametrize("source", ["another", "the checkout itself"])
+def test_a_linked_checkout_as_the_workspace_means_its_repository(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+) -> None:
+    task = topic(root)
+    named = task
+    if source == "another":
+        named = root.parent / "here"
+        git(root, "worktree", "add", "-qb", "here", str(named))
+    monkeypatch.chdir(root.parent)
+    where = ["--workspace", str(named)]
+    assert harness_cli.main(["land", "--ff-only", "--apply", *where]) == 0
+    capsys.readouterr()
+    typed = ["land", "topic", "--apply", *where]
+    status = harness_cli.main(typed)
+    out = capsys.readouterr().out
+    head = git(root, "rev-parse", "HEAD")
+    assert out.startswith(f"APPLIED, do not re-apply: commit {head} is on the root")
+    assert (root / "topic.py").exists() and named.is_dir()
+    if source == "another":
+        assert status == 0 and not task.exists()
+        return
+    # Whoever named it can be in it. It goes with the same command from another place.
+    assert status == 3 and f"'{task}' is the folder this command" in out
+    assert harness_cli.main(["land", "topic", "--apply", "--workspace", str(root)]) == 0
+    assert not task.exists()
 
 
 def test_a_plain_folder_asks_for_the_name_and_says_which_there_are(
@@ -601,6 +728,15 @@ def test_a_landing_brings_the_commit_of_a_submodule_and_waits_until_it_stands_th
         " the submodule before the root moves.\n"
     )
     assert alone in types(0) and not has()
+    # Whoever takes the root from its remote needs that commit as well.
+    unpushed = (
+        f"  [warning] Commit {new[:12]} of the submodule 'comp' is on no remote branch"
+        " that is known here. Push it before the root, or nobody else can check the root"
+        " out.\n"
+    )
+    assert unpushed in types(0)
+    git(task / "comp", "push", "-q", "origin", "HEAD:refs/heads/next")
+    assert unpushed not in types(0) and not has()
     apply = ["--apply", "--keep", "--work", item]
     first = types(3, *apply)
     assert first.startswith("APPLIED") and alone in first and has()
@@ -660,7 +796,8 @@ def test_a_landing_that_cannot_bring_the_commit_of_a_submodule_does_not_begin(
     monkeypatch.undo()
     subprocess.run(shlex.split(way), check=True, capture_output=True, timeout=20)
     report = land.land_branch(cfg, root, ACTOR, "topic", apply=True)
-    assert report["applied"] and not [w for w in report["warnings"] if new[:12] in w]
+    (said,) = [w for w in report["warnings"] if new[:12] in w]
+    assert report["applied"] and "is on no remote branch" in said
 
 
 @pytest.mark.parametrize("where", ["neither", "root does not use it", "one below"])
@@ -682,6 +819,10 @@ def test_a_commit_of_a_submodule_that_the_landing_cannot_or_need_not_bring(
     report = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
     assert report["applied"], report
     said = [w for w in report["warnings"] if "of the submodule" in w]
+    others = [w for w in said if "is on no remote branch" not in w]
+    # Nobody here can say it of a commit that nobody here has.
+    assert len(said) - len(others) == (where != "neither")
+    said = others
     if where == "neither":
         update = f"git -C {root} submodule update --init --recursive -- comp"
         assert said == [

@@ -664,19 +664,17 @@ def _claims(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
         name = u.row["repo"]
         if u.checkout:
             checkouts[name, u.checkout] = u
+    keys = {place: name for name, place in board.places.items() if name in repos}
     grouped: dict[tuple[str, str], list[int]] = defaultdict(list)
     for thread, path, checkout, stamp in claims:
         if not thread or not checkout:
             board.issue("claims", "claim_without_binding")
             continue
-        member = path.partition("/")[0]
-        if member not in repos or ws.name in repos and len(repos) == 1:
-            member = ws.name
-        if member not in repos:
+        below = ws / path.partition("/")[0]
+        member = keys.get(below) or keys.get(ws)
+        if member is None:
             continue
-        physical = (
-            checkout if board.places.get(member) == ws else str(Path(checkout) / member)
-        )
+        physical = str(Path(checkout) / board.places[member].relative_to(ws))
         if branch := line_paths.get((member, physical)):
             if (member, branch, thread) not in board.line_owners:
                 grouped[member, thread].append(stamp)

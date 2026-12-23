@@ -172,6 +172,24 @@ def _answers[**P](
     return asked
 
 
+def _workspace(given: Path) -> Path:
+    """The main folder of a workspace. A linked checkout of it means the same one."""
+    asked = parity.checked_workspace(given, children=False)
+    main = radar.canonical_workspace(asked)
+    if main == asked:
+        return asked
+    if (asked / ".git").is_file():
+        parity.checked_checkout(asked, main=main)
+    return parity.checked_workspace(main, children=False)
+
+
+def _selectors(ws: Path, repos: Sequence[Path]) -> list[str]:
+    """What to give `--repo` for each of these. A name that two have fits neither."""
+    keys = {repo: receipts.canonical_repo_key(repo, ws) for repo in repos}
+    twin = "./" + keys[ws] in keys.values() if ws in keys else False
+    return ["." if twin and repo == ws else key for repo, key in keys.items()]
+
+
 def _resolve_target_repo(
     config: paths.HarnessPaths, workspace: Path, repo_rel: str, source: str = ""
 ) -> tuple[Path, str]:
@@ -180,14 +198,16 @@ def _resolve_target_repo(
     A workspace that is a repository itself is meant where the source is there and in no
     repository below it. One piece of work often has the same branch name in several.
     """
-    ws = parity.checked_workspace(workspace, children=False)
+    ws = _workspace(workspace)
     repos = parity.members(ws)
     if repo_rel:
-        for r in repos:
-            rel = "" if r == ws else r.relative_to(ws).as_posix()
-            canon = receipts.canonical_repo_key(r, ws)
-            if repo_rel in (r.name, rel, canon):
-                return r, canon
+        named = [
+            r for r in repos if repo_rel in (r.name, receipts.canonical_repo_key(r, ws))
+        ]
+        if len(named) > 1:
+            raise _choose(ws, named, "", said=f"{repo_rel!r} is the name of two")
+        if named:
+            return named[0], receipts.canonical_repo_key(named[0], ws)
         cand = parity.checked_path(ws / repo_rel, allow_missing=True)
         if cand in repos:
             return cand, receipts.canonical_repo_key(cand, ws)
@@ -288,13 +308,15 @@ def _having(
 
 
 def _choose(
-    ws: Path, repos: list[Path], source: str, unsure: Sequence[Path] = ()
+    ws: Path,
+    repos: list[Path],
+    source: str,
+    unsure: Sequence[Path] = (),
+    *,
+    said: str = "",
 ) -> RepositoryUnclear:
-    held, silent = (
-        [receipts.canonical_repo_key(repo, ws) for repo in found]
-        for found in (repos, unsure)
-    )
-    names = held + silent
+    names = _selectors(ws, [*repos, *unsure])
+    held, silent = names[: len(repos)], names[len(repos) :]
     if not names:
         return RepositoryUnclear("repo_required", "No Git repository is here.", [])
     if silent:
@@ -304,6 +326,8 @@ def _choose(
         elif ws not in unsure:
             said += f", and it is not in {ws.name}"
         said += "."
+    elif said:
+        said += f" repositories here: {', '.join(names)}."
     elif not source:
         said = f"This folder has several repositories: {', '.join(names)}."
     elif len(names) == 1:
@@ -1077,7 +1101,7 @@ def unsafe_result(exc: parity.UnsafeCheckout) -> dict[str, Any]:
 
 
 def _root_dirty(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    prefix = state["repo"] + "/"
+    prefix = Path(state["path"]).name + "/"
     return {
         entry["path"].removeprefix(prefix) if state["nested"] else entry["path"]: entry
         for entry in state["dirty"]
@@ -1405,6 +1429,33 @@ def _lacking(
     return found
 
 
+def _unpushed(repo: Path, links: dict[str, str], source: Path | None) -> dict[str, str]:
+    """The commits of submodules that no remote branch holds, as far as is known here.
+
+    It asks no remote. A push from one checkout is not known in the other one, so either
+    can answer. An unknown is no reason to say anything.
+    """
+    asked = ["for-each-ref", "--count=1", "--format=%(refname)"]
+    found: dict[str, str] = {}
+    for path, commit in links.items():
+        for at in (source / path if source else None, repo / path):
+            if at is None or not os.path.lexists(at / ".git"):
+                continue
+            try:
+                holds = _run_git(at, [*asked, "--contains", commit, "refs/remotes"])
+                if holds.returncode:
+                    # This one does not have the commit.
+                    continue
+                if holds.stdout:
+                    found.pop(path, None)
+                    break
+                if _run_git(at, [*asked, "refs/remotes"]).stdout:
+                    found[path] = commit
+            except OSError, subprocess.SubprocessError:
+                continue
+    return found
+
+
 def _bring(lacking: Lacking) -> str:
     """Fetch a commit into the root's checkout of a submodule: objects, no branch and no file."""
     fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"]
@@ -1556,6 +1607,7 @@ def fast_forward(
     config: paths.HarnessPaths, workspace: Path, *, repo_rel: str = ""
 ) -> dict[str, Any]:
     try:
+        workspace = _workspace(workspace)
         repo, _ = _resolve_target_repo(config, workspace, repo_rel)
         state = _state(config, workspace, repo)
     except parity.UnsafeCheckout as exc:
@@ -1888,7 +1940,8 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
         return f"{where!r} is claimed by {', '.join(row['owners'])}."
     if reason == "dirty_or_current_worktree":
         return (
-            f"{where!r} is the folder this command runs in."
+            f"{where!r} is the folder this command runs in, or the one it was given as"
+            " its workspace."
             if row["clean"]
             else f"{where!r} has uncommitted changes."
         )
@@ -1903,19 +1956,43 @@ def _why_kept(repo: Path, report: dict[str, Any]) -> str:
         )
     if reason == "busy_worktree":
         return f"{where!r} has a Git operation in progress."
+    if reason == "source_advanced":
+        return f"{where!r} was changed meanwhile."
     return f"{where!r} cannot be judged ({reason})."
 
 
-# Somebody made these after the landing, or went on in them. They are not its business.
+# Somebody made these after the landing. They are not its business.
 _ANOTHER = {
     "replaced": "was made again after the landing",
     "unrecorded": "is not in the record of the landing",
-    "source_advanced": "has new commits since, which are not landed",
 }
+
+
+def _made_again(branch: str) -> str:
+    return (
+        f"Branch {branch!r} was made again after the landing, so it stays."
+        " Review it with checkout-audit."
+    )
+
+
+def _went_on(repo: Path, landing: landings.Landing, source: dict[str, Any]) -> str:
+    """The branch that was landed is at another commit now, so it is not finished with it."""
+    if source["oid"] == landing.source_oid:
+        return ""
+    name = source["branch"]
+    if landing.identity and parity.branch_identity(repo, name) != landing.identity:
+        # That is another branch, and none of this landing's.
+        return ""
+    return (
+        f"The source is still here: {name!r} is at another commit now, which is not in"
+        " this landing. To finish this one without it, name its own commit"
+        f" {landing.source_oid} as the source, with --keep."
+    )
 
 
 def _clean_up(
     config: paths.HarnessPaths,
+    here: Path,
     ws: Path,
     repo: Path,
     unit: parity.UnitRefs,
@@ -1925,10 +2002,13 @@ def _clean_up(
     checkout: Path | None,
     warnings: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """Remove a source whose commit the root holds, and say what is left of it."""
+    """Remove a source whose commit the root holds, and say what is left of it.
+
+    `here` is the folder that the caller named. It stays, whatever it is.
+    """
     branch = landing.branch
     report = gc.cleanup_worktrees_and_branches(
-        ws,
+        here,
         config=config,
         include_worktrees=checkout is not None,
         include_branches=True,
@@ -1961,9 +2041,13 @@ def _clean_up(
             " Review it with checkout-audit."
         )
         return after, report, _changed_refs(after)
-    if any(b["branch"] == branch for b in after["branches"]) or (
-        checkout and os.path.lexists(checkout)
-    ):
+    source = next((b for b in after["branches"] if b["branch"] == branch), None)
+    if source and source["oid"] != landing.source_oid:
+        if more := _went_on(repo, landing, source):
+            return after, report, more
+        warnings.append(_made_again(branch))
+        return after, report, _changed_refs(after)
+    if source or (checkout and os.path.lexists(checkout)):
         return (
             after,
             report,
@@ -2064,6 +2148,7 @@ def _finish(
     warnings: list[str],
     *,
     cleanup: bool,
+    here: Path,
     edits: Edits,
     remark: str = "",
     again: bool = False,
@@ -2117,12 +2202,15 @@ def _finish(
             left = (
                 "The root or its line changed after that. Inspect with checkout-audit."
             )
+        elif cleanup and source and (more := _went_on(repo, landing, source)):
+            left = more
         elif cleanup and (owned := _owned(repo, landing, source, again, warnings)):
             left = _root_error(repo, state)
             if not left:
                 place = Path(source["path"]) if source and source["path"] else None
                 state, report, left = _clean_up(
                     config,
+                    here,
                     ws,
                     repo,
                     unit,
@@ -2171,12 +2259,10 @@ def _owned(
         # The checkouts of other repositories in the task folder can be left.
         return landing if any(map(_is_there, landing.beside)) else None
     name = source["branch"]
-    if source["oid"] != landing.source_oid:
-        warnings.append(
-            f"Branch {name!r} has new commits since, which are not landed, so it stays."
-        )
-        return None
     place = source["path"]
+    if source["oid"] != landing.source_oid:
+        warnings.append(_made_again(name))
+        return None
     if _is_there(place):
         if parity.registration(Path(place)) == landing.registration:
             # Git gives up no branch that is checked out, so it is the same one too.
@@ -2199,10 +2285,7 @@ def _owned(
         )
         return None
     if parity.branch_identity(repo, name) != landing.identity:
-        warnings.append(
-            f"Branch {name!r} was made again after the landing, so it stays."
-            " Review it with checkout-audit."
-        )
+        warnings.append(_made_again(name))
         return None
     return landing
 
@@ -2219,6 +2302,7 @@ def _again(
     records: landings.Records,
     *,
     cleanup: bool,
+    here: Path,
     decide: Callable[[str], dict[str, Any]] | None,
 ) -> dict[str, Any]:
     """The answer for a source whose landing the root holds already: what was left is finished."""
@@ -2230,6 +2314,7 @@ def _again(
     done = _finish(
         *(config, ws, actor, repo, repo_key, into, state, landing, warnings),
         cleanup=cleanup,
+        here=here,
         edits=_peer_edits(repo),
         again=True,
     )
@@ -2290,7 +2375,7 @@ def land_branch(
     or before an earlier landing is finished. Whoever is interrupted later has to know.
     """
     try:
-        ws = parity.checked_workspace(workspace, children=False)
+        ws = _workspace(workspace)
         repo, repo_key = _resolve_target_repo(config, ws, repo_rel, source)
         unit = parity.UnitRefs(source=source, into=into_ref)
         state = _state(config, ws, repo, unit)
@@ -2349,6 +2434,7 @@ def land_branch(
         return _again(
             *(config, ws, actor, repo, repo_key, into_ref, state, landing, records),
             cleanup=remove,
+            here=workspace,
             decide=decide,
         )
 
@@ -2620,7 +2706,7 @@ def land_branch(
     review_policy = consult.load_policy(ws)
     high_risk = consult.match_high_risk_paths(changed_files, review_policy)
     prefixed_changed = (
-        [f"{repo_key}/{p}" for p in changed_files]
+        [f"{repo.relative_to(ws).as_posix()}/{p}" for p in changed_files]
         if repo != ws
         else list(changed_files)
     )
@@ -2659,6 +2745,11 @@ def land_branch(
             if one.source
             else f"{commit} not in the root's checkout of it, and not in the source."
             f" After the landing, {update} asks its remote for it."
+        )
+    for path, oid in _unpushed(repo, comes.links, cleanup_wt or source_wt).items():
+        warnings.append(
+            f"Commit {oid[:12]} of the submodule {path!r} is on no remote branch that is"
+            " known here. Push it before the root, or nobody else can check the root out."
         )
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
@@ -3037,6 +3128,7 @@ def land_branch(
         done = _finish(
             *(config, ws, actor, repo, repo_key, into_ref, state, landing, warnings),
             cleanup=cleanup,
+            here=workspace,
             edits=original_edits,
             remark=remark,
         )
