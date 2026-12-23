@@ -22,7 +22,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
 - `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
 - `harness lock [status|list|acquire|release|prune]` — Atomic cross-worktree singleton resource locks
-- `harness migration [status [--all] [--fresh] | next | release | mark-landed]` — [Everybody's migrations](docs/migrations.md) on every line, branch and worktree, what does not fit, and the next free number. Each agent reads its own part at the start of a turn
+- `harness migration [status [--all] | next | release | mark-landed]` — [Everybody's migrations](docs/migrations.md) on every line, branch and worktree, what does not fit, and the next free number. Each agent reads its own part at the start of a turn
 - `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
 - `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
 - `harness ui [routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts

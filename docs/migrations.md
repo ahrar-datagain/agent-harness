@@ -4,31 +4,34 @@ Several agents write Alembic migrations at once, each on a branch of its own. Th
 published lines, what everybody else is writing, and which number is free. It reads Git itself, so nobody has to report
 anything.
 
-**It shows and warns. It never stops, refuses or locks anybody.** The one command that can say no is `next`, see
-[below](#take-a-number).
+**It shows and warns. It never stops, refuses or locks anybody.** Only `next` can say no: it decides something, so it
+never guesses. See [below](#take-a-number).
 
 ## What an agent sees
 
 At the start of a turn, without asking, at most three lines:
 
 ```
-Migrations, since your last turn: 1160 went to filing-days, next free is now 1161
-Migrations: before yours 1157 (QA) · yours 1158 > 9412 · next free 1161 · read just now
-RED: 1158 invoice_dates on your branch is older than search
+Migrations: before yours 1157 (QA) · yours 1158 > 9412 · next free 1161
+RED: 1158 invoice_dates is not the same everywhere: invoice-dates, search. Compare them
 ```
 
-All of them come at the first turn and whenever something has changed. Otherwise it is one line, and what is red stays in
+It comes in full at the first turn and whenever something has changed. Otherwise it is one line, and what is red stays in
 it as a count. An agent that has no migration reads one line, and only when something has changed. A folder without
-migrations gets nothing.
+migrations gets nothing. Where there are more folders than fit, the last line says how many.
+
+`a > b` means that b names a as its parent. Migrations with a comma between them do not follow each other.
 
 `harness brief` and `harness radar` show the same lines. For more, ask:
 
 | Command | Shows |
 | --- | --- |
 | `harness migration status` | Before yours, yours, after yours, the next free number, and all that does not fit with yours. |
-| `harness migration status --all` | Every open migration with its owner, place, tables and functions. First what goes wrong when branches are joined, then old copies. For the lead. |
-| `harness migration status --json` | Everything, for a program: `maps` has the map, `migrations` the reservations. |
-| `harness migration status --fresh` | The same as without it, after forgetting what was kept. See [what is kept](#what-is-kept). |
+| `harness migration status --all` | Everything that does not fit, and every state of every open migration with its owner, place, tables and functions. |
+| `harness migration status --json` | The same for a program: `maps` has the map, `migrations` the reservations. |
+
+**The next free number in these texts is an estimate.** It is as old as the reading, and somebody else can take it. Only
+`harness migration next` gives you one.
 
 ## What is read
 
@@ -36,41 +39,43 @@ migrations gets nothing.
 - Every local branch, also one that is in no worktree.
 - Every worktree with the migrations in it that are in no commit yet, also a worktree that is on no branch.
 
-Only folders called `alembic/versions` or `migrations/versions` count, wherever they are in the repository. Each has its
-own numbers.
+Only folders called `alembic/versions` or `migrations/versions` count. Each has its own numbers.
 
 **This is not seen:**
 
-- A branch that is only on the server. Fetch it and check it out.
+- What is on a branch that is only on the server. If it is fetched, its numbers count as taken, and nothing else of it is
+  shown.
 - A change to a published migration that is in no commit yet. In a worktree only files are opened whose name is on no
   line. Once it is in a commit, it is seen.
+- A folder that is on no line and not at the top of a worktree, until somebody takes a number in it with `--dir`.
 - The name of a table or function that a migration computes. Such files are listed under `computed` in the JSON.
 
 What could not be read is said under "Not read", for example a file that is no Python or a worktree that is gone.
 
-## What is one migration
+## What belongs together
 
-Two files are the same migration if they have the same name without the number, or the same content, or if a commit made
-one of the other. So a migration stays the same one when it gets another number. Comments do not count. Two with one name
-are different ones if both say which tables and functions they change, and share none.
+Two files are one migration if they do the same, or if a commit made one of the other. Comments, the number and the
+parent do not count for that. **One name proves nothing.** Where two only have the same name and touch the same tables,
+the text says so and asks you to compare them.
 
-Its owner is the branch that brought it in first, by the logs of the branches. A branch that only joins others never
-owns what they wrote.
+Its owner is the branch that brought it in first and still has it like that, by the logs of the branches. A branch that
+only joins others never owns what they wrote. `group` in the JSON holds within one answer only.
 
 ## What is red
 
 | Red | What to do |
 | --- | --- |
-| Two different migrations have one number. | One of them takes another number. If one agent wrote both, only that agent is told, and it is not red. |
-| Yours is on the line under its real number. | Take out your copy. |
-| Yours is on the line under the same number, with other content. | Take the one from the line. A further change needs a migration of its own. |
-| Your copy is older than another branch's. | Bring in the newer one. It says whose that is. |
-| It follows a number that is on no line and no branch. | Follow the number that the line gave it, which is named if it is known. |
+| One number has several different contents. | With different names: one of them takes another number. With one name: two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
+| Yours is on the line under its real number, take it out. | Take out your copy. It says this only if the line does the same, or if your copy is a state that the file went through on the line before it got its number there. |
+| One name stands for yours and for another one on the line, and they do different things. | Compare them. Keep both until then: yours can have something that the line has not. |
+| Yours is an earlier state of another one. | Bring in the newer one. It says where that is. |
+| Yours follows a number that is on no line and no branch. | Follow the number that the line gave it, which is named if it is known. |
 | One migration has two real numbers. | Keep one. |
 | Two write the same function, and neither follows the other. | One of them follows the other and contains both changes. Otherwise the one that runs last wins. |
+| Your branch has several ends. | One has to follow the other. |
 
-Only said, not red: two change the same table, a migration has both its number and its placeholder, or a branch no longer
-has a migration that it had at the last look.
+Only said, not red: two change the same table, a migration has both its number and its placeholder, two open ones have one
+name, or a branch no longer has a migration that it had at the last look.
 
 ## Take a number
 
@@ -78,19 +83,29 @@ has a migration that it had at the last look.
 harness migration next --slug invoice_dates
 ```
 
-It reserves the number that `status` names, also when several ask at the same moment. That number is one more than the
-highest on any line, branch or worktree, the highest ever seen, and all that were ever reserved. The new migration follows
-the last one on your own branch, or else the last one on the line that is furthest ahead. `--base` names another ref.
+**A number is taken once it was seen anywhere:** at the beginning of a file name or as a revision, on any branch, on any
+line, in any worktree even if the file cannot be read, under `--base`, or in a reservation. The list of all numbers only
+grows. It lies beside the reservations, and neither a lost map nor a changed setting takes anything from it. You get the
+first number above all of them that is no placeholder, also when several ask at the same moment.
 
-It reserves nothing and exits with 3, and says why:
+It follows the last migration on your own branch, or else the last one on the lines. `--base` names another commit.
 
+It reserves nothing, exits with 3 and says why:
+
+- A line that is named in the settings is not here.
+- A file cannot be read, and its name has no number. Or a folder of migrations cannot be opened.
+- The list of numbers or the reservations cannot be read.
+- Your branch, or the lines, have two ends. Let one follow the other, or say which with `--base`.
 - The folder has IDs and no numbers. Alembic makes the ID itself.
-- The next number is not clear. Far above the numbers of the line begins another group, for example 9682 above 1168.
-  These are placeholders that no setting names, so [write the settings](#settings). If it was a slip, give that migration
-  another number and run `harness migration status --fresh`.
-- [Nobody can say which settings hold](workspace-policy.md#when-nobody-can-say-which-file-holds).
+- There are no settings, and far above the numbers of the line begins another group, for example 9682 above 1168. These
+  can be placeholders. [Write the settings](#settings), also if they are none.
 
-`harness migration release NUMBER` gives a reservation back, and `mark-landed NUMBER` closes it.
+It stops as well where [nobody can say which settings hold](workspace-policy.md#when-nobody-can-say-which-file-holds).
+
+`harness migration release NUMBER` gives a reservation back, and `mark-landed NUMBER` closes it. The number stays taken.
+
+Reservations are kept once for each repository, whether you ask in it, in a worktree or in the folder above it. Those of
+older versions stay where they are and are read along.
 
 ## Settings
 
@@ -104,8 +119,8 @@ placeholder = "9"             # a number that starts with this ...
 placeholder_digits = [4, 6]   # ... and has this many digits is not a real one yet
 ```
 
-A placeholder is for a project whose migrations get their real number only when they are joined. It is shown as one and
-never counts for the next free number. Without the last two settings nothing is a placeholder.
+A placeholder is for a project whose migrations get their real number only when they are joined. It is shown as one,
+never counts for the next free number and is never given out. Without the last two settings nothing is a placeholder.
 
 **Install the harness on every machine first, then add the table.** An older one warns about a table that it does not
 know. Until the table is there, the next number is shown as not clear and none is given out.
@@ -113,21 +128,19 @@ know. Until the table is there, the next number is shown as not clear and none i
 ## What is kept
 
 One file for each repository in `~/.local/state/agent-harness/migrations`, shared by all its worktrees: what each
-migration says, by its Git ID, and the last map. So only what is new is read again. A turn reads this file and asks Git
-nothing. If it is more than a minute old, one reader starts in the background, however many turns ask, and the next turn
-has the result. Until then the line names what was written in your folder since.
+migration says, by its Git ID, and the last map. So only what is new is parsed again. If this file is broken, the next
+reading makes it anew. A turn reads it and asks Git nothing. If it is more than a minute old, one reader starts in the
+background, however many turns ask, and the next turn has the result. The reader is ended after a minute, whatever it is
+doing.
 
 The first `status` or `next` in a repository begins the map. A turn begins it by itself only where the folder is at the
 top of the repository.
 
-The highest number is kept even if its branch is deleted, because a copy of a database can still have it. `--fresh`
-forgets that too. Use it after a wrong number that nobody used.
-
-With `harness radar` switched off the turns say nothing, and the commands still work.
+With `harness radar` switched off the turns say nothing from the next reading on, and the commands still work.
 
 ## What it costs
 
-Git is asked five times for any number of branches, and once more if a migration follows a number that nobody has. In an
-invented repository with 164 branches, 82 worktrees and 588 published migrations the first look took 1.6 seconds and the
-next ones 0.35. A turn takes about 40 ms longer than without migrations. If its text is not there after half a second, the
-turn goes on without it.
+Git is asked five times for any number of branches, and for each folder once more to read its files, and once more if a
+number is not explained. In an invented repository with 164 branches, 82 worktrees and 588 published migrations the first
+look took 1.7 seconds, the next ones 0.4 and `next` 0.6. A turn takes about 50 ms longer than without migrations. If its
+text is not there after half a second, the turn goes on without it.

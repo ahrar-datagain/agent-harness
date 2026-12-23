@@ -2,6 +2,8 @@
 
 import json
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -9,7 +11,7 @@ import time
 from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -100,9 +102,12 @@ class World:
         self.write(name, text(number, parent, *args), at)
         return self.commit(at)
 
-    def map(self, fresh: bool = False) -> dict[str, Any]:
-        (found,) = migration_map.of_workspace(self.config, self.repo, fresh=fresh)
+    def map(self) -> dict[str, Any]:
+        (found,) = migration_map.of_workspace(self.config, self.repo)
         return found
+
+    def map_all(self) -> list[dict[str, Any]]:
+        return migration_map.of_workspace(self.config, self.repo)
 
     def said(self, red: bool | None = None, place: str = "") -> list[str]:
         found = self.map()
@@ -122,7 +127,14 @@ def world(tmp_path: Path) -> World:
 
 
 def open_rows(found: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The open migrations by number, where each has one state."""
     return {r["number"]: r for r in found["migrations"] if r["places"]}
+
+
+def states(found: dict[str, Any], number: str) -> dict[str, list[str]]:
+    """The owner of each state of one number, and where that state is."""
+    rows = [r for r in found["migrations"] if r["places"] and r["number"] == number]
+    return {r["owner"]: r["places"] for r in rows}
 
 
 def test_before_mine_mine_after_mine_and_next_free(world: World) -> None:
@@ -132,11 +144,11 @@ def test_before_mine_mine_after_mine_and_next_free(world: World) -> None:
     world.git("merge", "-q", "one", at=two)
     world.add(two, "1160_after", "CREATE TABLE c (id int)", parent="1159")
     mine = world.four("one")
-    assert (mine["before"], mine["mine"]) == (["1157 (QA)"], ["1158", "1159"])
+    assert (mine["before"], mine["mine"]) == (["1157 (QA)"], "1158 > 1159")
     assert (mine["after"], mine["next"]) == (["1160 (two)"], "1161")
     theirs = world.four("two")
     # What was taken over is not one's own.
-    assert theirs["mine"] == ["1160"] and theirs["others"] == ["1158", "1159"]
+    assert theirs["mine"] == "1160" and theirs["others"] == "1158 > 1159"
     assert theirs["before"] == ["1159 (one)"]
     nobody = world.four("main")
     assert not nobody["mine"] and nobody["next"] == "1161" and not world.said()
@@ -148,15 +160,23 @@ def test_the_owner_goes_on_and_the_copy_stays_old(world: World) -> None:
     world.git("merge", "-q", "owner", at=taker)
     world.git("commit", "-q", "--allow-empty", "-m", "more", at=taker)
     assert open_rows(world.map())["9426"]["owner"] == "owner" and not world.said()
-    world.add(owner, "9426_index", "CREATE INDEX i ON bills (a, b)")
-    row = open_rows(world.map())["9426"]
-    assert (row["states"], row["owner"], row["newest"]) == (2, "owner", ["owner"])
-    assert world.said(red=True) == ["9426 index on taker is older than owner"]
-    for place, said in (
-        ("taker", "9426 index on your branch is older than owner"),
-        ("owner", "9426 index on taker is older than yours"),
-    ):
-        assert world.four(place)["red"] == [said]
+    world.add(owner, "9426_index", "CREATE INDEX i ON bills (a, b)", parent="1156")
+    assert states(world.map(), "9426") == {"owner": ["owner"], "": ["taker"]}
+    on = "9426 index on your branch is an earlier state of the one on owner"
+    assert world.four("taker")["red"] == [on] and not world.four("owner")["red"]
+    # What is said of the parent is what lies on that branch.
+    assert world.four("taker")["before"] == ["1157 (QA)"]
+    assert world.four("owner")["before"] == ["1156 (live)"]
+
+
+def test_two_that_went_apart_hear_it_both_and_nobody_is_older(world: World) -> None:
+    one, two = world.branch("one"), world.branch("two")
+    world.add(one, "9426_index", "CREATE INDEX i ON bills (a)")
+    world.git("merge", "-q", "one", at=two)
+    world.add(one, "9426_index", "CREATE INDEX i ON bills (a, b)")
+    world.add(two, "9426_index", "CREATE INDEX i ON bills (a, c)")
+    said = "9426 index is not the same everywhere: one, two. Compare them"
+    assert world.four("one")["red"] == world.four("two")["red"] == [said]
 
 
 def test_only_comments_differ_and_nothing_is_said(world: World) -> None:
@@ -164,8 +184,7 @@ def test_only_comments_differ_and_nothing_is_said(world: World) -> None:
     for at, note in ((one, "first words"), (two, "other words")):
         world.write("1158_a", text("1158", "1157", "UPDATE a SET b = 1", note=note), at)
         world.commit(at)
-    row = open_rows(world.map())["1158"]
-    assert row["states"] == 1 and row["places"] == ["one", "two"] and not world.said()
+    assert states(world.map(), "1158") == {"one": ["one", "two"]} and not world.said()
 
 
 def test_another_parent_is_another_state(world: World) -> None:
@@ -173,42 +192,107 @@ def test_another_parent_is_another_state(world: World) -> None:
     world.add(one, "9502_jobs", "CREATE TABLE jobs (id int)", parent="1156")
     world.git("merge", "-q", "one", at=two)
     world.add(two, "9502_jobs", "CREATE TABLE jobs (id int)", parent="1157")
-    assert world.said() == ["9502 jobs on one follows another parent than two (1157)"]
+    assert world.said() == ["9502 jobs on one is an earlier state of the one on two"]
 
 
 def test_one_that_is_on_the_line_under_another_number(world: World) -> None:
     """A branch keeps its old number. That number even belongs to another migration by now."""
     late = world.branch("late", "origin/main")
     world.add(late, "1157_busy", "UPDATE jobs SET a = 1", parent="1156")
-    world.add(world.repo, "1158_busy", "UPDATE jobs SET a = 2")
+    world.add(world.repo, "1158_busy", "UPDATE jobs SET a = 1")
     world.publish("qa")
-    assert world.said(place="late", red=True) == [
-        "1157 busy on your branch is on the line as 1158 (QA), take it out"
+    assert world.said() == [
+        "1157 busy on late is on the line as 1158 (QA), take it out"
     ]
-    assert len(world.said()) == 1
+
+
+def renumbered(world: World, before: str, after: str) -> None:
+    """The line takes a migration in and gives it its number. Joining can change it a little."""
+    joined = world.branch("joined")
+    world.git("cherry-pick", "origin/qa..one", at=joined)
+    world.git("mv", f"{FOLDER}/{before}.py", f"{FOLDER}/{after}.py", at=joined)
+    world.add(joined, after, "CREATE INDEX i ON bills (a) WHERE a > 1")
+    world.publish("qa", "joined")
+
+
+def test_take_it_out_needs_proof_that_the_line_has_it(world: World) -> None:
+    """This sentence can cost somebody an index. One name on both sides proves nothing."""
+    one = world.branch("one")
+    world.add(one, "9234_index", "CREATE INDEX i ON bills (a)")
+    world.git("branch", "earlier", "one")
+    world.add(one, "9234_index", "CREATE INDEX i ON bills (b)")
+    renumbered(world, "9234_index", "1158_index")
+    # The line went on from what is on both of them.
+    take = "9234 index on {} is on the line as 1158 (QA), take it out"
+    assert sorted(world.said()) == [take.format("earlier"), take.format("one")]
+    # Whoever changes it afterwards has something that the line has not.
+    world.add(one, "9234_index", "CREATE INDEX i ON bills (b, c)")
+    compare = (
+        "index is the name of 9234 (one) and 1158 (QA), which do different things."
+        " Compare them, and keep both until then"
+    )
+    assert sorted(world.said()) == [take.format("earlier"), compare]
+    assert world.four("one")["red"] == [compare]
+
+
+def test_what_the_line_did_long_before_can_be_done_again(world: World) -> None:
+    again = "CREATE TABLE second (id int)"
+    world.add(world.branch("one"), "1158_once_more", again)
+    assert not world.said()
+
+
+def test_a_name_that_the_line_used_long_before_is_only_said(world: World) -> None:
+    world.add(world.branch("one"), "1158_second", "ALTER TABLE second ADD COLUMN a int")
+    assert not world.said(red=True)
+    assert world.said()[0].startswith(
+        "second is the name of 1158 (one) and 1156 (live)"
+    )
 
 
 def test_two_different_migrations_under_one_number(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
     world.add(one, "1158_bills", "CREATE TABLE bills (id int)")
     world.add(two, "1158_people", "CREATE TABLE people (id int)")
-    said = ["1158 is two different migrations: bills (one) and people (two)"]
+    said = ["1158 is 2 different migrations: bills (one), people (two)"]
     assert world.said(red=True) == said
     assert world.four("one")["red"] == world.four("two")["red"] == said
 
 
-@pytest.mark.parametrize(
-    ("other", "clash"),
-    [("CREATE INDEX i ON people (a)", True), ("CREATE INDEX j ON bills (b)", False)],
-)
-def test_one_name_is_one_migration_unless_nothing_is_shared(
-    world: World, other: str, clash: bool
-) -> None:
+def test_one_agent_with_two_under_one_placeholder_hears_it_too(world: World) -> None:
+    """Who used a folder before says nothing about who wrote what."""
+    at = world.branch("first")
+    world.add(at, "9682_sites", "CREATE TABLE sites (id int)")
+    world.git("checkout", "-q", "-b", "second", "origin/qa", at=at)
+    world.add(at, "9682_offices", "CREATE TABLE offices (id int)")
+    said = "9682 is 2 different migrations: sites (first), offices (second)"
+    for place in ("first", "second"):
+        assert world.four(place)["red"] == [said]
+    assert said in migration_view.render(world.map(), "", [], whole=True)
+
+
+def test_a_branch_that_has_the_other_one_follows_the_other_one(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
-    world.add(one, "1158_add_indexes", "CREATE INDEX i ON bills (a)")
-    world.add(two, "1158_add_indexes", other)
-    kinds = [w["kind"] for w in world.map()["warnings"]]
-    assert kinds == (["clash"] if clash else ["older"])
+    world.add(one, "1158_bills", "CREATE TABLE bills (id int)")
+    world.add(two, "1158_people", "CREATE TABLE people (id int)")
+    more = world.branch("more", "one")
+    world.add(more, "1159_more", "UPDATE bills SET a = 1", parent="1158")
+    assert world.four("one")["after"] == ["1159 (more)"]
+    assert world.four("two")["after"] == []
+
+
+def test_only_a_real_parent_stands_before_another(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1")
+    world.add(one, "1159_b", "UPDATE b SET b = 1")
+    world.add(one, "1160_c", "UPDATE c SET b = 1", parent="1158")
+    mine = world.four("one")
+    assert mine["mine"] == "1158 > 1160, 1159"
+    said = "your branch has 2 ends, 1159, 1160: one has to follow the other"
+    assert mine["red"] == [said]
+    refused = ask(world, one, "me")
+    assert not refused["ok"] and "1159 and 1160 are both ends" in refused["next"]
+    assert ask(world, one, "me", base_ref="one~1")["ok"] is False
+    assert ask(world, one, "me", base_ref="one~2")["down_revision"] == "1158"
 
 
 def test_a_file_without_a_name_of_its_own_goes_by_its_content(world: World) -> None:
@@ -216,7 +300,7 @@ def test_a_file_without_a_name_of_its_own_goes_by_its_content(world: World) -> N
     world.add(one, "1158_migration", "CREATE TABLE bills (id int)")
     world.add(two, "1158_migration", "CREATE TABLE bills (id int, name text)")
     assert world.said(red=True) == [
-        "1158 is two different migrations: without a name (one) and without a name (two)"
+        "1158 is not the same everywhere: one, two. Compare them"
     ]
     world.add(two, "1158_migration", "CREATE TABLE bills (id int)")
     assert not world.said(red=True)
@@ -323,7 +407,9 @@ def test_a_deleted_branch_is_said_once_it_is_nowhere_else(world: World) -> None:
         "1158 gone was on gone, which is deleted, and is on no branch"
     ]
     assert found["next"] == "1159"
-    assert world.map(fresh=True)["next"] == "1158"
+    for file in (world.config.state / "migrations").iterdir():
+        file.unlink()
+    assert world.map()["next"] == "1159"
 
 
 def test_files_in_no_commit_and_a_detached_worktree(world: World) -> None:
@@ -340,11 +426,10 @@ def test_files_in_no_commit_and_a_detached_worktree(world: World) -> None:
     world.write("1158_new", text("1158", "1157", "UPDATE a SET b = 2"), one)
     assert open_rows(world.map())["1158"]["loose"] == ["one"]
     world.git("checkout", "-q", "--detach", at=one)
-    row = open_rows(world.map())["1158"]
-    assert row["loose"] == [str(one)] and row["places"] == [str(one), "one"]
+    assert states(world.map(), "1158") == {"one": ["one"], str(one): [str(one)]}
 
 
-def test_only_what_is_on_no_line_is_read_and_only_once(
+def test_only_what_is_on_no_line_is_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In 80 worktrees with 600 migrations each, all of them would be 48,000 files."""
@@ -363,11 +448,37 @@ def test_only_what_is_on_no_line_is_read_and_only_once(
     monkeypatch.setattr(Path, "read_bytes", noted)
     assert set(open_rows(world.map())) == {"1158", "1159"}
     assert read == ["1158_a.py", "1159_b.py"]
-    world.map()
-    assert len(read) == 2
-    new.write_text(text("1159", "1158", "UPDATE a SET b = 30"))
-    world.map()
-    assert read[2:] == ["1159_b.py"]
+    # As long as before, and with the time of before.
+    was = new.stat()
+    new.write_text(text("1160", "1158", "UPDATE a SET b = 2"))
+    os.utime(new, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert set(open_rows(world.map())) == {"1158", "1160"}
+
+
+def test_git_is_asked_as_often_for_200_branches_as_for_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, asked = subprocess.Popen, list[list[str]]()
+
+    def noted(args: list[str], *more: Any, **named: Any) -> Any:
+        asked.append([word for word in args if word[0] != "-"][:4])
+        return cast(Any, real)(args, *more, **named)
+
+    counts: list[tuple[int, int]] = []
+    for many in (1, 200):
+        for number in range(many):
+            at = f"unit-{many}-{number}"
+            world.git("branch", at, "origin/qa")
+        tree = world.branch(f"last-{many}")
+        world.add(tree, f"{1200 + many}_mine", f"UPDATE t{many} SET a = 1")
+        monkeypatch.setattr(subprocess, "Popen", noted)
+        assert len(world.map()["places"]) > many
+        looked, asked[:] = len(asked), []
+        assert ask(world, tree, "me")["ok"]
+        counts.append((looked, len(asked)))
+        asked.clear()
+        monkeypatch.undo()
+    assert counts[0] == counts[1] and counts[0][0] == 5, counts
 
 
 def test_the_owner_is_who_brought_it_in_and_never_a_joining_line(world: World) -> None:
@@ -375,33 +486,20 @@ def test_the_owner_is_who_brought_it_in_and_never_a_joining_line(world: World) -
     world.add(unit, "9405_linked", "ALTER TABLE bills ADD COLUMN a int")
     world.git("merge", "-q", "--no-ff", "-m", "join", "unit", at=joined)
     world.add(joined, "9405_linked", "ALTER TABLE bills ADD COLUMN a bigint")
-    row = open_rows(world.map())["9405"]
-    assert (row["owner"], row["newest"]) == ("unit", ["joined"])
+    assert states(world.map(), "9405") == {"unit": ["unit"], "": ["joined"]}
     assert world.four("unit")["red"] == [
-        "9405 linked on your branch is older than joined"
+        "9405 linked on your branch is an earlier state of the one on joined"
     ]
     # The unit goes on by itself, and is rebased.
     world.add(unit, "9406_more", "ALTER TABLE bills ADD COLUMN b int", parent="9405")
     world.add(world.repo, "1158_line", "CREATE TABLE line (id int)")
     world.publish("qa")
     world.git("rebase", "-q", "origin/qa", at=unit)
-    assert {r["owner"] for r in open_rows(world.map()).values()} == {"unit"}
+    assert states(world.map(), "9405")["unit"] == ["unit"]
+    assert states(world.map(), "9406") == {"unit": ["unit"]}
     world.git("worktree", "remove", "--force", str(unit))
     world.git("branch", "-D", "unit")
     assert open_rows(world.map())["9405"]["owner"] == ""
-
-
-def test_one_agent_with_two_under_one_placeholder_hears_it_alone(world: World) -> None:
-    at = world.branch("first")
-    world.add(at, "9682_sites", "CREATE TABLE sites (id int)")
-    world.git("checkout", "-q", "-b", "second", "origin/qa", at=at)
-    world.add(at, "9682_offices", "CREATE TABLE offices (id int)")
-    said = "you have two migrations under 9682, give one another number: "
-    assert world.four("second")["plain"] == [
-        said + "sites (first) and offices (second)"
-    ]
-    assert not world.said(red=True)
-    assert said not in migration_view.render(world.map(), "", [], whole=True)
 
 
 def test_a_parent_that_the_line_itself_gave_another_number(world: World) -> None:
@@ -431,6 +529,7 @@ def test_a_computed_name_is_no_table(world: World) -> None:
         "op.execute('DROP TABLE %s' % name)",
         "op.execute('CREATE FUNCTION public.{}() RETURNS int'.format(name))",
         "op.create_index('i', table, ['a'])",
+        "op.create_table(name(), column)",
         "op.execute('UPDATE real SET a = 1')",
     )
     body = text("1158", "1157").replace(
@@ -443,26 +542,12 @@ def test_a_computed_name_is_no_table(world: World) -> None:
     assert found["computed"] == ["1158_a.py on one"] and not found["unread"]
 
 
-def test_whose_the_newer_state_is_and_branches_that_nobody_works_in(
-    world: World,
-) -> None:
-    unit, taker = world.branch("unit"), world.branch("taker")
-    world.add(unit, "9433_states", "UPDATE a SET b = 1")
-    for name in ("left", "left-too"):
-        world.git("branch", name, "unit")
-    world.git("merge", "-q", "unit", at=taker)
-    world.git("commit", "-q", "--allow-empty", "-m", "more", at=taker)
-    world.clock = int(time.time()) - 3600
-    world.add(unit, "9433_states", "UPDATE a SET b = 2")
-    joined = world.branch("joined", "unit")
-    world.git("commit", "-q", "--allow-empty", "-m", "more", at=joined)
-    text_ = migration_view.render(world.map(), "", [], whole=True)
-    assert "RED, old copies (2)" in text_ and "taker: 9433 (newer: unit)" in text_
-    assert "and 2 branches nobody works in" in text_
-    world.git("worktree", "remove", "--force", str(unit))
-    world.git("branch", "-D", "unit")
-    text_ = migration_view.render(world.map(), "", [], whole=True)
-    assert "taker: 9433 (newer: joined)" in text_
+def test_who_had_it_by_a_commit_comes_before_who_was_made_there(world: World) -> None:
+    """Both have it in the same second, and the name of the other one comes first."""
+    world.add(world.branch("zebra"), "1158_a", "UPDATE a SET b = 1")
+    world.clock -= 60
+    world.git("branch", "alpha", "zebra")
+    assert states(world.map(), "1158") == {"zebra": ["alpha", "zebra"]}
 
 
 def test_a_log_is_read_again_only_when_its_branch_has_moved(
@@ -506,16 +591,13 @@ def test_an_agent_sees_its_own_and_the_lead_sees_all(world: World) -> None:
     world.add(world.branch("else"), "9004_e", "UPDATE y SET a = 1", parent="9009")
     found = world.map()
     own = migration_view.render(found, "two", [])
-    assert "9001 n9001 on your branch is older than one" in own and "9009" not in own
-    assert own.endswith("4 red, 4 open, 0 not read. `--all` shows them.")
+    said = "9001 n9001 on your branch is an earlier state of the one on one"
+    assert said in own and "9009" not in own
+    assert own.endswith("4 red, 6 open, 0 not read. `--all` shows them.")
     whole = migration_view.render(found, "two", [], whole=True)
-    # One line for each branch, and first what goes wrong at the next join.
-    assert "three: 9001 (newer: one) · 9002 (newer: one)" in whole
-    wrong, old = (
-        whole.index("9004 follows 9009, which is nowhere"),
-        whole.index("newer: "),
-    )
-    assert wrong < old
+    # The same sentences, one for all branches that it concerns.
+    assert "9001 n9001 on three, two is an earlier state of the one on one" in whole
+    assert "9004 e on else follows 9009, which is on no line and no branch" in whole
 
 
 def test_only_a_comment_is_changed_and_not_committed(world: World) -> None:
@@ -524,11 +606,7 @@ def test_only_a_comment_is_changed_and_not_committed(world: World) -> None:
     before = open_rows(world.map())["1158"]
     world.write("1158_a", text("1158", "1157", "UPDATE a SET b = 1", note="new"), one)
     after = open_rows(world.map())["1158"]
-    assert (after["loose"], after["states"], after["written"]) == (
-        [],
-        1,
-        before["written"],
-    )
+    assert (after["loose"], after["written"]) == ([], before["written"])
 
 
 def test_a_file_that_git_lacks_is_said_and_read_once_it_is_there(world: World) -> None:
@@ -566,9 +644,13 @@ def test_what_cannot_be_read_is_said(world: World) -> None:
         f"the worktree {world.base / 'gone'} is not there",
         f"no folder {FOLDER} on empty",
         "1158_half.py: it cannot be parsed, on one",
-        "1159_computed.py: its parent is computed, on one",
+        "1159_computed.py: its parent is computed or no text, on one",
     ]
     assert open_rows(world.map())["1158"]["places"] == ["one"]
+    whole = migration_view.render(world.map(), "", [], whole=True)
+    assert "1159 computed · follows nobody can read what" in whole
+    world.write("1159_computed", computed.replace("ABOVE", "1158"), one)
+    assert said == world.map()["unread"]
 
 
 def test_ids_instead_of_numbers_have_no_next(world: World) -> None:
@@ -581,7 +663,8 @@ def test_ids_instead_of_numbers_have_no_next(world: World) -> None:
     one = world.branch("one")
     world.write("44aa7ce0d111_b", text("44aa7ce0d111", "1975ea83b712"), one)
     mine = world.four("one")
-    assert mine["next"] == "not numbered here" and mine["mine"] == ["44aa7ce0d111"]
+    assert mine["next"] == "not clear, this folder has IDs and no numbers"
+    assert mine["mine"] == "44aa7ce0d111"
 
 
 def test_without_a_published_line(world: World) -> None:
@@ -635,7 +718,8 @@ def test_a_number_seen_under_other_settings_does_not_count(
     monkeypatch.undo()
     world.git("worktree", "remove", "--force", str(world.base / "trees/two"))
     world.git("branch", "-D", "two")
-    assert world.map()["next"] == "1158"
+    # Who has seen a number does not forget it, whatever the settings are.
+    assert world.map()["next"] == "1159"
 
 
 def test_placeholders_that_no_setting_names_leave_the_next_number_open(
@@ -763,6 +847,369 @@ def test_no_number_is_given_while_the_settings_are_in_doubt(
     assert locks.list_migrations(world.config, world.repo) == []
 
 
+# --- what the independent reader found: a number that is taken is never given out ---------------------------------------
+
+
+def test_a_number_in_the_graph_of_an_explicit_base_is_taken(world: World) -> None:
+    ahead = world.branch("ahead")
+    world.add(ahead, "1158_future", "UPDATE a SET b = 1")
+    world.git("tag", "future", "ahead")
+    world.git("worktree", "remove", "--force", str(ahead))
+    world.git("branch", "-D", "ahead")
+    given = ask(world, world.repo, "me", base_ref="future")
+    assert (given["revision"], given["down_revision"]) == ("1159", "1158")
+
+
+def test_the_first_number_after_the_line_can_look_like_a_placeholder(
+    world: World,
+) -> None:
+    world.write("8999_last", text("8999", "1157", "UPDATE a SET b = 1"))
+    world.commit()
+    world.publish("qa")
+    world.add(world.branch("one"), "9000_later", "UPDATE b SET b = 1", parent="8999")
+    assert world.map()["next"] == "10000"
+    assert [ask(world, world.repo, "me")["revision"] for _ in "ab"] == [
+        "10000",
+        "10001",
+    ]
+
+
+def test_the_name_of_a_file_that_nobody_can_read_is_enough(world: World) -> None:
+    file = world.write("1158_secret", "", world.branch("one"))
+    file.chmod(0)
+    try:
+        assert ask(world, world.repo, "me")["revision"] == "1159"
+    finally:
+        file.chmod(0o600)
+
+
+@pytest.mark.parametrize("name", ["1158", "1158-a", "1158add_b", "1158 a", "1158.old"])
+def test_a_file_can_begin_with_its_number_in_many_ways(world: World, name: str) -> None:
+    world.write(name, "<<<<<<<", world.branch("one"))
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
+def test_a_number_that_is_deleted_on_disk_is_still_in_the_commit(world: World) -> None:
+    one = world.branch("one")
+    world.write("add_status", text("1158", "1157", "UPDATE a SET b = 1"), one)
+    world.commit(one)
+    (one / FOLDER / "add_status.py").unlink()
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
+def test_an_older_look_that_is_kept_late_takes_nothing_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    does, meanwhile = migration_map._keep, [True]  # pyright: ignore[reportPrivateUsage]
+
+    def slowly(*args: Any) -> str:
+        if meanwhile and meanwhile.pop():
+            one = world.branch("one")
+            world.add(one, "1158_seen", "UPDATE a SET b = 1")
+            assert world.map()["next"] == "1159"
+            world.git("worktree", "remove", "--force", str(one))
+            world.git("branch", "-D", "one")
+        return does(*args)
+
+    monkeypatch.setattr(migration_map, "_keep", slowly)
+    world.map()
+    assert ask(world, world.repo, "me")["revision"] == "1159"
+
+
+def test_the_repository_and_the_folder_above_it_share_one_ledger(world: World) -> None:
+    other = world.base / "other"
+    other.mkdir()
+    world.git("init", "-q", at=other)
+    given = [
+        ask(world, world.repo, "one"),
+        ask(world, world.base, "two", repo_rel="app"),
+        ask(world, world.branch("three"), "three"),
+    ]
+    assert [g["revision"] for g in given] == ["1158", "1159", "1160"]
+    for root in (world.repo, world.base):
+        kept = locks.list_migrations(world.config, root)
+        assert [slot["revision"] for slot in kept] == ["1158", "1159", "1160"]
+
+
+def test_who_is_ahead_is_told_by_the_parents_and_not_by_the_name(world: World) -> None:
+    """Live has one more than QA. And where both go on from one place, nobody can tell."""
+    world.add(world.repo, "1158_hotfix", "UPDATE a SET b = 1")
+    world.publish("main")
+    assert ask(world, world.repo, "me")["down_revision"] == "1158"
+    world.git("checkout", "-q", "--detach", "origin/qa")
+    world.add(world.repo, "1160_other", "UPDATE c SET b = 1")
+    world.publish("qa")
+    refused = ask(world, world.repo, "me")
+    assert not refused["ok"] and "1158 and 1160 are both ends" in refused["next"]
+    given = ask(world, world.repo, "me", base_ref="origin/qa")
+    assert (given["revision"], given["down_revision"]) == ("1161", "1160")
+
+
+def test_nothing_is_given_out_where_something_is_not_known(world: World) -> None:
+    policy = world.repo / ".harness.toml"
+    policy.write_text(POLICY.replace("origin/main", "origin/mian"))
+    refused = ask(world, world.repo, "me")
+    assert refused["next"] == "not clear, origin/mian, the line for live, is not here"
+    policy.write_text(POLICY)
+    # Without a number in its name only the content can say it.
+    one = world.branch("one")
+    file = world.write("add_status", "<<<<<<<", one)
+    assert "add_status.py is not known" in ask(world, world.repo, "me")["next"]
+    file.write_text(text("1158", "1157"))
+    file.chmod(0)
+    assert "nobody can read add_status.py" in ask(world, world.repo, "me")["next"]
+    file.unlink()
+    (one / FOLDER).chmod(0)
+    assert "nobody can read the folder of one" in ask(world, world.repo, "me")["next"]
+    (one / FOLDER).chmod(0o700)
+    assert ask(world, world.repo, "me")["revision"] == "1158"
+    ledger = locks.db_path(world.config, world.repo)
+    ledger.write_bytes(b"this is no database" * 100)
+    refused = ask(world, world.repo, "me")
+    assert not refused["ok"] and "(DatabaseError)" in refused["next"]
+    assert ledger.read_bytes().startswith(b"this is no database")
+
+
+def test_ids_that_are_only_on_a_branch(world: World) -> None:
+    for file in (world.repo / FOLDER).iterdir():
+        file.unlink()
+    world.commit()
+    for line in ("main", "qa"):
+        world.publish(line)
+    world.write("1975ea83b712_a", text("1975ea83b712", None), world.branch("one"))
+    assert "IDs and no numbers" in ask(world, world.repo, "me")["next"]
+
+
+def test_two_folders_have_nothing_to_do_with_each_other(world: World) -> None:
+    jobs = "jobs/migrations/versions"
+    (world.repo / jobs).mkdir(parents=True)
+    (world.repo / jobs / "0001_a.py").write_text(
+        text("0001", None, "UPDATE a SET b = 1")
+    )
+    world.commit()
+    world.publish("qa")
+    assert ask(world, world.repo, "me")["revision"] == "1158"
+    assert [
+        m["next"] for m in migration_map.of_workspace(world.config, world.repo)
+    ] == [
+        "1159",
+        "0002",
+    ]
+    given = ask(world, world.repo, "me", versions_dir=jobs, chain_reserved=True)
+    assert (given["revision"], given["down_revision"]) == ("0002", "0001")
+    # The second number of each lies beside that of the other one.
+    given = ask(world, world.repo, "me", versions_dir=jobs, chain_reserved=True)
+    assert (given["revision"], given["down_revision"]) == ("0003", "0002")
+
+
+def test_what_was_reserved_before_is_read_along_and_can_be_given_back(
+    world: World,
+) -> None:
+    """Sessions with the harness of before keep it under the folder they work in."""
+    (world.base / "other").mkdir()
+    world.git("init", "-q", at=world.base / "other")
+    row = "(repo, revision, parent_revision, owner_thread, provider, created_at, updated_at)"
+    for root, number in ((world.base, "1158"), (world.repo, "1159")):
+        with locks.open_db(world.config, root, write=True) as db:
+            db.execute(
+                f"INSERT INTO migration_slots{row} VALUES('app', ?, '1157', 'old', 'x', 1, 1)",
+                (number,),
+            )
+    assert ask(world, world.repo, "me")["revision"] == "1160"
+    for root in (world.repo, world.base, world.branch("one")):
+        kept = locks.list_migrations(world.config, root)
+        assert [(s["repo"], s["revision"]) for s in kept] == [
+            ("app", "1158"),
+            ("app", "1159"),
+            ("app", "1160"),
+        ]
+    me, old = (
+        radar.Actor(n, "x", True, observed=frozenset({n})) for n in ("me", "old")
+    )
+    assert not locks.close_migration_slot(world.config, world.base, old, "1160")["ok"]
+    for actor, root, number in ((old, world.repo, "1158"), (me, world.base, "1160")):
+        closed = locks.close_migration_slot(world.config, root, actor, number)
+        assert closed["updated"] == 1
+    kept = locks.list_migrations(world.config, world.base)
+    assert [s["revision"] for s in kept] == ["1159"]
+    # Given back is not free again.
+    assert ask(world, world.base, "me", repo_rel="app")["revision"] == "1161"
+
+
+def test_a_repository_before_its_first_commit(world: World) -> None:
+    new = World.__new__(World)
+    new.base, new.config, new.clock = world.base, world.config, world.clock
+    new.repo = world.base / "new one"
+    new.repo.mkdir()
+    new.git("init", "-q", "-b", "main")
+    new.write("0001_initial", text("0001", None, "CREATE TABLE a (id int)"))
+    given = ask(new, new.repo, "me")
+    assert (given["revision"], given["down_revision"]) == ("0002", "0001")
+    # A folder with a space in its name, that another line does not have.
+    new.commit()
+    new.publish("main")
+    other = new.repo / "services/one app/alembic/versions"
+    other.mkdir(parents=True)
+    (other / "0007_a.py").write_text(text("0007", None, "UPDATE a SET b = 1"))
+    new.commit()
+    new.publish("qa")
+    maps = migration_map.of_workspace(new.config, new.repo)
+    assert {m["folder"]: m["next"] for m in maps} == {
+        FOLDER: "0003",
+        "services/one app/alembic/versions": "0008",
+    }
+
+
+class Days:
+    """Random days in one repository. It knows by itself which numbers were ever there, by names and by contents."""
+
+    def __init__(self, world: World, seed: int) -> None:
+        self.world, self.random = world, random.Random(seed)
+        self.ever: set[str] = set()
+        self.last = 1157
+        world.git("init", "-q", str(world.base / "other"))
+        self.names = iter(range(1000))
+
+    def trees(self) -> list[Path]:
+        return [at for at in sorted((self.world.base / "trees").glob("*"))]
+
+    def drafts(self) -> list[Path]:
+        said = [
+            self.world.git("ls-files", "-om", FOLDER, at=at).split()
+            for at in self.trees()
+        ]
+        return [at / f for at, fs in zip(self.trees(), said, strict=True) for f in fs]
+
+    def scan(self) -> None:
+        """All that is there now, read as simply as possible."""
+        world = self.world
+        refs = world.git("for-each-ref", "--format=%(objectname)").split()
+        heads = [world.git("rev-parse", "HEAD", at=at) for at in self.trees()]
+        for commit in {*refs, *heads}:
+            names = world.git("ls-tree", "-r", "--name-only", commit, FOLDER)
+            self.ever |= {*re.findall(r"/(\d+)_[^/\n]*\.py", names)}
+            found = subprocess.run(
+                ["git", "grep", "-h", "^revision = ", commit, "--", FOLDER],
+                cwd=world.repo,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.ever |= {*re.findall(r'"(\d+)"', found)}
+        for at in self.trees():
+            for file in (at / FOLDER).glob("*.py"):
+                self.ever |= {*re.findall(r"^(\d+)_", file.name)}
+        for file in self.drafts():
+            if file.exists() and os.access(file, os.R_OK):
+                self.ever |= {*re.findall(r'revision = "(\d+)"', file.read_text())}
+
+    def step(self) -> str:
+        world, pick = self.world, self.random.choice
+        what = pick(
+            "branch branch draft draft draft draft commit commit renumber unlink lock"
+            " remove remove delete detach publish push settings forget break old".split()
+        )
+        trees, drafts = self.trees(), self.drafts()
+        branches = world.git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+        new = str(pick([self.last + pick([1, 1, 2, 3]), pick([9, 95]) * 100 + 7]))
+        name = f"n{next(self.names)}"
+        if what == "branch":
+            world.branch(name, pick(["origin/qa", "origin/main", *branches.split()]))
+        elif what == "draft" and trees:
+            file = pick([f"{new}_{name}", f"add_{name}"])
+            world.write(
+                file, text(new, "1157", f"UPDATE {name} SET a = 1"), pick(trees)
+            )
+        elif what == "commit" and trees:
+            at = pick(trees)
+            for file in (at / FOLDER).glob("*.py"):
+                file.chmod(0o600)
+            world.git("add", "-A", at=at)
+            world.git("commit", "-q", "--allow-empty", "-m", "work", at=at)
+        elif what == "renumber" and drafts:
+            file = pick(drafts)
+            if file.exists() and file.name[:4] not in ("1155", "1156", "1157"):
+                file.chmod(0o600)
+                file.write_text(text(new, "1157", f"UPDATE {name} SET a = 2"))
+        elif what in ("unlink", "lock") and trees:
+            files_ = sorted((pick(trees) / FOLDER).glob("*.py"))
+            if what == "unlink" and files_:
+                pick(files_).unlink()
+            elif files_ := [f for f in files_ if f.name[0] in "19"]:
+                pick(files_).chmod(0)
+        elif what == "remove" and trees:
+            world.git("worktree", "remove", "--force", str(pick(trees)))
+        elif what == "delete":
+            at = world.git("worktree", "list", "--porcelain")
+            for branch in branches.split():
+                if f"refs/heads/{branch}\n" not in at + "\n":
+                    world.git("branch", "-D", branch)
+        elif what == "detach" and trees:
+            world.git("checkout", "-q", "--detach", at=pick(trees))
+        elif what in ("publish", "push"):
+            line = "qa" if what == "publish" else name
+            world.publish(line, pick(["origin/qa", *branches.split()]))
+        elif what == "settings":
+            table = pick([POLICY, "", "[migrations]\nqa = 'origin/qa'\n", POLICY])
+            (world.repo / ".harness.toml").write_text(table)
+        elif what in ("forget", "break"):
+            kept = migration_view.store(world.config.state, world.repo / ".git")
+            if what == "forget":
+                kept.unlink(missing_ok=True)
+            elif kept.exists():
+                kept.write_bytes(b"no database" * 100)
+        elif what == "old":
+            # A session with the harness of before, for the folder above.
+            with locks.open_db(world.config, world.base, write=True) as db:
+                db.execute(
+                    """INSERT OR IGNORE INTO migration_slots(repo, revision, parent_revision, owner_thread, provider,
+                       created_at, updated_at) VALUES('app', ?, '1157', 'old', 'agent', 1, 1)""",
+                    (new,),
+                )
+            self.ever.add(new)
+        return what
+
+    def ask(self) -> list[dict[str, Any]]:
+        """One or two agents ask at once, from the repository, from a worktree or from the folder above."""
+        world, pick = self.world, self.random.choice
+        roots = [world.repo, world.base, *self.trees()]
+        asked = [pick(roots) for _ in range(pick([1, 1, 2]))]
+        base = pick(["", "", "", "origin/main", "origin/qa"])
+
+        def one(at: Path) -> dict[str, Any]:
+            repo = "app" if at == world.base else ""
+            return ask(world, at, at.name, repo_rel=repo, base_ref=base)
+
+        try:
+            with ThreadPoolExecutor(2) as pool:
+                return [*pool.map(one, asked)]
+        except HarnessError as exc:
+            # The base has two files under one number.
+            assert exc.code == "duplicate_migration_revision"
+            return []
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_whatever_happens_no_number_is_given_out_that_was_ever_there(
+    world: World, seed: int
+) -> None:
+    days = Days(world, seed)
+    done: list[str] = []
+    given = 0
+    for _ in range(30):
+        done.append(days.step())
+        days.scan()
+        for answer in days.ask():
+            if answer["ok"]:
+                number, parent = answer["revision"], answer["down_revision"]
+                assert number not in days.ever, (done, number)
+                assert parent in days.ever, (done, number, parent)
+                days.ever.add(number)
+                days.last = max(days.last, int(number)) if len(number) == 4 else 1157
+                given += 1
+    # Refusing everything would be no way out.
+    assert given > 10, done
+
+
 # --- at the start of a turn -------------------------------------------------------------------------------------------
 
 
@@ -786,15 +1233,14 @@ def test_full_at_the_first_turn_and_when_something_changed(
     world.add(one, "1158_mine", "CREATE FUNCTION f() RETURNS int")
     world.map()
     assert turn(world, one) == [
-        "Migrations: before yours 1157 (QA) · yours 1158 · next free 1159 · read just now"
+        "Migrations: before yours 1157 (QA) · yours 1158 · next free 1159"
     ]
     short = "Migrations: before yours 1157 (QA) · yours 1158 · next free 1159"
     assert turn(world, one) == turn(world, one) == [short]
     world.add(two, "1159_other", "CREATE FUNCTION f() RETURNS text")
     world.map()
     assert turn(world, one) == [
-        "Migrations, since your last turn: 1159 went to two, next free is now 1160",
-        "Migrations: before yours 1157 (QA) · yours 1158 · next free 1160 · read just now",
+        "Migrations: before yours 1157 (QA) · yours 1158 · next free 1160",
         "RED: function f is also written by 1159 (two), and nobody follows the other",
     ]
     assert turn(world, one) == [
@@ -878,40 +1324,47 @@ def test_a_busy_or_broken_store_does_not_cost_the_text(
     world.map()
     state = world.config.state
     file = migration_view.store(state, world.repo / ".git")
+
+    def broken_text() -> None:
+        with migration_view.writing(state, file) as db:
+            db.execute("UPDATE kept SET said = '{'")
+
     with migration_view.writing(state, file):
         for _ in range(2):
-            assert "read just now" in turn(world, one)[0]
-    assert len(turn(world, one)) == len(turn(world, one)) == 1
+            assert "next free 1159" in turn(world, one)[0]
     # Whoever made the file was ended before anything was in it.
     file.write_bytes(b"")
     for end in ("-wal", "-shm"):
         Path(f"{file}{end}").unlink(missing_ok=True)
     assert turn(world, one) == [] and world.map()["next"] == "1159"
-    file.write_bytes(b"this is no database" * 100)
-    broken = world.map()["unread"]
-    assert "what was kept (DatabaseError)" in broken[0]
-    assert "could not be kept" in broken[-1]
-    assert not world.map(fresh=True)["unread"] and not world.map()["unread"]
+    # A broken one costs a turn and no more. Then it is made anew, and no number is forgotten.
+    for bad in (lambda: file.write_bytes(b"this is no database" * 100), broken_text):
+        world.map()
+        bad()
+        begun.clear()
+        assert turn(world, one) == [] and begun == [one]
+        radar.build_brief(world.config, one, shm_root=world.base / "none")
+        found = world.map()
+        assert not found["unread"] and found["next"] == "1159"
+        assert "yours 1158" in turn(world, one)[0]
 
 
-def test_what_was_written_here_since_then_is_named(
+def test_what_was_written_here_since_then_is_said(
     world: World, begun: list[Path]
 ) -> None:
     one = world.branch("one")
     world.map()
     time.sleep(0.02)
     world.write("1158_new", text("1158", "1157"), one)
-    assert turn(world, one)[-1].endswith(
-        "changed here since then, being read: 1158_new.py"
-    )
+    assert "something changed here since then" in turn(world, one)[-1]
     assert begun == [one]
 
 
-def run_reader(world: World, at: Path) -> subprocess.Popen[bytes]:
+def run_reader(world: World, at: Path, limit: int = 60) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
         [
             *(sys.executable, "-c"),
-            "from harness_core.migration_map import reader; reader()",
+            f"from harness_core import migration_map as m; m.READER_S = {limit}; m.reader()",
             *("lib", str(at)),
         ],
         env=os.environ | {"HOME": str(world.base / "home")},
@@ -940,6 +1393,49 @@ def test_the_reader_reads_and_one_that_was_ended_leaves_no_harm(world: World) ->
         assert second.communicate(timeout=30)[1] == b"" and second.returncode == 0
 
 
+def test_the_time_limit_ends_the_reader_whatever_it_is_doing(world: World) -> None:
+    """A file that never answers. Who takes the end of time for one that cannot be read would go on, without a limit."""
+    one = world.branch("one")
+    before = world.map()
+    os.mkfifo(one / FOLDER / "1158_never.py")
+    began = time.monotonic()
+    ended = run_reader(world, one, limit=1)
+    said = ended.communicate(timeout=20)[1].decode()
+    assert ended.returncode and "Late" in said and time.monotonic() - began < 10
+    file = migration_view.store(world.config.state, world.repo / ".git")
+    with migration_view.opened(file) as db:
+        assert db is not None
+        assert migration_view.kept(db, "look")["look"]["maps"][0]["at"] == before["at"]
+
+
+def test_a_warning_counts_as_told_only_when_it_was_shown(
+    world: World, begun: list[Path]
+) -> None:
+    """Three lines for a turn, and three folders that each need two."""
+    folders = [f"{name}/migrations/versions" for name in "abc"]
+
+    def add(at: Path, name: str, sql: str, parent: str | None) -> None:
+        for folder in folders:
+            (at / folder).mkdir(parents=True, exist_ok=True)
+            (at / folder / f"{name}.py").write_text(text(name[:4], parent, sql))
+        world.commit(at)
+
+    add(world.repo, "0001_first", "CREATE TABLE a (id int)", None)
+    world.publish("qa")
+    one, two = world.branch("one"), world.branch("two")
+    add(one, "0002_one", "CREATE TABLE b (id int)", "0001")
+    add(two, "0002_two", "CREATE TABLE c (id int)", "0001")
+    world.map_all()
+    heard = [turn(world, one) for _ in range(3)]
+    assert all(len(lines) <= 3 for lines in heard)
+    assert "2 more folders" in heard[0][-1] and "1 more folders" in heard[1][-1]
+    # Each one is heard in full once, and with the folder that it is about.
+    whole = "\n".join(line for lines in heard for line in lines)
+    for folder in folders:
+        assert f"Migrations in {folder}: " in whole
+    assert whole.count("RED: 0002 is 2 different migrations") == 3
+
+
 def test_the_history_is_rewritten_while_it_is_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -964,7 +1460,10 @@ def test_the_history_is_rewritten_while_it_is_read(
 
 
 def test_nothing_that_goes_wrong_ends_a_turn(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    world: World,
+    begun: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     world.map()
     state = world.config.state
@@ -982,12 +1481,7 @@ def test_nothing_that_goes_wrong_ends_a_turn(
     began = time.monotonic()
     assert migration_view.at_event(ask, payload, state) == ""
     assert time.monotonic() - began < 2
-    monkeypatch.undo()
-    file = migration_view.store(state, world.repo / ".git")
-    file.write_bytes(b"this is no database" * 100)
-    assert migration_view.at_event(ask, payload, state) == ""
-    err = capsys.readouterr().err
-    assert "TimeoutError" in err and "DatabaseError" in err
+    assert "Migrations not shown (Late)" in capsys.readouterr().err
 
 
 def test_brief_and_radar_show_it_too(world: World) -> None:
@@ -1022,6 +1516,8 @@ def shaped(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, An
             )
             + "".join(
                 f"M 100644 inline {FOLDER}/{name}\ndata {len(body.encode())}\n{body}\n"
+                if body
+                else f"D {FOLDER}/{name}\n"
                 for name, body in files_.items()
             )
         )
@@ -1034,22 +1530,28 @@ def shaped(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, An
         return {f"{number}_change_{name}.py": body}
 
     tip, parent, at = 0, None, dict[str, int]()
+    was = {(s[0], s[2]): s for s in shape["open"]}
     for number, name, content in shape["line"]:
         new = file(number, parent, name, content)
+        if before := shape["became"].get(number):
+            # It came with a placeholder. One commit gave it its number, and changed it a little.
+            old = file(*was[before, name][:4])
+            tip = commit("refs/heads/line", old, tip)
+            new |= dict.fromkeys(old, "")
         tip = at[number] = commit("refs/heads/line", new, *([tip] if tip else []))
         parent = number
     live = at[shape["line"][shape["live"] - 1][0]]
-    published = {(name, content) for _, name, content in shape["line"]}
-    states = [s for s in shape["open"] if (s[2], s[3]) not in published]
+    # Some branches only have what the line has had.
+    states_ = [s for s in shape["open"] if [s[0], *s[2:4]] not in shape["line"]]
     # The state on the most branches is the newest one.
     for number, parent, name, content, _ in sorted(
-        states, key=lambda s: (s[0], len(s[4]))
+        states_, key=lambda s: (s[0], len(s[4]))
     ):
         base = marks.get((number, 0, None), at.get(parent, live))
         new = commit("refs/heads/line", file(number, parent, name, content), base)
         marks[number, content, parent] = marks[number, 0, None] = new
     for branch in range(shape["branches"]):
-        mine = [s for s in states if branch in s[4]]
+        mine = [s for s in states_ if branch in s[4]]
         base = live if mine and "1163" not in {s[1] for s in mine} else tip
         files_ = {k: v for s in mine for k, v in file(*s[:4]).items()}
         brought = dict.fromkeys(marks[s[0], s[3], s[1]] for s in mine)
@@ -1088,12 +1590,14 @@ def test_the_shape_of_a_large_project(
         len({p for w in found["warnings"] if w["kind"] == "out" for p in w["places"]})
         == 17
     )
-    assert kinds["changed"] == {"1131"} and "clash" not in kinds and "own" not in kinds
+    # Seven do the same there. Three came with a placeholder and were changed a little when they got their number.
+    assert {*shape["became"].values()} == {"9232", "9310", "9424"} <= kinds["out"]
+    assert kinds["clash"] == {"1131"} and "numbers" not in kinds
     older = "1106 9302 9311 9336 9405 9419 9426 9437 9439 9497 9502 9674 9682 9776"
     assert kinds["older"] == set(older.split())
-    # A placeholder beside the number it was given is no mistake.
-    numbers = [w for w in found["warnings"] if w["kind"] == "numbers"]
-    assert len(numbers) == 6 and not any(w["red"] for w in numbers)
+    # Six are open under a number and under a placeholder. Nothing here proves that they are the same.
+    alike = [w for w in found["warnings"] if w["kind"] == "alike"]
+    assert len(alike) == 6 and not any(w["red"] for w in alike)
     assert {
         (w["parent"], w["to"]) for w in found["warnings"] if w["kind"] == "parent"
     } >= {
@@ -1110,12 +1614,12 @@ def test_a_line_with_a_longer_name_is_a_shared_checkout(world: World) -> None:
     policy.write_text(POLICY.replace("origin/qa", "origin/release/qa"))
     shared = world.branch("release/qa")
     file = world.add(shared, "1158_of_another", "CREATE TABLE a (id int)")
-    assert file and world.four("release/qa", ["me"])["mine"] == ["1158"]
+    assert file and world.four("release/qa", ["me"])["mine"] == "1158"
     part = migration_view.part(world.map(), "release/qa")
     for row in part["migrations"]:
         row["threads"] = ["another"]
     mine = migration_view.four(part, ["me"])
-    assert (mine["mine"], mine["others"]) == ([], ["1158"])
+    assert (mine["mine"], mine["others"]) == ("", "1158")
 
 
 def test_the_command_shows_it_as_text_and_as_json(
@@ -1130,6 +1634,12 @@ def test_the_command_shows_it_as_text_and_as_json(
     out = capsys.readouterr().out
     assert "live 1156, QA 1157 (origin/main, origin/qa) · next free 1159" in out
     assert "You (one): before yours 1157 (QA) · yours 1158 · next free 1159" in out
+    # From elsewhere, and wherever the folder is named.
+    monkeypatch.chdir(world.base)
+    for asked in (["status", "--workspace", str(one)], ["--workspace", str(one)]):
+        assert harness_cli.main(["migration", *asked]) == 0
+        assert "You (one): before yours 1157 (QA)" in capsys.readouterr().out
+    monkeypatch.chdir(one)
     assert harness_cli.main(["migration", "status", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["migrations"] == [] and data["maps"][0]["next"] == "1159"

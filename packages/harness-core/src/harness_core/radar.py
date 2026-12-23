@@ -1651,9 +1651,10 @@ def snapshot(
         "collisions": collisions,
         "locks": active_locks,
         "migrations": active_migrations,
-        "migration_lines": migration_view.brief(
-            config.state, ws, owner_ids(self_thread or "")
-        ),
+        # At the start of a session the text of the first turn brings them.
+        "migration_lines": []
+        if advisory
+        else migration_view.brief(config.state, ws, owner_ids(self_thread or "")),
         "alembic_warnings": alembic_warnings,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1958,8 +1959,7 @@ def build_brief(
         )
         lines.append(f"Active locks: {lk_str}.")
     if (seen := data.get("migration_lines")) is not None:
-        # At the start of a session the text of the first turn brings them.
-        lines.extend(() if advisory else seen)
+        lines.extend(seen)
     elif active_migs:
         mg_str = ", ".join(
             f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"

@@ -780,12 +780,6 @@ def run_migration(argv: Sequence[str]) -> int:
         action="store_true",
         help="Show every migration of every branch and worktree, not only what concerns you.",
     )
-    status.add_argument(
-        "--fresh",
-        action="store_true",
-        help="Forget what was kept, also the highest number seen so far, and read everything again.",
-    )
-
     nxt = sub.add_parser(
         "next",
         parents=[sub_common],
@@ -834,7 +828,8 @@ def run_migration(argv: Sequence[str]) -> int:
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
-    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    named = getattr(opts, "sub_workspace", None) or opts.workspace
+    ws = _resolve_ws(named, config)
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     repo_rel = getattr(opts, "sub_repo", "") or opts.repo
     actor = radar.current_actor()
@@ -892,9 +887,7 @@ def run_migration(argv: Sequence[str]) -> int:
         return 0 if res["ok"] else 3
 
     items = locks.list_migrations(config, ws, repo_rel=repo_rel)
-    maps = migration_map.of_workspace(
-        config, ws, only=repo_rel, fresh=getattr(opts, "fresh", False)
-    )
+    maps = migration_map.of_workspace(config, ws, only=repo_rel)
     if as_json:
         print(
             json.dumps(
@@ -902,7 +895,7 @@ def run_migration(argv: Sequence[str]) -> int:
             )
         )
         return 0
-    here = Path.cwd() if opts.workspace is None else ws
+    here = Path(named or Path.cwd())
     for m in maps:
         place = migration_view.place_of(m, str(here.resolve()))
         whole = getattr(opts, "all", False)

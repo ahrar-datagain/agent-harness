@@ -772,15 +772,16 @@ def alembic_header(tree: ast.Module) -> tuple[str | None, tuple[str, ...], str]:
             continue
         several = isinstance(value, (ast.Tuple, ast.List))
         parts = value.elts if several else [value]
-        plain = [p.value for p in parts if isinstance(p, ast.Constant)]
-        texts = [text.strip() for text in plain if isinstance(text, str)]
+        values = [p.value for p in parts if isinstance(p, ast.Constant)]
+        plain = [text for text in values if isinstance(text, str | None)]
+        texts = [text.strip() for text in plain if text]
         unread[name] = ""
         if name == "revision":
             rev = texts[0] if texts and not several else rev
-            unread[name] = "" if texts else "its number is computed"
+            unread[name] = "" if texts else "its number is computed or no text"
             continue
         if len(plain) < len(parts):
-            unread[name] = "its parent is computed"
+            unread[name] = "its parent is computed or no text"
         if texts or several:
             downs = tuple(filter(None, texts))
     return rev, downs, unread["revision"] or unread["down_revision"]

@@ -13,12 +13,12 @@ import re
 import sqlite3
 import subprocess
 import time
-from collections.abc import Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import files, parity, paths, radar, sensors
+from harness_core import files, inbox, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
 from harness_core.leak.repository import offline
@@ -54,11 +54,18 @@ CREATE TABLE IF NOT EXISTS migration_slots(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS migration_slots_status ON migration_slots(repo, status, created_at);
 CREATE INDEX IF NOT EXISTS migration_slots_owner ON migration_slots(owner_thread, status);
+CREATE TABLE IF NOT EXISTS numbers(
+  folder TEXT NOT NULL, number TEXT NOT NULL, PRIMARY KEY(folder, number)
+) STRICT, WITHOUT ROWID;
 """
 
 
 def db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
-    return config.state / "locks" / (radar.workspace_id(workspace) + ".sqlite3")
+    return _db_at(config, radar.canonical_workspace(workspace))
+
+
+def _db_at(config: paths.HarnessPaths, root: Path) -> Path:
+    return config.state / "locks" / (inbox.identity(root) + ".sqlite3")
 
 
 @contextmanager
@@ -82,6 +89,11 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             except OSError:
                 pass
             conn.execute("BEGIN IMMEDIATE")
+            columns = conn.execute("PRAGMA table_info(migration_slots)").fetchall()
+            if "folder" not in [column["name"] for column in columns]:
+                conn.execute(
+                    "ALTER TABLE migration_slots ADD COLUMN folder TEXT NOT NULL DEFAULT ''"
+                )
         yield conn
         if write:
             conn.execute("COMMIT")
@@ -383,6 +395,28 @@ def resolve_default_base_ref(repo: Path, explicit: str = "") -> str:
     return "HEAD"
 
 
+def remember_numbers(
+    config: paths.HarnessPaths, repo: Path, folder: str, numbers: Collection[str]
+) -> set[str]:
+    """Add to the list of every number that was ever seen in a folder of migrations, and give back all of it.
+
+    It lies beside the reservations of the repository and only grows. No number on it is given out again."""
+    from harness_core import migration_view
+
+    with suppress(OSError, sqlite3.Error):
+        # Mostly there is nothing new, and a session that may not write reads it as well.
+        known = {*migration_view.numbers(db_path(config, repo)).get(folder, ())}
+        if known >= {*numbers}:
+            return known
+    with open_db(config, repo, write=True) as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO numbers(folder, number) VALUES(?, ?)",
+            [(folder, number) for number in numbers],
+        )
+        ask = "SELECT number FROM numbers WHERE folder = ?"
+        return {row["number"] for row in conn.execute(ask, (folder,))}
+
+
 def allocate_migration(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -395,64 +429,84 @@ def allocate_migration(
     chain_reserved: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Atomically reserve the next free number, the one that `migration status` names, and its parent.
+    """Reserve the next free number, the one that `migration status` names, and its parent. Where one of them is not
+    certain, reserve nothing and say why.
 
     What lies on branches and in worktrees is read before the transaction. Who asks at the same moment is told apart in
-    it, by the reservations."""
+    it, by the list of all numbers."""
     from harness_core import migration_map, migration_view
 
-    repo, repo_key, _ = _resolve_migration_repo(workspace, repo_rel, versions_dir)
-    versions_dir = Path(versions_dir).as_posix()
+    repo, repo_key, vdir = _resolve_migration_repo(workspace, repo_rel, versions_dir)
+    folder = Path(versions_dir).as_posix()
     # It decides by the settings, so where nobody knows which ones hold it is refused.
-    settings = migration_map.settings_of(workspace)
+    migration_map.settings_of(workspace)
     main = radar.canonical_workspace(repo)
-    maps = migration_map.read(
-        config, radar.canonical_workspace(workspace), main, also=versions_dir
-    )
-    found = next(m for m in maps if m["folder"] == versions_dir)
-    about = {"repo": repo_key, "versions_dir": versions_dir}
-    if not found["next"].isdecimal():
-        return {"ok": False, **about, "reason": "no_number", "next": found["next"]}
-    line = found["lines"][-1]
-    resolved_base = base_ref or line["ref"]
-    ref_heads = tuple(line["heads"])
+    ws = radar.canonical_workspace(workspace)
+    maps = migration_map.read(config, ws, main, also=folder)
+    found = next(m for m in maps if m["folder"] == folder)
+    about = {"repo": repo_key, "versions_dir": folder}
+    # One's own files, also a published one that is changed: there the name does not say it all.
+    here = {*sensors.parse_alembic_dir(vdir).revisions}
     if base_ref:
-        _, ref_heads = git_alembic_graph_at_ref(repo, versions_dir, base_ref)
-    own = migration_view.last_of(found, migration_view.place_of(found, str(repo)))
+        graph, ref_heads = git_alembic_graph_at_ref(repo, folder, base_ref)
+        here |= {*graph}
+        heads = [*ref_heads]
+    else:
+        ref_heads = [head for line in found["lines"][-1:] for head in line["heads"]]
+        heads = migration_view.own_ends(
+            found, migration_view.place_of(found, str(repo))
+        )
+    resolved_base = base_ref or "".join(line["ref"] for line in found["lines"][-1:])
 
     ts = int(time.time()) if now is None else now
     checkout = radar.checkout_label(workspace)
     clean_slug = _SLUG_RE.sub("_", slug.strip().lower()).strip("_")[:60]
 
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        active = conn.execute(
-            "SELECT * FROM migration_slots WHERE repo = ? AND status = 'reserved' ORDER BY created_at ASC",
-            (repo_key,),
-        ).fetchall()
-        # Include ALL historical slots for `repo_key` (including released/landed whose files may be absent)
-        # so the allocated revision never collides with PRIMARY KEY(repo, revision).
-        all_repo_slots = conn.execute(
-            "SELECT revision FROM migration_slots WHERE repo = ?",
-            (repo_key,),
-        ).fetchall()
-        taken = [str(row["revision"]) for row in all_repo_slots]
-        next_rev = migration_map.free(settings, found, taken)
-        if chain_reserved and active:
-            parent_rev = str(active[-1]["revision"])
-        elif own and not base_ref:
-            # One's own branch already has some, and the new one follows them.
-            parent_rev = own
-        else:
-            parent_rev = ref_heads[-1] if ref_heads else ""
+    def refuse(why: str) -> dict[str, Any]:
+        return {"ok": False, **about, "reason": "no_number", "next": why}
 
+    if found["unsure"]:
+        return refuse(found["next"])
+    with open_db(config, main, write=True) as conn:
+        assert conn is not None
+        # Those of before do not say their folder. The map has found out which are for this one.
+        known = {slot["revision"] for slot in found["reserved"] if not slot["folder"]}
+        active = [
+            slot
+            for slot in list_migrations(config, workspace, repo_rel=repo_key)
+            if slot["folder"] == folder or slot["revision"] in known
+        ]
+        if chain_reserved and active:
+            heads = [active[-1]["revision"]]
+        if len(heads) > 1:
+            both = " and ".join(heads)
+            return refuse(
+                f"not clear what to follow, {both} are both ends. Let one follow the other, or name a commit with --base"
+            )
+        parent_rev = "".join(heads)
+        ask = "SELECT number FROM numbers WHERE folder = ?"
+        taken = {row["number"] for row in conn.execute(ask, (folder,))}
+        taken |= {number for rev in here if (number := migration_map.digits(rev))}
+        next_rev = migration_view.free(found, taken)
+        # Here a number can be reserved only once, whatever the folder.
+        ask = "SELECT revision FROM migration_slots WHERE repo = ?"
+        held = {row["revision"] for row in conn.execute(ask, (main.name,))}
+        while next_rev in held:
+            taken.add(next_rev)
+            next_rev = migration_view.free(found, taken)
+        if not next_rev.isdecimal():
+            return refuse(next_rev)
+        conn.executemany(
+            "INSERT OR IGNORE INTO numbers(folder, number) VALUES(?, ?)",
+            [(folder, number) for number in {*taken, next_rev}],
+        )
         conn.execute(
             """INSERT INTO migration_slots(
                  repo, revision, parent_revision, owner_thread, provider, checkout,
-                 slug, base_ref, status, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)""",
+                 slug, base_ref, status, created_at, updated_at, folder
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?)""",
             (
-                repo_key,
+                main.name,
                 next_rev,
                 parent_rev,
                 actor.thread_id,
@@ -462,22 +516,10 @@ def allocate_migration(
                 resolved_base,
                 ts,
                 ts,
+                folder,
             ),
         )
-        other_active = [
-            {
-                "revision": str(r["revision"]),
-                "parent_revision": str(r["parent_revision"]),
-                "owner_thread": str(r["owner_thread"]),
-                "slug": str(r["slug"]),
-            }
-            for r in active
-        ]
-
-    after = migration_map.free(settings, found, [*taken, next_rev])
-    migration_view.moved_on(
-        migration_view.store(config.state, parity.store(main)), versions_dir, after
-    )
+    shown = ("revision", "parent_revision", "owner_thread", "slug")
     filename = (
         f"{next_rev}_{clean_slug}.py" if clean_slug else f"{next_rev}_migration.py"
     )
@@ -485,14 +527,34 @@ def allocate_migration(
         "ok": True,
         **about,
         "base_ref": resolved_base,
-        "base_heads": list(ref_heads),
+        "base_heads": [*ref_heads],
         "revision": next_rev,
         "down_revision": parent_rev,
         "filename": filename,
         "owner_thread": actor.thread_id,
         "checkout": checkout,
-        "other_active_reservations": other_active,
+        "other_active_reservations": [{k: r[k] for k in shown} for r in active],
     }
+
+
+def _slot_stores(
+    config: paths.HarnessPaths, workspace: Path, repos: Collection[str] = ()
+) -> list[tuple[Path, list[str], str]]:
+    """Where the reservations of a workspace are: under each of its repositories, where a new one goes, and where they
+    went before: under the workspace itself and under the folders above a repository.
+
+    With each comes what its repository is called in there, all of them if that is empty, and what it is called here."""
+    ws = radar.canonical_workspace(workspace)
+    found: list[tuple[Path, list[str], str]] = [(ws, [*repos], "")]
+    for repo in radar.discover_repos(ws):
+        main, here = radar.canonical_workspace(repo), radar.repo_key(repo, ws)
+        if not repos or here in repos:
+            found += [
+                (root, [radar.repo_key(main, root)], here)
+                for root in (main, *main.parents)
+                if root != ws and _db_at(config, root).is_file()
+            ]
+    return found
 
 
 def list_migrations(
@@ -504,41 +566,22 @@ def list_migrations(
     strict: bool = False,
 ) -> list[dict[str, Any]]:
     """List reserved (or all) migration slots for the canonical workspace."""
-    with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return []
+    found: list[dict[str, Any]] = []
+    query = """SELECT * FROM migration_slots WHERE (?1 OR status = 'reserved')
+               AND (?2 = '[]' OR repo IN (SELECT value FROM json_each(?2)))"""
+    names = [repo_rel] if repo_rel else []
+    for root, there, here in _slot_stores(config, workspace, names):
         try:
-            clauses: list[str] = []
-            params: list[Any] = []
-            if not include_closed:
-                clauses.append("status = 'reserved'")
-            if repo_rel:
-                clauses.append("repo = ?")
-                params.append(repo_rel)
-            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-            rows = conn.execute(
-                f"SELECT * FROM migration_slots {where} ORDER BY created_at ASC",
-                params,
-            ).fetchall()
+            with open_db(config, root) as conn:
+                asked = (include_closed, json.dumps(there))
+                # harness: allow-loop-io the few stores of one workspace, whatever is in them
+                rows = conn.execute(query, asked) if conn else ()
+                found += [{**row, "repo": here or row["repo"]} for row in rows]
         except sqlite3.Error:
             if strict:
                 raise
-            return []
-    return [
-        {
-            "repo": str(r["repo"]),
-            "revision": str(r["revision"]),
-            "parent_revision": str(r["parent_revision"]),
-            "owner_thread": str(r["owner_thread"]),
-            "provider": str(r["provider"]),
-            "checkout": str(r["checkout"]),
-            "slug": str(r["slug"]),
-            "base_ref": str(r["base_ref"]),
-            "status": str(r["status"]),
-            "created_at": int(r["created_at"]),
-        }
-        for r in rows
-    ]
+    found.sort(key=lambda row: (row["created_at"], row["revision"]))
+    return [{"folder": "", **row} for row in found]
 
 
 def close_migration_slot(
@@ -576,35 +619,45 @@ def close_migration_slots(
     force: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Check all owners in the same transaction that closes the reservation set."""
+    """Close reservations, or none of them if one belongs to somebody else."""
     if status not in ("released", "landed"):
         raise HarnessError("invalid_migration_status", detail={"status": status})
-    if not revisions or not db_path(config, workspace).is_file():
+    if not revisions:
         return {"ok": True, "updated": 0}
+    owners = {
+        slot["owner_thread"]
+        for slot in list_migrations(config, workspace, repo_rel=repo_rel, strict=True)
+        if slot["revision"] in revisions
+    }
+    if not force and (foreign := owners - radar.actor_ids(actor)):
+        return {"ok": False, "updated": 0, "owner_thread": min(foreign)}
+    names = [repo_rel] if repo_rel else []
+    updated = _close(config, workspace, names, status, "revision", revisions, now)
+    return {"ok": True, "updated": updated, **({"status": status} if updated else {})}
+
+
+def _close(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    repos: Collection[str],
+    status: str,
+    column: str,
+    values: Collection[str],
+    now: int | None,
+) -> int:
+    """Close the reservations with one of these values in a column, by one statement for each store."""
+    query = f"""UPDATE migration_slots SET status = ?1, updated_at = ?2 WHERE status = 'reserved'
+                AND {column} IN (SELECT value FROM json_each(?3))
+                AND (?4 = '[]' OR repo IN (SELECT value FROM json_each(?4)))"""
     ts = int(time.time()) if now is None else now
-    where = "revision IN (SELECT value FROM json_each(?)) AND status = 'reserved'"
-    params = [json.dumps(sorted(set(revisions)))]
-    if repo_rel:
-        where += " AND repo = ?"
-        params.append(repo_rel)
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        if not force:
-            foreign = conn.execute(
-                f"SELECT owner_thread FROM migration_slots WHERE {where} AND owner_thread NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
-                (*params, json.dumps(sorted(radar.actor_ids(actor)))),
-            ).fetchone()
-            if foreign:
-                return {"ok": False, "updated": 0, "owner_thread": str(foreign[0])}
-        cur = conn.execute(
-            f"UPDATE migration_slots SET status = ?, updated_at = ? WHERE {where}",
-            (status, ts, *params),
-        )
-        return {
-            "ok": True,
-            "updated": cur.rowcount,
-            **({"status": status} if cur.rowcount else {}),
-        }
+    closed = 0
+    for root, there, _ in _slot_stores(config, workspace, repos):
+        if db_path(config, root).is_file():
+            asked = (status, ts, json.dumps(sorted({*values})), json.dumps(there))
+            with open_db(config, root, write=True) as conn:
+                # harness: allow-loop-io the few stores of one workspace, whatever is in them
+                closed += conn.execute(query, asked).rowcount
+    return closed
 
 
 def release_thread_resources_batch(
@@ -620,17 +673,16 @@ def release_thread_resources_batch(
 ) -> dict[str, int]:
     """Set-based O(1) release of resource locks and reserved migration slots owned by `thread_id`.
 
-    Executes at most 2 SQL DML statements inside a single transaction regardless of whether
-    the thread owns 1 or 1,000 locks/migrations. When `repo` or `repos` is provided, migration
+    Executes one statement for the locks and one for each store of reservations, regardless of
+    whether the thread owns 1 or 1,000 of them. When `repo` or `repos` is provided, migration
     slot updates are scoped strictly to those repository key(s).
     """
     if migration_status not in ("released", "landed"):
         raise HarnessError(
             "invalid_migration_status", detail={"status": migration_status}
         )
-    if not thread_id.strip() or not db_path(config, workspace).is_file():
+    if not thread_id.strip():
         return {"locks": 0, "migrations": 0}
-    ts = int(time.time()) if now is None else now
     target_repos = sorted(
         {
             part.strip()
@@ -639,22 +691,17 @@ def release_thread_resources_batch(
             if part.strip()
         }
     )
-    owners = json.dumps(sorted(radar.owner_ids(thread_id)))
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        lock_cur = conn.execute(
-            "DELETE FROM resource_locks WHERE owner_thread IN (SELECT value FROM json_each(?))",
-            (owners,),
+    owners = sorted(radar.owner_ids(thread_id))
+    freed = closed = 0
+    if db_path(config, workspace).is_file():
+        with open_db(config, workspace, write=True) as conn:
+            freed = conn.execute(
+                "DELETE FROM resource_locks WHERE owner_thread IN (SELECT value FROM json_each(?))",
+                (json.dumps(owners),),
+            ).rowcount
+    if release_migrations:
+        whose = "owner_thread"
+        closed = _close(
+            config, workspace, target_repos, migration_status, whose, owners, now
         )
-        migs_updated = 0
-        if release_migrations:
-            query = (
-                "UPDATE migration_slots SET status = ?, updated_at = ? "
-                "WHERE owner_thread IN (SELECT value FROM json_each(?)) AND status = 'reserved'"
-            )
-            params: list[str | int] = [migration_status, ts, owners]
-            if target_repos:
-                query += " AND repo IN (SELECT value FROM json_each(?))"
-                params.append(json.dumps(target_repos))
-            migs_updated = conn.execute(query, params).rowcount
-        return {"locks": lock_cur.rowcount, "migrations": migs_updated}
+    return {"locks": freed, "migrations": closed}
