@@ -7838,6 +7838,7 @@ def evaluate_completion_decision(
                                 tree_commits=to_show,
                                 require_deployed=must,
                                 policy_base_url=policy.base_url,
+                                policy_version_url=policy.version_url,
                                 frontend_repo=policy.frontend_repo,
                                 backend_repo=policy.backend_repo,
                                 addresses=policy.addresses,

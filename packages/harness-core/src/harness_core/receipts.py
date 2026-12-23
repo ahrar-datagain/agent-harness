@@ -358,6 +358,11 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 conn.execute(
                     "ALTER TABLE walkthrough_receipts ADD COLUMN evaluator_identity_source TEXT NOT NULL DEFAULT ''"
                 )
+            if "version_url" not in wt_cols:
+                # Empty in a row that an older build made: it did not say where it read.
+                conn.execute(
+                    "ALTER TABLE walkthrough_receipts ADD COLUMN version_url TEXT"
+                )
             vis_cols = {
                 str(r["name"])
                 for r in conn.execute("PRAGMA table_info(visual_receipts)").fetchall()
@@ -5517,6 +5522,7 @@ def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "policy_hash": str(row["policy_hash"]),
         "environment": str(row["environment"]),
         "base_url": str(row["base_url"]),
+        "version_url": row["version_url"] if "version_url" in row.keys() else None,
         "deployed_frontend_sha": str(row["deployed_frontend_sha"]),
         "deployed_backend_sha": str(row["deployed_backend_sha"]),
         "deployment_id": str(row["deployment_id"]),
@@ -5558,6 +5564,7 @@ def compute_walkthrough_manifest_sha(
     contract_gen: int,
     environment: str,
     base_url: str,
+    version_url: str | None,
     deployed_frontend_sha: str,
     deployed_backend_sha: str,
     deployment_id: str,
@@ -5567,7 +5574,11 @@ def compute_walkthrough_manifest_sha(
     observations: Sequence[Mapping[str, Any]],
     assertions: Sequence[Mapping[str, Any]],
 ) -> str:
-    """Canonical SHA-256 over deployment identity, steps, artifact digests, typed observations, and assertions."""
+    """Canonical SHA-256 over deployment identity, steps, artifact digests, typed observations, and assertions.
+
+    An address the revision was read from is a part of it where there was one. Without
+    one the digest is what an older build works out for the same walkthrough.
+    """
     payload = {
         "repo": repo,
         "tree_sha": tree_sha,
@@ -5575,6 +5586,7 @@ def compute_walkthrough_manifest_sha(
         "contract_gen": int(contract_gen),
         "environment": environment,
         "base_url": base_url,
+        **({"version_url": version_url} if version_url else {}),
         "deployed_frontend_sha": deployed_frontend_sha,
         "deployed_backend_sha": deployed_backend_sha,
         "deployment_id": deployment_id,
@@ -5638,6 +5650,7 @@ def verify_walkthrough_artifacts_on_disk(
         contract_gen=int(receipt.get("contract_gen", 0)),
         environment=str(receipt.get("environment", "")),
         base_url=str(receipt.get("base_url", "")),
+        version_url=receipt.get("version_url"),
         deployed_frontend_sha=str(receipt.get("deployed_frontend_sha", "")),
         deployed_backend_sha=str(receipt.get("deployed_backend_sha", "")),
         deployment_id=str(receipt.get("deployment_id", "")),
@@ -5802,6 +5815,7 @@ def save_walkthrough_receipt(
     work_id: str = "",
     contract_gen: int = 0,
     environment: str = "local",
+    version_url: str = "",
     deployed_frontend_sha: str = "",
     deployed_backend_sha: str = "",
     deployment_id: str = "",
@@ -5811,7 +5825,10 @@ def save_walkthrough_receipt(
     walkthrough_id: str = "",
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Strictly INSERT a new `started` walkthrough attempt with an immutable monotonic `attempt_seq`."""
+    """Strictly INSERT a new `started` walkthrough attempt with an immutable monotonic `attempt_seq`.
+
+    `version_url` is the address asked for the revision, beside the pages themselves.
+    """
     ts = int(time.time()) if now is None else now
     norm_routes = sorted({_normalize_visual_route(r) for r in routes if r.strip()})
     wid = walkthrough_id.strip()
@@ -5847,7 +5864,7 @@ def save_walkthrough_receipt(
             """INSERT INTO walkthrough_receipts(author_model, author_ids_json,
                  walkthrough_id, attempt_seq, work_id, contract_gen,
                  repo, tree_sha, targets_hash, policy_hash,
-                 environment, base_url, deployed_frontend_sha,
+                 environment, base_url, version_url, deployed_frontend_sha,
                  deployed_backend_sha, deployment_id, effective_role,
                  certified_eligible, routes_json, steps_json,
                  observations_json, assertions_json, manifest_sha,
@@ -5855,7 +5872,7 @@ def save_walkthrough_receipt(
                  reviewer_provider, reviewer_model, reviewer_thread,
                  reviewer_run_id, dispatch_id, cross_provider,
                  review_summary, thread_id, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '',
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '',
                         'started', 0, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
             (
                 model,
@@ -5870,6 +5887,7 @@ def save_walkthrough_receipt(
                 fingerprint.policy_hash,
                 environment.strip() or "local",
                 base_url.strip(),
+                version_url.strip(),
                 deployed_frontend_sha.strip(),
                 deployed_backend_sha.strip(),
                 deployment_id.strip(),
@@ -5953,6 +5971,7 @@ def finalize_walkthrough_receipt(
             contract_gen=int(existing["contract_gen"]),
             environment=str(existing["environment"]),
             base_url=str(existing["base_url"]),
+            version_url=existing["version_url"],
             deployed_frontend_sha=fe_sha,
             deployed_backend_sha=be_sha,
             deployment_id=dep_id,
@@ -6177,11 +6196,49 @@ def _deployment_base_reasons(
     return []
 
 
+def _deployment_source_reasons(
+    policy_version_url: str, record: Mapping[str, Any], addresses: str
+) -> list[str]:
+    """Why the revision of a capture cannot be tied to the address the settings name for it. Empty when it can.
+
+    Two deployments can have the application's address and differ in this one alone. So
+    it decides which of them the revision is of.
+    """
+    if not (record.get("deployed_frontend_sha") or record.get("deployed_backend_sha")):
+        # No revision was observed at all, which `deployment_matches` says.
+        return []
+
+    def place(url: str) -> tuple[object, ...]:
+        parsed = urlparse(url.strip())
+        return _normalized_http_origin(url), parsed.path or "/", parsed.query
+
+    read = cast(str | None, record.get("version_url"))
+    if read is None:
+        return [
+            "deployment_source_unrecorded: this walkthrough was recorded by an older"
+            " build, which did not say where it read the revision. Capture it again."
+        ]
+    if place(read) == place(policy_version_url):
+        return []
+    if not policy_version_url.strip():
+        return [
+            "deployment_source_unnamed: this walkthrough read the revision at an"
+            f" address the settings do not name. If that is the one to ask, set it as"
+            f" {addresses}.version_url."
+        ]
+    return [
+        f"deployment_source_mismatch: {addresses}.version_url is the address that says"
+        " which revision runs, and this walkthrough did not read it there. Capture it"
+        " again without another `--version-url`."
+    ]
+
+
 def deployment_shown(
     record: Mapping[str, Any],
     commits: Mapping[str, str],
     *,
     policy_base_url: str,
+    policy_version_url: str,
     frontend_repo: str = "",
     backend_repo: str = "",
     addresses: str = "[ui]",
@@ -6202,6 +6259,7 @@ def deployment_shown(
     )
     reasons = [
         *_deployment_base_reasons(policy_base_url, record.get("base_url"), addresses),
+        *_deployment_source_reasons(policy_version_url, record, addresses),
         *errors,
     ]
     return matches, reasons
@@ -6276,6 +6334,7 @@ def lookup_fresh_walkthrough_receipt(
     tree_commits: Mapping[str, str] | None = None,
     require_deployed: Collection[str] = (),
     policy_base_url: str = "",
+    policy_version_url: str = "",
     frontend_repo: str = "",
     backend_repo: str = "",
     addresses: str = "[ui]",
@@ -6360,6 +6419,7 @@ def lookup_fresh_walkthrough_receipt(
             rec,
             tree_commits or {},
             policy_base_url=policy_base_url,
+            policy_version_url=policy_version_url,
             frontend_repo=frontend_repo,
             backend_repo=backend_repo,
             addresses=addresses,

@@ -1069,6 +1069,61 @@ def test_a_landed_item_is_held_to_the_line_it_went_to_whatever_the_root_checks_o
     types(0, *close)
 
 
+VERSION = f"{APP}/stage/version"
+
+
+@pytest.mark.parametrize("required", [False, True], ids=["asked", "required"])
+@pytest.mark.parametrize(
+    "named, read, says",
+    [
+        (VERSION, VERSION, ""),
+        (VERSION, f"{APP}/test/version", "deployment_source_mismatch"),
+        (VERSION, "", "deployment_source_mismatch"),
+        (VERSION, None, "deployment_source_unrecorded"),
+        ("", "", ""),
+        ("", VERSION, "deployment_source_unnamed"),
+        ("", None, "deployment_source_unrecorded"),
+    ],
+    ids=["same", "other", "pages", "old", "neither", "typed", "old_neither"],
+)
+def test_a_revision_counts_only_from_the_address_the_settings_name_for_it(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    named: str,
+    read: str | None,
+    says: str,
+    required: bool,
+) -> None:
+    # Two deployments can have the application's address and differ in this one alone.
+    address = f'version_url = "{named}"\n' if named else ""
+    if required:
+        _deployed_in_stage(group, repos=address)
+    else:
+        _settings(group, f'[ui]\nbase_url = "{APP}"\n{address}')
+    wid = work.start_work(
+        cfg, group, WRITER, title="Walked", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    reported = {"version_url": read} if read else {}
+    walked = _attached(cfg, group, wid, _head(group), 1001, **reported)
+    if read is None:
+        # An older build has no place for it.
+        with receipts.open_db(cfg, group, write=True) as db:
+            db.execute("UPDATE walkthrough_receipts SET version_url = NULL")
+    _evaluated(cfg, group, walked, 1002)
+    decided = _decide(cfg, group, wid, 1003, require_walkthrough=True)
+    lines = decided["reasons"] if required else _why(decided)
+    if not says:
+        assert _state(decided) == "certified", lines
+        return
+    assert _state(decided) == ("unverified" if required else "verified")
+    (line,) = {one.removeprefix("AC-1: ") for one in lines if says in one}
+    # What is missing is said by the setting's name, and never with an address.
+    assert "://" not in line
+    table = "[land.environments.stage]" if required else "[ui]"
+    assert (f"{table}.version_url" in line) == (read is not None)
+
+
 def test_a_walkthrough_of_another_environment_shows_no_required_deployment(
     cfg: paths.HarnessPaths, group: Path
 ) -> None:
@@ -2888,6 +2943,7 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
                     "evaluator_identity_source",
                     "author_model",
                     "author_ids_json",
+                    "version_url",
                 ),
             },
             (),
@@ -7820,7 +7876,11 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
         record: dict[str, str], commits: dict[str, str], **roles: str
     ) -> list[str]:
         _, lacking = receipts.deployment_shown(
-            {"base_url": APP, **record}, commits, policy_base_url=APP, **roles
+            {"base_url": APP, "version_url": "", **record},
+            commits,
+            policy_base_url=APP,
+            policy_version_url="",
+            **roles,
         )
         trees = {member: f"tree of {member}" for member in commits}
         said = work.deployment_not_shown(

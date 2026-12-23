@@ -985,7 +985,9 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
     # The writer's host serves two vendors: what it saves names the model it ran.
     monkeypatch.setenv("HARNESS_AUTHOR_MODEL", "gemini-test-1")
     try:
-        (ws / ".harness.toml").write_text(f'[ui]\nbase_url = "{base_url}"\n')
+        (ws / ".harness.toml").write_text(
+            f'[ui]\nbase_url = "{base_url}"\nversion_url = "{base_url}/api/version"\n'
+        )
         _git(ws, "add", ".harness.toml")
         _git(ws, "commit", "-qm", "Bind walkthrough to the test app")
         state.revision = _git(ws, "rev-parse", "HEAD")

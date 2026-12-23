@@ -118,11 +118,12 @@ What the walkthrough shows of the deployment decides what the close is worth. A 
 a walkthrough is `CERTIFIED` only where that walkthrough shows the commit of every repository
 judged running at the workspace's application address. Otherwise it is `VERIFIED`, with one line
 `deployment_not_shown: <reason>` for each thing that is missing. For a walkthrough close to be
-certified a workspace needs four things:
+certified a workspace needs five things:
 
 | It needs | The line when it is missing |
 | --- | --- |
 | `[ui].base_url` set to the application's address, and the walkthrough captured there | `deployment_base_missing`, `deployment_base_mismatch` |
+| the revision read where the settings say: at `[ui].version_url`, or on the pages themselves where that is not set. A walkthrough keeps the address, because two deployments can share the application's address and differ in this one alone. A walkthrough an older build recorded does not say it and has to be captured again | `deployment_source_mismatch`, `deployment_source_unnamed`, `deployment_source_unrecorded` |
 | each service mapped to its repository: `[ui].frontend_repo`, `[ui].backend_repo` | `deployment_repo_mapping_required` |
 | the walkthrough run against a deployment of the commit being closed, one that reports the full ID of the commit it runs | `deployment_revision_missing`, `deployment_revision_mismatch`, `deployment_revision_short` |
 | a commit that names the tree: nothing uncommitted in the repository, and a walkthrough recorded for the files of one repository | `<repository> has uncommitted changes`, `<repository> has no commit`, `deployment_commit_missing` |

@@ -291,6 +291,12 @@ def test_a_walkthrough_uses_the_addresses_of_the_environment_it_names(
         APP_SHA,
         API_SHA,
     )
+    # Where the revision was read is a part of the evidence, and of its digest.
+    assert there["version_url"] == f"{api}/version"
+    moved = {**there, "version_url": f"{app}/version"}
+    for record, count in ((there, 0), (moved, 1)):
+        said = receipts.verify_walkthrough_artifacts_on_disk(record)[1]
+        assert sum("manifest digest mismatch" in line for line in said) == count
     # A name the settings do not have is a label, as it was.
     assert (label := walk("somewhere"))["base_url"] == api
-    assert label["environment"] == "somewhere"
+    assert label["environment"] == "somewhere" and label["version_url"] == ""
