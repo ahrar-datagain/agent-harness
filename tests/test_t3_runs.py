@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, selection, selection_facts, t3_runs
+from harness_core import paths, selection, selection_facts, t3_runs, telemetry
 
 DDL = """
 CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY);
@@ -1011,9 +1011,9 @@ def test_the_results_of_checks_stop_in_time_and_for_others(
     assert selection.sync(extra=15)["facts_left"] == 37
     reconcile = selection_facts.reconcile
 
-    def begun(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
+    def begun(db: sqlite3.Connection, **given: int) -> dict[str, Any]:
         """Another session begins its round right after this page."""
-        found = reconcile(db, size=size)
+        found = reconcile(db, **given)
         db.execute("UPDATE state SET pending=1")
         return found
 
@@ -1030,3 +1030,76 @@ def test_a_sync_that_stops_in_time_says_what_is_left(
     monkeypatch.setattr(selection, "elapsed", lambda: next(clock))
     assert harness_cli.main(["roster", "sync"]) == 0
     assert "2 files of receipts are still to be read." in capsys.readouterr().out
+
+
+def test_a_damaged_file_of_receipts_is_not_the_last_one(ledger: Path) -> None:
+    _receipts(3)
+    first = paths.resolve().state / f"receipts/{0:064x}.sqlite3"
+    first.write_bytes(b"damaged")
+    found = selection.sync()
+    assert found["facts_errors"] == 1
+    assert (found["facts_more"], found["facts_left"]) == (True, 2)
+
+
+def _hand_in(unit: str, thread: str) -> None:
+    """What a session writes 20 seconds after the run of the fixture was asked for."""
+    meta = (
+        f'{{"unit":"{unit}","outcome":"accepted","reasons":[],"first":true,"own":true}}'
+    )
+    with closing(sqlite3.connect(telemetry.db_path(paths.resolve()))) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS events(
+          id INTEGER PRIMARY KEY,ts INTEGER,thread_id TEXT,kind TEXT,ok INTEGER,meta TEXT)""")
+        db.execute(
+            "INSERT INTO events(ts,thread_id,kind,ok,meta) VALUES(?,?,'work_attempt',1,?)",
+            (int(NOW.timestamp()) + 9, thread, meta),
+        )
+        db.commit()
+
+
+@pytest.mark.parametrize("step", ["runs", "results"])
+def test_a_hand_in_during_a_sync_waits_for_its_run(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Its run is read by the next sync only, and nobody reads an event a second time."""
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
+    _receipts(3)
+    _hand_in("one", "t")
+    calls: list[str] = []
+
+    def meanwhile() -> None:
+        """Another thread begins, works and hands in."""
+        with closing(sqlite3.connect(ledger)) as db:
+            db.execute("""INSERT INTO orchestration_v2_projection_runs
+              SELECT 'new','u',1,'completed',requested_at,completed_at,payload_json
+              FROM orchestration_v2_projection_runs WHERE run_id='r'""")
+            db.commit()
+        _hand_in("two", "u")
+
+    def submits() -> list[tuple[str, str]]:
+        with selection.store() as db:
+            found = db.execute(
+                "SELECT run_id,link FROM run_facts WHERE signal='submit' ORDER BY link"
+            )
+            return [(run, unit) for run, unit in found]
+
+    read, reconcile = t3_runs.read_page, selection_facts.reconcile
+
+    def runs(**given: Any) -> Any:
+        page = read(**given)
+        calls.append("runs")
+        if step == "runs" and calls.count("runs") == 1:
+            meanwhile()
+        return page
+
+    def results(db: sqlite3.Connection, **given: int) -> dict[str, Any]:
+        calls.append("results")
+        if step == "results" and calls.count("results") == 2:
+            meanwhile()
+        return reconcile(db, **given)
+
+    monkeypatch.setattr(t3_runs, "read_page", runs)
+    monkeypatch.setattr(selection_facts, "reconcile", results)
+    assert not selection.sync(extra=60)["facts_more"]
+    assert submits() == [("r", "one")] and calls.count("results") == 3
+    selection.sync(extra=60)
+    assert submits() == [("r", "one"), ("new", "two")]

@@ -523,15 +523,15 @@ def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:
     They need no other round over the runs, which costs far more than they do."""
     if size <= 0:
         raise HarnessError("selection_page_size")
-    now = now_seconds()
+    now, until = now_seconds(), selection_facts.newest_event()
     try:
-        result = _sync(size, now)
+        result = _sync(size, now, until)
     except HarnessError as exc:
         _record_failure(exc.code, now)
         raise
     start = elapsed()
     while result.get("facts_more") and elapsed() - start < extra:
-        page = _more_facts(size)
+        page = _more_facts(size, until)
         if not page:
             break
         page["facts_read"] += result["facts_read"]
@@ -541,13 +541,15 @@ def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:
     return result
 
 
-def _more_facts(size: int) -> dict[str, Any] | None:
+def _more_facts(size: int, until: int) -> dict[str, Any] | None:
     """One page, in a transaction of its own, so nobody waits for all of them. None if
     somebody else is at it. The runs are in, so that is no failure of the sync."""
     try:
         with store(write=True) as db:
             pending = db.execute("SELECT pending FROM state").fetchone()[0]
-            return None if pending else selection_facts.reconcile(db, size=size)
+            if pending:
+                return None
+            return selection_facts.reconcile(db, size=size, until=until)
     except HarnessError:
         return None
 
@@ -619,7 +621,7 @@ def refused_runs() -> dict[str, Any]:
         return _refused(db)
 
 
-def _sync(size: int, now: float) -> dict[str, Any]:
+def _sync(size: int, now: float, until: int) -> dict[str, Any]:
     health = t3_runs.status()
     if health != "ok":
         raise HarnessError("t3_run_" + health)
@@ -714,7 +716,9 @@ def _sync(size: int, now: float) -> dict[str, Any]:
                 _mark(rules, now, pending=unread),
             ),
         )
-        facts = selection_facts.reconcile(db, size=size) if not pending else {}
+        facts = {}
+        if not pending:
+            facts = selection_facts.reconcile(db, size=size, until=until)
         # Totals cannot be corrected later. Retire no run before it is rechecked.
         pruned = 0 if unread else _prune(db, now, size)
         total, unknown = db.execute(

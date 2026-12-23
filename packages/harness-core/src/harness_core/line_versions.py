@@ -265,7 +265,7 @@ class Line:
         release leaves nothing of it behind. `last` is the end of its newest run: a clock that
         was put back must not bring back what is forgiven."""
         versions, known = dict(self.versions), self.versions.get(word.model)
-        seen = known.offered if known else offered(self.names(listed), word.model)
+        seen = offered(self.names(listed), word.model)
         if word.word == "allow":
             last_place = max((v.place for v in versions.values()), default=0)
             versions[word.model] = Version(

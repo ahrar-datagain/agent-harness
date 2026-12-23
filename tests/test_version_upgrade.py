@@ -2503,6 +2503,26 @@ def test_a_version_that_lacks_the_effort_of_writing_is_tried_by_hand(
     assert hand in old and f"harness roster use north/{B} --by lead" in old
 
 
+def test_why_no_writing_goes_to_a_version_is_always_said(
+    host: Host, ledger: Ledger
+) -> None:
+    deep = {"type": "select", "id": "effort", "options": [{"id": "deep"}]}
+    lacks: Row = {"capabilities": {"optionDescriptors": [deep]}}
+    # Neither offers the effort, so nothing of this line does the work.
+    advance(host, 1, {"slug": A, **lacks}, {"slug": B, **lacks})
+    (line,) = said(host)
+    assert (
+        "No writing goes to it by itself (effort_unsupported, effort xhigh). Start a"
+        f" writer with delegate_task on providerInstanceId north and model {B}."
+    ) in line
+    # Of two on trial the newer one gets the next writing. The other one says so.
+    advance(host, 2, A, B, C)
+    both = " ".join(said(host))
+    assert f"The next one goes to {C}, which is newer and on trial too." in both
+    assert both.count("It gets the next one that goes to this line") == 1
+    assert "delegate_task" not in both
+
+
 def test_what_t3_calls_old_is_written_as_old_also_by_a_word(
     host: Host, bare: Ledger
 ) -> None:
@@ -2514,3 +2534,8 @@ def test_what_t3_calls_old_is_written_as_old_also_by_a_word(
     host.say("release", "sky-astra")
     host.lists(old, B, status="error")
     assert state().names(None) == {A: True}
+    # Once the list can be read again, a word goes by that.
+    host.lists(A, B)
+    host.say("back", A)
+    host.say("allow", A)
+    assert state().versions[A].offered == "yes"

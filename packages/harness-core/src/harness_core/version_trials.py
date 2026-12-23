@@ -180,11 +180,11 @@ def _judged(
     """What our runs show of each version. Nobody is spared but what a person left.
 
     A version passes by its own trial, or because it was at work here before the record of its
-    line began. That is asked once, by the first look that has something to judge, of what is
-    not newer than the version that the line gave until then without a person's choice."""
+    line began. That is asked once, by the first look that finds a version in use, of what is
+    not newer than that one. A person's choice narrows nothing, if anything else is left."""
     now, names = line_versions.now().timestamp(), line.names(listed)
     versions = dict(line.versions)
-    given = line.unchosen.answer(listed).model
+    given = line.unchosen.answer(listed).model or line.answer(listed).model
     there = listed is not None and given is not None  # else it is no look at the line
     first = there and not any(v.place for v in versions.values())
 
@@ -207,14 +207,16 @@ def _judged(
             shown = ((runs.worked[0], "finished"),)
             passed = found_out(was.passed, "worked_here", shown)
         chosen = line.chosen(m, now)
-        if runs.bad and not failed:
-            failed = found_out(was.failed, *runs.bad)
-            if was.failed and chosen and not runs.again:
-                # What is left of it is from before the word, so it is no news to that person.
-                failed = failed._replace(at=min(was.failed.at, chosen))
-        if runs.bad and runs.again and failed and failed.at <= chosen:
-            # It has failed again since a person chose it.
-            failed = Fact(now, *runs.bad)
+        if runs.bad:
+            # A person who chose it knew of a failure exactly if the runs up to their word
+            # fail by themselves. What takes a run from after it is news to them.
+            news = runs.since or not (failed or runs.knew)
+            if not failed:
+                failed = found_out(was.failed, *(runs.since or runs.bad))
+                if was.failed and not news:
+                    failed = failed._replace(at=min(was.failed.at, chosen))
+            if news and failed.at <= chosen:
+                failed = Fact(now, *(runs.since or runs.bad))
         versions[m] = replace(v, passed=passed, failed=failed)
     # The places of those that are new here, settled for good: first what is older than the
     # one in use, then what nobody has tried anywhere. Of each what T3 calls old comes last,
@@ -261,7 +263,7 @@ def _judge(
     fallen = version_evidence.fallen(db, taken)
     lines = {key: _standing(key[0], line, fallen) for key, line in before.items()}
     targets = [
-        Target(key[0], m, v.begun, v.forgiven, now, line.chosen(m, now))
+        Target(key[0], m, v.begun, v.forgiven, now, chosen=line.chosen(m, now))
         for key, line in lines.items()
         for m in line.judged
         for v in (line.versions[m],)
@@ -522,29 +524,31 @@ def _hand_ins(of: Evidence) -> list[str]:
     return said
 
 
-def _gets_writing(key: Key, model: str, look: Look) -> tuple[bool, list[str]]:
-    """Whether the next writing that goes to this line gets this version, and if not, why."""
+def _writing(key: Key, model: str, look: Look) -> tuple[str, str]:
+    """Which version on trial the next writing of this line goes to, and if to none, why."""
     if (effort := look.plan.writing.get(key)) is None:
-        return False, []
+        return "", "No writing goes to it by itself."
     given = look.snapshot.resolve(*key, effort, trial=True)
     if given["ok"] and given["matched_via"] == "trial":
-        return version_key(given["target"]["model"]) == model, []
-    return False, given.get("warnings", [])
+        return version_key(given["target"]["model"]), ""
+    code = "" if given["ok"] else f" ({given['code']}, effort {effort})"
+    return "", " ".join(
+        given.get("warnings") or [f"No writing goes to it by itself{code}."]
+    )
 
 
 def _next_writing(key: Key, model: str, look: Look) -> list[str]:
     """How a version on trial comes to its writing."""
-    listed = look.snapshot.listed(*key)
-    if listed is None:
+    if look.snapshot.listed(*key) is None:
         return []
-    gets, why = _gets_writing(key, model, look)
-    if gets:
+    gets, why = _writing(key, model, look)
+    if gets == model:
         return [
             "It gets the next one that goes to this line: harness roster advise --kind writer."
         ]
-    if look.plan.writing.get(key) and not why:
-        return []  # a newer one is on trial too, and that one gets it
-    return [*(why or ["No writing goes to it by itself."]), _by_hand(key, model, look)]
+    if gets:
+        return [f"The next one goes to {gets}, which is newer and on trial too."]
+    return [why, _by_hand(key, model, look)]
 
 
 def _by_hand(key: Key, model: str, look: Look) -> str:
@@ -672,7 +676,7 @@ def _stuck(key: Key, model: str, look: Look) -> bool:
     of = look.of(key, model)
     if of.clean or of.returned or of.unmarked:
         return False
-    return not _gets_writing(key, model, look)[0]
+    return not _writing(key, model, look)[0]
 
 
 # Somebody has switched it off, or T3 lists nothing of the line. Both can be read.

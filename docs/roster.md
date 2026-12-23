@@ -138,8 +138,13 @@ the outcome is said: a version that passed and then failed is one line.
 
 What is wrong is said for as long as it lasts:
 
-- a version that failed and is used all the same. If a person chose it after that, they
-  knew, so it is said only once it has failed again, and no longer if that is corrected,
+- a version that failed and is used all the same, unless the person who chose it knew.
+  **They knew of a failure exactly if the runs up to their word already fail by
+  themselves.** So a failure in runs from after the word alone is always said. One run from
+  after it is enough if those up to the word do not fail without it. Once such runs are
+  corrected, and those up to the word do fail by themselves, it is no longer said. One
+  exception: a failure from before the word that was found only after it is said too, until
+  one of its runs is corrected,
 - a choice that T3 does not list,
 - a version that T3 calls old and that stays in use, because no writing goes to the newer
   one by itself. Either none goes to the line, or the newer one does not offer the effort
@@ -173,13 +178,14 @@ by, and taking one back never touches the other.
    clean, and the version stays on trial.
 
 **Or it was at work here before the record of its line began.** That is asked once, by
-the first look that has something of the line to judge, of each version that is not
-newer than the one in use then: the one that the line would give if no person had chosen
-any. One finished run is enough. So several versions can pass at once there, and the
-newest of them is used, even if it has one run here and an older one a hundred. That is
-what the line gave before too. After that look nobody passes in this way any more,
-whatever happens to the other versions. If the run that showed it is corrected, another
-one from before that look can take its place.
+the first look that finds a version in use, of each version that is not newer than that
+one. What a person chose narrows nothing: what counts is the one that the line would
+give without that word, or if everything else was left, the one that they chose. One
+finished run is enough. So several versions can pass at once there, and the newest of
+them is used, even if it has one run here and an older one a hundred. That is what the
+line gave before too. After that look nobody passes in this way any more, whatever
+happens to the other versions. If the run that showed it is corrected, another one from
+before that look can take its place.
 
 **A version fails** when it plainly does not work here:
 

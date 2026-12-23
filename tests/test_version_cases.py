@@ -447,6 +447,26 @@ def test_a_word_before_the_first_look_narrows_nothing(story: Story) -> None:
     assert story.say("release", "v1", 10).look(20).gives() == ("v2", "passed")
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_the_first_look_happens_also_if_only_the_choice_is_left(
+    story: Story, before: bool
+) -> None:
+    """A person left both and chose one of them, before anybody could ask our runs."""
+    story.list("v1", "v2")
+    if before:
+        story.run("a", "v2", "fin", -20)
+    synced(story.host, hours=-30)
+    for word, version in (("back", "v2"), ("use", "v2"), ("back", "v1")):
+        story.host.say(word, name(version))
+    assert story.look(0).gives() == ("v2", "chosen")
+    assert bool(story.fact("v2", "passed")) == before
+    # A run from after it shows no work from before, also once there is a new version.
+    if not before:
+        story.run("b", "v2", "fin", 5)
+    story.list("v1", "v2", "v3").look(10)
+    assert bool(story.fact("v2", "passed")) == before
+
+
 # --- `use` and `pin` choose, `allow` forgives, `release` takes back the choice ----------
 
 
@@ -512,6 +532,33 @@ def test_the_alarm_ends_when_only_what_the_person_knew_is_left(story: Story) -> 
     # One more is again two since the word.
     story.run("zzz", "v1", "broke", 9950).look(9990)
     assert "is used, although" in story.alarm()
+
+
+@pytest.mark.parametrize("kind", ["broke", "dead"])
+def test_what_takes_a_run_from_after_the_word_is_said_until_it_falls(
+    two: Story, kind: str
+) -> None:
+    """One bad run before the word is no failure, so there was none to know of."""
+    two.run("x", "v2", kind, 20).say("use", "v2", 25).look(30)
+    two.run("y", "v2", kind, 40).run("z", "v2", kind, 60).look(70)
+    assert "is used, although" in two.alarm()
+    # The one from before the word and one from after it are left. That is still news.
+    wrong = two.corrected if kind == "broke" else two.another_answered
+    assert "is used, although" in wrong("y").look(80).alarm()
+    failed = two.fact("v2", "failed")
+    assert failed and {run for run, _ in failed.runs} >= {two.runs["x"], two.runs["z"]}
+    assert wrong("z").look(90).alarm() == ""
+    assert two.fact("v2", "failed") is None
+
+
+@pytest.mark.parametrize("kind", ["broke", "dead"])
+def test_a_known_failure_that_falls_hides_no_later_one(two: Story, kind: str) -> None:
+    two.run("x", "v2", kind, 20).run("y", "v2", kind, 40).look(50)
+    assert two.say("use", "v2", 60).look(70).alarm() == ""
+    # One of the two was wrong, and one more came. Nobody knew of this pair.
+    wrong = two.corrected if kind == "broke" else two.another_answered
+    wrong("x").run("z", "v2", kind, 80)
+    assert "is used, although" in two.look(90).alarm()
 
 
 def test_a_choice_by_a_clock_that_was_ahead_hides_no_failure(two: Story) -> None:

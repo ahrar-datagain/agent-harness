@@ -123,9 +123,11 @@ stored runs follow.
 Sync also reads local harness telemetry and the workspace receipt databases
 after the host cursor catches up: a page of each with the last page of runs,
 then more pages for up to 15 seconds, each in a transaction of its own. That
-needs no other round over the runs. The receipt files rotate so later verdicts
-are picked up. `facts_more` indicates more pages in the current pass, and
-`facts_left` how many receipt files it has not read to their end.
+needs no other round over the runs. Each event is read once, so one that was
+written after the sync began waits for the next sync, which has its run too. The
+receipt files rotate so later verdicts are picked up. `facts_more` indicates more
+pages in the current pass, and `facts_left` how many receipt files it has not read
+to their end.
 `facts_errors` counts unavailable local sources.
 A missing receipt is an unknown result. Local facts join only by run and
 thread, or by a unique run interval for the thread at the event's timestamp.
