@@ -1,27 +1,47 @@
 """host.toml: what one machine says about itself. Each part belongs to the module that reads it."""
 
+import os
+import stat
 import tomllib
+from pathlib import Path
 from typing import Any, Final
 
-from harness_core import paths, project
+from harness_core import paths
 from harness_core.errors import HarnessError
 
 # Whoever adds a part to the file adds its name here. A name that is not known is most likely a misspelled one,
-# and passing over it would mean the defaults without a word.
+# and passing over it would mean that its settings do not hold, without a word.
 PARTS: Final = ("machines", "report", "room")
 
 
 def settings(config: paths.HarnessPaths) -> dict[str, Any]:
     """Every part of the file by its name. Empty without the file."""
-    source = project.regular(config.host_toml)
-    if source is None:
+    raw = read(config.host_toml)
+    if raw is None:
         return {}
     try:
-        found = tomllib.loads(source.raw.decode("utf-8"))
+        found = tomllib.loads(raw.decode("utf-8"))
     except UnicodeDecodeError, tomllib.TOMLDecodeError:
-        why = {"reason": "not_readable_as_toml"}
-        raise HarnessError("host_settings_invalid", detail=why) from None
+        raise _invalid("not_readable_as_toml") from None
     if found.keys() - set(PARTS):
-        why = {"reason": "unknown_part", "known": ".".join(PARTS)}
-        raise HarnessError("host_settings_invalid", detail=why)
+        raise _invalid("unknown_part", known=".".join(PARTS))
     return found
+
+
+def read(path: Path) -> bytes | None:
+    """The file itself, and nothing that a link leads to."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise _invalid("not_a_plain_file") from None
+    with open(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise _invalid("not_a_plain_file")
+        return stream.read()
+
+
+def _invalid(reason: str, **more: str) -> HarnessError:
+    return HarnessError("host_settings_invalid", detail={"reason": reason, **more})
