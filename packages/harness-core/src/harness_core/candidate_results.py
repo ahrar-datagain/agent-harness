@@ -13,7 +13,7 @@ from harness_core.errors import HarnessError
 
 DEFAULT_TIMEOUT = 10.0
 _KEYS = set(
-    "name scope command limit_s parts on tool prepare runtimes platform_only must_pass".split()
+    "name scope command limit_s parts on tool prepare prepare_hint runtimes platform_only must_pass".split()
 )
 _RUN = "outcome exit_code run started_at finished_at removed tools proof".split()
 _TESTS = "tests passed skipped failed names results runtimes skipped_names".split()
@@ -50,6 +50,8 @@ def _valid(s: Row) -> bool:
         and _argv(s.get("command", []))
         and ("prepare" not in s or _argv(s["prepare"]))
         and ("on" not in s or s["on"] == "here")
+        and ("{repo}" not in s.get("prepare", []) or s.get("on") == "here")
+        and ("prepare_hint" not in s or "prepare" in s and _word(s["prepare_hint"]))
         and (
             "tool" not in s
             or re.fullmatch(r"[a-z][a-z0-9_]*-[0-9]+", str(s["tool"])) is not None
@@ -76,16 +78,15 @@ def _valid(s: Row) -> bool:
 
 def validate(section: object) -> list[Row]:
     data = cast(Row, section)
-    if type(data) is dict and not data:
-        return []
-    if type(data) is dict and data.keys() == {"required_checks"}:
-        if _words(data["required_checks"]) or data["required_checks"] == []:
-            return []
+    if type(data) is not dict:
+        raise workspace_policy.invalid(".harness.toml", "candidate", "expected_table")
     if (
-        type(data) is not dict
-        or set(data) != {"steps"}
-        or not isinstance(data["steps"], list)
+        not data
+        or data.keys() == {"required_checks"}
+        and (data["required_checks"] == [] or _words(data["required_checks"]))
     ):
+        return []
+    if data.keys() != {"steps"} or type(data["steps"]) is not list:
         raise workspace_policy.invalid(".harness.toml", "candidate", "expected_steps")
     steps = cast(list[Row], data["steps"]).copy()
     names: set[str] = set()
@@ -112,10 +113,15 @@ def approved(repo: Path, commit: str) -> list[Row]:
         return []
     if not entry.startswith((b"100644 blob ", b"100755 blob ")):
         raise HarnessError("candidate_settings_invalid")
-    doc = tomllib.loads(
-        parity.read(repo, "cat-file", "blob", commit + ":.harness.toml").decode()
-    )
-    return validate(doc.get("candidate", {}))
+    raw = parity.read(repo, "cat-file", "blob", commit + ":.harness.toml")
+    try:
+        steps = validate(tomllib.loads(raw.decode()).get("candidate", {}))
+    except ValueError:
+        raise HarnessError("candidate_settings_invalid") from None
+    for s in steps:
+        if "{repo}" in s.get("prepare", []):
+            s["prepare"] = [str(repo) if w == "{repo}" else w for w in s["prepare"]]
+    return steps
 
 
 def command(step: Row) -> list[str]:
@@ -207,11 +213,10 @@ def _state(states: list[str], complete: bool = True) -> str:
     return "passed" if complete and set(states) == {"passed"} else "unconfirmed"
 
 
-def status(store: Store, record: Row, run: str = "", machine: str = "") -> Row:
+def status(store: Store, record: Row, run: candidate_runs.Request | None = None) -> Row:
     plans: Row = {}
     identities: Row = {}
-    labels = ("release", "testing")
-    for label in labels:
+    for label in ("release", "testing"):
         if label == "testing" and record[label] == record["release"]:
             identities[label] = identities["release"]
             break
@@ -223,7 +228,7 @@ def status(store: Store, record: Row, run: str = "", machine: str = "") -> Row:
             plan = plans[key]
             try:
                 changed = plan != approved(repo, tip)
-            except HarnessError, ValueError:
+            except HarnessError:
                 changed = True
             tree = receipts.git_tree_sha_for_commit(repo, tip, must_answer=True)
             if not tree:
@@ -235,7 +240,7 @@ def status(store: Store, record: Row, run: str = "", machine: str = "") -> Row:
         )
     token = ""
     if run and plans and all(plans.values()):
-        token = candidate_runs.execute(store, identities[run], plans, machine)
+        token = candidate_runs.execute(store, identities[run.line], plans, run)
     latest = candidate_runs.latest(store)
     checks: Row = {}
     answer: Row = dict(checks=checks)
@@ -243,7 +248,7 @@ def status(store: Store, record: Row, run: str = "", machine: str = "") -> Row:
         row: Row = latest.get(identity["line"], {})
         if row.get("identity") != identity:
             row = {}
-        if label == run and token and row.get("attempt") != token:
+        if run and label == run.line and token and row.get("attempt") != token:
             raise HarnessError("candidate_changed")
         group: Row = {}
         for key, plan in plans.items():
@@ -251,16 +256,14 @@ def status(store: Store, record: Row, run: str = "", machine: str = "") -> Row:
             matched = [j["step"] for j in jobs] == list(map(digest, plan))
             complete = bool(row.get("finished_at")) and matched
             state = _state([j["state"] for j in jobs], complete)
-            msg = "" if plan else "No plan of checks here."
-            if plan and not complete:
-                msg = "No complete attempt for this plan and commit."
+            msg = "Attempt incomplete." if plan else "No plan of checks here."
             group[key] = dict(
                 **identity["targets"][key],
                 tip=record[label][key],
                 state=state,
                 jobs=jobs,
                 attempt=row.get("attempt"),
-                message=msg,
+                message="" if complete else msg,
                 platform_only=next(
                     (s["platform_only"] for s in plan if "platform_only" in s),
                     cast(Row, {}),

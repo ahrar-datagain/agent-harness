@@ -260,6 +260,14 @@ successful exit. The other scopes require machine-counted pytest results.
 
 Optional `prepare` takes one argument list for a command that must succeed in
 the same temporary directory before the check. A step can specify `on = "here"`
-to run on the calling machine. The default limit is 2,700 seconds per command
+to run on the calling machine. Only such a step may use the argument `{repo}`
+in `prepare`. The harness substitutes the repository's own folder. For example,
+the history check uses a local, depth-one fetch by the older commit ID. It
+adds objects to the temporary copy and leaves both checkouts' refs unchanged.
+Use `prepare_hint` for advice when preparation fails. For each platform-only
+test, record the last verified commit, UTC time and recorder in the published
+description. If no proof exists, say so explicitly.
+
+The default limit is 2,700 seconds per command
 or part. Missing tools, interrupted attempts, unreadable reports, differences
 in tracked files and incomplete proof all leave the result unconfirmed.

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from harness_core import (
     candidate_results,
+    candidate_runs,
     land,
     landings,
     merge_preview,
@@ -1278,13 +1279,17 @@ def run(
                 "candidate_invalid_machine",
                 "Name one machine with --on or use --on here.",
             )
-        answer.update(
-            candidate_results.status(
-                store, answer, unit if action == "run" else "", machine
-            )
+
+        def confirm() -> None:
+            if _published(ws, repos) != (lines, bases):
+                raise HarnessError("candidate_inputs_changed")
+            if store.snapshot(timeout)[0] != raw:
+                raise HarnessError("candidate_changed")
+
+        request = (
+            candidate_runs.Request(unit, machine, confirm) if action == "run" else None
         )
-        if action == "run" and _published(ws, repos) != (lines, bases):
-            raise HarnessError("candidate_inputs_changed")
+        answer.update(candidate_results.status(store, answer, request))
         if store.read()[0] != raw:
             raise HarnessError("candidate_changed")
         answer["ok"] = action == "status" or answer[unit + "_state"] == "passed"

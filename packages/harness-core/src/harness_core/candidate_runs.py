@@ -5,16 +5,23 @@ import shlex
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from types import FrameType
-from typing import cast
+from typing import NamedTuple, cast
 
 from harness_core import receipts, results, work
 from harness_core.candidate_store import Row, Store
 from harness_core.errors import HarnessError
+
+
+class Request(NamedTuple):
+    line: str
+    machine: str
+    confirm: Callable[[], None]
 
 
 def latest(store: Store) -> Row:
@@ -24,10 +31,11 @@ def latest(store: Store) -> Row:
             or not db.execute("PRAGMA table_info(candidate_attempts)").fetchone()
         ):
             return {}
-        return {
-            key: json.loads(body)
-            for key, body in db.execute("SELECT line,body FROM candidate_attempts")
-        }
+        rows = db.execute("SELECT line,body FROM candidate_attempts")
+        try:
+            return {key: json.loads(body) for key, body in rows}
+        except ValueError, TypeError:
+            raise HarnessError("candidate_corrupt") from None
 
 
 def _invoke(repo: Path, args: list[str]) -> int:
@@ -39,8 +47,11 @@ def _invoke(repo: Path, args: list[str]) -> int:
         stdout=sys.stderr,
         start_new_session=True,
     ) as child:
+        cancelled = False
 
         def cancel(_signum: int, _frame: FrameType | None) -> None:
+            nonlocal cancelled
+            cancelled = True
             child.terminate()
 
         old = {
@@ -48,7 +59,8 @@ def _invoke(repo: Path, args: list[str]) -> int:
             for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         }
         try:
-            return child.wait()
+            code = child.wait()
+            return 130 if cancelled else code
         finally:
             for sig, handler in old.items():
                 signal.signal(sig, handler)
@@ -65,23 +77,9 @@ def _step(repo: Path, step: Row, target: Row, machine: str) -> Row:
         )
     with TemporaryDirectory() as folder:
         path = Path(folder) / "report"
-        args = [
-            sys.executable,
-            "-I",
-            "-m",
-            "harness_cli",
-            "run",
-            "--on",
-            machine,
-            "--commit",
-            target["commit"],
-            "--for",
-            "release",
-            "--limit",
-            f"{step.get('limit_s', 2700)}s",
-            "--report",
-            str(path),
-        ]
+        args = [sys.executable, "-I", "-m", "harness_cli", "run", "--on", machine]
+        args.extend(["--commit", target["commit"], "--for", "release"])
+        args.extend(["--limit", f"{step.get('limit_s', 2700)}s", "--report", str(path)])
         if step.get("scope", "command") != "command":
             args.append("--tests")
         if "parts" in step:
@@ -95,10 +93,14 @@ def _step(repo: Path, step: Row, target: Row, machine: str) -> Row:
             report = cast(Row, reader(path))
         except HarnessError as exc:
             report = {"outcome": exc.code}
-        return policy.judge(step, target, machine, code, report)
+        job = policy.judge(step, target, machine, code, report)
+        if report.get("reason") == "prepare_failed":
+            job["advice"] = step.get("prepare_hint", "Preparation failed.")
+        return job
 
 
-def execute(store: Store, identity: Row, plans: Row, machine: str) -> str:
+def execute(store: Store, identity: Row, plans: Row, request: Request) -> str:
+    machine = request.machine
     line, token = identity["line"], token_hex(16)
     jobs: Row = {}
     row = dict(
@@ -129,6 +131,7 @@ def execute(store: Store, identity: Row, plans: Row, machine: str) -> str:
                 break
         if jobs[key][-1]["state"] != "passed":
             break
+    request.confirm()
     row["finished_at"] = datetime.now(UTC).isoformat()
     with receipts.open_db(store.config, store.workspace, write=True) as db:
         if not db.execute(

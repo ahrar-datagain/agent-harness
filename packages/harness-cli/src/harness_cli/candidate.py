@@ -41,6 +41,8 @@ def _details(result: dict[str, Any]) -> list[str]:
         lines.append(
             f"  {job['name']} · {job['machine']}{tool} · {job['state']} · {job['outcome']}"
         )
+        if job.get("advice"):
+            lines.append("  " + job["advice"])
         if job.get("removed") is False:
             lines.append("  The machine has not confirmed cleanup.")
     return lines
@@ -176,6 +178,7 @@ def _workspace(config: paths.HarnessPaths) -> Path:
 
 def _remedy(code: str) -> str:
     reasons = {
+        "candidate_settings_invalid": "Check the published .harness.toml file.",
         "candidate_unknown_unit": "That unit is not on the line.",
         "candidate_changed": "Another writer changed this candidate.",
         "candidate_inputs_changed": "The source or published line moved during preparation.",

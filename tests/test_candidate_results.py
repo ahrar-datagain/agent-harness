@@ -119,6 +119,8 @@ def test_without_a_plan_there_is_no_pass(
         {"command": ["sh", "-c", "pytest"]},
         {"scope": "selection"},
         {"parts": True},
+        {"prepare": ["inspect", "{repo}"]},
+        {"prepare_hint": "missing command"},
         {"parts": 0},
         {"limit_s": -1},
         {"oops": 1},
@@ -444,12 +446,14 @@ def test_an_interrupted_or_superseded_attempt_cannot_restore_an_old_pass(
         "repo": candidate_results.approved(repo, identity["targets"]["repo"]["base"])
     }
 
+    request = candidate_runs.Request("release", "here", lambda: None)
+
     def interrupted(*args: object) -> int:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(candidate_runs, "_invoke", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        candidate_runs.execute(store, identity, plans, "here")
+        candidate_runs.execute(store, identity, plans, request)
     check = ask(repo, capsys, "check", "release", ok=False)
     assert (
         check["checks"]["release"]["repo"]["attempt"]
@@ -460,7 +464,7 @@ def test_an_interrupted_or_superseded_attempt_cannot_restore_an_old_pass(
         monkeypatch.setattr(candidate_runs, "_invoke", machine.invoke)
         machine.overrides = {"exit_code": 1}
         machine.returncode = 1
-        candidate_runs.execute(store, identity, plans, "here")
+        candidate_runs.execute(store, identity, plans, request)
         machine.overrides = {}
         machine.returncode = 0
         return machine.invoke(repo, args)
@@ -556,3 +560,104 @@ def test_our_published_checklist_and_all_listed_exceptions_are_accounted_for() -
             and len([n for n in mapped["command"] if n.endswith(".py")]) == 3
         )
     assert all("-c" not in step["command"] for step in plan)
+
+
+def test_a_publication_change_while_running_cannot_leave_a_local_pass(
+    repo: Path,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    publish(repo)
+    ask(repo, capsys, *ACCEPT)
+
+    def publish_during_run(path: Path) -> Row:
+        if len(machine.calls) == 1:
+            # This repository is also its own origin. Advance the branch but leave
+            # the cached tracking ref alone, as another lead's push would.
+            git(repo, "commit", "-qm", "published elsewhere", "--allow-empty")
+        return machine.read(path)
+
+    monkeypatch.setattr(results, "read_report", publish_during_run)
+    assert ask(repo, capsys, *RUN, ok=False)["code"] == "candidate_fetch_required"
+    assert ask(repo, capsys, "status")["release_state"] == "unconfirmed"
+
+
+def test_invalid_published_toml_is_a_settings_refusal(
+    repo: Path, machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    publish(repo)
+    ask(repo, capsys, *ACCEPT)
+    (repo / ".harness.toml").write_text("[broken =")
+    git(repo, "commit", "-qam", "malformed")
+    with pytest.raises(HarnessError) as error:
+        candidate_results.approved(repo, "HEAD")
+    assert error.value.code == "candidate_settings_invalid"
+    assert not machine.calls
+
+
+def test_history_preparation_gets_a_non_tip_commit_without_touching_refs(
+    tmp_path: Path,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    machine: Machine,
+) -> None:
+    import shlex
+
+    policy = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / ".harness.toml").read_text()
+    )
+    history = next(s for s in policy["candidate"]["steps"] if s["name"] == "history")
+    assert history["on"] == "here" and "{repo}" in history["prepare"]
+    assert history["prepare"][-1] == "6731eabaa555dbc283bf1e021b2e85ab1fa8883b"
+    git(repo, "commit", "--allow-empty", "-qm", "middle")
+    old = git(repo, "rev-parse", "HEAD")
+    args = [*history["prepare"][:-1], old]
+    publish(
+        repo,
+        PLAN.replace(
+            "limit_s = 90",
+            'limit_s = 90\non = "here"\nprepare_hint = "Missing the old commit."\nprepare = '
+            + json.dumps(args),
+        ),
+    )
+    assert not git(repo, "for-each-ref", "--points-at", old)
+    ask(repo, capsys, *ACCEPT)
+    machine.overrides = {
+        "outcome": "not_started",
+        "reason": "prepare_failed",
+        "exit_code": None,
+    }
+    refused = ask(repo, capsys, "run", "release", "--on", "other", ok=False)
+    assert refused["release_state"] == "unconfirmed"
+    assert (
+        refused["checks"]["release"]["repo"]["jobs"][0]["advice"]
+        == "Missing the old commit."
+    )
+    first = machine.calls[0]
+    assert first[first.index("--on") + 1] == "here"
+    resolved = shlex.split(first[first.index("--prepare") + 1])
+    assert resolved == [str(repo) if k == "{repo}" else k for k in args]
+    target = tmp_path / "temporary trip"
+    target.mkdir()
+    git(target, "init", "-qb", "main")
+    git(
+        target,
+        "-c",
+        "user.name=A",
+        "-c",
+        "user.email=a@example.test",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "new",
+    )
+    before = git(target, "show-ref")
+    git(target, *resolved[1:])
+    assert (
+        git(target, "show-ref") == before
+        and not (target / ".git" / "FETCH_HEAD").exists()
+    )
+    assert git(target, "rev-list", "--count", old) == "1"
+    assert git(target, "cat-file", "-t", old) == "commit"
+    assert not git(target, "status", "--porcelain")
