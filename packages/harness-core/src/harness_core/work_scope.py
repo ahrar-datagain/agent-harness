@@ -280,19 +280,30 @@ def read_scope(ws: Path, scope: Scope) -> tuple[Scope, list[str]]:
     return read_scopes(ws, [scope])[0]
 
 
-def extend(previous: str, additions: Scope) -> str:
+def extend(previous: str, additions: Scope, *, submitting: bool = False) -> str:
     """Union a precomputed checkout binding with the latest row under its write lock."""
     saved = decode(previous)
     for name, sources in additions.items():
         current = saved.setdefault(name, [])
+        if submitting or any(source["commit"] for source in sources):
+            # A dirty re-submission invalidates even the preceding landing.
+            # Keep all bound folders, with the latest source first.
+            latest = {(s["checkout"], s["branch"]) for s in sources}
+            saved[name] = [
+                *sources,
+                *(
+                    {**s, "commit": ""}
+                    for s in current
+                    if (s["checkout"], s["branch"]) not in latest
+                ),
+            ]
+            continue
         known = {(s["checkout"], s["branch"]): s for s in current}
         for source in sources:
             key = source["checkout"], source["branch"]
             if key not in known:
                 current.append(source)
                 known[key] = source
-            elif source["commit"]:
-                known[key]["commit"] = source["commit"]
     return json.dumps(saved, sort_keys=True)
 
 
@@ -342,7 +353,7 @@ def _fixed(
     """Find the result of the latest hand-in, including a replay on another base."""
     pins = {s["commit"] for s in sources if s["commit"]}
     if len(pins) > 1:
-        return None
+        raise HarnessError("parity_scope_unknown")
     pin = next(iter(pins), "")
     row = records.rows.get(pin) if pin else _landing(repo, sources, records, item)
     if not pin and not row:
@@ -368,7 +379,17 @@ def _fixed(
             head = receipts.git_commit_id(repo)
             if head and row.commit in parity.reached(repo, head, [row.commit]):
                 return _Result(row.commit, line)
-    return _Result(pin) if pin else None
+    if not pin:
+        return None
+    own_line = next(
+        (
+            r.line
+            for r in records.rows.values()
+            if r.commit == pin and r.work_id == item.get("id")
+        ),
+        "",
+    )
+    return _Result(pin, own_line)
 
 
 def results(
@@ -440,7 +461,75 @@ def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     return False
 
 
-# harness: commands-about item
+def _different(repo: Path, left: str, right: str, files: set[str]) -> bool:
+    """Compare Git entries, including mode, deleted names and submodule pointers."""
+    if left == right:
+        return False
+    changed = parity.read(
+        repo,
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--name-only",
+        "-z",
+        left,
+        right,
+        "--",
+    )
+    return any(_matches(files, os.fsdecode(f)) for f in changed.split(b"\0") if f)
+
+
+def _source(
+    repo: Row, here: str, sources: Sequence[dict[str, str]]
+) -> tuple[str, str, str]:
+    """The first binding is the source. Verification in a different folder only adds evidence."""
+    root = repo["path"]
+    source = sources[0] if sources else {}
+    branch, folder = source.get("branch", ""), source.get("checkout", here)
+    if branch and branch != repo["branch"]:
+        row = next((b for b in repo["branches"] if b["branch"] == branch), None)
+        return branch, (row and row["path"]) or folder, (row and row["oid"]) or ""
+    if folder == root and here != root:
+        folder = here
+    if folder == root or not folder:
+        return branch or "HEAD", root, repo["head_oid"] or ""
+    linked = next((t for t in repo["worktrees"] if t["path"] == folder), None)
+    return branch or "detached source", folder, (linked and linked["oid"]) or ""
+
+
+def _dirty(repo: Row, prefix: str, owner: Part | None, folders: set[str]) -> list[Row]:
+    files = set(owner.paths if owner else ())
+    pointers = owner.pointers if owner else {}
+    dirty: dict[str, list[str]] = {}
+    for entry in repo["dirty"]:
+        path = entry["path"].removeprefix(prefix)
+        if entry["checkout"] not in folders or not _matches(files, path):
+            continue
+        part = pointers.get(path)
+        if (
+            part
+            and entry["code"] == " M"
+            and not _edited(Path(entry["checkout"]), path, part)
+        ):
+            continue
+        dirty.setdefault(entry["checkout"], []).append(entry["path"])
+    return [
+        {
+            **_issue(
+                "parity_item_dirty",
+                repo["repo"],
+                changed,
+                shlex.join(
+                    ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
+                ),
+            ),
+            "message": "Commit the item's changes before closing.",
+        }
+        for folder, changed in dirty.items()
+    ]
+
+
 def _member_issues(
     snap: Row,
     repo: Row,
@@ -448,210 +537,203 @@ def _member_issues(
     sources: Sequence[dict[str, str]],
     records: landings.Records,
     *,
+    fixed: _Result | None,
     selected: str,
     named: bool,
-    proved: bool,
-    wid: str,
+    saved_tree: str,
+    can_publish: bool,
+    escape: str,
     issues: list[Row],
     warnings: list[Row],
 ) -> None:
     name = repo["repo"]
-    path = repo["path"]
-    files = set(owner.paths if owner else ())
-    pointers = owner.pointers if owner else {}
+    root = Path(repo["path"])
     line, head = repo["line_oid"], repo["head_oid"]
     label = repo["line"] or "the unpublished line"
-    status = shlex.join(
-        ["git", "-C", path, "status", "--short", "--untracked-files=all"]
-    )
-    inspect = shlex.join(
-        ["git", "-C", path, "log", "--all", "--reflog", "--oneline", "--decorate"]
-    )
-    unknown = f"Find the commit and name it with --sha, or abandon {wid} with --unverified-close and a reason."
-
-    def refuse(
-        code: str, message: str, command: str, paths: Sequence[str] = ()
-    ) -> None:
-        issues.append({**_issue(code, name, paths, command), "message": message})
-
-    branches: dict[str, Row] = {b["branch"]: b for b in repo["branches"]}
-    checkouts: dict[str, Row] = {t["path"]: t for t in repo["worktrees"]}
+    files = set(owner.paths if owner else ())
     here = parity.own_checkout(snap, repo)
-    owned = {path, here, *(s["checkout"] for s in sources)}
-    # An unrelated edit leaves the live tree without a commit. Its checkout
-    # still has a tip, which need not be the root's.
-    live = head if here == path else checkouts.get(here, {}).get("oid")
-    if not head or not head.strip("0") or not live or not live.strip("0"):
-        refuse(
-            "parity_source_unknown",
-            "The checkout commit is unreadable. " + unknown,
-            inspect,
-        )
-        return
-    if not named and selected and selected != live:
-        refuse("parity_changed_during_scan", "The checkout moved. Check again.", status)
-        return
-    selected = selected or live
-    if not line and repo["line_source"] != "line_unpublished":
-        refuse(
-            "parity_line_missing",
-            "The cached target cannot be read. " + unknown,
-            inspect,
-        )
-        return
+    branch, folder, live = _source(repo, here, sources)
+    look = shlex.join(
+        [
+            "git",
+            "-C",
+            str(root),
+            "log",
+            "-1",
+            "--format=%H",
+            line or "HEAD",
+            "--",
+            *sorted(files),
+        ]
+    )
 
-    # A submission can outlive its branch. Check both the saved and current
-    # source. A record for X -> Y can answer only for X, never for a later tip.
-    candidates: dict[str, set[str]] = {selected: {selected}}
-    labels = {selected: "selected commit"}
-    for source in sources:
-        branch, checkout, pin = source["branch"], source["checkout"], source["commit"]
-        row = branches.get(branch) if branch else checkouts.get(checkout)
-        linked = row.get("path") if row else None
-        if linked:
-            owned.add(linked)
-        current = row.get("oid") if row else None
-        if checkout == path and branch == (repo["branch"] or ""):
-            current = head
-        description = branch or "detached source"
-        known = list(records.of([branch or checkout]))
-        # The name can have been given out again. The item's own landing says whose it is.
-        known = [r for r in known if r.work_id == wid] or known
-        tips = {x for x in (current, pin) if x and x.strip("0")}
-        if not tips:
-            if len(known) == 1 and (
-                checkout in ("", path) or checkout in known[0].names
-            ):
-                tips.add(known[0].source_oid)
-            elif named and proved:
-                continue
-            else:
-                refuse(
+    def issue(code: str, message: str, command: str = look) -> Row:
+        return {**_issue(code, name, [], command), "message": message}
+
+    if (
+        not head
+        or not head.strip("0")
+        or (not line and repo["line_source"] != "line_unpublished")
+    ):
+        issues.append(
+            issue(
+                "parity_line_missing",
+                "The checkout or its destination is unreadable.",
+                parity.topic_retry(snap["workspace"]),
+            )
+        )
+        return
+    if not fixed:
+        inside = root.relative_to(snap["canonical_workspace"]).as_posix()
+        prefix = "" if inside == "." else inside + "/"
+        issues.extend(
+            _dirty(
+                repo,
+                prefix,
+                owner,
+                {str(root), here, folder, *(s["checkout"] for s in sources)},
+            )
+        )
+    if live and (folder != str(root) or branch not in (repo["branch"], "HEAD")):
+        warnings.append(
+            {
+                **issue(
+                    "parity_source_retained",
+                    "Source retained. Review with checkout-audit.",
+                ),
+                "paths": [branch],
+                "count": 1,
+            }
+        )
+    source = fixed.commit if fixed else live
+    requested = selected or source
+    alternatives = records.became(source) if source else []
+    trees: dict[str, str] = {}
+    held = parity.reached(
+        root,
+        line or head,
+        {ref for ref in (source, requested, *alternatives) if ref},
+        trees=trees,
+    )
+    if not line:
+        held.clear()
+    if not source or source not in trees:
+        if saved_tree and trees.get(selected) == saved_tree:
+            source = selected
+        else:
+            issues.append(
+                issue(
                     "parity_source_unknown",
-                    f"No known tip for {description!r}. " + unknown,
-                    inspect,
+                    f"Could not recover {branch!r}, its landing or a matching hand-in tree. Restore the source or close unverified with a reason.",
+                    escape or look,
                 )
-                continue
-        if current and (linked or branch != (repo["branch"] or "")):
+            )
+            return
+
+    if named and selected != source and selected not in alternatives:
+        # A passing run on an older tree does not show that the commit
+        # includes this work. For a rewrite compare only the item's files.
+        if source not in parity.reached(root, selected, [source]) and (
+            selected in parity.reached(root, source, [selected])
+            or _different(root, source, selected, files)
+        ):
+            issues.append(
+                issue(
+                    "parity_item_unpublished",
+                    f"{selected} does not carry {branch} {source}.",
+                    shlex.join(
+                        [
+                            "git",
+                            "-C",
+                            str(root),
+                            "diff",
+                            selected,
+                            source,
+                            "--",
+                            *sorted(files),
+                        ]
+                    ),
+                )
+            )
+            return
+    if (
+        not named
+        and not fixed
+        and selected
+        and here == folder
+        and live
+        and selected != live
+        and branch == cast(Row, repo["here"] or {}).get("branch")
+    ):
+        issues.append(
+            issue(
+                "parity_changed_during_scan",
+                "The checkout moved. Check again.",
+                parity.topic_retry(snap["workspace"]),
+            )
+        )
+        return
+    commit = selected if named else source
+    published = commit in held or not held.isdisjoint(records.became(commit))
+    if line and published:
+        if _different(root, commit, line, files):
             warnings.append(
+                issue(
+                    "parity_item_changed_since",
+                    f"{commit} was published. The item's files changed again on {label}.",
+                )
+            )
+    elif not line or _different(root, commit, line, files):
+        if (
+            commit == head
+            and repo["ahead"]
+            and not repo["behind"]
+            and repo.get("push_command")
+        ):
+            # Owning the item is not evidence that a later HEAD is ours.
+            # Only recommend pushing a result identified by the hand-in or landing.
+            identified = (fixed and fixed.commit == commit) or (
+                named and repo["line_source"] == "landed_on"
+            )
+            follow = (
+                repo["push_command"]
+                if can_publish and identified
+                else shlex.join(["git", "-C", str(root), "show", "--stat", commit])
+            )
+            ask = (
+                ""
+                if can_publish and identified
+                else " Ask the lead to publish this result."
+            )
+            issues.append(
                 {
-                    **_issue("parity_source_retained", name, [description], inspect),
-                    "message": "Source retained. Review with checkout-audit.",
+                    **issue(
+                        "parity_ahead",
+                        f"{branch} {commit} landed here, not pushed yet. As of the last fetch or push, {label} does not contain it."
+                        + ask,
+                        follow,
+                    ),
+                    "commit": commit,
                 }
             )
-        for tip in sorted(tips):
-            alternatives = candidates.setdefault(tip, {tip})
-            labels[tip] = description
-            # It is about this very commit, so it does not matter who has it checked out.
-            alternatives.update(records.became(tip))
-
-    inside = Path(path).relative_to(snap["canonical_workspace"]).as_posix()
-    prefix = "" if inside == "." else inside + "/"
-    dirty: dict[str, list[str]] = {}
-    for entry in repo["dirty"]:
-        changed_path = entry["path"].removeprefix(prefix)
-        if entry["checkout"] in owned and _matches(files, changed_path):
-            part = pointers.get(changed_path)
-            if (
-                part
-                and entry["code"] == " M"
-                and not _edited(Path(entry["checkout"]), changed_path, part)
-            ):
-                continue
-            dirty.setdefault(entry["checkout"], []).append(entry["path"])
-    for folder, changed in dirty.items():
-        refuse(
-            "parity_item_dirty",
-            "Commit or set aside these item edits before closing.",
-            shlex.join(
-                ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
-            ),
-            changed,
-        )
-
-    trees: dict[str, str] = {}
-    tips_to_read = {
-        value for alternatives in candidates.values() for value in alternatives
-    }
-    published = parity.reached(Path(path), line or head, tips_to_read, trees=trees)
-    if not line:
-        published.clear()
-    # A named close judges the published commit. An ordinary close judges
-    # HEAD, even when the only local changes are somebody else's.
-    if (
-        line
-        and head in candidates
-        and head not in published
-        and ((named and selected in published) or (not named and selected == head))
-    ):
-        changed = parity.read(
-            Path(path), "diff", "--name-only", "--no-renames", "-z", line, head, "--"
-        )
-        if not any(_matches(files, os.fsdecode(f)) for f in changed.split(b"\0") if f):
-            del candidates[head]
-            if not named:
-                pins = {s["commit"] for s in sources} & published
-                commit = pins.pop() if len(pins) == 1 else "<commit>"
-                command = ["harness", "work", "land", wid, "--sha", commit]
-                if len(snap["repos"]) > 1:
-                    command.append(f"--repo={name}")
-                command += ["--workspace", snap["workspace"]]
-                refuse(
-                    "parity_item_unpublished",
-                    f"As of the last fetch or push, {label} does not contain HEAD {head}."
-                    " The local changes do not touch this item's files. Close by its published commit.",
-                    shlex.join(command),
-                )
-    can_push = repo["ahead"] and not repo["behind"] and repo.get("push_command")
-    carried = {head}
-    if (
-        can_push
-        and selected != head
-        and selected in trees
-        and selected not in published
-    ):
-        base = parity.read(Path(path), "merge-base", head, selected, missing=True)
-        if base.strip() == selected.encode("ascii"):
-            carried.add(selected)
-    for tip, alternatives in candidates.items():
-        if not alternatives.isdisjoint(published):
-            continue
-        # A squash or an external rebase must be named explicitly. An
-        # unrelated ancestor alone is no evidence for the original source.
-        if (
-            named
-            and selected in published
-            and (proved or trees.get(tip) == trees[selected])
-        ):
-            continue
-        if tip not in trees:
-            refuse(
-                "parity_source_unknown",
-                f"Cannot read {labels[tip]} {tip}. " + unknown,
-                inspect,
-            )
-            continue
-        if can_push and not carried.isdisjoint(alternatives):
-            refuse(
-                "parity_ahead",
-                f"{labels[tip]} {tip} landed here, not pushed yet. As of the last fetch or push, {label} does not contain it.",
-                repo["push_command"],
-            )
-            issues[-1]["commit"] = tip
         else:
-            refuse(
-                "parity_item_unpublished",
-                f"As of the last fetch or push, {label} does not contain {labels[tip]} {tip}.",
-                inspect,
+            issues.append(
+                issue(
+                    "parity_item_unpublished",
+                    f"As of the last fetch or push, {label} does not contain {branch} {commit}. Ask the lead to publish this result.",
+                    shlex.join(["git", "-C", str(root), "show", "--stat", commit]),
+                )
             )
     refs = ["HEAD"] + ([repo["line"]] if line else [])
-    if parity.read(Path(path), "rev-parse", *refs).decode().splitlines() != [head] + (
+    if parity.read(root, "rev-parse", *refs).decode().splitlines() != [head] + (
         [line] if line else []
     ):
-        refuse(
-            "parity_changed_during_scan",
-            "The root or cached line moved. Check again.",
-            status,
+        issues.append(
+            issue(
+                "parity_changed_during_scan",
+                "The root or cached line moved. Check again.",
+                parity.topic_retry(snap["workspace"]),
+            )
         )
 
 
@@ -663,7 +745,10 @@ def close_projection(
     now: int | None = None,
     commits: Mapping[str, str] | None = None,
     landed: Collection[str] = (),
-    proved: bool = False,
+    chosen: Collection[str] | None = None,
+    handed_in: Mapping[str, str] | None = None,
+    can_publish: bool = False,
+    escape: str = "",
 ) -> Row:
     """Current item paths and reachability on the cached line. Never remove a source."""
     root = radar.canonical_workspace(workspace)
@@ -692,11 +777,33 @@ def close_projection(
     keys = {*held, *scope, *lost} if files else set(landed)
     for name in sorted(keys - members.keys()):
         issues.append(_issue("parity_scope_unknown", name, files, doctor))
+    with radar.open_db(config, root) as db:
+        history = landings.read(db, sorted(keys)) if db is not None else {}
+    fixed: dict[str, _Result] = {}
+    lines: dict[str, str] = dict(item.get("landed_on", {}))
+    for name in scope.keys() & members.keys() & keys:
+        try:
+            result = _fixed(
+                members[name],
+                name,
+                scope[name],
+                history.get(name, landings.Records()),
+                item,
+            )
+        except HarnessError, OSError, ValueError:
+            issues.append(_issue("parity_scan_failed", name, [], doctor))
+            continue
+        if result:
+            fixed[name] = result
+            if result.line:
+                lines.setdefault(name, result.line)
     snap = parity.unit_snapshot(
         config,
         workspace,
         now=now,
-        unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=workspace),
+        unit=parity.UnitRefs(
+            item={**item, "scope": scope, "landed_on": lines}, checkout=workspace
+        ),
         only=[members[k] for k in sorted(keys & members.keys())],
     )
     for issue in snap["issues"]:
@@ -716,8 +823,6 @@ def close_projection(
             warnings.append(issue)
         else:
             issues.append(issue)
-    with radar.open_db(config, root) as db:
-        history = landings.read(db, sorted(keys)) if db is not None else {}
     for repo in snap["repos"]:
         name = repo["repo"]
         if repo.get("line_source") == "no_remote" or any(
@@ -735,6 +840,21 @@ def close_projection(
             sources = [
                 {"checkout": checkout, "branch": str(item["branch"]), "commit": ""}
             ]
+        # Proof and publication must refer to the same selection, even if a
+        # landing was recorded or retired between the two observations.
+        if (
+            chosen is not None
+            and name in held
+            and name not in landed
+            and (
+                (name in chosen) != (name in fixed)
+                or (name in fixed and (commits or {}).get(name) != fixed[name].commit)
+            )
+        ):
+            issues.append(
+                _issue("parity_changed_during_scan", name, [], parity.topic_retry(root))
+            )
+            continue
         try:
             _member_issues(
                 snap,
@@ -744,8 +864,10 @@ def close_projection(
                 history.get(name, landings.Records()),
                 selected=(commits or {}).get(name, ""),
                 named=name in landed,
-                proved=proved,
-                wid=item.get("id", "this item"),
+                fixed=fixed.get(name),
+                saved_tree=(handed_in or {}).get(name, ""),
+                can_publish=can_publish and repo["line_source"] != "approved",
+                escape=escape,
                 issues=issues,
                 warnings=warnings,
             )
@@ -762,7 +884,10 @@ def close_projection(
         "enforce": snap["enforce"],
         "issues": issues,
         "warnings": warnings,
-        "commits": dict(commits or {}),
+        "commits": {
+            **dict(commits or {}),
+            **{k: r.commit for k, r in fixed.items() if k not in landed},
+        },
         "repos": sorted(keys),
         "mandatory": mandatory,
     }

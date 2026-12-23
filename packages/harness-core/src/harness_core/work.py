@@ -2650,6 +2650,8 @@ def _extend_scope(
     work_id: str,
     additions: Sequence[str],
     binding: work_scope.Scope,
+    *,
+    submitting: bool = False,
 ) -> tuple[dict[str, Any], str, str]:
     """Merge a captured binding with the latest files under the existing write transaction.
 
@@ -2660,7 +2662,11 @@ def _extend_scope(
         raise HarnessError("work_item_changed")
     live = _row_to_stored_item(row)
     files = json.dumps(sorted(set(live["files"]) | set(additions)))
-    return live, files, work_scope.extend(row["scope_json"], binding)
+    return (
+        live,
+        files,
+        work_scope.extend(row["scope_json"], binding, submitting=submitting),
+    )
 
 
 # harness: commands-about record
@@ -3724,7 +3730,9 @@ def submit_work(
         assert conn is not None
         if required:
             _mark_required(conn, True)
-        live, files, scope = _extend_scope(conn, item["id"], submitted, binding)
+        live, files, scope = _extend_scope(
+            conn, item["id"], submitted, binding, submitting=True
+        )
         cur_pending = live["pending_sync"]
         if new_pending_op is not None:
             cur_pending.append(new_pending_op)
@@ -3770,6 +3778,9 @@ def submit_work(
                 json.dumps(
                     {
                         "receipt_id": rcpt["receipt_id"] if rcpt else "",
+                        "trees": {
+                            k: v for k, v in subject.trees.items() if k in binding
+                        },
                         "review_ref": review_ref.strip(),
                     }
                 ),
@@ -4203,6 +4214,21 @@ def land_work(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
 
+        # Verification may have been repeated on a different tree later.
+        # Only the hand-in itself can vouch for a source that is gone.
+        submitted_trees: dict[str, str] = {}
+        if item["status"] == "submitted":
+            event = conn.execute(
+                "SELECT meta_json FROM work_events WHERE work_id=? AND kind='submit' ORDER BY id DESC LIMIT 1",
+                (item["id"],),
+            ).fetchone()
+            if event:
+                saved = json.loads(event["meta_json"])
+                submitted_trees = saved.get("trees", {})
+                if "trees" not in saved and saved.get("receipt_id"):
+                    if receipt := receipts.get_receipt(config, ws, saved["receipt_id"]):
+                        submitted_trees = {receipt["repo"]: receipt["tree_sha"]}
+
     call = Close(
         "done" if target_status == "done" else "land",
         str(item["id"]),
@@ -4277,21 +4303,17 @@ def land_work(
     parity_codes: list[str] = []
     mandatory = False
     if decision["ok"] and not is_closed(item):
-        proved = decision.get("tested_item_files", False)
         projection = work_scope.close_projection(
             config,
             ws,
             item,
             now=ts,
-            # It reads what the item was handed in with itself, and takes every commit
-            # it is given without a name for the one checked out.
-            commits={
-                member: commit
-                for member, commit in subject.commits.items()
-                if member not in subject.chosen
-            },
+            commits=subject.commits,
+            chosen=subject.chosen,
             landed=subject.landed,
-            proved=proved,
+            handed_in=submitted_trees,
+            can_publish=radar.owns_thread(actor, str(item.get("thread_id", ""))),
+            escape=call.unverified(),
         )
         mandatory = projection["mandatory"]
         # A terminal result can name this item's files. Other people's paths
@@ -4301,7 +4323,7 @@ def land_work(
             "warnings": [
                 i
                 for i in projection["warnings"]
-                if i["code"] == "parity_source_retained"
+                if i["code"] in {"parity_source_retained", "parity_item_changed_since"}
             ],
         }
         if not projection["ok"]:

@@ -390,6 +390,7 @@ def test_a_peers_edit_neither_hides_nor_blocks_publication(
     root = remote(tmp_path)
     wid = start(config, root, "item")
     tip = change(root, "not published")
+    submit(config, root, wid)
     (root / "unrelated").write_text("another owner")
     before = saved(config, root)
     result = work.done_work(config, root, WRITER, work_id=wid, on_screen=True)
@@ -446,8 +447,7 @@ def test_an_old_sha_cannot_mask_an_unpublished_root_commit(
         .strip()
     )
     git(root, "update-ref", LINE, squash)
-    assert not work.done_work(config, root, WRITER, work_id=wid)["ok"]
-    assert work.land_work(config, root, WRITER, work_id=wid, landed_sha=squash)["ok"]
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
 
 
 def test_a_submission_outlives_the_source_and_rejects_an_older_sha(
@@ -537,9 +537,10 @@ def test_a_published_pair_answers_for_that_commit_and_gives_no_right_to_remove(
             config, root, WRITER, work_id=wid, landed_sha=tip, on_screen=True
         )
 
-    # The commit alone does not say that this source is in it.
-    before = close()
-    assert not before["ok"] and source in str(before["reasons"])
+    # When the item paths differ, only the matching pair could establish publication.
+    if later:
+        before = close()
+        assert not before["ok"] and source in str(before["reasons"])
     with radar.open_db(config, root, write=True) as db:
         kept = list(db.execute("SELECT key,value FROM meta ORDER BY key").fetchall())
         pair = landings.Published(comes.source, tip, onto, "origin/main")
@@ -580,7 +581,8 @@ def test_a_later_commit_on_the_retained_source_is_not_the_one_that_landed(
     result = work.land_work(
         config, root, WRITER, work_id=wid, landed_sha=applied["landed_sha"]
     )
-    assert not result["ok"] and tip in str(result["reasons"])
+    assert result["ok"], result["reasons"]
+    assert git(linked, "rev-parse", "HEAD").decode().strip() == tip
 
 
 def test_an_unrelated_path_in_a_linked_caller_does_not_hide_its_tip(
@@ -623,8 +625,6 @@ def test_an_unrelated_local_commit_points_to_the_items_published_result(
     monkeypatch: pytest.MonkeyPatch,
     submitted: bool,
 ) -> None:
-    import shlex
-
     import harness_cli
 
     monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
@@ -639,23 +639,14 @@ def test_an_unrelated_local_commit_points_to_the_items_published_result(
         assert work.submit_work(config, ws, WRITER, work_id=wid, raw_paths=files)["ok"]
     git(repo, "update-ref", LINE, mine)
     other = change(repo, "local", "elsewhere")
-    before = saved(config, ws)
     capsys.readouterr()
-    assert harness_cli.main(["work", "done", wid, "--workspace", str(ws)]) == 3
-    said = capsys.readouterr().out
-    assert "push origin" not in said and other in said and "do not touch" in said
-    assert saved(config, ws) == before
-    command = next(
-        part for part in said.split("`") if part.startswith("harness work land ")
-    )
-    assert (mine if submitted else "<commit>") in command
-    typed = shlex.split(command.replace("<commit>", mine))
-    assert "--repo=api" in typed and harness_cli.main(typed[1:]) == 0, (
+    assert harness_cli.main(["work", "done", wid, "--workspace", str(ws)]) == 0, (
         capsys.readouterr()
     )
+    assert "push origin" not in capsys.readouterr().out
     assert (
-        work.get_contract_spec(config, ws, WRITER, work_id=wid)["item"]["landed_sha"]
-        == mine
+        work.get_contract_spec(config, ws, WRITER, work_id=wid)["item"]["status"]
+        == "done"
     )
     assert git(repo, "rev-parse", LINE).decode().strip() == mine
     assert git(repo, "rev-parse", "HEAD").decode().strip() == other
@@ -710,3 +701,266 @@ def test_only_the_item_landed_can_use_a_record_for_a_gone_branch(
         landings.remember(db, root.name, row)
     assert work_scope.results(config, root, item, {}) == {root.name: result}
     assert work_scope.results(config, root, {**item, "id": "another"}, {}) == {}
+
+
+def submit(config: paths.HarnessPaths, root: Path, wid: str, *names: str) -> None:
+    result = work.submit_work(
+        config,
+        root,
+        WRITER,
+        work_id=wid,
+        raw_paths=names or ["item"],
+        publish_comment=False,
+    )
+    assert result["ok"], result["reasons"]
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_tests_on_an_ancestor_cannot_publish_the_source(
+    config: paths.HarnessPaths, tmp_path: Path, gone: bool
+) -> None:
+    import sys
+
+    ws = tmp_path / "shared"
+    root = init(ws / "api")
+    (root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (root / ".git/info/exclude").write_text(".venv\n")
+    (ws / ".harness.toml").write_text(
+        '[verify.mappings]\n"api/a.txt"=["api/common.py"]\n[verify.commands.api]\npytest=[".venv/bin/python","-m","pytest","-q"]\n'
+    )
+    (root / "common.py").write_text("def test_local():\n    assert True\n")
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
+    git(root, "add", "--", "common.py", "pytest.ini")
+    old = change(root, "before", "a.txt")
+    git(root, "update-ref", LINE, old)
+    git(root, "switch", "-qc", "feature")
+    wid = start(config, ws, "api/a.txt")
+    work.define_contract(
+        config,
+        ws,
+        WRITER,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}],
+    )
+    tip = change(root, "never published", "a.txt")
+    git(root, "switch", "-q", "main")
+    if gone:
+        git(root, "branch", "-D", "feature")
+    verified = work.verify_work(config, ws, WRITER, work_id=wid, use_cache=False)
+    assert verified["ok"] and verified["verify"]["receipt"]["run_tests"], verified[
+        "verify"
+    ]
+    before = saved(config, ws)
+    refused = work.land_work(config, ws, WRITER, work_id=wid, landed_sha=old)
+    assert not refused["ok"] and saved(config, ws) == before
+    assert ("parity_source_unknown" if gone else tip) in str(refused["reasons"])
+
+
+@pytest.mark.parametrize(
+    "later", ["dirty", "committed", "diverged", "revert", "second item"]
+)
+def test_a_published_hand_in_is_independent_of_later_work(
+    config: paths.HarnessPaths, tmp_path: Path, later: str
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    mine = change(root, "mine")
+    submit(config, root, wid)
+    git(root, "update-ref", LINE, mine)
+    if later == "dirty":
+        (root / "item").write_text("another draft")
+    elif later == "diverged":
+        git(root, "switch", "-qc", "elsewhere")
+        change(root, "advance", "remote")
+        git(root, "update-ref", LINE, "HEAD")
+        git(root, "switch", "-q", "main")
+        change(root, "other", "peer")
+    elif later == "revert":
+        change(root, "initial")
+        git(root, "update-ref", LINE, "HEAD")
+    elif later == "second item":
+        other = work.start_work(
+            config, root, WRITER, title="other", raw_files=["item"], offline=True
+        )["item"]["id"]
+        change(root, "later")
+        submit(config, root, other)
+        assert not work.done_work(config, root, WRITER, work_id=other)["ok"]
+    else:
+        change(root, "peer")
+    closed = work.done_work(config, root, WRITER, work_id=wid)
+    assert closed["ok"], closed["reasons"]
+    assert closed["decision"]["parity"]["commits"] == {"repo": mine}
+    if later == "revert":
+        assert "parity_item_changed_since" in str(
+            closed["decision"]["parity"]["warnings"]
+        )
+
+
+@pytest.mark.parametrize("dirty", [True, False])
+def test_resubmission_replaces_the_old_result_even_when_dirty(
+    config: paths.HarnessPaths, tmp_path: Path, dirty: bool
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    first = change(root, "first")
+    submit(config, root, wid)
+    git(root, "update-ref", LINE, first)
+    (root / "item").write_text("fix")
+    fixed = "" if dirty else change(root, "fix")
+    submit(config, root, wid)
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    assert item["scope"]["repo"][0]["commit"] == fixed
+    assert not work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)["ok"]
+    if dirty:
+        fixed = change(root, "fix")
+    git(root, "update-ref", LINE, fixed)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+def test_the_pushed_topic_cannot_certify_itself(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    wid = start(config, root, "item")
+    tip = change(root, "feature")
+    git(root, "update-ref", "refs/remotes/origin/feature", tip)
+    git(root, "branch", "--set-upstream-to=origin/feature", "feature")
+    result = work.done_work(config, root, WRITER, work_id=wid)
+    assert not result["ok"] and LINE in str(result["reasons"])
+    assert "push origin" not in str(result["reasons"])
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+def test_a_close_never_reads_status_of_an_unrelated_checkout(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import parity, work_scope
+
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    for i in range(3):
+        git(root, "worktree", "add", "-qb", f"peer-{i}", str(tmp_path / f"peer-{i}"))
+    with patch.object(parity, "dirty_entries", wraps=parity.dirty_entries) as read:
+        assert work_scope.close_projection(config, root, item)["ok"]
+    assert [call.args[0] for call in read.call_args_list] == [root]
+
+
+def test_an_external_squash_may_change_other_files_only(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    wid = start(config, root, "item")
+    change(root, "mine")
+    submit(config, root, wid)
+    git(root, "switch", "-q", "main")
+    git(root, "mv", "item", "successor")
+    git(root, "commit", "-qm", "rename")
+    git(root, "update-ref", LINE, "HEAD")
+    assert not work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    change(root, "mine")
+    git(root, "update-ref", LINE, "HEAD")
+    result = work.done_work(config, root, WRITER, work_id=wid)
+    assert result["ok"], result["reasons"]
+
+
+def test_unrelated_commits_in_two_repositories_do_not_send_a_close_in_circles(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ws = tmp_path / "shared"
+    a, b = init(ws / "alpha"), init(ws / "beta")
+    files = ["alpha/item", "beta/item"]
+    wid = start(config, ws, *files)
+    tips = {r.name: change(r, r.name) for r in (a, b)}
+    submit(config, ws, wid, *files)
+    git(a, "update-ref", LINE, "HEAD")
+    refused = work.done_work(config, ws, WRITER, work_id=wid)
+    assert not refused["ok"] and [
+        i["repo"] for i in refused["decision"]["parity"]["issues"]
+    ] == ["beta"]
+    git(b, "update-ref", LINE, "HEAD")
+    for repo in (a, b):
+        change(repo, "another", "other")
+    closed = work.done_work(config, ws, WRITER, work_id=wid)
+    assert closed["ok"] and closed["decision"]["parity"]["commits"] == tips
+
+
+@pytest.mark.parametrize("saved_tree", [True, False])
+def test_a_gone_legacy_source_needs_the_tree_of_the_actual_hand_in(
+    config: paths.HarnessPaths, tmp_path: Path, saved_tree: bool
+) -> None:
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    wid = start(config, root, "item")
+    tip = change(root, "mine")
+    if saved_tree:
+        submit(config, root, wid)
+    git(root, "switch", "-q", "main")
+    git(root, "merge", "--ff-only", "feature")
+    git(root, "branch", "-d", "feature")
+    newer = change(root, "other")
+    git(root, "update-ref", LINE, newer)
+    # Both older versions stored only the source name and one overwritten last_apply.
+    with work.open_db(config, root, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET scope_json=json_set(scope_json,'$.repo[0].commit','') WHERE id=?",
+            (wid,),
+        )
+    with radar.open_db(config, root, write=True) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+            ("last_apply:repo", json.dumps(["second", newer, newer, ["second"]])),
+        )
+    refused = work.land_work(config, root, WRITER, work_id=wid, landed_sha=newer)
+    assert not refused["ok"] and "parity_source_unknown" in str(refused["reasons"])
+    assert "--unverified-close" in str(refused["reasons"]) and "log --all" not in str(
+        refused["reasons"]
+    )
+    answer = work.land_work(config, root, WRITER, work_id=wid, landed_sha=tip)
+    assert answer["ok"] is saved_tree, answer["reasons"]
+
+
+def test_an_item_claim_does_not_authorize_pushing_an_unknown_commit(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    later = change(root, "somebody else")
+    refused = work.done_work(config, root, WRITER, work_id=wid)
+    assert not refused["ok"] and later in str(refused["reasons"])
+    assert "push origin" not in str(refused["reasons"])
+    assert "lead" in str(refused["reasons"])
+
+
+def test_a_close_does_not_send_another_writer_to_push(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    tip = change(root, "unpublished")
+    submit(config, root, wid)
+    result = work.done_work(
+        config,
+        root,
+        radar.Actor("peer", "codex", True),
+        work_id=wid,
+        allow_cross_thread=True,
+    )
+    assert not result["ok"] and "push origin" not in str(result["reasons"])
+    assert "lead" in str(result["reasons"]) and tip in str(result["reasons"])
+
+
+def test_an_older_named_commit_cannot_close_a_published_hand_in(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    old = git(root, "rev-parse", "HEAD").decode().strip()
+    wid = start(config, root, "item")
+    tip = change(root, "published")
+    submit(config, root, wid)
+    git(root, "update-ref", LINE, tip)
+    result = work.land_work(config, root, WRITER, work_id=wid, landed_sha=old)
+    assert not result["ok"] and tip in str(result["reasons"])

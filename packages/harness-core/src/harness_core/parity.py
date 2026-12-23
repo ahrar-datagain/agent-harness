@@ -839,6 +839,43 @@ def about_here(snapshot: Row, issue: Row) -> bool:
     }
 
 
+def _item_line(
+    ws: Path,
+    repo: Path,
+    name: str,
+    unit: UnitRefs | None,
+    line: str | None,
+    refs: Mapping[str, str],
+) -> tuple[str, str] | None:
+    """A landing fixes the destination. Pushing a topic upstream alone never does."""
+    if unit is None or unit.item is None:
+        return None
+    recorded: object = unit.item.get("landed_on", {})
+    if not isinstance(recorded, dict):
+        raise HarnessError("parity_line_missing")
+    if name in recorded:
+        saved = cast(Row, recorded)[name]
+        if (
+            not isinstance(saved, str)
+            or not saved.startswith(REMOTE)
+            or "/" not in saved.removeprefix(REMOTE)
+        ):
+            raise HarnessError("parity_line_missing")
+        return saved, "landed_on"
+    if not line or line in FALLBACK_LINES:
+        return None
+    bound = {s["branch"] for s in unit.item.get("scope", {}).get(name, ())}
+    if line.removeprefix(REMOTE).partition("/")[2] not in bound:
+        return None
+
+    from harness_core import proof_plan
+
+    trusted = REMOTE + proof_plan.approved_settings(ws, [repo])[repo].line
+    if trusted not in refs:
+        return line, "untrusted"
+    return (trusted, "approved") if trusted != line else None
+
+
 def _scan(
     repo: Path,
     here: Path,
@@ -921,21 +958,15 @@ def _scan(
                 if folder in settings["repos"]
                 else "parity.line",
             )
-        # An item waiting for deployment has a destination of its own.
-        # Pin the recheck to it too, even if the root now follows another line.
-        recorded: object = unit.item.get("landed_on", {}) if unit and unit.item else {}
-        if not isinstance(recorded, dict):
-            raise HarnessError("parity_line_missing")
-        if name in recorded:
-            saved = cast(Row, recorded)[name]
-            if (
-                not isinstance(saved, str)
-                or not saved.startswith(REMOTE)
-                or "/" not in saved.removeprefix(REMOTE)
-            ):
-                raise HarnessError("parity_line_missing")
-            line = override = saved
-            source = "landed_on"
+        if destination := _item_line(ws, repo, name, unit, line, refs):
+            line, source = destination
+            override = line
+            if source == "untrusted":
+                issue(
+                    "line_missing",
+                    cmd + "remote -v",
+                    message=f"{line} is the item's source. No trusted destination is known.",
+                )
         base = refs.get(line or "")
         result.update(line=line, line_source=source, line_oid=base)
         if not base or not line:
@@ -1138,8 +1169,15 @@ def _scan(
             "branch": own.get("branch", "").removeprefix("refs/heads/") or None,
             "behind": here_behind,
         }
+        selected = (
+            unit.dependencies(repo, name, trees, refs)
+            if unit and unit.item is not None
+            else None
+        )
         for idx, t in enumerate(trees):
             path = Path(t["worktree"])
+            if selected and path != here and str(path) not in selected[1]:
+                continue
             b = t.get("branch", "").removeprefix("refs/heads/")
             missing = "prunable" in t or not os.path.lexists(path)
             if idx and not advisory:

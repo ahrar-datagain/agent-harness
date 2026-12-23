@@ -932,7 +932,7 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
     for reason in dict.fromkeys([judged_at, *lacks] if judged_at else lacks):
         print(f"  - {reason}")
     for issue in res.get("decision", {}).get("parity", {}).get("warnings", []):
-        if issue["code"] == "parity_source_retained":
+        if issue["code"] in {"parity_source_retained", "parity_item_changed_since"}:
             print(f"  [warning] {parity.describe(issue, full=True)}")
 
 
@@ -1161,7 +1161,7 @@ def _close_after_apply(
             [
                 "landed here, not pushed yet.",
                 f"As of the last fetch or push, {report['repo']} lacks {report['landed_sha']} on its remote line.",
-                f"Root ahead by {report['root_ahead']} commit(s). Lead runs `{ahead['next_command']}`.",
+                f"Root ahead by {report['root_ahead']} commit(s). Lead runs `{report['push_command']}`.",
                 *(
                     f"{parity.describe(i, full=True)} Run `{i['next_command']}`."
                     for i in issues

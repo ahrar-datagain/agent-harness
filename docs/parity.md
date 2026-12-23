@@ -94,36 +94,34 @@ content. Arbitrary patterns and paths are rejected.
 ## Closing a work item
 
 `harness work done`, `harness work land` and the close after `harness land --apply --work`
-check each repository the item touches. With a remote, the line must contain the
-item's commit as of the last fetch or push. The check runs offline. It also checks
-the item's own source tips and changed or new files, including those in a linked
-checkout. Another person's unrelated edits do not keep the item open.
-A published branch may stay. The close names it and removes nothing.
-Without a remote, a local close still needs no submission. An item without
-files does not inherit the entire workspace's unpublished work.
+check each repository the item touches. The check is offline and sees the remote line
+as of the last fetch or push. Pushing a topic to its own upstream does not publish
+the work unless that upstream is the approved destination. A local close still needs
+no submission in a repository without a remote. An item without files does not
+inherit the entire workspace's unpublished work.
 
-A file in a submodule is landed with the repository whose index names the submodule, so
-an item with such a file is one of that repository. Its tree names the commit of the
-submodule and so fixes the content: the pointer counts as the item's path there. An
-uncommitted pointer, or an edit of the item's own files inside the submodule, keeps the
-item open. An edit of somebody else in the same submodule does not. An older version bound
-such an item to the submodule itself. That is read as what it means now, and the stored
-row stays as it is. Where the index does not name the submodule any more, or the checkout
-around it is gone, nobody can place it: the item stays listed, and its close says so.
+A submission saves its commit in each repository. A later hand-in replaces the
+previous result, even if a new uncommitted fix means there is no commit to save.
+An applied landing or a published candidate can identify the commit that took the
+source's place. A candidate prepared only for testing does not count.
 
-`harness work done` judges HEAD. If someone committed unrelated changes after
-your push, leave their commits alone. Follow the printed `harness work land`
-command to close by your own published commit. Where the item has no single
-recorded result on the line, replace `<commit>` with its published commit ID.
+`harness work done` judges those results together. Another person's later commit
+or edit, even in the same file, does not hold a published result open. If the line
+has changed the files again since publication, the close reports that too.
+Without a fixed result the close checks the bound source and holds the item open
+for any of its uncommitted files. The close removes nothing.
 
-A submission saves its committed tip. A landing with `--work` saves the result even
-if the source disappears. For a replay the exact recorded source and result count
-together. For a squash elsewhere, use `harness work land ID --repo NAME --sha COMMIT`
-with the published commit. Its tree must match the source or fresh tests must cover
-the item's files on that result. If the source is gone and the tip is unknown, look
-for it in the reflog and recover the evidence. To abandon the work, use
-`harness work done ID --unverified-close --reason "why the work was abandoned"`.
-This records an unverified close.
+A result counts when the line contains it or has the same Git entries for all the
+item's paths. For a squash elsewhere this includes modes and deletions. A submodule
+counts by the commit its parent names. An older binding to the submodule is read
+through the parent where that is still possible. An unrelated edit inside it
+does not count as an edit to the item.
+
+`harness work land ID --repo NAME --sha COMMIT` judges the named commit in that
+repository. It must carry the work. Passing tests on an earlier commit cannot
+establish that. If the source and its landing are gone, a saved hand-in tree can
+still identify the result. Otherwise recover the source, or record why the work
+was abandoned with `harness work done ID --unverified-close --reason "why"`.
 
 ## Deployment lines
 
