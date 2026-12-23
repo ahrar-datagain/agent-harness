@@ -686,14 +686,16 @@ def _damaged(how: str) -> None:
         store.write_bytes(b"{" * 5000)
     elif how == "short":
         store.write_bytes(store.read_bytes()[:9000])
-    elif how == "index":
-        # Nobody who reads all the rows comes past this page.
+    elif how == "a word less":
+        # One byte in the head of its page, and SQLite gives one row less without a word.
         with closing(sqlite3.connect(store)) as db:
-            root = "SELECT rootpage FROM sqlite_schema WHERE name LIKE '%autoindex_versions%'"
+            root = "SELECT rootpage FROM sqlite_schema WHERE name='words'"
             page = db.execute(root).fetchone()[0]
         whole = bytearray(store.read_bytes())
-        whole[(page - 1) * 4096 : (page - 1) * 4096 + 200] = b"\xff" * 200
+        whole[(page - 1) * 4096 + 4] -= 1
         store.write_bytes(whole)
+        with closing(sqlite3.connect(store)) as db:
+            assert db.execute("SELECT * FROM words").fetchall() == []
     else:
         with closing(sqlite3.connect(store, isolation_level=None)) as db:
             db.execute("PRAGMA ignore_check_constraints=ON")
@@ -705,7 +707,7 @@ HARM = (
     "empty",
     "no database",
     "short",
-    "index",
+    "a word less",
     "DROP TABLE words",
     "DELETE FROM began",
     "UPDATE began SET at=-1",
