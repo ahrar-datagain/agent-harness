@@ -7334,10 +7334,10 @@ def evaluate_completion_decision(
             for member in sorted(set(subject.landed) - set(lies_in))
         )
 
-    # Not said to somebody who is closing it that way.
+    # Not said to somebody who is closing it that way, nor of an item that is closed.
     close_it = (
         ""
-        if unverified_close
+        if unverified_close or is_closed(item)
         else f" To close the item as it is: `{call.unverified()}`."
     )
     # What the settings ask is read strictly where the item closes: a reader is warned.
