@@ -1430,15 +1430,22 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
     return said
 
 
-def _update(repo: Path, paths: list[str]) -> str:
+def submodule_update(repo: Path, paths: Sequence[str]) -> str:
+    """The command that puts these submodules where this checkout names them."""
     named = parity.submodules(repo, paths)
     # Git asks the remote for a commit that is on no branch, even where it is here.
     here = all(named.values()) and not _lacking(repo, named, None)
     how = ("--no-fetch", "--recursive") if here else ("--recursive",)
-    update = _in(repo, "submodule", "update", *how, "--", *paths)
+    return shlex.join(
+        ["git", "-C", str(repo), "submodule", "update", *how, "--", *paths]
+    )
+
+
+def _update(repo: Path, paths: list[str]) -> str:
     return (
         f"The commit names another version of the submodule {_named(paths)}, and a"
-        f" landing leaves its files as they are. Run {update}."
+        " landing leaves its files as they are."
+        f" Run `{submodule_update(repo, paths)}`."
     )
 
 

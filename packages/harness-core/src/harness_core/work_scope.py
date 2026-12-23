@@ -882,7 +882,7 @@ def check_submission(
                 key,
                 f"item_source_unclear: {key}. The earlier hand-in at {pin} is missing from this folder. Inspect it with `{show}` and hand in from the folder that has it. If this one replaces it on purpose, record that with `{join}` and submit again.",
             )
-        opened = {folder for folder, own in _open(repo, root, part) if own}
+        opened = {folder for folder, what in _open(repo, root, part) if what == "own"}
         start = next(iter(check.starts), "")
         unchanged = check.before_the_work(offer.commit)
         # What it has of its own is unpublished, or without a line newer than the start.
@@ -934,40 +934,56 @@ def _issue(code: str, repo: str, paths: Sequence[str], command: str) -> Row:
     }
 
 
-def _edited(checkout: Path, pointer: str, part: Part) -> bool:
-    """Whether a submodule is changed for this item, and not only by somebody else's edit.
+type Open = Literal["own", "behind", "other"]
 
-    Git shows both alike in the repository above.
+
+def _submodule(checkout: Path, pointer: str, part: Part) -> Open:
+    """What it means that Git calls a submodule modified. It looks the same for all three.
+
+    It is changed for this item. Or nobody changed it, and only the repository above names
+    a later commit by now: a landing and a pull leave its files as they are. Or somebody
+    else has an open file in it.
     """
-    ways = ("diff-files", "--raw", "-z", "--ignore-submodules=dirty", "--", pointer)
-    if parity.read(checkout, "--literal-pathspecs", *ways):
-        return True
+    ways = ("diff-files", "--raw", "--no-abbrev", "-z", "--ignore-submodules=dirty")
     inside = checkout / pointer
+    found: Open = "other"
+    if moved := parity.read(checkout, "--literal-pathspecs", *ways, "--", pointer):
+        named = moved.split(maxsplit=3)[2].decode("ascii")
+        try:
+            more = parity.read(inside, "rev-list", "-1", "HEAD", "^" + named, "--")
+        except HarnessError:
+            # The commit that is named is not here, so nobody can tell.
+            return "own"
+        if more:
+            return "own"
+        found = "behind"
     for path, code in parity.dirty_entries(inside):
         below = part.pointers.get(path)
-        if below and code == " M" and not _edited(inside, path, below):
-            continue
-        if _matches(set(part.paths), path):
-            return True
-    return False
+        state: Open = "own" if _matches(set(part.paths), path) else "other"
+        if below and code == " M":
+            state = _submodule(inside, path, below)
+        if state == "own":
+            return state
+        found = "behind" if state == "behind" else found
+    return found
 
 
 def _open(
     repo: Row, workspace: Path, owner: Part | None
-) -> dict[tuple[str, bool], list[str]]:
-    """What is uncommitted in each folder, the item's own files apart from all others."""
+) -> dict[tuple[str, Open], list[str]]:
+    """What is uncommitted in each folder, by what it is for the item."""
     files = set(owner.paths if owner else ())
     pointers = owner.pointers if owner else {}
     inside = Path(repo["path"]).relative_to(workspace).as_posix()
     prefix = "" if inside == "." else inside + "/"
-    found: dict[tuple[str, bool], list[str]] = {}
+    found: dict[tuple[str, Open], list[str]] = {}
     for entry in repo["dirty"]:
         path, folder = entry["path"].removeprefix(prefix), entry["checkout"]
         part = pointers.get(path)
-        own = _matches(files, path) and not (
-            part and entry["code"] == " M" and not _edited(Path(folder), path, part)
-        )
-        found.setdefault((folder, own), []).append(entry["path"])
+        state: Open = "own" if _matches(files, path) else "other"
+        if part and entry["code"] == " M":
+            state = _submodule(Path(folder), path, part)
+        found.setdefault((folder, state), []).append(entry["path"])
     return found
 
 
@@ -1137,7 +1153,7 @@ def _member_issues(
         return ""
 
     opened = _open(repo, workspace, owner)
-    if (chosen or (here, True) not in opened) and checks.same(start, judged):
+    if (chosen or (here, "own") not in opened) and checks.same(start, judged):
         report(
             "parity_item_unchanged",
             f"{name} has the same item files as at the start ({start}).",
@@ -1228,10 +1244,23 @@ def _member_issues(
 
     if named and (why := not_as_handed_in()):
         tell(why, "handed in", "", next((s["branch"] for s in sources), ""))
+    if not chosen and (behind := opened.get((here, "behind"))):
+        from harness_core import land
+
+        inside = root.relative_to(workspace)
+        moved = [Path(path).relative_to(inside).as_posix() for path in behind]
+        report(
+            "parity_item_dirty",
+            f"{about} The submodule {landed_sources.named(moved)} in {here!r} stands at"
+            " an older commit than the one named there. Nobody changed it: a landing and"
+            " a pull leave its files as they are.",
+            land.submodule_update(Path(here), moved),
+            paths=behind,
+        )
     for folder, branch in {
         p.checkout: p.branch for p in places if p.checked_out
     }.items():
-        own, others = opened.get((folder, True), []), opened.get((folder, False), [])
+        own, others = opened.get((folder, "own"), []), opened.get((folder, "other"), [])
         if own and not fixed and (not named or before_the_work(judged)):
             look = ["git", "-C", folder, "status", "--short", "--untracked-files=all"]
             how, command = "", shlex.join(look)

@@ -997,6 +997,51 @@ def test_a_hand_in_in_a_submodule_says_that_the_root_waits_for_its_deployment(
     assert "the settings require root to be deployed" in handed_in["deployment_pending"]
 
 
+@pytest.mark.parametrize("deeper", [False, True], ids=["comp", "comp/inner"])
+def test_a_close_says_that_a_submodule_only_stands_behind_and_how_it_catches_up(
+    cfg: paths.HarnessPaths, root: Path, deeper: bool
+) -> None:
+    comp = nested(root)[0] if deeper else below(root, "new submodule")
+    git(root, "remote", "add", "origin", str(root.parent / "offline"))
+    git(root, "update-ref", LINE, "HEAD")
+    changed = "comp/inner" if deeper else "comp"
+    file = f"{changed}/a.py"
+    item = work.start_work(cfg, root, ACTOR, title="W", offline=True, raw_files=[file])
+    wid = item["item"]["id"]
+    task = task_with_submodules(root)
+    commit(task / changed, "a.py", "A = 2")
+    if deeper:
+        git(task / "comp", "commit", "-qm", "next", "inner")
+    git(task, "commit", "-qm", "next", "comp")
+    # Landed without the item, so nothing says which commit it is.
+    landed = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
+    assert landed["applied"], landed
+    git(root, "update-ref", LINE, "HEAD")
+    head = git(root, "rev-parse", "HEAD")
+
+    def refused() -> str:
+        closed = work.done_work(cfg, root, ACTOR, work_id=wid)
+        assert not closed["ok"]
+        [said] = closed["reasons"]
+        return said
+
+    said = refused()
+    assert "The submodule 'comp' in" in said and "stands at an older commit" in said
+    assert "another writer" not in said
+    # With an edit of the item's file in it, it is somebody's work again.
+    (root / file).write_text("A = 3\n")
+    assert "Uncommitted edits in" in refused()
+    git(root / changed, "checkout", "-q", "--", "a.py")
+    # Whoever names the commit is not told of work that nobody did.
+    named = work.close_subject(cfg, root, item["item"], {"root": head})
+    assert not named.work_elsewhere and not named.stops
+    assert said == refused()
+    way = shlex.split(said.split("`")[1])
+    subprocess.run(way, check=True, capture_output=True, timeout=20)
+    assert (comp / "a.py").exists() and (root / file).read_text() == "A = 2\n"
+    assert work.done_work(cfg, root, ACTOR, work_id=wid)["ok"]
+
+
 @pytest.mark.parametrize("item", [False, True], ids=["no item", "an item"])
 def test_a_landing_that_cannot_bring_the_commit_of_a_submodule_does_not_begin(
     cfg: paths.HarnessPaths, root: Path, monkeypatch: pytest.MonkeyPatch, item: bool

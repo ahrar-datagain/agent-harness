@@ -120,8 +120,10 @@ what a merge of it would still change in the remote line:
 2. by what was done since the start of the item, in the item's own files.
 
 Where both answers have one of the item's files, that is certainly its work, and the
-close is refused. So it is for uncommitted edits to these files. Where only the first one
-has something, the close goes through. It names the place and the first few files
+close is refused. So it is for uncommitted edits to these files. A submodule can also stand
+at an older commit because a landing or a pull does not touch its files. That is nobody's
+edit, and the refusal prints the command that updates it. Where only the first answer has
+something, the close goes through. It names the place and the first few files
 (`parity_work_elsewhere`) and certifies nothing. A helper that is not on the item's list,
 a commit from before the start and the base of a stacked branch all look like somebody
 else's work to Git, so they stop nobody.
