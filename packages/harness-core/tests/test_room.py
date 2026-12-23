@@ -65,7 +65,7 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPath
         return set(range(8))
 
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    monkeypatch.setattr(os, "sched_getaffinity", all_eight)
+    monkeypatch.setattr(os, "sched_getaffinity", all_eight, raising=False)
     monkeypatch.setattr(os, "sysconf", sixteen_gb)
     online = tmp_path / "online"
     online.write_text("0-7\n")

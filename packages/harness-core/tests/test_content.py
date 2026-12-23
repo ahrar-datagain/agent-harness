@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -42,8 +43,9 @@ def repo(tmp_path: Path) -> Path:
     (folder / "to-folder").symlink_to("deep")
     (folder / "dangling").symlink_to("/no/such/place")
     (folder / "a name\nwith a line").write_text("x")
-    with open(os.fsencode(folder) + b"/not-utf8-\xff", "w") as stream:
-        stream.write("y")
+    if sys.platform != "darwin":  # It takes no such name.
+        with open(os.fsencode(folder) + b"/not-utf8-\xff", "w") as stream:
+            stream.write("y")
     (folder / "ignored").write_text("still tracked\n")
     (folder / ".gitignore").write_text("ignored\nbuilt/\n")
     (folder / "version").write_text("$Format:%H$\n")

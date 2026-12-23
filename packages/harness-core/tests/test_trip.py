@@ -91,6 +91,8 @@ sys.exit(far.wait())
 
 
 def _manager() -> bool:
+    if sys.platform != "linux":
+        return False
     try:
         UserServices(Path("/nowhere")).runs()
     except HarnessError:
