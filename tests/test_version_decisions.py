@@ -13,6 +13,7 @@ from .test_version_upgrade import (
     act,
     advance,
     at,
+    look,
     said,
     synced,
 )
@@ -166,6 +167,86 @@ def test_all_that_failed_is_sent_back_beside_one_that_passes(
     assert state().sent_back == {B: "rule"} and host.model() == C
     # So B does not stand in when T3 drops C.
     assert advance(host, 27, A, B) == [] and host.model() == A
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_one_that_was_passed_over_is_judged_too(
+    host: Host, ledger: Ledger, listed: bool
+) -> None:
+    """B was seen and never finished anything. C has passed it. Then B does not start."""
+    advance(host, 1, A, B, C)
+    ledger.add(C, hours=4, clean=True)
+    assert advance(host, 26, A, B, C) == [("use", C, "conditions_met")]
+    ledger.dead(B, hours=27)
+    ledger.add(C, hours=28)
+    ledger.dead(B, hours=29)
+    # Also if T3 does not list it at this moment.
+    now = (A, B, C) if listed else (A, C)
+    assert advance(host, 30, *now) == [("back", C, "does_not_start")]
+    assert state().sent_back == {B: "rule"} and host.model() == C
+    # So it is not what everybody gets when it is the only one that is listed.
+    assert advance(host, 31, B) == []
+    assert host.model() == "line_versions_sent_back"
+
+
+def test_a_line_does_not_begin_with_one_that_failed(host: Host, bare: Ledger) -> None:
+    """Nothing has worked here yet, and the newest one plainly does not."""
+    breaks(bare, C, -3, -2)
+    host.lists(A, B, C)
+    # Before the first look nobody knows it, and the newest one answers.
+    assert host.model() == C
+    found = look(host, 1, A, B, C)
+    begun = [(s["step"], s["model"], s["before"]) for s in found.steps]
+    assert begun[0] == ("start", B, "") and begun[-1] == ("back", B, C)
+    assert host.model() == B and state().sent_back == {C: "rule"}
+
+
+def test_a_line_begins_with_the_newest_one_if_all_of_them_failed(
+    host: Host, bare: Ledger
+) -> None:
+    """Something has to answer. It is said, and nothing better is known."""
+    breaks(bare, B, -3, -2)
+    breaks(bare, C, -3, -2)
+    found = look(host, 1, B, C)
+    assert found.steps[0]["model"] == C and host.model() == C
+    assert state().sent_back == {B: "rule"}
+
+
+def test_a_person_does_not_land_on_one_that_failed(host: Host, ledger: Ledger) -> None:
+    """B worked, and it has failed since the last look. Then a person leaves C."""
+    ledger.add(A, hours=-1)
+    ledger.add(B, hours=-1)
+    ledger.add(C, hours=1, clean=True)
+    host.lists(A, B)
+    advance(host, 0.5, A, B)
+    act(host, "use", B)
+    advance(host, 2, A, B, C)
+    act(host, "use", C)
+    breaks(ledger, B, 3, 4)
+    at(host, 5, A, B, C)
+    assert state().sent_back == {}
+    assert act(host, "back", C) == ["back"]
+    assert host.model() == A and in_use() == (A, "lead", False)
+    # The look that follows sends B back, and nothing changes for anybody.
+    assert advance(host, 6, A, B, C) == [("back", A, "breaks_rules")]
+    assert host.model() == A and state().sent_back == {B: "rule", C: "lead"}
+
+
+def test_one_that_failed_is_sent_back_also_while_nothing_answers(
+    host: Host, ledger: Ledger
+) -> None:
+    """T3 lists nothing for a moment but one that the owner sent back."""
+    advance(host, 1, A, B, C)
+    act(host, "back", C, "owner")
+    breaks(ledger, B, 2, 3)
+    *_, step = look(host, 4, C).steps
+    assert (step["step"], step["before"], step["model"]) == ("back", B, "")
+    assert host.model() == "line_versions_sent_back"
+    (left,) = version_news.lines(version_trials.view(host.catalog()))
+    assert f"sent back on 23 December: {B}" in left and "It was not in use." in left
+    # So it answers nobody when it is listed again without the one in use.
+    host.lists(B)
+    assert host.model() == "line_versions_sent_back"
 
 
 def test_the_one_that_is_left_for_a_better_one_is_judged_too(

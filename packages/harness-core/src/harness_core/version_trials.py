@@ -8,14 +8,23 @@ that writes it. A session that may only read goes the same way and names what is
 
 import sqlite3
 from collections.abc import Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, NamedTuple
 
 from harness_core import line_versions, selection, version_evidence
 from harness_core.catalog import Catalog, Listed, newest_of
 from harness_core.errors import HarnessError
-from harness_core.line_versions import PEOPLE, Key, Record, State, Step, about
+from harness_core.line_versions import (
+    PEOPLE,
+    Failed,
+    Key,
+    Record,
+    State,
+    Step,
+    Taken,
+    about,
+)
 from harness_core.version_evidence import Evidence, Target
 
 # Another session is writing, or this one may not. What is due stays due.
@@ -104,13 +113,18 @@ def ready(key: Key, state: State, model: str, look: Look) -> bool | None:
 
 def _start(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
     """What a line begins with: the newest version that is known to work here, else the
-    newest one that T3 lists."""
+    newest one that T3 lists and that has not failed here, else the newest one."""
     worked = newest_of(
         m.key
         for m in listed.models
         if m.key not in state.sent_back and look.of(key, m.key).sound
     )
-    model = worked or listed.newest(state.sent_back)
+    bad = {m.key for m in listed.models if look.of(key, m.key).bad}
+    model = (
+        worked
+        or listed.newest({*state.sent_back, *bad})
+        or listed.newest(state.sent_back)
+    )
     reason = "worked_here" if worked else "newest_listed"
     facts = {"list": listed.checked_at, "worked": look.of(key, model).worked}
     found = [line_versions.row(key, "start", model or "", "", "rule", reason, facts)]
@@ -129,10 +143,6 @@ def _noticed(key: Key, state: State, listed: Listed) -> list[Step]:
     ]
 
 
-def _known(state: State, listed: Listed) -> set[str]:
-    return {*state.seen, *state.worked, *(m.key for m in listed.models)}
-
-
 def _worked(
     key: Key, state: State, listed: Listed, look: Look, kept: set[str]
 ) -> list[Step]:
@@ -140,7 +150,7 @@ def _worked(
 
     It is taken back if the run is still there and counts no longer, and no other one does.
     """
-    found = {m: look.of(key, m).worked or "" for m in _known(state, listed)}
+    found = {m: look.of(key, m).worked or "" for m in state.known(listed)}
     facts = {
         model: run
         for model, run in found.items()
@@ -154,14 +164,13 @@ def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
     """What follows from the evidence for one line. What failed is sent back first, then at
     most one goes into use. Each target is what everybody gets after that very step."""
     steps: list[Step] = []
-    current, tried = state.served(listed), state.tried(listed)
-    if current is None:
-        return steps
+    current, tried = state.served(listed) or "", state.tried(listed)
 
     def add(step: str, model: str, before: str, reason: str) -> None:
         nonlocal state
         of = before if step == "back" else model
         facts = {"list": listed.checked_at, "served": of == state.served(listed)}
+        facts |= {"rule": ""} if step == "back" else {}
         facts |= look.of(key, of).facts() | look.counts.get((key[0], of), {})
         if of in tried:
             facts["hours"] = round(_age(state, of) / 3600, 1)
@@ -170,11 +179,11 @@ def _verdicts(key: Key, state: State, listed: Listed, look: Look) -> list[Step]:
         state = line_versions.after(state, {**row, "n": 0})
 
     passed = next((m for m in tried if ready(key, state, m, look)), None)
-    for m in listed.models:
-        if m.key == current or m.key not in {*tried, *state.worked}:
-            continue
-        if (bad := look.of(key, m.key).bad) and m.key not in state.sent_back:
-            add("back", current, m.key, bad)
+    others = state.known(listed) - {current, state.in_use, *state.sent_back}
+    for model in sorted(others):
+        # Whether it was ever on trial or not, and whether T3 lists it now or not.
+        if bad := look.of(key, model).bad:
+            add("back", current, model, bad)
     taken = "" if state.held else passed
     if taken:
         # Also if it stands in already: now it is decided.
@@ -212,7 +221,7 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
             Target(key[0], m, was.seen.get(m, 0), was.allowed.get(m, 0), synced)
             for key in keys
             for was in (state(key),)
-            for m in _known(was, lists[key])
+            for m in was.known(lists[key])
         ]
         look.evidence = version_evidence.read(db, look.targets)
 
@@ -233,6 +242,10 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
     ]
     kept = version_evidence.kept(db, lost) if lost else set[str]()
     take([s for key in lists for s in _worked(key, state(key), lists[key], look, kept)])
+    look.recorded.failed = {
+        key: {m for m in state(key).known(lists[key]) if look.of(key, m).bad}
+        for key in lists
+    }
     look.counts = version_evidence.counts(db, _on_trial(look, lists))
     take([s for key in lists for s in _verdicts(key, state(key), lists[key], look)])
     waits = [t for t in _on_trial(look, lists) if not look.evidence[t[:2]].clean]
@@ -327,6 +340,16 @@ def advance(
     look.steps, look.due, look.trouble = taken.steps, [], taken.trouble
     look.recorded = look.record = taken.record
     return look
+
+
+def act(snapshot: Catalog, step: str, target: str, *, by: str, reason: str) -> Taken:
+    """What a person decided. It works also while nobody can ask our runs or settings."""
+    failed: Failed = {}
+    with suppress(HarnessError):
+        failed = view(snapshot).recorded.failed
+    return line_versions.act(
+        snapshot, step, target, by=by, reason=reason, failed=failed
+    )
 
 
 # --- what is said about it ------------------------------------------------------------

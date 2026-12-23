@@ -150,8 +150,9 @@ a first sync that never ends is as old as its beginning.
 Before the first complete sync of our own runs everything answers as before there
 was a record: the newest listed version. Which command runs first after an install
 does not matter. The first look that can judge takes the newest listed version
-that has worked here, else the newest listed one. So a version that appears a minute
-before it gets a trial.
+that has worked here, else the newest listed one that has not failed here. Only if all of
+them have failed it is the newest one, and that is said. So a version that appears a minute
+before the look gets a trial.
 On a new machine nothing has worked yet. The version that the first look finds stays,
 and one that appears later gets a trial beside it.
 
@@ -206,8 +207,10 @@ The first such run is written down with its name, without a word to anybody. If 
 is corrected later and no other one counts, the fact is taken back. A run that is only
 too old to be kept takes nothing back.
 
-**What plainly does not work here is sent back**, on trial or left behind long ago, also in
-the same look in which another one passes. So it never stands in for anybody. The version
+**What plainly does not work here is sent back**, on trial or left behind long ago, whether
+T3 lists it at that moment or not, also in the same look in which another one passes. So it
+never stands in for anybody. A person's `back` does not land on one either, even if no look
+has sent it back yet. The version
 that everybody gets is left only for the newest older one that T3 lists, that has worked
 here and that nothing speaks against. If there is none, it stays. So does everything that a
 person chose and has not given back. Then `roster versions`, doctor and every session
@@ -249,7 +252,8 @@ state before it.
 
 A step of the rule rests on our runs, which are another record. So nobody can correct a run
 between the last look at it and the step. **Whoever takes both locks takes that of our runs
-first and that of the versions after it.** T3's lists are read before both.
+first and that of the versions after it.** T3's lists are read before both, and the copy is
+made after both. It has a lock of its own, so nobody waits for a slow disk.
 
 After each step SQLite writes one copy of the whole record, `model-versions-copy.sqlite3`
 in the state folder. If it cannot be written, the step counts all the same, the command
@@ -268,8 +272,9 @@ owner sent back can be served then, so every session start, doctor, `roster`, `r
   A copy would not help, and it may be older.
 - **There is no whole copy:** to begin anew, move the folder and the copy away.
 
-A row that does not have the form of a step counts as damage. A letter that was changed
-inside one that has is not noticed.
+A row that lacks something or has another form counts as damage, and a step like that is not
+written. A letter that was changed inside a whole row is not noticed, nor is it if somebody
+deletes the last row by hand.
 
 A new version makes three to five steps, about 1 kB each. Ten lines with a new version
 every month make about 500 steps a year.

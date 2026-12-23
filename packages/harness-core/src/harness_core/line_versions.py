@@ -36,6 +36,7 @@ from harness_core.errors import HarnessError
 
 type Key = tuple[str, str]
 type Step = dict[str, Any]
+type Failed = Mapping[Key, Collection[str]]
 
 # Whose word holds against whose. What somebody chose or sent back stays until somebody
 # with as much to say changes it.
@@ -50,6 +51,19 @@ _ADD: Final = """INSERT INTO steps SELECT value->>'n',value->>'at',value->>'step
   value->>'instance',value->>'line',value FROM json_each(?)"""
 _LAST: Final = """SELECT step FROM steps
   WHERE n IN (SELECT max(n) FROM steps GROUP BY instance,line)"""
+# What is said of a step later, so it has to be there. Asked by whoever reads and writes one.
+_PASSED: Final = {
+    "hours": 0.0,
+    "finished_count": 0,
+    "clean_count": 0,
+    "returned_count": 0,
+}
+_FACTS: Final[Mapping[tuple[str, str], Mapping[str, Any]]] = {
+    ("rule", "use"): _PASSED,
+    ("rule", "ready"): _PASSED,
+    ("rule", "back"): {"served": True, "rule": ""},
+    ("lead", "noted"): {"noted": []},
+}
 # What somebody hears of, or has answered. The silent steps are many.
 _SPOKEN: Final = """SELECT step FROM steps
   WHERE at>? AND kind NOT IN ('seen','worked') ORDER BY n"""
@@ -126,6 +140,11 @@ class State:
             and m not in self.sent_back
             and is_newer(self.in_use, m)
         )
+
+    def known(self, listed: Listed | None) -> set[str]:
+        """Every version that could ever be served, whether T3 lists it now or not."""
+        models = listed.models if listed else ()
+        return {*self.seen, *self.worked, *(m.key for m in models)}
 
     def tried(self, listed: Listed | None) -> list[str]:
         """Every newer version on trial, the newest first. That one gets the small work."""
@@ -214,6 +233,8 @@ class Record:
     last: int = 0  # the number of the last step
     broken: str = ""  # why it cannot be read
     closed: bool = False  # it may well be whole, and it only cannot be opened
+    # What plainly does not work here now. No row says that. A look at our runs does.
+    failed: Failed = field(default_factory=dict[Key, Collection[str]])
 
     def plus(self, steps: Iterable[Step]) -> Record:
         """The record with these steps at its end, or the refusal."""
@@ -256,14 +277,19 @@ def _busy(exc: Exception) -> bool:
 
 
 def _fits(found: Mapping[str, Any], like: Mapping[str, Any]) -> None:
-    if any(type(found[name]) is not type(value) for name, value in like.items()):
-        raise TypeError
+    if any(type(found.get(name)) is not type(value) for name, value in like.items()):
+        raise HarnessError("line_versions_wrong_step")
 
 
 def _state(row: Step) -> State:
-    """A line from a row. What a newer harness added is left out. What does not fit is damage."""
+    """A row as the line after it, once everything is there that anybody reads from it.
+
+    What a newer harness added is left out. What is missing or has another form is damage,
+    and never nothing: a rejection that is gone would let the version back in."""
+    _fits(row, _LIKE)
+    _fits(row["facts"], _FACTS.get((row["by"], row["step"]), {}))
     blank = asdict(State())
-    was = blank | {k: v for k, v in row["after"].items() if k in blank}
+    was = {name: row["after"][name] for name in blank}
     _fits(was, blank)
     for name, value in (("seen", 0.0), ("allowed", 0.0), ("worked", "")):
         _fits(was[name], dict.fromkeys(was[name], value))
@@ -282,12 +308,11 @@ def _read(db: sqlite3.Connection) -> Record:
     try:
         last: list[Step] = [json.loads(text) for (text,) in rows]
         steps: list[Step] = [json.loads(text) for (text,) in spoken]
-        like = {"n": 0, **row(("", ""), "", "", "", "", "")}
-        for step in (*last, *steps):
-            _fits(step, like)
         lines = {(step["instance"], step["line"]): _state(step) for step in last}
+        for step in steps:
+            _state(step)
         return Record(lines, steps, max(step["n"] for step in last))
-    except ValueError, TypeError, LookupError, AttributeError:
+    except HarnessError, ValueError, TypeError, LookupError, AttributeError:
         return Record(broken="is damaged (a step has another form)")
 
 
@@ -369,6 +394,8 @@ def _commit(decide: Callable[[Record], Iterable[Step]], wait: float) -> Taken:
                 raise HarnessError("line_versions_unreadable")
             then = was.plus(decide(was))
             if new := then.steps[len(was.steps) :]:
+                for step in new:
+                    _state(step)
                 db.execute(_TABLE)
                 db.execute(_ADD, (json.dumps(new),))
                 db.execute("COMMIT")
@@ -381,12 +408,11 @@ def _commit(decide: Callable[[Record], Iterable[Step]], wait: float) -> Taken:
 def _copied(wait: float) -> str:
     """Put a copy into the other folder. The step stands, whatever comes of it."""
     try:
-        with closing(files.open_sqlite(store(), write=True, timeout=wait)) as db:
-            # Nobody adds a step meanwhile. So no copy takes the place of a later one.
-            db.execute("BEGIN IMMEDIATE")
+        # It is read only when the one before is done. So no older copy replaces a later one.
+        with _copying(wait), closing(files.open_sqlite(store(), timeout=wait)) as db:
+            db.execute("BEGIN")
             if found := _damage(db):
                 raise sqlite3.DatabaseError(found)
-            files.ensure_private_dir(copy().parent)
             # What SQLite would write to a disk, with all that stands in its log. Bytes 18
             # and 19 say that there is one, and the copy has none beside it.
             whole = db.serialize()
@@ -397,13 +423,20 @@ def _copied(wait: float) -> str:
     return ""
 
 
+def _copying(wait: float) -> AbstractContextManager[None]:
+    """One session at a time makes or takes the copy. That is a lock of its own, so nobody who
+    waits for one of the two records ever waits for a copy."""
+    files.ensure_private_dir(copy().parent)
+    return files.exclusive_lock(copy().with_suffix(".lock"), timeout_s=wait)
+
+
 def restore() -> tuple[Record, str]:
     """Put the last copy in the place of a record that is damaged or gone. Nothing else does.
 
     It is looked at once more here, because what a person was told may be long ago. The copy
     is proven before anything moves, and what was there is kept beside it."""
     folder, kept = store().parent, ""
-    with files.exclusive_lock(copy().with_suffix(".lock"), timeout_s=2):
+    with _copying(2):
         if not (was := load()).broken:
             raise HarnessError("line_versions_sound")
         if was.closed or not may_write():
@@ -447,6 +480,9 @@ def row(
     }
 
 
+_LIKE: Final = {"n": 0, **row(("", ""), "", "", "", "", "")}
+
+
 # --- what a person decides ------------------------------------------------------------
 
 
@@ -488,8 +524,12 @@ def decided(
         here = name in state.seen or (listed is not None and name in listed)
         if not here or refused in (by, "owner"):
             raise HarnessError("line_versions_never_here")
-        without = replace(state, sent_back={**state.sent_back, name: by})
-        model, before = without.served(listed), name
+        model, before = served, name
+        if name == served:
+            # Nobody lands on one that plainly failed and that no look has sent back yet.
+            bad = dict.fromkeys(record.failed.get(key, ()), "rule")
+            out = bad | {**state.sent_back, name: by}
+            model = replace(state, sent_back=out).served(listed)
         if model is None:
             missing = "no_list" if listed is None else "nothing_left"
             raise HarnessError(f"line_versions_{missing}")
@@ -513,9 +553,14 @@ def works(record: Record, snapshot: Catalog, step: str, target: str, by: str) ->
         return False
 
 
-def act(snapshot: Catalog, step: str, target: str, *, by: str, reason: str) -> Taken:
+def act(
+    snapshot: Catalog, step: str, target: str, *, by: str, reason: str, failed: Failed
+) -> Taken:
     """What a person decided, with the reason in their words. Nothing if it is so already."""
     fresh = snapshot.again()
-    return write(
-        lambda now, _: decided(now, fresh, step, target, by=by, reason=reason),
-    )
+
+    def decide(now: Record, _: object) -> list[Step]:
+        now.failed = failed
+        return decided(now, fresh, step, target, by=by, reason=reason)
+
+    return write(decide)

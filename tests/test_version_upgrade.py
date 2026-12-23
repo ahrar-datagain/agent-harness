@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any
 
 import pytest
@@ -600,8 +601,7 @@ def test_the_two_locks_are_taken_in_one_order_by_everybody(
 ) -> None:
     """First our runs, then the versions. So no two sessions wait for each other.
 
-    No list of T3 is read while either is held. The copy takes the second one anew, alone,
-    so that an older copy never replaces a later one."""
+    No list of T3 is read and no copy is made while either is held."""
     monkeypatch.setattr(
         selection, "drain", lambda: (synced(host), {"pages": 1, "error": None})[1]
     )
@@ -611,7 +611,7 @@ def test_the_two_locks_are_taken_in_one_order_by_everybody(
     locks = Locks(monkeypatch)
     assert version_trials.advance(host.catalog()).steps[-1]["step"] == "use"
     one = [x for x in locks.seen if "list" not in x]
-    assert one == ["runs", "runs+versions", "versions", "versions+copy"]
+    assert one == ["runs", "runs+versions", "copy"]
     act(host, "back", B, "owner")
     act(host, "allow", B, "owner")
     host.now += timedelta(hours=25)
@@ -624,7 +624,7 @@ def test_the_two_locks_are_taken_in_one_order_by_everybody(
         "runs",
         "runs+versions",
         "versions",
-        "versions+copy",
+        "copy",
     }
     assert locks.held == []
 
@@ -1255,7 +1255,7 @@ def test_the_session_start_says_it_once_per_version(
     synced(host)
     assert "19h 0m at the earliest" in _brief(tmp_path)[0]
     for name in ("north", "south"):
-        line_versions.act(
+        version_trials.act(
             host.catalog(), "use", f"{name}/{B}", by="owner", reason="use it"
         )
     assert _brief(tmp_path) == []
@@ -1566,26 +1566,40 @@ def test_a_session_start_does_not_wait_for_a_sync(
     assert _changed(tmp_path) and host.model() == B
 
 
-def test_a_session_start_does_not_wait_for_the_copy(
+def test_nobody_waits_for_a_copy(
     host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another session begins a step of its own right after this one stands."""
+    """The disk is slow while one session writes its copy. Everybody else goes on, also with
+    steps of their own. Only their copy has to wait, and the last one holds everything."""
+    write = files.atomic_write
+    begun, go_on = Event(), Event()
+
+    def slow(path: Any, *args: Any, **more: Any) -> None:
+        if path == line_versions.copy() and not begun.is_set():
+            begun.set()
+            assert go_on.wait(20)
+        write(path, *args, **more)
+
+    monkeypatch.setattr(files, "atomic_write", slow)
+    first = Thread(target=act, args=(host, "pin", A, "owner"))
+    first.start()
+    assert begun.wait(20)
     ledger.add(B, hours=1, clean=True)
-    at(host, 25)
-    commit = line_versions._commit  # pyright: ignore[reportPrivateUsage]
-    with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
-
-        def then_another(*args: Any) -> Any:
-            taken = commit(*args)
-            other.execute("BEGIN IMMEDIATE")
-            return taken
-
-        monkeypatch.setattr(line_versions, "_commit", then_another)
-        start = time.monotonic()
-        found = version_trials.advance(host.catalog(), brief=True)
-        assert time.monotonic() - start < 1.5
-        assert found.steps[-1]["step"] == "use" and "SQLITE_BUSY" in found.trouble
-        other.execute("ROLLBACK")
+    host.now += timedelta(hours=25)
+    host.lists(A, B)
+    synced(host)
+    start = time.monotonic()
+    found = version_trials.advance(host.catalog(), brief=True)
+    assert found.due == [] and "worked" in [s["step"] for s in found.steps]
+    assert "state_lock_busy" in found.trouble and time.monotonic() - start < 1.5
+    go_on.set()
+    first.join()
+    act(host, "release", "sky-astra", "owner")
+    with closing(sqlite3.connect(line_versions.copy())) as db:
+        copied = [
+            json.loads(s) for (s,) in db.execute("SELECT step FROM steps ORDER BY n")
+        ]
+    assert copied == steps()
 
 
 def test_a_session_start_waits_for_nobody_at_all(
@@ -1715,7 +1729,7 @@ def test_going_back_changes_only_what_is_picked_next(
     old, new = "claude-opus-5-5", "claude-opus-5-6"
 
     def do(step: str, model: str) -> None:
-        line_versions.act(
+        version_trials.act(
             host.catalog(), step, f"claudeAgent/{model}", by="lead", reason="x"
         )
 

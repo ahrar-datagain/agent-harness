@@ -39,7 +39,8 @@ _HINTS = {
     "line_versions_two_readings": "This is the name of the line and of one version in it, so nobody can tell which is meant. Name another version. harness roster versions shows them.",
     "line_versions_never_here": "This version is not listed and was never in use here, or it was sent back already. Nothing was changed.",
     "line_versions_not_sent_back": "This version was not sent back, and it is not in use. Nothing was changed.",
-    "line_versions_nothing_left": "No other version is listed that was not sent back. Nothing was changed.",
+    "line_versions_nothing_left": "No other version is listed that was not sent back and that has not failed here. Nothing was changed.",
+    "line_versions_wrong_step": "This step lacks something that is said of it later, so it was not written. That is a mistake in the harness. Nothing was changed.",
     "line_versions_not_held": "No person chose a version for this line. Nothing was changed.",
     "line_versions_owner": "The owner decided this. Only --by owner changes it.",
     "line_versions_no_list": f"T3's list for this provider cannot be read now, so nobody can tell what else can be used. {_REFRESH}",
@@ -297,7 +298,7 @@ def run(argv: Sequence[str]) -> int:
             record, kept = line_versions.restore()
             result, show = {"change": record.last, "kept": kept}, _show_restored
         else:
-            taken = line_versions.act(
+            taken = version_trials.act(
                 snapshot, args.action, args.target, by=args.by, reason=args.reason
             )
             result = {"steps": taken.steps, "trouble": taken.trouble}

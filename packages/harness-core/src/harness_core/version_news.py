@@ -28,7 +28,12 @@ def counted(n: int, what: str) -> str:
 
 def _news(look: Look) -> list[_News]:
     """What the rule did and nobody has answered. What it only would do now is none."""
-    noted = {mark for s in look.recorded.steps for mark in s["facts"].get("noted", ())}
+    noted = {
+        mark
+        for s in look.recorded.steps
+        if s["step"] == "noted"
+        for mark in s["facts"]["noted"]
+    }
     last: dict[tuple[Key, str], Step] = {}
     for step in look.recorded.steps:
         key, kind = (step["instance"], step["line"]), step["step"]
@@ -58,10 +63,10 @@ def _waits(key: Key, step: Step, look: Look) -> bool:
 
 def _passed(facts: Mapping[str, Any]) -> str:
     """How a version did on trial, in half a sentence."""
-    clean, back = facts.get("clean_count", 0), facts.get("returned_count", 0)
+    clean, back = facts["clean_count"], facts["returned_count"]
     return (
-        f"passed its trial ({round(facts.get('hours', 0))} hours, "
-        f"{counted(facts.get('finished_count', 0), 'finished run')}, "
+        f"passed its trial ({round(facts['hours'])} hours, "
+        f"{counted(facts['finished_count'], 'finished run')}, "
         f"{clean} of {clean + back} hand-ins clean)"
     )
 
@@ -87,7 +92,7 @@ def _said(news: _News, look: Look) -> tuple[str, str, str]:
         if why := version_trials.hindrance(key, look):
             what, ways = f"{what} Nobody can judge now whether it still is. {why}", []
     else:
-        broke = f"it broke the rule {facts.get('rule')} in two threads"
+        broke = f"it broke the rule {facts['rule']} in two threads"
         why = "it does not start here" if step["reason"] == "does_not_start" else broke
         was = "It had been in use." if facts["served"] else "It was not in use."
         what = f"Model version sent back on {day}: {model}, because {why}. {was}"

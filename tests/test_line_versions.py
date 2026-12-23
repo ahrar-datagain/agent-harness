@@ -18,6 +18,8 @@ from harness_core import (
     line_versions,
     paths,
     roster_contract,
+    version_news,
+    version_trials,
 )
 from harness_core.errors import HarnessError
 
@@ -26,6 +28,13 @@ type Capture = pytest.CaptureFixture[str]
 NOW = datetime(2026, 12, 23, 12, tzinfo=UTC)
 A, B, C = "sky-1.1-astra", "sky-1.2-astra", "sky-1.3-astra"
 LINE = ("north", "sky-astra")
+
+
+def due(step: str, model: str, before: str | None = None, key: Any = LINE) -> Row:
+    """A step of the rule, with what is said of it later."""
+    counts = {"finished_count": 1, "clean_count": 1, "returned_count": 0}
+    facts = {"hours": 24.0, **counts, "served": True, "rule": ""}
+    return line_versions.row(key, step, model, before, "rule", "due", facts)
 
 
 class Host:
@@ -80,9 +89,7 @@ class Host:
         self, step: str, model: str, before: str | None = None, key: Any = LINE
     ) -> list[Row]:
         """A step that the rule found due."""
-        return self.look(
-            line_versions.row(key, step, model, before, "rule", "due")
-        ).steps
+        return self.look(due(step, model, before, key)).steps
 
     def look(self, *due: Row) -> line_versions.Taken:
         """A look that finds these steps due, whatever it reads."""
@@ -92,7 +99,7 @@ class Host:
 
     def act(self, step: str, target: str, by: str = "lead") -> list[str]:
         """What a person decided, and the steps that it made."""
-        taken = line_versions.act(
+        taken = version_trials.act(
             self.catalog(), step, f"north/{target}", by=by, reason="it was asked for"
         )
         assert taken.trouble == "" and {s["by"] for s in taken.steps} <= {by}
@@ -515,11 +522,11 @@ def test_a_decision_has_a_reason_and_somebody_who_made_it(
 ) -> None:
     before = steps()
     with pytest.raises(HarnessError, match="line_versions_reason"):
-        line_versions.act(
+        version_trials.act(
             tried.catalog(), "use", f"north/{B}", by="lead", reason=reason
         )
     with pytest.raises(HarnessError, match="line_versions_by"):
-        line_versions.act(
+        version_trials.act(
             tried.catalog(), "use", f"north/{B}", by="somebody", reason="x"
         )
     assert steps() == before
@@ -582,12 +589,12 @@ def test_two_sessions_at_the_same_moment(
 
     looked: list[int] = []
 
-    def due(record: line_versions.Record, snapshot: catalog.Catalog, *_: Any) -> Any:
+    def look(record: line_versions.Record, snapshot: catalog.Catalog, *_: Any) -> Any:
         found = version_trials.Look(
             snapshot, record, record, version_trials.Plan({LINE}, 24)
         )
         if state_of(record).in_use == A and not state_of(record).held:
-            found.due = [line_versions.row(LINE, "use", B, A, "rule", "conditions_met")]
+            found.due = [due("use", B, A)]
         if not looked:
             looked.append(1)
             if wins == "owner":
@@ -596,7 +603,7 @@ def test_two_sessions_at_the_same_moment(
                 tried.rule("use", B, A)
         return found
 
-    monkeypatch.setattr(version_trials, "_look", due)
+    monkeypatch.setattr(version_trials, "_look", look)
 
     def nobody(**_: Any) -> Any:
         return nullcontext()
@@ -624,7 +631,7 @@ def test_a_refused_step_leaves_nothing_of_the_others(tried: Host) -> None:
     tried.act("pin", A, "owner")
     before = steps()
     seen = line_versions.row(LINE, "seen", C, A, "rule", "newer_listed")
-    use = line_versions.row(LINE, "use", C, A, "rule", "conditions_met")
+    use = due("use", C, A)
     with pytest.raises(HarnessError, match="line_versions_owner"):
         tried.look(seen, use)
     assert steps() == before
@@ -643,7 +650,7 @@ def test_after_each_step_there_is_one_whole_copy(tried: Host) -> None:
             ]
         assert rows == steps()
     folder = line_versions.copy().parent
-    assert [f.name for f in folder.glob("model-versions*")] == [
+    assert [f.name for f in folder.glob("model-versions*.sqlite3*")] == [
         "model-versions-copy.sqlite3"
     ]
     for path in (line_versions.store(), line_versions.copy()):
@@ -691,7 +698,7 @@ def test_a_python_that_cannot_copy_a_store_loses_no_step(
         return Without(opened(*args, **more))
 
     monkeypatch.setattr(files, "open_sqlite", without)
-    taken = line_versions.act(
+    taken = version_trials.act(
         tried.catalog(), "back", f"north/{B}", by="owner", reason="no"
     )
     assert [s["step"] for s in taken.steps] == ["back"]
@@ -745,7 +752,10 @@ def _damaged(how: str) -> None:
         with closing(sqlite3.connect(store)) as db:
             row = json.loads(db.execute("SELECT step FROM steps").fetchall()[-1][0])
             where = row["after"] if what in row["after"] else row
-            where[what] = json.loads(value)
+            if value:
+                where[what] = json.loads(value)
+            else:
+                del where[what]
             db.execute(
                 "UPDATE steps SET step=? WHERE n=(SELECT max(n) FROM steps)",
                 (value if what == "all" else json.dumps(row),),
@@ -762,6 +772,7 @@ HARM = (
     "all=[]",
     "after=1",
     "sent_back=null",
+    "sent_back",
     'sent_back={"sky-1.2-astra": "nobody"}',
     'seen={"sky-1.2-astra": "x"}',
     "in_use=null",
@@ -803,6 +814,58 @@ def test_while_it_cannot_be_read_it_is_as_before_there_was_one_and_that_is_said(
     tried.act("allow", B, "owner")
 
 
+SAID = {
+    "use": ("hours", "finished_count", "clean_count", "returned_count"),
+    "ready": ("hours", "finished_count", "clean_count", "returned_count"),
+    "back": ("served", "rule"),
+    "noted": ("noted",),
+}
+
+
+@pytest.mark.parametrize("step", SAID)
+def test_a_step_without_what_is_said_of_it_is_damage(
+    tried: Host, tmp_path: Path, step: str
+) -> None:
+    """Whoever tells of it would end with an error, or say something that is not true."""
+    tried.act("use", A, "owner") if step == "ready" else None
+    if step == "noted":
+        (used,) = tried.rule("use", B, A)
+        version_news.note(version_trials.view(tried.catalog()), [used["id"]])
+    else:
+        tried.rule(step, *((A, B) if step == "back" else (B, A)))
+    tried.rule("seen", C, A)
+    assert line_versions.load().broken == ""
+    for name in SAID[step]:
+        with closing(sqlite3.connect(line_versions.store())) as db:
+            where = "WHERE kind=?"
+            (kept,) = db.execute(f"SELECT step FROM steps {where}", (step,)).fetchone()
+            row = json.loads(kept)
+            wrong: list[Row] = [{name: None}, {name: {}}, {}]
+            for facts in wrong:
+                rest = {k: v for k, v in row["facts"].items() if k != name}
+                row["facts"] = rest | facts
+                db.execute(f"UPDATE steps SET step=? {where}", (json.dumps(row), step))
+                db.commit()
+                assert (
+                    line_versions.load().broken
+                    == "is damaged (a step has another form)"
+                )
+            db.execute(f"UPDATE steps SET step=? {where}", (kept, step))
+            db.commit()
+
+
+@pytest.mark.parametrize("step", ["use", "ready", "back"])
+def test_a_step_that_would_be_damage_is_not_written(tried: Host, step: str) -> None:
+    """Else the rule itself would make the record one that nobody can read."""
+    for name in SAID[step]:
+        wrong = due(step, *((A, B) if step == "back" else (B, A)))
+        del wrong["facts"][name]
+        before = steps()
+        with pytest.raises(HarnessError, match="line_versions_wrong_step"):
+            tried.look(wrong)
+        assert steps() == before and line_versions.load().broken == ""
+
+
 def _log_away() -> None:
     for name in ("steps.sqlite3-wal", "steps.sqlite3-shm"):
         (line_versions.store().parent / name).unlink(missing_ok=True)
@@ -824,7 +887,7 @@ def test_one_that_can_be_read_again_is_never_replaced(
         patch.setattr(files, "atomic_write", no_room)
         assert (
             "The step counts"
-            in line_versions.act(
+            in version_trials.act(
                 tried.catalog(), "back", f"north/{B}", by="owner", reason="no"
             ).trouble
         )
@@ -843,7 +906,9 @@ def test_one_that_can_be_read_again_is_never_replaced(
     assert [f.name for f in folder.parent.glob("model-versions*")] == [folder.name]
 
 
-@pytest.mark.parametrize("copy", ["none", "no database", "short", "page", "old page"])
+@pytest.mark.parametrize(
+    "copy", ["none", "no database", "short", "page", "old page", "form"]
+)
 def test_a_copy_that_is_damaged_too_goes_nowhere(
     tried: Host, capsys: Capture, copy: str
 ) -> None:
@@ -856,6 +921,10 @@ def test_a_copy_that_is_damaged_too_goes_nowhere(
         path.write_bytes(b"x" * 5000)
     elif copy == "short":
         path.write_bytes(whole[:5000])
+    elif copy == "form":
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE steps SET step=json_remove(step,'$.after.sent_back')")
+            db.commit()
     elif copy == "old page":
         path.write_bytes(_old_page_damaged(whole))
     else:
