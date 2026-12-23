@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError
@@ -730,6 +730,25 @@ def dirty_entries(
     return [(os.fsdecode(r[3:]), r[:2].decode("ascii")) for r in raw.split(b"\0") if r]
 
 
+class RefState(NamedTuple):
+    """The first observation of one repository, before deciding which source counts."""
+
+    raw: bytes
+    refs: dict[str, str]
+    upstreams: dict[str, str]
+    trees: list[dict[str, str]]
+
+
+def read_refs(repo: Path, unit: UnitRefs | None = None) -> RefState:
+    # A close may already have read these to choose its source. Start
+    # there so _recheck also sees a ref created during that choice.
+    if unit and unit.initial and repo in unit.initial:
+        return unit.initial[repo]
+    raw = _refs(repo)
+    refs, upstreams = ref_inventory(repo, raw)
+    return RefState(raw, refs, upstreams, worktrees(repo))
+
+
 @dataclass(frozen=True)
 class UnitRefs:
     """The operation's named inputs. No paths or ref names come from display rows."""
@@ -738,6 +757,7 @@ class UnitRefs:
     into: str = ""
     checkout: Path | None = None
     item: Row | None = None
+    initial: Mapping[Path, RefState] | None = None
 
     def dependencies(
         self,
@@ -969,9 +989,7 @@ def _scan(
     status = cmd + "status --short --untracked-files=all"
     try:
         checked_checkout(repo, main=repo)
-        inventory = _refs(repo)
-        refs, upstreams = ref_inventory(repo, inventory)
-        trees = worktrees(repo)
+        inventory, refs, upstreams, trees = read_refs(repo, unit)
         root = trees[0]
         branch = root.get("branch", "")
         head = root.get("HEAD", "")

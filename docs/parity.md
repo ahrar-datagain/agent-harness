@@ -114,8 +114,16 @@ An ambiguous source or an uncommitted item path holds the item open. The close r
 A result counts when the line contains it or has the same Git entries for the
 item's paths **and everything the submitted commit brought since it left the line**.
 This includes an added test, a helper, both sides of a rename, modes and deletions.
-If the work was squashed and someone changed those files again, name the published
-squash commit with `harness work land ID --repo NAME --sha COMMIT`. A submodule
+If each side merged the other independently, there can be several merge bases.
+A path changed from **any** of those bases counts. If someone later changed a
+required path, name the published merge or squash that carried the work with
+`harness work land ID --repo NAME --sha COMMIT`.
+
+`parity_base_unknown` means Git found no common ancestor in the local history.
+Restore any missing history and retry. For genuinely unrelated histories the
+recorded unverified close below remains available.
+
+A submodule
 counts by the commit its parent names. An older binding to the submodule is read
 through the parent where that is still possible. An unrelated edit inside it
 does not count as an edit to the item.

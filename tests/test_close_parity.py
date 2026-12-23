@@ -1431,3 +1431,247 @@ def test_source_selection_batches_tips_and_paths(
         counts.append(calls.call_count)
     assert counts[0] == counts[1]
     print("Git calls choosing a result at 1 and 1,000 bindings and paths", counts)
+
+
+@pytest.mark.parametrize(
+    "when", ["middle", "tip", "rebase", "slow clock", "older root"]
+)
+def test_source_dates_do_not_hide_work(
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+) -> None:
+    from harness_core import work_scope
+
+    start_time = 1_700_000_000
+
+    def clock(offset: int) -> None:
+        for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+            monkeypatch.setenv(name, f"@{start_time + offset} +0000")
+
+    clock(-100)
+    root = remote(tmp_path)
+    fork = git(root, "rev-parse", "HEAD").decode().strip()
+    if when == "older root":
+        clock(-50)
+        change(root, "before the item")
+        git(root, "update-ref", LINE, "HEAD")
+    wid = work.start_work(
+        config,
+        root,
+        WRITER,
+        title="work",
+        raw_files=["item"],
+        offline=True,
+        now=start_time,
+    )["item"]["id"]
+    git(root, "switch", "-qc", "feature", fork)
+    clock(-20 if when == "slow clock" else 10)
+    change(root, "the work")
+    clock(-10)
+    if when == "rebase":
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{start_time + 15} +0000")
+    if when == "middle":
+        git(root, "commit", "--allow-empty", "-qm", "empty connector")
+    change(root, "note", "other")
+    if when not in {"tip", "slow clock"}:
+        clock(20)
+        change(root, "later", "another")
+    if when == "rebase":
+        git(root, "switch", "-q", "main")
+        change(root, "separate", "outside")
+        git(root, "update-ref", LINE, "HEAD")
+        git(root, "switch", "-q", "feature")
+        git(root, "rebase", "--committer-date-is-author-date", "main")
+        assert int(git(root, "show", "-s", "--format=%ct", "HEAD^")) == start_time - 10
+    tip = git(root, "rev-parse", "HEAD").decode().strip()
+    work.verify_work(
+        config, root, WRITER, work_id=wid, raw_paths=["item"], run_tests=False
+    )
+    git(root, "switch", "-q", "main")
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    before = saved(config, root)
+    refused = work.done_work(config, root, WRITER, work_id=wid)
+    assert not refused["ok"] and saved(config, root) == before
+    why = str(refused["reasons"])
+    assert "feature" in why and "work submit" in why and "parity_scan_failed" not in why
+    with pytest.raises(work.LocalRefusal, match="item_source_unclear"):
+        work.submit_work(config, root, WRITER, work_id=wid, publish_comment=False)
+    if when in {"slow clock", "older root"}:
+        assert "before" in why and "item_source_unclear" in why
+        git(root, "switch", "-q", "feature")
+        submit(config, root, wid)
+        git(root, "switch", "-q", "main")
+    else:
+        assert work_scope.results(config, root, item, {}) == {"repo": tip}
+    git(root, "update-ref", LINE, tip)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+
+
+@pytest.mark.parametrize("later", ["", "helper", "other"])
+def test_publication_compares_every_merge_base(
+    config: paths.HarnessPaths,
+    tmp_path: Path,
+    later: str,
+) -> None:
+    root = remote(tmp_path)
+    fork = git(root, "rev-parse", "HEAD").decode().strip()
+    b = change(root, "side", "other")
+    git(root, "switch", "-qc", "feature", fork)
+    wid = start(config, root, "item")
+    a = change(root, "work", "helper")
+    git(root, "merge", "--no-ff", "-qm", "join on feature", b)
+    source = git(root, "rev-parse", "HEAD").decode().strip()
+    submit(config, root, wid)
+    git(root, "switch", "-q", "main")
+    git(root, "merge", "--no-ff", "-qm", "join on main", a)
+    joined = git(root, "rev-parse", "HEAD").decode().strip()
+    assert set(
+        git(root, "merge-base", "--all", source, joined).decode().splitlines()
+    ) == {a, b}
+    assert not git(root, "diff", "--name-only", source, joined)
+    if later:
+        change(root, "afterwards", later)
+    git(root, "update-ref", LINE, "HEAD")
+    result = work.done_work(config, root, WRITER, work_id=wid)
+    if not later:
+        assert result["ok"], result["reasons"]
+        return
+    assert not result["ok"] and "parity_item_unpublished" in str(result["reasons"])
+    assert "work land" in str(result["reasons"]) and "doctor" not in str(
+        result["reasons"]
+    )
+    assert work.land_work(config, root, WRITER, work_id=wid, landed_sha=joined)["ok"]
+
+
+def test_unrelated_histories_name_the_missing_base_and_the_escape(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shlex
+
+    import harness_cli
+
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    tip = change(root, "source")
+    submit(config, root, wid)
+    line = (
+        git(root, "commit-tree", "HEAD^{tree}", "-m", "another history")
+        .decode()
+        .strip()
+    )
+    git(root, "update-ref", LINE, line)
+    result = work.done_work(config, root, WRITER, work_id=wid)
+    assert not result["ok"]
+    (issue,) = result["decision"]["parity"]["issues"]
+    assert (
+        issue["code"] == "parity_base_unknown" and "common ancestor" in issue["message"]
+    )
+    assert tip in issue["message"] and line in issue["message"]
+    assert "doctor" not in str(result["reasons"])
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    monkeypatch.chdir(root)
+    words = shlex.split(issue["next_command"].replace("...", "unrelated"))
+    assert "--unverified-close" in words and harness_cli.main(words[1:]) == 0
+    assert (
+        work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]["status"]
+        == "closed_unverified"
+    )
+
+
+def test_history_cost_follows_unshared_work(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from harness_core import parity, work_scope
+
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    stamp = item["created_at"]
+    first = git(root, "rev-parse", "HEAD").decode().strip()
+
+    def chain(branch: str, parent: str, count: int, date: int, path: str) -> str:
+        commits: list[str] = []
+        for n in range(count):
+            value = str(n)
+            start_at = f"from {parent}\n" if not n else ""
+            commits.append(
+                f"commit refs/heads/{branch}\ncommitter Writer <writer@example.org> {date} +0000\n"
+                f"data 4\ntest\n{start_at}M 100644 inline {path}\ndata {len(value)}\n{value}\n\n"
+            )
+        git(root, "fast-import", "--quiet", data="".join(commits).encode())
+        return git(root, "rev-parse", branch).decode().strip()
+
+    read = parity.read
+    walks: list[int] = []
+
+    def measured(repo: Path, *args: str, **kwargs: Any) -> bytes:
+        data = read(repo, *args, **kwargs)
+        if args[0] == "log":
+            assert b"history" not in data
+            walks.append(data.count(b"\nitem\0"))
+        return data
+
+    counts: dict[tuple[int, int], int] = {}
+    for common in (1, 10_000):
+        base = f"shared-{common}"
+        fork = chain(base, first, common, stamp - 1, "history")
+        for size in (1, 1000):
+            branch = f"work-{common}-{size}"
+            tip = chain(branch, fork, size, stamp, "item")
+            scope = {
+                "repo": [
+                    {"checkout": str(root), "branch": name, "commit": ""}
+                    for name in (base, branch)
+                ]
+            }
+            with (
+                patch.object(parity, "read", side_effect=measured),
+                patch.object(subprocess, "Popen", wraps=subprocess.Popen) as runs,
+            ):
+                assert work_scope.results(
+                    config, root, {**item, "scope": scope}, {}
+                ) == {"repo": tip}
+            counts[common, size] = runs.call_count
+    assert walks == [1, 1000, 1, 1000] and len(set(counts.values())) == 1
+    print(
+        "Source Git calls by shared and unshared counts", counts, "commits read", walks
+    )
+
+
+def test_an_unreachable_commit_in_the_walk_stops_a_close(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    import shlex
+
+    from harness_core import parity, work_scope
+
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    git(root, "switch", "-qc", "feature")
+    change(root, "topic")
+    work_scope.add_source(item["scope"], root.name, str(root), "feature")
+    git(root, "switch", "-q", "main")
+    read = parity.read
+
+    def disconnected(repo: Path, *args: str, **kwargs: Any) -> bytes:
+        if args[0] == "log":
+            return b"\0" + b"0" * 40 + b" 1700000000 \0\nitem\0"
+        return read(repo, *args, **kwargs)
+
+    with patch.object(parity, "read", side_effect=disconnected):
+        result = work_scope.close_projection(config, root, item)
+    assert not result["ok"]
+    (issue,) = result["issues"]
+    assert issue["code"] == "parity_scan_failed"
+    assert shlex.split(issue["next_command"]) == [
+        "git",
+        "-C",
+        str(root),
+        "fsck",
+        "--connectivity-only",
+    ]

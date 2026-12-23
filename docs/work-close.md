@@ -40,7 +40,11 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   own landing says which commit it is. Without either, the close looks for work on the item's files
   in every folder bound to it since the item began. If exactly one has its own changes,
   the review and the close judge that source. `judged_at_source` says when it differs from
-  this checkout. Otherwise a single current checkout is judged as it lies, including its edits.
+  this checkout. A single current checkout is judged as it lies, including its edits.
+  When tips differ, Git ancestry separates each folder's work from the history they share.
+  A commit with an older date cannot hide a newer change behind it. If a folder's only
+  changes to the listed files are dated before the item began, the clock cannot tell
+  whether they belong to the item. The close asks for an explicit hand-in.
   The item's page and a review that is asked for it look at the same commit. Where something else lies
   in the checkout, `judged_as_handed_in` says so with the two ways to have that judged: hand the item
   in again, or close by its commit. If Git does not have the commit any more, nothing is decided

@@ -496,53 +496,67 @@ class UnclearSource(HarnessError):
         self.why = why
 
 
-def _work_since(repo: Path, tips: set[str], files: set[str], since: int) -> set[str]:
-    """One history walk for all folders. Shared history isn't work of a folder's own.
+def _bases(repo: Path, tips: Sequence[str]) -> list[str]:
+    """All best common ancestors of all tips, including independent merges."""
+    return (
+        parity.read(repo, "merge-base", "--all", "--octopus", *tips, missing=True)
+        .decode("ascii")
+        .splitlines()
+    )
 
-    Children come first. The bits at a commit name all tips that reach it.
-    Ignore the common history even if the fork and the item share a timestamp.
+
+def _work_since(
+    repo: Path, tips: set[str], files: set[str], since: int
+) -> tuple[set[str], set[str]]:
+    """Tips with work on these paths, and those whose only changes look too old.
+
+    Stop at shared ancestors. A date cutoff in Git can hide a newer parent
+    behind a backdated child. Even a child we don't credit must pass on all
+    the bits naming the tips that reach it.
     """
-    if not tips:
-        return set()
+    starts = sorted(tips)
+    bases = _bases(repo, starts)
     raw = parity.read(
         repo,
         "log",
         "--stdin",
         "--topo-order",
         "--no-show-signature",
-        f"--since=@{since}",
-        "--format=%x00%H %P",
+        "--format=%x00%H %ct %P",
         "--name-only",
         "--no-renames",
         "--no-ext-diff",
         "--ignore-submodules=none",
         "--diff-merges=first-parent",
         "-z",
-        data=lines(sorted(tips)),
+        data=lines([*starts, *("^" + base for base in bases)]),
     )
-    bits = {tip: 1 << n for n, tip in enumerate(sorted(tips))}
+    bits = {tip: 1 << n for n, tip in enumerate(starts)}
     reaches = dict(bits)
-    all_tips = (1 << len(bits)) - 1
-    touched = 0
+    recent = earlier = 0
     for entry in raw.removeprefix(b"\0").split(b"\0\0"):
         if not entry:
             continue
         header, _, changed = entry.partition(b"\0")
-        commit, *parents = header.decode("ascii").split()
+        commit, stamp, *parents = header.decode("ascii").split()
         mask = reaches.pop(commit, 0)
         if not mask:
             raise HarnessError("parity_scan_failed")
         for parent in parents:
             reaches[parent] = reaches.get(parent, 0) | mask
-        if mask == all_tips and len(tips) > 1:
-            continue
         if any(
             _matches(files, os.fsdecode(p))
             for p in changed.removeprefix(b"\n").split(b"\0")
             if p
         ):
-            touched |= mask
-    return {tip for tip, bit in bits.items() if touched & bit}
+            if int(stamp) >= since:
+                recent |= mask
+            else:
+                earlier |= mask
+    return (
+        {tip for tip, bit in bits.items() if recent & bit},
+        {tip for tip, bit in bits.items() if (earlier & ~recent) & bit},
+    )
 
 
 def _branch(here: Path) -> str:
@@ -558,6 +572,7 @@ def _choose(
     *,
     here: Path,
     records: landings.Records | None = None,
+    initial: parity.RefState | None = None,
     offering: tuple[str, str] | None = None,
     flags: Sequence[str] = (),
     dirty: Collection[str] = (),
@@ -593,8 +608,9 @@ def _choose(
             # The live checkout includes uncommitted changes too.
             return None
 
-    refs, _ = parity.ref_inventory(repo)
-    live = {t["worktree"]: t for t in parity.worktrees(repo)}
+    first = initial or parity.read_refs(repo)
+    refs = first.refs
+    live = {t["worktree"]: t for t in first.trees}
     # An item opened at the root can be closed directly in a linked folder
     # without a verify there. Include the caller's work in that case too.
     if (
@@ -642,15 +658,22 @@ def _choose(
     )
     if prior:
         tips.add(prior)
-    own: set[str] = (
-        _work_since(repo, tips, set(member.paths), int(item.get("created_at", 0)))
-        if len(tips) > 1 or not offering
-        else set()
-    )
+    # With one distinct tip there is no competing commit to choose between.
+    # A hand-in can still be in the wrong folder if the other one is dirty.
+    earlier: set[str] = set()
+    own: set[str] = set() if offering else tips
+    if len(tips) > 1:
+        own, earlier = _work_since(
+            repo, tips, set(member.paths), int(item.get("created_at", 0))
+        )
     active = [
         f for f in folders if f.commit in own or (f.checked_out and f.checkout in dirty)
     ]
-    if offering and not active and prior in own:
+    # A clock behind on a whole branch requires a hand-in. An old edit
+    # alone cannot replace another folder's work made since the item began.
+    if not active and prior not in own:
+        active = [f for f in folders if f.commit in earlier]
+    if offering and not active and (prior in own or prior in earlier):
         show = shlex.join(["git", "-C", str(repo), "show", "--stat", prior])
         raise UnclearSource(
             key,
@@ -664,14 +687,16 @@ def _choose(
         return None
     if not active:
         return _Result("")
-    if offering or len(own) > 1:
+    if offering or earlier or len(own) > 1:
         choices = " ".join(
             f"{f.branch or 'detached'} in {f.checkout!r} (`{f.submit(str(item['id']), root, repo, flags)}`)."
             for f in active
         )
         why = (
-            "This folder has no change of its own to the item's files."
+            "This folder has no change of its own to the item's files dated since it began."
             if offering
+            else "Some changes to the item's files are dated before it began. Check the commit dates and the work."
+            if earlier
             else "Several folders have their own changes to the item's files."
         )
         raise UnclearSource(
@@ -773,39 +798,33 @@ def _edited(checkout: Path, pointer: str, part: Part) -> bool:
     return False
 
 
-def _changed(repo: Path, left: str, right: str) -> set[str]:
-    """Compare Git entries, including mode, deleted names and submodule pointers."""
-    if left == right:
+def _changed(repo: Path, bases: Sequence[str], tip: str) -> set[str]:
+    """Union the changed Git entries against every base in one diff-tree call.
+
+    Each input line names a commit and the parent to compare it to. With
+    renames off, the names include both sides, in either direction.
+    """
+    pairs = [f"{base} {tip}" for base in bases if base != tip]
+    if not pairs:
         return set()
     changed = parity.read(
         repo,
-        "diff",
+        "diff-tree",
+        "--stdin",
+        "-r",
+        "--no-commit-id",
         "--no-ext-diff",
         "--no-renames",
         "--ignore-submodules=none",
         "--name-only",
         "-z",
-        left,
-        right,
-        "--",
+        data=lines(pairs),
     )
     return {os.fsdecode(f) for f in changed.split(b"\0") if f}
 
 
 def _different(repo: Path, left: str, right: str, files: set[str]) -> bool:
-    return any(_matches(files, f) for f in _changed(repo, left, right))
-
-
-def _brought(repo: Path, line: str, source: str) -> set[str]:
-    """Net changes since this source left the line. A rename includes both paths."""
-    bases = (
-        parity.read(repo, "merge-base", "--all", line, source, missing=True)
-        .decode("ascii")
-        .splitlines()
-    )
-    if len(bases) != 1:
-        raise HarnessError("parity_base_unknown")
-    return _changed(repo, bases[0], source)
+    return any(_matches(files, f) for f in _changed(repo, [left], right))
 
 
 def _source(
@@ -998,7 +1017,22 @@ def _member_issues(
     carried = source in held or not held.isdisjoint(alternatives)
     untouched = False
     if line and not carried and files:
-        brought = _brought(root, line, source)
+        bases = _bases(root, [line, source])
+        if not bases:
+            issues.append(
+                issue(
+                    "parity_base_unknown",
+                    f"Git found no common ancestor here for {source} and {label} ({line}). "
+                    "Restore the missing history and retry. If the histories are unrelated, "
+                    "the item can only be closed without verification and with a reason.",
+                    escape
+                    or shlex.join(
+                        ["git", "-C", str(root), "rev-parse", "--is-shallow-repository"]
+                    ),
+                )
+            )
+            return
+        brought = _changed(root, bases, source)
         untouched = not fixed and not any(_matches(files, path) for path in brought)
         if not untouched:
             files |= brought
@@ -1151,7 +1185,27 @@ def close_projection(
     scope: Scope = item.get("scope", {})
     issues: list[Row] = []
     warnings: list[Row] = []
-    doctor = shlex.join(["harness", "doctor", "--workspace", str(root)])
+    inspect_item = shlex.join(
+        [
+            "harness",
+            "work",
+            "spec",
+            *([str(item["id"])] if item.get("id") else []),
+            "--json",
+            "--workspace",
+            str(workspace),
+        ]
+    )
+
+    def scan_failure(name: str) -> Row:
+        inspect = shlex.join(
+            ["git", "-C", str(members[name]), "fsck", "--connectivity-only"]
+        )
+        return {
+            **_issue("parity_scan_failed", name, [], inspect),
+            "message": "Could not read the item's Git history or checkouts. Check the repository and retry.",
+        }
+
     members: dict[str, Path] = {}
     held: dict[str, Part] = {}
     lost: list[str] = []
@@ -1166,18 +1220,21 @@ def close_projection(
             raise HarnessError("parity_scope_unknown")
     except HarnessError:
         held = {}
-        issues.append(_issue("parity_scope_unknown", root.name, files, doctor))
+        issues.append(_issue("parity_scope_unknown", root.name, files, inspect_item))
     # With no files, the initial binding lists every checkout. It says
     # nothing about ownership. An explicit landing still names its result.
     keys = {*held, *scope, *lost} if files else set(landed)
     for name in sorted(keys - members.keys()):
-        issues.append(_issue("parity_scope_unknown", name, files, doctor))
+        issues.append(_issue("parity_scope_unknown", name, files, inspect_item))
     history = _history(config, root, keys, item)
     fixed: dict[str, _Result] = {}
     unresolved: dict[str, _Folder] = {}
+    initial: dict[Path, parity.RefState] = {}
     for name in scope.keys() & held.keys():
         try:
             part = held[name]
+            parity.checked_checkout(part.repo, main=part.repo)
+            initial[part.repo] = parity.read_refs(part.repo)
             result = _choose(
                 root,
                 part,
@@ -1185,12 +1242,15 @@ def close_projection(
                 item,
                 here=workspace / part.repo.relative_to(root),
                 records=history.get(name, landings.Records()),
+                initial=initial[part.repo],
             )
         except UnclearSource as exc:
-            issues.append({**_issue(exc.code, name, [], doctor), "message": exc.why})
+            issues.append(
+                {**_issue(exc.code, name, [], inspect_item), "message": exc.why}
+            )
             continue
         except HarnessError, OSError, ValueError:
-            issues.append(_issue("parity_scan_failed", name, [], doctor))
+            issues.append(scan_failure(name))
             continue
         if result:
             if result.commit:
@@ -1200,7 +1260,7 @@ def close_projection(
             else:
                 warnings.append(
                     {
-                        **_issue("parity_item_unchanged", name, [], doctor),
+                        **_issue("parity_item_unchanged", name, [], ""),
                         "message": "No bound folder has its own change to the item's files since it started.",
                     }
                 )
@@ -1208,10 +1268,15 @@ def close_projection(
         config,
         workspace,
         now=now,
-        unit=parity.UnitRefs(item={**item, "scope": scope}, checkout=workspace),
+        unit=parity.UnitRefs(
+            item={**item, "scope": scope}, checkout=workspace, initial=initial
+        ),
         only=[members[k] for k in sorted(keys & members.keys())],
     )
+    changed: set[str] = set()
     for issue in snap["issues"]:
+        if issue["code"] == "parity_changed_during_scan":
+            changed.add(issue["repo"])
         if issue["code"] == "parity_no_repositories" and not keys:
             continue
         # Only known, unrelated physical state is advisory. New or
@@ -1230,8 +1295,10 @@ def close_projection(
             issues.append(issue)
     for repo in snap["repos"]:
         name = repo["repo"]
-        if repo.get("line_source") == "no_remote" or any(
-            issue["code"] == "parity_line_missing" for issue in repo["issues"]
+        if (
+            name in changed
+            or repo.get("line_source") == "no_remote"
+            or any(issue["code"] == "parity_line_missing" for issue in repo["issues"])
         ):
             continue
         sources = scope.get(name, [])
@@ -1239,7 +1306,7 @@ def close_projection(
             item.get("checkout", "root") != "root" or item.get("branch")
         ):
             if not item.get("branch") or len(keys) != 1:
-                issues.append(_issue("parity_scope_unknown", name, files, doctor))
+                issues.append(_issue("parity_scope_unknown", name, files, inspect_item))
                 continue
             checkout = repo["path"] if item.get("checkout") == "root" else ""
             sources = [
@@ -1281,7 +1348,7 @@ def close_projection(
                 warnings=warnings,
             )
         except HarnessError, OSError, UnicodeError, ValueError:
-            issues.append(_issue("parity_scan_failed", name, [], doctor))
+            issues.append(scan_failure(name))
     mandatory = any(parity.is_config_error(i["code"]) for i in issues)
     uncertain = any(
         i["code"]
