@@ -1015,7 +1015,7 @@ def test_an_earlier_fix_cannot_take_a_later_unit(
         ok=False,
     )
     assert (
-        "git rebase --onto" in result["message"] and "withdraw b" in result["message"]
+        "git rebase --onto" in result["message"] and "withdraw" not in result["message"]
     )
     assert ask(repo, capsys, "status") == before
     assert (
@@ -1179,10 +1179,9 @@ def _advice(message: str, prefix: str) -> list[str]:
 
 
 @pytest.mark.parametrize("withdraw", [False, True], ids=["O2-rebase", "W3-withdraw"])
-def test_follow_the_printed_remedy_then_hand_in_again(
+def test_rebase_advice_or_deliberate_withdrawal_then_hand_in_again(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
     withdraw: bool,
 ) -> None:
     first = topic(repo, "a", "a.py", "first")
@@ -1194,9 +1193,8 @@ def test_follow_the_printed_remedy_then_hand_in_again(
     refusal = ask(repo, capsys, *args, ok=False)
     assert refusal["code"] == "candidate_takes_unit"
     if withdraw:
-        _paste_candidate(
-            repo, monkeypatch, capsys, _advice(refusal["message"], "harness ")
-        )
+        # A separate, deliberate choice by the lead, never the printed remedy.
+        ask(repo, capsys, "withdraw", "b")
     else:
         git(repo, "switch", "a")
         git(repo, *_advice(refusal["message"], "git ")[1:])
@@ -1382,6 +1380,7 @@ def test_correcting_one_repository_restores_the_whole_unit(
     assert (
         fixed["members"][0]["sources"]["api"] == before["members"][0]["sources"]["api"]
     )
+    assert fixed.pop("restored") == ["t"]
     assert ask(group, capsys, *args, "--again") == fixed
 
 
@@ -1436,7 +1435,8 @@ def test_a_renamed_parent_does_not_pick_between_two_waiting_units(
     for unit in ("b", "c"):
         _retry_waiting_unit(repo, capsys, monkeypatch, unit)
     fixed = ask(repo, capsys, "status")
-    assert [m["unit"] for m in fixed["members"]] == ["vat", "b", "c"]
+    # Each retry follows its last supplier immediately. Neither sibling needs the other.
+    assert [m["unit"] for m in fixed["members"]] == ["vat", "c", "b"]
     assert git(repo, "show", fixed["release"]["repo"] + ":first") == "b"
     assert git(repo, "show", fixed["release"]["repo"] + ":second") == "c"
 
@@ -1446,7 +1446,7 @@ def _retry_waiting_unit(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     unit: str,
-) -> None:
+) -> str:
     assert harness_cli.main(["candidate", "status", "--workspace", str(root)]) == 0
     text = capsys.readouterr().out
     commands = [
@@ -1454,10 +1454,12 @@ def _retry_waiting_unit(
         for s in text.split("`")[1::2]
         if s.startswith("harness candidate ")
     ]
-    withdraw, retry = [cmd for cmd in commands if cmd[3] == unit]
-    assert withdraw[2] == "withdraw" and retry[2] == "accept"
-    _paste_candidate(root, monkeypatch, capsys, withdraw)
-    _paste_candidate(root, monkeypatch, capsys, retry)
+    (retry,) = [cmd for cmd in commands if cmd[3] == unit]
+    assert retry[2] == "accept" and "--again" in retry and "--expect" in retry
+    (root / ".harness.toml").write_text("")
+    monkeypatch.chdir(root)
+    assert harness_cli.main(retry[1:]) == 0
+    return capsys.readouterr().out
 
 
 @pytest.mark.parametrize("both", [False, True])
@@ -1567,3 +1569,176 @@ def test_the_switch_rejects_an_unreadable_generation_before_creating_refs(
     assert "Nothing was stored" in error.value.said
     assert git(repo, "show-ref") == before
     assert store.read() == (raw, current)
+
+
+def test_the_printed_retry_keeps_a_review_hold_and_its_setter(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = topic(repo, "tax", "shared", "tax")
+    accept(repo, capsys, "tax")
+    own = topic(repo, "b", "shared", "corrected", parent)
+    accept(repo, capsys, "b")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "reviewer")
+    ask(repo, capsys, "hold", "b", "--reason", "review HIGH")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
+    ask(repo, capsys, "withdraw", "tax")
+    text = _retry_waiting_unit(repo, capsys, monkeypatch, "b")
+    assert parent in text and own in text
+    result = ask(repo, capsys, "status")
+    member = result["members"][0]
+    assert (member["held_by"], member["hold"]) == ("reviewer", "review HIGH")
+    assert member["sources"]["repo"]["commits"] == [parent, own]
+    assert result["release"] == result["base"]
+    assert git(repo, "show", result["testing"]["repo"] + ":shared") == "corrected"
+    ended = ask(repo, capsys, "withdraw", "b")
+    assert ended["ended_hold"] == {
+        "unit": "b",
+        "by": "reviewer",
+        "reason": "review HIGH",
+    }
+
+
+def test_replacing_an_accepted_source_with_root_head_keeps_the_old_record(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    topic(repo, "a", "file", "first")
+    before = accept(repo, capsys, "a")
+    refused = ask(
+        repo,
+        capsys,
+        "accept",
+        "a",
+        "--owner",
+        "writer-a",
+        "--source",
+        "HEAD",
+        "--again",
+        ok=False,
+    )
+    assert refused["code"] == "candidate_no_change"
+    assert ask(repo, capsys, "status") == before
+
+
+def test_a_replacement_cannot_use_withdrawal_to_bypass_another_units_hold(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = topic(repo, "a", "a", "first")
+    accept(repo, capsys, "a")
+    second = topic(repo, "b", "b", "second", first)
+    accept(repo, capsys, "b")
+    ask(repo, capsys, "hold", "b", "--reason", "review HIGH")
+    topic(repo, "a", "fix", "correction", second)
+    refused = accept(repo, capsys, "a", "--again", ok=False)
+    assert "withdraw" not in refused["message"]
+    git(repo, "switch", "a")
+    git(repo, *_advice(refused["message"], "git ")[1:])
+    git(repo, "switch", "main")
+    after = accept(repo, capsys, "a", "--again")
+    assert git(repo, "ls-tree", "--name-only", after["release"]["repo"]) == "a\nfix"
+    assert after["members"][1]["hold"] == "review HIGH"
+
+
+def test_a_pinned_retry_moves_behind_held_sources_with_its_dependants(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    topic(repo, "tax", "first", "tax")
+    parent = topic(repo, "tax", "second", "also tax", "tax")
+    accept(repo, capsys, "tax")
+    child = topic(repo, "b", "first", "b", parent)
+    accept(repo, capsys, "b")
+    topic(repo, "c", "first", "c", child)
+    accept(repo, capsys, "c")
+    topic(repo, "other", "second", "other", parent)
+    accept(repo, capsys, "other")
+    ask(repo, capsys, "withdraw", "tax")
+    git(repo, "branch", "vat", parent)
+    accept(repo, capsys, "vat")
+    ask(repo, capsys, "hold", "vat", "--reason", "review")
+    topic(repo, "last", "unrelated", "last")
+    before = accept(repo, capsys, "last")
+    assert [m["unit"] for m in before["members"]] == ["b", "c", "other", "vat", "last"]
+    text = _retry_waiting_unit(repo, capsys, monkeypatch, "b")
+    fixed = ask(repo, capsys, "status")
+    assert [m["unit"] for m in fixed["members"]] == ["other", "vat", "b", "c", "last"]
+    assert "Back on Build on · b, c" in text
+    assert git(repo, "show", fixed["testing"]["repo"] + ":first") == "c"
+    assert git(repo, "ls-tree", "--name-only", fixed["release"]["repo"]) == "unrelated"
+
+
+def test_failed_retry_never_removes_the_waiter_or_its_hold(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parent = topic(repo, "tax", "shared", "tax")
+    accept(repo, capsys, "tax")
+    child = topic(repo, "b", "shared", "b", parent)
+    accept(repo, capsys, "b")
+    topic(repo, "c", "child", "c", child)
+    accept(repo, capsys, "c")
+    old = ask(repo, capsys, "withdraw", "tax")
+    held = ask(repo, capsys, "hold", "b", "--reason", "review HIGH")
+    stale = shlex.split(old["members"][0]["recovery"][0])
+    assert ask(repo, capsys, *stale[2:], ok=False)["code"] == "candidate_changed"
+    cycle = topic(repo, "fix", "new", "cycle", "c")
+    failure = ask(
+        repo,
+        capsys,
+        "accept",
+        "b",
+        "--owner",
+        "writer-b",
+        "--source",
+        cycle,
+        "--again",
+        "--expect",
+        held["generation"],
+        ok=False,
+    )
+    assert failure["code"] == "candidate_cycle"
+    assert ask(repo, capsys, "status") == held
+    moved = topic(repo, "p", "shared", "competing")
+    git(repo, "merge", "--ff-only", moved)
+    git(repo, "update-ref", LINE, moved)
+    retry = shlex.split(held["members"][0]["recovery"][0])
+    assert ask(repo, capsys, *retry[2:], ok=False)["code"] == "candidate_conflict"
+    visible = ask(repo, capsys, "status", ok=False)
+    assert (
+        visible["generation"] == held["generation"]
+        and visible["members"] == held["members"]
+    )
+
+
+def test_two_conflicts_print_one_command_and_pin_the_first_correction(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group = repo.parent / "workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    for root in (api, web):
+        topic(root, "t", "file", "writer")
+    args = ["accept", "t", "--owner", "writer t"]
+    before = ask(group, capsys, *args, "--source", "api=t", "--source", "web=t")
+    empty = ask(group, capsys, *args, "--source", "api=HEAD", "--again", ok=False)
+    assert empty["code"] == "candidate_no_change"
+    assert ask(group, capsys, "status") == before
+    for root in (api, web):
+        published = topic(root, "other", "file", "published")
+        git(root, "merge", "--ff-only", published)
+        git(root, "update-ref", LINE, published)
+        git(root, "branch", "BRANCH", "main")
+    blocked = ask(group, capsys, "refresh")
+    assert harness_cli.main(["candidate", "status", "--workspace", str(group)]) == 0
+    text = capsys.readouterr().out
+    assert "api clashes" in text and "web clashes" in text
+    command = _advice(text, "harness candidate accept ")
+    assert "api=BRANCH" in command and "web=BRANCH" in command
+    assert ask(group, capsys, *command[2:], ok=False)["code"] == "candidate_source"
+    first = topic(api, "fix", "file", "fixed api")
+    refused = ask(group, capsys, *args, "--source", "api=fix", "--again", ok=False)
+    assert refused["code"] == "candidate_conflict"
+    command = _advice(refused["message"], "harness candidate accept ")
+    assert f"api={first}" in command and "web=BRANCH" in command
+    assert ask(group, capsys, "status") == blocked
+    last = topic(web, "fix", "file", "fixed web")
+    command[command.index("web=BRANCH")] = "web=fix"
+    _paste_candidate(group, monkeypatch, capsys, command)
+    assert ask(group, capsys, "status")["release"] == {"api": first, "web": last}
