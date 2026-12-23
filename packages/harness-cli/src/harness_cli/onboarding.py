@@ -516,32 +516,28 @@ def line_versions_check() -> Check | None:
     """Tell when a person has to look after the record of the model versions in use."""
     if not line_versions.switched_on():
         return None
-    record = line_versions.load()
-    code = "t3.line_versions"
-    wrong = record.notes()
-    # What a person has to do stands in the note. All else a look completes.
-    remedy = "Run harness roster upgrade." if wrong and not record.health else ""
-    wrong += [
-        f"{'/'.join(key)} gives no version. {state.paused}"
-        for key, state in sorted(record.lines.items())
-        if state.paused
-    ]
-    snapshot = catalog.Catalog()
-    news: list[str] = []
+    code, snapshot = "t3.line_versions", catalog.Catalog()
     try:
-        news = version_news.lines(version_trials.view(snapshot))
+        look = version_trials.view(snapshot)
     except HarnessError as exc:
-        wrong.append(f"Model versions were not judged ({exc.code}).")
-        remedy = remedy or "harness roster versions says why."
-    if said := [*wrong, *news]:
+        what = f"Model versions were not judged ({exc.code})."
+        return Check("t3", code, "you", what, "harness roster versions says why.")
+    lines = look.recorded.lines
+    wrong = look.recorded.notes()
+    for key, state in sorted(lines.items()):
+        if key in look.plan.lines:
+            wrong.append(version_trials.standing_in(key, state, look))
+            wrong.append(version_trials.failing(key, state, look))
+    wrong = list(filter(None, wrong))
+    if said := [*wrong, *version_news.lines(look)]:
         # One line with trouble does not keep the news about another one back.
-        return Check("t3", code, "you", " ".join(said), remedy, note=not wrong)
-    tried = [k for k, s in record.lines.items() if s.trial(snapshot.listed(*k))]
+        return Check("t3", code, "you", " ".join(said), note=not wrong)
+    tried = sum(len(s.tried(snapshot.listed(*k))) for k, s in lines.items())
     return Check(
         "t3",
         code,
         "ok",
-        f"Versions in use are recorded for {len(record.lines)} model lines, {len(tried)} new on trial.",
+        f"Versions in use are recorded for {len(lines)} model lines, {tried} new on trial.",
         note=True,
     )
 

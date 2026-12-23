@@ -1,52 +1,51 @@
 """Which version of a model line is in use on this machine, and every step that led there.
 
-The record is one history. Each step has a checksum over its own words and the checksum
-before it, so a file proves how far it is whole. The same history stands in two folders.
-If one file is the beginning of the other, the longer one is the record. Nothing is ever
-joined: two files that go apart stop the lines they differ in, until a person goes on with
-what both of them have (`rebuild`).
+A step is one row: what happened, who did it and why, and the whole line as it is from then
+on. Whoever asks takes the last row of the line and what T3 lists now, and nothing else. So
+what is served is what was written.
 
-What is in effect is computed by `State.current` for everybody who asks. It is the last
-decision that T3 lists and nobody sent back: the start, what the rule put into use, or
-what a person chose. If none is left, another version stands in, and that is no decision.
-The rule never touches what a person chose.
+T3 can stop listing the version in use. Then another one stands in until it is back. That
+is worked out here for everybody who asks, and never written.
 
-One thing nobody can notice: a step that got into one file only, if that file is lost or
-put back to an older day before the next look, or cut off exactly at the end of a line.
-Whoever made the step was told that it did not stand in both.
+After each step SQLite makes a copy in another folder. No code reads it. If the record
+cannot be read, a line gives the newest version that T3 lists, as before there was a record,
+and everybody who asks is told so, with the way to put the copy in place.
 """
 
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+import json
+import os
+import shlex
+import sqlite3
+from collections.abc import Callable, Collection, Iterable, Mapping
+from contextlib import closing
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
-from typing import Final, NamedTuple, cast
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, host, paths, version_files
-from harness_core.catalog import Catalog, Listed, model_line, version_key
+from harness_core import actor, files, host, paths
+from harness_core.catalog import (
+    Catalog,
+    Listed,
+    is_newer,
+    model_line,
+    newest_of,
+    version_key,
+)
 from harness_core.errors import HarnessError
-from harness_core.version_files import File, Step, common, places, sealed, words
 
 type Key = tuple[str, str]
+type Step = dict[str, Any]
 
+# Whose word holds against whose. What somebody chose or sent back stays until somebody
+# with as much to say changes it.
+SAY: Final[Mapping[str, int]] = {"rule": 0, "lead": 1, "owner": 2}
 PEOPLE: Final = ("lead", "owner")
 MAX_REASON = 500
-REBUILD: Final = "harness roster rebuild --by lead --reason WHY"
-_FILE: Final = "The file with the model versions"
-_RECORD: Final = ("", "")  # the line of a step that is about the record itself
-# After these another version can be in effect. A person can decide all but the first and
-# the last, and `allow` besides.
-_MOVES: Final = ("start", "use", "pin", "back", "release", "stand_in")
-_KINDS: Final = (
-    *_MOVES,
-    "seen",
-    "allow",
-    "ready",
-    "unready",
-    "trouble",
-    "clear",
-    "ask",
-)
+_TABLE: Final = """CREATE TABLE IF NOT EXISTS steps(n INTEGER PRIMARY KEY,instance TEXT NOT NULL,
+  line TEXT NOT NULL,step TEXT NOT NULL,UNIQUE(instance,line,n)) STRICT"""
+_ADD: Final = """INSERT INTO steps
+  SELECT value->>0,value->>1,value->>2,value->>3 FROM json_each(?)"""
 
 
 def switched_on() -> bool:
@@ -64,434 +63,286 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-class Choice(NamedTuple):
-    """A version that was decided on, and the step that did it."""
-
-    model: str
-    change: int
-    since: float
-    by: str
-    reason: str
-    held: bool = False  # a person chose it and has not let go of it
-    pinned: bool = False
+# --- one line -------------------------------------------------------------------------
 
 
-class Event(NamedTuple):
-    """A step, and which version was in effect before and after it."""
-
-    step: Step
-    before: str
-    after: str
-
-
-@dataclass
+@dataclass(frozen=True)
 class State:
-    """What the steps of one line add up to. Only `_fold` changes one, and it has its own copy."""
+    """A line as it is after its last step. This is what stands in the row."""
 
-    # Every decision that can still be in effect, oldest first. The last one that T3 lists is.
-    choices: tuple[Choice, ...] = ()
-    started: bool = False
-    serving: str = ""  # what the last step left in effect
-    sent_back: dict[str, str] = field(default_factory=dict[str, str])  # and by whom
+    in_use: str = ""  # nothing before the first look
+    by: str = ""  # who put it there, from which thread, why, when, and in which step
+    thread: str = ""
+    reason: str = ""
+    since: float = 0
+    change: int = 0
+    held: bool = False  # a person chose it, so the rule leaves it there
+    pinned: bool = False  # and nothing newer is tried
+    sent_back: Mapping[str, str] = field(default_factory=dict[str, str])  # and by whom
     # When a version was first seen here. What it did well counts from then on.
-    known: dict[str, float] = field(default_factory=dict[str, float])
+    seen: Mapping[str, float] = field(default_factory=dict[str, float])
     # When a person allowed it again. What it did badly counts from then on, else always.
-    allowed: dict[str, float] = field(default_factory=dict[str, float])
-    moved: Event | None = None  # the last thing that the rule changed
-    ready: Event | None = None  # this one passed and waits for a person
-    answered: int = 0  # the last change that a person made. All before it is answered
-    trouble: Choice | None = None  # does not work here, and nor is leaving it
-    paused: str = ""  # why nobody but a person can say what is in effect
+    allowed: Mapping[str, float] = field(default_factory=dict[str, float])
+    # A run that a version finished alone. So it is known to work here.
+    worked: Mapping[str, str] = field(default_factory=dict[str, str])
+    ready: str = ""  # this one passed, and it waits for a person
 
     @property
-    def chosen(self) -> Choice | None:
-        return self.choices[-1] if self.choices else None
+    def chosen(self) -> tuple[str, str, bool, bool]:
+        return self.in_use, self.by, self.held, self.pinned
 
-    @property
-    def held(self) -> Choice | None:
-        """What a person chose. While there is one, the rule puts nothing into use."""
-        return next((c for c in reversed(self.choices) if c.held), None)
+    def served(self, listed: Listed | None) -> str | None:
+        """What everybody gets: the version in use, or the one that stands in for it.
 
-    @property
-    def pinned(self) -> bool:
-        return self.held is not None and self.held.pinned
-
-    @property
-    def waits(self) -> str:
-        """The version that is recorded as ready. Whether it still is, the runs say."""
-        return about(self.ready.step) if self.ready else ""
-
-    def holder(self, model: str | None) -> str:
-        """Who chose this version and has not let go of it, or an empty text."""
-        found = (c.by for c in reversed(self.choices) if c.held and c.model == model)
-        return next(found, "")
-
-    def current(self, listed: Listed | None) -> str | None:
-        """The version in effect. Without a list that can be read, the one on record."""
-        stood_in = "" if self.serving in self.sent_back else self.serving
-        if listed is None:
-            return stood_in or (self.chosen.model if self.chosen else None)
-        decided = (c.model for c in reversed(self.choices) if c.model in listed)
-        if model := next(decided, None):
-            return model
-        # What stands in stays, so nothing changes with each version that appears.
-        return stood_in if stood_in in listed else listed.fallback(self.sent_back)
-
-    def newer(self, listed: Listed) -> str | None:
-        """The newest version after the one decided on, whether it was seen here or not."""
-        base = self.chosen.model if self.chosen else self.serving
-        return listed.newer_than(base, self.sent_back) if base else None
-
-    def trial(self, listed: Listed | None) -> str | None:
-        """The version that is tried: a newer one, or one that only stands in."""
-        if listed is None or self.pinned or not self.started:
-            return None
-        current = self.current(listed)
-        found = self.newer(listed) or current
-        if self.holder(found) or (
-            found == current and any(c.model == found for c in self.choices)
+        That is the newest older one that has worked here, else the one seen here first, so
+        that it stays when another one appears. A version is seen once a session that may
+        write has looked. Before that the newest one stands in, as before there was a record.
+        """
+        if self.in_use not in self.sent_back and (
+            listed is None or self.in_use in listed
         ):
-            return None
-        return found if found in self.known else None
-
-    def trouble_text(self) -> str:
-        if self.trouble is None:
-            return ""
-        what = {
-            "does_not_start": "does not start here",
-            "breaks_rules": "broke one of our rules in two threads",
-        }.get(self.trouble.reason, "does not work here")
-        by = self.holder(self.trouble.model)
-        why = (
-            f"the {by} chose it"
-            if by
-            else "there is no earlier version that is known to work here"
+            return self.in_use or None
+        if (model := self.older(listed, self.worked)) or listed is None:
+            return model
+        left = [m for m in self.seen if m in listed and m not in self.sent_back]
+        first = min((self.seen[m] for m in left), default=0)
+        return newest_of(m for m in left if self.seen[m] == first) or listed.fallback(
+            self.sent_back
         )
-        return f"{self.trouble.model} {what}. It stays in use, because {why}."
 
+    def older(self, listed: Listed | None, among: Collection[str]) -> str | None:
+        """The newest one of these before the version in use."""
+        return newest_of(
+            m
+            for m in among
+            if (listed is None or m in listed)
+            and m not in self.sent_back
+            and is_newer(self.in_use, m)
+        )
 
-# --- what a step does ------------------------------------------------------------------
+    def tried(self, listed: Listed | None) -> list[str]:
+        """Every newer version on trial, the newest first. That one gets the small work."""
+        if listed is None or self.pinned or not self.in_use:
+            return []
+        newer = listed.newer_than(self.in_use, self.sent_back)
+        return [m for m in newer if m in self.seen]
 
 
 def about(step: Step) -> str:
     """The version that a step is about."""
-    return step["before" if step["step"] in ("back", "release") else "model"] or ""
+    return step["before" if step["step"] == "back" else "model"]
 
 
-def told(step: Step) -> str:
-    return f"“{step['step'].replace('_', ' ')} {about(step)}” by the {step['by']} ({step['reason']})"
-
-
-def _left(state: State, step: Step) -> tuple[Choice, ...]:
-    """The decisions after a version was sent back. Its own ones are over for good.
-
-    What the rule passed over on its way is not known to work, so it goes too. What a
-    person chose stays."""
-    rest = [c for c in state.choices if c.model != step["before"]]
-    by_rule = step["by"] not in PEOPLE and len(rest) < len(state.choices)
-    if by_rule and any(c.model == step["model"] for c in rest):
-        while rest[-1].model != step["model"] and not rest[-1].held:
-            rest.pop()
-    return tuple(rest)
-
-
-def _fold(state: State, step: Step) -> State:
-    """The one place that says what a step does, one that is read and one that is planned."""
-    kind, model, before = step["step"], step["model"], step["before"]
-    at, by, person = step["at"], step["by"], step["by"] in PEOPLE
-    if kind not in _KINDS:
-        # From a harness that knows more. If a person decided it, nobody here can go on.
-        text = f"A newer harness recorded a decision that this one does not know: {told(step)}. Update it, or decide again with harness roster use, back or release."
-        return replace(state, paused=text) if person else state
-    if not person and (
-        (kind == "use" and state.held)
-        or (
-            kind == "back"
-            and state.holder(before)
-            and "taken_over" not in step["facts"]
-        )
-    ):
-        return state  # the rule never touches what a person chose
-    new = replace(
-        state,
-        sent_back=dict(state.sent_back),
-        known=dict(state.known),
-        allowed=dict(state.allowed),
-        paused="" if person else state.paused,
-        answered=step["n"] if person else state.answered,
-    )
-    choice = Choice(model, step["n"], at, by, step["reason"], person, kind == "pin")
-    if model:
-        new.known.setdefault(model, at)
-    if kind == "start":
-        new.started = True
-        new.choices = (choice, *state.choices)
-        model = state.serving or model
-    elif kind in ("use", "pin"):
-        new.choices = (*state.choices, choice)
+def _after(was: State, step: Step) -> State:
+    """The one place that says what a step does, one that is written and one that is planned."""
+    kind, model, by, at = step["step"], step["model"], step["by"], step["at"]
+    sent_back, worked = dict(was.sent_back), dict(was.worked)
+    seen, allowed = dict(was.seen), dict(was.allowed)
+    chosen = kind in ("start", "use", "pin")
+    if kind == "allow" or (chosen and model in sent_back):
+        # It begins anew, whatever it did before.
+        sent_back.pop(model, None)
+        worked.pop(model, None)
+        seen[model] = allowed[model] = at
+    elif chosen or kind == "seen":
+        seen.setdefault(model, at)
     elif kind == "back":
-        new.sent_back[before] = by
-        new.choices = _left(state, step)
-    elif kind == "release":
-        new.choices = tuple(c._replace(held=False, pinned=False) for c in state.choices)
-        if state.pinned:
-            # What was listed beside a pin was not tried. Its day begins now.
-            tried = {state.serving, model, *(c.model for c in state.choices)}
-            new.known = {m: t for m, t in new.known.items() if m in tried}
-    elif kind == "allow":
-        new.sent_back.pop(model, None)
-        new.known[model] = new.allowed[model] = at
-    elif kind == "trouble":
-        new.trouble = choice
-    elif kind == "ask":
-        new.paused = f"A damaged file says about it, and nothing proves it: {step['facts'].get('read')}. Decide about this line with harness roster use, back, allow or release."
-    if kind in _MOVES and model:
-        new.serving = model
-    if state.trouble and (
-        kind == "clear"
-        or (kind == "allow" and state.trouble.model == model)
-        or (kind in _MOVES and state.trouble.model != new.serving)
-    ):
-        new.trouble = None
-    event = Event(step, state.serving, new.serving)
-    if not person and kind in ("use", "back", "stand_in"):
-        new.moved = event
+        sent_back[step["before"]] = by
+    elif kind == "worked":
+        worked |= step["facts"]["worked"]
+        worked = {m: run for m, run in worked.items() if run}
+    elif kind == "release" and was.pinned:
+        # What was listed beside a pin was not tried. Its day begins now.
+        seen = {
+            m: t for m, t in seen.items() if m == model or not is_newer(m, was.in_use)
+        }
+    new = replace(was, sent_back=sent_back, worked=worked, seen=seen, allowed=allowed)
+    if chosen or (kind == "back" and step["before"] == was.in_use):
+        new = replace(
+            new,
+            in_use=model,
+            by=by,
+            thread=step["thread"],
+            reason=step["reason"],
+            since=at,
+            change=step["n"],
+            held=chosen and by in PEOPLE,
+            pinned=kind == "pin",
+        )
+    if kind == "release":
+        new = replace(new, held=False, pinned=False)
     if kind == "ready":
-        new.ready = event
-    elif kind in ("release", "unready") or (
-        kind in ("use", "pin", "back") and state.waits == about(step)
-    ):
-        new.ready = None
-    return new
+        return replace(new, ready=model)
+    over = kind in ("unready", "release", "pin") or about(step) == was.ready
+    return replace(new, ready="") if over else new
+
+
+def _may(by: str, was: State, new: State) -> bool:
+    """Whether everything stays that somebody with more to say has said."""
+    say = SAY[by]
+    if was.held and SAY[was.by] > say and new.chosen != was.chosen:
+        return False
+    above = {m: who for m, who in was.sent_back.items() if SAY[who] > say}
+    return above.items() <= new.sent_back.items()
 
 
 # --- the record -----------------------------------------------------------------------
 
 
+def store() -> Path:
+    """In a folder of its own, so that a person can put it aside with everything beside it."""
+    return paths.resolve().data / "model-versions/steps.sqlite3"
+
+
+def copy() -> Path:
+    return paths.resolve().state / "model-versions-copy.sqlite3"
+
+
 @dataclass
 class Record:
-    """Every step in its order, and what is wrong with the two files."""
+    """Every line as it is, and the last steps."""
 
-    steps: list[Step] = field(default_factory=list[Step])
     lines: dict[Key, State] = field(default_factory=dict[Key, State])
-    files: list[File] = field(default_factory=list[File])
-    stored: int = 0  # how many of the steps stand on the disk
-    # Why nothing is recorded and no version on trial is handed out: one file is `closed`,
-    # the two of them are `split`, or none is whole and the record is `unreadable`.
-    health: str = ""
-    apart: list[Step] = field(default_factory=list[Step])  # what only one file has then
-    busy: bool = False  # somebody is writing the files one after the other
+    steps: list[Step] = field(default_factory=list[Step])
+    last: int = 0  # the number of the last step
+    broken: str = ""  # why it cannot be read
 
     def plus(self, steps: Iterable[Step]) -> Record:
-        """The record with these steps at its end."""
-        whole, lines = list(self.steps), dict(self.lines)
-        for step in steps:
-            step = sealed(whole, step)
-            whole.append(step)
-            _add(lines, step)
-        return replace(self, steps=whole, lines=lines)
-
-    @property
-    def began(self) -> float | None:
-        """When this harness was first in use here. What worked before was so before it."""
-        return next((s["at"] for s in self.steps if s["step"] == "began"), None)
-
-    @property
-    def lacking(self) -> list[File]:
-        """The files that are not whole or do not have every step that is stored."""
-        return [f for f in self.files if f.problem or len(f.steps) < self.stored]
+        """The record with these steps at its end, or the refusal."""
+        lines, whole, last = dict(self.lines), list(self.steps), self.last
+        for last, step in enumerate(steps, last + 1):
+            key, step["n"] = (step["instance"], step["line"]), last
+            was = lines.get(key) or State()
+            lines[key] = _after(was, step)
+            if not _may(step["by"], was, lines[key]):
+                raise HarnessError("line_versions_owner")
+            whole.append(step | {"after": asdict(lines[key])})
+        return replace(self, lines=lines, steps=whole, last=last)
 
     def notes(self) -> list[str]:
-        """What is wrong with a file, for whoever can look after it."""
-        if self.busy or not (self.stored or self.health):
+        """What everybody has to know while it cannot be read."""
+        if not self.broken:
             return []
-        closed = [
-            f"{_FILE} {f.path} cannot be opened."
-            for f in self.files
-            if f.problem == "closed"
-        ]
-        if closed:
-            rest = "What is in use is read from the other file. "
-            return [
-                f"{' '.join(closed)} {'' if self.health == 'unreadable' else rest}"
-                "Until both can be read nothing is recorded, also no decision of a person, and nothing new is tried. "
-                "Look at the disk and at the rights of the folder."
-            ]
-        both = " and ".join(str(f.path) for f in self.files)
-        if self.health == "unreadable":
-            return [
-                "Neither file with the model versions in use is whole, so no line gives a version by itself: "
-                f"{both}. To go on with what they still prove: {REBUILD}."
-            ]
-        if self.health == "split":
-            names = sorted(
-                {"/".join(k) for s in self.apart if (k := _key(s)) != _RECORD}
-            )
-            return [
-                f"The two files with the model versions go apart after change {self.stored}: {both}. "
-                f"Nothing is recorded, and these lines give no version by themselves: {', '.join(names) or 'none'}. "
-                f"All others are served as before. To go on with what both have: {REBUILD}."
-            ]
+        folder, do = store().parent, list[list[str]]()
+        if folder.exists():
+            do.append(["mv", str(folder), f"{folder}.broken-{now():%Y%m%dT%H%M%S}"])
+        what = "There is no copy. To begin anew"
+        if copy().exists():
+            do.append(["mkdir", "-p", "-m", "700", str(folder)])
+            do.append(["cp", str(copy()), str(store())])
+            what = "To go on with the last copy"
         return [
-            f"{_FILE} {f.path} {_what(f, self.stored)} The next session that can write completes it."
-            for f in self.lacking
+            f"The record of the model versions in use {self.broken}: {store()}. Until that is settled each line gives "
+            "the newest version that T3 lists, also one that the owner sent back, and nothing new is tried. "
+            f"Look at the disk and at the rights of the folder first. {what}: {' && '.join(map(shlex.join, do))}"
         ]
 
 
-def _what(file: File, whole: int) -> str:
-    """What is wrong with one of the files, if the other one has the record."""
-    if not file.problem:
-        return f"lacks the last {counted(whole - len(file.steps), 'change')}. The other file has everything."
+def _why(exc: Exception) -> str:
     return (
-        f"is {file.problem}. The other file has {counted(whole, 'change')}. "
-        "A later one that stood only here is gone."
+        getattr(exc, "sqlite_errorname", "")
+        or getattr(exc, "code", "")
+        or type(exc).__name__
     )
 
 
-def counted(n: int, what: str) -> str:
-    return f"{n} {what}" if n == 1 else f"{n} {what}s"
+def _busy(exc: Exception) -> bool:
+    return _why(exc).startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
 
 
-def _key(step: Step) -> Key:
-    return step["instance"], step["line"]
+def _read(db: sqlite3.Connection) -> Record:
+    if not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
+        # Somebody began to create it. If there is a copy, there was one before.
+        return Record(broken="is empty" if copy().exists() else "")
+    known, lines = {f.name for f in fields(State)}, dict[Key, State]()
+    last = "SELECT max(n) FROM steps GROUP BY instance,line"
+    try:
+        for (text,) in db.execute(f"SELECT step FROM steps WHERE n IN ({last})"):
+            step = json.loads(text)
+            was = {name: v for name, v in step["after"].items() if name in known}
+            lines[step["instance"], step["line"]] = State(**was)
+        # For what is said about a change. A year makes about 500 steps.
+        rows = db.execute("SELECT step FROM steps ORDER BY n DESC LIMIT 200")
+        steps: list[Step] = [json.loads(text) for (text,) in rows][::-1]
+        return Record(lines, steps, steps[-1]["n"])
+    except (ValueError, TypeError, LookupError, AttributeError) as exc:
+        return Record(broken=f"cannot be read ({_why(exc)})")
 
 
-def _add(lines: dict[Key, State], step: Step) -> None:
-    if (key := _key(step)) != _RECORD:
-        lines[key] = _fold(lines.get(key) or State(), step)
-
-
-def _lines(steps: Iterable[Step]) -> dict[Key, State]:
-    lines: dict[Key, State] = {}
-    for step in steps:
-        _add(lines, step)
-    return lines
-
-
-def load(*, mine: bool = False) -> Record:
-    """Never raises: whoever starts work needs an answer. `mine` if we hold the lock."""
+def load() -> Record:
+    """What everybody reads. One that is being written is no broken one."""
     if not switched_on():
         return Record()
-    found = version_files.read()
-    whole = [f.steps for f in found if not f.problem]
-    if not whole:
-        nothing = all(f.problem == "missing" for f in found)
-        return Record(files=found, health="" if nothing else "unreadable")
-    steps, split = common(found)
-    if not split:
-        steps = max(whole, key=len)
-    apart: list[Step] = []
-    if len(whole) < 2 or split:
-        have = {s["id"] for s in steps} | {words(s) for s in steps}
-        every = (s for f in found for s in (*f.steps, *f.loose))
-        apart = [s for s in every if not have & {s["id"], words(s)}]
-    closed = any(f.problem == "closed" for f in found)
-    record = Record(
-        steps,
-        _lines(steps),
-        found,
-        len(steps),
-        "closed" if closed else "split" if apart else "",
-        apart,
-    )
-    record.busy = bool(not mine and record.lacking and _locked_now())
-    for key in {_key(s) for s in apart} - {_RECORD}:
-        says = " and ".join([told(s) for s in apart if _key(s) == key][-4:])
-        text = f"The two files with the model versions say different things about it: {says}."
-        record.lines[key] = replace(record.lines.get(key) or State(), paused=text)
-    return record
-
-
-def _locked_now() -> bool:
     try:
-        return files.lock_is_held(version_files.lock())
-    except HarnessError:
-        return False
-
-
-# --- adding steps ---------------------------------------------------------------------
+        store().stat()
+        with closing(files.open_sqlite(store(), isolation_level=None)) as db:
+            db.execute("BEGIN")
+            return _read(db)
+    except FileNotFoundError:
+        return Record(broken="is gone" if copy().exists() else "")
+    except (sqlite3.Error, OSError) as exc:
+        if _busy(exc):
+            raise HarnessError("line_versions_busy") from None
+        return Record(broken=f"cannot be read ({_why(exc)})")
 
 
 class Taken(NamedTuple):
-    """The steps that count now, and the record as it stands on the disk after them."""
+    """The steps that count now, the record after them, and what went wrong with the copy."""
 
     steps: list[Step]
     record: Record
-    mended: list[str]  # what was wrong with a file until now
+    trouble: str = ""
 
 
-@dataclass
-class Writer:
-    """The record under the lock. What is added here is written together."""
-
-    record: Record
-    new: list[Step] = field(default_factory=list[Step])
-    mended: list[str] = field(default_factory=list[str])
-
-    def add(self, steps: Iterable[Step]) -> None:
-        before = len(self.record.steps)
-        self.record = self.record.plus(steps)
-        self.new += self.record.steps[before:]
-
-    def taken(self) -> Taken:
-        return Taken(self.new, self.record, self.mended)
+def may_write() -> bool:
+    return files.may_write(store())
 
 
-@contextmanager
-def _locked(wait: float) -> Generator[None]:
+def write(decide: Callable[[Record], Iterable[Step]], *, wait: float = 2) -> Taken:
+    """The only way to add steps. They are decided from what stands there now."""
     if not switched_on():
         raise HarnessError("line_versions_off")
-    # Asked of the folders. A file that cannot be opened has a name of its own (`load`).
-    if not all(files.may_write(path.with_suffix(".lock")) for path in places()):
+    if load().broken:
+        raise HarnessError("line_versions_unreadable")
+    if not may_write():
         raise HarnessError("line_versions_readonly")
-    for path in places():
-        files.ensure_private_dir(path.parent)
-    with files.exclusive_lock(version_files.lock(), timeout_s=wait):
-        yield
+    try:
+        files.ensure_private_dir(store().parent)
+        os.close(files.open_private_append(store()))
+        with closing(
+            files.open_sqlite(store(), write=True, timeout=wait, isolation_level=None)
+        ) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            # Begun before the last row is read, so that nothing comes between.
+            db.execute("BEGIN IMMEDIATE")
+            if (was := _read(db)).broken:
+                raise HarnessError("line_versions_unreadable")
+            after = was.plus(decide(was))
+            new = after.steps[len(was.steps) :]
+            db.execute(_TABLE)
+            rows = [(s["n"], s["instance"], s["line"], json.dumps(s)) for s in new]
+            db.execute(_ADD, (json.dumps(rows),))
+            db.execute("COMMIT")
+    except (sqlite3.Error, OSError) as exc:
+        what = "busy" if _busy(exc) else "not_written"
+        raise HarnessError(f"line_versions_{what}") from None
+    return Taken(new, after, _copied() if new else "")
 
 
-@contextmanager
-def writing(*, wait: float = 2) -> Generator[Writer]:
-    """The only way to add steps. They count once they stand in one of the files."""
-    with _locked(wait):
-        record = load(mine=True)
-        if record.health:
-            raise HarnessError(f"line_versions_{record.health}")
-        writer = Writer(record)
-        if record.began is None:
-            writer.add([_began()])
-        yield writer
-        _publish(writer)
-
-
-def _publish(writer: Writer) -> None:
-    """Write both files. It is no failure of the command as long as one has the steps.
-
-    What is wrong with them afterwards is read from the disk, never concluded: a write can
-    fail after the new file took its place."""
-    whole, before = writer.record.steps, writer.record.stored
-    failed: list[HarnessError] = []
-    for file in writer.record.files if writer.new else writer.record.lacking:
-        try:
-            kept = (
-                f" It is kept as {version_files.keep(file.path, _stamp())}."
-                if file.problem == "damaged"
-                else ""
-            )
-            version_files.write(file.path, whole)
-        except HarnessError as exc:
-            failed.append(exc)
-            continue
-        if file.problem and before:
-            text = f"{_FILE} {file.path} {_what(file, before)}{kept} It has been written anew."
-            writer.mended.append(text)
-    writer.record = load(mine=True)
-    if [s["id"] for s in writer.record.steps[-1:]] != [s["id"] for s in whole[-1:]]:
-        raise failed[0] if failed else HarnessError("line_versions_not_written")
-
-
-def _stamp() -> str:
-    return f"{now():%Y%m%dT%H%M%S}"
+def _copied() -> str:
+    """Put a copy into the other folder. The step stands, whatever comes of it."""
+    try:
+        with closing(files.open_sqlite(store(), write=True)) as db:
+            # Nobody adds a step meanwhile. So no copy takes the place of a later one.
+            db.execute("BEGIN IMMEDIATE")
+            if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
+                raise sqlite3.DatabaseError(found)
+            files.ensure_private_dir(copy().parent)
+            # What SQLite would write to a disk, with all that stands in its log.
+            files.atomic_write(copy(), db.serialize())
+    except (sqlite3.Error, OSError, HarnessError) as exc:
+        return f"The step counts. Its copy could not be written ({_why(exc)}): {copy()}. The next step tries again."
+    return ""
 
 
 def row(
@@ -501,7 +352,6 @@ def row(
     before: str | None,
     by: str,
     reason: str,
-    *,
     facts: Mapping[str, object] | None = None,
 ) -> Step:
     return {
@@ -510,183 +360,82 @@ def row(
         "line": key[1],
         "step": step,
         "model": model,
-        "before": before,
+        "before": before or "",
         "by": by,
+        "thread": actor.current_actor().thread_id,
         "reason": reason,
         "facts": dict(facts or {}),
     }
 
 
-def _began() -> Step:
-    return row(_RECORD, "began", "", None, "rule", "first_look")
-
-
-type Decide = Callable[[Record, Catalog], Sequence[Step]]
-
-
-def follow(snapshot: Catalog, decide: Decide, *, wait: float = 2) -> Taken:
-    """Take the steps that `decide` finds due. Read first, and write only if there are any.
-
-    What was read may be old by the time of the lock, because another session has acted on
-    a newer list since. So everything is read and decided once more under it.
-    """
-    record = load()
-    due = decide(record, snapshot)
-    if record.health or not (due or record.lacking or record.began is None):
-        return Taken([], record, [])
-    with writing(wait=wait) as writer:
-        writer.add(decide(writer.record, snapshot.again()))
-    return writer.taken()
-
-
 # --- what a person decides ------------------------------------------------------------
-
-
-def _said(by: str, reason: str) -> None:
-    if by not in PEOPLE:
-        raise HarnessError("line_versions_by")
-    if not reason.strip() or not reason.isprintable() or len(reason) > MAX_REASON:
-        raise HarnessError("line_versions_reason")
 
 
 def decided(
     record: Record, snapshot: Catalog, step: str, target: str, *, by: str, reason: str
 ) -> list[Step]:
-    """The steps that this decision makes, none if it is so already, or the refusal.
+    """The step that this decision makes, none if it is so already, or the refusal.
 
-    Nothing is written. Whoever shows a command asks here first whether it works now.
-    """
-    _said(by, reason)
-    if record.health:
-        raise HarnessError(f"line_versions_{record.health}")
+    Nothing is written. Whoever shows a command asks here first whether it works now."""
+    if by not in PEOPLE:
+        raise HarnessError("line_versions_by")
+    if not reason.strip() or not reason.isprintable() or len(reason) > MAX_REASON:
+        raise HarnessError("line_versions_reason")
+    if record.broken:
+        raise HarnessError("line_versions_unreadable")
     instance, _, asked = target.partition("/")
     line, name = snapshot.line_of(instance, asked), version_key(asked)
     key = (instance, line if (instance, line) in record.lines else model_line(name))
-    # None if T3's list cannot be read now. A step that needs no other version than
-    # those on record works all the same.
+    # None if T3's list cannot be read now.
     listed = snapshot.listed(*key)
-    if not asked or (key not in record.lines and listed is None):
+    if not asked or (key not in record.lines and not (listed and listed.models)):
         raise HarnessError("line_versions_unknown_line")
+    alone = listed is None or len(listed.models) < 2 or name not in listed
+    if step != "release" and name == key[1] and not alone:
+        # A version that is called like its line. Nobody can tell which one is meant.
+        raise HarnessError("line_versions_two_readings")
     state = record.lines.get(key) or State()
-    current, held = state.current(listed), state.held
-    refused = state.sent_back.get(name)
-
-    def one(kind: str, model: str, before: str | None) -> Step:
-        return row(key, kind, model, before, by, reason)
-
-    # What the owner said, only the owner takes back.
-    if by != "owner" and (
-        (step != "back" and refused == "owner")
-        or (step == "back" and state.holder(name) == "owner")
-        or (
-            step in ("use", "pin", "release")
-            and any(c.held and c.by == "owner" for c in state.choices)
-        )
-    ):
-        raise HarnessError("line_versions_owner")
+    served, refused = state.served(listed), state.sent_back.get(name)
+    model, before = name, ""
     if step in ("use", "pin"):
-        if refused and by != "owner":
-            raise HarnessError("line_versions_sent_back")
-        if listed is None and name != current:
+        if listed is None and name != served:
             raise HarnessError("line_versions_no_list")
-        if listed and name not in listed:
+        if listed is not None and name not in listed:
             raise HarnessError("line_versions_not_listed")
-        wanted = (name, by, True, step == "pin")
-        last = state.chosen
-        same = last and (last.model, last.by, last.held, last.pinned) == wanted
-        if same and not state.paused:
+        if state.chosen == (name, by, True, step == "pin"):
             return []
-        again = [one("allow", name, None)] if refused else []
-        return [*again, one(step, name, current)]
-    if step == "back":
-        here = name in state.known or (listed is not None and name in listed)
-        if not here or (refused in (by, "owner") and not state.paused):
+        before = served
+    elif step == "back":
+        here = name in state.seen or (listed is not None and name in listed)
+        if not here or refused in (by, "owner"):
             raise HarnessError("line_versions_never_here")
-        after = _fold(state, sealed(record.steps, one("back", "", name)))
-        model = after.current(listed)
+        without = replace(state, sent_back={**state.sent_back, name: by})
+        model, before = without.served(listed), name
         if model is None:
             missing = "no_list" if listed is None else "nothing_left"
             raise HarnessError(f"line_versions_{missing}")
-        return [one("back", model, name)]
-    if step == "release":
-        if held is None and not state.paused:
+    elif step == "release":
+        if not state.held:
             raise HarnessError("line_versions_not_held")
-        return [one("release", current or state.serving, held.model if held else None)]
-    if step == "allow":
-        trouble = state.trouble.model if state.trouble else None
-        if not refused and name != trouble and not state.paused:
-            raise HarnessError("line_versions_not_sent_back")
-        return [one("allow", name, None)]
-    raise HarnessError("line_versions_step")
+        model = served or state.in_use
+    elif step != "allow":
+        raise HarnessError("line_versions_step")
+    elif name not in {*state.sent_back, state.in_use, served}:
+        raise HarnessError("line_versions_not_sent_back")
+    return [row(key, step, model, before, by, reason)]
 
 
 def works(record: Record, snapshot: Catalog, step: str, target: str, by: str) -> bool:
     """Whether a command that is about to be shown would do something now."""
     try:
-        return bool(decided(record, snapshot, step, target, by=by, reason="shown"))
+        steps = decided(record, snapshot, step, target, by=by, reason="shown")
+        return record.plus(steps).last > record.last
     except HarnessError:
         return False
 
 
 def act(snapshot: Catalog, step: str, target: str, *, by: str, reason: str) -> Taken:
     """What a person decided, with the reason in their words. Nothing if it is so already."""
-    with writing() as writer:
-        steps = decided(
-            writer.record, snapshot.again(), step, target, by=by, reason=reason
-        )
-        writer.add(steps)
-    return writer.taken()
-
-
-def rebuild(snapshot: Catalog, *, by: str, reason: str) -> tuple[Taken, list[Step]]:
-    """Go on with what both files prove. Both are kept, and nobody is asked which is right.
-
-    A version that is sent back in either of them stays sent back, whoever did it. What
-    else a person had decided comes back to the caller, to be decided once more. What can
-    be read and proves nothing stops its line until a person has decided about it.
-    """
-    _said(by, reason)
-    with _locked(2):
-        broken = load(mine=True)
-        if any(f.problem == "closed" for f in broken.files):
-            raise HarnessError("line_versions_closed")
-        if not broken.health:
-            raise HarnessError("line_versions_sound")
-        kept = [
-            version_files.keep(f.path, _stamp())
-            for f in broken.files
-            if f.problem != "missing"
-        ]
-        steps, split = common(broken.files)
-        blank = [File(f.path) for f in broken.files]
-        writer = Writer(Record(steps, _lines(steps), blank))
-        if writer.record.began is None:
-            writer.add([_began()])
-        facts: dict[str, object] = {"proven": len(steps), "kept": kept}
-        writer.add([row(_RECORD, "rebuilt", "", None, by, reason, facts=facts)])
-        lost: list[Step] = []
-        for file in broken.files if split else ():
-            lost += _over(writer, file, len(steps), snapshot)
-        have = {words(s) for s in steps}
-        loose = [s for f in broken.files for s in f.loose if words(s) not in have]
-        for key in sorted({_key(s) for s in loose} - {_RECORD}):
-            read = " and ".join(dict.fromkeys(told(s) for s in loose if _key(s) == key))
-            asks = row(key, "ask", "", None, "rule", "unproven", facts={"read": read})
-            writer.add([asks])
-        _publish(writer)
-    return writer.taken(), lost
-
-
-def _over(writer: Writer, file: File, proven: int, snapshot: Catalog) -> list[Step]:
-    """Take over what is sent back at the end of a file, and give what else it decided."""
-    tail, lines = file.steps[proven:], _lines(file.steps)
-    last = {(_key(s), s["before"]): s for s in tail if s["step"] == "back"}
-    over = [s for (key, model), s in last.items() if model in lines[key].sent_back]
-    for step in over:
-        key, state = _key(step), writer.record.lines.get(_key(step)) or State()
-        if state.sent_back.get(step["before"]) in (step["by"], "owner"):
-            continue
-        again = step | {"model": "", "facts": {"taken_over": step["n"]}}
-        after = _fold(state, again).current(snapshot.listed(*key))
-        writer.add([again | {"model": after or ""}])
-    return [s for s in tail if s["by"] in PEOPLE and s not in over]
+    return write(
+        lambda now: decided(now, snapshot.again(), step, target, by=by, reason=reason)
+    )

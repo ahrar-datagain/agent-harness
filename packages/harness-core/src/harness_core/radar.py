@@ -1713,11 +1713,11 @@ def _model_reminders(config: paths.HarnessPaths) -> list[str]:
         # one, as a test asks for, must neither read nor write it.
         return []
     snapshot = catalog.Catalog()
-    record = snapshot.record
-    if snapshot.problem and not (record.steps or record.health):
-        # No T3 here, or settings it cannot use. `harness roster` explains that.
-        return []
     try:
+        record = snapshot.record
+        if snapshot.problem and not (record.lines or record.broken):
+            # No T3 here, or settings it cannot use. `harness roster` explains that.
+            return []
         look = version_trials.advance(snapshot, brief=True)
         return [*version_news.lines(look), *version_trials.waiting(look)]
     except HarnessError as exc:

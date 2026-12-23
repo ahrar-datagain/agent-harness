@@ -532,7 +532,6 @@ effort = "xhigh"
   "tests/test_version_decisions.py",
   "tests/test_versions_switched_off.py",
 ]
-"packages/harness-core/src/harness_core/version_files.py" = ["tests/test_line_versions.py"]
 "packages/harness-cli/src/harness_cli/roster_versions.py" = ["tests/test_version_upgrade.py", "tests/test_version_news.py"]
 
 [verify.commands."."]

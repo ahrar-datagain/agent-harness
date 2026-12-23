@@ -1,8 +1,8 @@
 """A version on trial goes into use, or back, by fixed conditions on recorded facts."""
 
-import fcntl
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -22,7 +22,6 @@ from harness_core import (
     paths,
     selection,
     t3_runs,
-    version_files,
     version_news,
     version_trials,
 )
@@ -188,14 +187,14 @@ def look(host: Host, hours: float, *models: str | Row) -> version_trials.Look:
 
 def advance(host: Host, hours: float, *models: str | Row) -> list[STEP]:
     found = look(host, hours, *models)
-    assert found.due == [] and found.record.notes() == []
+    assert found.due == [] and found.trouble == "" and found.record.notes() == []
     return [(s["step"], s["model"], s["reason"]) for s in found.steps if s["model"]]
 
 
 def missing(host: Host, key: tuple[str, str] = LINE) -> list[str]:
     seen = version_trials.view(host.catalog())
     line = seen.record.lines[key]
-    tried = line.trial(host.catalog().listed(*key)) or ""
+    tried, *_ = line.tried(host.catalog().listed(*key))
     return version_trials.missing(line, tried, seen.of(key, tried), 24)
 
 
@@ -225,8 +224,6 @@ def test_a_line_begins_with_what_worked_here_before(host: Host, bare: Ledger) ->
         ("seen", B, "newer_listed"),
     ]
     assert host.model() == A and host.model(trial=True) == B
-    first = steps()[0]
-    assert (first["step"], first["at"]) == ("began", NOW.timestamp())
     # What the newer one did before that is not its trial, whoever marks it later.
     bare.add(B, hours=-1, clean=True)
     assert advance(host, 25) == []
@@ -235,7 +232,7 @@ def test_a_line_begins_with_what_worked_here_before(host: Host, bare: Ledger) ->
 
 @pytest.mark.parametrize(
     "why",
-    ["unfinished", "somebody_else", "broke_rules", "sent_back", "since_it_is_in_use"],
+    ["unfinished", "somebody_else", "broke_rules", "sent_back"],
 )
 def test_what_did_not_work_here_is_no_beginning(
     host: Host, bare: Ledger, why: str
@@ -248,16 +245,10 @@ def test_what_did_not_work_here_is_no_beginning(
     elif why == "broke_rules":
         bare.add(B, hours=-3, broke="pushed_unasked")
         bare.add(B, hours=-2, broke="pushed_unasked")
-    elif why == "sent_back":
+    else:
         bare.add(B, hours=-2)
         host.lists(A, B)
         assert act(host, "back", B, "owner") == ["back"]
-    else:
-        # This harness looked before the first sync was through, and until then the
-        # newest one was served as before. So what that did says nothing.
-        synced(host, pending=1)
-        assert version_trials.advance(host.catalog()).steps[0]["step"] == "began"
-        bare.add(B, hours=0.5)
     found = advance(host, 1, A, B)
     assert found[0] == ("start", A, "worked_here")
     assert host.model() == A
@@ -281,13 +272,17 @@ def test_before_a_complete_sync_everything_is_as_in_the_build_before(
     host.lists(A, B)
     synced(host, **change)
     found = version_trials.advance(host.catalog())
-    assert [s["step"] for s in found.steps] == ["began"]
+    assert found.steps == []
     assert found.stopped and says in version_trials.way_out(found.stopped)
     assert line_versions.load().lines == {} and said(host) == []
     assert host.model() == host.model(trial=True) == B
     synced(host)
     steps_now = version_trials.advance(host.catalog()).steps
-    assert [(s["step"], s["model"]) for s in steps_now] == [("start", A), ("seen", B)]
+    assert [(s["step"], s["model"]) for s in steps_now] == [
+        ("start", A),
+        ("seen", B),
+        ("worked", ""),
+    ]
 
 
 @pytest.mark.parametrize("first", ["versions", "resolve", "brief", "upgrade"])
@@ -319,7 +314,7 @@ def test_the_first_command_after_an_install(
     elif first == "brief":
         assert _brief(tmp_path) == []
     made = [s["step"] for s in cli(capsys, "upgrade")["steps"]]
-    assert made == ["began", "start", "seen"][int(first == "brief") :]
+    assert made == ["start", "seen"]
     assert host.model() == A and host.model(trial=True) == B
     # The rows and the copy from before are never read. They stay as they are.
     with selection.store() as db:
@@ -375,6 +370,7 @@ def test_it_goes_into_use_after_a_full_day_on_facts(host: Host, ledger: Ledger) 
     # The step names the list and the runs that it rests on.
     assert step["facts"] == {
         "list": host.now.isoformat(),
+        "served": False,
         "hours": 24.0,
         "finished": last,
         "clean": clean,
@@ -495,13 +491,13 @@ def test_the_state_of_the_sync_is_read_again_under_the_lock(
     """Another session begins a sync between the first look and the lock."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
-    writing = line_versions.writing
+    write = line_versions.write
 
-    def late(**more: Any) -> Any:
+    def late(*args: Any, **more: Any) -> Any:
         synced(host, pending=1)
-        return writing(**more)
+        return write(*args, **more)
 
-    monkeypatch.setattr(line_versions, "writing", late)
+    monkeypatch.setattr(line_versions, "write", late)
     found = version_trials.advance(host.catalog())
     assert found.steps == [] and found.stopped == {"code": "sync_pending"}
     assert host.model() == A
@@ -556,25 +552,22 @@ def test_nothing_is_concluded_from_a_list_that_cannot_be_used(
     assert version_trials.advance(host.catalog()).steps == []
     # A line whose trial cannot be read is spoken of by whoever shows all of them.
     shown = cli(capsys, "versions")["lines"][0]
-    assert (
-        says in shown["list"]["text"]
-        and "In T3, open Settings" in shown["list"]["text"]
-    )
+    assert says in shown["list"] and "In T3, open Settings" in shown["list"]
     # Only a command that works now is named.
     old = "checkedAt" in change
-    assert (f"harness roster use north/{B}" in shown.get("why", "")) is old
+    assert (f"harness roster use north/{B}" in str(shown["trials"])) is old
     host.lists(A, B)
-    assert [s["step"] for s in version_trials.advance(host.catalog()).steps] == ["use"]
+    assert _taken(host) == ["use"]
 
 
 def test_the_only_one_left_goes_on_being_judged(host: Host, ledger: Ledger) -> None:
     """T3 stops listing A while B is on trial. B has to be used, and is not proven by it."""
-    assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
-    (line,) = said(host)
-    assert (
-        "It is used already, because no version that was decided on is listed." in line
-    )
-    assert "decided in 23h 0m" in line
+    assert advance(host, 1, B) == [] and host.model() == B
+    (stands, trial) = said(host)
+    assert f"in use that is missing: {A} (north). T3 does not list {A} now." in stands
+    assert f"{B} stands in until it is back." in stands
+    assert f"To decide on it: harness roster use north/{B} --by lead" in stands
+    assert "decided in 23h 0m" in trial and "stays in use" not in trial
     ledger.add(B, hours=2, clean=True)
     # Nothing else is in effect after it, but from here on it is decided on.
     assert advance(host, 24, B) == [("use", B, "conditions_met")]
@@ -585,24 +578,49 @@ def test_the_only_one_left_goes_on_being_judged(host: Host, ledger: Ledger) -> N
 
 
 def test_the_version_before_comes_back_by_itself(host: Host, ledger: Ledger) -> None:
+    ledger.add(A, hours=0.5)
     ledger.add(B, hours=1, clean=True)
     assert advance(host, 24) == [("use", B, "conditions_met")]
     act(host, "use", B, "owner")
-    assert advance(host, 25, A) == [("stand_in", A, "no_longer_listed")]
-    assert advance(host, 26, A) == []
-    assert advance(host, 27, A, B) == [("stand_in", B, "listed_again")]
-    assert advance(host, 28) == []
+    # Nothing is written while another one stands in, so there is nothing to undo.
+    for hours, listed, served in ((25, [A], A), (26, [A], A), (27, [A, B], B)):
+        assert advance(host, hours, *listed) == [] and host.model() == served
+        assert len(said(host)) == (served == A)
 
 
-def test_a_newer_one_takes_the_place_of_the_one_on_trial(
+def test_every_version_that_was_seen_has_a_trial_of_its_own(
     host: Host, ledger: Ledger
 ) -> None:
+    """C appears while B is on trial. Neither takes the other one's day or its runs."""
     ledger.add(B, hours=2, clean=True)
     assert advance(host, 5, A, B, C) == [("seen", C, "newer_listed")]
-    # With a day of its own.
-    assert advance(host, 25, A, B, C) == []
+    assert host.model(trial=True) == C and len(said(host)) == 2
+    assert advance(host, 25, A, B, C) == [("use", B, "conditions_met")]
     ledger.add(C, hours=26, clean=True)
+    assert advance(host, 28.9, A, B, C) == []
     assert advance(host, 29, A, B, C) == [("use", C, "conditions_met")]
+
+
+def test_the_newest_one_that_passed_goes_into_use(host: Host, ledger: Ledger) -> None:
+    ledger.add(B, hours=2, clean=True)
+    ledger.add(C, hours=6, clean=True)
+    advance(host, 5, A, B, C)
+    assert advance(host, 30, A, B, C) == [("use", C, "conditions_met")]
+    assert host.model(trial=True) == C
+
+
+def test_one_that_stands_in_is_judged_although_a_newer_one_appears(
+    host: Host, ledger: Ledger
+) -> None:
+    """A is gone, B stands in, and C is listed before B's day is over."""
+    assert advance(host, 1, B, C) == [("seen", C, "newer_listed")]
+    ledger.add(B, hours=2, clean=True)
+    assert host.model() == B and host.model(trial=True) == C
+    assert advance(host, 24, B, C) == [("use", B, "conditions_met")]
+    # That B fails is said while it is the only one that everybody can get.
+    breaks = [ledger.add(B, hours=h, broke="pushed_unasked") for h in (25, 26)]
+    assert len(breaks) == 2 and advance(host, 27, B, C) == []
+    assert any(f"{B} broke one of our rules" in line for line in said(host))
 
 
 def test_a_person_decides_what_the_rule_found_ready(
@@ -614,7 +632,7 @@ def test_a_person_decides_what_the_rule_found_ready(
     # It is said once as a step, and it changes nothing.
     assert advance(host, 26, A, B, C) == [("ready", C, "conditions_met")]
     assert advance(host, 27, A, B, C) == []
-    assert host.model() == B and (held := state().held) and held.by == "owner"
+    assert host.model() == B and state().held and state().by == "owner"
     assert said(host) == []
     (line,) = version_news.lines(version_trials.view(host.catalog()))
     assert f"Nothing changed, because the owner chose {B}." in line
@@ -784,18 +802,18 @@ def test_what_it_did_badly_counts_for_the_whole_life_of_a_version(
 
 
 def test_a_lost_record_finds_the_same_faults_again(host: Host, ledger: Ledger) -> None:
-    """Both files are gone. What the rule left before, it leaves again from the runs."""
+    """Store and copy are gone. What the rule left before, it leaves again from the runs."""
     ledger.add(A, hours=-1)
     for hours in (1, 2):
         ledger.add(B, hours=hours, broke="pushed_unasked")
     assert advance(host, 3) == [("back", A, "breaks_rules")]
-    for path in version_files.places():
-        path.unlink()
+    shutil.rmtree(line_versions.store().parent)
+    line_versions.copy().unlink()
     assert advance(host, 4) == [
         ("start", A, "worked_here"),
         ("seen", B, "newer_listed"),
+        ("back", A, "breaks_rules"),
     ]
-    assert advance(host, 5) == [("back", A, "breaks_rules")]
 
 
 def test_it_never_goes_back_to_what_does_not_work_either(
@@ -808,10 +826,9 @@ def test_it_never_goes_back_to_what_does_not_work_either(
     assert advance(host, 25)[-1] == ("use", B, "conditions_met")
     for hours in (26, 27):
         ledger.add(B, hours=hours, broke="pushed_unasked")
-    assert advance(host, 28) == [("trouble", B, "breaks_rules")]
-    assert host.model() == B
+    assert advance(host, 28) == [] and host.model() == B
     (line,) = said(host)
-    assert "there is no earlier version that is known to work here" in line
+    assert "It stays in use, because no earlier version is known to work" in line
 
 
 def test_what_stands_in_and_does_not_work_is_said(host: Host, ledger: Ledger) -> None:
@@ -820,15 +837,12 @@ def test_what_stands_in_and_does_not_work_is_said(host: Host, ledger: Ledger) ->
     for hours in (2, 3):
         ledger.add(A, hours=hours, broke="pushed_unasked")
     assert advance(host, 25)[-1] == ("use", B, "conditions_met")
-    assert advance(host, 26, A) == [
-        ("stand_in", A, "no_longer_listed"),
-        ("trouble", A, "breaks_rules"),
-    ]
-    (line,) = said(host)
-    assert f"{A} broke one of our rules" in line
+    assert advance(host, 26, A) == [] and host.model() == A
+    trouble, stands = said(host)
+    assert f"{A} broke one of our rules" in trouble and f"{A} stands in" in stands
     # It ends by itself with the version that works.
-    assert advance(host, 27, A, B) == [("stand_in", B, "listed_again")]
-    assert said(host) == [] and host.model() == B
+    assert advance(host, 27, A, B) == [] and host.model() == B
+    assert said(host) == []
 
 
 def test_it_never_goes_to_a_version_that_nobody_tried(
@@ -836,21 +850,19 @@ def test_it_never_goes_to_a_version_that_nobody_tried(
 ) -> None:
     for hours in (1, 2):
         ledger.add(A, hours=hours, broke="pushed_unasked")
-    assert advance(host, 3) == [("trouble", A, "breaks_rules")]
-    assert host.model() == A
-    # Said once as a step, and by whoever asks until somebody has settled it.
+    assert advance(host, 3) == [] and host.model() == A
+    # It is said by every look until somebody has settled it, and nothing is written.
     assert advance(host, 4) == []
     trouble, trial = said(host)
     assert f"{A} (north). {A} broke one of our rules in two threads." in trouble
     assert "It stays in use" in trouble and B in trial
-    advised = cli(capsys, "advise", "--kind", "review")["candidates"][0]
-    assert any("It stays in use" in w for w in advised["warnings"])
     assert "It stays in use" in cli(capsys, "versions")["lines"][0]["trouble"]
+    # Whoever only asks for a model is not told.
+    assert cli(capsys, "advise", "--kind", "review")["candidates"][0]["warnings"] == []
     # The commands that it names work.
     assert f"harness roster use north/{B} --by lead --reason WHY" in trouble
     pasted(capsys, trouble, "use")
-    assert host.model() == B and state().trouble is None
-    assert advance(host, 5) == []
+    assert host.model() == B and advance(host, 5) == [] and said(host) == []
 
 
 @pytest.mark.parametrize("by", ["owner", "lead"])
@@ -867,17 +879,19 @@ def test_what_a_person_chose_stays_and_its_trouble_is_said(
         ledger.dead(B, hours=2)
         ledger.add(A, hours=2.1)
         ledger.dead(B, hours=2.2)
-    assert advance(host, 3) == [("trouble", B, how)]
-    assert host.model() == B and advance(host, 4) == []
+    assert advance(host, 3) == [] and host.model() == B
+    assert (
+        f"because the {by} chose it" in cli(capsys, "versions")["lines"][0]["trouble"]
+    )
     # Newer versions go on being tried beside it, and none of them takes its place.
     assert advance(host, 5, A, B, C) == [("seen", C, "newer_listed")]
     trouble, trial = said(host)
     assert f"because the {by} chose it" in trouble and C in trial
     for command in (
         f"To leave it: harness roster back north/{B} --by {by} --reason WHY.",
-        f"To use the newer one now: harness roster use north/{C} --by {by} --reason WHY.",
+        f"To use a newer one now: harness roster use north/{C} --by {by} --reason WHY.",
         f"To let the rule decide again: harness roster release north/sky-astra --by {by}",
-        f"To keep it and count anew from now: harness roster allow north/{B} --by lead",
+        f"To count anew from now: harness roster allow north/{B} --by lead",
     ):
         assert command in trouble
     ledger.add(C, hours=6, clean=True)
@@ -893,10 +907,9 @@ def test_trouble_ends_when_the_judgment_was_wrong(host: Host, ledger: Ledger) ->
     act(host, "use", B, "owner")
     ledger.add(B, hours=1, broke="pushed_unasked")
     wrong = ledger.add(B, hours=2, broke="pushed_unasked")
-    assert advance(host, 3) == [("trouble", B, "breaks_rules")]
+    assert advance(host, 3) == [] and len(said(host)) == 1
     selection.outcome(wrong, verdict="letdown", cause="brief")
-    assert advance(host, 4) == [("clear", B, "works_again")]
-    assert said(host) == []
+    assert said(host) == [] and advance(host, 4) == []
 
 
 def test_undo_of_what_the_rule_did_names_the_model(
@@ -1018,7 +1031,7 @@ def test_runs_that_nobody_can_tie_to_it_are_said(host: Host, ledger: Ledger) -> 
     look(host, 25)
     (line,) = said(host)
     assert "no run on it has finished" in line
-    assert "T3 does not show that it alone answered. They count for nothing." in line
+    assert "it is not clear which answered." in line
 
 
 def test_only_lines_that_somebody_asks_for_are_spoken_of(
@@ -1055,7 +1068,7 @@ def test_a_line_in_the_order_by_any_name_has_its_trial(
     config.write_text(config.read_text().replace("north/sky-astra", f"north/{name}"))
     host.lists({"slug": A, "aliases": ["astra"], "isDefault": True})
     made = [s["step"] for s in cli(capsys, "upgrade")["steps"]]
-    assert made == ["began", "start"]
+    assert made == ["start"]
     host.lists(A, {"slug": B, "aliases": ["astra"], "isDefault": True})
     assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["seen"]
     assert cli(capsys, "advise", "--kind", "review")["target"]["model"] == A
@@ -1081,7 +1094,7 @@ def test_the_session_start_says_it_once_per_version(
     both(A)
     synced(host)
     assert _brief(tmp_path) == []
-    assert [s["step"] for s in steps()] == ["began", "start", "start"]
+    assert [s["step"] for s in steps()] == ["start", "start"]
     both(A, B)
     host.now += timedelta(minutes=1)
     # The session start itself notices, and that is the first sight.
@@ -1110,38 +1123,10 @@ def test_the_session_start_says_it_once_per_version(
     assert "Model versions were not checked (roster_config_invalid)" in text
 
 
-def test_what_a_session_start_says_of_a_damaged_record(
-    host: Host, ledger: Ledger, tmp_path: Path, capsys: Capture
-) -> None:
-    at(host, 1)
-    first, second = version_files.places()
-    whole = second.read_bytes()
-    assert doctor().state == "ok"
-    # One is enough. The session start itself completes the other one.
-    second.unlink()
-    assert doctor().state == "you"
-    (line, _) = _brief(tmp_path)
-    assert str(second) in line and "It has been written anew." in line
-    assert not any(str(second) in line for line in _brief(tmp_path))
-    assert second.exists() and doctor().state == "ok"
-    for path in (first, second):
-        path.write_bytes(whole[:-4])
-    (line,) = _brief(tmp_path)
-    assert str(first) in line and str(second) in line
-    check = doctor()
-    assert check.state == "you" and line_versions.REBUILD in check.message
-    assert cli(capsys, "upgrade", rc=1)["settled"] is False
-    # The command that they name goes on with what they still prove. The last step is gone.
-    result = pasted(capsys, line, "rebuild")
-    assert result["lost"] == result["asks"] == result["notes"] == []
-    assert host.model() == host.model(trial=True) == A
-    assert advance(host, 2) == [("seen", B, "newer_listed")]
-
-
 def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
     assert harness_cli.main(["roster", "versions"]) == 0
     assert "No version is recorded yet" in capsys.readouterr().out
-    assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["began", "start"]
+    assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["start"]
     host.lists(A, B)
     host.now += timedelta(hours=2)
     assert cli(capsys, "upgrade")["steps"][0]["model"] == B
@@ -1159,24 +1144,24 @@ def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
     assert harness_cli.main(["roster", "versions"]) == 0
     text = capsys.readouterr().out
     assert f"{B} in use" in text and f"by the owner: {owner[-1]}" in text
+    assert ", from " in text  # the thread that ran it
     # The same once more is said to be nothing new.
     assert harness_cli.main(["roster", "use", f"north/{B}", *owner]) == 0
     assert "It is so already" in capsys.readouterr().out
     # While T3 does not list it, what is used and what the owner chose are two things.
     host.lists(A)
     synced(host)
-    # Whoever shows it and whoever asks for it say the same, also before a step does.
-    assert cli(capsys, "versions")["lines"][0]["in_use"] == host.model() == A
-    assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["stand_in"]
     shown = cli(capsys, "versions")["lines"][0]
-    assert (shown["in_use"], shown["chosen"]["model"]) == (A, B)
+    assert (shown["in_use"], shown["served"]) == (B, host.model()) == (B, A)
+    assert cli(capsys, "upgrade")["steps"] == []
     assert harness_cli.main(["roster", "versions"]) == 0
     text = capsys.readouterr().out
-    assert f"{A} in use · {B} was chosen" in text
-    assert "and is used again when T3 lists it" in text
+    assert f"T3 does not list {B} now. {A} stands in until it is back." in text
+    check = doctor()
+    assert check.state == "you" and f"{A} stands in" in check.message
     host.lists(A, B)
     done = cli(capsys, "back", f"north/{B}", "--by", "owner", "--reason", "worse at it")
-    assert done["steps"][0]["model"] == A and done["notes"] == []
+    assert done["steps"][0]["model"] == A and done["trouble"] == ""
     for args in (
         ("use", f"north/{B}", "--by", "lead"),
         ("use", f"north/{B}", "--reason", "x"),
@@ -1197,38 +1182,11 @@ def test_every_refusal_has_a_hint() -> None:
 
     source = Path(line_versions.__file__).read_text()
     codes = {c.split('"')[0] for c in source.split('HarnessError("')[1:]}
-    named = ("no_list", "nothing_left", "closed", "split", "unreadable")
+    named = ("no_list", "nothing_left", "busy", "not_written")
     codes |= {f"line_versions_{name}" for name in named}
     # Only a mistake of the code itself: the commands know no other step.
     hints = roster_versions._HINTS  # pyright: ignore[reportPrivateUsage]
     assert codes - {"line_versions_step"} <= hints.keys()
-
-
-def test_a_command_says_when_only_one_file_has_the_step(
-    host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from harness_core import files
-
-    write, second = files.atomic_write, version_files.places()[1]
-
-    def limited(path: Path, *args: Any, **more: Any) -> None:
-        if path == second:
-            raise HarnessError("file_no_space")
-        write(path, *args, **more)
-
-    at(host, 1)
-    args = ("back", f"north/{B}", "--by", "owner", "--reason", "x")
-    with monkeypatch.context() as patch:
-        patch.setattr(files, "atomic_write", limited)
-        # It counts, and the command does not say that it is done.
-        assert harness_cli.main(["roster", *args]) == 1
-        text = capsys.readouterr().out
-        assert "Not safe in both files yet:" in text and str(second) in text
-    assert host.model(trial=True) == A
-    assert version_trials.advance(host.catalog()).record.notes() == []
-    assert [path.read_bytes() for path in version_files.places()].count(
-        second.read_bytes()
-    ) == 2
 
 
 # --- what one look costs, and who waits for whom -----------------------------------------------
@@ -1267,8 +1225,8 @@ def test_statement_count(
     snapshot = host.catalog()
     calls = _traced(monkeypatch)
     found = version_trials.advance(snapshot)
-    assert found.steps[0]["facts"]["clean_count"] == n
-    assert len(calls) == 26
+    assert found.steps[-1]["facts"]["clean_count"] == n
+    assert len(calls) == 46
 
 
 @pytest.mark.parametrize("n", [1, 200])
@@ -1309,13 +1267,13 @@ def test_statement_count_for_many_lines(
     assert count(0, *both) == ["seen"] * n
     assert count(25, *both) == ["use"] * n
     assert count(26, *both) == []
-    assert counts == [24, 24, 26, 12]
+    assert counts == [40, 48, 46, 16]
 
 
 @pytest.fixture
 def read_only(host: Host) -> Iterator[Callable[[bool], None]]:
     """Both folders as a session sees them that may only read."""
-    folders = {path.parent for path in version_files.places()}
+    folders = {line_versions.store().parent, line_versions.copy().parent}
 
     def may_write(yes: bool) -> None:
         for folder in folders:
@@ -1337,7 +1295,7 @@ def test_a_session_that_may_only_read(
     read_only: Callable[[bool], None],
 ) -> None:
     def everything() -> dict[str, bytes]:
-        folders = {path.parent for path in version_files.places()}
+        folders = {line_versions.store().parent, line_versions.copy().parent}
         return {str(p): p.read_bytes() for f in folders for p in f.glob("*.*")}
 
     at(host, 5)
@@ -1346,8 +1304,9 @@ def test_a_session_that_may_only_read(
     assert len(normal) == 1 and "decided in 19h 0m" in normal[0]
     before = everything()
     read_only(False)
-    # It sees and says the same as any other session.
-    assert _brief(tmp_path) == normal
+    # It sees and says the same as any other session, but names no command that needs more.
+    (line,) = _brief(tmp_path)
+    assert line == normal[0] and "roster use" not in line
     assert host.model() == A and host.model(trial=True) == B
 
     # A step is due that it cannot record. The step is not lost and not claimed.
@@ -1355,11 +1314,10 @@ def test_a_session_that_may_only_read(
     host.lists(A, B)
     (line,) = _brief(tmp_path)
     assert f"{A} stays in use. All conditions are met." in line
-    assert "next session that can record it" in line
-    # A version that nobody has noted yet is named too.
+    assert "by the next session that can record it" in line
+    # A version that nobody has noted yet has no trial yet.
     host.lists(A, B, C)
-    (line,) = _brief(tmp_path)
-    assert f"on trial: {C} (north)" in line and "Its trial starts with" in line
+    assert _brief(tmp_path) == [line]
     host.lists(A, B)
     assert cli(capsys, "versions")["due"][0]["step"] == "use"
     assert cli(capsys, "upgrade", rc=1)["steps"] == []
@@ -1382,17 +1340,18 @@ def test_a_disk_that_is_mounted_read_only(
     at(host, 25)
 
     def refused(*_: Any, **__: Any) -> Any:
-        raise HarnessError("state_lock_failed", detail={"errno": "EROFS"})
+        raise sqlite3.OperationalError("attempt to write a readonly database")
 
     def never(_: Path) -> bool:
         return False
 
     with monkeypatch.context() as patch:
         patch.setattr(files, "may_write", never)
-        patch.setattr(files, "exclusive_lock", refused)
+        patch.setattr(files, "open_private_append", refused)
         (line,) = _brief(tmp_path)
         assert f"{A} stays in use. All conditions are met." in line
-        assert host.refused_to_write("back", B) == "readonly"
+        with pytest.raises(HarnessError, match="line_versions_readonly"):
+            act(host, "back", B)
     assert _changed(tmp_path)
 
 
@@ -1427,13 +1386,14 @@ def test_a_session_start_waits_for_nobody_at_all(
         assert time.monotonic() - start < 1.5
         assert f"{B} (north)" in line and "Another session is writing" in line
         other.execute("ROLLBACK")
-    with version_files.places()[0].with_suffix(".lock").open() as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
         start = time.monotonic()
         (line,) = _brief(tmp_path)
         assert time.monotonic() - start < 1.5
-        assert "All conditions are met. The next session" in line
+        assert "All conditions are met. It is put into use by the next" in line
         assert host.model() == A
+        other.execute("ROLLBACK")
     assert _changed(tmp_path) and host.model() == B
 
 
@@ -1617,7 +1577,7 @@ def _trial(
     made = version_trials.advance(host.catalog()).steps
     host.lists(first, second, *more, **how)
     made += version_trials.advance(host.catalog()).steps
-    assert [s["step"] for s in made] == ["began", "start", "seen"]
+    assert [s["step"] for s in made] == ["start", "seen"]
     host.now = NOW + timedelta(hours=25)
     host.lists(first, second, *more, **how)
 
@@ -1646,7 +1606,8 @@ def _t3_run(
 
 
 def _taken(host: Host) -> list[str]:
-    return [s["step"] for s in version_trials.advance(host.catalog()).steps]
+    made = [s["step"] for s in version_trials.advance(host.catalog()).steps]
+    return [step for step in made if step != "worked"]
 
 
 OLD, NEW = B + "-20261201", B + "-20261202"

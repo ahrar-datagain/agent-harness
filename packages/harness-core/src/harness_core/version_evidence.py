@@ -55,12 +55,13 @@ class Evidence:
     more: bool = False  # there are more of those
     # Runs that asked for it, of which nobody can tell who answered.
     unclear: bool = False
-    worked: bool = False  # it finished a run at any time, also before its trial
+    # A run that it finished at any time, also before its trial.
+    worked: str | None = None
 
     @property
     def sound(self) -> bool:
         """The rule may go back to it: it is known to work, and nothing speaks against it."""
-        return self.worked and not self.bad
+        return bool(self.worked and not self.bad)
 
     @property
     def bad(self) -> str | None:
@@ -123,8 +124,8 @@ _DID = f"""{_GIVEN} SELECT t.instance,t.model,
     EXISTS(SELECT 1 FROM runs r INDEXED BY versions
       WHERE {_ASKED} AND coalesce(r.version,'')='' AND r.status='completed'
         AND {_counts("t.since")}),
-    EXISTS(SELECT 1 FROM runs r INDEXED BY versions
-      WHERE {_OF} AND r.status='completed' AND {_counts("t.allowed")})
+    (SELECT r.run_id FROM runs r INDEXED BY versions
+      WHERE {_OF} AND r.status='completed' AND {_counts("t.allowed")} LIMIT 1)
   FROM t"""
 _BROKE = f"""{_GIVEN} SELECT t.instance,t.model,r.run_id,r.thread_id,r.broke
   FROM t CROSS JOIN runs r INDEXED BY broken
@@ -172,11 +173,11 @@ def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence
         return found
     given = json.dumps(list(wanted.values()))
     answered: dict[Of, float] = {}
-    for i, m, finished, last, clean, returned, *seen in db.execute(_DID, (given,)):
-        unclear, worked = map(bool, seen)
+    for i, m, *did, unclear, worked in db.execute(_DID, (given,)):
+        finished, last, clean, returned = did
         answered[i, m] = last or 0
         found[i, m] = Evidence(
-            finished, clean, returned, unclear=unclear, worked=worked
+            finished, clean, returned, unclear=bool(unclear), worked=worked
         )
     broke: dict[Of, dict[str, dict[str, str]]] = {}
     for i, m, run, thread, rule in db.execute(_BROKE, (given,)):
@@ -217,6 +218,13 @@ def _pairs(runs: list[Failure]) -> list[tuple[Failure, Failure]]:
         (first, max(others, key=lambda f: f.begun)),
         (min(others, key=lambda f: f.ended), last),
     ]
+
+
+def kept(db: sqlite3.Connection, runs: Iterable[str]) -> set[str]:
+    """Those of these runs that are still in the ledger, whether they count or not."""
+    given = (json.dumps(list(runs)),)
+    asked = "SELECT run_id FROM runs WHERE run_id IN (SELECT value FROM json_each(?))"
+    return {run for (run,) in db.execute(asked, given)}
 
 
 def unmarked(

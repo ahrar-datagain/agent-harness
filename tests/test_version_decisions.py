@@ -6,14 +6,13 @@ import pytest
 
 from harness_core import selection, version_trials
 
-from .test_line_versions import A, B, C, Host, cli, decided, state, steps
+from .test_line_versions import A, B, C, Host, cli, in_use, state, steps
 from .test_line_versions import host as host
 from .test_version_upgrade import (
     Ledger,
     act,
     advance,
     at,
-    look,
     said,
     synced,
 )
@@ -63,11 +62,12 @@ def test_a_beginning_is_a_way_back_once_it_is_known_to_work(
     ledger.add(B, hours=1, clean=True)
     assert advance(host, 24)[-1] == ("use", B, "conditions_met")
     breaks(ledger, B, 25, 26)
-    made = advance(host, 27)
     if back:
-        assert made == [("back", A, "breaks_rules")] and host.model() == A
+        assert advance(host, 27) == [("back", A, "breaks_rules")]
+        assert host.model() == A and in_use() == (A, "rule", False)
         return
-    assert made == [("trouble", B, "breaks_rules")] and host.model() == B
+    assert advance(host, 27) == [] and host.model() == B
+    assert any("no earlier version is known to work here" in x for x in said(host))
     # As soon as the other one has worked, the rule goes on by itself.
     if not any("broke" in run for run in runs):
         ledger.add(A, hours=28)
@@ -82,17 +82,16 @@ def test_the_first_look_decides_what_a_new_machine_begins_with(
     assert advance(host, 1, A, B) == [("seen", B, "newer_listed")]
     assert advance(host, 2, A, B, C) == [("seen", C, "newer_listed")]
     assert advance(host, 30, A, B, C) == []
-    assert host.model() == A and decided() == [A]
+    assert host.model() == A and in_use()[0] == A
 
 
-def test_what_only_stood_in_is_no_way_back(host: Host, ledger: Ledger) -> None:
-    """B was used for an hour, because T3 did not list A. Nobody decided on it."""
-    assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
-    assert advance(host, 2, A, B) == [("stand_in", A, "listed_again")]
-    ledger.add(B, hours=2.5)
+def test_the_way_back_is_never_a_newer_one(host: Host, ledger: Ledger) -> None:
+    """B stood in for an hour and has worked. A fails. B has not passed its trial."""
+    assert advance(host, 1, B) == [] and host.model() == B
+    ledger.add(B, hours=1.5)
+    assert advance(host, 2, A, B) == [] and host.model() == A
     breaks(ledger, A, 3, 4)
-    assert advance(host, 5) == [("trouble", A, "breaks_rules")]
-    assert host.model() == A and decided() == [A]
+    assert advance(host, 5) == [] and host.model() == A
 
 
 def test_the_way_back_passes_over_what_nobody_tried(host: Host, ledger: Ledger) -> None:
@@ -102,15 +101,52 @@ def test_the_way_back_passes_over_what_nobody_tried(host: Host, ledger: Ledger) 
     act(host, "use", B)
     act(host, "release", "sky-astra")
     advance(host, 2, A, B, C)
+    assert set(state().worked) == {A}
     ledger.add(C, hours=3, clean=True)
     assert advance(host, 26, A, B, C) == [("use", C, "conditions_met")]
-    assert decided() == [A, B, C]
     breaks(ledger, C, 27, 28)
-    assert advance(host, 29, A, B, C) == [
-        ("back", A, "breaks_rules"),
-    ]
-    # It does not come back by that when A is not listed either.
-    assert host.model() == A and decided() == [A]
+    # What is written is what everybody then gets, also with T3's next list.
+    assert advance(host, 29, A, B, C) == [("back", A, "breaks_rules")]
+    assert host.model() == A and in_use() == (A, "rule", False)
+    assert advance(host, 30, A, B, C) == [] and host.model() == A
+
+
+def test_the_way_back_beside_a_choice_that_t3_does_not_list(
+    host: Host, ledger: Ledger
+) -> None:
+    """The owner chose C, and T3 has dropped it. B stands in, and it fails."""
+    ledger.add(A, hours=0.5)
+    ledger.add(B, hours=0.6)
+    at(host, 1, A, B, C)
+    act(host, "use", C, "owner")
+    assert advance(host, 2, A, B, C) == []
+    breaks(ledger, B, 3, 4)
+    assert advance(host, 5, A, B) == [("back", A, "breaks_rules")]
+    assert host.model() == A and in_use() == (C, "owner", True)
+    assert steps()[-1]["facts"]["served"] is True
+    # Nothing else moves, and the choice is back with the list.
+    assert advance(host, 6, A, B) == [] and host.model() == A
+    assert advance(host, 7, A, B, C) == [] and host.model() == C
+
+
+def test_it_goes_back_only_to_what_everybody_then_gets(
+    host: Host, ledger: Ledger
+) -> None:
+    """D is chosen and not listed. C stands in and fails, and so has B before."""
+    d = "sky-1.4-astra"
+    for hour, model in ((0.4, A), (0.5, B), (0.6, C)):
+        ledger.add(model, hours=hour)
+    at(host, 1, A, B, C, d)
+    act(host, "use", d, "owner")
+    assert advance(host, 2, A, B, C, d) == []
+    breaks(ledger, B, 3, 4)
+    breaks(ledger, C, 5, 6)
+    # A is known to work. But B would be served, so nothing is claimed about A.
+    assert advance(host, 7, A, B, C) == [] and host.model() == C
+    assert any(f"{C} broke one of our rules" in line for line in said(host))
+    # Without B in the list there is nothing between them.
+    assert advance(host, 8, A, C) == [("back", A, "breaks_rules")]
+    assert host.model() == A
 
 
 def test_the_way_back_to_what_a_person_once_chose(host: Host, ledger: Ledger) -> None:
@@ -136,59 +172,48 @@ def test_the_way_back_to_what_a_person_once_chose(host: Host, ledger: Ledger) ->
 def test_the_rule_leaves_nothing_that_a_person_chose(
     host: Host, ledger: Ledger
 ) -> None:
-    """Not the last choice only. B is in effect again while T3 does not list C."""
     ledger.add(A, hours=0.5)
     at(host, 1, A, B, C)
     act(host, "use", B, "owner")
     act(host, "use", C, "owner")
     breaks(ledger, B, 2, 3)
-    assert advance(host, 4, A, B) == [
-        ("stand_in", B, "no_longer_listed"),
-        ("trouble", B, "breaks_rules"),
-    ]
-    assert advance(host, 5, A, B) == [] and host.model() == B
+    # A never became a way back: what stands in is newer, and it is the owner's too.
+    assert advance(host, 4, B) == [] and host.model() == B
     # Every session start says so until somebody has settled it.
     for hour in (6, 30):
-        at(host, hour, A, B)
+        at(host, hour, B)
         assert any(f"{B} broke one of our rules" in line for line in said(host))
-        assert any("because the owner chose it" in line for line in said(host))
-    host.lists(A, B, C)
-    act(host, "back", C, "owner")
-    assert host.model() == B and (held := state().held) and held.model == B
-    assert state().sent_back == {C: "owner"}
+    host.lists(B, C)
+    act(host, "use", B, "owner")
+    assert advance(host, 31, A, B, C) == [] and in_use() == (B, "owner", True)
+    assert any("because the owner chose it" in line for line in said(host))
+    # With A listed there is a way back, and only the owner can take it.
+    assert host.refused("back", B) == "owner"
+    act(host, "back", B, "owner")
+    assert host.model() == A and state().sent_back == {B: "owner"}
 
 
-def test_what_a_person_chose_is_not_on_trial_either(host: Host, ledger: Ledger) -> None:
-    """B was the owner's choice, and then an older one is. B stays the owner's."""
+def test_an_older_choice_gives_no_right_any_more(host: Host, ledger: Ledger) -> None:
+    """B was the owner's choice, and then A is. From then on B is one like any other."""
     ledger.add(A, hours=0.5)
     act(host, "use", B, "owner")
     act(host, "use", A, "owner")
+    assert host.model(trial=True) == B
     breaks(ledger, B, 1, 2)
-    assert advance(host, 3) == [] and state().sent_back == {}
-    assert host.model() == A and host.model(trial=True) == A
-    act(host, "back", A, "owner")
-    assert host.model() == B
-
-
-@pytest.mark.parametrize("step", ["back", "use"])
-def test_a_step_of_the_rule_against_a_person_has_no_effect(
-    host: Host, ledger: Ledger, step: str
-) -> None:
-    """Wherever such a step comes from, whoever reads it goes by the same rule."""
-    act(host, "use", B, "owner")
-    host.rule(step, A, B)
-    assert steps()[-1]["step"] == step
-    assert host.model() == B and state().sent_back == {} and decided() == [A, B]
+    assert advance(host, 3) == [("back", A, "breaks_rules")]
+    assert in_use() == (A, "owner", True) and state().sent_back == {B: "rule"}
+    assert steps()[-1]["facts"]["served"] is False
 
 
 def test_allow_opens_a_new_trial_and_brings_nothing_back(
     host: Host, ledger: Ledger
 ) -> None:
-    act(host, "use", A, "owner")
+    ledger.add(A, hours=0.5)
+    advance(host, 1)
     act(host, "use", B, "owner")
     act(host, "back", B, "owner")
     act(host, "allow", B, "owner")
-    assert host.model() == A and decided() == [A, A]
+    assert host.model() == A and in_use() == (A, "owner", False)
     assert host.model(trial=True) == B
 
 
@@ -209,56 +234,90 @@ def test_the_owner_can_leave_what_the_rule_had_left(host: Host, ledger: Ledger) 
 def test_what_stands_in_is_not_changed_with_each_new_version(
     host: Host, ledger: Ledger
 ) -> None:
-    assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
+    assert advance(host, 1, B) == []
     assert advance(host, 2, B, C) == [("seen", C, "newer_listed")]
     assert host.model() == B and host.model(trial=True) == C
     # The newer one passes. That is the first decision after A.
     ledger.add(C, hours=3, clean=True)
     assert advance(host, 27, B, C) == [("use", C, "conditions_met")]
-    assert decided() == [A, C]
+    assert in_use() == (C, "rule", False)
 
 
-def test_what_stands_in_and_fails_is_trouble_and_not_sent_back(
+def test_what_stands_in_and_fails_is_said_and_not_sent_back(
     host: Host, ledger: Ledger
 ) -> None:
     ledger.add(A, hours=0.5)
-    assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
     breaks(ledger, B, 2, 3)
-    assert advance(host, 4, B) == [("trouble", B, "breaks_rules")]
-    assert host.model() == B and state().sent_back == {}
+    assert advance(host, 4, B) == [] and host.model() == B
+    assert state().sent_back == {}
+    assert any(f"{B} broke one of our rules" in line for line in said(host))
     # There is something else again. Then B is only on trial, and it has failed.
-    assert advance(host, 5, A, B) == [
-        ("stand_in", A, "listed_again"),
-        ("back", A, "breaks_rules"),
-    ]
-    assert host.model() == A and state().trouble is None
+    assert advance(host, 5, A, B) == [("back", A, "breaks_rules")]
+    assert host.model() == A and said(host) == []
+
+
+def test_what_stands_in_and_fails_is_nowhere_said_to_be_ready(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    """It has a clean hand-in and its day. And it broke the same rule twice."""
+    act(host, "use", A, "owner")
+    ledger.add(B, hours=1, clean=True)
+    breaks(ledger, B, 2, 3)
+    assert advance(host, 25, B) == [] and host.model() == B
+    (trial,) = cli(capsys, "versions")["lines"][0]["trials"]
+    assert trial["ready"] is False
+    assert (
+        trial["why"] == "It broke one of our rules in two threads, so it is not taken."
+    )
+    trouble, stands = said(host)
+    assert f"{B} broke one of our rules" in trouble and "stands in" in stands
+    assert "ready" not in trouble + stands
 
 
 def test_what_stands_in_for_a_choice_of_a_person_is_never_a_decision(
     host: Host, ledger: Ledger
 ) -> None:
     act(host, "use", A, "owner")
-    assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
     ledger.add(B, hours=2, clean=True)
     assert advance(host, 26, B) == [("ready", B, "conditions_met")]
-    assert advance(host, 27, B) == [] and decided() == [A, A]
-    assert advance(host, 28, A, B) == [("stand_in", A, "listed_again")]
+    assert advance(host, 27, B) == [] and in_use() == (A, "owner", True)
+    assert advance(host, 28, A, B) == [] and host.model() == A
 
 
-def test_everything_that_was_decided_on_was_sent_back(
+def test_a_person_leaves_the_only_one_that_was_in_use(
     host: Host, ledger: Ledger
 ) -> None:
-    """The owner leaves the only one. What is used then has to pass a trial first."""
+    """Nothing older is there. The step writes what everybody gets from then on."""
     act(host, "back", A, "owner")
-    assert host.model() == B and decided() == []
-    result = host.catalog().resolve("north", "sky-astra")
-    assert result["matched_via"] == "stand_in"
-    says = f"Every version that was decided on was sent back. {B} is used instead."
-    assert says in result["warnings"]
-    assert advance(host, 2) == []
-    ledger.add(B, hours=3, clean=True)
-    assert advance(host, 25) == [("use", B, "conditions_met")]
-    assert decided() == [B]
+    assert host.model() == B and in_use() == (B, "owner", False)
+    assert host.catalog().resolve("north", "sky-astra")["matched_via"] == "in_use"
+    assert advance(host, 2) == [] and said(host) == []
+
+
+def test_a_run_that_counts_no_longer_takes_the_fact_back(
+    host: Host, ledger: Ledger
+) -> None:
+    run = ledger.add(A, hours=0.5)
+    advance(host, 1)
+    assert state().worked == {A: run}
+    before = len(steps())
+    # Another one takes its place without a word, and only the last one takes it back.
+    other = ledger.add(A, hours=1.5)
+    ledger.refuse(run)
+    advance(host, 2)
+    assert A in state().worked and len(steps()) == before
+    ledger.refuse(other)
+    with selection.store(write=True) as db:
+        db.execute("DELETE FROM runs WHERE run_id=?", (other,))
+    advance(host, 3)
+    assert state().worked == {}
+    # One that is only too old to be kept takes nothing back.
+    ledger.add(A, hours=3.5)
+    advance(host, 4)
+    with selection.store(write=True) as db:
+        db.execute("DELETE FROM runs")
+    advance(host, 5)
+    assert set(state().worked) == {A}
 
 
 # --- whether one is ready is asked of the runs each time ---------------------------------------
@@ -277,12 +336,12 @@ def test_ready_ends_with_the_mark_and_is_said_anew(
     host: Host, held: Ledger, capsys: Capture
 ) -> None:
     def shown() -> object:
-        return cli(capsys, "versions")["lines"][0]["ready"]
+        return cli(capsys, "versions")["lines"][0]["trials"][0]["ready"]
 
     assert shown() is True
     selection.handback("r1", clean=False)
     # Nobody has to take a step first.
-    assert shown() is False and state().waits == B
+    assert shown() is False and state().ready == B
     assert advance(host, 25) == [("unready", B, "conditions_lost")]
     assert advance(host, 26) == [] and shown() is False
     selection.handback("r1", clean=True)
@@ -291,7 +350,7 @@ def test_ready_ends_with_the_mark_and_is_said_anew(
     # While nobody can ask the runs nobody knows, and nothing is concluded from that.
     synced(host, pending=1)
     assert shown() is None
-    assert version_trials.advance(host.catalog()).steps == [] and state().waits == B
+    assert version_trials.advance(host.catalog()).steps == [] and state().ready == B
 
 
 def test_the_counts_come_from_the_same_reading_as_the_rest(
@@ -307,16 +366,7 @@ def test_the_counts_come_from_the_same_reading_as_the_rest(
         return found
 
     monkeypatch.setattr(selection, "stopped", corrected)
-    line = cli(capsys, "versions")["lines"][0]
-    assert (line["ready"], line["facts"]["clean_count"]) == (True, 1)
-    line = cli(capsys, "versions")["lines"][0]
-    assert (line["ready"], line["facts"]["returned_count"]) == (False, 1)
-
-
-def test_a_look_says_what_it_wrote_and_not_what_was_wrong_before(
-    host: Host, ledger: Ledger
-) -> None:
-    """The first look of a machine creates both files. Nothing was missing."""
-    found = look(host, 1, A, B, C)
-    assert [s["step"] for s in found.steps] == ["seen"]
-    assert found.mended == found.record.notes() == []
+    trial = cli(capsys, "versions")["lines"][0]["trials"][0]
+    assert (trial["ready"], trial["facts"]["clean_count"]) == (True, 1)
+    trial = cli(capsys, "versions")["lines"][0]["trials"][0]
+    assert (trial["ready"], trial["facts"]["returned_count"]) == (False, 1)

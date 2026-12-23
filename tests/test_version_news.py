@@ -1,6 +1,5 @@
 """What the rule changed is said at each session start, until a person answers or a week is over."""
 
-import json
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -11,11 +10,10 @@ import pytest
 
 import harness_cli
 from harness_core import (
-    files,
+    line_versions,
     paths,
     radar,
     selection,
-    version_files,
     version_news,
     version_trials,
 )
@@ -70,7 +68,7 @@ def test_a_version_that_was_put_into_use(
         "because it passed its trial (31 hours, 2 finished runs, 1 of 1 hand-ins clean). "
         f"In use now: {B}. "
         f"Tell your user. To go back: harness roster back north/{B} --by lead --reason WHY. "
-        f"To take this line away: harness roster noted {steps()[-1]['id']}."
+        f"To take this line away: harness roster noted {steps()[-1]['n']}."
     )
     # The way back answers it by itself.
     pasted(capsys, line, "back")
@@ -93,25 +91,17 @@ def test_noted_takes_the_line_away_and_changes_nothing(
 ) -> None:
     ledger.add(A, hours=1)
     line = _passes(host, ledger)
-    before = [path.read_bytes() for path in version_files.places()]
-    assert harness_cli.main(["roster", "noted", "0123456789abcdef"]) == 1
+    before = state()
+    assert harness_cli.main(["roster", "noted", "99"]) == 1
     assert "version_news_none" in capsys.readouterr().out
-    assert len(pasted(capsys, line, "noted")["noted"]) == 1
-    assert news(host) == [] and host.model() == B
-    assert [path.read_bytes() for path in version_files.places()] == before
-    # The next change is another one, and what is over is not kept.
+    mark = steps()[-1]["n"]
+    assert pasted(capsys, line, "noted")["noted"] == [mark]
+    assert news(host) == [] and host.model() == B and state() == before
+    assert steps()[-1]["facts"] == {"noted": [mark]}
+    # The next change is another one.
     _breaks(ledger, B, 40, 41)
     assert advance(host, 31 + 8 * 24)[0][0] == "back"
     (line,) = news(host)
-    pasted(capsys, line, "noted")
-    noted = paths.resolve().state / "model-versions-noted.json"
-    assert len(json.loads(noted.read_text())) == 1
-    # Whatever is lost or damaged there is only said again.
-    for damage in ("{", '{"a": 1}', "[1, null]", '{"a": null}'):
-        noted.write_text(damage)
-        assert news(host) == [line]
-    noted.unlink()
-    assert news(host) == [line]
     pasted(capsys, line, "noted")
     assert news(host) == []
 
@@ -138,7 +128,7 @@ def test_a_version_that_was_sent_back_from_its_trial(
     assert line.startswith(
         f"Model version sent back on 23 December: {B} (north), because it broke the rule "
         f"pushed_unasked in two threads. It was only on trial. In use now: {A}. Tell your user. "
-        f"To use it all the same: harness roster use north/{B} --by owner --reason WHY. "
+        f"To use it all the same: harness roster use north/{B} --by lead --reason WHY. "
         f"To try it once more: harness roster allow north/{B} --by lead"
     )
     pasted(capsys, line, "use")
@@ -157,63 +147,50 @@ def test_only_the_outcome_is_said(host: Host, ledger: Ledger) -> None:
     assert f"{says} In use now: {A}." in line
 
 
-def test_a_version_that_t3_dropped_was_not_judged(host: Host, ledger: Ledger) -> None:
-    _passes(host, ledger)
-    assert advance(host, 40, A) == [("stand_in", A, "no_longer_listed")]
-    (line,) = news(host)
-    assert line == (
-        f"{A} (north) came into use on 25 December, because T3 no longer offered {B}. "
-        f"In use now: {A}, until T3 offers {B} again. Tell your user. "
-        f"To take this line away: harness roster noted {steps()[-1]['id']}."
-    )
-    # The one that comes back is the one that was chosen, not the last one that stood in.
-    assert advance(host, 41, C) == [
-        ("stand_in", C, "no_longer_listed"),
-    ]
-    (line,) = news(host)
-    assert f"{C} (north) came into use" in line and f"no longer offered {A}." in line
-    assert f"In use now: {C}, until T3 offers {B} again." in line
-    assert advance(host, 42, A, B) == [("stand_in", B, "listed_again")]
-    (line,) = news(host)
-    assert line.startswith(f"T3 offered {B} (north) again on 25 December, so it came")
-    assert f"In use now: {B}. " in line
+def test_what_only_stands_in_is_no_change(host: Host, ledger: Ledger) -> None:
+    """Nobody decided anything, so there is nothing to answer or to undo."""
+    line = _passes(host, ledger)
+    ledger.add(A, hours=31.5)
+    assert advance(host, 40, A) == []
+    (now,) = news(host)
+    assert now.partition(" In use now: ")[0] == line.partition(" In use now: ")[0]
+    assert f"In use now: {A}, until T3 lists {B} again." in now
+    assert advance(host, 42, A, B) == [] and news(host) == [line]
 
 
 def test_what_stood_in_and_passed_its_trial_is_decided_on(
     host: Host, ledger: Ledger
 ) -> None:
     """Nothing else is in use after it. But it stays now when the older one comes back."""
-    assert advance(host, 1, B) == [("stand_in", B, "no_longer_listed")]
-    (line,) = news(host)
-    assert f"In use now: {B}, until T3 offers {A} again." in line
+    assert advance(host, 1, B) == [] and news(host) == []
     ledger.add(B, hours=2, clean=True)
     assert advance(host, 24, B) == [("use", B, "conditions_met")]
     (line,) = news(host)
     assert f"{B} (north) had only stood in, and it passed its trial" in line
-    assert f"In use now: {B}. " in line and "until T3 offers" not in line
+    assert f"In use now: {B}. Tell your user." in line and "To go back" not in line
     # Now there is something to go back to, and the line says how.
     assert advance(host, 25, A, B) == []
     (now,) = news(host)
-    assert f"In use now: {B}. " in now and "no longer offered" not in now
+    assert f"In use now: {B}. " in now
     assert f"To go back: harness roster back north/{B}" in now
 
 
 def test_what_is_in_use_is_what_everybody_gets(
     host: Host, ledger: Ledger, capsys: Capture, tmp_path: Path, read_only: Any
 ) -> None:
-    """T3 has dropped the new version, and no session has recorded that yet."""
+    """T3 has dropped the new version. Every reader sees that at once."""
     _passes(host, ledger)
     at(host, 32, A)
     shown = cli(capsys, "versions")
     says = f"{B} (north) replaced {A}"
-    now = f"In use now: {A}, until T3 offers {B} again."
-    assert host.model() == shown["lines"][0]["in_use"] == A
+    now = f"In use now: {A}, until T3 lists {B} again."
+    assert host.model() == shown["lines"][0]["served"] == A
     assert says in shown["news"][0] and now in shown["news"][0]
     assert now in doctor().message
     read_only(False)
     assert says in _brief(tmp_path) and now in _brief(tmp_path)
     read_only(True)
-    assert "no longer offered" in _brief(tmp_path) and now in _brief(tmp_path)
+    assert now in _brief(tmp_path)
 
 
 def test_a_way_back_that_is_only_due_has_not_happened(
@@ -230,8 +207,11 @@ def test_a_way_back_that_is_only_due_has_not_happened(
     assert shown["news"] == [line] and "To go back: harness roster back" in line
     read_only(False)
     text = _brief(tmp_path)
-    assert line in text
-    assert f"The next session that can record it goes back to {A}." in text
+    # It may not write, so it names no command.
+    assert line.partition(" To go back: ")[0] in text and "roster back" not in text
+    assert (
+        f"It is left by the next session that can record it. Then {A} is used." in text
+    )
     read_only(True)
     assert "Model version sent back" in _brief(tmp_path) and host.model() == A
 
@@ -254,7 +234,7 @@ def test_a_version_that_is_ready_beside_what_a_person_chose(
     # It is said in one place, and `versions` goes on naming it after the week.
     waiting = version_trials.waiting(version_trials.view(host.catalog()))
     assert waiting == []
-    assert "It is ready" in cli(capsys, "versions")["lines"][0]["why"]
+    assert "It is ready" in cli(capsys, "versions")["lines"][0]["trials"][0]["why"]
     # A mark that is taken back takes it back, and what is missing is said in its place.
     selection.handback(run, clean=False)
     assert news(host) == []
@@ -292,19 +272,22 @@ def test_ready_again_after_a_correction_is_said_again(
 def test_what_waits_for_a_person_is_said_beside_what_changed(
     host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
-    """A is dropped for a day while B waits. That hides nothing of what the owner can do."""
+    """The owner holds A. B fails its trial, and C passes."""
     act(host, "use", A, "owner")
-    ledger.add(B, hours=2, clean=True)
-    assert advance(host, 25) == [("ready", B, "conditions_met")]
-    assert advance(host, 26, B) == [("stand_in", B, "no_longer_listed")]
-    assert advance(host, 27, A, B) == [("stand_in", A, "listed_again")]
-    moved, ready = news(host)
-    assert f"T3 offered {A} (north) again" in moved and "was ready on" in ready
-    # Each is answered for itself, and a decision answers both.
-    pasted(capsys, moved, "noted")
+    advance(host, 1, A, B, C)
+    _breaks(ledger, B, 2, 3)
+    ledger.add(C, hours=4, clean=True)
+    assert advance(host, 26, A, B, C) == [
+        ("ready", C, "conditions_met"),
+        ("back", A, "breaks_rules"),
+    ]
+    ready, back = news(host)
+    assert f"{C} (north) passed" in ready and f"sent back on 24 December: {B}" in back
+    # Taking note is no decision, so it answers only the line that it names.
+    pasted(capsys, back, "noted")
     assert news(host) == [ready]
     pasted(capsys, ready, "use")
-    assert news(host) == [] and host.model() == B
+    assert news(host) == [] and host.model() == C
 
 
 def test_what_waits_for_a_person_is_the_one_that_passed(
@@ -318,11 +301,13 @@ def test_what_waits_for_a_person_is_the_one_that_passed(
     (line,) = news(host)
     assert "Nobody can judge now whether it still is. T3's list for north" in line
     assert "roster use" not in line and f"In use now: {A}." in line
-    # A newer one is tried now. That is said, and not what the one before it did.
+    # A newer one is tried beside it. Only when that has passed too, it takes its place.
     assert advance(host, 26, A, B, C) == [("seen", C, "newer_listed")]
-    assert news(host) == []
-    synced(host, pending=1)
-    assert news(host) == []
+    assert len(news(host)) == 1
+    ledger.add(C, hours=27, clean=True)
+    assert advance(host, 51, A, B, C) == [("ready", C, "conditions_met")]
+    (line,) = news(host)
+    assert f"{C} (north) passed" in line and B not in line
 
 
 def test_an_old_command_takes_nothing_newer_away(
@@ -336,9 +321,6 @@ def test_an_old_command_takes_nothing_newer_away(
     (line,) = news(host)
     assert cli(capsys, *command, rc=1)["error"] == "version_news_none"
     assert news(host) == [line]
-    # The mark is the same after a file was lost and written anew.
-    version_files.places()[0].unlink()
-    assert version_trials.advance(host.catalog()).mended and news(host) == [line]
     pasted(capsys, line, "noted")
     assert news(host) == []
 
@@ -348,19 +330,19 @@ def test_two_that_take_note_at_once_lose_nothing(
 ) -> None:
     both = _at_two_providers(host, bare)
     look = version_trials.view(host.catalog())
-    north, south = (s["id"] for s in steps()[-2:])
-    write = files.atomic_write
+    north, south = (s["n"] for s in steps()[-2:])
+    write = line_versions.write
     second: list[Thread] = []
 
-    def slow(path: Path, *args: Any, **more: Any) -> None:
+    def slow(*args: Any, **more: Any) -> line_versions.Taken:
         """The second one comes while the first one is about to write."""
         if not second:
             second.append(Thread(target=version_news.note, args=(look, [south])))
             second[0].start()
             second[0].join(0.2)
-        write(path, *args, **more)
+        return write(*args, **more)
 
-    monkeypatch.setattr(files, "atomic_write", slow)
+    monkeypatch.setattr(line_versions, "write", slow)
     assert version_news.note(look, [north]) == [north]
     second[0].join()
     assert both and news(host) == []
@@ -389,15 +371,14 @@ def test_one_line_for_the_same_change_at_several_providers(
     host: Host, bare: Ledger, capsys: Capture
 ) -> None:
     line = _at_two_providers(host, bare)
-    north, south = (step["id"] for step in steps()[-2:])
+    north, south = (step["n"] for step in steps()[-2:])
     assert f"{B} (north, south) replaced {A}" in line
-    assert line.endswith(
-        f"To take this line away: harness roster noted {north} {south}."
-    )
-    assert f"north: To go back: harness roster back north/{B}" in line
-    assert f"south: To go back: harness roster back south/{B}" in line
+    for name, mark in (("north", north), ("south", south)):
+        back = f"{name}: To go back: harness roster back {name}/{B} --by lead"
+        away = f"To take this line away: harness roster noted {mark}."
+        assert f"{back} --reason WHY. {away}" in line
     # Each is answered for itself.
-    cli(capsys, "noted", south)
+    cli(capsys, "noted", str(south))
     (line,) = news(host)
     assert f"{B} (north) replaced" in line and "south" not in line
 
@@ -421,15 +402,15 @@ def test_the_session_start_and_the_commands_say_the_same(
     assert capsys.readouterr().out.startswith(line)
     check = doctor()
     assert (check.message, check.state, check.note) == (line, "you", True)
-    # A file that is wrong does not hide it.
-    version_files.places()[1].unlink()
+    # Something that is wrong does not hide it.
+    host.lists(A)
     check = doctor()
-    assert "is missing" in check.message and check.message.endswith(line)
-    assert (check.next, check.note) == ("Run harness roster upgrade.", False)
-    assert harness_cli.main(["roster", "noted", steps()[-1]["id"]]) == 0
+    assert check.message.startswith(f"T3 does not list {B} now.") and not check.note
+    assert f"{B} (north) replaced {A}" in check.message
+    host.lists(A, B)
+    assert harness_cli.main(["roster", "noted", str(steps()[-1]["n"])]) == 0
     assert "No session speaks of this change any more." in capsys.readouterr().out
-    assert "has been written anew" in _brief(tmp_path) and B not in _brief(tmp_path)
-    assert doctor().state == "ok"
+    assert B not in _brief(tmp_path) and doctor().state == "ok"
 
 
 def test_a_step_that_could_not_be_recorded_is_no_news(
@@ -441,14 +422,16 @@ def test_a_step_that_could_not_be_recorded_is_no_news(
     at(host, 25)
     read_only(False)
     found = version_trials.advance(host.catalog())
-    assert [s["step"] for s in found.due] == ["use"]
+    assert [s["step"] for s in found.due] == ["worked", "use"]
     assert version_news.lines(found) == []
     read_only(True)
-    line = version_news.lines(version_trials.advance(host.catalog()))
+    (line,) = version_news.lines(version_trials.advance(host.catalog()))
+    assert "harness roster" in line
     read_only(False)
-    assert news(host) == line != []
+    # It says the same, without a command that would be refused.
+    assert news(host) == [line.partition(" To go back: ")[0]]
     with pytest.raises(Exception, match="line_versions_readonly"):
-        version_news.note(version_trials.view(host.catalog()), [steps()[-1]["id"]])
+        version_news.note(version_trials.view(host.catalog()), [steps()[-1]["n"]])
 
 
 def test_only_lines_that_somebody_asks_for(host: Host, ledger: Ledger) -> None:
@@ -462,8 +445,7 @@ def test_only_lines_that_somebody_asks_for(host: Host, ledger: Ledger) -> None:
 
 def test_a_damaged_record_speaks_for_itself(host: Host, ledger: Ledger) -> None:
     _passes(host, ledger)
-    for path in version_files.places():
-        path.write_text("{")
+    line_versions.store().write_bytes(b"{" * 5000)
     assert news(host) == []
 
 
@@ -515,6 +497,45 @@ def test_a_page_of_a_sync_is_no_sync(
     settings.write_text(kept)
     selection.drain()
     assert "is judged now" not in _brief(tmp_path)
+
+
+def test_a_first_sync_that_never_ends_is_as_old_as_its_beginning(
+    host: Host, store: Path, tmp_path: Path
+) -> None:
+    """The record of the versions is there, and that of our runs has to begin anew."""
+    host.lists(A, B)
+    selection.drain()
+    version_trials.advance(host.catalog())
+    act(host, "pin", A, "owner")
+    selection.db_path().unlink()
+    for i in range(4):
+        run_in_t3(store, f"job{i}-1", A, A, [A], hours=i - 5)
+    assert selection.sync(size=1)["more"]
+    assert "is judged now" not in _brief(tmp_path)
+    host.now = NOW + timedelta(hours=25)
+    host.lists(A, B)
+    says = "The last sync of our own runs was 25h 0m ago."
+    assert says in _brief(tmp_path)
+    assert selection.sync(size=1)["more"] and says in _brief(tmp_path)
+    selection.drain()
+    assert "is judged now" not in _brief(tmp_path)
+
+
+def test_a_line_that_t3_lists_nothing_of(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    """Nobody says that a version is in use that nobody can get."""
+    _passes(host, ledger)
+    host.lists("moon-1-luna")
+    (line,) = news(host)
+    assert "None is given out now. Tell your user." in line
+    shown = cli(capsys, "versions")["lines"][0]
+    assert (shown["in_use"], shown["served"]) == (B, None)
+    assert "It lists no other version of sky-astra either." in shown["standing_in"]
+    assert host.model() == "line_not_found"
+    # That its list cannot be read is something else. The record still holds.
+    host.lists(A, B, status="error")
+    assert "In use now: " + B in news(host)[0]
 
 
 def test_before_the_first_look_nobody_is_told_to_do_anything(

@@ -60,14 +60,15 @@ provider's `default`, or a team launch that copies the launching thread's model.
 An exact model that somebody wrote down stays as written. Two spellings of one
 name are one version, and T3's own spelling is used for the launch.
 
-What is in effect is computed, by one function for everybody: the last decision
-about the line that T3 lists and nobody sent back. A decision is the version it began
-with, one that the rule put into use, or one that a person chose. If none is left,
-another version stands in. That is no decision, and it does not count as one later
-either, unless it passes a trial of its own. A version that was sent back is never
-served by itself. If every listed version was sent back, every name of the line gives
-the same refusal, with the command that allows one again. One that is named by hand
-still works.
+Everybody gets what the last step about the line wrote. If T3 does not list that version
+now, another one stands in until it is back: **the newest older one that has worked here
+and was not sent back**, else the one that was seen here first. That is worked out for
+whoever asks and is never written, so it is no decision and there is nothing to undo.
+
+A version that was sent back is served to nobody, by no name, also not by its own. If
+every listed version was sent back, every name of the line gives the same refusal. The
+way out is `use`, or `allow`. A name that T3 gives to a line and to one version in it
+stands for the line. The commands that need a version refuse it.
 
 When T3 lists a newer version, it is on trial first. The kinds under `[trial]`
 get it. The others keep the version in use.
@@ -81,7 +82,6 @@ harness roster allow INSTANCE/MODEL --by lead --reason "why again"
 harness roster pin INSTANCE/MODEL --by owner --reason "why"
 harness roster release INSTANCE/LINE --by owner --reason "why"
 harness roster noted MARK
-harness roster rebuild --by lead --reason "what was wrong"
 ```
 
 - `versions` shows what is in use, since when, by which change, who decided it
@@ -98,34 +98,31 @@ harness roster rebuild --by lead --reason "what was wrong"
   ones are tried beside it. One that passes is said to be ready, with the command
   to take it and the command to let the rule decide again.
 - `back` leaves a version, in use or on trial, whoever put it there. It names the
-  model, never a number. The decision before it is in effect again. What had been
-  decided for the version that was left is over for good.
+  model, never a number. Then the newest older one that has worked here is in use, and
+  not what somebody had chosen before it. The command says which. `use` names another.
 - `pin` keeps a line on one version, and nothing newer is tried.
 - `release` gives what people chose for a line back to the rule. The version in use
   does not change with it. The rule treats it like any other from then on.
 - `allow` takes back that a version was sent back. It gets a new trial with a day of
-  its own, and is not in use by that. For one that does not work and stays all the
-  same, it counts anew from now.
+  its own, and is not in use by that. The version in use counts anew from now.
 
-What the owner decided, only `--by owner` changes. Every command that is shown was
-checked first: it does something now, and with the `--by` that it names.
+What the owner decided, only `--by owner` changes. `--by` is the word of whoever runs
+the command. The thread that ran it is recorded beside it and shown by `versions`. **That
+is a record and no proof.** Every command that is shown was checked first: it does
+something now, with the `--by` that it names. A session that may not write shows none.
 
-If T3 stops listing the version in use, the decision before it is in effect, and the
-version comes back by itself as soon as T3 lists it. Only when T3 lists none that was
-decided on, one that never was stands in. It stays while T3 lists it, so a still newer
-one that appears changes nothing. It is on trial meanwhile. While T3's list cannot be
-read, what does not need another version still works.
+A choice of a person stays while T3 does not list it, and it holds again as soon as T3
+does. While T3's list cannot be read, what does not need another version still works.
+That T3 lists nothing of a line and that its list cannot be read are two things, and
+they are said as two.
 
 ### How you hear of a change
 
 Nothing is sent. Every session start has one line for each version that the rule put
-into use, sent back or found ready beside a person's choice, and for each one that
-came into use because T3 dropped another or offered it again. It says in the past tense
+into use, sent back or found ready beside a person's choice. It says in the past tense
 what happened and why, then what is in use now, and then the commands that work. The
-session is asked to tell its user. What is in use now comes from the same function that
-everybody asks, so it is right also before a session has recorded what T3 dropped a
-minute ago. `versions` and doctor show the same line, and doctor shows it beside
-anything that is wrong with the record.
+session is asked to tell its user. `versions` and doctor show the same line, and doctor
+shows it beside anything that is wrong.
 
 It stays until a person decides anything about that model line, for at most seven days.
 Only the outcome is said: a version that was put into use and sent back before anybody
@@ -134,21 +131,25 @@ it can be used. If a clean mark is taken back, the line goes, and it comes back 
 one when the version is ready again. While nobody can ask the runs, the line says so and
 offers no switch.
 
-`noted` takes a line away and changes nothing else. Every change has a mark of its own,
-and the line shows the command with it. So an old command takes no newer line away. If
-that note is lost, the line comes back for the rest of its days.
+`noted` takes a line away and changes nothing else. Every change has a number of its own,
+and the line shows the command with it. So an old command takes no newer line away.
+
+What is not a change but holds now is said for as long as it lasts, by every session
+start, by `versions` and by doctor: a version that does not work and stays, and one that
+only stands in, each with the commands that settle it. `resolve` and `advise` do not
+repeat that.
 
 If no sync has read everything for more than a day, the session start says that no
-version is judged and what settles it. A single page of a longer sync does not count. A
-version that does not work and stays is named until it is settled.
+version is judged and what settles it. A single page of a longer sync does not count, and
+a first sync that never ends is as old as its beginning.
 
 ### How a line begins
 
 Before the first complete sync of our own runs everything answers as before there
 was a record: the newest listed version. Which command runs first after an install
 does not matter. The first look that can judge takes the newest listed version
-that finished a run here before this harness was first in use, else the newest
-listed one. So a version that appears a minute before the install gets a trial.
+that has worked here, else the newest listed one. So a version that appears a minute
+before it gets a trial.
 On a new machine nothing has worked yet. The version that the first look finds stays,
 and one that appears later gets a trial beside it.
 
@@ -169,10 +170,14 @@ of work: if somebody records another kind, the hand-in is named as unmarked agai
 outcome` each keep that for themselves, so a new judgment of one kind never makes
 an old one of the other kind count again.
 
-A version on trial goes into use when all of this holds:
+**Every newer version that was seen here is judged**, each by its own first sight and
+its own runs, also one that stands in meanwhile. The newest one on trial gets the small
+work. The newest one that passes goes into use. A version on trial goes into use when all
+of this holds:
 
 1. The hours under `[trial]` have passed since it was first seen here, 24 by
-   default. That is the earliest moment, not a promise.
+   default. That is the earliest moment, not a deadline. The next look after it
+   decides, and every message about a trial says when that is.
 2. A run on it finished.
 3. One hand-in of written code was marked clean, with `roster handback`. Hand-ins
    without a mark are named, with the command. A missing mark is unknown, never
@@ -194,14 +199,16 @@ record, until a person allows it again. If such a judgment was wrong, correct it
 `roster outcome` and allow the version. What it did well counts since its first
 sight here. Runs are kept for 180 days, or 50,000 of them, and so are these marks.
 
-The rule goes back only to an earlier decision that is known to work here: T3 lists
-it, a run on it has finished that it alone answered, and nothing speaks against it.
-That holds for the version the line began with and for what a person once chose too.
-If there is none, the version stays. So does everything that a person chose and has not
-given back, wherever it stands in the order of decisions. Then `roster advise`,
-`roster versions` and every session start say so, with the commands that work, until
-somebody has settled it or it works again. One that only stands in is not sent back
-either while there is nothing else. It is named in the same way.
+That a version has worked here means that a run on it finished that it alone answered.
+The first such run is written down with its name, without a word to anybody. If that run
+is corrected later and no other one counts, the fact is taken back. A run that is only
+too old to be kept takes nothing back.
+
+The rule goes back only to the newest older version that T3 lists, that has worked here
+and that nothing speaks against. If there is none, the version stays. So does everything
+that a person chose and has not given back. Then `roster versions`, doctor and every
+session start say so, with the commands that work, until somebody has settled it or it
+works again. The last version that is listed is never sent back by the rule.
 
 Whether a version that waits for a person still meets every condition is asked of the
 runs each time. If a clean mark is taken back, it is no longer said to be ready, and it
@@ -214,8 +221,8 @@ The order of lines is a person's and is not touched.
 Nothing is recorded while the last sync failed, is more than a day old, lies in the
 future or has pages left to read, and nothing about a line whose list in T3 is old
 or cannot be used. `versions` and `upgrade` say which it is, with its way out, and a
-person can decide at any time. Everything is read once more under the lock before a
-step is written, and the step names the list and the runs that it rests on.
+person can decide at any time. Everything is read and judged once more inside the
+transaction that writes a step, and the step names the list and the runs that it rests on.
 
 A session that may only read the state, or that starts while another one writes
 to it, says what is due. The next session that can write takes the step.
@@ -229,42 +236,28 @@ run and a clean hand-in are needed all the same.
 
 ### Where it is kept
 
-The record is one history, one step in each line of `model-versions.jsonl`. Every
-step carries a checksum over its own words and the checksum before it. So a file
-proves itself up to the first line that is wrong. The same history lies in two
-folders, the data folder and the state folder of the harness, and both are written
-under one lock. **Two files are never joined.** If one is the beginning of the other,
-the longer one is the record.
+The record is one table in `model-versions/steps.sqlite3` in the data folder of the
+harness. Each row is a step: what happened, who did it, from which thread and why, and
+**the whole line as it is from then on**. So readers take the last row of a line and
+nothing else. A step is one transaction, begun before the last row is read. The order is
+the number of the row, whatever the clock says. While somebody writes, readers get the
+state before it.
 
-| The two files | What everybody reads | Who has to do something |
-| --- | --- | --- |
-| both whole, one of them older | the longer one | nobody. The next look completes the other |
-| one missing or damaged | the whole one. It is said what is wrong, how many changes the whole one has, and that a later one that stood only in the other is gone | nobody. The next look writes it anew and keeps a damaged one beside it |
-| one cannot be opened | the other one, only for what is in use. Nothing is recorded, also no decision of a person, and nothing on trial is given out | whoever can open the folder. Then the two are compared before anything else |
-| both go on after the same beginning, each in its own way | every line in which they do not differ, as ever. A line in which they differ gives no version by itself. Nothing is recorded about any line | a person: `rebuild` |
-| a damaged one says something that the whole one does not have | the same | a person: `rebuild` |
-| none whole | no version by itself. One that is named by hand works | a person: `rebuild` |
-| both missing | nothing, as before the first look | nobody |
-| only one could be written | the longer one. The step counts, and the command says which file lacks it and does not end well | nobody. The next look completes it |
-| none could be written | what it was. The command fails | whoever can make room |
+After each step SQLite writes one copy of the whole record, `model-versions-copy.sqlite3`
+in the state folder. No code reads it. If it cannot be written, the step counts all the
+same, the command says so and ends with 1, and the next step tries again.
 
-`rebuild` asks nothing. It goes on with what the files prove: their common beginning,
-or the longer one if the other is its beginning. Both are kept under another name. A
-version that is sent back at the end of either file stays sent back, with whoever did
-it. Every other decision of a person after the common beginning is named with its
-command, to be decided again. What can be read after a wrong line proves nothing. It
-stops its line, says what it reads, and waits for a person. Then all is recorded again.
+**If the record cannot be read**, because it is damaged, closed or gone while there is a
+copy, each line gives the newest version that T3 lists, as before there was a record.
+Nothing is written and nothing new is tried. A version that the owner sent back can be
+served then, so every session start, doctor and every `resolve` say so, with the
+command that puts the damaged one aside and the copy in its place. Look at the disk and
+at the rights of the folder before that. To begin anew, put both away: with a copy left, a
+missing record counts as lost. A letter that was changed inside a record that
+can still be read is not noticed.
 
-A decision that a newer harness recorded and this one does not know pauses its line too.
-
-Three things cannot be noticed here: both files put back to an older day, as with the
-whole home folder. A step that got into one file only, if that file is lost, put back or
-cut off exactly at the end of a line before the next look. The command had not said that
-it was done. And a file that somebody made by hand to look right. After restoring a
-backup, look at `harness roster versions`.
-
-A new version makes three to five steps, about 500 bytes each. Ten lines with a new
-version every month make about 500 steps a year.
+A new version makes three to five steps, about 1 kB each. Ten lines with a new version
+every month make about 500 steps a year.
 
 An older harness on the same machine does not know this record and takes the
 newest version. The program is replaced in place at an install, so every new

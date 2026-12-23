@@ -585,8 +585,9 @@ def _sync(size: int, now: float) -> dict[str, Any]:
         rules = t3_runs.run_rules_version()
         if not state:
             db.execute(
-                "INSERT INTO state(id,salt,host,floor,stop_rules) VALUES(1,?,?,?,?)",
-                (salt, host, now - STOP_DAYS * DAY, _mark(rules, None)),
+                # A first sync that never ends is as old as its beginning.
+                "INSERT INTO state(id,salt,host,floor,stop_rules,complete) VALUES(1,?,?,?,?,?)",
+                (salt, host, now - STOP_DAYS * DAY, _mark(rules, None), now),
             )
             state = db.execute("SELECT * FROM state").fetchone()
         elif state["host"] != host:

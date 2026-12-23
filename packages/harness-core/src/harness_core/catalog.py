@@ -7,7 +7,7 @@ in the projected catalog, diagnostics, receipts or telemetry.
 import json
 import os
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
@@ -153,6 +153,18 @@ def version_key(name: str) -> str:
 def model_line(slug: str) -> str:
     """Group an observed model ID by line without looking up today's catalog."""
     return _line(slug)[0]
+
+
+def is_newer(key: str, than: str) -> bool:
+    a, b = _line(key), _line(than)
+    # Only full dates order two builds of one version.
+    dated = len(a[2]) == len(b[2]) == 8
+    return a[1] > b[1] or (a[1] == b[1] and dated and a[2] > b[2])
+
+
+def newest_of(keys: Iterable[str]) -> str | None:
+    """The last one of these versions of one line, whether T3 lists them or not."""
+    return max(keys, key=lambda k: (*_line(k)[1:], k), default=None)
 
 
 def _as_asked(name: str, asked: str) -> str:
@@ -388,15 +400,15 @@ class Listed:
             max(left, key=lambda m: (m.version, m.stamp, m.key)).key if left else None
         )
 
-    def is_newer(self, key: str, than: str) -> bool:
-        a, b = _line(key), _line(than)
-        # Only full dates order two builds of one version.
-        dated = len(a[2]) == len(b[2]) == 8
-        return a[1] > b[1] or (a[1] == b[1] and dated and a[2] > b[2])
-
-    def newer_than(self, key: str, without: Collection[str]) -> str | None:
-        newest = self.newest(without)
-        return newest if newest and self.is_newer(newest, key) else None
+    def newer_than(self, key: str, without: Collection[str]) -> list[str]:
+        """Every later version that is still offered, the newest first, one of each number."""
+        found: list[str] = []
+        left = [m for m in self.models if not m.legacy and m.key not in without]
+        while left := [m for m in left if is_newer(m.key, key)]:
+            peers, _ = _newest(left)
+            found += [m.key for m in peers if len(peers) == 1]
+            left = [m for m in left if m.version < peers[0].version]
+        return found
 
 
 @dataclass(frozen=True)
@@ -406,7 +418,6 @@ class _Pick:
     line: str
     models: list[_Model]
     method: str
-    notes: list[str] = field(default_factory=list[str])
 
 
 @dataclass
@@ -495,9 +506,8 @@ class _Provider:
     def state(self, line: str) -> State | None:
         return self.record().lines.get((self.instance, line))
 
-    def _tried(self, state: State, listed: Listed) -> str | None:
-        """The version on trial, unless nothing new may be tried now (`Record.health`)."""
-        return None if self.record().health else state.trial(listed)
+    def listed(self, line: str) -> Listed:
+        return Listed(tuple(self.lines.get(line, [])), self.checked_at or "")
 
     def _exact(self, name: str) -> _Model | None:
         """The one model that is called this, by its own name or an alias of one version."""
@@ -524,33 +534,20 @@ class _Provider:
         if len(lines) > 1:
             return _Pick(name, matches, method)
         line = lines.pop()
-        listed = Listed(tuple(self.lines.get(line, [])))
-        if listed.models and self.record().health == "unreadable":
-            return _Pick(line, [], "unreadable")
-        state = self.state(line)
+        listed, state = self.listed(line), self.state(line)
         if state is None or not listed.models:
             return _Pick(line, matches, method)
-        if state.paused:
-            return _Pick(line, [], "paused")
-        model = listed.model(state.current(listed) or "")
-        if model is None:
+        if trial and (tried := state.tried(listed)):
+            return _Pick(line, [m for m in listed.models if m.key == tried[0]], "trial")
+        served = state.served(listed)
+        if served is None:
             return _Pick(line, [], "sent_back")
-        if trial and (tried := listed.model(self._tried(state, listed) or "")):
-            return _Pick(line, [tried], "trial")
-        notes = [state.trouble_text()] if state.trouble else []
-        chosen = state.chosen
-        if chosen is None and not state.started:
-            # Before the first look, and only a refusal is on record.
-            return _Pick(line, [model], method)
-        if chosen is None or model.key != chosen.model:
-            why = (
-                f"{chosen.model} is no longer listed."
-                if chosen
-                else "Every version that was decided on was sent back."
-            )
-            why = f"{why} {model.slug} is used instead."
-            return _Pick(line, [model], "stand_in", [why, *notes])
-        return _Pick(line, [model], "pinned" if state.pinned else "in_use", notes)
+        if served != state.in_use:
+            # Before the first look nothing is in use, and only a refusal is on record.
+            method = "stand_in" if state.in_use else method
+        else:
+            method = "pinned" if state.pinned else "in_use"
+        return _Pick(line, [m for m in listed.models if m.key == served], method)
 
     @cached_property
     def selectors(self) -> tuple[str, ...]:
@@ -566,43 +563,12 @@ class _Provider:
             )
         )
 
-    def _unanswered(self, pick: _Pick) -> Report:
-        """The record gives no version. Work goes on with one that somebody names."""
-        listed = Listed(tuple(self.lines[pick.line]))
-        named = ", ".join(m.slug for m in listed.models)
-        newest = listed.model(listed.fallback(()) or "")
-        name = f"{self.instance}/{newest.slug if newest else pick.line}"
-        way = (
-            f"Listed: {named}. Go on with one of them: harness roster resolve {name}. "
-            f'For reviews, set model = "{name.partition("/")[2]}" in review.allowed_models.'
-        )
-        state = self.state(pick.line)
-        if state and pick.method == "sent_back":
-            by = (
-                "owner"
-                if state.sent_back.get(newest.key if newest else "") == "owner"
-                else "lead"
-            )
-            why = f"Every listed version of {pick.line} was sent back. {way} To let the line use it again: harness roster allow {name} --by {by} --reason WHY"
-        elif state and pick.method == "paused":
-            why = " ".join([state.paused, *self.record().notes(), way])
-        else:
-            why = f"{' '.join(self.record().notes())} {way}"
-        return _error(f"line_versions_{pick.method}", why)
-
     def choose(self, line: str, effort: str | None, trial: bool = False) -> Report:
         if self.problem:
             return self.problem
         exact = self._exact(line)
         version_aliases = self.version_aliases.get(line, [])
-        # Only while the line gives no version by itself, an exact one is accepted here.
-        nobody = ("sent_back", "paused", "unreadable")
-        knowingly = exact is not None and self._pick(exact.line).method in nobody
-        if (
-            exact
-            and not knowingly
-            and (exact.version or exact.stamp or version_aliases)
-        ):
+        if exact and (exact.version or exact.stamp or version_aliases):
             pick = self._pick(exact.line)
             current = (
                 pick.models[0].slug
@@ -622,13 +588,13 @@ class _Provider:
                 "current_model": current,
             }
         pick = self._pick(line, trial)
-        matches, method, notes = pick.models, pick.method, pick.notes
-        if exact and knowingly:
-            matches, method = [exact], "exact"
-        elif len(version_aliases) > 1:
+        matches, method = pick.models, pick.method
+        if len(version_aliases) > 1:
             matches = version_aliases
-        elif method in nobody:
-            return self._unanswered(pick)
+        elif method == "sent_back":
+            named = ", ".join(m.slug for m in self.lines[pick.line])
+            why = f"Every version of {pick.line} that T3 lists was sent back: {named}. To use one again: harness roster use {self.instance}/VERSION --by WHO --reason WHY"
+            return _error("line_versions_sent_back", why)
         group = self.lines.get(line, [])
         if not matches:
             if line == "default":
@@ -640,7 +606,7 @@ class _Provider:
             }
         model = matches[0]
         target: Report = {"providerInstanceId": self.instance, "model": model.slug}
-        warnings = list(notes)
+        warnings: list[str] = []
         applied = None
         details: Report = {
             "matched_via": method,
@@ -648,13 +614,13 @@ class _Provider:
             "efforts": list(model.efforts),
             "is_default": model.default,
         }
-        if (state := self.state(model.line)) and (state.chosen or state.started):
-            listed = Listed(tuple(self.lines.get(model.line, [])))
+        if (state := self.state(model.line)) and state.in_use:
+            listed = self.listed(model.line)
             details["version"] = {
-                "in_use": state.current(listed),
-                "trial": self._tried(state, listed),
+                "in_use": state.served(listed),
+                "trial": next(iter(state.tried(listed)), None),
                 "pinned": state.pinned,
-                "change": state.chosen.change if state.chosen else None,
+                "change": state.change,
             }
         if effort is not None:
             applied = _apply_effort(model, effort)
@@ -864,12 +830,9 @@ class Catalog:
         return Catalog(home=self.home, max_age_hours=self.limit)
 
     def listed(self, instance: str, line: str) -> Listed | None:
-        """What T3 lists of a line. None if it lists nothing, or cannot be read."""
+        """What T3 lists of a line, which can be nothing. None if its list cannot be read."""
         provider = self._get(instance)
-        models = provider.lines.get(line)
-        if provider.problem or not models:
-            return None
-        return Listed(tuple(models), provider.checked_at or "")
+        return None if provider.problem else provider.listed(line)
 
     def list_trouble(self, instance: str, line: str) -> Report | None:
         """Why nothing can be concluded from T3's list of a line now, in one sentence."""
@@ -895,12 +858,11 @@ class Catalog:
         """The version in effect of a model that was copied from somewhere, not chosen."""
         key = (instance, self.line_of(instance, model))
         state = self.record.lines.get(key)
-        if state is None and self.record.health != "unreadable":
+        if state is None:
             return model
-        if state and not state.paused and self._get(instance).problem:
+        if self._get(instance).problem and (name := state.served(None)):
             # T3's list cannot be read now. The record still says what is in use.
-            if name := state.current(None):
-                return name
+            return name
         result = self.resolve(*key)
         if result["ok"]:
             return result["target"]["model"]
