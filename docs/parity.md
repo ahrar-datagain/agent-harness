@@ -154,8 +154,10 @@ work was there. The history has to show it: a commit in it left the file exactly
 folder, or a newer branch made from it, has it now. If an older state of the file came after
 that commit, the work was taken back, and the difference stays. It also stays where somebody
 else had changed the same file before a squash. The refusal then prints the command that
-merges the line into that folder, and never into the shared root. Resolve it there, hand in
-the result and close with `harness work done`. A hand-in is compared in full since the start,
+merges the line into that folder, and never into the shared root. Resolve it there and hand
+in the result. If the line had the work already, close by the line's commit with the printed
+`harness work land`: that commit can be deployed, and the merge is in no line. Otherwise have
+the lead publish the result first. A hand-in is compared in full since the start,
 with helper files, later tests, renames and deletions. The comparison uses a private object
 directory with rename detection disabled. The start counts as a base only where it shares
 history with the other side, so work inherited from a parent branch stays with that parent.
@@ -169,7 +171,8 @@ files. With `--allow-cross-thread` the claims of the item's own owner do not sto
 Everybody else's do.
 
 `harness work land ID --repo NAME --sha COMMIT` judges the named, published commit.
-It must carry any hand-in. A commit that has the item's files as they were at the start is
+It must carry any hand-in. The line carries one that only merged it and adds nothing to it.
+A commit that has the item's files as they were at the start is
 refused while a place has later work on them, committed or not. For a shallow history,
 restore missing commits and retry. If Git has no common ancestor for the line and a place,
 the close is refused and `parity_base_unknown` names the commits. To abandon work, record
