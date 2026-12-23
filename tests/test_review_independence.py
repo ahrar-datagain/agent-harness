@@ -4,6 +4,7 @@ import hashlib
 import json
 import shlex
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -543,6 +544,59 @@ def test_evaluator_issuance_and_run(
     with pytest.raises(HarnessError) as replay:
         record("other")
     assert replay.value.code == "review_dispatch_already_used"
+
+
+@pytest.mark.usefixtures("review_catalog")
+@pytest.mark.parametrize("git", [False, True], ids=["a_folder", "a_repository"])
+def test_an_evaluation_is_asked_for_with_the_items_own_paths_and_without(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git: bool
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "app.toml").write_text("value=1")
+    if git:
+        who = ("-c", "user.name=t", "-c", "user.email=t@example.test")
+        for args in (
+            ("init", "-q", "-b", "main"),
+            ("add", "--", "app.toml"),
+            (*who, "commit", "-qm", "base"),
+        ):
+            subprocess.run(["git", "-C", str(ws), *args], check=True, timeout=60)
+        # The picture of the walkthrough is no file of the work.
+        (ws / ".git/info/exclude").write_text("shot.png\n")
+    lead = radar.Actor("lead", "claude", True)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "lead")
+    files = ["app.toml"]
+    wid = work.start_work(
+        cfg, ws, WRITER, title="Example", offline=True, raw_files=files
+    )["item"]["id"]
+    criteria = [{"text": "Run checks", "proof_class": "test"}]
+    work.define_contract(cfg, ws, WRITER, work_id=wid, criteria=criteria)
+    fp = receipts.compute_tree_fingerprint(ws, files)
+    rec = _capture(cfg, ws, "evaluate", fp=fp, work_id=wid, generation=1, author=lead)
+
+    def asked(**named: Any) -> str:
+        packet = consult.build_consult_packet(
+            cfg,
+            ws,
+            lead,
+            mode="evaluate",
+            author_provider=lead.provider,
+            work_id=wid,
+            prefer_provider=WRITER.provider,
+            **named,
+        )
+        assert packet["targets"] == files
+        return str(packet["walkthrough_receipt_id"])
+
+    walked = rec["walkthrough_id"]
+    for named in ({}, {"walkthrough_receipt_id": walked}):
+        assert asked(**named) == asked(raw_paths=files, **named) == walked
+    # What it saw is another state by now, in a folder like in a repository.
+    (ws / "app.toml").write_text("value=2")
+    for typed in ({}, {"raw_paths": files}):
+        with pytest.raises(HarnessError, match="walkthrough_scope_mismatch"):
+            asked(walkthrough_receipt_id=walked, **typed)
 
 
 @pytest.mark.usefixtures("review_catalog")

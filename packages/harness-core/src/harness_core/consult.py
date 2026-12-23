@@ -1388,7 +1388,10 @@ def build_consult_packet(
         )
         if subject.unread:
             raise work.LocalRefusal("evaluation_not_asked", subject.unread)
-        expected_repo_trees = set(subject.judged.items())
+        judged = set(subject.judged.items())
+        # Without a repository the close has no tree of the files, and says only that.
+        # What lies there is named by the paths, the item's own or those that were typed.
+        expected_repo_trees = judged if subject.trees else judged | expected_repo_trees
     if is_evaluate and wt_rec is None:
         # A walkthrough is of one repository. The files can be in several.
         wt_rec = receipts.latest_walkthrough_receipt(
