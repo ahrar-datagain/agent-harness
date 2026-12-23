@@ -16,15 +16,16 @@ check the result.
 | [Hook Adapter](skills/hook-adapter/SKILL.md) | “Adapt this Claude Code hook for Codex and Antigravity.” | Compare triggers, preview provider settings and flag behavior that needs a different design. |
 | [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
 | [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
-| [Video Walkthrough](skills/video-walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” | One browser choice per session, a full role-aware walk, frame review and verified delivery when requested. |
-| [Workflow UX](skills/workflow-ux/SKILL.md) | “Can a reviewer finish the task without help and tell which records changed?” | A matched comparison of effort, accessibility, recovery and verified outcomes. |
+| [Walkthrough](skills/walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” or “Can a reviewer finish the task without help and tell which records changed?” | Plan, build, record, review and deliver a walk through a task. A full role-aware recording, frame review, a comparison of effort and recovery, and verified delivery when requested. |
 
 Council uses Centaur to check findings. It needs three eligible providers
 and consumes review quota. Session Retro and Query Cost include optional
 offline tools for Python 3.10 or later. Checkout Audit has a manual procedure
-and an optional Git helper that uses the harness environment. Video Walkthrough
-includes [isolated Playwright recording](skills/video-walkthrough/references/capture.md)
-and [local frame analysis](skills/video-walkthrough/references/review.md).
+and an optional Git helper that uses the harness environment. Walkthrough
+includes [isolated Playwright recording](skills/walkthrough/references/record.md)
+and [local frame analysis](skills/walkthrough/references/review-frames.md).
+It replaces Video Walkthrough and Workflow UX. For one version their old names
+still lead to it.
 
 Use the project's existing settings for branches, environments, budgets,
 tools and document destinations. No skill requires a particular hosting
@@ -102,7 +103,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Get local scale reminders after relevant prompts, edits and session recovery. | `"$HOME/.local/bin/harness" scale show` | [Scale checks and hooks](docs/scale.md) |
-| Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Workflow UX and evidence](docs/ux.md) |
+| Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Measured journeys and evidence](docs/ux.md) |
 | Keep working state across compactions and get advice at logical points. | `"$HOME/.local/bin/harness" compact show` | [Compaction checkpoints](docs/compact.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |

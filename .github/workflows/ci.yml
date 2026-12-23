@@ -111,7 +111,7 @@ jobs:
           set -euo pipefail
           # Run the offline fixture with the scanner's own Python and media dependencies.
           {
-            sed -n '1,4p' skills/video-walkthrough/scripts/frame_scan.py
+            sed -n '1,4p' skills/walkthrough/scripts/frame_scan.py
             cat tests/check_video_frames.py
           } | uv run --python 3.12 --script -
 

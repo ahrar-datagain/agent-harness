@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-HERE = Path(__file__).resolve().parents[1] / "skills" / "video-walkthrough" / "scripts"
+HERE = Path(__file__).resolve().parents[1] / "skills" / "walkthrough" / "scripts"
 BROWSER = runpy.run_path(str(HERE / "browser_choice.py"))
 DELIVERY = runpy.run_path(str(HERE / "delivery.py"))
 METRICS = runpy.run_path(str(HERE / "frame_scan.py"))

@@ -9,7 +9,7 @@ through the product. Verify the actual download and what it takes to
 produce it, including a retry after failure.
 The instructions guide the agent. They do not change any product settings.
 
-Version 3 adds the [video walkthrough choice](../skills/video-walkthrough/references/hosts/session.md).
+Version 3 adds the [video walkthrough choice](../skills/walkthrough/references/hosts/session.md).
 Only a timely Yes selects the personal browser extension. The default is
 an isolated host browser. The agent remembers the choice for the current
 session. Video review alone does not open a browser.
@@ -23,7 +23,12 @@ Version 5 makes host Chrome the default for ordinary work and tests.
 When the user or project has already selected the host, skip the recording
 card. Otherwise keep the single opt-in card. Close private test contexts
 and their browser on every exit. Leave shared services and other tabs
-alone. See [teardown and cancellation](../skills/video-walkthrough/references/capture.md).
+alone. See [teardown and cancellation](../skills/walkthrough/references/record.md).
+
+Version 7 names [walkthrough](../skills/walkthrough/SKILL.md), which replaces
+`video-walkthrough` and `workflow-ux`, and says when to use it and when not.
+Codex shows its model only the names of skills, so these lines are what starts
+it there for frontend work. The choice of a browser stays as it was.
 
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup

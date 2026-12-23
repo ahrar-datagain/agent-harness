@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 7409,
+        "bytes": 7443,
         "path": "SKILL.md",
-        "sha256": "50a9e95b563a68cf61418546ba0542ed554733e012fe92c3852c698c8558476b"
+        "sha256": "482b51d459219b4f3aa698e1eb532e98a8333e1cd03dec8dfda4f7bf6773ab08"
       },
       {
         "bytes": 6212,
@@ -29,9 +29,9 @@
         "sha256": "b206d7089b0b1fbba554b29d03c45072844dbd096cacbd65c0768a2940967e12"
       },
       {
-        "bytes": 4543,
+        "bytes": 4537,
         "path": "references/workflow.md",
-        "sha256": "29e6ea6da4b67375d1409c8b6db95ecb560c5c36b6366508d9ad11e15779507e"
+        "sha256": "288f337bb16febfc15d6f9be51bf73f5125fa551a564f7731d3967d8689705c8"
       }
     ],
     "checkout-audit": [
@@ -304,24 +304,46 @@
     ],
     "video-walkthrough": [
       {
-        "bytes": 3578,
+        "bytes": 694,
         "path": "SKILL.md",
-        "sha256": "627ad4eabc14b2403f43508e07ac862eaba900d2044160a51e9da874595d28d3"
+        "sha256": "64b4cc08bdb9f9c0f690de9afaa3c37cd51f0680bbdfd8bdbd9fdb64322bcf13"
       },
       {
-        "bytes": 5018,
-        "path": "references/capture.md",
-        "sha256": "07d9d7e4ca46e2bd11c3589585a181b8c89b090819b361998c30166e2d6c1abb"
+        "bytes": 209,
+        "path": "agents/openai.yaml",
+        "sha256": "2cbaaa041bcb67d314c0a6fdcb540a466c3561dfe90ff9d9446201a38f73aa19"
+      }
+    ],
+    "walkthrough": [
+      {
+        "bytes": 4137,
+        "path": "SKILL.md",
+        "sha256": "9b82a8e462f237f8d235b115b1bf4105b39e91590f4c6f21913269083b5fb8e7"
       },
       {
-        "bytes": 4390,
-        "path": "references/delivery.md",
-        "sha256": "95394afb3b18bd92c2b01de88822c5f2683a878b24986e185a813529193cffba"
+        "bytes": 3059,
+        "path": "references/build.md",
+        "sha256": "1033cbab3e09710bd8d84fa07cf7d879009abfb4c1eb8a5eb840394a7927c618"
       },
       {
-        "bytes": 3628,
+        "bytes": 7289,
+        "path": "references/deliver.md",
+        "sha256": "02ff811f73534826acbcfeb8c1a721bf3602a47d88b657b98002052e13030cb0"
+      },
+      {
+        "bytes": 677,
+        "path": "references/example/patterns.json",
+        "sha256": "21121458fb0d20c362ab60d5498db5b2e1362ef991e88d778852fd62970a3bce"
+      },
+      {
+        "bytes": 1146,
+        "path": "references/example/plan.json",
+        "sha256": "6b338c29a6e1912e42ffbdabaf6684c6e7793edfb0b6846662051dfab2e51242"
+      },
+      {
+        "bytes": 3945,
         "path": "references/hosts/session.md",
-        "sha256": "9fdf273e4f1e025b50d5be7b2c097c202627b10b92008151a46038ae97946944"
+        "sha256": "1a0a9805e2745447e72f3afb6c55889a50d6b301a6328c09ddc25e20b728cabd"
       },
       {
         "bytes": 1447,
@@ -329,9 +351,29 @@
         "sha256": "9cd363b4673c153eb229880fa51f45eb61999a26148113e2136b05a176b40062"
       },
       {
-        "bytes": 4775,
-        "path": "references/review.md",
-        "sha256": "23f35627459f80228996a9c56e42712a8b23f75998bf809bf2f87396fac91bc1"
+        "bytes": 3452,
+        "path": "references/measure.md",
+        "sha256": "b9da9643254b0a95a3e6c3f8a8010a13145be19e2dc390a23edd1616d2195559"
+      },
+      {
+        "bytes": 3356,
+        "path": "references/plan.md",
+        "sha256": "d779e59d54bd4f2556a376f1ac9b20c65da977fbf22612968307b229e8533881"
+      },
+      {
+        "bytes": 5214,
+        "path": "references/record.md",
+        "sha256": "672ded6a4bc793474e254474bc59402c7f967dd8609081d60c1315fae77b9395"
+      },
+      {
+        "bytes": 5223,
+        "path": "references/review-frames.md",
+        "sha256": "899525a066db5da4b2883971eba019013b8cbce529f615e51aa9a0bcff8c1bb5"
+      },
+      {
+        "bytes": 2392,
+        "path": "references/review-person.md",
+        "sha256": "c0e3c4b27b97871c39edc69e7569c05e739fba15ed8528d4d3603a9d07fab8e3"
       },
       {
         "bytes": 7170,
@@ -356,34 +398,14 @@
     ],
     "workflow-ux": [
       {
-        "bytes": 2757,
+        "bytes": 695,
         "path": "SKILL.md",
-        "sha256": "72fc7e48b92d3b2475976d8eb0094d4868c779d678322ad7d44a618e9b5ded87"
+        "sha256": "5b382abd03bc64e5e81650bf83b481ee6f16f49d42d18c46c3f231f8cdd1a63b"
       },
       {
-        "bytes": 2236,
-        "path": "references/evidence.md",
-        "sha256": "0dd7c15a1091a5a2013b4c164b020f7b74a7dc42e8c5ca3996e7eba835c944d0"
-      },
-      {
-        "bytes": 677,
-        "path": "references/example/patterns.json",
-        "sha256": "21121458fb0d20c362ab60d5498db5b2e1362ef991e88d778852fd62970a3bce"
-      },
-      {
-        "bytes": 1146,
-        "path": "references/example/plan.json",
-        "sha256": "6b338c29a6e1912e42ffbdabaf6684c6e7793edfb0b6846662051dfab2e51242"
-      },
-      {
-        "bytes": 2999,
-        "path": "references/plan.md",
-        "sha256": "053ab36c57adb8a6fa3df5cf4619001c5566484acdfadb57721a7e1060b374e7"
-      },
-      {
-        "bytes": 3370,
-        "path": "references/review.md",
-        "sha256": "72df6c4ee350736a033cc700dc50982c4dd47127954a10578e69fb8052fb938a"
+        "bytes": 209,
+        "path": "agents/openai.yaml",
+        "sha256": "2cbaaa041bcb67d314c0a6fdcb540a466c3561dfe90ff9d9446201a38f73aa19"
       }
     ]
   }

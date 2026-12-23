@@ -1,20 +1,21 @@
-# Capture the full journey
+# Record the full journey
 
-## Plan from a real operator task
+Settle the first section of the [plan](plan.md) before you start.
 
-Read the project's chosen host, environments, role grants, sample variants,
-time zone, destination and delivery conventions. Preserve the active build
-and data scope in the private notes. Verify switches of account, customer,
-sub-account and role on screen. An administrator imitating a processor
-does not establish coverage of the processor's actual permissions.
+Default to isolated Playwright with host Chrome. Use Brave if selected.
+Follow the [session procedure](hosts/session.md) with the
+[choice helper](../scripts/browser_choice.py) before touching any browser.
+Honor a host-only instruction immediately. Never probe the extension as a
+fallback.
 
-For example, a core walk might span an administrator, internal manager,
-client administrator, proofreader and processor. Follow the actual sequence
-in the product. Include distinct business cases, such as a bill with
-multiple entries, a notice with a deadline and an item with no match.
-A separate export walk can cover configuration, selection, a held row,
-the job, the downloaded file and the next person's view. Use representative
-inputs and independently reconcile totals and dates with the source.
+## Walk the actual workflow
+
+Use the project's walkthrough tools and Centaur's operator checks when
+available. Record one full video per workflow from the actual entry point
+through decisions, handoffs, waits, saved result, reload and next reader.
+Include the source and user-facing output where relevant. Show who is
+acting and distinguish real roles from simulations. Preserve useful
+business detail. Keep authentication secrets outside the capture.
 
 Keep the operator's pace. Allow reading time at decisions, expose the
 selected destination and why a control is unavailable, and show actual
@@ -23,6 +24,10 @@ or adverse branches only in a permitted venue. Never repeat an uncertain
 submission to improve the video. For a read-only production walk use
 existing records and permitted navigation. Identify any write path shown
 in QA separately. Do not mix environments in one unlabeled video.
+
+Keep the full original and requested screenshots. Label interrupted
+or blocked work. A take with reading time is no measurement of effort. That
+needs a [separate run](measure.md).
 
 ## Isolated Playwright
 
@@ -46,7 +51,7 @@ and you are in the skill folder. Adjust the deadline to the workflow.
 uv run --python 3.12 --script scripts/record.py --calibrate --out "$PRIVATE/probe" --fps 60 --seconds 60
 ```
 
-For this offline probe only, add `--calibration` to the [scan](review.md).
+For this offline probe only, add `--calibration` to the [scan](review-frames.md).
 At 60 Hz and 60 fps expect `pulse_frames` of `[1, 3, 12]`. Exit 3 flags
 mismatches even at a steady rate. For other rates compare the recorded
 pulses with the render times in `capture.json`. Reduce load or change
@@ -92,3 +97,6 @@ the capture clock to visible actions. Disclose gaps. The recorder closes
 contexts before its browser on success and failure. Require a zero exit,
 `scenario_finished` and `browser_closed` for completion. In other runners
 use a fixture or `finally` block. Close only owned tabs on shared browsers.
+
+Then [review the frames](review-frames.md) of every recording, also of a
+blocked or unsuccessful one.

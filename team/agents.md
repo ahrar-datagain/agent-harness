@@ -1,4 +1,4 @@
-<!-- Team rules, version 5 -->
+<!-- Team rules, version 7 -->
 - **Configurability before customization.** Build a shared capability once.
   Before planning, coding or reviewing business behavior, ask what can vary by
   customer, industry, organization, role, jurisdiction or time. Reuse the
@@ -27,15 +27,20 @@
   the private browser even on failure. Verify cleanup on timeout or
   cancellation. In shared browsers close only tabs you opened. Never
   stop a shared service, another process or a person's existing session.
-- **Video walkthroughs.** Use `video-walkthrough`. A host-only request
+- **Walkthroughs.** Use `walkthrough` for frontend work that changes how
+  people complete a task: steps, lists, tables, choices, or buttons that
+  are hard to tell apart. Also use it to record, review or deliver a
+  walk. It replaces `video-walkthrough` and `workflow-ux`. Skip it for a
+  typo in one label, a screenshot, ordinary QA and the
+  `harness ui walkthrough` command. For a recording, a host-only request
   or project rule selects the host immediately. Otherwise ask once per
-  session by nonblocking card about Claude for Chrome. Only a direct
-  Yes within 60 seconds selects the personal extension. The default,
-  No or timeout uses host Chrome. Never probe first. Reuse the decision
-  across turns, recordings, model switches and memory compaction.
-  Never re-prompt on recovery or promote a late reply. If the choice
-  is lost after recovery, stay on the host. Honor revocation immediately.
-  Follow the requested environment and delivery scope, including clearly
+  session by nonblocking card about Claude for Chrome. Only a direct Yes
+  within 60 seconds selects the personal extension. The default, No or
+  timeout uses host Chrome. Never probe first. Reuse the decision across
+  turns, recordings, model switches and memory compaction. Never
+  re-prompt on recovery or promote a late reply. If the choice is lost
+  after recovery, stay on the host. Honor revocation immediately. Follow
+  the requested environment and delivery scope, including clearly
   implied actions. Keep full walks, verify actual roles and inspect the
   original recording for brief defects. A browser choice grants no extra
   permissions. Review-only or upload-only work needs no recording card.

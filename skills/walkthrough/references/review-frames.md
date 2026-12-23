@@ -1,10 +1,18 @@
 # Review the original at frame precision
 
+For a supplied recording this page is enough. Do not ask a browser question,
+open a live site or rerun the workflow.
+
 Review every recording, including blocked and unsuccessful walks. Use the
 original independent of any streaming preview. Confirm the first action,
 each decision, handoffs, waits, errors, final result and the last frame.
 Keep diagnostic files in approved private storage. Use a deadline on the
 processing machine sized for the footage. Clean up after verification.
+
+Use the local timing and pixel scanner alongside the existing frame analysis
+tool and, when available and authorized, native video understanding. Inspect
+exact neighboring frames and check the business consequence before
+classifying a defect.
 
 ## 1. Measure the video
 
@@ -65,8 +73,9 @@ Check one-frame wrong values, stale customer or role labels, disabled
 controls that briefly enable, double submissions, menu jumps, broken
 layouts, unpainted views, misleading success, vanishing warnings, spinners,
 focus loss and errors during handoff or reload. Compare a working control.
-Review lasting changes as carefully as flashes. Finish by opening the
-actual saved record or file with the permitted role where authorized.
+Review lasting changes as carefully as flashes. After your own walk, finish
+by opening the actual saved record or file with the permitted role where
+authorized. For a supplied recording, list the saved result as not verified.
 
 ## 3. Interpret and corroborate
 

@@ -18,7 +18,7 @@ from harness_core.ux import hooks
 
 EXAMPLE = (
     Path(__file__).resolve().parents[3]
-    / "skills/workflow-ux/references/example/plan.json"
+    / "skills/walkthrough/references/example/plan.json"
 )
 
 
@@ -139,7 +139,7 @@ def test_cycles(
         if acp
         else {"prompt": "Fix the toolbar"}
     )
-    assert "workflow-ux" in str(event(prompt, content))
+    assert "Use walkthrough" in str(event(prompt, content))
     assert "deny" in str(event(pre, single))
     ux("plan", "--bind", "--plan", str(EXAMPLE))
     assert not event(pre, single)

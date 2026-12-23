@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { beginTask, report, sha256 } from "./ux.mjs";
 
-const source = await readFile(new URL("../../skills/workflow-ux/references/example/plan.json", import.meta.url));
+const source = await readFile(new URL("../../skills/walkthrough/references/example/plan.json", import.meta.url));
 const [policy] = JSON.parse(source).cases;
 const output = process.argv[2];
 if (!output) throw new Error("Provide a new private directory for fixture results.");
