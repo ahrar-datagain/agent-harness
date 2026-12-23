@@ -5679,6 +5679,24 @@ def test_an_item_is_judged_as_it_was_handed_in_and_not_with_what_came_after(
     assert f"name its commit: `harness work land {wid} --sha <commit>`" in printed
 
 
+def test_a_second_round_does_not_rest_on_what_the_first_one_showed(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    at = int(time.time())
+    wid = _proved(cfg, group, at, ticket="DEMO-1")
+    assert work.submit_work(cfg, group, WRITER, work_id=wid, raw_paths=TARGET)["ok"]
+    _review(cfg, group, TARGET, at)
+    assert work.done_work(cfg, group, WRITER, work_id=wid)["certified"]
+    # It is opened again for a fix. Nobody runs a test of it or looks at it.
+    work.start_work(cfg, group, WRITER, ticket_key="DEMO-1", offline=True)
+    (group / "api/a.txt").write_text("the fix")
+    _git(group / "api", "commit", "-qam", "the fix")
+    _pushed(group / "api")
+    closed = work.done_work(cfg, group, WRITER, work_id=wid)
+    assert not closed["certified"] and not closed["ok"], closed["status"]
+    assert closed["decision"]["satisfied_count"] == 0
+
+
 def _worked_elsewhere(
     patch: pytest.MonkeyPatch,
     *places: work_scope.WorkElsewhere,

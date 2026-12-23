@@ -16,6 +16,7 @@ from harness_core import (
     telemetry,
     work,
 )
+from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
 LINE = "refs/remotes/origin/main"
@@ -789,6 +790,21 @@ def left_outside(closed: dict[str, Any]) -> str:
     )
 
 
+def with_ticket(
+    config: paths.HarnessPaths, at: Path, actor: radar.Actor = WRITER
+) -> str:
+    """Start the item of a ticket, go on with it, or open it again where it is closed."""
+    return work.start_work(
+        config,
+        at,
+        actor,
+        title="update a path",
+        ticket_key="ABC-1",
+        raw_files=["item"],
+        offline=True,
+    )["item"]["id"]
+
+
 def submit(config: paths.HarnessPaths, root: Path, wid: str, *names: str) -> None:
     result = work.submit_work(
         config,
@@ -971,25 +987,15 @@ def test_a_hand_in_without_a_commit_counts_until_the_item_is_opened_again(
     config: paths.HarnessPaths, tmp_path: Path, after: str
 ) -> None:
     root = remote(tmp_path)
-    ticket = "" if after == "has no ticket" else "ABC-1"
-
-    def begin() -> str:
-        return work.start_work(
-            config,
-            root,
-            WRITER,
-            title="update a path",
-            ticket_key=ticket,
-            raw_files=["item"],
-            offline=True,
-        )["item"]["id"]
-
-    wid = begin()
+    ticket = after != "has no ticket"
+    wid = with_ticket(config, root) if ticket else start(config, root, "item")
     first = change(root, "first")
     git(root, "update-ref", LINE, first)
     (root / "item").write_text("fix")
     submit(config, root, wid)
     git(root, "checkout", "-q", "--", "item")
+    # Somebody goes on with it. It was open, so what was said of it still counts.
+    assert not ticket or with_ticket(config, root) == wid
     way = ""
     # The same command again is no new hand-in.
     for _ in range(2):
@@ -1004,7 +1010,8 @@ def test_a_hand_in_without_a_commit_counts_until_the_item_is_opened_again(
     if not ticket:
         assert "start a fresh item for its files" in way
         return
-    assert "`harness work start --ticket ABC-1`" in way and begin() == wid
+    assert "`harness work start --ticket ABC-1`" in way
+    assert with_ticket(config, root) == wid
     if after == "handed in":
         submit(config, root, wid)
         closed = work.done_work(config, root, WRITER, work_id=wid)
@@ -1012,6 +1019,181 @@ def test_a_hand_in_without_a_commit_counts_until_the_item_is_opened_again(
         git(root, "update-ref", LINE, fixed := change(root, "fix"))
         closed = work.land_work(config, root, WRITER, work_id=wid, landed_sha=fixed)
     assert closed["ok"] and not closed["decision"]["parity"]["work_elsewhere"]
+
+
+# What was said of an item, one after the other, and which commit a close that names none
+# judges then. All of them are published. The last one is judged as it lies: nobody named it.
+LAST_SAID = {
+    "closed by another commit than the one handed in, then closed again": (
+        "commit, hand in, commit, name, commit, close, commit",
+        1,
+    ),
+    "opened again": (
+        "commit, land cut off, commit, land, commit, hand in, commit, name, start, commit",
+        -1,
+    ),
+    "opened again and landed": (
+        "commit, hand in, close, start, commit, land, commit",
+        1,
+    ),
+    # What is still open when this version comes.
+    "handed in and landed under 6731eaba": (
+        "commit, hand in, as 6731eaba, land as 6731eaba, commit",
+        -1,
+    ),
+    "landed under the 24th": ("commit, land, commit", 0),
+    "opened again under the 24th": (
+        "commit, land, close, start as the 24th, commit",
+        -1,
+    ),
+    "opened again under the 24th and handed in": (
+        "commit, hand in, close, start as the 24th, commit, hand in, commit",
+        1,
+    ),
+}
+
+
+@pytest.mark.usefixtures("compared_once")
+@pytest.mark.parametrize("name", LAST_SAID)
+def test_a_close_judges_what_was_said_last(
+    config: paths.HarnessPaths, tmp_path: Path, name: str
+) -> None:
+    from harness_core import landings
+
+    root = remote(tmp_path)
+    wid = with_ticket(config, root)
+    said, expected = LAST_SAID[name]
+    commits: list[str] = []
+
+    def stored(*changes: str) -> tuple[int, str]:
+        with work.open_db(config, root, write=True) as db:
+            for sql in changes:
+                db.execute(sql)
+            asked = "SELECT version, scope_json FROM work_items"
+            return tuple(db.execute(asked).fetchone())
+
+    def close(sha: str = "") -> str:
+        done = work.land_work(config, root, WRITER, work_id=wid, landed_sha=sha)
+        assert done["ok"], done["reasons"]
+        return done["decision"]["parity"]["commits"]["repo"]
+
+    for step in said.split(", "):
+        version, before = stored()
+        if step == "commit":
+            name = f"part {len(commits)}" if commits else "item"
+            commits.append(change(root, "work", name))
+            git(root, "update-ref", LINE, "HEAD")
+        elif step == "hand in":
+            submit(config, root, wid)
+        elif step in ("name", "close"):
+            close(commits[-1] if step == "name" else "")
+        elif step.startswith("start"):
+            assert with_ticket(config, root) == wid
+            if step.endswith("the 24th"):
+                # It left the commits in the binding, and did not say what this start was.
+                stored(
+                    f"UPDATE work_items SET scope_json='{before}'",
+                    "UPDATE work_events SET meta_json=json_remove(meta_json,'$.opened_again')",
+                )
+        elif step == "as 6731eaba":
+            stored(
+                "UPDATE work_items SET scope_json=json_set(scope_json,'$.repo[0].commit','')",
+                "UPDATE work_events SET meta_json='{}'",
+            )
+        elif step == "land as 6731eaba":
+            row = json.dumps(["main", commits[-1], commits[-1], ["main"]])
+            with radar.open_db(config, root, write=True) as db:
+                db.execute("INSERT INTO meta VALUES('last_apply:repo',?)", (row,))
+        else:
+            tip, names = commits[-1], ["main", "refs/heads/main", str(root)]
+            row = landings.Landing(
+                "main", tip, tip, names, line=LINE, work_id=wid, applied=True
+            )
+            with radar.open_db(config, root, write=True) as db:
+                landings.remember(db, "repo", row)
+            judged = {"work_id": wid, "item_version": version}
+            if step == "land":
+                assert work.remember_integrated(
+                    config, root, judged, repo="repo", source="main", commit=tip
+                )
+    assert commits.index(close()) == expected % len(commits)
+
+
+def test_a_close_after_a_named_commit_leaves_the_same_outside(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    git(root, "update-ref", LINE, first := change(root, "first"))
+    tip = change(root, "never published")
+    named = work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)
+    again = work.done_work(config, root, WRITER, work_id=wid)
+    assert tip in left_outside(named) and left_outside(again) == left_outside(named)
+
+
+def test_an_item_that_is_opened_again_starts_with_nothing_said(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    root = remote(tmp_path)
+    fork = git(root, "rev-parse", "HEAD").decode().strip()
+    wid = with_ticket(config, root)
+    first = change(root, "first")
+    submit(config, root, wid)
+    # It waited for a deployment, and the line it was landed on was kept with it.
+    stage = "refs/remotes/origin/stage"
+    git(root, "update-ref", stage, first)
+    with work.open_db(config, root, write=True) as db:
+        kept = json.dumps({"repo": stage})
+        db.execute("UPDATE work_items SET landed_on_json=?", (kept,))
+    assert work.land_work(config, root, WRITER, work_id=wid, landed_sha=first)["ok"]
+    assert with_ticket(config, root) == wid
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    assert not (item["landed_on"] or item["landed_sha"])
+    # The first round took a wrong way. The second one begins where that one began.
+    linked = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(linked), fork)
+    second = change(linked, "second")
+    submit(config, linked, wid)
+    git(root, "update-ref", LINE, second)
+    closed = work.done_work(config, linked, WRITER, work_id=wid)
+    assert closed["decision"]["parity"]["commits"] == {"repo": second}
+    assert "stage" not in str(closed["reasons"])
+
+
+@pytest.mark.usefixtures("compared_once")
+@pytest.mark.parametrize(
+    ("after", "refused"), [(1, "work_item_thread_mismatch"), (2, "work_item_changed")]
+)
+def test_a_closed_item_that_is_opened_during_a_close_stays_open(
+    config: paths.HarnessPaths, tmp_path: Path, after: int, refused: str
+) -> None:
+    """Two agents. One closes it once more, the other one starts it while that is judged."""
+    root = remote(tmp_path)
+    wid = with_ticket(config, root)
+    git(root, "update-ref", LINE, change(root, "first"))
+    submit(config, root, wid)
+    assert work.done_work(config, root, WRITER, work_id=wid)["ok"]
+    decide, asked = work.evaluate_completion_decision, list[int]()
+    other = radar.Actor("other", "claudeAgent", True)
+
+    def meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        decision = decide(*args, **kwargs)
+        asked.append(1)
+        if len(asked) == after:
+            assert with_ticket(config, root, other) == wid
+        return decision
+
+    with (
+        patch.object(work, "evaluate_completion_decision", meanwhile),
+        pytest.raises(HarnessError) as stopped,
+    ):
+        work.done_work(config, root, WRITER, work_id=wid)
+    assert stopped.value.code == refused
+    item = work.get_contract_spec(config, root, other, work_id=wid)["item"]
+    assert (item["status"], item["thread_id"]) == ("in_progress", "other")
+    git(root, "update-ref", LINE, second := change(root, "second"))
+    closed = work.done_work(config, root, other, work_id=wid)
+    assert closed["decision"]["parity"]["commits"] == {"repo": second}
 
 
 # What was open at the hand-in, whether the run it rested on is known, whether its folder

@@ -1,15 +1,16 @@
 """Opt-in isolation for tests that exercise the user's Git and agent environment."""
 
+import functools
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from harness_core import sensors
+from harness_core import merge_preview, sensors
 
 
 @pytest.fixture
@@ -18,6 +19,19 @@ def candidate_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     from harness_core import landings
 
     monkeypatch.setattr(landings, "CANDIDATE_READY", True)
+
+
+@pytest.fixture
+def compared_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A close asks about the same commits three times, each time in a new process."""
+    compare = functools.cache(merge_preview.compare)
+
+    def once(
+        repo: Path, merges: Sequence[merge_preview.Merge], workspace: Path
+    ) -> list[merge_preview.Preview]:
+        return compare(repo, tuple(merges), workspace)
+
+    monkeypatch.setattr(merge_preview, "compare", once)
 
 
 @pytest.fixture

@@ -40,8 +40,10 @@ them.
 What a path of the item is, a file, a link, a folder or nothing any more, is said by the tree that is
 judged. For a repository judged by a commit that is the commit's tree, whatever lies in the checkout.
 
-- `harness work done` judges the commit handed in with `harness work submit` in each
-  repository, or its recorded landing or release. The item's applied landing also counts.
+- `harness work done` judges what was said last of the item in each repository: the commit
+  handed in with `harness work submit`, its recorded landing or release, or the commit that
+  an earlier close was given with `--sha`. Opening a closed item again ends all of it
+  ([what counts, and for how long](parity.md#closing-a-work-item)).
   Without a recorded result, the close, the item's page and the review judge the caller's
   checkout, including its edits. Another folder can stop a close. It never supplies its commit.
   `judged_as_handed_in` says when that checkout differs from the hand-in. Hand the fix in

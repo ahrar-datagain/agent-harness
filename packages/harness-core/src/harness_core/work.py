@@ -2152,6 +2152,7 @@ def start_work(
             "SELECT * FROM work_items WHERE id = ? OR (colophon_key != '' AND colophon_key = ?) LIMIT 1",
             (work_id, colophon_key),
         ).fetchone()
+        again = existing is not None and existing["status"] in _TERMINAL_STATUSES
         live_pending: list[dict[str, Any]] = []
         queued: dict[str, Any] | None = None
         if saved_item is not None and existing is not None:
@@ -2232,10 +2233,15 @@ def start_work(
                                      AND kept.provider=w.provider)""",
                 (work_id, actor.thread_id, actor.provider),
             )
+            bound = work_scope.extend(existing["scope_json"], binding)
+            if again:
+                bound = work_scope.without_commits(bound)
             conn.execute(
                 """UPDATE work_items
                    SET title=?, status='in_progress', certified=0, thread_id=?, provider=?,
                        checkout=?, branch=?, repo=?, files_json=?, scope_json=?,
+                       landed_on_json=CASE WHEN ? THEN '{}' ELSE landed_on_json END,
+                       landed_sha=CASE WHEN ? THEN '' ELSE landed_sha END,
                        colophon_workspace_id=CASE WHEN colophon_workspace_id='' THEN ? ELSE colophon_workspace_id END,
                        synced=CASE WHEN ? = 1 AND pending_sync_json = '[]' THEN 1 ELSE synced END,
                        version=version + 1,
@@ -2249,7 +2255,9 @@ def start_work(
                     branch_name,
                     repo_name,
                     json.dumps(merged_files),
-                    work_scope.extend(existing["scope_json"], binding),
+                    bound,
+                    again,
+                    again,
                     item_col_ws,
                     1 if synced else 0,
                     ts,
@@ -2318,6 +2326,8 @@ def start_work(
                         "synced": synced,
                         "project_source": proj_source,
                         **({"heads": start_heads} if existing is None else {}),
+                        # What was said before of where its work is ends with this (`_said`).
+                        **({"opened_again": True} if again else {}),
                     }
                 ),
                 ts,
@@ -3064,10 +3074,10 @@ class CloseSubject(NamedTuple):
         ws: Path,
         item: Mapping[str, Any],
         starts: work_scope.StartHeads,
+        said: work_scope.Said,
         *,
         now: int | None = None,
         call: Close | None = None,
-        handed_in: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Where the item's work lies beside these trees. A close asks once more, with the line it goes to."""
         suffix = " " + shlex.quote(f"--workspace={ws}")
@@ -3080,7 +3090,7 @@ class CloseSubject(NamedTuple):
             chosen=self.chosen,
             starts=starts,
             landed=self.landed,
-            handed_in=handed_in,
+            said=said,
             can_publish=bool(call and not item["somebody_elses"]),
             escape=call.unverified() + suffix if call else "",
             by_commit=call.by_commit() + suffix if call else "",
@@ -3287,10 +3297,17 @@ def close_subject(
             absent=tuple(absent),
             gone=tuple(gone),
         )
+    starts: work_scope.StartHeads = {}
+    said = work_scope.NOTHING_SAID
     try:
         if isinstance(landed, str):
             landed = _landed_members(ws, files, landed, repo) if landed.strip() else {}
-        chosen = {} if only_here else _handed_in_with(config, ws, item, landed)
+        if item.get("id") and not only_here:
+            with open_db(config, ws, write=False) as db:
+                if db is not None:
+                    starts = _start_heads(db, str(item["id"]))
+                    said = _said(config, ws, db, item)
+        chosen = {} if only_here else _handed_in_with(config, ws, item, landed, said)
         subject = _read_subject(ws, files, landed, chosen)
         if only_here:
             return subject
@@ -3298,13 +3315,7 @@ def close_subject(
         subject = subject._replace(lines=lines, made_on=made_on)
         if subject.unread or not files:
             return subject
-        starts: work_scope.StartHeads = {}
-        handed_in: dict[str, str] = {}
-        with open_db(config, ws, write=False) as db:
-            if db is not None and item.get("id"):
-                starts = _start_heads(db, str(item["id"]))
-                handed_in = _handed_in(config, ws, db, item)
-        projection = subject.projection(config, ws, item, starts, handed_in=handed_in)
+        projection = subject.projection(config, ws, item, starts, said)
         return subject._replace(
             work_elsewhere=sorted(projection["work_elsewhere"]),
             stops=sorted({(i["repo"], i["code"]) for i in projection["issues"]}),
@@ -3329,10 +3340,11 @@ def _handed_in_with(
     ws: Path,
     item: Mapping[str, Any],
     landed: Mapping[str, str],
+    said: work_scope.Said,
 ) -> dict[str, str]:
     """The commit the item was handed in or landed with, in each repository nobody named one for."""
     try:
-        return work_scope.results(config, ws, item, landed)
+        return work_scope.results(config, ws, item, landed, said)
     except work_scope.UnclearSource:
         raise
     except HarnessError as exc:
@@ -3747,35 +3759,47 @@ def _start_heads(conn: sqlite3.Connection, wid: str) -> work_scope.StartHeads:
     return cast(work_scope.StartHeads, heads)
 
 
-def _handed_in(
+def _said(
     config: paths.HarnessPaths,
     ws: Path,
     conn: sqlite3.Connection,
     item: Mapping[str, Any],
-) -> dict[str, str]:
-    """The trees an item was last handed in with since it was started or opened again.
+) -> work_scope.Said:
+    """What was said last of where the item's work is, by whichever command.
 
-    Also where one of them is in no commit, and whatever became of the item since.
-    Verification can have been repeated on another tree since, so only the hand-in itself
-    says it. An older version wrote down no trees, only the run it rested on, which has
-    the tree of one repository. Where nothing says it, the tree is empty.
+    Opening a closed item again ends all of it. Starting an open one says nothing new.
+    Verification can have been repeated on another tree since the hand-in, so only the
+    hand-in itself says what was in it. An older version wrote down no trees, only the
+    run it rested on, which has the tree of one repository. Where nothing says it, the
+    tree is empty.
     """
-    event = conn.execute(
-        "SELECT meta_json FROM work_events WHERE work_id=?1 AND kind='submit' AND id > "
-        "(SELECT coalesce(max(id), 0) FROM work_events WHERE work_id=?1 AND kind='start')"
-        " ORDER BY id DESC LIMIT 1",
+    handed: dict[str, Any] = {}
+    said, closed = work_scope.NOTHING_SAID, False
+    for event in conn.execute(
+        "SELECT kind, meta_json FROM work_events WHERE work_id=? AND kind IN"
+        " ('start', 'submit', 'land', 'closed_unverified') ORDER BY id",
         (item["id"],),
-    ).fetchone()
-    if event is None:
-        return {}
-    saved = json.loads(event["meta_json"])
-    if "trees" in saved:
-        return saved["trees"]
-    run = receipts.get_receipt(config, ws, str(saved.get("receipt_id", ""))) or {}
-    return {
-        name: run["tree_sha"] if run.get("repo") == name else ""
-        for name in cast(work_scope.Scope, item.get("scope") or {})
-    }
+    ):
+        if event["kind"] == "start" and not closed:
+            continue
+        meta = json.loads(event["meta_json"] or "{}")
+        if event["kind"] == "start":
+            handed, closed = {}, False
+            said = work_scope.Said(again=True, older="opened_again" not in meta)
+        elif event["kind"] == "submit":
+            handed, said = meta, said._replace(older=False)
+        else:
+            closed = True
+            said = said._replace(named=meta.get("basis", {}).get("named", {}))
+    if not handed:
+        return said
+    if (trees := handed.get("trees")) is None:
+        run = receipts.get_receipt(config, ws, str(handed.get("receipt_id", ""))) or {}
+        trees = {
+            name: run["tree_sha"] if run.get("repo") == name else ""
+            for name in cast(work_scope.Scope, item.get("scope") or {})
+        }
+    return said._replace(handed_in=trees)
 
 
 def _last_close(conn: sqlite3.Connection, work_id: str) -> dict[str, Any]:
@@ -4611,7 +4635,7 @@ def land_work(
         )
 
         start_heads = _start_heads(conn, item["id"])
-        submitted_trees = _handed_in(config, ws, conn, item)
+        said = _said(config, ws, conn, item)
         last = _last_close(conn, item["id"])
 
     call = Close(
@@ -4693,9 +4717,9 @@ def land_work(
             ws,
             {**item, "landed_on": {**item["landed_on"], **decision["lines"]}},
             start_heads,
+            said,
             now=ts,
             call=call,
-            handed_in=submitted_trees,
         )
         mandatory = projection["mandatory"]
         # A terminal result can name this item's files. Other people's paths
@@ -4953,6 +4977,12 @@ def land_work(
                         "basis": {
                             "trees": closed.judged,
                             "commits": closed.commits,
+                            # What the next close means where it names none.
+                            "named": {
+                                member: commit
+                                for member, commit in closed.commits.items()
+                                if member in {*said.named, *closed.landed}
+                            },
                             "lines": latest["lines"],
                             "evaluation": latest["certification"]["basis"].get(
                                 "evaluation", {}

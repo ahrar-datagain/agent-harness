@@ -127,13 +127,18 @@ a commit from before the start and the base of a stacked branch all look like so
 else's work to Git, so they stop nobody.
 
 A hand-in, a recorded landing and a commit named with `--sha` say which work is meant.
+The last of them counts, also for a close that names no commit and once the item is closed.
+Opening a closed item again (`harness work start --ticket <KEY>`) ends what was said
+before: the second round is judged as it lies until somebody says something of it. A start
+of an open item ends nothing. An older version can have opened it again and left the commit
+of the first round with it. That one does not count either.
+
 What stays outside is only named then. After `--sha` the certificate goes all the same
 where unpublished work is in the item's own files, where the last hand-in had changes
 that were in no commit, and where another place has more of the item's files and the
-item has no recorded start, which older versions did not write down. The hand-in counts
-until the item is opened again, also once it is closed. Of a hand-in that an older version
-took, only the run it rested on says what was in it. Without that run nothing is certified
-once a folder of the item is gone.
+item has no recorded start, which older versions did not write down. Of a hand-in that an
+older version took, only the run it rested on says what was in it. Without that run nothing
+is certified once a folder of the item is gone.
 
 Every close asks all of this, also a second one. If that one is refused, the item stays
 closed as it was.
