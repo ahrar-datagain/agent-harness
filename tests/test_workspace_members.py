@@ -902,6 +902,94 @@ def test_a_commit_of_a_submodule_that_the_landing_cannot_or_need_not_bring(
         assert said == [] and report["ok"] and not (comp / ".git").exists()
 
 
+HIDDEN = ["staged", "overlooked", "ignored", "one below", "staged one below"]
+
+
+@pytest.mark.parametrize("how", HIDDEN)
+def test_a_submodule_behind_its_commit_is_found_whatever_hides_it(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+) -> None:
+    """What is checked out and the index can both be behind, and agree with each other."""
+    comp, inner = nested(root)
+    task = task_with_submodules(root)
+    commit(task, "a.py", "A = 3")
+    commit(task / "comp/inner", "a.py", "A = 2")
+    git(task / "comp", "commit", "-qm", "next", "inner")
+    git(task, "commit", "-qm", "next", "comp")
+    item = work.start_work(
+        cfg, root, ACTOR, title="Inner", offline=True, raw_files=["a.py", "comp/a.py"]
+    )["item"]["id"]
+    monkeypatch.chdir(root)
+
+    def types(status: int) -> str:
+        capsys.readouterr()
+        typed = ["land", "topic", "--apply", "--keep", "--work", item]
+        typed += ["--workspace", str(root)]
+        assert harness_cli.main(typed) == status, capsys.readouterr()
+        spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)["item"]
+        assert spec["status"] == ("in_progress" if status else "landed")
+        return capsys.readouterr().out
+
+    below = "one below" in how
+    old = git(inner, "rev-parse", "HEAD")
+    if how == "ignored":
+        git(root, "config", "submodule.comp.ignore", "all")
+    update = f"`git -C {root} submodule update --no-fetch --recursive -- comp`"
+    assert update in types(3)
+    above, name = (comp, "inner") if below else (root, "comp")
+    if below:
+        # The upper one stands right, and somebody goes back in the one that is in it.
+        subprocess.run(shlex.split(update.strip("`")), check=True, timeout=20)
+        git(inner, "checkout", "-q", old)
+    if "staged" in how:
+        git(above, "add", "--", name)
+    elif how == "overlooked":
+        git(root, "update-index", "--assume-unchanged", "comp")
+    # Asked again and again: it does not close the item by itself.
+    said = ""
+    for _ in range(2):
+        said = types(3)
+        assert ("somebody has staged that" in said) == ("staged" in how)
+        assert (update in said) == ("staged" not in how)
+    if "staged" in how:
+        show = f"git -C {above} diff --cached --ignore-submodules=none -- {name}"
+        assert f"`{show}` shows it" in said
+        assert name in git(above, *shlex.split(show)[3:])
+        git(above, "restore", "--staged", name)
+        assert update in types(3)
+    subprocess.run(shlex.split(update.strip("`")), check=True, timeout=20)
+    assert types(0).startswith("ALREADY APPLIED")
+    assert git(inner, "rev-parse", "HEAD") == git(
+        task / "comp/inner", "rev-parse", "HEAD"
+    )
+
+
+def test_a_setting_that_hides_a_submodule_takes_nothing_out_of_a_landing(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    comp = below(root, "new submodule")
+    task = task_with_submodules(root)
+    new = commit(task / "comp", "a.py", "A = 2")
+    git(task, "commit", "-qm", "next", "comp")
+    git(root, "config", "submodule.comp.ignore", "all")
+    assert not git(root, "diff", "--name-only", "main", "topic")
+    seen = land.land_branch(cfg, root, ACTOR, "topic", run_tests=True)
+    assert seen["changed_files"] == ["comp"] and seen["verdict"] == "BLOCKED", seen
+    assert any("is in" in w and "alone" in w for w in seen["warnings"])
+    # A pointer that somebody else has moved in the root is in the way of it.
+    commit(comp, "a.py", "A = 9")
+    kept = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
+    assert not kept["applied"] and "'comp'" in kept["apply_error"], kept
+    git(comp, "reset", "-q", "--hard", "HEAD~1")
+    done = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
+    assert done["applied"] and git(comp, "cat-file", "-t", new) == "commit"
+    assert "names another version of the submodule 'comp'" in done["apply_error"]
+
+
 def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

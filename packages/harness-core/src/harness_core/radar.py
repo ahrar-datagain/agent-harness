@@ -2351,7 +2351,10 @@ def build_review_packet(
             break
         try:
             proc = subprocess.run(
-                ["git", "-C", str(repo), "diff", "HEAD", "--", *rpaths],
+                [
+                    *("git", "-C", str(repo), "diff", "--ignore-submodules=none"),
+                    *("HEAD", "--", *rpaths),
+                ],
                 capture_output=True,
                 text=True,
                 timeout=10,

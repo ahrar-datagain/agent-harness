@@ -25,7 +25,8 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
-from collections.abc import Callable, Collection, Mapping, Sequence
+import time
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,7 +73,7 @@ def _git_env(protocol: str = "") -> dict[str, str]:
 
 
 def _run_git(
-    repo: Path, args: list[str], *, timeout: int = 15, protocol: str = ""
+    repo: Path, args: list[str], *, timeout: float = 15, protocol: str = ""
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -764,6 +765,11 @@ class Incoming:
     twice: Collection[str] = ()
 
 
+# A setting for a submodule can take its pointer out of every comparison that names no mode.
+_EVERY = "--ignore-submodules=none"
+_RAW = ("--no-renames", "--no-abbrev", "--raw", "-z", _EVERY)
+
+
 def _links(listed: str) -> dict[str, str]:
     """Each path of a raw diff, with the commit that it names where a submodule is there now."""
     fields = listed.split("\0")[:-1]
@@ -839,7 +845,7 @@ def plan(
     files_p = _run_git(
         repo,
         [
-            *("diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z"),
+            *("diff-tree", "-r", *_RAW),
             *(fork, source, "--"),
         ],
     )
@@ -899,7 +905,7 @@ def plan(
     if fresh and tree and target != fork:
         raw = parity.read(
             repo,
-            *("diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z"),
+            *("diff-tree", "-r", *_RAW),
             *(target, tree),
         )
         arrives = _links(os.fsdecode(raw))
@@ -937,6 +943,7 @@ def _inspect_range_migrations(
     added = parity.read(
         repo,
         "diff",
+        _EVERY,
         "--name-only",
         "-z",
         "--diff-filter=A",
@@ -1185,6 +1192,7 @@ def _overlap(
         "diff-tree",
         "--no-commit-id",
         "--no-renames",
+        _EVERY,
         "--name-only",
         "-r",
         "-z",
@@ -1321,24 +1329,33 @@ def _preserved(repo: Path, before: Edits) -> bool:
     return not _disturbed(repo, before)
 
 
-def _contains(repo: Path, at: str, commit: str) -> bool | None:
+def _contains(repo: Path, at: str, commit: str, seconds: float = 15) -> bool | None:
     """Whether the first commit holds the second. None is "Git did not say"."""
     if at == commit:
         return True
-    said = _run_git(repo, ["merge-base", "--is-ancestor", commit, at]).returncode
+    asked = ["merge-base", "--is-ancestor", commit, at]
+    said = _run_git(repo, asked, timeout=seconds).returncode
     # One is Git's no. Any other status is a question it could not answer.
     return said == 0 if said in (0, 1) else None
 
 
-def _root_holds(repo: Path, tip: str) -> tuple[bool | None, str]:
-    """Whether the root holds this commit, and the commit it is at. Asked twice for an answer."""
-    for _ in range(2):
+def _root_holds(repo: Path, tip: str, *, within: float = 0) -> tuple[bool | None, str]:
+    """Whether the root holds this commit, and the commit it is at. Asked twice for an answer.
+
+    `within` is for whoever cannot wait: both questions together get so many seconds, once.
+    """
+    asked = ["rev-parse", "--verify", "HEAD^{commit}"]
+    end = time.monotonic() + within
+
+    def seconds() -> float:
+        return max(0.1, end - time.monotonic()) if within else 15
+
+    for _ in range(1 if within else 2):
         try:
-            head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
-            at = head.decode().strip()
-            if (held := _contains(repo, at, tip)) is not None:
+            at = _run_git(repo, asked, timeout=seconds()).stdout.strip()
+            if at and (held := _contains(repo, at, tip, seconds())) is not None:
                 return held, at
-        except HarnessError, OSError, UnicodeError, subprocess.SubprocessError:
+        except OSError, subprocess.SubprocessError:
             continue
     return None, ""
 
@@ -1385,6 +1402,7 @@ def _beside(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> list[
             "diff-tree",
             "-r",
             "--no-renames",
+            _EVERY,
             "--name-only",
             "-z",
             state["head_oid"],
@@ -1424,20 +1442,54 @@ def _update(repo: Path, paths: list[str]) -> str:
     )
 
 
+class Apart(NamedTuple):
+    """A submodule that does not stand where the commit above it names it."""
+
+    above: Path
+    path: str
+    # Somebody has staged another commit for it. Then what is checked out can fit that.
+    staged: bool
+
+
+def _apart(repo: Path, named: dict[str, str]) -> Iterator[Apart]:
+    """Compare the submodules in here with a commit, and so on with those that are in them.
+
+    No diff is asked. One compares what is checked out with the index, and either can be
+    behind the commit together with the other, or be left out by a setting. Of what is not
+    checked out nobody uses anything.
+    """
+    index = parity.submodules(repo, named)
+    for path, commit in named.items():
+        at = repo / path
+        if index.get(path) != commit:
+            yield Apart(repo, path, True)
+        elif os.path.lexists(at / ".git"):
+            head = _run_git(at, ["rev-parse", "--verify", "HEAD^{commit}"])
+            if head.stdout.strip() != commit:
+                yield Apart(repo, path, False)
+            elif inner := _inner(at, commit):
+                yield from _apart(at, inner)
+
+
 def _stale(repo: Path, landing: landings.Landing) -> str:
-    """The submodules that a landing moved and that do not stand where the root names them."""
-    if not (repo / ".gitmodules").is_file():
-        return ""
-    raw = ("--no-renames", "--no-abbrev", "--raw", "-z")
+    """Why the submodules that a landing moved do not stand where the root names them now."""
     onto = landing.onto or landing.commit + "^"
-    moved = parity.read(repo, "diff-tree", "-r", *raw, onto, landing.commit, "--")
+    moved = parity.read(repo, "diff-tree", "-r", *_RAW, onto, landing.commit, "--")
     links = [path for path, oid in _links(os.fsdecode(moved)).items() if oid]
-    if not links:
-        return ""
-    # An edit in a submodule is somebody's own. One that is not checked out is not used.
-    differs = ("--literal-pathspecs", "diff-files", "--ignore-submodules=dirty")
-    old = _links(os.fsdecode(parity.read(repo, *differs, *raw[1:], "--", *links)))
-    return _update(repo, sorted(old)) if old else ""
+    # A later landing can have moved one on, or removed it.
+    named = parity.submodules(repo, links, "HEAD")
+    apart = list(_apart(repo, named))
+    for above, path, staged in apart:
+        if staged:
+            show = _in(above, "diff", "--cached", _EVERY, "--", path)
+            return (
+                f"HEAD names another commit for the submodule {path!r} than the index of"
+                f" {str(above)!r}: somebody has staged that, and {show} shows it. Commit it"
+                " or take it back. Then run the same landing again."
+            )
+    ends = [x.above / x.path for x in apart]
+    old = sorted(p for p in named if any(e.is_relative_to(repo / p) for e in ends))
+    return _update(repo, old) if old else ""
 
 
 class Lacking(NamedTuple):
@@ -1458,6 +1510,16 @@ def _has(checkout: Path, commit: str) -> bool:
     )
 
 
+def _inner(checkout: Path, commit: str) -> dict[str, str]:
+    """The submodules that this commit names, each with its own commit."""
+    tree = os.fsdecode(parity.read(checkout, "ls-tree", "-r", "-z", commit))
+    return {
+        name: about.split()[2]
+        for about, _, name in (x.partition("\t") for x in tree.split("\0"))
+        if about.startswith("160000 ")
+    }
+
+
 def _lacking(
     repo: Path, links: dict[str, str], source: Path | None, above: str = ""
 ) -> list[Lacking]:
@@ -1475,14 +1537,8 @@ def _lacking(
             continue
         if at != here:
             found.append(Lacking(above + path, commit, here, at))
-        if at and (at / ".gitmodules").is_file():
-            tree = os.fsdecode(parity.read(at, "ls-tree", "-r", "-z", commit))
-            inner = {
-                name: about.split()[2]
-                for about, _, name in (x.partition("\t") for x in tree.split("\0"))
-                if about.startswith("160000 ")
-            }
-            found += _lacking(here, inner, there, f"{above}{path}/")
+        if at:
+            found += _lacking(here, _inner(at, commit), there, f"{above}{path}/")
     return found
 
 
@@ -1541,7 +1597,8 @@ def _left_behind(repo: Path, tip: str, before: Edits) -> str:
     if not changed:
         return "The root is as it was."
     others = parity.read(
-        repo, "diff", "--cached", "--no-renames", "--name-only", "-z", tip, "--"
+        repo,
+        *("diff", "--cached", "--no-renames", _EVERY, "--name-only", "-z", tip, "--"),
     ).split(b"\0")
     # Staged, and as the commit has it. Nothing was staged before.
     staged = sorted(
@@ -2282,10 +2339,7 @@ def _finish(
         source = next(
             (b for b in state["branches"] if b["branch"] == landing.branch), None
         )
-        if again:
-            # The first run has looked at the whole root by now.
-            left = _stale(repo, landing)
-        if left := left or _changed_refs(state):
+        if left := left or _stale(repo, landing) or _changed_refs(state):
             if things and source:
                 left += " The source was not removed. Then run the same landing again."
         elif not again and (
@@ -2349,14 +2403,16 @@ def _left_it(
     )
 
 
-def left_since(report: Mapping[str, Any]) -> str:
+def left_since(report: Mapping[str, Any], *, waiting: bool = False) -> str:
     """Why the item of a landing is not to be closed, where the root has left the landing.
 
     A close judges the commit, and that one is there also when no branch holds it any
-    more. So whoever closes an item for a landing asks this last, right before it.
+    more. So whoever closes an item for a landing asks this last, inside the write of the
+    close. Others are `waiting` for that write then, so it is asked once and for three
+    seconds. No answer is a reason like any other: the item stays open.
     """
     repo, commit = Path(report["path"]), report["landed_sha"]
-    holds, head = _root_holds(repo, commit)
+    holds, head = _root_holds(repo, commit, within=3 if waiting else 0)
     return "" if holds else _left_it(repo, commit, head, so="")
 
 

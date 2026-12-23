@@ -2222,6 +2222,61 @@ def test_the_cost_of_the_list_does_not_grow(
     assert counts[0] <= counts[1] <= 6
 
 
+@pytest.mark.parametrize("when", ["as the close begins", "inside its write", "silent"])
+def test_the_root_that_leaves_the_landing_during_the_close_leaves_the_item_open(
+    cfg: paths.HarnessPaths, root: Path, capsys: pytest.CaptureFixture[str], when: str
+) -> None:
+    git(root, "remote", "remove", "origin")
+    tip, before = commit(task(root), "b", "feature"), git(root, "rev-parse", "HEAD")
+    item = an_item(cfg, root, "Leaves")
+    typed = ["land", "topic", "--apply", "--keep", "--work", item]
+    typed += ["--workspace", str(root)]
+    closes, left = work.land_work, land.left_since
+    runs = land._run_git  # pyright: ignore[reportPrivateUsage]
+    waited: list[float] = []
+
+    def goes() -> None:
+        git(root, "checkout", "-qB", "elsewhere", before)
+
+    def close(*given: Any, **named: Any) -> Any:
+        if when == "as the close begins":
+            goes()
+        return closes(*given, **named)
+
+    def asked(report: Any, *, waiting: bool = False) -> str:
+        if not waiting or when == "as the close begins":
+            return left(report, waiting=waiting)
+        if when == "inside its write":
+            goes()
+            return left(report, waiting=waiting)
+
+        def silent(
+            repo: Path, args: list[str], *, timeout: float = 15, **_: Any
+        ) -> Any:
+            waited.append(timeout)
+            raise subprocess.TimeoutExpired(["git"], timeout)
+
+        with patch.object(land, "_run_git", silent):
+            said = left(report, waiting=waiting)
+        assert land._run_git is runs  # pyright: ignore[reportPrivateUsage]
+        return said
+
+    with (
+        patch.object(work, "land_work", close),
+        patch.object(land, "left_since", asked),
+    ):
+        said = types(capsys, 3, typed)
+    assert said.startswith("APPLIED") and "read once more before the close" in said
+    assert state_of(cfg, root, item) == "in_progress"
+    # Somebody else waits for that write. It is asked once, for seconds.
+    assert [round(x) for x in waited] == ([3] if when == "silent" else [])
+    git(root, "checkout", "-q", "main")
+    (again,) = [x for x in said.split("`") if x.startswith("harness land")]
+    assert tip in again
+    types(capsys, 0, again)
+    assert state_of(cfg, root, item) == "landed"
+
+
 def test_a_migration_number_stays_reserved_where_the_root_has_left_the_landing(
     cfg: paths.HarnessPaths, root: Path
 ) -> None:

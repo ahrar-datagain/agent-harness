@@ -765,7 +765,10 @@ def _git_all_dirty_paths(repo: Path) -> tuple[bool, list[str]]:
         return (True, [])
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "-uall"],
+            [
+                *("git", "-C", str(repo), "status", "--porcelain=v1", "-z", "-uall"),
+                "--ignore-submodules=none",
+            ],
             capture_output=True,
             timeout=30,
             env=offline(),

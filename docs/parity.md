@@ -300,6 +300,8 @@ refused the item, or an error. An item that is closed already is said to be, wit
 a command, one that nobody can read is called not known, and one that is not in this
 workspace is called that. With `--json` the same
 is in `work_update.not_closed`, `work_update.code` and `work_update.next_command`.
+Where the landing itself is not finished, the command is that landing again: it looks at
+what was left, and closes the item once nothing is.
 
 When the landing says `landed here, not pushed yet`, the item is open.
 After the authorized push, repeat the original landing command, including
@@ -319,7 +321,16 @@ thing that is left with the way on, and exits 3.
 A landing moves the pointer of a submodule and leaves the submodule's files as
 they are. It prints the `git submodule update` command that brings them along, and is
 finished once they stand there, on the first run as on every later one. With `--work`
-the item waits for that too.
+the item waits for that too. Each submodule that the landing moved, and every one that is
+checked out inside it, is compared with the commit that names it. No setting that hides a
+submodule from `git status` or `git diff` counts for that, or for what a landing brings.
+If somebody has staged another commit for one, the landing names the command that shows
+it and leaves it alone: it can be theirs.
+
+That is a question about the root. A close asks another one: it judges the item by the
+commit that the root names for the submodule, whatever is checked out. So a direct close
+(`harness work land`, `harness work done`) does not wait for the submodule's files. This
+is on purpose.
 
 A linked checkout keeps a store of its own for each submodule. What was committed in it
 there is in no other checkout, and the root would name a commit that nobody else has. So
@@ -369,10 +380,12 @@ is removed for a source that was named by its commit.
 The root is read once more after the move, on the first run and on each later one. If
 somebody took it away from the landed commit meanwhile, nothing is removed and no item
 is closed: the verdict is `BLOCKED` and names where the root is now. With `--work` it is
-read again right before the close (`root_left_landing`).
+read again before the close and once more inside its write, before anybody can see the
+close (`root_left_landing`). That last question is asked once and waits three seconds at
+most, because others wait for the write. Without an answer the item stays open.
 
-Between that last reading and the close there are moments in which somebody can still
-move the root, and Git has no lock for the two together. The item is closed then by a
+What is left is the moment between that answer and the end of the write. Git has no lock
+for the two together. Somebody who moves the root in it leaves an item that is closed by a
 commit that the root does not hold. Look for the commit: `git -C ROOT branch --contains
 COMMIT`. Where the root was moved by mistake, put it back on the commit, and all is as
 the item says. Where the landing was undone on purpose, open the item again: start it

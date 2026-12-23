@@ -4537,6 +4537,10 @@ STILL_OPEN = {
 }
 
 
+# The landing looks at what was left once more, and closes the item then.
+LANDS_AGAIN = ("parity_ahead", "landing_not_finished")
+
+
 @pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
 @pytest.mark.parametrize("case", STILL_OPEN)
 def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item_open(
@@ -4610,7 +4614,7 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     else:
         lines = said.out.splitlines()
         assert lines[:2] == [first, second] and lines.count(first) == 1
-        start = "`harness land " if code == "parity_ahead" else "`harness work land "
+        start = "`harness land " if code in LANDS_AGAIN else "`harness work land "
         close = next(x for x in lines if start in x).split("`")[-2]
     assert any(text.endswith(f"`{close}`.") for text in lines)
     assert ("Move it by hand first." in lines) == (code == "issue_move_failed")
@@ -4620,14 +4624,15 @@ def test_a_landing_says_first_that_the_commit_is_applied_whatever_keeps_the_item
     if code == "close_refused":
         _review(cfg, group, ["web/b.txt"], int(time.time()) + 1)
     typed = shlex.split(close)
-    if code == "parity_ahead":
+    if code in LANDS_AGAIN:
         # By its commit: the name of the source can mean another one by then.
         again = ["harness", "land", source, "--apply", *(["--json"] if as_json else [])]
         again += [f"--work={wid}", "--repo=api", f"--workspace={group}"]
         assert typed == again
+    if code == "parity_ahead":
         assert "push origin" in lines[3]
         _git(group / "api", "update-ref", "refs/remotes/origin/main", landed)
-    else:
+    if code not in LANDS_AGAIN:
         assert typed[:5] == ["harness", "work", "land", wid, f"--sha={landed}"]
     assert harness_cli.main(typed[1:]) == 0, capsys.readouterr()
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
