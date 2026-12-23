@@ -177,8 +177,9 @@ def look(
     found = Folder(store, listing=before, steady=steady)
     found.unread = sum(saved not in had for saved in before.notes.items())
     screen = screen or sharing.Screen(config)
-    for rel, saved in before.notes.items():
-        file = had.get((rel, saved))
+    # By name, so that the same notes are always told in the same order. A folder is listed in any order.
+    for rel in sorted(before.notes):
+        file = had.get((rel, before.notes[rel]))
         if file is None:
             continue
         text = file.data.decode("utf-8", errors="replace")
