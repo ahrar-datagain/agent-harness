@@ -60,6 +60,19 @@ def uncommitted(repo: Path) -> bool:
     return bool(_git(repo, "status", "--porcelain"))
 
 
+def committed(folder: Path, files: Mapping[str, bytes]) -> bool:
+    """Whether the last commit has exactly these bytes under these names, whatever Git has been told to overlook."""
+    try:
+        want = listing(folder, "HEAD")
+    except HarnessError:
+        return False
+    for name, data in files.items():
+        blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False)
+        if want.get(os.fsencode(name), (b"", b""))[1] != blob.hexdigest().encode():
+            return False
+    return True
+
+
 def _id(repo: Path, name: str) -> str:
     return (
         _git(repo, "rev-parse", "--verify", "--end-of-options", name).decode().strip()

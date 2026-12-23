@@ -223,6 +223,28 @@ def test_a_file_behind_a_filter_is_refused_here(repo: Path) -> None:
     assert error.value.raw_paths == (str(repo / "deep/a b.bin"),)
 
 
+def test_only_the_bytes_of_the_last_commit_are_committed(
+    repo: Path, tmp_path: Path
+) -> None:
+    def there(folder: Path, *names: str) -> bool:
+        files = {name: (folder / name).read_bytes() for name in names}
+        return content.committed(folder, files)
+
+    deep = repo / "deep/er"
+    assert there(repo, "plain", "empty", "ignored") and there(deep, "run.sh")
+    # Git itself then says that nothing has changed.
+    git(repo, "update-index", "--assume-unchanged", "plain")
+    (repo / "plain").write_text("two\n")
+    assert git(repo, "status", "--porcelain") == ""
+    assert not there(repo, "empty", "plain")
+    (deep / "new").touch()
+    assert not there(deep, "run.sh", "new")
+    git(repo, "add", "-A")
+    assert not there(deep, "new")
+    (tmp_path / "alone").touch()
+    assert not there(tmp_path, "alone")
+
+
 def test_the_number_of_git_calls_does_not_grow_with_the_files(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
