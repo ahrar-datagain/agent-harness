@@ -66,8 +66,6 @@ class Links:
     found: bundle.Reference | None = None
     store: bundle.Store | None = None
     retired: list[str] = field(default_factory=list[str])
-    # Placements in a move that is not closed, and since when the oldest.
-    open: tuple[int, float | None] = (0, None)
     # True where this repair took the write permission from the release's bundle.
     shut: bool = False
 
@@ -87,7 +85,7 @@ class Links:
             if report.found.manifest is None:
                 raise HarnessError(report.found.reason or "skill_source_invalid")
             names, rows, notes = report.names, report.rows, report.notes
-            self.open, self.shut = report.open, report.found.closed
+            self.shut = report.found.closed
             self.retired = [
                 f"{self.homes[home].provider} / {self.scanner.display(name)}"
                 for home, name in report.retired
@@ -231,7 +229,7 @@ def link_check(
     release: bool = False,
 ) -> Check:
     """``release``: the row is judged against the installed release, not a checkout."""
-    if note is not None and (row.state != "ok" or note.always):
+    if note is not None and row.state != "ok":
         whose = "fix" if note.repair else "you"
         return Check("skills", "skills.link", whose, f"{label}  {note.what}", note.fix)
     retry = RELEASE_RETRY if release else RETRY
@@ -1164,7 +1162,6 @@ def inspect(
                 root, verified[0], homes, config.skills_dir, verified[1]
             )
         links = result.links
-        first = len(result.checks)
         try:
             for path, label, row, note in links.rows(repair=False):
                 item = link_check(
@@ -1194,18 +1191,11 @@ def inspect(
                         + " This link points into the checkout. Saved edits are immediately live.",
                     )
                 result.checks.append(item)
-            if links.open[0]:
-                # Above the placements it counts, so an open move is not overlooked.
-                result.checks.insert(
-                    first,
-                    Check(
-                        "skills",
-                        "skills.move_open",
-                        "you",
-                        authoring.open_words(*links.open, "skill placement") + ".",
-                        f"Close with {authoring.MOVE} --close or go back with {authoring.MOVE} --undo. "
-                        + authoring.WHERE,
-                    ),
+            for item in authoring.kept_issues(
+                authoring.kept_now(homes), links.scanner.display
+            ):
+                result.checks.append(
+                    Check("skills", "skills.kept", "you", item.what, item.fix)
                 )
             for label in links.retired:
                 result.checks.append(

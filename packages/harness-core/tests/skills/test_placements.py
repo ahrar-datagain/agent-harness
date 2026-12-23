@@ -333,7 +333,6 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
             "release_id": None,
             "pins_reference": None,
         },
-        "move": {"phase": "none", "since": None},
     }
 
 

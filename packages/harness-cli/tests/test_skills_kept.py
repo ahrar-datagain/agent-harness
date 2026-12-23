@@ -8,15 +8,13 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from harness_cli.discovery import locations, skill_homes
-from harness_core.skills import install as placing
-from harness_core.skills import ownership, swap
+from harness_core.skills import install, ownership
 
 from . import test_release_placements as shared
 from .test_onboarding import agent
@@ -37,7 +35,7 @@ home = shared.home
 
 CHECKOUT = "Text of the checkout, edited after the release."
 RELEASE = "Text of the installed release."
-KEPT = re.compile(r"The folder that stood there is kept in (.+?)\.(?:\n|$|\")")
+KEPT = re.compile(r"Kept, not deleted: (.+?)\.(?:\n|$|\")")
 
 
 def elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -46,7 +44,7 @@ def elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
     def another(_: ownership.Destination) -> bool:
         return True
 
-    monkeypatch.setattr(placing, "cross_volume", another)
+    monkeypatch.setattr(install, "cross_volume", another)
 
 
 def moved(
@@ -71,8 +69,8 @@ def named(out: str, folder: Path) -> list[Path]:
 
 @needs_copy
 @pytest.mark.parametrize("volume", ["same", "another"])
-@pytest.mark.parametrize("how", ["added", "edited", "open_folder", "open_file"])
-def test_an_undo_keeps_the_folder_that_was_worked_in_and_says_where(
+@pytest.mark.parametrize("how", ["edited", "open_folder", "open_file"])
+def test_a_move_keeps_the_folder_that_was_worked_in_and_says_where(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -88,30 +86,19 @@ def test_an_undo_keeps_the_folder_that_was_worked_in_and_says_where(
     first = live.stat().st_ino
     if volume == "another":
         elsewhere(monkeypatch)
-    assert moved(capsys, folder)[0] == 0
-    assert RELEASE in (live / "SKILL.md").read_text()
-    placed = live.stat().st_ino
-
+    (live / "mine.txt").write_text("precious")
     reader = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
     writer = (live / "notes.txt").open("w") if how == "open_file" else None
     if writer:
         writer.write("first half, ")
         writer.flush()
-    elif how == "added":
-        (live / "mine.txt").write_text("precious")
-    elif how == "edited":
-        (live / "SKILL.md").write_text("precious")
     try:
-        code, out = moved(capsys, folder, "--undo")
-        assert code == 0 and "put back as it was." in out
-        # The very folder that was there before is back.
-        assert live.stat().st_ino == first
-        assert CHECKOUT in (live / "SKILL.md").read_text()
-        # Whoever had the moved one open goes on in it.
+        code, out = moved(capsys, folder)
+        assert code == 0 and RELEASE in (live / "SKILL.md").read_text()
+        # Whoever had the folder open goes on in it.
         entry = os.open("SKILL.md", os.O_RDONLY, dir_fd=reader)
-        text = os.read(entry, 4096).decode()
+        assert CHECKOUT in os.read(entry, 4096).decode()
         os.close(entry)
-        assert text == "precious" if how == "edited" else RELEASE in text
         if writer:
             writer.write("second half")
     finally:
@@ -120,100 +107,10 @@ def test_an_undo_keeps_the_folder_that_was_worked_in_and_says_where(
             writer.close()
     # It is that same folder, whole, where the line says.
     (kept,) = named(out, folder)
-    assert kept.stat().st_ino == placed
-    if how == "added":
-        assert (kept / "mine.txt").read_text() == "precious"
+    assert kept.stat().st_ino == first
+    assert (kept / "mine.txt").read_text() == "precious"
     if how == "open_file":
         assert (kept / "notes.txt").read_text() == "first half, second half"
-
-    # Nothing is left to do, and a second move and undo keep a second folder.
-    assert "No placement to put back." in moved(capsys, folder, "--undo")[1]
-    assert moved(capsys, folder)[0] == 0
-    (again,) = named(moved(capsys, folder, "--undo")[1], folder)
-    assert again != kept and kept.is_dir() and again.is_dir()
-
-
-@needs_copy
-@pytest.mark.parametrize(
-    ("stood", "stop"),
-    [("copy", "exchange_back"), ("link", "exchange_back"), ("link", "move_at")],
-)
-def test_an_undo_stopped_after_the_exchange_keeps_the_folder_when_it_goes_on(
-    home: Path,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    stood: str,
-    stop: str,
-) -> None:
-    agent(home, "agy")
-    folder = folders(home)["antigravity"]
-    live, own = folder / "second", home / "own"
-    if stood == "copy":
-        from_checkout(capsys)
-    release(tmp_path, REV_A)
-    if stood == "link":
-        own.mkdir()
-        (own / "SKILL.md").write_text(CHECKOUT)
-        folder.mkdir(parents=True)
-        live.symlink_to(own)
-    assert moved(capsys, folder, *(["--take"] if stood == "link" else []))[0] == 0
-    (live / "mine.txt").write_text("precious")
-    placed = live.stat().st_ino
-
-    real: Callable[..., None] = getattr(swap, stop)
-
-    def stopped(*args: Any, **kwargs: Any) -> None:
-        real(*args, **kwargs)
-        raise OSError(5, "stopped")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(swap, stop, stopped)
-        assert moved(capsys, folder, "--undo")[0] == 1
-    # The first text is back, and the move says that its undo is not finished.
-    assert CHECKOUT in (live / "SKILL.md").read_text()
-    code, rows = doctor(capsys)
-    (line,) = [row for row in rows if " / second" in row["message"]]
-    assert code == 3 and "Taking its move back stopped half-way." in line["message"]
-
-    code, out = moved(capsys, folder, "--undo")
-    assert code == 0 and CHECKOUT in (live / "SKILL.md").read_text()
-    (kept,) = named(out, folder)
-    assert kept.stat().st_ino == placed
-    assert (kept / "mine.txt").read_text() == "precious"
-    assert "No placement to put back." in moved(capsys, folder, "--undo")[1]
-
-
-@needs_copy
-def test_a_close_needs_no_unchanged_files_and_the_next_repair_keeps_the_edited_folder(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    agent(home, "agy")
-    from_checkout(capsys)
-    release(tmp_path, REV_A)
-    folder = folders(home)["antigravity"]
-    live = folder / "second"
-    first = live.stat().st_ino
-    assert moved(capsys, folder)[0] == 0
-    (live / "mine.txt").write_text("precious")
-    placed = live.stat().st_ino
-
-    differs = "Against the installed release: only there: mine.txt."
-    code, out = moved(capsys, folder, "--close", "--dry-run")
-    assert code == 0 and "would be closed." in out and differs in out
-    code, out = moved(capsys, folder, "--close")
-    assert code == 0 and "closed. Its way back has ended." in out and differs in out
-    # What the move had replaced is kept, and what it placed stays in its place.
-    (kept,) = named(out, folder)
-    assert kept.stat().st_ino == first and CHECKOUT in (kept / "SKILL.md").read_text()
-    assert live.stat().st_ino == placed
-
-    code, out, _ = run(capsys, "doctor", "--fix")
-    assert RELEASE in (live / "SKILL.md").read_text()
-    assert not (live / "mine.txt").exists()
-    (edited,) = named(out, folder)
-    assert (edited / "mine.txt").read_text() == "precious"
-    assert edited.stat().st_ino == placed and kept.is_dir()
 
 
 @needs_copy
@@ -248,12 +145,142 @@ def test_an_ordinary_repair_says_where_the_folder_it_replaced_is_kept(
     if writer == "doctor_json":
         out = "\n".join(json.loads(out)["changes"])
     (line,) = [
-        line for line in out.splitlines() if " / second" in line and "kept" in line
+        line for line in out.splitlines() if " / second" in line and "Kept" in line
     ]
     (kept,) = named(line, folder)
     assert kept.stat().st_ino == before
     assert (kept / "notes.txt").read_text() == "precious"
     assert "Text of the next release." in (live / "SKILL.md").read_text()
+
+
+@needs_copy
+def test_what_no_entry_names_is_shown_until_a_person_removes_it(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doctor and the inventory ask the places, not only the list. No repair clears or uses what lies there."""
+    agent(home, "agy")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    live = folders(home)["antigravity"] / "second"
+    (live / "notes.txt").write_text("precious")
+    release(tmp_path, REV_B, "Text of the next release.")
+    (kept,) = named(run(capsys, "doctor", "--fix")[1], live.parent)
+    entry = next((kept.parent.parent / "kept").iterdir())
+
+    def lines() -> set[str]:
+        """What doctor says about kept objects. The inventory says the same, for people and for programs."""
+        found = {
+            row["message"] for row in doctor(capsys)[1] if "kept" in row["message"]
+        }
+        out = run(capsys, "skills", "inventory")[1]
+        assert all(what in out for what in found)
+        listed = json.loads(run(capsys, "skills", "inventory", "--json")[1])["kept"]
+        assert {item["what"] for item in listed["issues"]} == found
+        assert listed["listed"] == len(list(entry.parent.glob("*.json"))) - damaged
+        return found
+
+    damaged = 0
+    assert lines() == set()
+    text = entry.read_text()
+    entry.write_text("{")
+    damaged = 1
+    (invalid, unresolved) = sorted(lines())
+    assert place(invalid.split(": ")[1].rstrip("."), live.parent) == entry
+    assert str(kept.name) in unresolved
+    entry.write_text(text)
+    damaged = 0
+    assert lines() == set()
+    entry.unlink()
+    (only,) = lines()
+    assert only == unresolved
+    for _ in range(2):
+        assert run(capsys, "doctor", "--fix")[0] == 3
+        assert lines() == {only} and (kept / "notes.txt").read_text() == "precious"
+    shutil.rmtree(kept)
+    assert lines() == set()
+
+
+def listed(capsys: pytest.CaptureFixture[str], label: str) -> list[dict[str, Any]]:
+    """What the list says about one placement, newest first, and that the lines for people say the same."""
+    document = json.loads(run(capsys, "skills", "inventory", "--kept", "--json")[1])
+    out = run(capsys, "skills", "inventory", "--kept")[1]
+    for item in document["objects"]:
+        assert (
+            f"{item['at']}. It lies in {item['place']}. Its place was {item['stood']}."
+            in out
+        )
+    return [
+        item
+        for item in document["objects"]
+        if f"{item['provider']} / {item['skill']}" == label
+    ]
+
+
+@needs_copy
+@pytest.mark.parametrize("volume", ["same", "another"])
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_the_list_says_enough_to_put_a_thing_back_by_hand(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    volume: str,
+) -> None:
+    if volume == "another":
+        elsewhere(monkeypatch)
+    agent(home, "agy" if kind == "folder" else "claude")
+    label = f"{'Antigravity' if kind == 'folder' else 'Claude Code'} / second"
+    live = folders(home)["antigravity" if kind == "folder" else "claude"] / "second"
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    if kind == "folder":
+        (live / "notes.txt").write_text("precious")
+    first = live.lstat().st_ino
+    release(tmp_path, REV_B, "Text of the next release.")
+    run(capsys, "doctor", "--fix")
+
+    (row,) = listed(capsys, label)
+    assert (row["kind"], row["why"]) == (kind, "repair")
+    kept = place(row["place"], live.parent)
+    assert kept.lstat().st_ino == first and place(row["stood"], live.parent) == live
+    # No command is printed: what stands in either place can be another thing by the time it is pasted.
+    assert "mv " not in run(capsys, "skills", "inventory", "--kept")[1]
+
+    # As the page says: look at both, move what is there now aside, then move the kept one back.
+    live.rename(home / "aside")
+    kept.rename(live)
+    assert listed(capsys, label) == []
+    # No record names it now. No repair and no later release takes its place.
+    release(tmp_path, "c" * 40, "Text of a third release.")
+    for _ in range(2):
+        code, rows = doctor(capsys, "doctor", "--fix")
+        assert code == 3 and not [
+            item for item in rows if item["code"] == "skills.kept"
+        ]
+        assert live.lstat().st_ino == first
+
+
+def test_the_list_says_where_a_link_cannot_be_proven(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a volume that gives a new link the file handle of an old one, a person decides."""
+    agent(home, "claude")
+    release(tmp_path, REV_A)
+    assert run(capsys, "skills", "install")[0] == 0
+    release(tmp_path, REV_B, "Text of the next release.")
+    real = ownership.stable_identity
+
+    def links_unproven(scratch: Path, mode: str = "copy") -> bool | None:
+        return False if mode == "link" else real(scratch, mode)
+
+    monkeypatch.setattr(ownership, "stable_identity", links_unproven)
+    run(capsys, "doctor", "--fix")
+    (row,) = listed(capsys, "Claude Code / second")
+    assert row["kind"] == "link (not proven to be the same one)"
 
 
 def test_a_repair_from_a_checkout_says_it_too(
@@ -306,16 +333,7 @@ def test_a_folder_kept_on_the_agents_own_volume_is_where_no_agent_reads_skills(
         found = [Path(at) for at, _, files in os.walk(folder) if "SKILL.md" in files]
         assert found in ([live], [])
 
-    # Taken back, the release's folder is kept. Closed, the person's own is.
-    assert moved(capsys, folder, "--take")[0] == 0
-    copied = not live.is_symlink()
-    _, out = moved(capsys, folder, "--undo")
-    assert live.stat().st_ino == first
-    assert len(named(out, folder)) == copied
-    for kept in named(out, folder):
-        kept_outside(kept)
-    assert moved(capsys, folder, "--take")[0] == 0
-    (kept,) = named(moved(capsys, folder, "--close")[1], folder)
+    (kept,) = named(moved(capsys, folder, "--take")[1], folder)
     assert kept.stat().st_ino == first
     kept_outside(kept)
 
@@ -403,52 +421,3 @@ def test_nothing_is_kept_where_the_harness_folders_and_an_agents_skills_meet(
     assert code == 1 and why in out + err
     assert live.stat().st_ino == first and os.listdir(live.parent) == ["second"]
     assert sorted(codex.rglob("SKILL.md")) == skills_there
-
-
-@needs_copy
-@pytest.mark.parametrize("stop", [False, True])
-def test_the_releases_folder_is_kept_where_the_exchange_met_somebody_else(
-    home: Path,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    stop: bool,
-) -> None:
-    """Another program puts its own folder there just before the exchange. That comes back."""
-    agent(home, "agy")
-    from_checkout(capsys)
-    release(tmp_path, REV_A)
-    folder = folders(home)["antigravity"]
-    live = folder / "second"
-    publish, back = swap.publish, swap.exchange_back
-    readers: list[int] = []
-
-    def late(stage: Path, path: Path, new: str, old: str | None) -> None:
-        shutil.move(live, tmp_path / "aside")
-        live.mkdir()
-        (live / "SKILL.md").write_text("Theirs.")
-        publish(stage, path, new, old)
-        readers.append(os.open(live, os.O_RDONLY | os.O_DIRECTORY))
-
-    def stopped(stage: Path, path: Path) -> None:
-        back(stage, path)
-        raise OSError(5, "stopped")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(placing, "publish", late)
-        if stop:
-            patch.setattr(swap, "exchange_back", stopped)
-        code, out = moved(capsys, folder)
-    assert code == 1 and (live / "SKILL.md").read_text() == "Theirs."
-    if stop:
-        code, out = moved(capsys, folder, "--undo")
-        assert code == 0 and (live / "SKILL.md").read_text() == "Theirs."
-    (reader,) = readers
-    try:
-        entry = os.open("SKILL.md", os.O_RDONLY, dir_fd=reader)
-        assert RELEASE in os.read(entry, 4096).decode()
-        os.close(entry)
-        (kept,) = named(out, folder)
-        assert kept.stat().st_ino == os.fstat(reader).st_ino
-    finally:
-        os.close(reader)

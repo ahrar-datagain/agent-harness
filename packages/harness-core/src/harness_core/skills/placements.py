@@ -5,9 +5,9 @@ One pass lists each home and one pass lists each folder of receipts. A link
 that leads somewhere unrelated is reported and never opened.
 
 Receipts live in two folders: one for placements made from a checkout and one
-for placements made from an installed release. A placement can have a receipt
-in both only while it is being moved from the first kind to the second, and
-`phase` reads from the two where that move stands.
+for placements made from an installed release. A placement that was moved from the
+first kind to the second has a receipt in both, and each says for itself whether
+the object in the place is the one it names.
 
 Where a link leads is the system's answer and is never worked out here. One
 look through the link says what is there, or why nothing can be reached. A
@@ -20,7 +20,6 @@ it here only proposes where to walk: a wrong proposal ends as not compared.
 import errno
 import os
 import stat
-import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
@@ -70,9 +69,6 @@ type Record = Literal[
     "none", "current", "equal_unproven", "identity_changed", "pending", "invalid"
 ]
 type HomeState = Literal["ok", "absent", "unreadable"]
-type Phase = Literal[
-    "none", "stopped", "open", "closing", "undoing", "conflict", "leftover"
-]
 type Writer = Literal["repair", "move", "person", "nobody"]
 type Show = Callable[[Path], str]
 type Label = Callable[[str], str]
@@ -88,69 +84,20 @@ type Proposal = tuple[Literal["tree", "home"], Path, Identity | None, str]
 
 # A record that names the very object in its place, whether or not it can prove that.
 EQUAL: frozenset[Record] = frozenset(("current", "equal_unproven"))
-# A move in one of these is not closed: its home gets no other write meanwhile.
-UNFINISHED: frozenset[Phase] = frozenset(
-    ("stopped", "open", "closing", "undoing", "conflict")
-)
 
 
-def phase(
-    obj: ownership.Identity | None, old: Receipt | None, new: Receipt | None
-) -> Phase:
-    """Where a placement stands in a move from a checkout to a release.
-
-    Read from the object in the home and its two receipts, and from nothing
-    else: ``old`` is the receipt of the checkout placement, ``new`` the one in
-    the release folder. This is the one definition. The inventory shows it, a
-    repair keeps out of a home where a move is unfinished, and the move decides
-    its next step by it.
-
-    An unfinished receipt belongs to a move if it displaces an object and names
-    no earlier release. An ordinary placement from a release displaces nothing
-    or something an earlier release placed, and then it names that release. No
-    path is read for this, and no link's text.
-
-    stopped   the release receipt is prepared and the home still shows the
-              object that was there
-    open      moved, and the way back is whole: the displaced object is parked
-    closing   the parked object is being discarded
-    undoing   the way back was taken, and what the move had placed is still parked
-    conflict  the home shows neither object
-    leftover  closed, with the checkout receipt still to be removed
-    """
-    if new is None:
-        return "none"
-    plan = new.pending
-    if plan is None:
-        if old is None or old.pending is not None:
-            return "none"
-        return "leftover" if obj == new.identity else "none"
-    if plan.old is None or plan.previous_pin is not None:
-        return "none"
-    if plan.aborting:
-        return "undoing"
-    if obj == new.identity:
-        return "open" if plan.quarantine is None else "closing"
-    if obj == plan.old and plan.quarantine is None:
-        return "undoing" if plan.phase == "returning" else "stopped"
-    return "conflict"
-
-
-def whose(now: Phase, there: bool, record: Record, release_record: Record) -> Writer:
+def whose(there: bool, record: Record, release_record: Record) -> Writer:
     """Who alone may write in a place in an agent's folder. Every writer asks this and nothing else.
 
     ``there`` is whether anything stands in the place. The two words are what
     the checkout's record and the release's record say about it.
 
-    move     it is in a move that is not closed, or its record says that it
-             was made from a checkout
+    move     its record says that it was made from a checkout
     repair   its record says that it was made from a release, also where that
              was interrupted, or nothing stands there
     nobody   the record that would say it cannot be read
     person   something stands there that no record proves is the harness's own
     """
-    if now in UNFINISHED:
-        return "move"
     if release_record == "invalid":
         return "nobody"
     if not there or release_record in EQUAL or release_record == "pending":
@@ -158,13 +105,6 @@ def whose(now: Phase, there: bool, record: Record, release_record: Record) -> Wr
     if record == "invalid":
         return "nobody"
     return "move" if record in EQUAL else "person"
-
-
-def stamp(seconds: float | None) -> str | None:
-    """A time for a document: UTC to the second."""
-    if seconds is None:
-        return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
 def _document(
@@ -203,16 +143,10 @@ class Placement:
     release_receipt: Receipt | None = None
     # The name of this placement's folder in either folder of receipts.
     key: str = ""
-    move: Phase = "none"
-    # When the release receipt of an unfinished move was written. A receipt
-    # carries no time of its own, so this is the time of its file.
-    moved_at: float | None = None
 
     @property
     def writer(self) -> Writer:
-        return whose(
-            self.move, self.kind != "missing", self.record, self.release_record
-        )
+        return whose(self.kind != "missing", self.record, self.release_record)
 
     def to_dict(
         self, pin: str | None, show: Show, label: Label, written: Written | None = None
@@ -235,7 +169,6 @@ class Placement:
             "release_receipt": _document(
                 self.release_record, self.release_reason, self.release_receipt, pin
             ),
-            "move": {"phase": self.move, "since": stamp(self.moved_at)},
         }
 
 
@@ -276,19 +209,11 @@ class Inventory:
     # Why the receipts of placements made from a release could not be read.
     release_records_reason: str | None = None
 
-    @property
-    def open_moves(self) -> tuple[int, float | None]:
-        """How many placements are in a move that is not closed, and since when the oldest."""
-        times = [row.moved_at for row in self.placements if row.move in UNFINISHED]
-        known = [at for at in times if at is not None]
-        return len(times), min(known, default=None)
-
     def to_dict(
         self, show: Show, label: Label, written: Written | None = None
     ) -> dict[str, object]:
         pin = self.reference.release_id if self.reference.manifest else None
         rows = self.placements
-        count, oldest = self.open_moves
         return {
             "schema": SCHEMA,
             "reference": self.reference.to_dict(),
@@ -305,7 +230,6 @@ class Inventory:
                     sorted(Counter(row.release_record for row in rows).items())
                 ),
             },
-            "open_moves": {"count": count, "oldest": stamp(oldest)},
             "census": None
             if self.entries_listed is None
             else {
@@ -507,21 +431,6 @@ class _Records:
         if found is not None and found.skill != path.name:
             return None, "skill_receipt_invalid"
         return found, None
-
-    def written(self, path: Path) -> float | None:
-        """When the receipt of a destination was last written, if it can be told."""
-        if self.state is None:
-            return None
-        dest = Destination(path, self.state, path, None, "link")
-        try:
-            with ownership.receipt_folder(dest.private) as fd:
-                if fd is None:
-                    return None
-                return os.stat(
-                    dest.receipt.name, dir_fd=fd, follow_symlinks=False
-                ).st_mtime
-        except OSError, HarnessError:
-            return None
 
 
 class _Survey:
@@ -919,8 +828,6 @@ class _Survey:
         release_receipt, release_reason = self.release_records.held(path)
         release_record = standing(release_receipt, release_reason, obj)
         known = tuple(held for held in (receipt, release_receipt) if held is not None)
-        move = phase(obj, receipt, release_receipt)
-        moved_at = self.release_records.written(path) if move in UNFINISHED else None
 
         spec = self.spec
         compared = spec is not None and name in spec.skills
@@ -1009,8 +916,6 @@ class _Survey:
             release_reason,
             release_receipt,
             _key(folder, name),
-            move,
-            moved_at,
         )
 
 

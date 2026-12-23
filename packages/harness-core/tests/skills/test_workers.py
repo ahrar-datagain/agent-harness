@@ -83,15 +83,15 @@ def test_ten_repair_processes(release: Path, fs_type: str, copy: bool) -> None:
 
 KILL = """
 import os, signal, sys
-from harness_core.skills import install
+from harness_core.skills import placing
 from harness_cli import main
-operation = install.publish
+operation = placing.publish
 after = sys.argv.pop(1) == "after"
 def stop(*args, **kwargs):
     if after:
         operation(*args, **kwargs)
     os.kill(os.getpid(), signal.SIGKILL)
-install.publish = stop
+placing.publish = stop
 sys.exit(main())
 """
 
@@ -128,5 +128,9 @@ def test_killed_after_stage_or_after_publish(
         assert children[0].returncode == 0, err + out
     assert list(home.parent.iterdir()) == [home]
     if copy:
-        backups = list((release.parent / "state").rglob("SKILL.md"))
-        assert len(backups) == 1 and backups[0].read_text() == "prior"
+        # What the killed one had prepared is kept as well: no later run can know that nobody saw it.
+        prepared = (release / "skills/example/SKILL.md").read_text()
+        kept = [
+            path.read_text() for path in (release.parent / "state").rglob("SKILL.md")
+        ]
+        assert sorted(kept) == sorted(["prior", *([prepared] * (when == "before"))])

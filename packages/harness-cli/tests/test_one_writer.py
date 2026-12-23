@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast, get_args
 
 import pytest
@@ -16,7 +17,6 @@ import harness_cli
 from harness_cli import skills as authoring
 from harness_core import paths
 from harness_core.skills import bundle, move, ownership, placements
-from harness_core.skills import install as placing
 
 from . import test_release_placements as shared
 from .test_onboarding import agent
@@ -24,6 +24,7 @@ from .test_release_placements import (
     REV_A,
     REV_B,
     doctor,
+    dying,
     folders,
     from_checkout,
     release,
@@ -51,16 +52,6 @@ KINDS = {
     "other": True,
     "missing": False,
 }
-# Where a move can stand, and whether it is still to be ended.
-PHASES = {
-    "none": False,
-    "stopped": True,
-    "open": True,
-    "closing": True,
-    "undoing": True,
-    "conflict": True,
-    "leftover": False,
-}
 # What the checkout's record says of an object, where the release's says nothing of it.
 BY_CHECKOUT = {
     "current": "move",
@@ -84,28 +75,16 @@ BY_RELEASE: dict[str, str | dict[str, str]] = {
 @dataclass(frozen=True)
 class Case:
     kind: str
-    phase: str
     record: str
     release_record: str
 
     @property
     def writer(self) -> str:
         """The decision, written down here a second time and in another form than the code's."""
-        if PHASES[self.phase]:
-            return "move"
         if not KINDS[self.kind]:
             return "nobody" if self.release_record == "invalid" else "repair"
         said = BY_RELEASE[self.release_record]
         return said if isinstance(said, str) else said[self.record]
-
-    @property
-    def real(self) -> bool:
-        """False where the two readings exclude each other: a move is read from the release's own record."""
-        if self.phase == "none":
-            return True
-        if self.phase == "leftover":
-            return self.release_record in placements.EQUAL
-        return self.release_record == "pending"
 
     def row(self) -> placements.Placement:
         text = "/tree/skills/second" if self.kind.endswith("_link") else None
@@ -126,22 +105,18 @@ class Case:
             release_reason="skill_receipt_invalid"
             if self.release_record == "invalid"
             else None,
-            move=cast(placements.Phase, self.phase),
         )
 
 
 def every_case() -> Iterator[Case]:
-    for kind, phase, record, release_record in product(
-        KINDS, PHASES, BY_CHECKOUT, BY_RELEASE
-    ):
-        yield Case(kind, phase, record, release_record)
+    for kind, record, release_record in product(KINDS, BY_CHECKOUT, BY_RELEASE):
+        yield Case(kind, record, release_record)
 
 
-def test_a_new_kind_of_object_record_or_phase_is_decided_before_it_is_used() -> None:
+def test_a_new_kind_of_object_or_record_is_decided_before_it_is_used() -> None:
     """A word that the code learns and this file does not know fails here, until somebody decides who writes there."""
     for decided, words in (
         (KINDS, placements.Kind),
-        (PHASES, placements.Phase),
         (BY_CHECKOUT, placements.Record),
         (BY_RELEASE, placements.Record),
     ):
@@ -155,19 +130,13 @@ def test_one_writer_and_no_other_acts_on_every_combination_of_records_and_object
     None
 ):
     left_alone: Callable[..., Any] = getattr(authoring, "_left_alone")
-    decide: Callable[..., tuple[bool, str | None] | None] = getattr(move, "_decide")
-    make: Callable[..., Any] = getattr(move, "_Facts")
-    ways = {
-        name: f"harness skills move --{name}"
-        for name in ("move", "copy", "take", "undo", "close")
-    }
+    refuses: Callable[..., str | None] = getattr(move, "_Run").refuses
+    ways = {name: f"harness skills move --{name}" for name in ("move", "copy", "take")}
     asked = 0
     for case in every_case():
+        asked += 1
         listed = case.row()
         assert listed.writer == case.writer, case
-        if not case.real:
-            continue
-        asked += 1
         note = left_alone(listed, ways)
         if case.writer in ("move", "person"):
             # Doctor, install and onboard leave it, and name the step that settles it.
@@ -175,45 +144,28 @@ def test_one_writer_and_no_other_acts_on_every_combination_of_records_and_object
             if case.writer == "person":
                 assert ("--take" in note.fix) == (case.kind != "other"), case
             else:
-                steps = ("move", "copy", "undo", "close")
-                assert any(ways[step] in note.fix for step in steps), case
+                assert any(ways[step] in note.fix for step in ("move", "copy")), case
         else:
             # A repair acts there, or the row itself names the file that cannot be read.
             unread = case.writer == "nobody" and case.release_record != "invalid"
             assert (note is not None) == unread, case
-
+        if case.writer == "repair":
+            continue
         # What the move does there, by itself and with a person's word.
-        for out in get_args(move.Out.__value__) if case.phase == "conflict" else [None]:
-            facts = make(
-                case.phase,
-                KINDS[case.kind],
-                case.record,
-                case.release_record,
-                True,
-                out,
-                None,
+        stood = ownership.Identity("link", os.geteuid(), 1, 1, "/tree", None)
+        for take in (None, "link"):
+            run_of = SimpleNamespace(
+                spec=SimpleNamespace(skills={"second": ()}),
+                accept_links=True,
+                take=take,
             )
-            assert facts.writer == case.writer, case
-            acts: set[str] = set()
-            for name, direction, take in (
-                ("move", "move", False),
-                ("take", "move", True),
-                ("undo", "undo", False),
-                ("close", "close", False),
-            ):
-                decided = decide(direction, facts, accept_links=True, take=take)
-                if decided is not None and decided[0]:
-                    acts.add(name)
-            if case.phase == "leftover":
-                # The move is closed. Only its checkout record is still to go, and no placement changes.
-                assert acts == {"close"} and case.writer == "repair", case
-            elif case.writer == "move":
-                # Where something else stands in the way of what it keeps, it waits.
-                assert acts or out == "blocked", case
-            else:
-                assert acts == ({"take"} if case.writer == "person" else set()), case
+            why = refuses(
+                run_of, Path("/no/such/second"), stood, case.writer, case.record
+            )
+            acts = case.writer == "move" or (case.writer == "person" and bool(take))
+            assert (why is None) == acts, (case, take, why)
     # Every combination that can be, and not a handful of them.
-    assert asked == len(KINDS) * len(BY_CHECKOUT) * (len(BY_RELEASE) + 5 + 2)
+    assert asked == len(KINDS) * len(BY_CHECKOUT) * len(BY_RELEASE)
 
 
 def placed_again_from_a_checkout(
@@ -271,8 +223,8 @@ def test_a_place_whose_checkout_record_cannot_be_read_is_nobodys(
 # --- only where it has looked ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("stop", ["before_the_exchange", "open"])
-@pytest.mark.parametrize("home_is", ["unreadable_once", "renamed", "link_to_nothing"])
+@pytest.mark.parametrize("stop", [True, False], ids=["stopped", "moved"])
+@pytest.mark.parametrize("home_is", ["unreadable_once", "link_to_nothing"])
 @pytest.mark.parametrize("writer", [["skills", "install"], ["doctor", "--fix"]])
 def test_a_repair_writes_nothing_in_a_folder_that_it_could_not_list(
     home: Path,
@@ -281,7 +233,7 @@ def test_a_repair_writes_nothing_in_a_folder_that_it_could_not_list(
     monkeypatch: pytest.MonkeyPatch,
     writer: list[str],
     home_is: str,
-    stop: str,
+    stop: bool,
 ) -> None:
     """Without a row nobody has said whose a place is. That is no permission to write there."""
     agent(home, "claude")
@@ -291,13 +243,12 @@ def test_a_repair_writes_nothing_in_a_folder_that_it_could_not_list(
     link, only = folder / "second", ("--home", f"claude={folder}", "--skill", "second")
     first = link.lstat().st_ino
 
-    def stopped(*args: object, **kwargs: object) -> None:
-        raise OSError(5, "stopped")
-
     with monkeypatch.context() as patch:
-        if stop == "before_the_exchange":
-            patch.setattr(placing, "publish", stopped)
-        run(capsys, "skills", "move", "--accept-links", *only)
+        if stop:
+            dying(patch)
+        # The command answers any end of its own with an exit code.
+        code = run(capsys, "skills", "move", "--accept-links", *only)[0]
+        assert (code == 0) != stop
     records = state_folders()[1]
     before, held = surface(folder), surface(records)
     aside = home / "aside"
@@ -311,41 +262,60 @@ def test_a_repair_writes_nothing_in_a_folder_that_it_could_not_list(
             raise OSError(5, "read error")
         return real(path, *args, **kwargs)
 
-    if home_is != "unreadable_once":
-        folder.rename(aside)
     if home_is == "link_to_nothing":
+        folder.rename(aside)
         folder.symlink_to(tmp_path / "volume/skills")
     with monkeypatch.context() as patch:
         if home_is == "unreadable_once":
             patch.setattr(os, "stat", failing)
         code, out, _ = run(capsys, *writer)
     assert code == 3 and bool(failed) == (home_is == "unreadable_once"), out
-    if home_is != "renamed":
-        assert "could not be read, so nothing is written there." in out
+    assert "could not be read, so nothing is written there." in out
     assert not (tmp_path / "volume").exists()
     if home_is == "link_to_nothing":
-        folder.unlink()
-    if home_is != "unreadable_once":
         # Nothing took its place, so it can come back.
-        assert not folder.exists()
+        folder.unlink()
         aside.rename(folder)
     assert surface(folder) == before and surface(records) == held
-    assert run(capsys, "skills", "move", "--undo", *only)[0] == 0
-    assert link.lstat().st_ino == first
+    # Read again, a stopped one is ended by what is there: nothing had been exchanged.
+    run(capsys, "doctor", "--fix")
+    assert (link.lstat().st_ino == first) == stop
 
 
-def test_a_folder_that_is_gone_is_made_again_where_nothing_waits_in_it(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("came", ["installed", "moved", "stopped"])
+def test_a_folder_that_is_gone_is_made_again_and_the_renamed_one_is_left(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    came: str,
 ) -> None:
+    """The agent is set up and has no skills folder, so it gets one, also after a move that had stopped in the old one."""
     agent(home, "claude")
+    if came != "installed":
+        from_checkout(capsys)
     release(tmp_path, REV_A)
-    folder = folders(home)["claude"]
-    assert run(capsys, "skills", "install")[0] == 0
-    folder.rename(home / "aside")
-    assert (
-        run(capsys, "doctor", "--fix")
-        and RELEASE in (folder / "second/SKILL.md").read_text()
-    )
+    folder, aside = folders(home)["claude"], home / "aside"
+    if came == "installed":
+        assert run(capsys, "skills", "install")[0] == 0
+    else:
+        with monkeypatch.context() as patch:
+            if came == "stopped":
+                dying(patch)
+            run(capsys, "skills", "move", "--accept-links", "--all")
+    before = relative(folder)
+    folder.rename(aside)
+    run(capsys, "doctor", "--fix")
+    assert relative(aside) == before
+    assert RELEASE in (folder / "second/SKILL.md").read_text()
+    assert {item["state"] for item in doctor(capsys)[1]} == {"ok"}
+
+
+def relative(root: Path) -> dict[str, tuple[object, ...]]:
+    """Each link and folder of an agent's folder, by its name in it."""
+    return {
+        path.name: (path.is_symlink(), path.lstat().st_ino) for path in root.iterdir()
+    }
 
 
 # --- no third writer ----------------------------------------------------------------------------------------------
@@ -361,14 +331,14 @@ def low_level(pin: str, folder: Path, *more: str) -> list[list[str]]:
     ]
 
 
-@pytest.mark.parametrize("stop", ["before_the_exchange", "open"])
+@pytest.mark.parametrize("stop", [True, False], ids=["stopped", "moved"])
 @pytest.mark.parametrize("records", ["default", "release", "elsewhere"])
-def test_the_low_level_repair_never_ends_a_move(
+def test_the_low_level_repair_touches_nothing_on_a_machine_with_a_release(
     home: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    stop: str,
+    stop: bool,
     records: str,
 ) -> None:
     agent(home, "claude")
@@ -378,14 +348,11 @@ def test_the_low_level_repair_never_ends_a_move(
     link, only = folder / "second", ("--home", f"claude={folder}", "--skill", "second")
     first = link.lstat().st_ino
 
-    def stopped(*args: object, **kwargs: object) -> None:
-        raise OSError(5, "stopped")
-
     with monkeypatch.context() as patch:
-        if stop == "before_the_exchange":
-            patch.setattr(placing, "publish", stopped)
+        if stop:
+            dying(patch)
         code = run(capsys, "skills", "move", "--accept-links", *only)[0]
-        assert code == (stop == "before_the_exchange")
+        assert (code == 0) != stop
     before = surface(home)
     state = {
         "default": [],
@@ -398,9 +365,7 @@ def test_the_low_level_repair_never_ends_a_move(
         assert "[skill_repair_managed]" in err and "Nothing was changed." in err
         assert "harness doctor --fix" in err and "harness skills move" in err
         assert surface(home) == before and not (tmp_path / "other-state").exists()
-    # The way back is whole.
-    assert run(capsys, "skills", "move", "--undo", *only)[0] == 0
-    assert link.lstat().st_ino == first
+    assert (link.lstat().st_ino == first) == stop
 
 
 def test_no_option_of_the_low_level_repair_makes_a_personal_link_the_releases(
