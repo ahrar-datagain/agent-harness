@@ -1005,26 +1005,175 @@ def touched_repos(workspace: Path, raw_paths: Sequence[str] = ()) -> dict[str, P
     return {canonical_repo_key(repo, ws): repo for repo in _touched(ws, raw_paths)}
 
 
-def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
-    """These files by the key of the repository each lies in, as they were given.
+class Lying(NamedTuple):
+    """How the files of an item lie in what is judged.
 
-    A file in no repository is under "", and so is a folder that holds a repository:
-    no single tree has it. A path with a link in it lies in each of its `_places`. It
-    looks for the repositories once, reads no file and asks Git nothing.
+    `by_repo` has them by the key of the repository each lies in, as they were given. A
+    file in no repository is under "", and so is a folder that holds a repository: no
+    single tree has it. One with a link in its path lies in the repository of each link
+    and where it leads. `leads_to` is that place, for every file inside the workspace.
+    `folders` are those that are a folder there.
+    """
+
+    by_repo: dict[str, list[str]] = {}
+    leads_to: dict[str, str] = {}
+    folders: frozenset[str] = frozenset()
+
+
+def how_files_lie(
+    workspace: Path, files: Sequence[str], trees: Mapping[str, str] | None = None
+) -> Lying:
+    """Where each of these files lies, and what it is there.
+
+    `trees` has the tree of each repository that is judged by a commit. There a path is
+    what that tree says, whatever lies in the checkout: a link, a folder, a file, or
+    nothing. In every other repository it is what lies on the disk. It looks for the
+    repositories once. Git is asked twice for a repository in `trees`, and twice more
+    for each link on the way to a file, however many files there are.
     """
     ws = workspace.resolve()
-    repos = _by_depth(radar.discover_repos(ws))
-    keys = {repo: canonical_repo_key(repo, ws) for repo in repos}
-    found: dict[str, list[str]] = {}
-    for file in files:
-        lies_in: set[str] = set()
-        for full in _places(ws, file):
-            owner = _owner(full, repos)
-            holds = any(r != owner and r.is_relative_to(full) for r in repos)
-            lies_in.add("" if owner is None or holds else keys[owner])
-        for key in lies_in:
-            found.setdefault(key, []).append(file)
-    return found
+    # Names, not path objects: every folder above a thousand files is looked up here.
+    root, by_commit = str(ws), trees or {}
+    repos = {str(repo): repo for repo in radar.discover_repos(ws)}
+    keys = {at: canonical_repo_key(repo, ws) for at, repo in repos.items()}
+    judged = {
+        at: _TreeEntries(repos[at], by_commit[key])
+        for at, key in keys.items()
+        if key in by_commit
+    }
+    above_a_repository = {str(up) for repo in repos.values() for up in repo.parents}
+
+    @functools.cache
+    def owner_of(at: str) -> str:
+        """The repository this path lies in: the nearest one above it. Empty for none."""
+        if at in repos:
+            return at
+        up = os.path.dirname(at)
+        return "" if up == at else owner_of(up)
+
+    @functools.cache
+    def on_the_way(at: str) -> tuple[tuple[str, _TreeEntries | None, str], ...]:
+        """Each folder down to a path and the path, with the tree that says what it is and its name there."""
+        up, owner = os.path.dirname(at), owner_of(at)
+        before = () if at == root or up == at else on_the_way(up)
+        entries = judged.get(owner) if at != owner else None
+        return (*before, (at, entries, at[len(owner) + 1 :] if entries else ""))
+
+    @functools.cache
+    def on_disk(at: str) -> str | None:
+        return os.readlink(at) if os.path.islink(at) else None
+
+    lies: dict[str, set[str]] = {file: set() for file in files}
+    seen: dict[str, set[str]] = {file: set() for file in files}
+    ends: dict[str, str] = {}
+    going = {file: os.path.normpath(f"{root}/{file}") for file in files}
+    while going:
+        asked: dict[_TreeEntries, set[str]] = {}
+        for at in going.values():
+            for _, entries, name in on_the_way(at):
+                if entries is not None:
+                    asked.setdefault(entries, set()).add(name)
+        for entries, names in asked.items():
+            # harness: allow-loop-io one read for each judged repository, however many files
+            entries.read(names)
+        further: dict[str, str] = {}
+        for file, at in going.items():
+            place, leads = at, None
+            for up, entries, name in on_the_way(at):
+                held = on_disk(up) if entries is None else entries.link(name)
+                if held is not None and up not in seen[file]:
+                    place, leads = up, held
+                    break
+            owner = "" if place in above_a_repository else owner_of(place)
+            lies[file].add(keys[owner] if owner else "")
+            if leads is None:
+                ends[file] = at
+                continue
+            seen[file].add(place)
+            to = os.path.join(os.path.dirname(place), leads)
+            further[file] = os.path.normpath(to + at[len(place) :])
+        going = further
+
+    by_repo: dict[str, list[str]] = {}
+    for file, held_by in lies.items():
+        for key in held_by:
+            by_repo.setdefault(key, []).append(file)
+
+    def is_folder(at: str) -> bool:
+        _, entries, name = on_the_way(at)[-1]
+        return os.path.isdir(at) if entries is None else entries.is_folder(name)
+
+    return Lying(
+        by_repo,
+        {
+            file: at[len(root) + 1 :]
+            for file, at in ends.items()
+            if at.startswith(f"{root}/")
+        },
+        frozenset(file for file, at in ends.items() if is_folder(at)),
+    )
+
+
+class _TreeEntries:
+    """What some paths are in one tree. Each round of paths is one read."""
+
+    def __init__(self, repo: Path, tree: str) -> None:
+        self._repo, self._tree = repo, tree
+        self._modes: dict[str, str] = {}
+        self._links: dict[str, str] = {}
+        self._asked: set[str] = set()
+
+    def link(self, name: str) -> str | None:
+        return self._links.get(name)
+
+    def is_folder(self, name: str) -> bool:
+        """A folder, or a submodule: neither is a file of this tree."""
+        return self._modes.get(name) in ("040000", "160000")
+
+    def read(self, names: Collection[str]) -> None:
+        new = sorted(set(names) - self._asked)
+        self._asked.update(new)
+        if not new:
+            return
+        fits = sum(len(os.fsencode(name)) + 1 for name in new) <= _FOLDERS_ON_A_LINE
+        # Beyond a command line the whole tree is listed, and the paths are found in it.
+        which = [self._tree, "--", *new] if fits else ["-r", self._tree]
+        found: dict[str, tuple[str, str]] = {}
+        # Of a folder that something is asked in, `-t` shows the folder too.
+        listed = self._git(["ls-tree", "-z", "-t", "--full-tree", *which])
+        for entry in filter(None, listed.split(b"\0")):
+            about, _, name = entry.partition(b"\t")
+            mode, _, oid = about.decode().split(" ")
+            found[os.fsdecode(name)] = (mode, oid)
+        here = {name: found[name] for name in new if name in found}
+        self._modes.update((name, mode) for name, (mode, _) in here.items())
+        links = {name: oid for name, (mode, oid) in here.items() if mode == "120000"}
+        if links:
+            held = self._git(["cat-file", "--batch"], "\n".join(links.values()) + "\n")
+            for name in links:
+                size = int(held.partition(b"\n")[0].rsplit(b" ", 1)[1])
+                body = held.partition(b"\n")[2]
+                self._links[name], held = os.fsdecode(body[:size]), body[size + 1 :]
+
+    def _git(self, args: Sequence[str], given: str = "") -> bytes:
+        try:
+            return subprocess.run(
+                ["git", "-C", str(self._repo), "--literal-pathspecs", *args],
+                input=given.encode(),
+                capture_output=True,
+                timeout=20,
+                check=True,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": self._repo.name, "reason": "git_did_not_answer"},
+            ) from None
+
+
+def files_by_repository(workspace: Path, files: Sequence[str]) -> dict[str, list[str]]:
+    """These files by the repository each lies in now (`Lying.by_repo`). Git is asked nothing."""
+    return how_files_lie(workspace, files).by_repo
 
 
 def repositories_not_here(

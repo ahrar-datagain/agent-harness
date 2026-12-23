@@ -7132,6 +7132,64 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     assert unread == []
 
 
+@pytest.mark.parametrize("lying_there", ["a link", "a folder", "nothing", "the file"])
+def test_what_a_landed_path_is_is_for_the_commit_to_say_and_not_for_the_checkout(
+    cfg: paths.HarnessPaths, group: Path, lying_there: str
+) -> None:
+    files = ["api/a.txt", "api/a"]
+    wid = _item_of(cfg, group, files)
+    _rests_on_a_run_of(cfg, group, wid, "AC-1", TARGET)
+    commit, now = _head(group), int(time.time())
+    _review(cfg, group, files, now)
+    # The commit has two files. In the checkout one of them can be anything.
+    here = group / "api/a"
+    if lying_there != "the file":
+        here.unlink()
+    if lying_there == "a link":
+        here.symlink_to("a.txt")
+    if lying_there == "a folder":
+        here.mkdir()
+        (here / "b.txt").write_text("b")
+    refused = _closed_on_screen(cfg, group, wid, commit)
+    assert not refused["ok"]
+    assert [r.split(":")[0] for r in refused["reasons"]] == ["files_not_tested"]
+    assert (
+        "no such run was given api/a (1 of this item's 2 files)"
+        in refused["reasons"][0]
+    )
+
+
+def test_a_link_and_a_deleted_file_of_a_landed_commit_are_what_they_are_there(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    api = group / "api"
+    (api / "gone.txt").write_text("gone")
+    (api / "linked").symlink_to("a.txt")
+    (api / "inside").mkdir()
+    (api / "inside/up").symlink_to("..")
+    _git(api, "add", "--", "gone.txt", "linked", "inside/up")
+    _git(api, "commit", "-qm", "more")
+    _git(api, "rm", "-q", "gone.txt")
+    _git(api, "commit", "-qm", "less")
+    commit = _head(group)
+    files = ["api/gone.txt", "api/linked", "api/inside/up/a.txt", "api/inside"]
+    tree = _git(api, "rev-parse", f"{commit}^{{tree}}")
+    # The checkout goes on to other content for every one of them.
+    _git(api, "checkout", "-q", "-B", "later", f"{commit}~2")
+    (api / "linked").write_text("a file now")
+    there = receipts.how_files_lie(group, files, {"api": tree})
+    assert there.by_repo == {"api": files}
+    assert there.leads_to == {
+        "api/gone.txt": "api/gone.txt",
+        "api/linked": "api/a.txt",
+        "api/inside/up/a.txt": "api/a.txt",
+        "api/inside": "api/inside",
+    }
+    assert there.folders == {"api/inside"}
+    here = receipts.how_files_lie(group, files)
+    assert here.leads_to["api/linked"] == "api/linked" and not here.folders
+
+
 @pytest.mark.parametrize("command", ["done", "land"])
 def test_a_close_that_is_named_again_is_the_one_that_was_asked_for(
     cfg: paths.HarnessPaths,

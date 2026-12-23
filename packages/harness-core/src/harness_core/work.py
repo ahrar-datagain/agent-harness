@@ -2787,8 +2787,8 @@ def verify_work(
                             # The item's tests rest on this run now. Said here, and not
                             # first at the close.
                             whole = cast(list[str], json.loads(files))
-                            lies_in = receipts.files_by_repository(ws, whole)
-                            left_out, _ = _not_tested(ws, whole, lies_in, [rcpt_obj])
+                            lies = receipts.how_files_lie(ws, whole)
+                            left_out, _ = _not_tested(whole, lies, [rcpt_obj])
                             again = f"`{_verify_command(ws, {**item, 'files': whole})}`"
                             if left_out:
                                 not_tested = _files_not_tested(
@@ -2904,7 +2904,7 @@ class CloseSubject(NamedTuple):
     to judge: `unread` is the line that says so, and `repo` the repository it is about.
     There are no trees then, and `commits` has only what a landing named. The same
     holds where this folder has no checkout of some of the item's repositories, which
-    `absent` names.
+    `absent` names. `lies` is how the item's files lie in these trees.
     """
 
     repo: str = ""
@@ -2914,6 +2914,7 @@ class CloseSubject(NamedTuple):
     landed: Collection[str] = ()
     unread: str = ""
     absent: Collection[str] = ()
+    lies: receipts.Lying | None = None
 
     @property
     def judged(self) -> dict[str, str]:
@@ -3085,10 +3086,21 @@ def _read_subject(
         if not commit or not tree:
             raise _no_such_commit(ref, [member])
         trees[member], commits[member] = tree, commit
+    # In a repository that is judged by a commit, what a file is and where a link leads
+    # is for that commit to say. It can lead to a repository the checkout does not name.
+    lies = receipts.how_files_lie(ws, files, trees)
     uncommitted: set[str] = set()
     whole, whole_tree, live = receipts.workspace_live_repo_trees(
-        ws, files, skip=trees.keys(), uncommitted=uncommitted
+        ws,
+        sorted({*files, *lies.leads_to.values()}),
+        skip=trees.keys(),
+        uncommitted=uncommitted,
     )
+    if own := lies.by_repo.keys() - {""}:
+        others = live.keys() - own
+        live = {member: tree for member, tree in live.items() if member in own}
+        if others and live:
+            whole, whole_tree = receipts.tree_subject(live)
     for member, tree in live.items():
         # The checked-out commit names this tree only where nothing is uncommitted.
         clean = member in repos and member not in uncommitted
@@ -3100,7 +3112,9 @@ def _read_subject(
     if trees:
         trees.update(live)
         whole, whole_tree = receipts.tree_subject(trees)
-    return CloseSubject(whole, whole_tree, trees or live, commits, tuple(landed))
+    return CloseSubject(
+        whole, whole_tree, trees or live, commits, tuple(landed), lies=lies
+    )
 
 
 def _no_such_commit(ref: str, repositories: Iterable[str]) -> LocalRefusal:
@@ -6476,22 +6490,19 @@ def _proof_answers(
 
 
 def _not_tested(
-    ws: Path,
-    files: Sequence[str],
-    lies_in: Mapping[str, Sequence[str]],
-    runs: Iterable[Mapping[str, Any]],
+    files: Sequence[str], lies: receipts.Lying, runs: Iterable[Mapping[str, Any]]
 ) -> tuple[list[str], list[str]]:
     """The item's files that none of these runs was given, and those no run is proof of.
 
     A run is proof of the single files it was given. One that was given a folder runs no
     test for what lies in it, and no tree has a file that lies in no repository. Those
-    two stay without proof whatever ran. `lies_in` is `receipts.files_by_repository` of
-    these files. A run records a link by the file it leads to, so that one counts too.
+    two stay without proof whatever ran. `lies` is how these files lie in what is
+    judged. A run records a link by the file it leads to, so that one counts too.
     """
     given = {path for rc in runs for path in cast(list[str], rc["targets"])}
-    tested = {f for f in files if given & {f, radar.normalize_claim_path(ws, f)}}
-    placed = {file for member, own in lies_in.items() if member for file in own}
-    never = {f for f in files if f not in placed or (ws / f).is_dir()}
+    tested = {f for f in files if given & {f, lies.leads_to.get(f)}}
+    placed = {file for member, own in lies.by_repo.items() if member for file in own}
+    never = {f for f in files if f not in placed or f in lies.folders}
     return sorted(set(files) - tested - never), sorted(never)
 
 
@@ -7372,7 +7383,10 @@ def evaluate_completion_decision(
         if subject.absent and on_screen:
             undecided["main_folder"] = _main_folder(ws, files)
         return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
-    lies_in = receipts.files_by_repository(ws, files)
+    lies = subject.lies or receipts.how_files_lie(
+        ws, files, {member: subject.trees[member] for member in subject.landed}
+    )
+    lies_in = lies.by_repo
     # The item as the lines about it find it. A refusal leaves it as it is, unless the
     # caller closes it all the same.
     closed_item = item if is_closed(item) else {**item, "status": "landed"}
@@ -7865,7 +7879,7 @@ def evaluate_completion_decision(
     # criteria is waived, the close says so already and a refusal would undo the waiver.
     # An entry a person vouches for is no claim that the item is tested.
     left_out, never_tested = (
-        _not_tested(ws, files, lies_in, tested.values()) if tested else ([], [])
+        _not_tested(files, lies, tested.values()) if tested else ([], [])
     )
     if (
         left_out
