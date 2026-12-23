@@ -47,18 +47,15 @@ MODEL = "claude-test-1"
 TARGET = ["api/a.txt"]
 
 
-def _ask(wid: str, files: str = "api/a.txt") -> str:
+def _ask(wid: str) -> str:
     """The command that asks for a review of one item, whichever others are open."""
-    return (
-        " Ask for a code review of its files: `harness consult --work-id"
-        f" {wid} -- {files}`."
-    )
+    return f" Ask for a code review of its files: `harness consult --work-id {wid}`."
 
 
-def _no_evaluation(wid: str, files: str = "api/a.txt") -> str:
+def _no_evaluation(wid: str) -> str:
     return (
         "evaluation_missing: no independent evaluator has passed this item's tree."
-        + _ask(wid, files)
+        + _ask(wid)
     )
 
 
@@ -382,7 +379,7 @@ def test_two_narrow_reviews_do_not_add_up_to_one_that_covers(
     assert _why(decided) == [
         f"evaluation_does_not_cover: code review {second['review_id']} passed this"
         " tree, but the paths it was given do not include every file of this item."
-        + _ask(wid, "api/a api/a.txt")
+        + _ask(wid)
     ]
     whole = _review(cfg, group, both, 1007)
     certified = _decide(cfg, group, wid, 1011)
@@ -1468,7 +1465,7 @@ def test_the_close_prints_the_state_and_what_is_missing(
             f"  - evaluation_rejected: code review {rejected['review_id']} on api was"
             " rejected by claudeAgent. It stands until that tree changes or a newer"
             " independent code review passes this item's files there. Ask for a code"
-            f" review of its files: `harness consult --work-id {wid} -- api/a.txt`.",
+            f" review of its files: `harness consult --work-id {wid}`.",
             # What it was given and who asked is for the person at the screen only.
             f"    {rejected['review_id']} was given api/a.txt. Asked for by thread"
             " writer.",
@@ -1666,7 +1663,7 @@ def test_a_review_of_one_repository_does_not_certify_an_item_in_two(
     # The item with a file in the other repository is asked about both trees together,
     live = _decide(cfg, group, wid, 1006)
     assert live["ok"] and _state(live) == "verified"
-    assert _why(live) == [_no_evaluation(wid, "api/a.txt web/b.txt")]
+    assert _why(live) == [_no_evaluation(wid)]
     # and so it is when a landing asks with the one repository's commit.
     asked = _decide(cfg, group, wid, 1007, landed={"api": _head(group)})
     assert asked["ok"] and _state(asked) == "verified"
@@ -5679,7 +5676,7 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         "proof_surroundings_local: AC-1 rests on a run made while something it could"
         " read was in no commit or could not be read (another file of the checkout, or"
         " the settings that choose its tests), so no run on the exact tree proves it."
-        " To have the work certified, run `harness verify --no-cache -- api/a.txt`, then"
+        f" To have the work certified, run `harness verify --no-cache --work {wid}`, then"
         f" `harness work prove {wid} --criterion=AC-1 --receipt <its receipt>`, then `harness"
         f" work done {wid} --keep-resources` once that is committed or gone."
     )
@@ -6065,7 +6062,7 @@ def test_what_a_closed_item_is_told_to_run_for_new_proof_works_on_it(
         f"  - AC-1: verification receipt {ran['receipt_id']} no longer counts: a later"
         " run that was given one of its files failed on the same tree"
         f" ({failed['receipt_id']}). Run `harness"
-        f" verify --no-cache -- api/a.txt`, then `harness work prove {wid} --criterion=AC-1"
+        f" verify --no-cache --work {wid}`, then `harness work prove {wid} --criterion=AC-1"
         " --receipt <its receipt>`."
     ) in out
     # `harness work verify` is not offered: a closed item does not take it.
@@ -7169,6 +7166,63 @@ def test_a_close_that_is_named_again_is_the_one_that_was_asked_for(
     item = work.get_contract_spec(cfg, group, WRITER, work_id=wid)["item"]
     assert work.is_closed(item) and item["certified_cached"]
     assert held and radar.active_claims(cfg, group)[0] == held
+
+
+def test_an_item_of_a_thousand_files_is_named_in_a_command_and_its_files_are_not(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    files = [*TARGET, *_a_thousand_files(group)]
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    wid = me.item(files)
+    note = group / "api/note.txt"
+    note.write_text("theirs\n")
+    run = me.ran(files)
+    note.unlink()
+    me.prove(wid, run)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    assert max(map(len, said)) < 700 and "api/src/" not in "\n".join(said)
+    me.follow(_one(said, "  - proof_surroundings_local:"), wid)
+    said = me.types(0, "work", "done", wid, "--keep-resources")
+    assert not [line for line in said if "proof_surroundings_local" in line]
+    # The review it asks for is given all of them as well.
+    ask = _one(said, "  - evaluation_missing:")
+    assert ask.endswith(f"`harness consult --work-id {wid}`.")
+
+
+def test_a_run_of_an_item_is_of_every_file_it_names_or_says_what_is_missing(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    me = _Person(cfg, group, monkeypatch, capsys, [])
+    run = ["verify", "--no-cache", "--work"]
+    (group / "api/sub").mkdir()
+    (group / "api/sub/b.txt").write_text("b\n")
+    wid = me.item(["api/a.txt", "api/sub"])
+    assert me.types(2, *run, wid) == [
+        f"{wid} names api/sub, and a run is proof of single files. Give the files you"
+        " changed under it too."
+    ]
+    # A name that only begins like the folder's lies somewhere else.
+    (group / "api/sub.txt").write_text("beside it\n")
+    assert "names api/sub," in me.types(2, *run, wid, "--", "api/sub.txt")[0]
+    out = json.loads("\n".join(me.types(0, *run, wid, "--json", "--", "api/sub/b.txt")))
+    assert out["targets"] == ["api/a.txt", "api/sub/b.txt"]
+    bare = me.item([])
+    told = json.loads(me.types(2, *run, bare, "--json")[0])
+    assert (told["ok"], told["status"]) == (False, "usage_error")
+    assert told["hint"].startswith(
+        f"{bare} names no files, so there is nothing to run."
+    )
+    # Nobody's item is changed by a run, so another thread's can be named.
+    monkeypatch.setenv("T3CODE_THREAD_ID", LEAD.thread_id)
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    own = me.item(TARGET)
+    assert json.loads("\n".join(me.types(0, *run, own, "--json")))["targets"] == TARGET
 
 
 def test_who_acts_on_anothers_item_is_told_commands_that_say_so_again(

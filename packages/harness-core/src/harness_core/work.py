@@ -6312,10 +6312,10 @@ def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
     """The command that makes a new run of this item's paths, as the item is now.
 
     An open item is verified in place, and files named there are recorded on it. A
-    closed one takes no `work verify`, so its paths are verified on their own. A run is
-    proof of single files: a folder among the paths is said as the files under it, for
-    the person to name. It looks at each path once, so a decision asks once for all of
-    its lines.
+    closed one takes no `work verify`, so its files are run by its ID (`files_to_run`):
+    an item can have a thousand. A run is proof of single files: a folder among the
+    paths is said as the files under it, for the person to name. It looks at each path
+    once, so a decision asks once for all of its lines.
     """
     files = cast(list[str], item.get("files") or [])
     folders = {name for name in files if (ws / name).is_dir()}
@@ -6324,11 +6324,47 @@ def _verify_command(ws: Path, item: Mapping[str, Any]) -> str:
         for name in files
     ]
     if is_closed(item):
-        return f"harness verify --no-cache -- {' '.join(single) or '<paths>'}"
+        under = " ".join(f"<files under {name}>" for name in files if name in folders)
+        its = f" --work {item['id']}" if files else ""
+        more = under if files else "<paths>"
+        return f"harness verify --no-cache{its}" + (f" -- {more}" if more else "")
     verify_it = f"harness work verify {_named(item)} --no-cache"
     if files and not folders:
         return verify_it
     return " ".join([verify_it, *(f"--files={name}" for name in single or ["<paths>"])])
+
+
+def files_to_run(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    work_id: str,
+    given: Sequence[str] = (),
+) -> list[str]:
+    """The files for one run of a whole item, open or closed: its own, and those given with it.
+
+    A run is proof of single files. For a folder the item names, the caller gives the
+    files under it. One nothing is given for is refused: such a run would leave it out,
+    and the person would take the item for tested. Reading an item needs no ownership.
+    """
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            raise HarnessError("work_item_not_found")
+        item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
+    files = cast(list[str], item["files"])
+    folders = {name for name in files if (workspace / name).is_dir()}
+    if not files and not given:
+        raise LocalRefusal(
+            "work_item_names_no_files",
+            f"{item['id']} names no files, so there is nothing to run. Give the paths too.",
+        )
+    if left := [f for f in folders if not any(g.startswith(f"{f}/") for g in given)]:
+        raise LocalRefusal(
+            "work_item_names_a_folder",
+            f"{item['id']} names {_some(sorted(left))}, and a run is proof of single"
+            f" files. Give the files you changed under {'it' if len(left) == 1 else 'each'} too.",
+        )
+    return sorted({*files, *given} - folders)
 
 
 # harness: commands-about item
@@ -6942,10 +6978,10 @@ def _ask_for_review(files: Sequence[str], item: Mapping[str, Any]) -> str:
             if ticket
             else " It has no ticket to reopen it from."
         )
-    named = shlex.join(files) if len(files) <= 4 else "<its files>"
+    # By its ID the review is given every file of it, however many there are.
     return (
         " Ask for a code review of its files: `harness consult --work-id"
-        f" {item['id']} -- {named}`."
+        f" {item['id']}`."
     )
 
 

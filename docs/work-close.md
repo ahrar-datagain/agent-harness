@@ -166,13 +166,17 @@ which item it is for, so it does not act on another open item of the same caller
   is given them in the same command (`--files=<paths>`), which records them on the item. That command
   attaches its run to `test` criteria. A `manual` or `api_calc` criterion that rests on a run is given
   the new one by a second command (`harness work prove <ID> --criterion=<CODE> --receipt <its receipt>`).
-- A closed item takes no `work verify`: its paths are verified on their own and that receipt is
-  attached (`harness verify --no-cache -- <paths>`, then `harness work prove <ID>
+- A closed item takes no `work verify`: its files are verified on their own and that receipt is
+  attached (`harness verify --no-cache --work <ID>`, then `harness work prove <ID>
   --criterion=<CODE> --receipt <its receipt>`).
+- A command about a whole item names the item and not its files, of which there can be a thousand.
+  `harness verify --work <ID>` runs all of them, for any item, and records nothing on it.
+  `harness consult --work-id <ID>` gives all of them to the reviewer.
 - A criterion's code is said as the contract has it, one `--criterion` for each. `--ac` takes a list, and
   splits a code that has a comma in it.
 - A run is proof of single files. Where the item names a folder, the command says `<files under
-  sub>`: name each file you changed there.
+  sub>`: name each file you changed there. `harness verify --work` refuses an item with a folder that
+  no given file lies under.
 - The lines of a close are for the item as that close leaves it: closed where it passed, or where
   `--unverified-close` closed it anyway, and as it was where it was refused. An unverified close says
   what was not verified.
@@ -297,7 +301,7 @@ over, its stored owner is first written down as a producer, so the earlier owner
 - To certify it where a walkthrough is required, capture a new walkthrough and ask for its
   evaluation: `harness ui walkthrough --work <ID> --url <url> --flow <flow.json>`, then
   `harness consult --mode evaluate --work-id <ID> --walkthrough-receipt <its id>`. Elsewhere, ask for
-  a code review of its files: `harness consult --work-id <ID> -- <paths>`.
+  a code review of its files: `harness consult --work-id <ID>`.
 
 **Two stated limits.**
 

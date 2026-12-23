@@ -1116,8 +1116,7 @@ def _counts_at_the_close(
         return said
     work_id, closed = str(item["id"]), work.is_closed(item)
     files = cast(list[str], item.get("files") or [])
-    named = shlex.join(files) if 0 < len(files) <= 4 else "<its files>"
-    ask = f"`harness consult --work-id {work_id} -- {named}`"
+    ask = f"`harness consult --work-id {work_id}{'' if files else ' -- <its files>'}`"
     code, why = "", ""
     if walkthrough_required:
         code, why = (

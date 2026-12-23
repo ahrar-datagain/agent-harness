@@ -390,7 +390,7 @@ def test_a_rejected_tree_blocks_an_item_whatever_its_criteria_or_flags(
     ]
     if kind == "review":
         # What clears it comes first, then the close that does without.
-        ways.insert(1, f"`harness consult --work-id {wid} -- app.py`")
+        ways.insert(1, f"`harness consult --work-id {wid}`")
     where = [stands[0].find(way) for way in ways]
     assert -1 not in where and where == sorted(where), stands[0]
     assert blocked["satisfied_count"] == 1
@@ -966,7 +966,7 @@ def test_a_writer_held_by_a_review_of_other_files_is_told_what_clears_it(
     )
     seen = _decide(cfg, root, mine, 1012, on_screen=True)
     assert seen["reasons"] == [
-        f"{line}{elsewhere}{ask} {mine} -- {OTHER}`.{close} {mine} --unverified-close"
+        f"{line}{elsewhere}{ask} {mine}`.{close} {mine} --unverified-close"
         " --reason ...`."
     ]
     # Whose files they were is for the screen of the command, and in no record.
@@ -977,7 +977,7 @@ def test_a_writer_held_by_a_review_of_other_files_is_told_what_clears_it(
     assert kept["rejected_reviews"] == {} and API not in json.dumps(kept)
     # The one whose files they were is not told that they were somebody else's.
     (told,) = _decide(cfg, root, theirs, 1012)["reasons"]
-    assert elsewhere not in told and f"{ask} {theirs} -- {API}`." in told
+    assert elsewhere not in told and f"{ask} {theirs}`." in told
 
 
 def test_a_pass_lifts_no_rejection_of_a_file_it_did_not_look_at(
@@ -1092,7 +1092,7 @@ def test_two_reviews_of_the_parts_clear_an_item_and_do_not_evaluate_it(
         "evaluation_in_parts: this item's files in api and in web were passed by"
         " separate code reviews, and none of them judged the item as a whole. One"
         " review of all its files evaluates it. Ask for a code review of its files:"
-        f" `harness consult --work-id {wid} -- {API} {WEB}`."
+        f" `harness consult --work-id {wid}`."
     )
 
 

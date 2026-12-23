@@ -670,6 +670,13 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         "--workspace", type=Path, help="Workspace root (auto-detected by default)."
     )
     cli.add_argument(
+        "--work",
+        dest="work_id",
+        default="",
+        metavar="ID",
+        help="Verify every file of this work item, open or closed, and any path given. Nothing is recorded on the item.",
+    )
+    cli.add_argument(
         "--no-tests",
         action="store_true",
         help="Skip mapped unit tests (lint/typecheck/sensors only).",
@@ -701,6 +708,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     if opts.unmapped:
         if (
             opts.paths
+            or opts.work_id
             or opts.no_tests
             or opts.no_cache
             or opts.no_flaky_retry
@@ -719,11 +727,23 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(inventory["limitations"])
         return 0
     actor = radar.current_actor()
+    targets = _quick_files(
+        ws, opts.paths, opts.json, explicit=opts.workspace is not None
+    )
+    if opts.work_id:
+        from harness_core import work
+
+        try:
+            targets = work.files_to_run(config, ws, actor, opts.work_id, targets)
+        except work.LocalRefusal as exc:
+            told = {"ok": False, "status": "usage_error", "hint": exc.said}
+            print(json.dumps(told) if opts.json else exc.said)
+            return 2
     report = verify.verify_changed(
         config,
         ws,
         actor,
-        _quick_files(ws, opts.paths, opts.json, explicit=opts.workspace is not None),
+        targets,
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
         use_cache=not opts.no_cache,
