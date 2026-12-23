@@ -286,6 +286,110 @@ def extend(previous: str, additions: Scope) -> str:
     return json.dumps(saved, sort_keys=True)
 
 
+@dataclass(frozen=True)
+class _Result:
+    commit: str
+    line: str = ""
+
+
+def _landing(
+    repo: Path,
+    sources: Sequence[dict[str, str]],
+    records: landings.Records,
+    item: Mapping[str, Any],
+) -> landings.Landing | None:
+    """An item ID survives a renamed or removed checkout. A reused name does not."""
+    if item.get("status") == "submitted":
+        # A submission with no commit cannot revive an earlier landing.
+        return None
+    own = [
+        r for r in records.rows.values() if r.work_id and r.work_id == item.get("id")
+    ]
+    if own:
+        return own[0]
+    source = sources[0]
+    name = source["branch"] or source["checkout"]
+    found = [r for r in records.of([name]) if not r.work_id]
+    if len(found) != 1:
+        return None
+    row = found[0]
+    if row.checkout and row.checkout != source["checkout"]:
+        return None
+    if row.branch and row.identity and row.branch == source["branch"]:
+        current = parity.branch_identity(repo, row.branch)
+        if current and current != row.identity:
+            return None
+    return row
+
+
+def _fixed(
+    repo: Path,
+    sources: Sequence[dict[str, str]],
+    records: landings.Records,
+    item: Mapping[str, Any],
+) -> _Result | None:
+    """Find the result of the latest hand-in, including a replay on another base."""
+    pins = {s["commit"] for s in sources if s["commit"]}
+    if len(pins) > 1:
+        return None
+    pin = next(iter(pins), "")
+    row = records.rows.get(pin) if pin else _landing(repo, sources, records, item)
+    if not pin and not row:
+        return None
+    source = row.source_oid if row else pin
+    replacements = records.became(source)
+    if replacements:
+        # A landing is written before the root moves. A combined release
+        # can count only on the line it was actually published on.
+        pairs = [p for p in records.known if p.source_oid == source]
+        target = item.get("landed_on", {}).get(repo.name) or next(
+            (p.line for p in pairs if p.line), ""
+        )
+        line = parity.REMOTE + target.removeprefix(parity.REMOTE) if target else ""
+        if line:
+            refs, _ = parity.ref_inventory(repo)
+            if line in refs:
+                held = parity.reached(repo, refs[line], replacements)
+                for commit in replacements:
+                    if commit in held:
+                        return _Result(commit, line)
+        if row:
+            head = receipts.git_commit_id(repo)
+            if head and row.commit in parity.reached(repo, head, [row.commit]):
+                return _Result(row.commit, line)
+    return _Result(pin) if pin else None
+
+
+def results(
+    config: paths.HarnessPaths,
+    ws: Path,
+    item: Mapping[str, Any],
+    named: Mapping[str, str],
+) -> dict[str, str]:
+    """The commits to judge in addition to those explicitly named.
+
+    A member with no fixed result is judged as it lies. In particular,
+    verification alone never identifies the commit that was handed in.
+    """
+    if not item.get("files") or not item.get("scope"):
+        return {}
+    root = radar.canonical_workspace(ws)
+    scope, _ = read_scope(root, item["scope"])
+    keys = scope.keys() - named.keys()
+    if not keys:
+        return {}
+    with radar.open_db(config, root) as db:
+        history = landings.read(db, sorted(keys)) if db is not None else {}
+    chosen: dict[str, str] = {}
+    for repo in parity.members(root):
+        key = receipts.canonical_repo_key(repo, root)
+        if key in keys:
+            fixed = _fixed(repo, scope[key], history.get(key, landings.Records()), item)
+            if fixed:
+                chosen[key] = fixed.commit
+    return chosen
+
+
 def _matches(names: set[str], path: str) -> bool:
     return (
         not names

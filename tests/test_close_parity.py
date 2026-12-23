@@ -659,3 +659,54 @@ def test_an_unrelated_local_commit_points_to_the_items_published_result(
     )
     assert git(repo, "rev-parse", LINE).decode().strip() == mine
     assert git(repo, "rev-parse", "HEAD").decode().strip() == other
+
+
+def test_the_member_chosen_for_proof_follows_the_submission_and_its_release(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import landings, work_scope
+
+    root = remote(tmp_path)
+    wid = start(config, root, "item")
+    git(root, "switch", "-qc", "feature")
+    source = change(root, "submitted")
+    submitted = work.submit_work(config, root, WRITER, work_id=wid, raw_paths=["item"])
+    assert submitted["ok"]
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    change(root, "next")
+    git(root, "switch", "-q", "main")
+    onto = change(root, "another", "other")
+    release = change(root, "submitted")
+    assert release != source
+    with radar.open_db(config, root, write=True) as db:
+        landings.publish(
+            db, root.name, [landings.Published(source, release, onto, LINE)]
+        )
+    # A combined build might never be released. Merely having its ID proves nothing.
+    assert work_scope.results(config, root, item, {}) == {root.name: source}
+    git(root, "update-ref", LINE, release)
+    assert work_scope.results(config, root, item, {}) == {root.name: release}
+    assert work_scope.results(config, root, item, {root.name: onto}) == {}
+
+
+def test_only_the_item_landed_can_use_a_record_for_a_gone_branch(
+    config: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import landings, work_scope
+
+    root = remote(tmp_path)
+    git(root, "switch", "-qc", "feature")
+    wid = start(config, root, "item")
+    source = change(root, "feature")
+    git(root, "switch", "-q", "main")
+    git(root, "branch", "-D", "feature")
+    result = change(root, "landed")
+    git(root, "update-ref", LINE, result)
+    item = work.get_contract_spec(config, root, WRITER, work_id=wid)["item"]
+    row = landings.Landing(
+        "feature", result, source, ["feature"], work_id=wid, line=LINE, branch="feature"
+    )
+    with radar.open_db(config, root, write=True) as db:
+        landings.remember(db, root.name, row)
+    assert work_scope.results(config, root, item, {}) == {root.name: result}
+    assert work_scope.results(config, root, {**item, "id": "another"}, {}) == {}
