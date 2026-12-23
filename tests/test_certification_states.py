@@ -5702,6 +5702,48 @@ def test_a_second_round_does_not_rest_on_what_the_first_one_showed(
     assert closed["decision"]["satisfied_count"] == 0
 
 
+@pytest.mark.parametrize("pulled", [False, True])
+def test_a_checkout_from_before_the_work_is_not_handed_in_for_it(
+    cfg: paths.HarnessPaths, group: Path, tmp_path: Path, pulled: bool
+) -> None:
+    """The work is published from a task folder. The root is behind until somebody pulls."""
+    api, task = group / "api", tmp_path / "task"
+    (api / "a.txt").write_text("somebody else's")
+    _git(api, "commit", "-qam", "somebody else's")
+    _pushed(api)
+    _git(api, "reset", "-q", "--hard", "HEAD^")
+    line = "refs/remotes/origin/main"
+    _git(api, "worktree", "add", "-qb", "topic", str(task / "api"), line)
+    (task / "api/.venv").symlink_to(sys.prefix, target_is_directory=True)
+    wid = work.start_work(
+        cfg, task, WRITER, title="Linked", offline=True, raw_files=TARGET
+    )["item"]["id"]
+    work.define_contract(cfg, task, WRITER, work_id=wid, criteria=TESTED)
+    (task / "api/a.txt").write_text("the work")
+    _git(task / "api", "commit", "-qam", "the work")
+    _pushed(task / "api")
+    if pulled:
+        _git(api, "merge", "-q", "--ff-only", line)
+    folder = group
+    # The tests pass in the root either way, and a review can too.
+    assert work.verify_work(cfg, group, WRITER, work_id=wid, use_cache=False)["ok"]
+    try:
+        assert work.submit_work(cfg, group, WRITER, work_id=wid)["ok"]
+    except work.LocalRefusal as refused:
+        assert not pulled and f"--workspace {task}`" in refused.said
+        folder = task
+        assert work.verify_work(cfg, task, WRITER, work_id=wid, use_cache=False)["ok"]
+        assert work.submit_work(cfg, task, WRITER, work_id=wid)["ok"]
+    _review(cfg, folder, TARGET, int(time.time()))
+    closed = work.done_work(cfg, folder, WRITER, work_id=wid)
+    assert closed["ok"] and closed["certified"], closed["reasons"]
+    with work.open_db(cfg, group) as db:
+        (wrote,) = db.execute(
+            "SELECT meta_json FROM work_events WHERE work_id=? AND kind='land'", (wid,)
+        ).fetchone()
+    assert json.loads(wrote)["basis"]["commits"] == {"api": _head(task)}
+
+
 def _worked_elsewhere(
     patch: pytest.MonkeyPatch,
     *places: work_scope.WorkElsewhere,
