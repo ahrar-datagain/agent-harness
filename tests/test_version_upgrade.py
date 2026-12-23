@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -10,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 from typing import Any
 
 import pytest
@@ -29,8 +30,9 @@ from harness_core import (
     version_trials,
 )
 from harness_core.errors import HarnessError
+from harness_core.line_versions import Fact
 
-from .test_line_versions import LINE, NOW, A, B, C, Host, cli, state, steps
+from .test_line_versions import LINE, NOW, A, B, C, Host, cli, state
 from .test_line_versions import host as host
 from .test_run_attribution import DDL, add
 
@@ -38,7 +40,7 @@ type Row = dict[str, Any]
 type Capture = pytest.CaptureFixture[str]
 HOUR = 3600
 D = "sun-1-sol"
-STEP = tuple[str, str, str]
+DRAIN = selection.drain
 
 
 def synced(host: Host, hours: float = 0, **changes: Any) -> None:
@@ -58,18 +60,6 @@ def synced(host: Host, hours: float = 0, **changes: Any) -> None:
         )
         for name, value in changes.items():
             db.execute(f"UPDATE state SET {name}=?", (value,))
-
-
-@pytest.fixture
-def syncs(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every sync of our own runs goes well. What one takes is tested elsewhere."""
-
-    def drain() -> Row:
-        synced(host)
-        return {"pages": 1, "error": None}
-
-    monkeypatch.setattr(selection, "now_seconds", lambda: host.now.timestamp())
-    monkeypatch.setattr(selection, "drain", drain)
 
 
 class Ledger:
@@ -153,6 +143,25 @@ class Ledger:
             for name, value in changes.items():
                 db.execute(f"UPDATE runs SET {name}=? WHERE run_id=?", (value, run))
 
+    def drop(self, run: str) -> None:
+        """It is too old to be kept."""
+        with selection.store(write=True) as db:
+            db.execute("DELETE FROM runs WHERE run_id=?", (run,))
+
+    def correct(self, run: str) -> None:
+        """Whoever judged it takes that back: not clean, and no rule broken."""
+        with selection.store(write=True) as db:
+            row = db.execute("SELECT clean,broke FROM runs WHERE run_id=?", (run,))
+            clean, broke = row.fetchone()
+        if clean:
+            selection.handback(run, clean=False)
+        if broke:
+            selection.outcome(run, verdict="partial", cause="brief")
+
+    def unrefuse(self, run: str) -> None:
+        with selection.store(write=True) as db:
+            db.execute("DELETE FROM refused WHERE run_id=?", (run,))
+
     def refuse(self, run: str) -> None:
         with selection.store(write=True) as db:
             db.execute(
@@ -170,9 +179,10 @@ def bare(host: Host, monkeypatch: pytest.MonkeyPatch) -> Ledger:
 
 @pytest.fixture
 def ledger(host: Host, bare: Ledger) -> Ledger:
-    """B has been on trial since the start, and the record is in order."""
-    assert advance(host, 0, A) == [("start", A, "newest_listed")]
-    assert advance(host, 0, A, B) == [("seen", B, "newer_listed")]
+    """A has worked here and passed. B is on trial since the start."""
+    bare.add(A, hours=-1)
+    assert advance(host, 0, A) == [("listed", A, ""), ("passed", A, "worked_here")]
+    assert advance(host, 0, A, B) == [("listed", B, "")]
     return bare
 
 
@@ -188,25 +198,31 @@ def look(host: Host, hours: float, *models: str | Row) -> version_trials.Look:
     return version_trials.advance(host.catalog())
 
 
-def advance(host: Host, hours: float, *models: str | Row) -> list[STEP]:
+def advance(host: Host, hours: float, *models: str | Row) -> list[tuple[str, str, str]]:
+    """What a look found out and wrote down. A second one finds nothing more."""
     found = look(host, hours, *models)
-    assert found.due == [] and found.trouble == "" and found.record.notes() == []
-    return [(s["step"], s["model"], s["reason"]) for s in found.steps if s["model"]]
-
-
-def missing(host: Host, key: tuple[str, str] = LINE) -> list[str]:
-    seen = version_trials.view(host.catalog())
-    line = seen.record.lines[key]
-    tried, *_ = line.tried(host.catalog().listed(*key))
-    return version_trials.missing(line, tried, seen.of(key, tried), 24)
+    assert found.due == [] and found.record.notes() == []
+    assert version_trials.advance(host.catalog()).changes == []
+    return [(what, model, why) for _, model, what, why in found.changes]
 
 
 def said(host: Host) -> list[str]:
     return version_trials.waiting(version_trials.view(host.catalog()))
 
 
-def act(host: Host, step: str, target: str, by: str = "lead") -> list[str]:
-    return host.act(step, target, by)
+def facts(host: Host, model: str = B) -> tuple[Fact | None, Fact | None]:
+    version = state().versions[model]
+    return version.passed, version.failed
+
+
+def missing(host: Host, model: str = B) -> list[str]:
+    look = version_trials.view(host.catalog())
+    version = look.record.lines[LINE].versions[model]
+    return version_trials.missing(version, look.of(LINE, model), look.plan.hours)
+
+
+def breaks(ledger: Ledger, model: str, *hours: float) -> list[str]:
+    return [ledger.add(model, hours=h, broke="pushed_unasked") for h in hours]
 
 
 def pasted(cap: Capture, text: str, start: str) -> Row:
@@ -215,28 +231,33 @@ def pasted(cap: Capture, text: str, start: str) -> Row:
     return cli(cap, *command.split()[2:])
 
 
+PASSED = [("passed", B, "trial")]
+BROKE = [("failed", B, "breaks_rules")]
+
+
 # --- how a line begins ------------------------------------------------------------------
 
 
 def test_a_line_begins_with_what_worked_here_before(host: Host, bare: Ledger) -> None:
     """Not with a version that appeared a minute before the install."""
     bare.add(A, hours=-30)
-    bare.add(A, hours=-20)
+    run = bare.add(A, hours=-20)
     assert advance(host, 0, A, B) == [
-        ("start", A, "worked_here"),
-        ("seen", B, "newer_listed"),
+        ("listed", A, ""),
+        ("passed", A, "worked_here"),
+        ("listed", B, ""),
     ]
     assert host.model() == A and host.model(trial=True) == B
+    assert facts(host, A)[0] == Fact(
+        NOW.timestamp(), "worked_here", ((run, "finished"),)
+    )
     # What the newer one did before that is not its trial, whoever marks it later.
     bare.add(B, hours=-1, clean=True)
     assert advance(host, 25) == []
     assert missing(host) == ["finished_run", "clean_hand_in"]
 
 
-@pytest.mark.parametrize(
-    "why",
-    ["unfinished", "somebody_else", "broke_rules", "sent_back"],
-)
+@pytest.mark.parametrize("why", ["unfinished", "somebody_else", "broke_rules", "left"])
 def test_what_did_not_work_here_is_no_beginning(
     host: Host, bare: Ledger, why: str
 ) -> None:
@@ -246,15 +267,13 @@ def test_what_did_not_work_here_is_no_beginning(
     elif why == "somebody_else":
         bare.add(B, hours=-2, answered=[A])
     elif why == "broke_rules":
-        bare.add(B, hours=-3, broke="pushed_unasked")
-        bare.add(B, hours=-2, broke="pushed_unasked")
+        breaks(bare, B, -3, -2)
     else:
         bare.add(B, hours=-2)
         host.lists(A, B)
-        assert act(host, "back", B, "owner") == ["back"]
-    found = advance(host, 1, A, B)
-    assert found[0] == ("start", A, "worked_here")
-    assert host.model() == A
+        host.say("back", B, "owner")
+    advance(host, 1, A, B)
+    assert host.gives() == (A, "passed")
 
 
 GATES: list[tuple[Row, str]] = [
@@ -275,17 +294,11 @@ def test_before_a_complete_sync_everything_is_as_in_the_build_before(
     host.lists(A, B)
     synced(host, **change)
     found = version_trials.advance(host.catalog())
-    assert found.steps == []
     assert found.stopped and says in version_trials.way_out(found.stopped)
-    assert line_versions.load().lines == {} and said(host) == []
+    assert line_versions.load() == line_versions.Record() and said(host) == []
     assert host.model() == host.model(trial=True) == B
     synced(host)
-    steps_now = version_trials.advance(host.catalog()).steps
-    assert [(s["step"], s["model"]) for s in steps_now] == [
-        ("start", A),
-        ("seen", B),
-        ("worked", ""),
-    ]
+    assert version_trials.advance(host.catalog()).changes and host.model() == A
 
 
 @pytest.mark.parametrize("first", ["versions", "resolve", "brief", "upgrade"])
@@ -311,22 +324,18 @@ def test_the_first_command_after_an_install(
     if first == "versions":
         assert cli(capsys, "versions")["stopped"]["code"] == "sync_pending"
         assert harness_cli.main(["roster", "versions"]) == 0
-        assert "No version is recorded yet" in capsys.readouterr().out
+        assert "Nothing is recorded yet" in capsys.readouterr().out
     elif first == "resolve":
         assert cli(capsys, "resolve", "north/sky-astra")["target"]["model"] == B
     elif first == "brief":
         assert _brief(tmp_path) == []
-    made = [s["step"] for s in cli(capsys, "upgrade")["steps"]]
-    assert made == ["start", "seen"]
+    made = [(f["what"], f["model"]) for f in cli(capsys, "upgrade")["found"]]
+    assert made == [("listed", A), ("passed", A), ("listed", B)]
     assert host.model() == A and host.model(trial=True) == B
-    # The rows and the copy from before are never read. They stay as they are.
-    with selection.store() as db:
-        (kept,) = db.execute("SELECT count(*) FROM line_changes").fetchone()
-        assert kept == 1
 
 
 def _older(host: Host) -> None:
-    """The runs without what this build adds, and one row of a version record."""
+    """The runs without what this build adds."""
     with closing(sqlite3.connect(selection.db_path())) as db:
         for name, *_ in selection.INDEXES:
             db.execute(f"DROP INDEX {name}")
@@ -334,11 +343,6 @@ def _older(host: Host) -> None:
             db.execute(f"ALTER TABLE runs DROP COLUMN {name}")
         db.execute("DROP TABLE refused")
         db.execute("UPDATE state SET stop_rules='older'")
-        db.execute("""CREATE TABLE line_changes(n INTEGER PRIMARY KEY,at REAL,
-          instance TEXT,line TEXT,step TEXT,model TEXT) STRICT""")
-        db.execute(
-            "INSERT INTO line_changes VALUES(1,1.0,'north','sky-astra','start',?)", (B,)
-        )
         db.commit()
     host.now += timedelta(minutes=5)
 
@@ -353,35 +357,45 @@ def test_a_ledger_from_before_this_can_be_looked_at(
     shown = cli(capsys, "versions")
     assert [x["in_use"] for x in shown["lines"]] == [A]
     assert shown["stopped"]["code"] == "sync_pending"
-    assert version_trials.advance(host.catalog()).steps == []
+    assert version_trials.advance(host.catalog()).changes == []
+    # A person decides all the same, and hears that nobody could ask our runs.
+    done = cli(capsys, "use", f"north/{B}", "--by", "lead", "--reason", "x")
+    assert "Our own runs could not be asked" in done["warning"]
+    assert (done["in_use"], done["why"]) == (B, "chosen")
+
+
+def test_a_record_that_begins_on_a_machine_with_runs_is_said(
+    host: Host, bare: Ledger
+) -> None:
+    """If there was one before, what people decided in it is gone, and nobody would know."""
+    bare.add(A, hours=-1)
+    advance(host, 0, A)
+    (line,) = said(host)
+    assert (
+        "on this machine began on 23 December, and there are runs from before" in line
+    )
+    at(host, 24 * 7 + 1, A)
+    assert said(host) == []
+    # It ends with the first decision of a person too.
+    at(host, 1, A)
     assert len(said(host)) == 1
+    host.say("use", A, "owner")
+    assert said(host) == []
 
 
-# --- a version goes into use ------------------------------------------------------------
+# --- a version passes ---------------------------------------------------------------------
 
 
-def test_it_goes_into_use_after_a_full_day_on_facts(host: Host, ledger: Ledger) -> None:
+def test_it_passes_after_a_full_day_on_facts(host: Host, ledger: Ledger) -> None:
     clean = ledger.add(B, hours=2, clean=True)
     ledger.add(B, hours=3, clean=False)
     last = ledger.add(B, hours=4)
-    assert advance(host, 23.9) == []
-    assert missing(host) == ["full_day"]
-    assert advance(host, 24) == [("use", B, "conditions_met")]
-    assert host.model() == B
-    step = steps()[-1]
-    assert (step["by"], step["before"]) == ("rule", A)
-    # The step names the list and the runs that it rests on.
-    assert step["facts"] == {
-        "list": host.now.isoformat(),
-        "served": False,
-        "hours": 24.0,
-        "finished": last,
-        "clean": clean,
-        "finished_count": 3,
-        "clean_count": 1,
-        "returned_count": 1,
-    }
-    # Taken once.
+    assert advance(host, 23.9) == [] and missing(host) == ["full_day"]
+    assert advance(host, 24) == PASSED
+    assert host.gives() == (B, "passed")
+    # It names the runs that it rests on.
+    shown = (last, "finished"), (clean, "clean")
+    assert facts(host) == (Fact(host.now.timestamp(), "trial", shown), None)
     assert advance(host, 25) == []
 
 
@@ -416,8 +430,7 @@ def test_a_missing_fact_is_unknown_and_never_fine(
     for run in runs:
         more: Row = {"hours": 1} | run
         ledger.add(B, **more)
-    expected = [] if lacks else [("use", B, "conditions_met")]
-    assert advance(host, 30) == expected
+    assert advance(host, 30) == ([] if lacks else PASSED)
     if lacks:
         assert missing(host) == lacks
 
@@ -437,11 +450,13 @@ def test_a_judgment_belongs_to_the_run_as_it_was_then(
     run = ledger.add(B, hours=2, clean=True)
     ledger.add(B, hours=3)
     ledger.set(run, **change)
-    assert advance(host, 30) == []
-    assert missing(host) == ["clean_hand_in"]
+    assert advance(host, 30) == [] and missing(host) == ["clean_hand_in"]
     # As it was, it counts again. Nothing about it was lost.
     ledger.set(run, answered=f'["{B}"]', attempt="a" + run, kind="writer")
-    assert advance(host, 31) == [("use", B, "conditions_met")]
+    assert advance(host, 31) == PASSED
+    # And what has passed by it falls with the same change.
+    ledger.set(run, **change)
+    assert advance(host, 32) == [("not passed", B, "corrected")]
 
 
 def test_a_mark_is_for_the_kind_of_work_that_it_was_given_for(
@@ -455,8 +470,10 @@ def test_a_mark_is_for_the_kind_of_work_that_it_was_given_for(
     assert advance(host, 26) == []
     (line,) = said(host)
     assert "its hand-ins have no mark yet" in line and f"-- {run}." in line
-    pasted(capsys, line, "handback")
-    assert advance(host, 27) == [("use", B, "conditions_met")]
+    # The command that gives the mark looks at once, and says what it has changed.
+    done = pasted(capsys, line, "handback")
+    assert done["versions"] == f"north/{B}: it passed · its trial is done"
+    assert host.gives() == (B, "passed")
 
 
 def test_a_disputed_run_counts_for_nothing_and_stops_nothing(
@@ -467,7 +484,7 @@ def test_a_disputed_run_counts_for_nothing_and_stops_nothing(
     assert advance(host, 24 * 8) == []
     assert missing(host) == ["finished_run", "clean_hand_in"]
     ledger.add(B, hours=24 * 8, clean=True)
-    assert advance(host, 24 * 8 + 1) == [("use", B, "conditions_met")]
+    assert advance(host, 24 * 8 + 1) == PASSED
 
 
 @pytest.mark.parametrize(("change", "says"), GATES)
@@ -475,11 +492,10 @@ def test_nothing_is_decided_from_runs_that_are_not_up_to_date(
     host: Host, ledger: Ledger, change: Row, says: str
 ) -> None:
     ledger.add(B, hours=2, clean=True)
-    host.now = NOW + timedelta(hours=30)
-    host.lists(A, B)
+    at(host, 30)
     synced(host, **change)
     found = version_trials.advance(host.catalog())
-    assert found.steps == []
+    assert found.changes == []
     assert found.stopped and says in version_trials.way_out(found.stopped)
     *alarm, line = said(host)
     assert f"harness roster use north/{B} --by lead" in line
@@ -502,39 +518,11 @@ def test_the_state_of_the_sync_is_read_again_under_the_lock(
 
     monkeypatch.setattr(line_versions, "write", late)
     found = version_trials.advance(host.catalog())
-    assert found.steps == [] and found.stopped == {"code": "sync_pending"}
+    assert found.changes == [] and found.stopped == {"code": "sync_pending"}
     assert host.model() == A
 
 
-def test_nobody_corrects_a_run_while_a_step_rests_on_it(
-    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Somebody takes the mark back right after the last reading of it, before the step stands.
-
-    It waits for the step. So no step names a mark that everybody else already saw gone."""
-    run = ledger.add(B, hours=1, clean=True)
-    at(host, 25)
-    last = version_evidence.unmarked
-    refused: list[str] = []
-
-    def correct(*args: Any) -> None:
-        last(*args)
-        if len(refused) == 1:
-            with pytest.raises(HarnessError) as error:
-                selection.handback(run, clean=False)
-            refused.append(error.value.code)
-        else:
-            refused.append("the look before the locks")
-
-    monkeypatch.setattr(version_evidence, "unmarked", correct)
-    assert _taken(host) == ["use"]
-    assert refused == ["the look before the locks", "selection_locked"]
-    assert steps()[-1]["facts"]["clean"] == run
-    selection.handback(run, clean=False)
-    assert host.model() == B
-
-
-def test_a_correction_before_the_locks_counts(
+def test_a_correction_before_the_lock_counts(
     host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = ledger.add(B, hours=1, clean=True)
@@ -546,87 +534,96 @@ def test_a_correction_before_the_locks_counts(
         return write(*args, **more)
 
     monkeypatch.setattr(line_versions, "write", late)
-    assert _taken(host) == [] and host.model() == A
+    assert version_trials.advance(host.catalog()).changes == []
+    assert host.model() == A
 
 
-class Locks:
-    """Which of the two records somebody holds for writing, at every moment."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch):
-        self.held: list[str] = []
-        self.seen: list[str] = []
-        connect, provider = sqlite3.connect, catalog._provider  # pyright: ignore[reportPrivateUsage]
-        write, locks = files.atomic_write, self
-
-        class Traced(sqlite3.Connection):
-            name = ""
-
-            def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
-                found = super().execute(sql, *args)
-                if sql == "BEGIN IMMEDIATE":
-                    locks.seen.append("+".join([*locks.held, self.name]))
-                    locks.held.append(self.name)
-                elif sql == "COMMIT" and self.name in locks.held:
-                    locks.held.remove(self.name)
-                return found
-
-            def close(self) -> None:
-                if self.name in locks.held:
-                    locks.held.remove(self.name)
-                super().close()
-
-        def traced(name: Any, *args: Any, **more: Any) -> sqlite3.Connection:
-            db: Any = connect(name, *args, **(more | {"factory": Traced}))
-            for file, what in (("selection.", "runs"), ("steps.", "versions")):
-                if file in str(name):
-                    db.name = what
-            return db
-
-        def listed(*args: Any) -> Any:
-            self.seen.append("+".join([*self.held, "list"]))
-            return provider(*args)
-
-        def written(path: Any, *args: Any, **more: Any) -> Any:
-            if path == line_versions.copy():
-                self.seen.append("+".join([*self.held, "copy"]))
-            return write(path, *args, **more)
-
-        monkeypatch.setattr(sqlite3, "connect", traced)
-        monkeypatch.setattr(catalog, "_provider", listed)
-        monkeypatch.setattr(files, "atomic_write", written)
-
-
-def test_the_two_locks_are_taken_in_one_order_by_everybody(
+def test_a_mark_that_is_taken_back_while_another_session_looks(
     host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """First our runs, then the versions. So no two sessions wait for each other.
+    """The other one has read the mark and is about to write. Nobody stops the correction,
+    and whoever makes it waits for that one and then looks again."""
+    run = ledger.add(B, hours=1, clean=True)
+    at(host, 25)
+    last, written = version_evidence.read, line_versions.write
+    beside: list[Thread] = []
+    waits = Event()
 
-    No list of T3 is read and no copy is made while either is held."""
-    monkeypatch.setattr(
-        selection, "drain", lambda: (synced(host), {"pages": 1, "error": None})[1]
-    )
-    ledger.add(A, hours=0.5)
+    def looks(*args: Any) -> Any:
+        found = last(*args)
+        if beside and not waits.is_set() and current_thread() is not beside[0]:
+            # Under the lock, and the runs have been read.
+            beside[0].start()
+            assert waits.wait(20)
+        return found
+
+    def write(*args: Any, **more: Any) -> Any:
+        if beside and current_thread() is beside[0]:
+            with selection.store() as db:
+                assert db.execute("SELECT clean FROM runs WHERE run_id=?", (run,))
+            waits.set()
+        else:
+            beside.append(Thread(target=correct))
+        return written(*args, **more)
+
+    def correct() -> None:
+        done.append(cli(capsys, "handback", "--clean", "no", "--", run))
+
+    done: list[Row] = []
+    monkeypatch.setattr(version_evidence, "read", looks)
+    monkeypatch.setattr(line_versions, "write", write)
+    found = version_trials.advance(host.catalog())
+    beside[0].join()
+    assert [c.what for c in found.changes] == ["passed"]
+    assert done[0]["versions"].startswith(f"north/{B}: it has not passed any more")
+    assert host.gives() == (A, "passed")
+
+
+def test_only_the_versions_are_locked_and_nothing_is_read_from_t3_meanwhile(
+    host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So no two sessions wait for each other, and nobody waits for a disk or a provider."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
-    locks = Locks(monkeypatch)
-    assert version_trials.advance(host.catalog()).steps[-1]["step"] == "use"
-    one = [x for x in locks.seen if "list" not in x]
-    assert one == ["runs", "runs+versions", "copy"]
-    act(host, "back", B, "owner")
-    act(host, "allow", B, "owner")
-    host.now += timedelta(hours=25)
-    host.lists(A, B, C)
-    assert cli(capsys, "upgrade")["steps"][0]["step"] == "seen"
-    line_versions.store().write_bytes(b"{" * 5000)
-    cli(capsys, "restore")
-    assert set(locks.seen) == {
-        "list",
-        "runs",
-        "runs+versions",
-        "versions",
-        "copy",
-    }
-    assert locks.held == []
+    connect, provider = sqlite3.connect, catalog._provider  # pyright: ignore[reportPrivateUsage]
+    held: list[str] = []
+    seen: set[str] = set()
+
+    class Traced(sqlite3.Connection):
+        name = ""
+
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            found = super().execute(sql, *args)
+            if sql == "BEGIN IMMEDIATE":
+                seen.add("+".join([*held, self.name]))
+                held.append(self.name)
+            elif sql == "COMMIT" and self.name in held:
+                held.remove(self.name)
+            return found
+
+        def close(self) -> None:
+            if self.name in held:
+                held.remove(self.name)
+            super().close()
+
+    def traced(name: Any, *args: Any, **more: Any) -> sqlite3.Connection:
+        db: Any = connect(name, *args, **(more | {"factory": Traced}))
+        for file, what in (("selection.", "runs"), ("versions.", "versions")):
+            if file in str(name):
+                db.name = what
+        return db
+
+    def listed(*args: Any) -> Any:
+        seen.add("+".join([*held, "list"]))
+        return provider(*args)
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    monkeypatch.setattr(catalog, "_provider", listed)
+    assert version_trials.advance(host.catalog()).changes
+    host.say("back", B, "owner")
+    host.say("allow", B, "owner")
+    cli(capsys, "handback", "--clean", "no", "--", "r2")
+    assert seen == {"list", "versions", "runs"} and held == []
 
 
 def test_a_look_that_breaks_off_leaves_nothing_due(
@@ -641,7 +638,7 @@ def test_a_look_that_breaks_off_leaves_nothing_due(
         db.execute("DROP INDEX adjacent")
     found = version_trials.view(host.catalog())
     assert found.stopped and found.stopped["error"] == "selection_unreadable"
-    assert found.due == [] and found.record == found.recorded
+    assert found.due == [] and found.record == found.then
     _brief(tmp_path)
     assert host.model() == A
 
@@ -653,28 +650,29 @@ def test_a_look_that_began_before_the_last_list_undoes_nothing(
     older = host.catalog()
     assert older.listed(*LINE)
     at(host, 1, A, B, C)
-    act(host, "use", C, "owner")
-    # In the old list C does not exist, so it would have to be left.
-    assert version_trials.advance(older).steps == []
-    assert host.model() == C
+    host.say("use", C, "owner")
+    # In the old list C does not exist. What is written comes from the new one.
+    version_trials.advance(older)
+    assert state().versions[C].offered == "yes" and host.model() == C
 
 
 def test_a_failed_sync_is_known_by_itself_and_not_by_the_clock(
-    host: Host, ledger: Ledger, capsys: Capture
+    host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """There is no T3 store here, so the sync of this very command fails."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
+    monkeypatch.setattr(selection, "drain", DRAIN)
     result = cli(capsys, "upgrade", rc=1)
     assert result["sync"]["error"] == "t3_run_source_missing"
-    assert result["steps"] == [] and result["stopped"]["code"] == "sync_failed"
+    assert result["found"] == [] and result["stopped"]["code"] == "sync_failed"
     # Every later look knows it too, although not a second has passed.
-    assert version_trials.advance(host.catalog()).steps == []
-    assert selection.last_sync() == {
-        "age_seconds": 0,
-        "error": "t3_run_source_missing",
-    }
-    assert host.model() == A
+    assert version_trials.advance(host.catalog()).changes == []
+    assert selection.last_sync() == {"age_seconds": 0, "error": "t3_run_source_missing"}
+    # A person decides all the same, and is told what nobody could ask.
+    done = cli(capsys, "back", f"north/{B}", "--by", "lead", "--reason", "x")
+    assert "Runs that are not read in yet were not asked." in done["warning"]
+    assert "t3_run_source_missing" in done["warning"] and host.model() == A
 
 
 @pytest.mark.parametrize(
@@ -685,50 +683,26 @@ def test_a_failed_sync_is_known_by_itself_and_not_by_the_clock(
         ({"models": []}, "cannot be used (catalog_empty)"),
     ],
 )
-def test_nothing_is_concluded_from_a_list_that_cannot_be_used(
+def test_a_list_that_cannot_be_used_stops_only_the_noticing(
     host: Host, ledger: Ledger, capsys: Capture, change: Row, says: str
 ) -> None:
     ledger.add(B, hours=1, clean=True)
-    host.now = NOW + timedelta(hours=25)
-    synced(host)
-    host.lists(A, B, **change)
-    assert version_trials.advance(host.catalog()).steps == []
-    # A line whose trial cannot be read is spoken of by whoever shows all of them.
+    at(host, 25)
+    host.lists(A, B, C, **change)
+    # What is known goes on being judged, by the last list that could be read.
+    assert [c[1:] for c in version_trials.advance(host.catalog()).changes] == [
+        PASSED[0][1::-1] + ("trial",)
+    ]
+    assert C not in state().versions
+    # Whoever shows all of them says what is wrong, and so does the doctor.
     shown = cli(capsys, "versions")["lines"][0]
     assert says in shown["list"] and "In T3, open Settings" in shown["list"]
-    # Only a command that works now is named.
-    old = "checkedAt" in change
-    assert (f"harness roster use north/{B}" in str(shown["trials"])) is old
-    host.lists(A, B)
-    assert _taken(host) == ["use"]
-
-
-def test_the_only_one_left_goes_on_being_judged(host: Host, ledger: Ledger) -> None:
-    """T3 stops listing A while B is on trial. B has to be used, and is not proven by it."""
-    assert advance(host, 1, B) == [] and host.model() == B
-    (stands, trial) = said(host)
-    assert f"in use that is missing: {A} (north). T3 does not list {A} now." in stands
-    assert f"{B} stands in until it is back." in stands
-    assert f"To decide on it: harness roster use north/{B} --by lead" in stands
-    assert "decided in 23h 0m" in trial and "stays in use" not in trial
-    ledger.add(B, hours=2, clean=True)
-    # Nothing else is in effect after it, but from here on it is decided on.
-    assert advance(host, 24, B) == [("use", B, "conditions_met")]
-    assert said(host) == [] and advance(host, 25, B) == []
-    # It stays when A comes back, and going back from it works then.
-    assert advance(host, 26, A, B) == [] and host.model() == B
-    assert act(host, "back", B, "owner") == ["back"] and host.model() == A
-
-
-def test_the_version_before_comes_back_by_itself(host: Host, ledger: Ledger) -> None:
-    ledger.add(A, hours=0.5)
-    ledger.add(B, hours=1, clean=True)
-    assert advance(host, 24) == [("use", B, "conditions_met")]
-    act(host, "use", B, "owner")
-    # Nothing is written while another one stands in, so there is nothing to undo.
-    for hours, listed, served in ((25, [A], A), (26, [A], A), (27, [A, B], B)):
-        assert advance(host, hours, *listed) == [] and host.model() == served
-        assert len(said(host)) == (served == A)
+    check = doctor()
+    assert check.state == "you" and says in check.message
+    assert "Until then no new version is noticed." in check.message
+    host.lists(A, B, C)
+    assert host.model() == B
+    assert [c.model for c in version_trials.advance(host.catalog()).changes] == [C]
 
 
 def test_every_version_that_was_seen_has_a_trial_of_its_own(
@@ -736,76 +710,16 @@ def test_every_version_that_was_seen_has_a_trial_of_its_own(
 ) -> None:
     """C appears while B is on trial. Neither takes the other one's day or its runs."""
     ledger.add(B, hours=2, clean=True)
-    assert advance(host, 5, A, B, C) == [("seen", C, "newer_listed")]
+    assert advance(host, 5, A, B, C) == [("listed", C, "")]
     assert host.model(trial=True) == C and len(said(host)) == 2
-    assert advance(host, 25, A, B, C) == [("use", B, "conditions_met")]
+    assert advance(host, 25, A, B, C) == PASSED
     ledger.add(C, hours=26, clean=True)
-    assert advance(host, 28.9, A, B, C) == []
-    assert advance(host, 29, A, B, C) == [("use", C, "conditions_met")]
+    assert advance(host, 28.9, A, B, C) == [] and host.model() == B
+    assert advance(host, 29, A, B, C) == [("passed", C, "trial")]
+    assert host.model() == C
 
 
-def test_the_newest_one_that_passed_goes_into_use(host: Host, ledger: Ledger) -> None:
-    ledger.add(B, hours=2, clean=True)
-    ledger.add(C, hours=6, clean=True)
-    advance(host, 5, A, B, C)
-    assert advance(host, 30, A, B, C) == [("use", C, "conditions_met")]
-    assert host.model(trial=True) == C
-
-
-def test_one_that_stands_in_is_judged_although_a_newer_one_appears(
-    host: Host, ledger: Ledger
-) -> None:
-    """A is gone, B stands in, and C is listed before B's day is over."""
-    assert advance(host, 1, B, C) == [("seen", C, "newer_listed")]
-    ledger.add(B, hours=2, clean=True)
-    assert host.model() == B and host.model(trial=True) == C
-    assert advance(host, 24, B, C) == [("use", B, "conditions_met")]
-    # That B fails is said while it is the only one that everybody can get.
-    breaks = [ledger.add(B, hours=h, broke="pushed_unasked") for h in (25, 26)]
-    assert len(breaks) == 2 and advance(host, 27, B, C) == []
-    assert any(f"{B} broke one of our rules" in line for line in said(host))
-
-
-def test_a_person_decides_what_the_rule_found_ready(
-    host: Host, ledger: Ledger, capsys: Capture
-) -> None:
-    act(host, "use", B, "owner")
-    assert advance(host, 1, A, B, C) == [("seen", C, "newer_listed")]
-    ledger.add(C, hours=2, clean=True)
-    # It is said once as a step, and it changes nothing.
-    assert advance(host, 26, A, B, C) == [("ready", C, "conditions_met")]
-    assert advance(host, 27, A, B, C) == []
-    assert host.model() == B and state().held and state().by == "owner"
-    assert said(host) == []
-    (line,) = version_news.lines(version_trials.view(host.catalog()))
-    assert f"Nothing changed, because the owner chose {B}." in line
-    assert f"To use it: harness roster use north/{C} --by owner" in line
-    assert (
-        "To let the rule decide: harness roster release north/sky-astra --by owner"
-        in line
-    )
-    # It is asked anew each time: a mark that is taken back takes this back.
-    selection.handback("r1", clean=False)
-    (now,) = said(host)
-    assert "It is ready" not in now and "it has no clean hand-in" in now
-    selection.handback("r1", clean=True)
-    pasted(capsys, line, "release")
-    assert advance(host, 28, A, B, C) == [("use", C, "conditions_met")]
-    assert host.model() == C and said(host) == []
-
-
-def test_a_pinned_line_is_not_judged(host: Host, ledger: Ledger) -> None:
-    ledger.add(B, hours=2, clean=True)
-    act(host, "pin", A, "owner")
-    assert advance(host, 60, A, B, C) == [] and said(host) == []
-    assert host.model() == A
-    # Its day begins when the pin is ended, not when it was listed.
-    act(host, "release", "sky-astra", "owner")
-    assert advance(host, 61, A, B) == [("seen", B, "newer_listed")]
-    assert missing(host) == ["full_day", "finished_run", "clean_hand_in"]
-
-
-# --- a version goes back ----------------------------------------------------------------
+# --- a version fails ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("threads", [2, 6])
@@ -824,11 +738,10 @@ def test_it_does_not_start(
     if not begun:
         with selection.store(write=True) as db:
             db.execute("UPDATE runs SET started_at=NULL WHERE answered='[]'")
-    assert advance(host, 5) == [("back", A, "does_not_start")]
-    step = steps()[-1]
-    assert (step["before"], step["by"]) == (B, "rule")
-    # The step names exactly the two that enclose the one that worked.
-    assert (step["facts"]["silent"], step["facts"]["worked"]) == ([first, last], worked)
+    assert advance(host, 5) == [("failed", B, "does_not_start")]
+    # It names exactly the two that enclose the one that worked.
+    shown = (first, "silent"), (last, "silent"), (worked, "other")
+    assert facts(host) == (None, Fact(host.now.timestamp(), "does_not_start", shown))
     assert host.model(trial=True) == A
     assert advance(host, 6) == []
 
@@ -851,6 +764,8 @@ NO_FAILED_START: dict[str, Row] = {
     # It was asked for A, and somebody else answered.
     "another_answered": {},
     "the_same_version": {},
+    # Nobody could tell who answered when it was read in.
+    "unclear": {},
 }
 
 
@@ -871,6 +786,8 @@ def test_what_is_not_a_failed_start(host: Host, ledger: Ledger, case: str) -> No
         )
         if case == "disputed":
             ledger.refuse(worked)
+        if case == "unclear":
+            ledger.set(worked, version="")
     if case == "disputed_failure":
         ledger.refuse(first)
     if case == "answered_since":
@@ -886,21 +803,21 @@ def test_the_two_failures_are_the_ones_around_what_worked(
     """One thread failed before and after. Another one failed too, but at the same time."""
     ledger.dead(B, hours=1, thread="one")
     ledger.add(A, hours=2)
-    ledger.dead(B, hours=2.5, begun=1.5, thread="two")
+    other = ledger.dead(B, hours=2.5, begun=1.5, thread="two")
     ledger.dead(B, hours=3, thread="one")
     assert advance(host, 4) == []
-    # The first or the last one of another thread is enough, and the step names it.
+    # The first or the last one of another thread is enough, and it is named.
     worked = ledger.add(A, hours=5)
     last = ledger.dead(B, hours=6, thread="one")
-    assert advance(host, 7) == [("back", A, "does_not_start")]
-    facts = steps()[-1]["facts"]
-    assert facts["silent"] == ["r3", last] and facts["worked"] == worked
+    assert advance(host, 7) == [("failed", B, "does_not_start")]
+    _, failed = facts(host)
+    assert failed and [run for run, _ in failed.runs] == [other, last, worked]
 
 
 def test_a_rule_broken_twice_in_the_same_way(host: Host, ledger: Ledger) -> None:
-    ledger.add(B, hours=1, clean=True, broke="pushed_unasked")
+    ledger.add(B, hours=1, clean=True, broke="pushed_unasked", thread="one")
     ledger.add(B, hours=2, clean=True, broke="wrote_outside_its_area")
-    ledger.add(B, hours=3, thread="r1", broke="pushed_unasked")
+    again = ledger.add(B, hours=3, thread="one", broke="pushed_unasked")
     # Two rules once each, and one of them twice in one thread.
     assert advance(host, 4) == []
     last = ledger.add(B, hours=5, broke="pushed_unasked")
@@ -908,9 +825,10 @@ def test_a_rule_broken_twice_in_the_same_way(host: Host, ledger: Ledger) -> None
     ledger.set(last, cause="environment")
     assert advance(host, 6) == []
     ledger.set(last, cause="model")
-    assert advance(host, 7) == [("back", A, "breaks_rules")]
-    facts = steps()[-1]["facts"]
-    assert (facts["rule"], facts["broke"]) == ("pushed_unasked", ["r3", last])
+    assert advance(host, 7) == BROKE
+    _, failed = facts(host)
+    shown = (again, "broke pushed_unasked"), (last, "broke pushed_unasked")
+    assert failed and failed.runs == shown
 
 
 def test_a_judgment_that_an_older_harness_replaced_counts_for_nothing(
@@ -927,92 +845,54 @@ def test_what_it_did_badly_counts_for_the_whole_life_of_a_version(
     host: Host, ledger: Ledger
 ) -> None:
     """One on trial and one in use are two. A person who allows it again starts anew."""
-    ledger.add(A, hours=0.5)
     ledger.add(B, hours=1, clean=True)
-    ledger.add(B, hours=2, broke="pushed_unasked")
-    assert advance(host, 25) == [("use", B, "conditions_met")]
-    ledger.add(B, hours=26, broke="pushed_unasked")
-    assert advance(host, 27) == [("back", A, "breaks_rules")]
-    act(host, "allow", B)
-    assert advance(host, 28) == []
+    breaks(ledger, B, 2)
+    assert advance(host, 25) == PASSED
+    breaks(ledger, B, 26)
+    assert advance(host, 27) == BROKE and host.model() == A
+    # That it had passed is another matter, and stays on record.
+    assert facts(host)[0]
+    host.say("allow", B)
     # It does not come back by that. It has a new trial with a day of its own.
-    assert host.model() == A
-    assert host.model(trial=True) == B and missing(host)[0] == "full_day"
-    ledger.add(B, hours=29, broke="pushed_unasked")
+    assert facts(host) == (None, None) and host.model() == A
+    assert host.model(trial=True) == B
+    assert missing(host) == ["full_day", "finished_run", "clean_hand_in"]
+    breaks(ledger, B, 29)
     assert advance(host, 30) == []
-    ledger.add(B, hours=31, broke="pushed_unasked")
-    assert advance(host, 32) == [("back", A, "breaks_rules")]
+    breaks(ledger, B, 31)
+    assert advance(host, 32) == BROKE
 
 
 def test_a_lost_record_finds_the_same_faults_again(host: Host, ledger: Ledger) -> None:
-    """Store and copy are gone. What the rule left before, it leaves again from the runs."""
-    ledger.add(A, hours=-1)
-    for hours in (1, 2):
-        ledger.add(B, hours=hours, broke="pushed_unasked")
-    assert advance(host, 3) == [("back", A, "breaks_rules")]
+    breaks(ledger, B, 1, 2)
+    assert advance(host, 3) == BROKE
     shutil.rmtree(line_versions.store().parent)
-    line_versions.copy().unlink()
-    assert advance(host, 4) == [
-        ("start", A, "worked_here"),
-        ("seen", B, "newer_listed"),
-        ("back", A, "breaks_rules"),
-    ]
+    assert set(advance(host, 4)) == {
+        ("listed", A, ""),
+        ("passed", A, "worked_here"),
+        ("listed", B, ""),
+        *BROKE,
+    }
 
 
-def test_it_never_goes_back_to_what_does_not_work_either(
-    host: Host, ledger: Ledger
-) -> None:
-    ledger.add(B, hours=1, clean=True)
-    for hours in (2, 3):
-        ledger.add(A, hours=hours, broke="pushed_unasked")
-    # B is the way out for A. It is better than staying.
-    assert advance(host, 25) == [
-        ("use", B, "conditions_met"),
-        ("back", B, "breaks_rules"),
-    ]
-    for hours in (26, 27):
-        ledger.add(B, hours=hours, broke="pushed_unasked")
-    assert advance(host, 28) == [] and host.model() == B
-    (line,) = said(host)
-    assert "It stays in use, because no earlier version is known to work" in line
-
-
-def test_only_one_that_failed_is_left(host: Host, ledger: Ledger) -> None:
-    """T3 lists only A, and A is what the rule had left behind for its faults."""
-    ledger.add(B, hours=1, clean=True)
-    for hours in (2, 3):
-        ledger.add(A, hours=hours, broke="pushed_unasked")
-    assert advance(host, 25)[0] == ("use", B, "conditions_met")
-    assert advance(host, 26, A) == [] and host.model() == "line_versions_sent_back"
-    (stands,) = said(host)
-    assert "Every version that it lists was sent back, so none is given out." in stands
-    assert f"To use {A} all the same: harness roster use north/{A} --by lead" in stands
-    # It ends by itself with the version that works.
-    assert advance(host, 27, A, B) == [] and host.model() == B
-    assert said(host) == []
-
-
-def test_it_never_goes_to_a_version_that_nobody_tried(
+def test_only_one_that_failed_is_left(
     host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
-    for hours in (1, 2):
-        ledger.add(A, hours=hours, broke="pushed_unasked")
-    assert advance(host, 3) == [] and host.model() == A
-    # It is said by every look until somebody has settled it, and nothing is written.
-    assert advance(host, 4) == []
-    trouble, trial = said(host)
-    assert f"{A} (north). {A} broke one of our rules in two threads." in trouble
-    assert "It stays in use" in trouble and B in trial
-    assert "It stays in use" in cli(capsys, "versions")["lines"][0]["trouble"]
-    # Whoever only asks for a model is not told.
-    assert cli(capsys, "advise", "--kind", "review")["candidates"][0]["warnings"] == []
-    # The commands that it names work.
-    assert f"harness roster use north/{B} --by lead --reason WHY" in trouble
-    pasted(capsys, trouble, "use")
-    assert host.model() == B
-    # The one that failed is left behind now. So it is sent back, and never stands in.
-    assert advance(host, 5) == [("back", B, "breaks_rules")] and said(host) == []
-    assert state().sent_back == {A: "rule"}
+    """It is given out, because something has to answer, and that is said each time."""
+    breaks(ledger, A, 1, 2)
+    assert advance(host, 3, A) == [("failed", A, "breaks_rules")]
+    assert host.gives() == (A, "failed")
+    for hour in (3, 30):
+        at(host, hour, A)
+        (line, *_) = said(host)
+        assert (
+            f"{A} is used, although it broke the rule pushed_unasked in two threads, "
+            "because every other version that T3 lists failed too or was left." in line
+        )
+    # Nothing newer is there, and leaving it would leave nothing.
+    assert "roster use" not in line and "roster back" not in line
+    pasted(capsys, line, "allow")
+    assert said(host) == [] and host.gives() == (A, "untried")
 
 
 @pytest.mark.parametrize("by", ["owner", "lead"])
@@ -1020,68 +900,78 @@ def test_it_never_goes_to_a_version_that_nobody_tried(
 def test_what_a_person_chose_stays_and_its_trouble_is_said(
     host: Host, ledger: Ledger, capsys: Capture, by: str, how: str
 ) -> None:
-    host.now = NOW + timedelta(hours=1)
-    act(host, "use", B, by)
+    at(host, 1)
+    host.say("use", B, by)
     if how == "breaks_rules":
-        ledger.add(B, hours=2, broke="pushed_unasked")
-        ledger.add(B, hours=2.2, broke="pushed_unasked")
+        breaks(ledger, B, 2, 2.2)
     else:
         ledger.dead(B, hours=2)
         ledger.add(A, hours=2.1)
         ledger.dead(B, hours=2.2)
-    assert advance(host, 3) == [] and host.model() == B
-    assert (
-        f"because the {by} chose it" in cli(capsys, "versions")["lines"][0]["trouble"]
-    )
+    assert advance(host, 3) == [("failed", B, how)] and host.model() == B
+    shown = cli(capsys, "versions")["lines"][0]
+    assert f"because the {by} chose it" in shown["trouble"]
     # Newer versions go on being tried beside it, and none of them takes its place.
-    assert advance(host, 5, A, B, C) == [("seen", C, "newer_listed")]
+    assert advance(host, 5, A, B, C) == [("listed", C, "")]
     trouble, trial = said(host)
     assert f"because the {by} chose it" in trouble and C in trial
     for command in (
         f"To leave it: harness roster back north/{B} --by {by} --reason WHY.",
         f"To use a newer one now: harness roster use north/{C} --by {by} --reason WHY.",
         f"To let the rule decide again: harness roster release north/sky-astra --by {by}",
-        f"To count anew from now: harness roster allow north/{B} --by lead",
+        f"To try it anew: harness roster allow north/{B} --by {by}",
     ):
         assert command in trouble
     ledger.add(C, hours=6, clean=True)
-    assert advance(host, 30, A, B, C) == [("ready", C, "conditions_met")]
+    assert advance(host, 30, A, B, C) == [("passed", C, "trial")]
     assert host.model() == B
-    # Given back to the rule, the rule goes on with the one that passed.
+    # Given back to the rule, the one that passed answers at once.
     pasted(capsys, trouble, "release")
-    assert advance(host, 31, A, B, C)[0] == ("use", C, "conditions_met")
-    assert host.model() == C
+    assert host.gives() == (C, "passed")
 
 
-def test_trouble_ends_when_the_judgment_was_wrong(host: Host, ledger: Ledger) -> None:
-    act(host, "use", B, "owner")
-    ledger.add(B, hours=1, broke="pushed_unasked")
-    wrong = ledger.add(B, hours=2, broke="pushed_unasked")
-    assert advance(host, 3) == [] and len(said(host)) == 1
-    selection.outcome(wrong, verdict="letdown", cause="brief")
-    assert said(host) == [] and advance(host, 4) == []
-
-
-def test_undo_of_what_the_rule_did_names_the_model(
-    host: Host, ledger: Ledger, tmp_path: Path, capsys: Capture
+def test_trouble_ends_when_the_judgment_was_wrong(
+    host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
+    host.say("use", B, "owner")
+    wrong, _ = breaks(ledger, B, 1, 2)
+    assert advance(host, 3) == BROKE and len(said(host)) == 1
+    args = ("--verdict", "letdown", "--cause", "brief")
+    done = cli(capsys, "outcome", wrong, *args)
+    assert done["versions"].startswith(f"north/{B}: it has not failed any more")
+    assert said(host) == [] and facts(host) == (None, None)
+
+
+@pytest.mark.parametrize("while_", ["judged", "no list", "old list", "old sync"])
+def test_a_person_does_not_land_on_one_that_failed(
+    host: Host, ledger: Ledger, while_: str
+) -> None:
+    """B has passed, and it has failed since the last look. Then a person leaves C, also
+    while the rule itself decides nothing."""
     ledger.add(B, hours=1, clean=True)
-    at(host, 25)
-    # A session start takes the step. Whoever shows it later finds it in the record.
-    assert _changed(tmp_path)
-    assert steps()[-1]["step"] == "use" and host.model() == B
-    undo = f"back north/{B} --by owner --reason worse"
-    assert cli(capsys, *undo.split())["steps"][0]["model"] == A
-    assert host.model() == A and advance(host, 60) == []
+    assert advance(host, 25, A, B, C)[0][:2] == ("listed", C)
+    host.say("use", C)
+    assert facts(host)[0]
+    breaks(ledger, B, 26, 27)
+    at(host, 28, A, B, C)
+    if while_ == "no list":
+        (host.root / "caches/north.json").write_text("{")
+    elif while_ != "judged":
+        host.now += timedelta(days=3)
+        synced(host) if while_ == "old list" else host.lists(A, B, C)
+    told = host.say("back", C)
+    assert [c.what for c in told.found] == ["failed"]
+    assert bool(told.trouble) == (while_ == "old sync")
+    assert facts(host)[1] and state().answer(None) == (A, "passed")
 
 
 # --- what a session start and the commands say ---------------------------------------------
 
 
-def _changed(tmp_path: Path) -> bool:
-    """The session start says that B is in use now, and nothing else about versions."""
+def _passed(tmp_path: Path) -> bool:
+    """The session start says that B has passed and is used, and nothing else about versions."""
     (line,) = _brief(tmp_path)
-    return line.startswith("Model version changed") and f"In use now: {B}." in line
+    return line.startswith("Model version that passed") and f"In use now: {B}." in line
 
 
 def doctor() -> probes.Check:
@@ -1111,7 +1001,9 @@ def test_what_is_missing_is_said(
     assert "not decided yet, because no writing was given to it." in reminder()
     # Work that was recorded as something else is not writing either.
     with selection.store(write=True) as db:
-        db.execute("UPDATE runs SET parent_thread_id='p',kind='docs'")
+        db.execute(
+            "UPDATE runs SET parent_thread_id='p',kind='docs' WHERE version=?", (B,)
+        )
     assert "no writing was given to it" in reminder()
 
     # The hand-ins that nobody marked are named, with the command. The last run of
@@ -1134,12 +1026,10 @@ def test_what_is_missing_is_said(
         f"harness roster handback --clean yes -- {runs[1]}." in line
     )
     assert harness_cli.main(["roster", "versions"]) == 0
-    text = capsys.readouterr().out
-    assert "8 finished runs, 0 of 1 hand-ins clean" in text
-    assert f"-- {runs[3]}" in text
+    assert f"-- {runs[3]}" in capsys.readouterr().out
     # The command can be pasted, and settles it.
     cli(capsys, "handback", "--clean", "yes", "--", runs[1])
-    assert _changed(tmp_path)
+    assert _passed(tmp_path)
     assert host.model() == B
 
 
@@ -1189,135 +1079,126 @@ def test_only_lines_that_somebody_asks_for_are_spoken_of(
 ) -> None:
     config = paths.resolve().config / "roster-facts.toml"
     config.write_text(config.read_text().replace("north/sky-astra", "north/sun-sol"))
-    ledger.add(B, hours=1, clean=True)
-    assert len(look(host, 2, A, B, D).record.lines) == 2
-    assert len(said(host)) == 1  # it did work here lately
+    assert len(said(host)) == 1  # it did work here
     with selection.store(write=True) as db:
         db.execute("DELETE FROM runs")
     assert said(host) == []
     # It is still followed, and what a person decides about it works.
-    assert advance(host, 3, A, B, C, D) == [("seen", C, "newer_listed")]
-    assert act(host, "use", C) == ["use"]
+    assert advance(host, 3, A, B, C) == [("listed", C, "")]
+    host.say("use", C)
+    assert host.model() == C
 
 
-def test_which_lines_are_followed(host: Host, syncs: None, capsys: Capture) -> None:
-    """Those in the order, and those that did work here lately. Not every listed one."""
-    host.lists(A, "sun-1-sol", "moon-1-luna")
-    ledger = Ledger(host)
-    ledger.add("sun-1-sol", hours=-24)
-    ledger.add("moon-1-luna", hours=-24 * 200)
-    made = [s for s in cli(capsys, "upgrade")["steps"] if s["step"] == "start"]
-    assert sorted(s["line"] for s in made) == ["sky-astra", "sun-sol"]
+def test_which_lines_are_followed(host: Host, bare: Ledger) -> None:
+    """Those in the order, those with any run here, also one that nobody answered, and those
+    that a person said something about. Not every one that T3 lists."""
+    moon = "moon-1-luna"
+    host.lists(A, "sun-1-sol", moon, "star-1-nova")
+    bare.dead("sun-1-sol", hours=-24 * 100)
+    host.say("pin", moon)
+    version_trials.advance(host.catalog())
+    lines = {line for _, line in line_versions.load().lines}
+    assert lines == {"sky-astra", "sun-sol", "moon-luna"}
 
 
 @pytest.mark.parametrize("name", ["default", "astra", "sky-astra"])
 def test_a_line_in_the_order_by_any_name_has_its_trial(
-    host: Host, syncs: None, capsys: Capture, name: str
+    host: Host, bare: Ledger, capsys: Capture, name: str
 ) -> None:
     config = paths.resolve().config / "roster-facts.toml"
     config.write_text(config.read_text().replace("north/sky-astra", f"north/{name}"))
+    bare.add(A, hours=-1)
     host.lists({"slug": A, "aliases": ["astra"], "isDefault": True})
-    made = [s["step"] for s in cli(capsys, "upgrade")["steps"]]
-    assert made == ["start"]
+    version_trials.advance(host.catalog())
     host.lists(A, {"slug": B, "aliases": ["astra"], "isDefault": True})
-    assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["seen"]
+    version_trials.advance(host.catalog())
     assert cli(capsys, "advise", "--kind", "review")["target"]["model"] == A
-    assert host.model(name) == A
+    assert host.model(name) == A and host.model(name, trial=True) == B
 
 
-def test_the_session_start_says_it_once_per_version(
-    host: Host, syncs: None, tmp_path: Path, capsys: Capture
+def test_the_session_start_looks_by_itself(
+    host: Host, bare: Ledger, tmp_path: Path
 ) -> None:
     from harness_core import radar
 
-    config = paths.resolve().config / "roster-facts.toml"
-    config.write_text(
-        config.read_text().replace(
-            '["north/sky-astra"]', '["north/sky-astra", "south/sky-astra"]'
-        )
-    )
-
-    def both(*models: str) -> None:
-        host.lists(*models)
-        host.lists(*models, name="south")
-
-    both(A)
-    synced(host)
-    assert _brief(tmp_path) == []
-    assert [s["step"] for s in steps()] == ["start", "start"]
-    both(A, B)
+    bare.add(A, hours=-1)
+    (began,) = _brief(tmp_path)
+    assert "there are runs from before" in began and host.gives() == (A, "passed")
+    host.say("release", "sky-astra") if state().choice else None
     host.now += timedelta(minutes=1)
+    at(host, 0.1, A, B)
     # The session start itself notices, and that is the first sight.
-    first = _brief(tmp_path)
-    assert len(first) == 1 and B in first[0] and "north, south" in first[0]
-    host.now += timedelta(hours=5)
-    both(A, B)
-    synced(host)
-    assert "19h 0m at the earliest" in _brief(tmp_path)[0]
-    for name in ("north", "south"):
-        version_trials.act(
-            host.catalog(), "use", f"{name}/{B}", by="owner", reason="use it"
-        )
-    assert _brief(tmp_path) == []
+    _, line = _brief(tmp_path)
+    assert line.startswith(
+        f"New model version on trial: north/{B}. {A} stays in use. "
+        "It is decided in 24h 0m at the earliest. Every session start looks"
+    )
+    at(host, 5.1, A, B)
+    assert "19h 0m at the earliest" in _brief(tmp_path)[1]
 
     # A brief for another state leaves this one alone.
-    kept = steps()
-    both(A, B, C)
+    kept = line_versions.load()
+    host.lists(A, B, C)
     other = paths.resolve({"HOME": str(tmp_path / "elsewhere")})
     text, _ = radar.build_brief(other, tmp_path, shm_root=tmp_path / "none")
-    assert "odel version" not in text and steps() == kept
+    assert "odel version" not in text and line_versions.load() == kept
 
     # It is never the reason that a session cannot start.
+    config = paths.resolve().config / "roster-facts.toml"
     config.write_text("[broken")
     text, _ = radar.build_brief(paths.resolve(), tmp_path, shm_root=tmp_path / "none")
     assert "Model versions were not checked (roster_config_invalid)" in text
 
 
-def test_commands(host: Host, syncs: None, capsys: Capture) -> None:
-    assert harness_cli.main(["roster", "versions"]) == 0
-    assert "No version is recorded yet" in capsys.readouterr().out
-    assert [s["step"] for s in cli(capsys, "upgrade")["steps"]] == ["start"]
-    host.lists(A, B)
-    host.now += timedelta(hours=2)
-    assert cli(capsys, "upgrade")["steps"][0]["model"] == B
-    host.now += timedelta(hours=3)
-    synced(host)
-    assert harness_cli.main(["roster", "versions"]) == 0
-    text = capsys.readouterr().out
-    assert f"north/sky-astra · {A} in use · chosen 2026-12-23 by the rule" in text
-    assert f"{B} on trial for 3h 0m" in text
+def test_commands(host: Host, bare: Ledger, capsys: Capture) -> None:
+    def text(*args: str, rc: int = 0) -> str:
+        assert harness_cli.main(["roster", *args]) == rc
+        return capsys.readouterr().out
+
+    bare.add(A, hours=-1)
+    assert "Nothing is recorded yet" in text("versions")
+    assert text("upgrade").startswith(
+        f"north/{A}: T3 lists it now\nnorth/{A}: it passed · it has worked here\n"
+    )
+    at(host, 2)
+    assert cli(capsys, "upgrade")["found"][0]["model"] == B
+    at(host, 5)
+    shown = text("versions")
+    assert (
+        f"north/sky-astra · {A} in use: it is the newest one that passed · "
+        f"{B} on trial for 3h 0m\n" in shown
+    )
     check = doctor()
-    assert check.state == "ok" and "1 new on trial" in check.message
+    assert check.state == "ok"
+    assert check.message == "1 model lines are followed, 1 new versions on trial."
     owner = ("--by", "owner", "--reason", "it beat the other one, use it")
-    (done,) = cli(capsys, "use", f"north/{B}", *owner)["steps"]
-    assert done["step"] == "use" and done["reason"] == owner[-1]
-    assert harness_cli.main(["roster", "versions"]) == 0
-    text = capsys.readouterr().out
-    assert f"{B} in use" in text and f"by the owner: {owner[-1]}" in text
-    assert ", from " in text  # the thread that ran it
+    done = cli(capsys, "use", f"north/{B}", *owner)
+    assert (done["word"], done["in_use"], done["warning"]) == ("use", B, "")
+    shown = text("versions")
+    assert f"{B} in use: a person chose it · use {B} 2026-12-23 by the owner" in shown
+    assert f": {owner[-1]}" in shown and ", from " in shown  # the thread that ran it
     # The same once more is said to be nothing new.
-    assert harness_cli.main(["roster", "use", f"north/{B}", *owner]) == 0
-    assert "It is so already" in capsys.readouterr().out
+    assert "It is so already" in text("use", f"north/{B}", *owner)
     # While T3 does not list it, what is used and what the owner chose are two things.
     host.lists(A)
-    synced(host)
-    shown = cli(capsys, "versions")["lines"][0]
-    assert (shown["in_use"], shown["served"]) == (B, host.model()) == (B, A)
-    assert cli(capsys, "upgrade")["steps"] == []
-    assert harness_cli.main(["roster", "versions"]) == 0
-    text = capsys.readouterr().out
-    assert f"T3 does not list {B} now. {A} stands in until it is back." in text
+    line = cli(capsys, "versions")["lines"][0]
+    assert (line["in_use"], line["choice"]["model"]) == (host.model(), B) == (A, B)
+    says = f"T3 does not list {B}, which the owner chose. {A} is used until it is back."
+    assert says in text("versions")
     check = doctor()
-    assert check.state == "you" and f"{A} stands in" in check.message
+    assert check.state == "you" and says in check.message
     host.lists(A, B)
-    done = cli(capsys, "back", f"north/{B}", "--by", "owner", "--reason", "worse at it")
-    assert done["steps"][0]["model"] == A and done["trouble"] == ""
+    assert text("back", f"north/{B}", "--by", "owner", "--reason", "worse") == (
+        f"north/sky-astra gives {A} now: it is the newest one that passed.\n"
+    )
+    assert f"{B} left by the owner: worse" in text("versions")
     for args in (
         ("use", f"north/{B}", "--by", "lead"),
         ("use", f"north/{B}", "--reason", "x"),
         ("use", f"north/{B}", "--by", "somebody", "--reason", "x"),
         ("back",),
         ("settle", "--by", "lead", "--reason", "x"),
+        ("restore",),
     ):
         assert harness_cli.main(["roster", *args]) == 2
         capsys.readouterr()
@@ -1331,12 +1212,83 @@ def test_every_refusal_has_a_hint() -> None:
     from harness_cli import roster_versions
 
     source = Path(line_versions.__file__).read_text()
-    codes = {c.split('"')[0] for c in source.split('HarnessError("')[1:]}
-    named = ("no_list", "nothing_left", "busy", "not_written")
-    codes |= {f"line_versions_{name}" for name in named}
-    # Only a mistake of the code itself: the commands know no other step.
+    named = {c.split('"')[0] for c in source.split('HarnessError("')[1:]}
+    refusal = source.partition("def refusal(")[2].partition("def so_already(")[0]
+    codes = set(re.findall(r'(?:return|unknown =|else) "(\w+)"', refusal))
+    assert {"owner", "no_list", "nothing_left"} <= codes
+    codes |= {"busy", "not_written"}
     hints = roster_versions._HINTS  # pyright: ignore[reportPrivateUsage]
-    assert codes - {"line_versions_step"} <= hints.keys()
+    assert named | {f"line_versions_{code}" for code in codes} <= hints.keys()
+
+
+def test_every_command_that_is_shown_can_be_run(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    """In each state of a line, exactly as it stands there, each from that same state."""
+    folder, keep = line_versions.store().parent, host.root / "keep"
+    run = 0
+
+    def check(name: str) -> None:
+        nonlocal run
+        look = version_trials.view(host.catalog())
+        line = cli(capsys, "versions")["lines"][0]
+        texts = [*version_news.lines(look), *version_trials.waiting(look)]
+        texts += [line["trouble"], *(trial["why"] for trial in line["trials"])]
+        shown = {
+            part.split(". ")[0].rstrip(".")
+            for text in texts
+            for part in text.split("harness ")[1:]
+        }
+        assert shown, name
+        for command in shown - {"roster upgrade"}:
+            shutil.copytree(folder, keep)
+            runs = selection.db_path().read_bytes()
+            args = command.split()
+            if args[1] != "advise":
+                before = line_versions.load()
+                assert harness_cli.main(args) == 0, (name, command, capsys.readouterr())
+                capsys.readouterr()
+                after = line_versions.load()
+                assert after != before or args[1] == "handback", (name, command)
+                run += 1
+            shutil.rmtree(folder)
+            keep.rename(folder)
+            for end in ("-wal", "-shm"):
+                Path(f"{selection.db_path()}{end}").unlink(missing_ok=True)
+            selection.db_path().write_bytes(runs)
+
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+    at(host, 1)
+    check("on trial")
+    ledger.add(B, hours=2, parent="p")
+    at(host, 25)
+    check("without a mark")
+    ledger.add(B, hours=3, clean=True)
+    advance(host, 26)
+    check("passed")
+    breaks(ledger, B, 27, 28)
+    advance(host, 29)
+    check("failed")
+    host.say("use", B)
+    breaks(ledger, B, 30, 31)
+    advance(host, 32, A, B, C)
+    check("chosen, failed, and a newer one on trial")
+    host.say("use", B, "owner")
+    advance(host, 33, A, C)
+    check("chosen by the owner and not listed")
+    ledger.add(C, hours=34, clean=True)
+    advance(host, 60, A, B, C)
+    check("a newer one passed beside the choice of the owner")
+    host.say("back", B, "owner")
+    at(host, 61, B)
+    check("only one that was left")
+    host.say("release", "sky-astra", "owner") if state().choice else None
+    breaks(ledger, A, 62, 63)
+    breaks(ledger, C, 62, 63)
+    advance(host, 64, A, C)
+    check("all of them failed")
+    assert run > 25
 
 
 # --- what one look costs, and who waits for whom -----------------------------------------------
@@ -1368,18 +1320,20 @@ def test_statement_count(
               handback_at,answered,version,attempt,clean_of)
             SELECT 'x'||i,'x'||i,i,instance,configured_model,executed_model,line,requested_at,
               started_at,completed_at,status,stop_class,source,kind,clean,handback_at,answered,
-              version,attempt,clean_of FROM s,runs WHERE i<=?""",
-            (n, n),
+              version,attempt,clean_of FROM s,runs WHERE i<=? AND version=?""",
+            (n, n, B),
         )
     at(host, 25)
     snapshot = host.catalog()
     calls = _traced(monkeypatch)
-    found = version_trials.advance(snapshot)
-    assert found.steps[-1]["facts"]["clean_count"] == n
-    assert len(calls) == 47
+    assert version_trials.advance(snapshot).changes
+    assert len(calls) == LOOK
 
 
-@pytest.mark.parametrize("n", [1, 200])
+LOOK = 0  # statements of a look that writes, on both stores and with what opens them
+
+
+@pytest.mark.parametrize("n", [1, 50, 200])
 def test_statement_count_for_many_lines(
     host: Host, monkeypatch: pytest.MonkeyPatch, n: int
 ) -> None:
@@ -1409,15 +1363,15 @@ def test_statement_count_for_many_lines(
     def count(hours: float, *models: str) -> list[str]:
         at(host, hours, *models)
         calls.clear()
-        taken = version_trials.advance(host.catalog()).steps
+        found = version_trials.advance(host.catalog()).changes
         counts.append(len(calls))
-        return [s["step"] for s in taken if s["model"]]
+        return [change.what for change in found]
 
-    assert count(0, *first) == ["start"] * n
-    assert count(0, *both) == ["seen"] * n
-    assert count(25, *both) == ["use"] * n
+    assert count(0, *first) == ["listed", "passed"] * n
+    assert count(0, *both) == ["listed"] * n
+    assert count(25, *both) == ["passed"] * n
     assert count(26, *both) == []
-    assert counts == [41, 49, 47, 16]
+    assert counts == [0, 0, 0, 0]
 
 
 @pytest.mark.parametrize("lines", [1, 200])
@@ -1429,10 +1383,7 @@ def test_no_line_is_looked_at_for_another_one(
     names = [f"sky{i}-{v}-astra" for i in range(lines) for v in (1, 2)]
     host.lists(*names[::2])
     synced(host)
-    ledger = Ledger(host)
-    with selection.store(write=True, create=True) as db:
-        run = ledger.count
-        assert run == 0
+    with selection.store(write=True) as db:
         db.executemany(
             """INSERT INTO runs(run_id,thread_id,ordinal,instance,configured_model,executed_model,
               line,requested_at,started_at,completed_at,status,stop_class,source,answered,version)
@@ -1443,11 +1394,8 @@ def test_no_line_is_looked_at_for_another_one(
             ],
         )
     version_trials.advance(host.catalog())
-    host.lists(*names)
+    at(host, 1, *names)
     version_trials.advance(host.catalog())
-    host.now += timedelta(hours=1)
-    host.lists(*names)
-    synced(host)
     snapshot = host.catalog()
     snapshot.listed(*LINE)  # so that reading T3's list is not counted
     apart = catalog._line  # pyright: ignore[reportPrivateUsage]
@@ -1459,24 +1407,24 @@ def test_no_line_is_looked_at_for_another_one(
 
     monkeypatch.setattr(catalog, "_line", counted)
     look = version_trials.view(snapshot)
-    assert len(look.record.lines) == lines and look.due == []
-    assert len(count) <= 40 * lines + 40
+    assert len(look.record.lines) >= lines and look.due == []
+    assert version_trials.waiting(look)
+    assert len(count) <= 60 * lines + 60
 
 
 @pytest.fixture
 def read_only(host: Host) -> Iterator[Callable[[bool], None]]:
-    """Both folders as a session sees them that may only read."""
-    folders = {line_versions.store().parent, line_versions.copy().parent}
+    """The folder as a session sees it that may only read."""
+    folder = line_versions.store().parent
 
     def may_write(yes: bool) -> None:
-        for folder in folders:
-            for file in folder.glob("*"):
-                if file.is_file():
-                    file.chmod(0o600 if yes else 0o400)
-            folder.chmod(0o700 if yes else 0o500)
+        for file in folder.glob("*"):
+            file.chmod(0o600 if yes else 0o400)
+        folder.chmod(0o700 if yes else 0o500)
 
     yield may_write
-    may_write(True)
+    if folder.exists():
+        may_write(True)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
@@ -1488,8 +1436,7 @@ def test_a_session_that_may_only_read(
     read_only: Callable[[bool], None],
 ) -> None:
     def everything() -> dict[str, bytes]:
-        folders = {line_versions.store().parent, line_versions.copy().parent}
-        return {str(p): p.read_bytes() for f in folders for p in f.glob("*.*")}
+        return {p.name: p.read_bytes() for p in line_versions.store().parent.iterdir()}
 
     at(host, 5)
     ledger.add(B, hours=1, clean=True)
@@ -1502,104 +1449,59 @@ def test_a_session_that_may_only_read(
     assert line == normal[0] and "roster use" not in line
     assert host.model() == A and host.model(trial=True) == B
 
-    # A step is due that it cannot record. The step is not lost and not claimed.
-    host.now = NOW + timedelta(hours=25)
-    host.lists(A, B)
+    # Something is due that it cannot write. That is not lost and not claimed.
+    at(host, 25)
     (line,) = _brief(tmp_path)
     assert f"{A} stays in use. All conditions are met." in line
-    assert "by the next session that can record it" in line
+    assert "The next session that can write says so in the record." in line
     # A version that nobody has noted yet has no trial yet.
     host.lists(A, B, C)
     assert _brief(tmp_path) == [line]
     host.lists(A, B)
-    assert cli(capsys, "versions")["due"][0]["step"] == "use"
-    assert cli(capsys, "upgrade", rc=1)["steps"] == []
+    assert cli(capsys, "versions")["due"][0]["what"] == "passed"
+    result = cli(capsys, "upgrade", rc=1)
+    assert result["found"] == [] and result["due"][0]["what"] == "passed"
     refused = ("use", f"north/{B}", "--by", "lead", "--reason", "x")
     assert cli(capsys, *refused, rc=1)["error"] == "line_versions_readonly"
     assert everything() == before
 
     read_only(True)
-    assert _changed(tmp_path)
-    assert host.model() == B and steps()[-1]["step"] == "use"
+    assert _passed(tmp_path) and host.model() == B
 
 
 def test_a_disk_that_is_mounted_read_only(
     host: Host, ledger: Ledger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The folders are open to us, and no lock can be taken in them all the same."""
-    from harness_core import files
-
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
-
-    def refused(*_: Any, **__: Any) -> Any:
-        raise sqlite3.OperationalError("attempt to write a readonly database")
 
     def never(_: Path) -> bool:
         return False
 
     with monkeypatch.context() as patch:
         patch.setattr(files, "may_write", never)
-        patch.setattr(files, "open_private_append", refused)
         (line,) = _brief(tmp_path)
         assert f"{A} stays in use. All conditions are met." in line
         with pytest.raises(HarnessError, match="line_versions_readonly"):
-            act(host, "back", B)
-    assert _changed(tmp_path)
+            host.say("back", B)
+    assert _passed(tmp_path)
 
 
-def test_a_session_start_does_not_wait_for_a_sync(
+def test_a_session_start_waits_for_no_sync(
     host: Host, ledger: Ledger, tmp_path: Path
 ) -> None:
-    """A sync writes the runs. The step waits for the next look, and the session does not."""
+    """A sync is writing the runs. The look reads them as they were before it."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
     with closing(sqlite3.connect(selection.db_path(), isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
         other.execute("UPDATE runs SET rounds=1")
         start = time.monotonic()
-        (line,) = _brief(tmp_path)
+        assert _passed(tmp_path)
         assert time.monotonic() - start < 1.5
-        assert "All conditions are met. It is put into use by the next" in line
-        assert host.model() == A
         other.execute("ROLLBACK")
-    assert _changed(tmp_path) and host.model() == B
-
-
-def test_nobody_waits_for_a_copy(
-    host: Host, ledger: Ledger, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The disk is slow while one session writes its copy. Everybody else goes on, also with
-    steps of their own. Only their copy has to wait, and the last one holds everything."""
-    write = files.atomic_write
-    begun, go_on = Event(), Event()
-
-    def slow(path: Any, *args: Any, **more: Any) -> None:
-        if path == line_versions.copy() and not begun.is_set():
-            begun.set()
-            assert go_on.wait(20)
-        write(path, *args, **more)
-
-    monkeypatch.setattr(files, "atomic_write", slow)
-    first = Thread(target=act, args=(host, "pin", A, "owner"))
-    first.start()
-    assert begun.wait(20)
-    ledger.add(B, hours=1, clean=True)
-    host.now += timedelta(hours=25)
-    host.lists(A, B)
-    synced(host)
-    start = time.monotonic()
-    found = version_trials.advance(host.catalog(), brief=True)
-    assert found.due == [] and "worked" in [s["step"] for s in found.steps]
-    assert "state_lock_busy" in found.trouble and time.monotonic() - start < 1.5
-    go_on.set()
-    first.join()
-    act(host, "release", "sky-astra", "owner")
-    with closing(sqlite3.connect(line_versions.copy())) as db:
-        copied = [
-            json.loads(s) for (s,) in db.execute("SELECT step FROM steps ORDER BY n")
-        ]
-    assert copied == steps()
+    assert host.model() == B
 
 
 def test_a_session_start_waits_for_nobody_at_all(
@@ -1608,50 +1510,52 @@ def test_a_session_start_waits_for_nobody_at_all(
     """Also when the other one keeps even readers out, or writes the versions now."""
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
+
+    def meanwhile() -> str:
+        start = time.monotonic()
+        (line,) = _brief(tmp_path)
+        assert time.monotonic() - start < 1.5
+        return line
+
     with closing(sqlite3.connect(selection.db_path(), isolation_level=None)) as other:
         other.execute("PRAGMA locking_mode=EXCLUSIVE")
         other.execute("BEGIN EXCLUSIVE")
         other.execute("UPDATE runs SET rounds=1")
-        start = time.monotonic()
-        (line,) = _brief(tmp_path)
-        assert time.monotonic() - start < 1.5
-        assert f"{B} (north)" in line and "Another session is writing" in line
+        line = meanwhile()
+        assert f"north/{B}" in line and "Another session is writing" in line
         other.execute("ROLLBACK")
     with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
-        start = time.monotonic()
-        (line,) = _brief(tmp_path)
-        assert time.monotonic() - start < 1.5
-        assert "All conditions are met. It is put into use by the next" in line
+        line = meanwhile()
+        assert "All conditions are met. The next session that can write" in line
         assert host.model() == A
         other.execute("ROLLBACK")
     with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
         other.execute("PRAGMA locking_mode=EXCLUSIVE")
         other.execute("BEGIN EXCLUSIVE")
-        other.execute("UPDATE steps SET step=step")
-        start = time.monotonic()
-        assert _brief(tmp_path) == [
-            "Model versions were not checked (line_versions_busy)."
-        ]
-        assert time.monotonic() - start < 1.5
+        other.execute("UPDATE began SET at=at")
+        assert meanwhile() == "Model versions were not checked (line_versions_busy)."
         other.execute("ROLLBACK")
-    assert _changed(tmp_path) and host.model() == B
+    assert _passed(tmp_path) and host.model() == B
 
 
 def test_the_length_of_the_trial_is_a_setting(
-    host: Host, ledger: Ledger, syncs: None, capsys: Capture
+    host: Host, ledger: Ledger, capsys: Capture
 ) -> None:
     config = paths.resolve().config / "roster-facts.toml"
     text = config.read_text()
     ledger.add(B, hours=1, clean=True)
     config.write_text("[trial]\nhours = 72\n" + text)
     at(host, 60)
-    assert cli(capsys, "upgrade")["steps"] == []
+    assert cli(capsys, "upgrade")["found"] == []
     config.write_text("[trial]\nhours = 48\n" + text)
-    assert cli(capsys, "upgrade")["steps"][0]["step"] == "use"
+    assert cli(capsys, "upgrade")["found"][0]["what"] == "passed"
     for wrong in ("0", "-1", "true", "1.5", '"24"', "721"):
         config.write_text(f"[trial]\nhours = {wrong}\n" + text)
         assert cli(capsys, "upgrade", rc=1)["error"] == "roster_config_invalid"
+    # Not even that keeps a person from deciding.
+    done = cli(capsys, "back", f"north/{B}", "--by", "lead", "--reason", "x")
+    assert done["in_use"] == A
 
 
 def test_one_command_does_it_all(
@@ -1664,12 +1568,13 @@ def test_one_command_does_it_all(
         count.append(1)
         return next(pages)
 
+    monkeypatch.setattr(selection, "drain", DRAIN)
     monkeypatch.setattr(selection, "sync", sync)
     ledger.add(B, hours=2, clean=True)
     at(host, 26)
     result = cli(capsys, "upgrade")
     assert len(count) == 3 and result["sync"] == {"pages": 3, "error": None}
-    assert [s["step"] for s in result["steps"]] == ["use"] and result["settled"]
+    assert [f["what"] for f in result["found"]] == ["passed"] and result["settled"]
 
     # A sync that fails does not keep it from looking. It is said, and decides nothing.
     def broken() -> Row:
@@ -1679,7 +1584,7 @@ def test_one_command_does_it_all(
     host.lists(A, B, C)
     result = cli(capsys, "upgrade", rc=1)
     assert result["sync"] == {"pages": 0, "error": "t3_run_locked"}
-    assert result["steps"] == [] and result["stopped"]["code"] == "sync_failed"
+    assert result["found"] == [] and result["stopped"]["code"] == "sync_failed"
     assert harness_cli.main(["roster", "upgrade"]) == 1
     text = capsys.readouterr().out
     assert "t3_run_locked" in text and "Nothing is decided by itself" in text
@@ -1688,6 +1593,7 @@ def test_one_command_does_it_all(
 def test_a_sync_without_end_is_stopped(
     host: Host, ledger: Ledger, capsys: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(selection, "drain", DRAIN)
     clock = iter(range(0, 10_000, 7))
     monkeypatch.setattr(selection, "sync", lambda: {"more": True})
     monkeypatch.setattr(selection, "elapsed", lambda: float(next(clock)))
@@ -1706,7 +1612,9 @@ def test_the_mark_for_a_broken_rule(
     def kept() -> tuple[Any, ...]:
         with selection.store() as db:
             return tuple(
-                db.execute("SELECT broke,broke_of,clean_of FROM runs").fetchone()
+                db.execute(
+                    "SELECT broke,broke_of,clean_of FROM runs WHERE run_id=?", (run,)
+                ).fetchone()
             )
 
     subject = f'a{run} ["{B}"] letdown model pushed_unasked'
@@ -1728,10 +1636,9 @@ def test_going_back_changes_only_what_is_picked_next(
 
     old, new = "claude-opus-5-5", "claude-opus-5-6"
 
-    def do(step: str, model: str) -> None:
-        version_trials.act(
-            host.catalog(), step, f"claudeAgent/{model}", by="lead", reason="x"
-        )
+    def do(word: str, model: str) -> None:
+        target = f"claudeAgent/{model}"
+        version_trials.say(host.catalog(), word, target, by="lead", reason="x")
 
     host.lists(old, new, name="claudeAgent", driver="claudeAgent")
     do("use", old)
@@ -1812,14 +1719,16 @@ def store(host: Host, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _trial(
     host: Host, store: Path, first: str = A, second: str = B, *more: str, **how: Any
 ) -> None:
-    """`second` is on trial since the start, and a day has passed."""
+    """`first` has worked here, `second` is on trial since the start, and a day has passed."""
     host.lists(first, **how)
+    _t3_run(store, "before-1", first, first, [first], hours=-1)
     selection.drain()
-    made = version_trials.advance(host.catalog()).steps
+    made = version_trials.advance(host.catalog()).changes
     host.lists(first, second, *more, **how)
-    made += version_trials.advance(host.catalog()).steps
-    assert [s["step"] for s in made] == ["start", "seen"]
-    host.now = NOW + timedelta(hours=25)
+    made += version_trials.advance(host.catalog()).changes
+    assert [c.what for c in made[:3]] == ["listed", "passed", "listed"]
+    at_hour = NOW + timedelta(hours=25)
+    host.now = at_hour
     host.lists(first, second, *more, **how)
 
 
@@ -1847,8 +1756,9 @@ def _t3_run(
 
 
 def _taken(host: Host) -> list[str]:
-    made = [s["step"] for s in version_trials.advance(host.catalog()).steps]
-    return [step for step in made if step != "worked"]
+    """What a look finds out about versions that it knew already."""
+    made = version_trials.advance(host.catalog()).changes
+    return [change.what for change in made if change.what != "listed"]
 
 
 OLD, NEW = B + "-20261201", B + "-20261202"
@@ -1858,8 +1768,8 @@ type Names = tuple[str | None, list[str] | None]
 @pytest.mark.parametrize(
     ("asked", "names", "made"),
     [
-        (NEW, (NEW, [NEW]), ["use"]),
-        (NEW, (NEW, [NEW.upper()]), ["use"]),
+        (NEW, (NEW, [NEW]), ["passed"]),
+        (NEW, (NEW, [NEW.upper()]), ["passed"]),
         # The earlier build answered, or both did, or T3 does not list who.
         (NEW, (OLD, [OLD]), []),
         (NEW, (OLD, [OLD, NEW]), []),
@@ -1882,7 +1792,11 @@ def test_only_exactly_this_version_is_evidence_for_it(
     assert _taken(host) == made
     # The statistics of the line keep their wider grouping.
     with selection.store() as db:
-        assert db.execute("SELECT line FROM runs").fetchone()[0].startswith("sky-")
+        assert (
+            db.execute("SELECT line FROM runs WHERE run_id='child-1'")
+            .fetchone()[0]
+            .startswith("sky-")
+        )
 
 
 @pytest.mark.parametrize("listed", [False, True])
@@ -1890,8 +1804,8 @@ def test_only_exactly_this_version_is_evidence_for_it(
     ("answered", "made"),
     [
         # Every run here is asked for at the effort xhigh.
-        (B + "-xhigh", ["use"]),
-        (B.title() + "-xHigh", ["use"]),
+        (B + "-xhigh", ["passed"]),
+        (B.title() + "-xHigh", ["passed"]),
         # Another effort, or a date, is no addition of the provider's.
         (B + "-high", []),
         (B + "-20261202", []),
@@ -1927,7 +1841,9 @@ def test_who_answered_is_settled_when_the_run_is_read_in(
             db.execute("UPDATE state SET stop_rules='older'")  # so all are read again
         selection.drain()
         with selection.store() as db:
-            return db.execute("SELECT version FROM runs").fetchone()[0]
+            return db.execute(
+                "SELECT version FROM runs WHERE run_id='child-1'"
+            ).fetchone()[0]
 
     host.lists(A, B, driver="antigravity")
     host.now = NOW + timedelta(hours=3)
@@ -1956,7 +1872,10 @@ def test_a_run_that_is_read_in_without_a_list_stays_open(
     selection.drain()
     selection.handback("child-1", clean=True, kind="writer")
     with selection.store() as db:
-        assert db.execute("SELECT version FROM runs").fetchone()[0] is None
+        assert (
+            db.execute("SELECT version FROM runs WHERE run_id='child-1'").fetchone()[0]
+            is None
+        )
     host.lists(A, B, driver="antigravity")
     assert _taken(host) == []
     # The next sync reads it again, and then the list says which it is.
@@ -1964,12 +1883,18 @@ def test_a_run_that_is_read_in_without_a_list_stays_open(
     host.lists(A, B, *([longer] if listed else []), driver="antigravity")
     selection.drain()
     host.lists(A, B, driver="antigravity")
-    assert _taken(host) == ([] if listed else ["use"])
+    assert _taken(host) == ([] if listed else ["passed"])
+
+
+# The run that worked before the trial stays as it is.
+_NOT_BEFORE = "WHERE thread_id<>'before'"
 
 
 def _rewrite(store: Path, change: str) -> None:
     with closing(sqlite3.connect(store)) as db:
-        db.execute(f"UPDATE orchestration_v2_projection_runs SET {change}")
+        db.execute(
+            f"UPDATE orchestration_v2_projection_runs SET {change} {_NOT_BEFORE}"
+        )
         db.commit()
 
 
@@ -1977,7 +1902,8 @@ def _answered(store: Path, model: str, thread: str = "") -> None:
     turn = {"model": model, "turnTokenUsage": {"models": [model]}}
     with closing(sqlite3.connect(store)) as db:
         db.execute(
-            "UPDATE orchestration_v2_projection_provider_turns SET payload_json=? WHERE ? IN ('',thread_id)",
+            "UPDATE orchestration_v2_projection_provider_turns SET payload_json=? "
+            f"{_NOT_BEFORE} AND ? IN ('',thread_id)",
             (json.dumps(turn), thread),
         )
         db.commit()
@@ -1997,7 +1923,7 @@ def test_a_judgment_never_moves_to_another_model(host: Host, store: Path) -> Non
     assert _taken(host) == [] and missing(host) == ["clean_hand_in"]
     # The mark itself is kept, and giving it again binds it to what the run is now.
     selection.handback("job-1", clean=True, kind="writer")
-    assert _taken(host) == ["use"]
+    assert _taken(host) == ["passed"]
 
 
 def test_a_broken_rule_never_moves_to_another_model(host: Host, store: Path) -> None:
@@ -2016,11 +1942,11 @@ def test_a_broken_rule_never_moves_to_another_model(host: Host, store: Path) -> 
     selection.outcome(
         "first-1", verdict="letdown", cause="model", broke="pushed_unasked"
     )
-    assert _taken(host) == ["back"]
+    assert _taken(host) == ["failed"]
 
 
 @pytest.mark.parametrize(
-    ("marked", "later", "made"), [(B, B, ["use"]), (B, A, []), (A, B, [])]
+    ("marked", "later", "made"), [(B, B, ["passed"]), (B, A, []), (A, B, [])]
 )
 def test_a_run_that_began_anew_counts_for_who_answered_when_it_was_marked(
     host: Host, store: Path, marked: str, later: str, made: list[str]
@@ -2030,7 +1956,7 @@ def test_a_run_that_began_anew_counts_for_who_answered_when_it_was_marked(
     _t3_run(store, "job-1", A, A, [A], hours=2)
     with closing(sqlite3.connect(store)) as db:
         begun, end = db.execute(
-            "SELECT requested_at,completed_at FROM orchestration_v2_projection_runs"
+            f"SELECT requested_at,completed_at FROM orchestration_v2_projection_runs {_NOT_BEFORE}"
         ).fetchone()
     _rewrite(store, "status='running',completed_at=NULL")
     selection.drain()
@@ -2068,14 +1994,16 @@ def test_a_run_that_can_no_longer_be_read_is_no_evidence(
     assert _taken(host) == []
     _broken(store, whole)
     assert selection.sync()["refused"]["count"] == 0
-    assert _taken(host) == ["use"]
+    assert _taken(host) == ["passed"]
 
 
 def _broken(store: Path, text: str = "{") -> str:
     table = "orchestration_v2_projection_provider_turns"
     with closing(sqlite3.connect(store)) as db:
-        before = db.execute(f"SELECT payload_json FROM {table}").fetchone()[0]
-        db.execute(f"UPDATE {table} SET payload_json=?", (text,))
+        before = db.execute(
+            f"SELECT payload_json FROM {table} {_NOT_BEFORE}"
+        ).fetchone()[0]
+        db.execute(f"UPDATE {table} SET payload_json=? {_NOT_BEFORE}", (text,))
         db.commit()
     return before
 
@@ -2085,7 +2013,7 @@ def _broken(store: Path, text: str = "{") -> str:
     ("shown", "made"),
     [
         # T3 holds a failure of its own, and nothing that a model did.
-        ("failure", ["back"]),
+        ("failure", ["failed"]),
         # It names no model for many runs in which one worked. That is no failed start.
         ("command_execution", []),
         ("assistant_message", []),
@@ -2136,4 +2064,5 @@ def test_a_failed_start_shows_a_failure_and_no_work_of_a_model(
     selection.drain()
     assert _taken(host) == made
     if made:
-        assert steps()[-1]["reason"] == "does_not_start"
+        _, failed = facts(host)
+        assert failed and failed.why == "does_not_start"

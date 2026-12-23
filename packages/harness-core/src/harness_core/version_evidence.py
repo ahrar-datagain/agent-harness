@@ -12,7 +12,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from harness_core import selection
 from harness_core.roster_contract import WRITING_KINDS
@@ -20,11 +20,15 @@ from harness_core.roster_contract import WRITING_KINDS
 NAMED = 3  # hand-ins and failures that are named
 
 
+type Of = tuple[str, str]
+type Proof = tuple[str, str]  # a run, and what it was taken for
+
+
 class Target(NamedTuple):
     instance: str
     model: str
     since: float  # its first sight here. What it did well before does not count
-    # When a person allowed it again. What it did badly before is settled.
+    # When a person took it back in. What it did badly before is forgiven.
     allowed: float
     until: float
 
@@ -47,32 +51,15 @@ class Evidence:
     finished: str | None = None  # the last run that it finished
     clean: str | None = None  # a hand-in of written code that needed no correction
     returned: str | None = None  # one that did
-    # The same rule broken in two threads: the rule and the runs.
-    broke: tuple[str, list[str]] | None = None
-    # Two threads in which it did not start, and the run of another model between them.
-    silent: tuple[str, str, str] | None = None
+    # Why it plainly does not work here: a rule of ours broken in two threads, or two threads
+    # in which it did not start and a run of another model between them.
+    bad: tuple[str, tuple[Proof, ...]] | None = None
     unmarked: list[HandIn] = field(default_factory=list[HandIn])
     more: bool = False  # there are more of those
     # Runs that asked for it, of which nobody can tell who answered.
     unclear: bool = False
     # A run that it finished at any time, also before its trial.
     worked: str | None = None
-
-    @property
-    def bad(self) -> str | None:
-        """Why it plainly does not work here."""
-        if self.silent:
-            return "does_not_start"
-        return "breaks_rules" if self.broke else None
-
-    def facts(self) -> dict[str, Any]:
-        """The runs that a decision rests on, for the step that records it."""
-        found: dict[str, Any] = {"finished": self.finished, "clean": self.clean}
-        if self.broke:
-            found |= {"rule": self.broke[0], "broke": self.broke[1][:NAMED]}
-        if self.silent:
-            found |= {"silent": self.silent[:2], "worked": self.silent[2]}
-        return found
 
 
 _KINDS = ",".join(f"'{kind}'" for kind in WRITING_KINDS)
@@ -133,7 +120,7 @@ _SILENT = f"""{_GIVEN} SELECT t.instance,t.model,r.run_id,r.thread_id,
 # A run of another version of the same provider, wholly between two failures.
 _WORKED = f"""SELECT c.key,(SELECT r.run_id FROM runs r INDEXED BY recent
     WHERE r.instance=c.value->>0 AND r.status='completed'
-      AND r.version<>c.value->>1 AND r.answered<>'[]'
+      AND r.version NOT IN ('',c.value->>1) AND r.answered<>'[]'
       AND r.completed_at>c.value->>2 AND r.completed_at<c.value->>3
       AND coalesce(r.started_at,r.requested_at)>c.value->>2
       AND {_counts("c.value->>2", "c.value->>3")} LIMIT 1)
@@ -152,8 +139,6 @@ _UNMARKED = f"""{_GIVEN} SELECT t.instance,t.model,
               AND m.answered=r.answered AND m.status='completed' AND {_CODE % ("m", "m")})
         ORDER BY r.completed_at DESC LIMIT {NAMED + 1}))
   FROM t"""
-
-type Of = tuple[str, str]
 
 
 def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence]:
@@ -179,7 +164,9 @@ def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence
         broke.setdefault((i, m), {}).setdefault(rule, {})[thread] = run
     for key, rules in broke.items():
         twice = sorted((r, list(t.values())) for r, t in rules.items() if len(t) > 1)
-        found[key].broke = twice[0] if twice else None
+        for rule, runs in twice[:1]:
+            shown = tuple((run, f"broke {rule}") for run in runs[:2])
+            found[key].bad = "breaks_rules", shown
     failed: dict[Of, list[Failure]] = {}
     for i, m, *run in db.execute(_SILENT, (given,)):
         failure = Failure(*run)
@@ -190,8 +177,9 @@ def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence
         asked = [(*key, a.ended, b.begun) for key, (a, b) in pairs]
         for at, worked in db.execute(_WORKED, (json.dumps(asked),)):
             key, (a, b) = pairs[int(at)]
-            if worked and not found[key].silent:
-                found[key].silent = (a.run, b.run, worked)
+            if worked and not found[key].bad:
+                shown = (a.run, "silent"), (b.run, "silent"), (worked, "other")
+                found[key].bad = "does_not_start", shown
     return found
 
 
@@ -215,11 +203,47 @@ def _pairs(runs: list[Failure]) -> list[tuple[Failure, Failure]]:
     ]
 
 
-def kept(db: sqlite3.Connection, runs: Iterable[str]) -> set[str]:
-    """Those of these runs that are still in the ledger, whether they count or not."""
-    given = (json.dumps(list(runs)),)
-    asked = "SELECT run_id FROM runs WHERE run_id IN (SELECT value FROM json_each(?))"
-    return {run for (run,) in db.execute(asked, given)}
+_SHOWS = f"""CASE t.shows WHEN 'finished' THEN {_OF} AND r.status='completed'
+  WHEN 'clean' THEN {_OF} AND r.clean=1 AND {_CLEAN_OF} AND r.kind IN ({_KINDS})
+  WHEN 'silent' THEN {_NOBODY} AND r.status='failed'
+  WHEN 'other' THEN r.status='completed' AND r.version NOT IN ('',t.model) AND r.answered<>'[]'
+  ELSE {_OF} AND r.cause='model' AND {_BROKE_OF} AND t.shows='broke '||r.broke END"""
+
+
+def fallen(
+    db: sqlite3.Connection, taken: Iterable[tuple[str, str, Proof]]
+) -> set[tuple[str, str, Proof]]:
+    """Which runs no longer show what they were taken for. Each is asked itself, whatever the
+    clock says. One that is gone, that waits to run again or that T3 now shows as another run
+    cannot be asked, so it says nothing."""
+    given = [(instance, model, *proof) for instance, model, proof in taken]
+    if not given:
+        return set()
+    rows = db.execute(
+        f"""WITH t AS MATERIALIZED (SELECT value->>0 instance,value->>1 model,value->>2 run,
+          value->>3 shows FROM json_each(?))
+        SELECT t.* FROM t JOIN runs r ON r.run_id=t.run WHERE r.completed_at IS NOT NULL
+          AND r.run_id NOT IN (SELECT run_id FROM refused) AND NOT coalesce({_SHOWS},0)""",
+        (json.dumps(given),),
+    )
+    return {(instance, model, (run, shows)) for instance, model, run, shows in rows}
+
+
+def asked(db: sqlite3.Connection, models: Iterable[tuple[str, str, str]]) -> set[Of]:
+    """The lines of those versions that were ever asked for here, also if nobody answered."""
+    rows = db.execute(
+        """SELECT DISTINCT c.value->>0,c.value->>1 FROM json_each(?) c WHERE EXISTS(
+          SELECT 1 FROM runs WHERE instance=c.value->>0
+            AND configured_model=c.value->>2 COLLATE NOCASE)""",
+        (json.dumps(list(models)),),
+    )
+    return {(instance, line) for instance, line in rows}
+
+
+def newest_end(db: sqlite3.Connection, instance: str, model: str) -> float:
+    """When the last run on a version ended, whatever T3 shows of it now."""
+    asked = "SELECT max(completed_at) FROM runs WHERE instance=? AND configured_model=? COLLATE NOCASE"
+    return db.execute(asked, (instance, model)).fetchone()[0] or 0
 
 
 def unmarked(
@@ -232,24 +256,3 @@ def unmarked(
     for i, m, rows in db.execute(_UNMARKED, (json.dumps(given),)):
         named = [HandIn(*row) for row in json.loads(rows)]
         found[i, m].unmarked, found[i, m].more = named[:NAMED], len(named) > NAMED
-
-
-def counts(
-    db: sqlite3.Connection, targets: Iterable[Target]
-) -> dict[Of, dict[str, int]]:
-    """How much a version did. For whoever asks to see it, not for a decision."""
-    wanted = list(targets)
-    if not wanted:
-        return {}
-    given = json.dumps(wanted)
-    judged = f"FROM runs r INDEXED BY hand_ins WHERE {_OF} AND {_CLEAN_OF} AND r.kind IN ({_KINDS}) AND {_counts('t.since')}"
-    names = ("finished_count", "clean_count", "returned_count")
-    rows = db.execute(
-        f"""{_GIVEN} SELECT t.instance,t.model,
-          (SELECT count(*) FROM runs r INDEXED BY versions
-            WHERE {_OF} AND r.status='completed' AND {_counts("t.since")}),
-          (SELECT count(*) {judged} AND r.clean=1),(SELECT count(*) {judged} AND r.clean=0)
-          FROM t""",
-        (given,),
-    )
-    return {(i, m): dict(zip(names, n, strict=True)) for i, m, *n in rows}

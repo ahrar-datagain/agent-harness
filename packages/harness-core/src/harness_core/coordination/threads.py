@@ -240,9 +240,29 @@ def _request(
                 **({"target": target} if target else {}),
             }
         )
-    if len(items) > 1:
-        return BATCH, {"clientRequestId": batch, "threads": items}, []
     warnings: list[str] = []
+    provider, copied = host.get("provider"), host.get("model")
+    without = [
+        (slot, target)
+        for slot, target in zip(slots, slot_targets, strict=True)
+        if target and "model" not in target
+        if target.get("providerInstanceId", provider) == provider
+    ]
+    if without and provider and copied:
+        # Copied from the launching thread, which may still run an earlier version.
+        snapshot = catalog.Catalog()
+        try:
+            copied = snapshot.current(provider, copied)
+        except HarnessError:
+            # The record knows this line, and none of its versions can be used. The
+            # copied one may be the very version that a person left.
+            raise HarnessError("team_model_refused") from None
+        for slot, target in without:
+            target |= {"providerInstanceId": provider, "model": copied}
+            slot["expected_provider"], slot["expected_model"] = provider, copied
+        warnings = snapshot.record.notes()
+    if len(items) > 1:
+        return BATCH, {"clientRequestId": batch, "threads": items}, warnings
     target = dict(slot_targets[0])
     single: Doc = {
         "clientRequestId": batch,
@@ -252,24 +272,7 @@ def _request(
     }
     if target:
         options = target.get("options")
-        if "model" not in target and target.get(
-            "providerInstanceId", host.get("provider")
-        ) == host.get("provider"):
-            # Copied from the launching thread, which may still run an earlier version.
-            instance, copied = host.get("provider"), host.get("model")
-            snapshot = catalog.Catalog()
-            try:
-                target["model"] = (
-                    snapshot.current(instance, copied)
-                    if instance and copied
-                    else copied
-                )
-                warnings = snapshot.record.notes()
-            except HarnessError:
-                # The record knows this line, and none of its versions can be used. The
-                # copied one may be the very version that was sent back.
-                raise HarnessError("team_model_refused") from None
-        target.setdefault("providerInstanceId", host.get("provider"))
+        target.setdefault("providerInstanceId", provider)
         require(
             target.get("providerInstanceId") and target.get("model"), "single_target"
         )

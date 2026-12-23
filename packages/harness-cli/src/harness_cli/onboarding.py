@@ -513,7 +513,7 @@ def run_sync_check() -> Check:
 
 
 def line_versions_check() -> Check | None:
-    """Tell when a person has to look after the record of the model versions in use."""
+    """Tell when a person has to look after the model versions."""
     if not line_versions.switched_on():
         return None
     code, snapshot = "t3.line_versions", catalog.Catalog()
@@ -522,22 +522,23 @@ def line_versions_check() -> Check | None:
     except HarnessError as exc:
         what = f"Model versions were not judged ({exc.code})."
         return Check("t3", code, "you", what, "harness roster versions says why.")
-    lines = look.recorded.lines
-    wrong = look.recorded.notes()
-    for key, state in sorted(lines.items()):
-        if key in look.plan.lines:
-            wrong.append(version_trials.standing_in(key, state, look))
-            wrong.append(version_trials.failing(key, state, look))
-    wrong = list(filter(None, wrong))
+    wrong = look.record.notes()
+    for key, line in look.lines():
+        if lasts := version_trials.lasting(key, line, look):
+            wrong.append(f"{lasts.text} {version_trials.offer(lasts.ways)}".strip())
+        if trouble := snapshot.list_trouble(*key):
+            # Nobody notices a new version then. What is known goes on being judged.
+            wrong.append(f"{trouble['text']} Until then no new version is noticed.")
+    wrong = list(dict.fromkeys(wrong))
     if said := [*wrong, *version_news.lines(look)]:
         # One line with trouble does not keep the news about another one back.
         return Check("t3", code, "you", " ".join(said), note=not wrong)
-    tried = sum(len(s.tried(snapshot.listed(*k))) for k, s in lines.items())
+    tried = sum(len(line.tried(snapshot.listed(*key))) for key, line in look.lines())
     return Check(
         "t3",
         code,
         "ok",
-        f"Versions in use are recorded for {len(lines)} model lines, {tried} new on trial.",
+        f"{len(look.lines())} model lines are followed, {tried} new versions on trial.",
         note=True,
     )
 

@@ -813,16 +813,6 @@ def unread_names(names: catalog.Catalog) -> dict[str, Any]:
     }
 
 
-def recent_lines(db: sqlite3.Connection) -> set[tuple[str, str]]:
-    """The lines that did work here lately, for whoever keeps track of versions."""
-    rows = db.execute(
-        """SELECT instance,line FROM runs WHERE line IS NOT NULL
-          GROUP BY instance,line HAVING max(completed_at)>=?""",
-        (now_seconds() - QUALITY_DAYS * DAY,),
-    )
-    return {(row[0], row[1]) for row in rows}
-
-
 def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
     """Why nothing may be decided from this record of runs by itself, or None if it may.
 
