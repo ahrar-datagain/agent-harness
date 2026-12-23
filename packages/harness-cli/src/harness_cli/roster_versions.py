@@ -10,7 +10,6 @@ from harness_core import (
     catalog,
     line_versions,
     selection,
-    version_files,
     version_news,
     version_trials,
 )
@@ -19,15 +18,14 @@ from harness_core.errors import HarnessError
 from .roster_runs import age
 
 _HELP = {
-    "versions": "Show the version in use of each line, what is on trial and what was sent back.",
-    "upgrade": "Sync the record of runs, notice new versions and take the steps that are due.",
-    "use": "Put a version into use now. It stays until a person ends that.",
+    "versions": "Show the version of each line that everybody gets, what is on trial, what failed and what people left.",
+    "upgrade": "Sync the record of runs, notice new versions and write down what passed and what failed.",
+    "use": "Use a version now. It stays until a person ends that.",
     "back": "Leave a version, in use or on trial. It is not offered again.",
     "pin": "Keep a line on one version, and try nothing newer.",
-    "release": "End what a person chose for a line. The rule decides again from then on.",
-    "allow": "Let a version that was sent back be tried again, or count one anew from now.",
-    "noted": "Take away the line about a change of the rule. Nothing else changes.",
-    "rebuild": "Go on with what both files prove when they go apart or none is whole. Both are kept.",
+    "release": "End what a person chose for a line. The rule decides again at once.",
+    "allow": "Let a version that was left or failed be tried anew.",
+    "noted": "Take a line about a version away. Nothing else changes. What lasts comes back after a week.",
 }
 ACTIONS = tuple(_HELP)
 _REFRESH = "In T3, open Settings, Providers, and select Refresh provider status."
@@ -37,40 +35,33 @@ _HINTS = {
     "line_versions_reason": f"Give the reason in one line of at most {line_versions.MAX_REASON} characters.",
     "line_versions_unknown_line": "Name a line that harness roster versions shows.",
     "line_versions_not_listed": "T3 does not list this version. harness roster shows what it lists.",
-    "line_versions_never_here": "This version is not listed and was never in use here, or it was sent back already. Nothing was changed.",
-    "line_versions_sent_back": "This version was sent back. harness roster allow lets it be tried again.",
-    "line_versions_not_sent_back": "This version was not sent back, and nothing is wrong with it. Nothing was changed.",
-    "line_versions_nothing_left": "No other version is listed that was not sent back. Nothing was changed.",
+    "line_versions_two_readings": "This is the name of the line and of one version in it, so nobody can tell which is meant. Name another version. harness roster versions shows them.",
+    "line_versions_never_here": "This version is not known here, or it was left already. Nothing was changed.",
+    "line_versions_not_sent_back": "Nobody left this version, and it has not failed. Nothing was changed.",
+    "line_versions_nothing_left": "T3 lists no other version that nobody left. Nothing was changed.",
     "line_versions_not_held": "No person chose a version for this line. Nothing was changed.",
     "line_versions_owner": "The owner decided this. Only --by owner changes it.",
-    "line_versions_no_list": f"T3's list for this provider cannot be read now, so nobody can tell what else can be used. {_REFRESH}",
-    "line_versions_unreadable": f"Neither file with the model versions is whole. harness roster versions names them. To go on with what they still prove: {line_versions.REBUILD}",
-    "line_versions_split": f"The two files with the model versions go apart, and nothing is recorded before that is settled. harness roster versions says where. To go on with what both have: {line_versions.REBUILD}",
-    "line_versions_closed": "One of the two files with the model versions cannot be opened, and nothing is recorded meanwhile. harness roster versions names it. Look at the disk and at the rights of its folder.",
-    "line_versions_readonly": "This session may not write one of the two folders with the model versions. Run it in one that may.",
-    "line_versions_not_written": "The step stands in neither file. Look at the disk and run it again.",
-    "line_versions_sound": "The record of versions is in order. Nothing was changed.",
+    "line_versions_no_list": f"T3's list for this provider cannot be read now, and the last one did not hold this version. {_REFRESH}",
+    "line_versions_unreadable": "The record of the model versions cannot be read, so nothing can be written to it. harness roster versions says what to do.",
+    "line_versions_readonly": "This session may not write the record of the model versions. Run it in one that may.",
+    "line_versions_not_written": "Nothing was written. Look at the disk and run it again.",
+    "line_versions_busy": "Another session is writing to the record of the versions. Try again.",
     "version_news_none": "No line with this mark is shown now. A newer one has another mark. Nothing was changed.",
-    "selection_readonly": "This session may not write the harness state. Run it in one that may.",
-    "selection_locked": "Another session is writing to the ledger. Try again.",
-    "state_lock_busy": "Another session is writing to the record of versions. Try again.",
     "roster_config_invalid": "Check roster-facts.toml in the harness config directory.",
 }
-# What the rule means by its reasons. A person's are in their own words.
-_REASONS = {
-    "first_look": "the first look",
-    "worked_here": "it worked here before",
-    "newest_listed": "the newest one listed",
-    "newer_listed": "T3 lists it now",
-    "no_longer_listed": "the one before is not listed any more",
-    "listed_again": "T3 lists it again",
-    "conditions_met": "all conditions are met",
+_FOUND = {
+    "listed": "T3 lists it now",
+    "passed": "it passed",
+    "failed": "it failed",
+    "not passed": "it has not passed any more",
+    "not failed": "it has not failed any more",
+}
+_WHY = {
+    "trial": "its trial is done",
+    "worked_here": "it has worked here",
     "does_not_start": "it does not start here",
     "breaks_rules": "it broke one of our rules in two threads",
-    "works_again": "it works again",
-    "conditions_lost": "a condition is not met any more",
-    "sent_back": "the one before was sent back",
-    "unproven": "what a damaged file says about it proves nothing",
+    "corrected": "a run was corrected",
 }
 
 
@@ -87,11 +78,10 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         if name == "noted":
             sub.add_argument("marks", metavar="MARK", nargs="+")
             continue
-        if name != "rebuild":
-            whole = name == "release"
-            sub.add_argument(
-                "target", metavar="INSTANCE/LINE" if whole else "INSTANCE/MODEL"
-            )
+        whole = name == "release"
+        sub.add_argument(
+            "target", metavar="INSTANCE/LINE" if whole else "INSTANCE/MODEL"
+        )
         sub.add_argument("--by", required=True, choices=line_versions.PEOPLE)
         sub.add_argument(
             "--reason", required=True, help="Why, in the words of who decided."
@@ -100,54 +90,50 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def _line(
-    snapshot: catalog.Catalog, key: line_versions.Key, state: line_versions.State
+    key: line_versions.Key, line: line_versions.Line, look: version_trials.Look
 ) -> dict[str, Any]:
-    """What is in effect now, and the choice behind it."""
-    listed = snapshot.listed(*key)
-    current, tried, chosen = state.current(listed), state.trial(listed), state.chosen
+    """What holds for one line now, and what it rests on."""
+    listed = look.snapshot.listed(*key)
+    model, why = line.answer(listed)
+    trouble = look.snapshot.list_trouble(*key)
+    lasts = version_trials.lasting(key, line, look)
+    now = line_versions.now().timestamp()
     return {
         "instance": key[0],
         "line": key[1],
-        "in_use": None if state.paused else current,
-        "listed": current in listed if listed and current else None,
-        "stands_in": current is not None
-        and not any(c.model == current for c in state.choices),
-        "chosen": chosen and chosen._asdict(),
-        "trial": tried,
-        "trial_age_seconds": int(
-            line_versions.now().timestamp() - state.known[tried or ""]
-        )
-        if tried
-        else None,
-        "trouble": state.trouble_text(),
-        "sent_back": dict(sorted(state.sent_back.items())),
-        "paused": state.paused,
+        "in_use": model,
+        "why": why,
+        "choice": line.choice and line.choice._asdict(),
+        "trouble": f"{lasts.text} {version_trials.offer(lasts.ways)}" if lasts else "",
+        "trials": [
+            {
+                "model": tried,
+                "age_seconds": int(now - line.versions[tried].begun),
+                "why": version_trials.explain(key, line, tried, look),
+            }
+            for tried in line.tried(listed)
+        ],
+        "passed": {m: v.passed._asdict() for m, v in line.versions.items() if v.passed},
+        "failed": {m: v.failed._asdict() for m, v in line.versions.items() if v.failed},
+        "left": {m: word._asdict() for m, word in line.left.items()},
+        "list": trouble["text"] if trouble else "",
     }
+
+
+def found(changes: Sequence[version_trials.Change]) -> list[dict[str, Any]]:
+    return [
+        {"instance": key[0], "line": key[1], "model": model, "what": what, "why": why}
+        for (key, model, what, why) in changes
+    ]
 
 
 def _versions(snapshot: catalog.Catalog) -> dict[str, Any]:
     look = version_trials.view(snapshot)
-    lines: list[dict[str, Any]] = []
-    for key, state in sorted(look.recorded.lines.items()):
-        row = _line(snapshot, key, state)
-        after, tried = look.record.lines[key], row["trial"]
-        # From the runs as they are now. None if nobody can ask them.
-        row["ready"] = version_trials.ready(key, state, look)
-        if tried and after.trial(snapshot.listed(*key)) == tried:
-            row["why"] = version_trials.explain(key, after, look)
-        if tried and (counts := look.counts.get((key[0], tried))):
-            row["facts"] = look.of(key, tried).facts() | counts
-        if state.trouble:
-            row["trouble"] += " " + version_trials.remedy(key, state, look)
-        if trouble := look.lists.get(key):
-            row["list"] = trouble
-        lines.append(row)
     return {
         "news": version_news.lines(look),
-        "lines": lines,
+        "lines": [_line(*of, look) for of in sorted(look.record.lines.items())],
         "notes": look.record.notes(),
-        "health": look.record.health,
-        "due": look.due,
+        "due": found(look.due),
         "stopped": _stopped(look),
     }
 
@@ -155,24 +141,15 @@ def _versions(snapshot: catalog.Catalog) -> dict[str, Any]:
 def _upgrade(snapshot: catalog.Catalog) -> dict[str, Any]:
     synced = selection.drain()
     look = version_trials.advance(snapshot, failed=synced["error"])
+    lists = {key: look.snapshot.list_trouble(*key) for key in sorted(look.plan.lines)}
     return {
         "sync": synced,
-        "steps": look.steps,
-        "due": look.due,
-        "notes": look.record.notes(),
+        "found": found(look.changes),
+        "due": found(look.due),
         "waiting": [*version_news.lines(look), *version_trials.waiting(look)],
-        "lists": {
-            "/".join(key): trouble
-            for key, trouble in sorted(look.lists.items())
-            if key in look.plan.lines
-        },
+        "lists": {"/".join(key): of["text"] for key, of in lists.items() if of},
         "stopped": _stopped(look),
-        "settled": not (
-            look.record.notes()
-            or look.stopped
-            or look.due
-            or any(state.paused for state in look.record.lines.values())
-        ),
+        "settled": not (look.record.broken or look.stopped or look.due),
     }
 
 
@@ -182,77 +159,73 @@ def _stopped(look: version_trials.Look) -> dict[str, Any] | None:
     return look.stopped | {"way_out": version_trials.way_out(look.stopped)}
 
 
-def _rebuild(snapshot: catalog.Catalog, by: str, reason: str) -> dict[str, Any]:
-    taken, lost = line_versions.rebuild(snapshot, by=by, reason=reason)
-    return _made(taken) | {
-        "lost": [step | {"again": _again(snapshot, taken, step)} for step in lost],
-        "asks": [
-            {"line": "/".join(key), "text": state.paused}
-            for key, state in sorted(taken.record.lines.items())
-            if state.paused
-        ],
-    }
-
-
-def _again(
-    snapshot: catalog.Catalog, taken: line_versions.Taken, step: version_files.Step
-) -> str:
-    """The command that decides the same once more, if it would change anything now."""
-    kind, by = step["step"], step["by"]
-    name = step["line"] if kind == "release" else line_versions.about(step)
-    target = f"{step['instance']}/{name}"
-    if not line_versions.works(taken.record, snapshot, kind, target, by):
-        return ""
-    return f"harness roster {kind} {target} --by {by} --reason WHY"
-
-
-def _made(taken: line_versions.Taken) -> dict[str, Any]:
-    """What a command did. It is done only when both files have it."""
+def _say(snapshot: catalog.Catalog, args: argparse.Namespace) -> dict[str, Any]:
+    said = version_trials.say(
+        snapshot, args.action, args.target, by=args.by, reason=args.reason
+    )
+    listed = snapshot.again().listed(*said.key)
+    model, why = said.line.answer(listed)
+    known, left = said.line.versions.get(said.model), said.model in said.line.left
+    stays = ""
+    if args.action in line_versions.CHOOSE and (left or (known and known.failed)):
+        had = "was left" if left else "failed"
+        stays = f"That {said.model} {had} stays on record, and it counts again after a release."
+        if not said.line.refusal(listed, "allow", said.model, args.by):
+            stays += f" To take it back in: harness roster allow {said.key[0]}/{said.model} --by {args.by} --reason WHY."
     return {
-        "steps": taken.steps,
-        "mended": taken.mended,
-        "notes": taken.record.notes(),
+        "instance": said.key[0],
+        "line": said.key[1],
+        "word": args.action,
+        "model": said.model,
+        "already": said.already,
+        "found": found(said.found),
+        "in_use": model,
+        "why": why,
+        "stays": stays,
+        "warning": said.trouble,
     }
 
 
-def _why(row: Mapping[str, Any]) -> str:
-    said: str = row["reason"]
-    return said if row["by"] in line_versions.PEOPLE else _REASONS.get(said, said)
+def described(row: Mapping[str, Any]) -> str:
+    why = f" · {_WHY[row['why']]}" if row["why"] else ""
+    return f"{row['instance']}/{row['model']}: {_FOUND[row['what']]}{why}"
 
 
-def _step(row: Mapping[str, Any]) -> str:
-    model, before = row["model"], row["before"]
-    what = row["step"].replace("_", " ")
-    if model:
-        what += f" {row['instance']}/{model}"
-    if before and before != model:
-        left = "after leaving" if row["step"] == "back" else "before"
-        what += f" ({left} {before})"
-    return f"{what} · by the {row['by']}: {_why(row)}"
+_ANSWERS = {
+    "chosen": "a person chose it",
+    "passed": "it is the newest one that passed",
+    "untried": "none has passed yet",
+    "failed": "it failed too, and nothing else is left",
+    "left": "a person left every version that T3 lists",
+}
 
 
-def _show_steps(result: dict[str, Any]) -> None:
-    for row in result["steps"]:
-        print(f"Change {row['n']} · {_step(row)}")
-    for text in result["mended"]:
-        print(text)
-    for text in result["notes"]:
-        print("Not safe in both files yet:", text)
+def _show_said(result: dict[str, Any]) -> None:
+    for row in result["found"]:
+        print(described(row))
+    if result["already"]:
+        print("It is so already. Nothing was decided anew.")
+    where = f"{result['instance']}/{result['line']}"
+    print(f"{where} gives {result['in_use'] or 'none'} now: {_ANSWERS[result['why']]}.")
+    if result["stays"]:
+        print(result["stays"])
+    if result["warning"]:
+        print(f"Warning: {result['warning']}")
 
 
 def _show_upgrade(result: dict[str, Any]) -> None:
-    for row in result["steps"]:
-        print(f"Change {row['n']} · {_step(row)}")
+    for row in result["found"]:
+        print(described(row))
     for row in result["due"]:
-        print("Due, but it could not be recorded now:", _step(row))
-    if not result["steps"] and not result["due"]:
-        print("No step was due.")
+        print("Found, but it could not be written now:", described(row))
+    if not result["found"] and not result["due"]:
+        print("Nothing new was found.")
     for line in result["waiting"]:
         print(line)
     if error := result["sync"]["error"]:
         print(f"The sync failed ({error}).")
     for name, trouble in result["lists"].items():
-        print(f"{name}: {trouble['text']}")
+        print(f"{name}: {trouble}")
     _show_stopped(result["stopped"])
 
 
@@ -262,18 +235,7 @@ def _show_stopped(stopped: dict[str, Any] | None) -> None:
 
 
 def _show_noted(result: dict[str, Any]) -> None:
-    changes = "change" if len(result["noted"]) == 1 else "changes"
-    print(f"Noted. No session speaks of this {changes} any more.")
-
-
-def _show_rebuild(result: dict[str, Any]) -> None:
-    _show_steps(result)
-    for row in result["lost"]:
-        again = f" To decide it again: {row['again']}." if row["again"] else ""
-        print(f"No longer decided: {_step(row)}.{again}")
-    for row in result["asks"]:
-        print(f"{row['line']} gives no version. {row['text']}")
-    print("What the rule had done after that it decides anew from the runs.")
+    print(f"Noted: {', '.join(result['noted'])}.")
 
 
 def _show_versions(result: dict[str, Any]) -> None:
@@ -283,52 +245,33 @@ def _show_versions(result: dict[str, Any]) -> None:
         print(line)
     for row in result["lines"]:
         _show_line(row)
-    if not result["lines"] and not result["health"]:
+    if not result["lines"] and not result["notes"]:
         print(
-            "No version is recorded yet. harness roster upgrade records what is used now."
+            "Nothing is recorded yet. harness roster upgrade writes down what works here."
         )
     for row in result["due"]:
-        print("Due with the next upgrade or session start:", _step(row))
+        print("Written with the next upgrade or session start:", described(row))
     _show_stopped(result["stopped"])
 
 
 def _show_line(row: dict[str, Any]) -> None:
     parts = [f"{row['instance']}/{row['line']}"]
-    chosen, current = row["chosen"], row["in_use"]
-    if row["paused"]:
-        parts.append("gives no version")
-    elif current is None:
-        parts.append("no listed version is left")
-    elif row["stands_in"]:
-        parts.append(f"{current} stands in")
-    else:
-        parts.append(f"{current} in use")
-    if chosen:
-        since = datetime.fromtimestamp(chosen["since"], UTC).date().isoformat()
-        how = "pinned" if chosen["pinned"] else "chosen"
-        what = f"{how} {since} by the {chosen['by']}: {_why(chosen)}"
-        if current != chosen["model"] and not row["paused"]:
-            what = f"{chosen['model']} was {what}, and is used again when T3 lists it"
-        parts.append(f"{what} (change {chosen['change']})")
-    if row["listed"] is False:
-        parts.append("not listed any more")
-    if row["trial"]:
-        text = f"{row['trial']} on trial for {age(row['trial_age_seconds'])}"
-        if facts := row.get("facts"):
-            marked = facts["clean_count"] + facts["returned_count"]
-            runs = "run" if facts["finished_count"] == 1 else "runs"
-            text += (
-                f", {facts['finished_count']} finished {runs}, "
-                f"{facts['clean_count']} of {marked} hand-ins clean"
-            )
-        parts.append(text)
-    if row["sent_back"]:
-        parts.append("sent back " + ", ".join(row["sent_back"]))
+    parts.append(f"{row['in_use'] or 'none'} in use: {_ANSWERS[row['why']]}")
+    if choice := row["choice"]:
+        day = datetime.fromtimestamp(choice["at"], UTC).date().isoformat()
+        # Who ran the command, as it was recorded then. That is no proof.
+        parts.append(
+            f"{choice['word']} {choice['model']} {day} by the {choice['by']}, from {choice['thread'] or 'no thread'}: {choice['why']}"
+        )
+    for trial in row["trials"]:
+        parts.append(f"{trial['model']} on trial for {age(trial['age_seconds'])}")
+    for model, fact in row["failed"].items():
+        parts.append(f"{model} failed: {_WHY[fact['why']]}")
+    for model, word in row["left"].items():
+        parts.append(f"{model} left by the {word['by']}: {word['why']}")
     print(" · ".join(parts))
-    listing = row.get("list", {}).get("text", "")
-    # The reason for a trial names the list already.
-    texts = (row["paused"], row["trouble"], row.get("why") or listing)
-    for text in filter(None, texts):
+    trials = [f"{t['model']}: {t['why']}" for t in row["trials"] if t["why"]]
+    for text in filter(None, [row["trouble"], *trials, row["list"]]):
         print("  " + text)
 
 
@@ -348,18 +291,8 @@ def run(argv: Sequence[str]) -> int:
             look = version_trials.view(snapshot)
             result = {"noted": version_news.note(look, args.marks)}
             show = _show_noted
-        elif args.action == "rebuild":
-            result = _rebuild(snapshot, args.by, args.reason)
-            show, status = _show_rebuild, int(bool(result["notes"]))
         else:
-            taken = line_versions.act(
-                snapshot, args.action, args.target, by=args.by, reason=args.reason
-            )
-            result, show = _made(taken), _show_steps
-            status = int(bool(result["notes"]))
-            decided = any(s["by"] in line_versions.PEOPLE for s in taken.steps)
-            if not decided and not args.json:
-                print("It is so already. Nothing was decided anew.")
+            result, show = _say(snapshot, args), _show_said
     except HarnessError as exc:
         result = {"error": exc.code}
         if hint := _HINTS.get(exc.code):

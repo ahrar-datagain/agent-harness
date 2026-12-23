@@ -208,7 +208,10 @@ def role_target(
     return target
 
 
-def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str, Doc]:
+def _request(
+    store: Store, meta: Doc, slots: list[Doc], host: Doc
+) -> tuple[str, Doc, list[str]]:
+    """The native call, and what whoever makes it has to know first."""
     batch = slots[0]["effect"]
     writer_spec = role_target(meta, "writer")
     writer_default = (
@@ -237,8 +240,29 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
                 **({"target": target} if target else {}),
             }
         )
+    warnings: list[str] = []
+    provider, copied = host.get("provider"), host.get("model")
+    without = [
+        (slot, target)
+        for slot, target in zip(slots, slot_targets, strict=True)
+        if target and "model" not in target
+        if target.get("providerInstanceId", provider) == provider
+    ]
+    if without and provider and copied:
+        # Copied from the launching thread, which may still run an earlier version.
+        snapshot = catalog.Catalog()
+        try:
+            copied = snapshot.current(provider, copied)
+        except HarnessError:
+            # The record knows this line, and none of its versions can be used. The
+            # copied one may be the very version that a person left.
+            raise HarnessError("team_model_refused") from None
+        for slot, target in without:
+            target |= {"providerInstanceId": provider, "model": copied}
+            slot["expected_provider"], slot["expected_model"] = provider, copied
+        warnings = snapshot.record.notes()
     if len(items) > 1:
-        return BATCH, {"clientRequestId": batch, "threads": items}
+        return BATCH, {"clientRequestId": batch, "threads": items}, warnings
     target = dict(slot_targets[0])
     single: Doc = {
         "clientRequestId": batch,
@@ -248,22 +272,7 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
     }
     if target:
         options = target.get("options")
-        if "model" not in target and target.get(
-            "providerInstanceId", host.get("provider")
-        ) == host.get("provider"):
-            # Copied from the launching thread, which may still run an earlier version.
-            instance, copied = host.get("provider"), host.get("model")
-            try:
-                target["model"] = (
-                    catalog.Catalog().current(instance, copied)
-                    if instance and copied
-                    else copied
-                )
-            except HarnessError:
-                # The record knows this line, and none of its versions can be used. The
-                # copied one may be the very version that was sent back.
-                raise HarnessError("team_model_refused") from None
-        target.setdefault("providerInstanceId", host.get("provider"))
+        target.setdefault("providerInstanceId", provider)
         require(
             target.get("providerInstanceId") and target.get("model"), "single_target"
         )
@@ -274,7 +283,7 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
             "model": target["model"],
             **({"options": options} if options else {}),
         }
-    return SINGLE, single
+    return SINGLE, single, warnings
 
 
 def _ready(
@@ -419,7 +428,7 @@ def reserve(
                 "effect": digest([m["instance"], who, tag]),
             }
         )
-    tool, args = _request(store, m, slots, host or {})
+    tool, args, warnings = _request(store, m, slots, host or {})
     effects = [item["effect"] for item in slots]
     # All slots commit together. The first event contains the ordered manifest.
     for i, slot in enumerate(slots):
@@ -477,6 +486,7 @@ def reserve(
         "effects": effects,
         "tool": tool,
         "arguments": args,
+        **({"warnings": warnings} if warnings else {}),
         "next": "Use this exact native tool call now. Confirm each join via team roster. A reservation is not a launch.",
     }
 

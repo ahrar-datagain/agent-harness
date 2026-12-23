@@ -443,8 +443,9 @@ CONTENT_FILTER_CODES: Final[tuple[str, ...]] = (
 
 
 # Raise this whenever a change in how a run is read, named or credited has to
-# reach the runs that are already stored.
-_READING = 2
+# reach the runs that are already stored, and with each new index on them: nobody
+# asks a record that does not follow the rules of its own build.
+_READING = 3
 
 
 def run_rules_version() -> str:

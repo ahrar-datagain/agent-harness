@@ -16,7 +16,6 @@ from harness_core import (
     paths,
     radar,
     receipts,
-    version_files,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -203,12 +202,10 @@ def test_one_snapshot_for_routing_and_review_packet(
             author_provider="codex",
             include_visual=False,
         )
-    # What this machine records of model versions is switched off, and then nobody reads it.
-    in_use = version_files.places()
     reads = [
         path
         for path in (Path(c.args[0]) for c in read.call_args_list)
-        if path.is_relative_to(review_catalog) or path in in_use
+        if path.is_relative_to(review_catalog)
     ]
     # T3's settings and three lists.
     assert len(set(reads)) == len(reads) == 4
@@ -237,11 +234,10 @@ def test_one_read_per_instance_for_many_lines(
         result["target"]["model"] == "claude-x0-1"
         and len(result["alternates"]) == size - 1
     )
-    in_use = version_files.places()
     assert [
         path.name
         for path in (Path(c.args[0]) for c in read.call_args_list)
-        if path.is_relative_to(review_catalog) or path in in_use
+        if path.is_relative_to(review_catalog)
     ] == ["settings.json", "claudeAgent.json"]
 
 

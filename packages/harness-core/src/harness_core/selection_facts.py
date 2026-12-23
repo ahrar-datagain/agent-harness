@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,20 @@ def link_key(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
+def newest_event() -> int:
+    """The row of the last event now. Whoever reads the runs after this has a run for each
+    event up to that one. One that is written later waits for the next sync."""
+    path = telemetry.db_path(paths.resolve())
+    try:
+        with closing(files.open_sqlite(path, timeout=0.25)) as src:
+            return src.execute("SELECT max(id) FROM events").fetchone()[0] or 0
+    except OSError, sqlite3.Error:
+        return 0
+
+
+def _events(
+    path: Path, after: int, until: int, size: int
+) -> tuple[list[Fact], int, bool]:
     with closing(files.open_sqlite(path, timeout=0.25)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
         rows = src.execute(
@@ -30,8 +44,8 @@ def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
           CASE WHEN kind='work_attempt' AND json_extract(meta,'$.first') AND json_extract(meta,'$.own')
                THEN json_array(json_extract(meta,'$.unit'),json_extract(meta,'$.outcome'),
                  (SELECT group_concat(value) FROM json_each(meta,'$.reasons'))) END
-          FROM events WHERE id>? ORDER BY id LIMIT ?""",
-            (after, size + 1),
+          FROM events WHERE id>? AND id<=? ORDER BY id LIMIT ?""",
+            (after, until, size + 1),
         ).fetchall()
     facts: list[Fact] = []
     for seq, ts, thread, kind, ok, receipt, applied, first in rows[:size]:
@@ -190,22 +204,37 @@ def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
         FROM matched m JOIN batch b USING(item) JOIN runs r USING(run_id)""",
         (json.dumps(facts),),
     )
+    # A check that was given to a run still at work goes to the next one, once that is known.
+    left = db.execute("""SELECT f.run_id FROM candidates c JOIN run_facts f USING(signal,link)
+        WHERE signal='verify' AND f.run_id<>c.run_id""").fetchall()
     db.execute("""INSERT INTO run_facts(signal,link,stamp,seq,ok,verdict,direct,run_id,attempt)
         SELECT signal,link,stamp,seq,ok,verdict,direct,run_id,attempt FROM candidates WHERE true
         ON CONFLICT(signal,link) DO UPDATE SET stamp=excluded.stamp,seq=excluded.seq,
          ok=excluded.ok,verdict=excluded.verdict,direct=excluded.direct,run_id=excluded.run_id,
          attempt=excluded.attempt
         WHERE excluded.direct>=run_facts.direct""")
-    db.execute(_SETTLE + "(SELECT run_id FROM candidates WHERE signal='verify')")
+    db.execute(
+        _SETTLE
+        + """(SELECT run_id FROM candidates WHERE signal='verify'
+          UNION SELECT value FROM json_each(?))""",
+        (json.dumps([run for (run,) in left]),),
+    )
     db.execute("DROP TABLE candidates")
 
 
-def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
-    """One bounded page from telemetry and one receipt shard per call."""
+def reconcile(
+    db: sqlite3.Connection, *, size: int, until: int = sys.maxsize
+) -> dict[str, Any]:
+    """One bounded page from telemetry, up to that event, and one receipt shard per call."""
     config = paths.resolve()
     event_file = telemetry.db_path(config)
     root = config.state / "receipts"
-    result: dict[str, Any] = {"facts_errors": 0, "facts_more": False, "facts_read": 0}
+    result: dict[str, Any] = {
+        "facts_errors": 0,
+        "facts_more": False,
+        "facts_read": 0,
+        "facts_left": 0,  # files of receipts that this pass has not read to their end
+    }
     if not event_file.exists() and not root.exists():
         return result
     db.execute("""CREATE TABLE IF NOT EXISTS run_facts(
@@ -227,7 +256,8 @@ def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
         if event_file.is_symlink():
             raise OSError
         if event_file.exists():
-            events, after, result["facts_more"] = _events(event_file, after, size)
+            found = _events(event_file, after, until, size)
+            events, after, result["facts_more"] = found
             facts.extend(events)
     except OSError, sqlite3.Error, TypeError, ValueError:
         result["facts_errors"] += 1
@@ -246,12 +276,14 @@ def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
             next_key = shards[index + 1] if index + 1 < len(shards) else ""
             prior = position if current == shard else 0
             shard, position = next_key, 0
+            result["facts_left"] = len(shards) - index - 1
             if file.is_symlink():
                 raise OSError
             extra, position, more = _shard(file, prior, size)
             facts.extend(extra)
             if more:
                 shard = current
+                result["facts_left"] += 1
     except OSError, sqlite3.Error, TypeError, ValueError:
         result["facts_errors"] += 1
     _join(db, facts)

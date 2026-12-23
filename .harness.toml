@@ -540,16 +540,17 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/version_trials.py" = [
   "tests/test_version_upgrade.py",
   "tests/test_version_news.py",
-  "tests/test_version_decisions.py",
+  "tests/test_version_cases.py",
+  "tests/test_version_walks.py",
 ]
 "packages/harness-core/src/harness_core/version_news.py" = ["tests/test_version_news.py"]
-"packages/harness-core/src/harness_core/version_evidence.py" = ["tests/test_version_upgrade.py"]
+"packages/harness-core/src/harness_core/version_evidence.py" = ["tests/test_version_upgrade.py", "tests/test_version_cases.py"]
 "packages/harness-core/src/harness_core/line_versions.py" = [
   "tests/test_line_versions.py",
-  "tests/test_version_decisions.py",
+  "tests/test_version_cases.py",
+  "tests/test_version_walks.py",
   "tests/test_versions_switched_off.py",
 ]
-"packages/harness-core/src/harness_core/version_files.py" = ["tests/test_line_versions.py"]
 "packages/harness-cli/src/harness_cli/roster_versions.py" = ["tests/test_version_upgrade.py", "tests/test_version_news.py"]
 
 [verify.commands."."]

@@ -5,10 +5,12 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from harness_core import t3_runs
+import harness_cli
+from harness_core import paths, selection, selection_facts, t3_runs, telemetry
 
 DDL = """
 CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY);
@@ -190,7 +192,6 @@ def _populate(host: Path, n: int) -> None:
 @pytest.mark.parametrize("n", [1, 1000, 10000])
 def test_statement_count(ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
-    from typing import Any
 
     from harness_core import selection
 
@@ -217,7 +218,7 @@ def test_statement_count(ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch) 
     if n > 1:
         assert result["local", "old"]["runs"] == n - 1
     print(n, sync_calls, len(calls), round(write * 1000, 2), round(read * 1000, 2))
-    assert (sync_calls, len(calls)) == (86, 6)
+    assert (sync_calls, len(calls)) == (88, 6)
 
 
 def test_drains_and_rolls_up(ledger: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,7 +378,6 @@ def test_latest_finished_after_sync(
 
 
 def test_batch_same_rules(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from typing import Any
 
     start = NOW.timestamp()
     opened: list[int] = []
@@ -768,7 +768,6 @@ def test_recheck_stored_other_failures_paged_missing_and_annotations(
 def test_failed_sync_statement_counts(
     ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from typing import Any
 
     from harness_core import selection
 
@@ -882,11 +881,11 @@ def test_failed_sync_statement_counts(
     counts = selection.read_evidence("writer")
     assert counts is not None and counts["local", "actual"]["content_filter"] == n
 
-    # Fresh (86, it makes the tables), steady (73), one page of a recheck after a change of the rules
+    # Fresh (88, it makes the tables), steady (75), one page of a recheck after a change of the rules
     # (it also looks for forgotten runs and checks, and retires nothing yet), and
     # the same page with the one-time STRICT ALTER TABLE (+2 SQLite trace events).
     print(n, fresh_calls, steady_calls, upgrade_calls, recheck_calls)
-    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (86, 73, 70, 68)
+    assert (fresh_calls, steady_calls, upgrade_calls, recheck_calls) == (88, 75, 72, 70)
 
 
 def test_stop_rules_gate_applies_only_to_read_evidence(
@@ -964,3 +963,143 @@ def test_stop_rules_gate_applies_only_to_read_evidence(
     assert selection.handback("r", clean=False, kind="writer") == "r"
     with pytest.raises(HarnessError, match="selection_sync_pending"):
         selection.read_evidence("writer")
+
+
+def _receipts(files: int) -> None:
+    folder = paths.resolve().state / "receipts"
+    folder.mkdir(parents=True)
+    for n in range(files):
+        with closing(sqlite3.connect(folder / f"{n:064x}.sqlite3")) as db:
+            db.execute(
+                "CREATE TABLE receipts(receipt_id TEXT,thread_id TEXT,created_at INTEGER,ok INTEGER)"
+            )
+            db.execute("INSERT INTO receipts VALUES(?,'t',1,1)", (f"r{n}",))
+            db.commit()
+
+
+def test_the_results_of_checks_need_no_other_round_over_the_runs(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _receipts(40)
+    rounds: list[int] = []
+    read = t3_runs.read_page
+
+    def counted(**given: Any) -> Any:
+        rounds.append(1)
+        return read(**given)
+
+    monkeypatch.setattr(t3_runs, "read_page", counted)
+    first = selection.sync()
+    # It says how far it is.
+    assert (first["more"], first["facts_more"], first["facts_left"]) == (
+        False,
+        True,
+        39,
+    )
+    rest = selection.sync(extra=60)
+    assert (rest["facts_more"], rest["facts_left"]) == (False, 0)
+    assert len(rounds) == 2 and rest["facts_errors"] == 0
+
+
+def test_the_results_of_checks_stop_in_time_and_for_others(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _receipts(40)
+    clock = iter(range(0, 1000, 5))
+    monkeypatch.setattr(selection, "elapsed", lambda: next(clock))
+    # Three pages within 15 seconds, after the one that comes with the runs.
+    assert selection.sync(extra=15)["facts_left"] == 37
+    reconcile = selection_facts.reconcile
+
+    def begun(db: sqlite3.Connection, **given: int) -> dict[str, Any]:
+        """Another session begins its round right after this page."""
+        found = reconcile(db, **given)
+        db.execute("UPDATE state SET pending=1")
+        return found
+
+    monkeypatch.setattr(selection_facts, "reconcile", begun)
+    done = selection.sync(extra=60)
+    assert (done["more"], done["facts_left"]) == (False, 36)
+
+
+def test_a_sync_that_stops_in_time_says_what_is_left(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _receipts(3)
+    clock = iter(range(0, 1000, 20))
+    monkeypatch.setattr(selection, "elapsed", lambda: next(clock))
+    assert harness_cli.main(["roster", "sync"]) == 0
+    assert "2 files of receipts are still to be read." in capsys.readouterr().out
+
+
+def test_a_damaged_file_of_receipts_is_not_the_last_one(ledger: Path) -> None:
+    _receipts(3)
+    first = paths.resolve().state / f"receipts/{0:064x}.sqlite3"
+    first.write_bytes(b"damaged")
+    found = selection.sync()
+    assert found["facts_errors"] == 1
+    assert (found["facts_more"], found["facts_left"]) == (True, 2)
+
+
+def _hand_in(unit: str, thread: str) -> None:
+    """What a session writes 20 seconds after the run of the fixture was asked for."""
+    meta = (
+        f'{{"unit":"{unit}","outcome":"accepted","reasons":[],"first":true,"own":true}}'
+    )
+    with closing(sqlite3.connect(telemetry.db_path(paths.resolve()))) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS events(
+          id INTEGER PRIMARY KEY,ts INTEGER,thread_id TEXT,kind TEXT,ok INTEGER,meta TEXT)""")
+        db.execute(
+            "INSERT INTO events(ts,thread_id,kind,ok,meta) VALUES(?,?,'work_attempt',1,?)",
+            (int(NOW.timestamp()) + 9, thread, meta),
+        )
+        db.commit()
+
+
+@pytest.mark.parametrize("step", ["runs", "results"])
+def test_a_hand_in_during_a_sync_waits_for_its_run(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Its run is read by the next sync only, and nobody reads an event a second time."""
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
+    _receipts(3)
+    _hand_in("one", "t")
+    calls: list[str] = []
+
+    def meanwhile() -> None:
+        """Another thread begins, works and hands in."""
+        with closing(sqlite3.connect(ledger)) as db:
+            db.execute("""INSERT INTO orchestration_v2_projection_runs
+              SELECT 'new','u',1,'completed',requested_at,completed_at,payload_json
+              FROM orchestration_v2_projection_runs WHERE run_id='r'""")
+            db.commit()
+        _hand_in("two", "u")
+
+    def submits() -> list[tuple[str, str]]:
+        with selection.store() as db:
+            found = db.execute(
+                "SELECT run_id,link FROM run_facts WHERE signal='submit' ORDER BY link"
+            )
+            return [(run, unit) for run, unit in found]
+
+    read, reconcile = t3_runs.read_page, selection_facts.reconcile
+
+    def runs(**given: Any) -> Any:
+        page = read(**given)
+        calls.append("runs")
+        if step == "runs" and calls.count("runs") == 1:
+            meanwhile()
+        return page
+
+    def results(db: sqlite3.Connection, **given: int) -> dict[str, Any]:
+        calls.append("results")
+        if step == "results" and calls.count("results") == 2:
+            meanwhile()
+        return reconcile(db, **given)
+
+    monkeypatch.setattr(t3_runs, "read_page", runs)
+    monkeypatch.setattr(selection_facts, "reconcile", results)
+    assert not selection.sync(extra=60)["facts_more"]
+    assert submits() == [("r", "one")] and calls.count("results") == 3
+    selection.sync(extra=60)
+    assert submits() == [("r", "one"), ("new", "two")]

@@ -22,6 +22,10 @@ STOP_DAYS = 14
 QUALITY_DAYS = 90
 RETENTION_DAYS = 180
 MAX_SYNC_AGE = DAY
+# How long after the end of a run all of its steps are there for sure. T3 deletes those of a
+# subagent once its thread has not changed for two days (`SUBAGENT_IDLE_DAYS` in its
+# StepRetention.ts), and those of any other thread after 30. The end of a run changes it.
+STEPS_KEPT_DAYS = 2
 MAX_ROWS = 50_000
 PAGE_SIZE = 1000
 VERDICTS = ("helpful", "partial", "letdown", "rejected")
@@ -80,6 +84,11 @@ INDEXES = (
         "broken",
         "instance,configured_model COLLATE NOCASE",
         " WHERE broke_of IS NOT NULL",
+    ),
+    (
+        "silent",
+        "instance,configured_model COLLATE NOCASE,completed_at",
+        " WHERE answered='[]' AND status='failed'",
     ),
     ("lines", "instance,line,completed_at", ""),
 )
@@ -332,6 +341,20 @@ def _merge(
     db.execute(
         "DELETE FROM incoming WHERE rowid NOT IN (SELECT min(rowid) FROM incoming GROUP BY run_id)"
     )
+    # T3 deletes old steps, and those can be all that showed that a model did something. So
+    # that nobody answered counts only if the first reading after the end found it, while
+    # every step was still there. A later one changes nothing about who answered. If that was
+    # another attempt, or a build that did not look, nobody can tell.
+    db.execute(
+        """UPDATE incoming SET (executed_model,line,answered)=(
+          SELECT executed_model,line,answered FROM runs r
+          WHERE r.run_id=incoming.run_id AND r.attempt IS incoming.attempt)
+        WHERE answered='[]' AND NOT coalesce((SELECT r.answered IS '[]'
+              AND (r.attempt IS incoming.attempt OR incoming.completed_at>=?1)
+            FROM runs r WHERE r.run_id=incoming.run_id AND r.completed_at IS NOT NULL),
+          completed_at>=?1,0)""",
+        (now_seconds() - STEPS_KEPT_DAYS * DAY,),
+    )
     # The end leaves the row of a run that waits again. That it had one is kept.
     db.execute(
         """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
@@ -494,15 +517,41 @@ def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
     ]
 
 
-def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
+def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:
+    """One page of runs. After the last one the results of checks go on for `extra` seconds.
+
+    They need no other round over the runs, which costs far more than they do."""
     if size <= 0:
         raise HarnessError("selection_page_size")
-    now = now_seconds()
+    now, until = now_seconds(), selection_facts.newest_event()
     try:
-        return _sync(size, now)
+        result = _sync(size, now, until)
     except HarnessError as exc:
         _record_failure(exc.code, now)
         raise
+    start = elapsed()
+    while result.get("facts_more") and elapsed() - start < extra:
+        page = _more_facts(size, until)
+        if not page:
+            break
+        page["facts_read"] += result["facts_read"]
+        # A source that cannot be read fails on every page. It is one source.
+        page["facts_errors"] = max(page["facts_errors"], result["facts_errors"])
+        result |= page
+    return result
+
+
+def _more_facts(size: int, until: int) -> dict[str, Any] | None:
+    """One page, in a transaction of its own, so nobody waits for all of them. None if
+    somebody else is at it. The runs are in, so that is no failure of the sync."""
+    try:
+        with store(write=True) as db:
+            pending = db.execute("SELECT pending FROM state").fetchone()[0]
+            if pending:
+                return None
+            return selection_facts.reconcile(db, size=size, until=until)
+    except HarnessError:
+        return None
 
 
 def drain(limit: float = 60, extra: float = 15) -> dict[str, Any]:
@@ -511,14 +560,12 @@ def drain(limit: float = 60, extra: float = 15) -> dict[str, Any]:
     pages = 0
     try:
         while True:
-            page = sync()
+            page = sync(extra=extra)
             pages += 1
-            spent = elapsed() - start
-            if page["more"]:
-                if spent > limit:
-                    return {"pages": pages, "error": "selection_sync_pending"}
-            elif not page.get("facts_more") or spent > extra:
+            if not page["more"]:
                 return {"pages": pages, "error": None}
+            if elapsed() - start > limit:
+                return {"pages": pages, "error": "selection_sync_pending"}
     except HarnessError as exc:
         return {"pages": pages, "error": exc.code}
 
@@ -574,7 +621,7 @@ def refused_runs() -> dict[str, Any]:
         return _refused(db)
 
 
-def _sync(size: int, now: float) -> dict[str, Any]:
+def _sync(size: int, now: float, until: int) -> dict[str, Any]:
     health = t3_runs.status()
     if health != "ok":
         raise HarnessError("t3_run_" + health)
@@ -585,8 +632,9 @@ def _sync(size: int, now: float) -> dict[str, Any]:
         rules = t3_runs.run_rules_version()
         if not state:
             db.execute(
-                "INSERT INTO state(id,salt,host,floor,stop_rules) VALUES(1,?,?,?,?)",
-                (salt, host, now - STOP_DAYS * DAY, _mark(rules, None)),
+                # A first sync that never ends is as old as its beginning.
+                "INSERT INTO state(id,salt,host,floor,stop_rules,complete) VALUES(1,?,?,?,?,?)",
+                (salt, host, now - STOP_DAYS * DAY, _mark(rules, None), now),
             )
             state = db.execute("SELECT * FROM state").fetchone()
         elif state["host"] != host:
@@ -668,7 +716,9 @@ def _sync(size: int, now: float) -> dict[str, Any]:
                 _mark(rules, now, pending=unread),
             ),
         )
-        facts = selection_facts.reconcile(db, size=size) if not pending else {}
+        facts = {}
+        if not pending:
+            facts = selection_facts.reconcile(db, size=size, until=until)
         # Totals cannot be corrected later. Retire no run before it is rechecked.
         pruned = 0 if unread else _prune(db, now, size)
         total, unknown = db.execute(
@@ -812,16 +862,6 @@ def unread_names(names: catalog.Catalog) -> dict[str, Any]:
     }
 
 
-def recent_lines(db: sqlite3.Connection) -> set[tuple[str, str]]:
-    """The lines that did work here lately, for whoever keeps track of versions."""
-    rows = db.execute(
-        """SELECT instance,line FROM runs WHERE line IS NOT NULL
-          GROUP BY instance,line HAVING max(completed_at)>=?""",
-        (now_seconds() - QUALITY_DAYS * DAY,),
-    )
-    return {(row[0], row[1]) for row in rows}
-
-
 def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
     """Why nothing may be decided from this record of runs by itself, or None if it may.
 
@@ -833,14 +873,16 @@ def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
     last = _last_sync(db, now)
     if state is None or last is None:
         return {"code": "no_sync"}
-    if last["error"]:
-        return {"code": "sync_failed", **last}
+    # What makes the record unreadable comes first. One that failed to be renewed, or that is
+    # only old, is still whole, and a person's word may ask it for a new failure.
     if state["synced"] > now:
         return {"code": "sync_ahead"}
-    if last["age_seconds"] > MAX_SYNC_AGE:
-        return {"code": "sync_old", "age_seconds": last["age_seconds"]}
     if state["pending"] or not _follows_rules(state):
-        return {"code": "sync_pending"}
+        return {"code": "sync_pending", **last}
+    if last["error"]:
+        return {"code": "sync_failed", **last}
+    if last["age_seconds"] > MAX_SYNC_AGE:
+        return {"code": "sync_old", **last}
     return None
 
 

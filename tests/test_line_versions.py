@@ -1,8 +1,15 @@
-"""One recorded version in use per line, and one history of it that stands in two files."""
+"""Which version everybody gets, what people say about it, and how both are kept."""
 
 import json
 import os
-from collections.abc import Callable, Sequence
+import shutil
+import signal
+import sqlite3
+import sys
+import time
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,15 +23,42 @@ from harness_core import (
     line_versions,
     paths,
     roster_contract,
-    version_files,
+    selection,
+    version_trials,
 )
 from harness_core.errors import HarnessError
+from harness_core.line_versions import Answer, Fact, Line, Record, Version, Word
 
 type Row = dict[str, Any]
 type Capture = pytest.CaptureFixture[str]
 NOW = datetime(2026, 12, 23, 12, tzinfo=UTC)
 A, B, C = "sky-1.1-astra", "sky-1.2-astra", "sky-1.3-astra"
 LINE = ("north", "sky-astra")
+
+
+NAMES = {"a": A, "b": B, "c": C}
+
+
+def known(words: str = "", at: float = 1, **found: str) -> Line:
+    """A line as a look and people left it: `a="passed", b=""` in the order of the first
+    sight, and `"use b, back b"` as the lead said it."""
+    facts = {
+        "passed": Fact(at, "trial", (("r", "finished"), ("r", "clean"))),
+        "failed": Fact(at, "breaks_rules", (("r", "broke x"), ("s", "broke x"))),
+    }
+    versions = {
+        NAMES[name]: Version(
+            place=place,
+            begun=at,
+            passed=facts["passed"] if "passed" in what else None,
+            failed=facts["failed"] if "failed" in what else None,
+        )
+        for place, (name, what) in enumerate(found.items(), 1)
+    }
+    said = (part.split() for part in words.split(", ") if part)
+    return Line(
+        versions, tuple(Word(at, NAMES[m], w, "lead", "", "x") for w, m in said)
+    )
 
 
 class Host:
@@ -75,51 +109,34 @@ class Host:
         result = self.catalog().resolve("north", line, "xhigh", trial=trial)
         return result["target"]["model"] if result["ok"] else result["code"]
 
-    def rule(
-        self, step: str, model: str, before: str | None = None, key: Any = LINE
-    ) -> list[Row]:
-        """A step that the rule found due."""
-        return self.look(
-            line_versions.row(key, step, model, before, "rule", "due")
-        ).steps
+    def knows(self, words: str = "", **found: str) -> None:
+        self.keep(known(words, self.now.timestamp(), **found))
 
-    def look(self, *due: Row) -> line_versions.Taken:
-        """A look that finds these steps due, whatever it reads."""
+    def keep(self, line: Line, key: Any = LINE) -> None:
+        def change(record: Record) -> Record:
+            return replace(record, lines={**record.lines, key: line})
 
-        def decide(_: object, __: object) -> list[Row]:
-            return list(due)
+        line_versions.write(change)
 
-        return line_versions.follow(self.catalog(), decide)
-
-    def act(self, step: str, target: str, by: str = "lead") -> list[str]:
-        """What a person decided, and the steps of theirs that it made."""
-        taken = line_versions.act(
-            self.catalog(), step, f"north/{target}", by=by, reason="it was asked for"
+    def say(self, word: str, target: str, by: str = "lead") -> version_trials.Said:
+        return version_trials.say(
+            self.catalog(), word, f"north/{target}", by=by, reason="it was asked for"
         )
-        assert taken.record.notes() == []
-        return [s["step"] for s in taken.steps if s["by"] == by]
 
-    def refused_to_write(self, step: str, target: str, by: str = "lead") -> str:
-        def content() -> list[bytes | None]:
-            """None for a file that cannot be opened."""
-            return [
-                f.read_bytes() if os.access(f, os.R_OK) else None
-                for f in version_files.places()
-            ]
-
-        before = content()
+    def refused(self, word: str, target: str, by: str = "lead") -> str:
+        before = line_versions.load()
         with pytest.raises(HarnessError) as error:
-            self.act(step, target, by)
-        assert before == content()
+            self.say(word, target, by)
+        assert before == line_versions.load()
         return error.value.code.removeprefix("line_versions_")
 
-    def refused(self, step: str, target: str, by: str = "lead") -> str:
-        code = self.refused_to_write(step, target, by)
-        shown = line_versions.works(
-            line_versions.load(), self.catalog(), step, f"north/{target}", by
-        )
-        assert not shown
-        return code
+    def gives(self) -> Answer:
+        """What everybody gets, and why."""
+        return state().answer(self.catalog().listed(*LINE))
+
+
+def synced_well(*_: int) -> Row:
+    return {"pages": 1, "error": None}
 
 
 @pytest.fixture
@@ -136,6 +153,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
     host = Host(root)
     monkeypatch.setattr(line_versions, "now", lambda: host.now)
     monkeypatch.setattr(catalog, "clock", lambda: host.now)
+    monkeypatch.setattr(selection, "drain", synced_well)
     config = tmp_path / "config/agent-harness"
     config.mkdir(parents=True)
     kinds = json.dumps(list(roster_contract.KINDS))
@@ -154,10 +172,9 @@ review_by = 2027-01-20
 
 @pytest.fixture
 def tried(host: Host) -> Host:
-    """A is in use, and B is on trial."""
-    host.rule("start", A)
+    """A passed, and B is on trial."""
     host.lists(A, B)
-    host.rule("seen", B, A)
+    host.knows(a="passed", b="")
     return host
 
 
@@ -168,220 +185,293 @@ def cli(cap: Capture, *args: str, rc: int = 0) -> Row:
     return json.loads(out)
 
 
-def steps() -> list[Row]:
-    return line_versions.load().steps
-
-
-def state(key: tuple[str, str] = LINE) -> line_versions.State:
+def state(key: tuple[str, str] = LINE) -> Line:
     return line_versions.load().lines[key]
 
 
-def saved() -> list[bytes]:
-    return [path.read_bytes() for path in version_files.places()]
-
-
-def restore(content: Sequence[bytes]) -> None:
-    for path, data in zip(version_files.places(), content, strict=True):
-        path.write_bytes(data)
-
-
-def decided() -> list[str]:
-    """The versions that can be in effect, oldest decision first."""
-    return [choice.model for choice in state().choices]
-
-
-# --- which version is in effect -------------------------------------------------------
+# --- which version everybody gets -------------------------------------------------------
 
 
 def test_without_a_record_the_newest_listed_one_answers(host: Host) -> None:
     assert host.model() == A
     host.lists(A, B)
     assert host.model() == B and host.model(trial=True) == B
-    assert not any(path.exists() for path in version_files.places())
+    assert not line_versions.store().parent.exists()
+
+
+ANSWERS: list[tuple[dict[str, str], str, str, str, str]] = [
+    # What a look found, what people said, what T3 lists, the answer, what is on trial.
+    ({"a": "passed", "b": ""}, "", "ab", "a passed", "b"),
+    ({"a": "passed", "b": "passed", "c": ""}, "", "abc", "b passed", "c"),
+    ({"a": "passed", "b": "passed failed", "c": ""}, "", "abc", "a passed", "c"),
+    ({"a": "passed failed", "b": ""}, "", "ab", "b untried", ""),
+    # Another one that nobody tried is no better than the one that everybody has.
+    ({"b": "", "c": ""}, "", "bc", "b untried", "c"),
+    # Something has to answer, also if all of them failed.
+    ({"a": "failed", "b": "failed"}, "", "ab", "b failed", ""),
+    ({"a": "failed", "b": "failed"}, "back b", "ab", "a failed", ""),
+    # A person's choice, also of one that failed, for as long as T3 lists it.
+    ({"a": "passed", "b": ""}, "use b", "ab", "b chosen", ""),
+    ({"a": "passed", "b": "failed"}, "use b", "ab", "b chosen", ""),
+    ({"a": "passed", "b": "failed"}, "use b", "a", "a passed", ""),
+    ({"a": "passed", "b": "", "c": ""}, "use a", "abc", "a chosen", "cb"),
+    # A pin tries nothing newer, but only while its version answers.
+    ({"a": "passed", "b": "", "c": ""}, "pin a", "abc", "a chosen", ""),
+    ({"a": "passed", "b": "", "c": ""}, "pin b", "ac", "a passed", "c"),
+    # What a person left is given to nobody.
+    ({"a": "passed", "b": "passed"}, "back b", "ab", "a passed", ""),
+    ({"a": "passed", "b": ""}, "back a", "a", "None left", ""),
+    ({"a": "passed", "b": "passed"}, "use b, back b", "ab", "a passed", ""),
+    ({"a": "passed", "b": "", "c": ""}, "back b", "abc", "a passed", "c"),
+    # The choice before the last one does not come back with it.
+    ({"a": "", "b": "passed", "c": ""}, "use a, use c, back c", "abc", "b passed", ""),
+    ({"a": "", "b": "passed", "c": ""}, "use a, back c", "abc", "a chosen", ""),
+    ({"a": "passed", "b": "passed"}, "use a, release a", "ab", "b passed", ""),
+]
+
+
+@pytest.mark.parametrize(("found", "words", "listed", "answer", "trial"), ANSWERS)
+def test_the_answer(
+    host: Host, found: dict[str, str], words: str, listed: str, answer: str, trial: str
+) -> None:
+    host.lists(*(NAMES[name] for name in listed))
+    line, now = known(words, 1, **found), host.catalog().listed(*LINE)
+    model, _, why = answer.partition(" ")
+    assert line.answer(now) == (NAMES.get(model), why)
+    assert line.tried(now) == (
+        [NAMES[m] for m in trial] if "passed" not in trial else []
+    )
+
+
+def test_newer_means_one_thing(host: Host) -> None:
+    """T3 moves the name without a date along, so it is newer than each build with one."""
+    rolling, *builds = A, f"{A}-20261202", f"{A}-20261201"
+    assert catalog.newest_first([*builds, rolling, B]) == [B, rolling, *builds]
+    row = [B, rolling, *builds]
+    for i, one in enumerate(row):
+        assert [catalog.is_newer(one, other) for other in row] == [
+            i < j for j in range(len(row))
+        ]
+    # A date without a year orders nothing, but the name without a date is newer all the same.
+    odd = f"{A}-12-01"
+    assert not catalog.is_newer(odd, builds[0]) and not catalog.is_newer(builds[0], odd)
+    assert catalog.is_newer(rolling, odd) and not catalog.is_newer(odd, rolling)
+    # So it is tried when T3 lists it beside a build that has passed.
+    at = NOW.timestamp()
+    passed = Fact(at, "trial", (("r", "finished"),))
+    host.keep(
+        Line({builds[0]: Version(place=1, passed=passed), rolling: Version(place=2)})
+    )
+    host.lists(builds[0], rolling)
+    assert host.model() == builds[0] and host.model(trial=True) == rolling
+
+
+def test_a_version_on_trial_that_lacks_the_effort_leaves_the_line_working(
+    tried: Host, capsys: Capture
+) -> None:
+    deep = {"type": "select", "id": "effort", "options": [{"id": "deep"}]}
+    tried.lists(A, {"slug": B, "capabilities": {"optionDescriptors": [deep]}})
+    says = (
+        f"{B} is on trial and does not offer the effort xhigh, so {A} does this work."
+    )
+    for kind in ("writer", "docs", "review"):
+        advice = cli(capsys, "advise", "--kind", kind)
+        assert advice["target"]["model"] == A, kind
+        given = advice["candidates"][0]["warnings"]
+        assert given == ([] if kind == "review" else [says])
+    assert harness_cli.main(["roster", "advise", "--kind", "writer"]) == 0
+    assert says in capsys.readouterr().out
+    # Without an effort it can be tried.
+    assert tried.catalog().resolve(*LINE, trial=True)["target"]["model"] == B
 
 
 def test_a_newer_version_waits_and_the_small_work_gets_it(host: Host) -> None:
-    host.rule("start", A)
+    host.knows(a="passed")
     host.lists(A, B)
     # Before anybody noticed it, it is already held.
     assert host.model() == A and host.model(trial=True) == A
-    host.now += timedelta(hours=1)
-    host.rule("seen", B, A)
+    host.knows(a="passed", b="")
     assert host.model() == A and host.model(trial=True) == B
-    assert state().known[B] == host.now.timestamp()
-    host.rule("use", B, A)
-    assert host.model() == B and decided() == [A, B]
-    # A still newer one is the only one that is tried.
-    host.lists(A, B, C)
-    assert host.model(trial=True) == B
-    host.rule("seen", C, B)
-    assert host.model() == B and host.model(trial=True) == C
+    result = host.catalog().resolve(*LINE, trial=True)
+    assert result["matched_via"] == "trial"
+    assert result["version"] == {
+        "in_use": A,
+        "why": "passed",
+        "trial": B,
+        "pinned": False,
+    }
+    host.knows(a="passed", b="passed")
+    result = host.catalog().resolve(*LINE)
+    assert (result["target"]["model"], result["matched_via"]) == (B, "passed")
 
 
-def test_the_version_in_use_is_not_listed_any_more(tried: Host) -> None:
-    tried.rule("use", B, A)
-    tried.lists(A, C)
-    # Everybody gets the one before, also before a step says so. Not the untried one.
-    result = tried.catalog().resolve("north", "sky-astra", "xhigh")
-    assert result["target"]["model"] == A and result["matched_via"] == "stand_in"
-    assert f"{B} is no longer listed. {A} is used instead." in result["warnings"]
-    tried.rule("stand_in", A, B)
-    # That is no decision.
-    assert tried.model() == A and decided() == [A, B]
-    # It comes back by itself.
-    tried.lists(A, B, C)
-    assert tried.model() == B
-    # None that was decided on is left, so another one stands in. It stays until one is.
-    tried.lists(C)
-    assert tried.model() == C
-    tried.rule("stand_in", C, B)
-    tried.lists(C, "sky-1.4-astra")
-    assert tried.model() == C and decided() == [A, B]
-    tried.lists(A, C)
-    assert tried.model() == A
-
-
-def test_nothing_that_was_sent_back_is_served_by_itself(tried: Host) -> None:
-    tried.act("back", B)
+def test_nothing_that_a_person_left_is_served_by_any_name(tried: Host) -> None:
+    tried.say("back", B, "owner")
     assert tried.model() == A and tried.model(trial=True) == A
-    aliases = {"slug": B, "aliases": ["astra", "sky-1.2"], "isDefault": True}
-    tried.lists(aliases)
+    tried.lists({"slug": B, "aliases": ["astra", "sky-1.2"], "isDefault": True})
     names = ("sky-astra", "default", "astra")
     results = [tried.catalog().resolve("north", name) for name in names]
-    assert {r["code"] for r in results} == {"line_versions_sent_back"}
+    assert {r["code"] for r in results} == {"line_versions_all_left"}
     (hint,) = {r["hint"] for r in results}
-    # Not to the rule either, when it finds that nothing else is left.
-    assert state().current(tried.catalog().listed(*LINE)) is None
-    # One named by hand works, and so does the command that lets it be used again.
-    assert f"harness roster resolve north/{B}" in hint
-    assert tried.model(B) == B
-    assert f"harness roster allow north/{B} --by lead" in hint
-    assert tried.act("allow", B) == ["allow"]
-    assert tried.model() == B
-    # Who said it decides who can take it back, and the command says so.
+    assert B in hint and "harness roster use north/VERSION --by WHO" in hint
+    # Its exact name is no way past that, for nobody.
+    for name in (B, "sky-1.2"):
+        assert tried.model(name) == "version_id_not_line"
+    assert tried.gives() == (None, "left")
+    # Both ways out work while nothing is served.
+    assert tried.refused("use", B) == tried.refused("allow", B) == "owner"
+    assert tried.say("allow", B, "owner").line.left == {} and tried.model() == B
     tried.lists(A, B)
-    tried.act("back", B, "owner")
+    tried.say("back", B, "owner")
     tried.lists(B)
-    hint = tried.catalog().resolve("north", "sky-astra")["hint"]
-    assert f"harness roster allow north/{B} --by owner" in hint
+    tried.say("use", B, "owner")
+    assert tried.model() == B
 
 
-def test_a_refusal_from_before_the_first_look_counts_too(host: Host) -> None:
-    host.lists(A, B, C)
-    assert host.act("back", C) == ["back"]
-    assert host.model() == B and host.model(trial=True) == B
-    host.rule("start", A)
+def test_a_version_that_is_called_like_its_line(host: Host, capsys: Capture) -> None:
+    """T3 can list a name without a number in a line that has numbers too."""
+    host.lists(A, "sky-astra")
+    host.knows(a="passed")
+    # Asked for by that name, the line answers with what is used, and never by its name.
     assert host.model() == A
-    listed = host.catalog().listed(*LINE)
-    assert listed and state().newer(listed) == B
+    for word in ("use", "pin", "back", "allow"):
+        assert host.refused(word, "sky-astra", "owner") == "two_readings"
+    # One that is alone in its line is no question.
+    host.lists("sky-astra")
+    host.say("use", "sky-astra")
+    assert host.model() == "sky-astra"
+    left = Word(1, "sky-astra", "back", "owner", "", "no")
+    host.keep(replace(state(), words=(*state().words, left)))
+    assert host.model() == "line_versions_all_left"
+    # No kind of asking takes the name for permission to use that very version.
+    for kind in ("review", "docs"):
+        advice = cli(capsys, "advise", "--kind", kind, rc=1)
+        assert advice["candidates"][0]["reason"] == "line_versions_all_left"
+    with pytest.raises(HarnessError, match="line_versions_all_left"):
+        host.catalog().current("north", "sky-astra")
+
+
+def test_a_version_that_was_left_before_the_first_look(host: Host) -> None:
+    host.lists(A, B, C)
+    host.say("back", C)
+    # That look has seen all of them, so the newest one that nobody left answers.
+    assert host.model() == B and host.model(trial=True) == B
+
+
+# --- what people say --------------------------------------------------------------------
 
 
 def test_what_a_person_chose_stays(tried: Host) -> None:
-    assert tried.act("use", B, "owner") == ["use"]
-    assert tried.model() == B
-    # Nothing that the rule does takes it away.
-    tried.lists(A, B, C)
-    tried.rule("seen", C, B)
-    tried.rule("ready", C, B)
-    tried.rule("use", C, B)
-    assert tried.model() == B and tried.model(trial=True) == C
-    # While T3 does not list it another one stands in. Then it applies again.
+    tried.say("use", B, "owner")
+    # Nothing that a look finds takes it away.
+    for found in ("", "failed", "passed failed"):
+        tried.keep(replace(known(a="passed", b=found, c="passed"), words=state().words))
+        tried.lists(A, B, C)
+        assert tried.model() == B
+    # While T3 does not list it another one answers. Then it does again.
     tried.lists(A)
     assert tried.model() == A
-    tried.rule("stand_in", A, B)
     tried.lists(A, B, C)
     assert tried.model() == B
-    # The same decision again is nothing new. By somebody else it is.
-    assert tried.act("use", B, "owner") == []
-    assert tried.refused("use", B, "lead") == "owner"
-    assert tried.act("release", "sky-astra", "owner") == ["release"]
-    assert tried.model() == B and state().held is None
+    # Given back, the newest one that passed answers at once.
+    assert tried.say("release", "sky-astra", "owner").model == B
+    assert tried.model() == C
 
 
-def test_it_is_recorded_when_a_person_takes_over_what_the_rule_chose(
-    tried: Host,
-) -> None:
-    tried.rule("use", B, A)
-    assert tried.act("use", B) == ["use"]
-    assert state().held and tried.act("use", B) == []
-    assert tried.act("use", B, "owner") == ["use"]
+def test_the_same_decision_once_more_is_nothing_new(tried: Host) -> None:
+    assert not tried.say("use", B).already
+    said = tried.say("use", B)
+    assert said.already and len(said.line.words) == len(state().words) == 1
+    # By somebody else it is, and so is a pin of it.
+    assert not tried.say("use", B, "owner").already
+    assert not tried.say("pin", B, "owner").already
+    # If it has failed meanwhile it is a new decision too. It takes nothing back.
+    tried.now += timedelta(seconds=2)
+    failed = known(at=tried.now.timestamp() - 1, a="passed", b="failed")
+    tried.keep(replace(failed, words=state().words))
+    assert not tried.say("pin", B, "owner").already
+    assert state().versions[B].failed and tried.model() == B
+    assert tried.say("pin", B, "owner").already
 
 
 def test_what_the_owner_decided_only_the_owner_takes_back(tried: Host) -> None:
     tried.lists(A, B, C)
-    tried.act("use", B, "owner")
-    for step, name in (
-        ("use", C),
-        ("pin", B),
-        ("back", B),
-        ("release", "sky-astra"),
-    ):
-        assert tried.refused(step, name) == "owner"
+    tried.say("use", B, "owner")
+    for word, name in (("use", C), ("pin", B), ("back", B), ("release", "sky-astra")):
+        assert tried.refused(word, name) == "owner"
     # Another version is another matter.
-    assert tried.act("back", C) == ["back"]
-    tried.act("allow", C)
-    tried.act("back", B, "owner")
-    assert tried.refused("allow", B) == "owner"
-    assert tried.refused("use", B) == "owner"
-    # One word of the owner's does both.
-    assert tried.act("use", B, "owner") == ["allow", "use"]
-    assert tried.model() == B
+    tried.say("back", C)
+    tried.say("allow", C)
+    tried.say("back", B, "owner")
+    assert tried.refused("allow", B) == tried.refused("use", B) == "owner"
+    # One word of the owner's is enough. That it was left stays on record.
+    tried.say("use", B, "owner")
+    assert tried.model() == B and [*state().left] == [B]
+    tried.say("allow", B, "owner")
+    assert tried.model() == B and state().left == {}
 
 
-def test_going_back_names_the_model(tried: Host) -> None:
-    tried.lists(B)
-    tried.rule("stand_in", B, A)
-    # It passed its trial. From here on it is decided on, and not only standing in.
-    tried.rule("use", B, B)
-    tried.lists(A, B)
-    assert tried.model() == B
-    tried.act("back", B, "owner")
-    assert tried.model() == A and tried.model(trial=True) == A
-    # The choice of a person before it counts again.
+def test_the_owner_can_leave_what_the_lead_had_left(tried: Host) -> None:
+    """From then on it is the owner's word, and nobody else takes it back."""
+    tried.say("back", B)
+    assert tried.refused("back", B) == "never_here"
+    tried.say("back", B, "owner")
+    assert tried.refused("allow", B) == tried.refused("back", B) == "owner"
+    assert tried.refused("back", B, "owner") == "never_here"
+
+
+def test_who_said_it_and_from_where_stands_beside_it(
+    tried: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--by` is the word of whoever runs the command. The thread is a record, no proof."""
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:of-the-lead")
+    tried.say("use", B, "owner")
+    now, why = NOW.timestamp(), "it was asked for"
+    assert state().words == (Word(now, B, "use", "owner", "thread:of-the-lead", why),)
+
+
+def test_leaving_one(tried: Host) -> None:
     tried.lists(A, B, C)
-    tried.act("use", A)
-    tried.act("use", C)
-    assert tried.act("back", C) == ["back"]
-    assert tried.model() == A and (held := state().held) and held.model == A
-    assert tried.refused("back", C) == "never_here"
+    tried.say("use", C)
     assert tried.refused("back", "sky-9-astra") == "never_here"
+    # Leaving one that is only on trial changes nothing else.
+    tried.say("back", B, "owner")
+    assert tried.gives() == (C, "chosen")
+    tried.say("back", C)
+    assert tried.gives() == (A, "passed")
     assert tried.refused("back", A) == "nothing_left"
 
 
 def test_a_pin(tried: Host) -> None:
-    tried.act("pin", A, "owner")
+    tried.say("pin", A, "owner")
     assert tried.model() == A and tried.model(trial=True) == A
     result = tried.catalog().resolve("north", "sky-astra")
-    assert result["matched_via"] == "pinned" and result["version"]["pinned"]
-    # Ending it never jumps, and the day of the newer one begins only then.
-    tried.now += timedelta(days=3)
-    tried.act("release", "sky-astra", "owner")
-    assert tried.model() == A and B not in state().known
+    assert result["matched_via"] == "chosen" and result["version"]["pinned"]
+    tried.say("release", "sky-astra", "owner")
+    assert tried.model() == A and tried.model(trial=True) == B
     assert tried.refused("release", "sky-astra") == "not_held"
 
 
-def test_a_version_that_does_not_work_is_said_until_it_is_settled(tried: Host) -> None:
-    tried.act("use", B, "owner")
-    due = line_versions.row(LINE, "trouble", B, None, "rule", "does_not_start")
-    tried.look(due)
-    says = f"{B} does not start here. It stays in use, because the owner chose it."
-    assert says in tried.catalog().resolve("north", "sky-astra")["warnings"]
-    # Allowed again it is counted anew, whether it was sent back or not.
+def test_allow_begins_anew(tried: Host) -> None:
+    assert tried.refused("allow", B) == tried.refused("allow", C) == "not_sent_back"
+    tried.knows(a="failed", b="failed", c="")
     tried.now += timedelta(hours=1)
-    assert tried.act("allow", B) == ["allow"]
-    assert state().trouble is None and tried.model() == B
-    assert state().allowed[B] == tried.now.timestamp()
-    assert tried.refused("allow", B) == "not_sent_back"
+    tried.lists(A, B, C)
+    tried.say("allow", A)
+    now = tried.now.timestamp()
+    # Also its place among those that nobody tried.
+    assert state().versions[A] == Version(place=4, begun=now, forgiven=now)
+    assert tried.gives() == (C, "untried")
 
 
 def test_another_spelling_is_the_same_version(tried: Host) -> None:
-    tried.act("back", B.upper())
-    # T3 writes the name in another way. It was sent back all the same.
+    tried.say("back", B.upper())
+    # T3 writes the name in another way. It was left all the same.
     tried.lists(A.upper(), B.upper())
     assert tried.model(trial=True) == A.upper()
     # A launch gets it as T3 writes it.
     assert tried.model() == A.upper()
-    assert tried.act("allow", B.title()) == ["allow"]
+    tried.say("allow", B.title())
     assert tried.model(trial=True) == B.upper()
 
 
@@ -389,16 +479,16 @@ def test_a_legacy_mark_does_not_take_a_version_away(
     host: Host, capsys: Capture
 ) -> None:
     """Codex marks the old version as soon as the new one appears."""
-    host.rule("start", A)
+    host.knows(a="passed")
     host.lists({"slug": A, "isLegacy": True})
     assert host.model() == A
     inventory = cli(capsys)["providers"]
     line = next(p for p in inventory if p["providerInstanceId"] == "north")["lines"][0]
     assert line["target"]["model"] == A
     host.lists({"slug": A, "isLegacy": True}, B)
-    host.rule("seen", B, A)
+    host.knows(a="passed", b="")
     assert host.model() == A and host.model(trial=True) == B
-    # A line that was never in use keeps its old answer.
+    # A line that has no record keeps its old answer.
     host.lists({"slug": "old-1-star", "isLegacy": True}, A)
     assert host.model("old-star") == "line_legacy"
 
@@ -434,18 +524,18 @@ def test_which_kinds_take_part_is_a_setting(tried: Host, capsys: Capture) -> Non
         assert result["code"] == "roster_config_invalid"
 
 
-# --- what a person can do when T3's list cannot be read or is another one ----------------
-
-
 def test_a_person_decides_while_the_list_cannot_be_read(tried: Host) -> None:
     tried.lists(A, B, C, status="error")
-    assert tried.act("back", B, "owner") == ["back"]
-    assert tried.act("allow", B, "owner") == ["allow"]
-    assert tried.act("pin", A, "owner") == ["pin"]
-    assert tried.act("release", "sky-astra", "owner") == ["release"]
-    # What needs the list says so, and is never offered.
-    for step, name in (("use", B), ("pin", B), ("back", A)):
-        assert tried.refused(step, name, "owner") == "no_list"
+    tried.say("back", B, "owner")
+    tried.say("allow", B, "owner")
+    # The last list that could be read held both of them.
+    tried.say("pin", B, "owner")
+    tried.say("release", "sky-astra", "owner")
+    # What only a list could tell says so.
+    for word in ("use", "pin"):
+        assert tried.refused(word, C, "owner") == "no_list"
+    tried.say("back", A)
+    assert state().answer(None) == (B, "untried")
     assert tried.refused("use", "sun-1-sol") == "unknown_line"
 
 
@@ -465,35 +555,11 @@ def test_what_cannot_be_used(tried: Host, target: str, code: str) -> None:
 def test_a_decision_has_a_reason_and_somebody_who_made_it(
     tried: Host, reason: str
 ) -> None:
-    before = saved()
-    with pytest.raises(HarnessError, match="line_versions_reason"):
-        line_versions.act(
-            tried.catalog(), "use", f"north/{B}", by="lead", reason=reason
-        )
-    with pytest.raises(HarnessError, match="line_versions_by"):
-        line_versions.act(
-            tried.catalog(), "use", f"north/{B}", by="somebody", reason="x"
-        )
-    assert saved() == before
-
-
-def test_a_decision_reads_the_list_again_under_the_lock(host: Host) -> None:
-    """A session that started before the version was listed must not undo it."""
-    host.rule("start", A)
-    older = host.catalog()
-    assert older.listed(*LINE) is not None
-    host.lists(A, B)
-    host.act("use", B, "owner")
-    seen: list[bool] = []
-
-    def decide(_: object, snapshot: catalog.Catalog) -> list[Row]:
-        listed = snapshot.listed(*LINE)
-        seen.append(listed is not None and B in listed)
-        gone = line_versions.row(LINE, "stand_in", A, B, "rule", "no_longer_listed")
-        return [] if seen[-1] else [gone]
-
-    assert line_versions.follow(older, decide).steps == []
-    assert seen == [False, True] and host.model() == B
+    before = line_versions.load()
+    for by, why, code in (("lead", reason, "reason"), ("somebody", "x", "by")):
+        with pytest.raises(HarnessError, match=f"line_versions_{code}"):
+            version_trials.say(tried.catalog(), "use", f"north/{B}", by=by, reason=why)
+    assert line_versions.load() == before
 
 
 def test_a_list_that_t3_renews_meanwhile_is_not_from_the_future(host: Host) -> None:
@@ -504,591 +570,307 @@ def test_a_list_that_t3_renews_meanwhile_is_not_from_the_future(host: Host) -> N
     assert snapshot.resolve(*LINE)["ok"]
 
 
-# --- one history in two files --------------------------------------------------------------
+def test_no_list_and_an_empty_one_are_two_things(tried: Host) -> None:
+    tried.lists("moon-1-luna")
+    listed = tried.catalog().listed(*LINE)
+    assert listed is not None and listed.models == ()
+    assert state().answer(listed) == (None, "left")
+    assert tried.model() == "line_not_found"
+    tried.lists(A, B, status="error")
+    assert tried.catalog().listed(*LINE) is None
+    assert state().answer(None) == (A, "passed")
 
 
-def _changed(old: str, new: str) -> Callable[[bytes, bytes], bytes]:
-    """The last line that names the old text says something else."""
-
-    def change(_: bytes, whole: bytes) -> bytes:
-        before, after = whole.rsplit(old.encode(), 1)
-        return before + new.encode() + after
-
-    return change
+# --- how it is kept ---------------------------------------------------------------------
 
 
-def _without_before(_: bytes, whole: bytes) -> bytes:
-    """A step that lacks a field, with a checksum that is right."""
-    path = version_files.places()[0].with_name("made")
-    path.write_bytes(whole)
-    rows = [json.loads(line) for line in whole.splitlines()]
-    del rows[-1]["before"]
-    made: list[Row] = []
-    for step in rows:
-        made.append(version_files.sealed(made, step))
-    version_files.write(path, made)
-    return path.read_bytes()
+def test_what_was_written_is_read_again_exactly(tried: Host) -> None:
+    line = known("use b, back b, allow b, pin a", 1.5, a="passed", b="passed failed")
+    odd = replace(line.versions[B], offered="old", forgiven=7.25, noted=9)
+    line = replace(line, versions={**line.versions, B: odd})
+    tried.keep(line, ("south", "sun-sol"))
+    assert state(("south", "sun-sol")) == line
+    assert state() == known(a="passed", b="", at=NOW.timestamp())
+    for path in line_versions.store().parent.iterdir():
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert line_versions.store().parent.stat().st_mode & 0o777 == 0o700
 
 
-# What can be wrong with one of the files. What it was before the last step, and what it is.
-HARM: dict[str, Callable[[bytes, bytes], bytes | None]] = {
-    "missing": lambda _, __: None,
-    "older": lambda before, _: before,
-    "empty": lambda _, __: b"",
-    "no_json": lambda _, __: b"{",
-    "no_object": lambda _, __: b"false\n",
-    "cut": lambda _, whole: whole[:-9],
-    "one_more": lambda _, whole: whole + b"and more\n",
-    "a_line_is_gone": lambda _, whole: b"".join(whole.splitlines(keepends=True)[1:]),
-    "another_name": _changed(B, C),
-    "another_author": _changed("owner", "lead"),
-    "a_field_is_missing": _without_before,
-}
+def test_the_last_word_counts_whatever_the_clock_says(tried: Host) -> None:
+    for days, model in ((-400, B), (800, A), (-600, B)):
+        tried.now += timedelta(days=days)
+        tried.lists(A, B)
+        tried.say("use", model, "owner")
+        assert tried.model() == model
 
 
-@pytest.mark.parametrize("which", [0, 1])
-@pytest.mark.parametrize("how", HARM)
-def test_a_file_proves_itself_and_one_is_enough(
-    tried: Host, which: int, how: str
+def test_whoever_comes_second_decides_from_what_the_first_one_wrote(
+    tried: Host,
 ) -> None:
-    before = saved()
-    tried.act("back", B, "owner")
-    whole = steps()
-    path = version_files.places()[which]
-    broken = HARM[how](before[which], saved()[which])
-    path.unlink() if broken is None else path.write_bytes(broken)
-
-    def right() -> bool:
-        """Whatever the other one says, nobody hears of it."""
-        assert tried.model() == A and tried.model(trial=True) == A
-        return state().sent_back == {B: "owner"} and not state().paused
-
-    assert steps() == whole and right()
-    (note,) = line_versions.load().notes()
-    problem = {"missing": "is missing", "older": "lacks the last 1 change"}.get(how)
-    assert str(path) in note and (problem or "is damaged") in note
-    lost = "A later one that stood only here is gone." in note
-    assert lost is (how != "older")
-    # Any look completes it, also one that finds nothing else to do. Then all is well.
-    taken = tried.look()
-    assert taken.steps == [] and taken.record.notes() == []
-    assert saved()[0] == saved()[1] and steps() == whole and right()
-    kept = [f.read_bytes() for f in path.parent.glob("*.kept-*")]
-    assert kept == ([broken] if how not in ("missing", "older") else [])
-    # What was wrong is said once, with what may be lost.
-    assert len(taken.mended) == int(how != "older")
-    assert all("has been written anew" in text for text in taken.mended)
-    assert tried.look().mended == []
-
-
-def test_without_either_file_it_is_as_before_the_first_look(tried: Host) -> None:
-    for path in version_files.places():
-        path.unlink()
-    record = line_versions.load()
-    assert (record.lines, record.health, record.notes()) == ({}, "", [])
+    with closing(sqlite3.connect(line_versions.store(), isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(HarnessError, match="line_versions_busy"):
+            line_versions.write(lambda _: pytest.fail("read too early"), wait=0)
+        # A reader sees the state before it, and never the newest version instead.
+        assert tried.model() == A and line_versions.load().broken == ""
+        other.execute("ROLLBACK")
+    tried.say("use", B)
     assert tried.model() == B
 
 
-def _no_room(monkeypatch: pytest.MonkeyPatch, *full: Path) -> None:
-    write = files.atomic_write
-
-    def limited(path: Path, *args: Any, **more: Any) -> None:
-        if path in full:
-            raise HarnessError("file_io_error")
-        write(path, *args, **more)
-
-    monkeypatch.setattr(files, "atomic_write", limited)
-
-
-@pytest.mark.parametrize("which", [0, 1])
-def test_a_folder_that_is_full_does_not_stop_the_other_one(
-    tried: Host, which: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    full = version_files.places()[which]
-    with monkeypatch.context() as patch:
-        _no_room(patch, full)
-        taken = line_versions.act(
-            tried.catalog(), "back", f"north/{B}", by="owner", reason="worse"
-        )
-        # It counts, and nobody is told that it is done.
-        assert [s["step"] for s in taken.steps] == ["back"]
-        (note,) = taken.record.notes()
-        assert str(full) in note and "lacks the last 1 change" in note
-        assert tried.model(trial=True) == A
-        assert tried.look().record.notes() == [note]
-    taken = tried.look()
-    assert taken.steps == taken.record.notes() == taken.mended == []
-    assert saved()[0] == saved()[1]
-
-
-def test_when_neither_can_be_written_nothing_counts(
-    tried: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    before = saved()
-    with monkeypatch.context() as patch:
-        _no_room(patch, *version_files.places())
-        with pytest.raises(HarnessError, match="file_io_error"):
-            tried.act("back", B)
-    assert saved() == before and tried.model(trial=True) == B
-
-
-def test_a_write_that_fails_after_it_took_place_counts(
-    tried: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The new file is there, and nobody knows whether it is safe on the disk."""
-    write = files.atomic_write
-
-    def late(path: Path, *args: Any, **more: Any) -> None:
-        write(path, *args, **more)
-        raise HarnessError("file_io_error")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(files, "atomic_write", late)
-        assert tried.act("back", B, "owner") == ["back"]
-    assert tried.model(trial=True) == A
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
-@pytest.mark.parametrize("closed", [(0,), (1,), (0, 1)])
-def test_a_folder_that_may_not_be_written(tried: Host, closed: tuple[int, ...]) -> None:
-    """Whoever may write one of them only would leave them different each time."""
-    folders = [version_files.places()[i].parent for i in closed]
-    for folder in folders:
-        folder.chmod(0o500)
+def _child(do: Callable[[], object]) -> int:
+    """A process of its own that does this and ends."""
+    if pid := os.fork():
+        return pid
     try:
-        assert tried.refused_to_write("back", B) == "readonly"
-        assert tried.model() == A and tried.model(trial=True) == B
-    finally:
-        for folder in folders:
-            folder.chmod(0o700)
+        do()
+    except BaseException as exc:
+        os.write(2, repr(exc).encode())
+        os._exit(1)
+    os._exit(0)
 
 
-def test_a_crash_between_the_two_files(
-    tried: Host, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("new", [True, False])
+def test_two_processes_lose_nothing_of_each_other(host: Host, new: bool) -> None:
+    """Also when all of them make the first record at the same moment. Each decides from what
+    the last one wrote: here each raises one number that they share."""
+    if not new:
+        host.knows(a="passed")
+    start = time.time() + 0.2
+
+    def count(record: Record, line: str, n: int) -> Record:
+        lines = _with_word(record, line, n).lines
+        shared = record.line(("north", "all")).versions.get("m", Version())
+        after = Line({"m": replace(shared, place=shared.place + 1)})
+        return replace(record, lines={**lines, ("north", "all"): after})
+
+    def many(line: str) -> None:
+        time.sleep(max(0, start - time.time()))
+        for n in range(10):
+            line_versions.write(lambda record: count(record, line, n), wait=20)
+
+    children = [_child(lambda name=name: many(name)) for name in ("one", "two", "six")]
+    assert [os.waitpid(pid, 0)[1] for pid in children] == [0, 0, 0]
+    for line in ("one", "two", "six"):
+        words = state(("north", line)).words
+        assert [word.why for word in words] == [f"{line} {n}" for n in range(10)]
+    assert state(("north", "all")).versions["m"].place == 30
+    assert new or host.model() == A
+
+
+def _with_word(record: Record, line: str, n: int) -> Record:
+    key = ("north", line)
+    word = Word(n, "m", "use", "lead", "", f"{line} {n}")
+    known = record.line(key)
+    line_now = replace(known, words=(*known.words, word))
+    return replace(record, lines={**record.lines, key: line_now})
+
+
+@pytest.mark.parametrize("new", [True, False])
+def test_whoever_is_killed_leaves_all_of_it_or_nothing(
+    host: Host, monkeypatch: pytest.MonkeyPatch, new: bool
 ) -> None:
-    first, second = version_files.places()
-    write = files.atomic_write
+    """At every single line that writes something, with the first record and a later one."""
 
-    def stop(path: Path, *args: Any, **more: Any) -> None:
-        if path == second:
-            raise KeyboardInterrupt
-        write(path, *args, **more)
+    def nothing(_: int) -> None:
+        """This is about a process that ends, not about a machine that loses its power."""
 
-    def crash() -> None:
-        with monkeypatch.context() as patch:
-            patch.setattr(files, "atomic_write", stop)
-            with pytest.raises(KeyboardInterrupt):
-                tried.act("back", B, "owner")
-        assert tried.model(trial=True) == A
-        assert "lacks the last 1 change." in line_versions.load().notes()[0]
+    monkeypatch.setattr(os, "fsync", nothing)
+    writes = {"write", "_begin", "_put", "atomic_write", "write_all"}
+    writes |= {"ensure_private_dir", "_create_parent"}
+    if not new:
+        host.knows(a="passed")
+    folder = line_versions.store().parent
+    before, kept = line_versions.load(), folder.with_name("kept")
+    if folder.exists():
+        shutil.copytree(folder, kept)
+    ours = {line_versions.__file__, files.__file__}
+    seen: set[bool] = set()
+    last = ended = 0
 
-    crash()
-    # While somebody is writing them one after the other there is nothing to say.
-    with files.exclusive_lock(version_files.lock(), timeout_s=0):
-        assert line_versions.load().notes() == []
-    tried.act("allow", B, "owner")
-    assert saved()[0] == saved()[1] and tried.model(trial=True) == B
-    # The one limit: the only file with the step is lost before anybody looks. The command
-    # had not said that it was done, and the message says what may be gone.
-    crash()
-    first.unlink()
-    assert tried.model(trial=True) == B
-    (note,) = line_versions.load().notes()
-    assert str(first) in note and "A later one that stood only here is gone." in note
+    def ends_at(last: int) -> None:
+        left = last
+
+        def step(frame: Any, event: str, _: object) -> Any:
+            nonlocal left
+            if frame.f_code.co_filename not in ours:
+                return None
+            left -= event == "line" and frame.f_code.co_name in writes
+            if not left:
+                os.kill(os.getpid(), signal.SIGKILL)
+            return step
+
+        sys.settrace(step)
+        line_versions.write(lambda record: _with_word(record, "one", 1))
+
+    for last in range(1, 5000):
+        pid = _child(lambda last=last: ends_at(last))
+        ended = os.waitpid(pid, 0)[1]
+        after = line_versions.load()
+        assert not after.broken, last
+        done = "one" in {line for _, line in after.lines}
+        assert done or after == before, last
+        seen.add(done)
+        # The next one can write at once.
+        line_versions.write(lambda record: _with_word(record, "two", 2))
+        shutil.rmtree(folder)
+        if kept.exists():
+            shutil.copytree(kept, folder)
+        if not ended:
+            break
+    assert seen == {True, False} and last > 20 and ended == 0
+
+
+# --- the record cannot be read ----------------------------------------------------------
+
+
+def _damaged(how: str) -> None:
+    store = line_versions.store()
+    if how == "empty":
+        store.write_bytes(b"")
+    elif how == "no database":
+        store.write_bytes(b"{" * 5000)
+    elif how == "short":
+        store.write_bytes(store.read_bytes()[:9000])
+    elif how == "a word less":
+        # One byte in the head of its page, and SQLite gives one row less without a word.
+        with closing(sqlite3.connect(store)) as db:
+            root = "SELECT rootpage FROM sqlite_schema WHERE name='words'"
+            page = db.execute(root).fetchone()[0]
+        whole = bytearray(store.read_bytes())
+        whole[(page - 1) * 4096 + 4] -= 1
+        store.write_bytes(whole)
+        with closing(sqlite3.connect(store)) as db:
+            assert db.execute("SELECT * FROM words").fetchall() == []
+    else:
+        with closing(sqlite3.connect(store, isolation_level=None)) as db:
+            db.execute("PRAGMA ignore_check_constraints=ON")
+            db.execute(how)
+            db.execute("PRAGMA journal_mode=DELETE")
+
+
+HARM = (
+    "empty",
+    "no database",
+    "short",
+    "a word less",
+    "DROP TABLE words",
+    "DELETE FROM began",
+    "UPDATE began SET at=-1",
+    "ALTER TABLE versions DROP COLUMN noted",
+    "ALTER TABLE words DROP COLUMN thread",
+    "UPDATE versions SET offered='perhaps'",
+    "UPDATE versions SET place=-1",
+    "UPDATE versions SET begun=1e300",
+    "UPDATE versions SET passed_why='luck'",
+    "UPDATE versions SET passed_at=NULL",
+    "UPDATE versions SET passed_runs='{'",
+    "UPDATE versions SET passed_runs='[1]' WHERE passed_at",
+    """UPDATE versions SET passed_runs='["ab"]' WHERE passed_at""",
+    """UPDATE versions SET passed_runs='[["a",1]]' WHERE passed_at""",
+    "UPDATE words SET word='maybe'",
+    "UPDATE words SET by='somebody'",
+    "UPDATE words SET model=''",
+)
+
+
+@pytest.mark.parametrize("how", HARM)
+def test_while_it_cannot_be_read_it_is_as_before_there_was_one_and_that_is_said(
+    tried: Host, tmp_path: Path, capsys: Capture, how: str
+) -> None:
+    tried.say("back", B, "owner")
+    with closing(sqlite3.connect(line_versions.store())) as db:
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for name in ("-wal", "-shm"):
+        Path(f"{line_versions.store()}{name}").unlink(missing_ok=True)
+    _damaged(how)
+    # What the owner left is served, and whoever asks is told so.
+    result = tried.catalog().resolve("north", "sky-astra", trial=True)
+    assert result["target"]["model"] == B
+    (warning,) = result["warnings"]
+    assert "is damaged" in warning and "also one that the owner left" in warning
+    assert tried.catalog().current("north", B) == B
+    assert _brief(tmp_path) == [warning]
+    assert cli(capsys, "versions")["notes"] == cli(capsys)["warnings"] == [warning]
+    assert harness_cli.main(["roster"]) == 0
+    assert f"Warning: {warning}" in capsys.readouterr().out
+    # Nothing is written, and no new record is begun over the damaged one.
+    with pytest.raises(HarnessError, match="line_versions_unreadable"):
+        tried.say("back", B, "owner")
+    # What it says to do works.
+    folder = line_versions.store().parent
+    assert f"To begin anew, move this folder away: {folder}." in warning
+    folder.rename(folder.with_name("away"))
+    assert line_versions.load() == Record() and tried.model() == B
+    tried.say("back", B, "owner")
+    assert tried.model() == A
+
+
+def _brief(tmp_path: Path) -> list[str]:
+    from harness_core import radar
+
+    text, _ = radar.build_brief(paths.resolve(), tmp_path, shm_root=tmp_path / "no")
+    return [line for line in text.splitlines() if "odel version" in line]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
-@pytest.mark.parametrize("which", [0, 1])
-def test_while_one_file_cannot_be_opened(tried: Host, which: int) -> None:
-    """It may hold a decision that the other one lacks. So nothing new happens."""
-    path = version_files.places()[which]
-    before = saved()
-    tried.act("back", B, "owner")
-    # The other one is put back to the day before, and shows nothing of it.
-    other = version_files.places()[1 - which]
-    other.write_bytes(before[1 - which])
-    path.chmod(0o000)
-    os.close(os.open(other, os.O_RDONLY))
+def test_one_that_only_cannot_be_opened_is_no_damaged_one(tried: Host) -> None:
+    folder = line_versions.store().parent
+    before = line_versions.load()
+    folder.chmod(0)
     try:
-        assert tried.model() == A and tried.model(trial=True) == A
-        assert tried.refused("pin", A, "owner") == "closed"
-        due = line_versions.row(LINE, "use", B, A, "rule", "due")
-        assert tried.look(due).steps == []
-        with pytest.raises(HarnessError, match="line_versions_closed"):
-            line_versions.rebuild(tried.catalog(), by="owner", reason="x")
         (note,) = line_versions.load().notes()
-        assert f"{path} cannot be opened." in note and "nothing is recorded" in note
-        assert note in tried.catalog().resolve("north", "sky-astra")["warnings"]
-        other.chmod(0o000)
-        assert tried.model() == "line_versions_unreadable"
-        assert line_versions.REBUILD not in line_versions.load().notes()[0]
+        # Nobody is told to put aside what may well be whole.
+        assert "rights of its folder" in note and "move this folder" not in note
+        with pytest.raises(HarnessError, match="line_versions_unreadable"):
+            tried.say("back", B)
     finally:
-        for file in (path, other):
-            file.chmod(0o600)
-    # As soon as it opens the two are compared, before anything else.
-    assert tried.look().record.notes() == [] and state().sent_back == {B: "owner"}
+        folder.chmod(0o700)
+    assert line_versions.load() == before
 
 
-def test_a_file_that_is_closed_for_a_moment(
-    tried: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    read, refused = files.read_bytes, [1, 1]
-
-    def sometimes(path: Path, **more: Any) -> Any:
-        if path in version_files.places() and refused:
-            refused.pop()
-            raise HarnessError("state_permission_denied")
-        return read(path, **more)
-
-    monkeypatch.setattr(files, "read_bytes", sometimes)
-    assert line_versions.load().health == "" and not refused
+def test_a_record_of_the_shape_before_is_neither_read_nor_touched(host: Host) -> None:
+    """It was never switched on on any machine, so nothing is taken over from it."""
+    older = line_versions.store().parent / "steps.sqlite3"
+    older.parent.mkdir(parents=True)
+    older.write_bytes(b"whatever it holds")
+    host.lists(A, B)
+    assert host.model() == B and line_versions.load() == Record()
+    host.say("back", B)
+    assert host.model() == A and older.read_bytes() == b"whatever it holds"
 
 
-def test_two_at_the_same_moment(tried: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    """What the first look found was old by the time of the lock."""
-    tried.lists(A, B, C)
-    writing = line_versions.writing
-    raced: list[int] = []
-
-    def late(**more: Any) -> Any:
-        if not raced:
-            raced.append(1)
-            tried.rule("seen", C, A)
-        return writing(**more)
-
-    def decide(record: line_versions.Record, _: object) -> list[Row]:
-        known = C in record.lines[LINE].known
-        due = line_versions.row(LINE, "seen", C, A, "rule", "newer_listed")
-        return [] if known else [due]
-
-    monkeypatch.setattr(line_versions, "writing", late)
-    assert line_versions.follow(tried.catalog(), decide).steps == [] and raced
-    assert [s["step"] for s in steps()] == ["began", "start", "seen", "seen"]
-    assert [s["n"] for s in steps()] == [1, 2, 3, 4]
-
-
-def test_the_files_are_private_and_the_number_of_lines_costs_no_reads(
+def test_many_lines_are_read_at_once(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    host.lists(*[f"sky{i}-1-astra" for i in range(1000)])
-    due = [
-        line_versions.row(
-            ("north", f"sky{i}-astra"), "start", f"sky{i}-1-astra", None, "rule", "x"
-        )
-        for i in range(1000)
-    ]
-    host.look(*due)
-    for path in version_files.places():
-        assert path.stat().st_mode & 0o777 == 0o600
-    read = files.read_bytes
-    paths_read: list[Path] = []
+    names = [f"sky{i}-1-astra" for i in range(1000)]
+    host.lists(*names)
+    lines = {
+        ("north", f"sky{i}-astra"): Line({name: Version(place=1)})
+        for i, name in enumerate(names)
+    }
+    line_versions.write(lambda _: Record(lines))
+    opened = files.open_sqlite
+    asked: list[str] = []
 
-    def counted(path: Path, **more: Any) -> Any:
-        paths_read.append(path)
-        return read(path, **more)
+    def traced(*args: Any, **more: Any) -> sqlite3.Connection:
+        db = opened(*args, **more)
+        db.set_trace_callback(asked.append)
+        return db
 
-    monkeypatch.setattr(files, "read_bytes", counted)
+    monkeypatch.setattr(files, "open_sqlite", traced)
     snapshot = host.catalog()
     for i in range(0, 1000, 50):
-        assert snapshot.resolve("north", f"sky{i}-astra")["matched_via"] == "in_use"
-    assert sum(path in version_files.places() for path in paths_read) == 2
-
-
-# --- the two files go apart, or none is whole --------------------------------------------
-
-
-D = "sun-1-sol"
-OTHER = ("north", "sun-sol")
-type Decision = tuple[str, str, str]  # the step, the version or the line, and who
-
-
-def _do(host: Host, *made: Decision) -> None:
-    for step, name, by in made:
-        host.now += timedelta(minutes=1)
-        if by != "rule":
-            assert host.act(step, name, by)[-1:] == [step]
-        elif step == "back":
-            host.rule(step, A, name)
-        else:
-            host.rule(step, name, A)
-
-
-def _apart(host: Host, one: Sequence[Decision], two: Sequence[Decision]) -> None:
-    """What each file has after the same beginning, and the other one does not know."""
-    common = saved()
-    _do(host, *one)
-    left = saved()[0]
-    restore(common)
-    _do(host, *two)
-    restore([left, saved()[1]])
-
-
-@pytest.fixture
-def two(tried: Host) -> Host:
-    """Another line beside it, so everybody sees that it goes on."""
-    tried.lists(A, B, C, D)
-    tried.rule("start", D, key=OTHER)
-    return tried
-
-
-@pytest.mark.parametrize(
-    ("one", "other"),
-    [
-        # The same version and another author. Whose word it is decides who can end it.
-        (("use", B, "owner"), ("use", B, "lead")),
-        (("back", B, "owner"), ("back", B, "lead")),
-        # The rule leaves what the owner chose in the other file.
-        (("use", B, "owner"), ("back", B, "rule")),
-        (("back", B, "owner"), ("use", B, "rule")),
-        (("pin", A, "owner"), ("use", C, "lead")),
-        # Even what both of them noticed. One of them is not what happened here.
-        (("seen", C, "rule"), ("seen", C, "rule")),
-    ],
-)
-def test_two_files_that_go_apart_are_never_joined(
-    two: Host, capsys: Capture, one: Decision, other: Decision
-) -> None:
-    _apart(two, [one], [other])
-    before = saved()
-    # The line they differ in gives no version, so nothing is served that one of them left.
-    assert two.model() == two.model(trial=True) == "line_versions_paused"
-    hint = cli(capsys, "resolve", "north/sky-astra", rc=1)["hint"]
-    for step, name, by in (one, other):
-        assert f"“{step} {name}” by the {by}" in hint
-    assert line_versions.REBUILD in hint and two.model(C) == C
-    with pytest.raises(HarnessError, match="line_versions_paused"):
-        two.catalog().current("north", C)
-    # Every other line is served as ever. Nothing is recorded about any of them.
-    assert two.model("sun-sol") == D
-    due = line_versions.row(OTHER, "seen", "sun-2-sol", D, "rule", "due")
-    assert two.look(due).steps == []
-    assert two.refused("pin", D, "owner") == two.refused("back", B, "owner") == "split"
-    (note,) = line_versions.load().notes()
-    assert "go apart after change 4" in note and "themselves: north/sky-astra." in note
-    assert saved() == before
-
-
-REBUILT: dict[str, tuple[list[Decision], ...]] = {
-    # What both had, what one has besides, what the other has, and what has to be repeated.
-    "a_pin_is_decided_again": (
-        [],
-        [("back", B, "owner")],
-        [("pin", A, "lead")],
-        [("pin", A, "lead")],
-    ),
-    "the_rule_had_left_it": (
-        [],
-        [("back", B, "rule")],
-        [("use", C, "owner")],
-        [("use", C, "owner")],
-    ),
-    "lifted_before": (
-        [("back", B, "lead"), ("allow", B, "lead")],
-        [("use", A, "lead")],
-        [("pin", A, "owner")],
-        [("use", A, "lead"), ("pin", A, "owner")],
-    ),
-    "lifted_in_one": (
-        [("back", B, "owner")],
-        [("allow", B, "owner")],
-        [("use", A, "lead")],
-        [("allow", B, "owner"), ("use", A, "lead")],
-    ),
-    "both_left_it": ([], [("back", B, "lead")], [("back", B, "owner")], []),
-    "the_owner_after_the_rule": (
-        [("back", B, "rule")],
-        [("back", B, "owner")],
-        [("seen", C, "rule")],
-        [],
-    ),
-    "the_person_had_chosen_it_before": (
-        [("use", B, "owner")],
-        [("back", B, "owner"), ("allow", B, "owner"), ("back", B, "rule")],
-        [("release", "sky-astra", "owner")],
-        [("back", B, "owner"), ("allow", B, "owner"), ("release", B, "owner")],
-    ),
-    "none_of_them_is_left": ([], [("back", B, "owner")], [("back", A, "lead")], []),
-}
-LEFT: dict[str, dict[str, str]] = {
-    "the_rule_had_left_it": {B: "rule"},
-    "lifted_before": {},
-    "the_person_had_chosen_it_before": {B: "rule"},
-    "none_of_them_is_left": {A: "lead", B: "owner"},
-}
-
-
-@pytest.mark.parametrize("turned", [False, True])
-@pytest.mark.parametrize("case", REBUILT)
-def test_going_on_with_what_both_files_have(two: Host, case: str, turned: bool) -> None:
-    both, one, other, repeat = REBUILT[case]
-    _do(two, *both)
-    common = steps()
-    _apart(two, *((other, one) if turned else (one, other)))
-    broken = saved()
-    taken, lost = line_versions.rebuild(two.catalog(), by="lead", reason="disk")
-    assert steps()[: len(common) + 1] == [*common, taken.steps[0]]
-    assert (steps()[len(common)]["step"], steps()[len(common)]["by"]) == (
-        "rebuilt",
-        "lead",
-    )
-    # Whatever is sent back in either file stays sent back, with whoever did it.
-    assert state().sent_back == LEFT.get(case, {B: "owner"})
-    model = C if case == "none_of_them_is_left" else A
-    assert two.model() == model
-    said = [(s["step"], line_versions.about(s), s["by"]) for s in lost]
-    assert sorted(said) == sorted(repeat)
-    # Both files are the same again, and what they were is kept.
-    assert saved()[0] == saved()[1] and line_versions.load().notes() == []
-    kept = [
-        next(path.parent.glob("*.kept-*")).read_bytes()
-        for path in version_files.places()
+        found = snapshot.resolve("north", f"sky{i}-astra")
+        assert found["matched_via"] == "untried"
+    assert asked == [
+        "BEGIN",
+        "PRAGMA quick_check(1)",
+        *(
+            f"SELECT * FROM {name} ORDER BY 1"
+            for name in ("began", "versions", "words")
+        ),
     ]
-    assert kept == broken
-    assert two.model("sun-sol") == D
-    # No step has to be taken because of it, and the next look finds all in order.
-    assert state().serving == two.model() and two.look().steps == []
-
-
-def test_one_that_was_never_decided_on_only_stands_in(two: Host) -> None:
-    """Each file left another version. Only one is left that neither of them used."""
-    _apart(two, [("back", B, "owner")], [("back", A, "lead")])
-    line_versions.rebuild(two.catalog(), by="lead", reason="disk")
-    result = two.catalog().resolve("north", "sky-astra")
-    assert (result["target"]["model"], result["matched_via"]) == (C, "stand_in")
-    assert decided() == []
-    two.lists(A, B, D)
-    assert two.model() == "line_versions_sent_back"
-
-
-def test_a_damaged_file_that_goes_further(two: Host) -> None:
-    """The whole one is from an older day. Nobody can tell what else had happened."""
-    before = saved()
-    _do(two, ("back", B, "owner"))
-    whole = steps()
-    restore([saved()[0] + b"{", before[1]])
-    assert two.model() == "line_versions_paused" and two.model("sun-sol") == D
-    taken, lost = line_versions.rebuild(two.catalog(), by="lead", reason="disk")
-    # What it proves is taken as it is.
-    assert steps()[:-1] == whole and taken.steps[0]["step"] == "rebuilt" and lost == []
-    assert two.model() == A and state().sent_back == {B: "owner"}
-
-
-@pytest.mark.parametrize("again", [("back", B), ("release", "sky-astra"), ("allow", B)])
-def test_what_can_be_read_and_proves_nothing_is_only_a_question(
-    two: Host, again: tuple[str, str]
-) -> None:
-    before = saved()
-    _do(two, ("back", B, "owner"))
-    lines = saved()[0].splitlines(keepends=True)
-    lines[2] = lines[2].replace(b"seen", b"seem")
-    restore([b"".join(lines), before[1]])
-    assert two.model() == "line_versions_paused"
-    line_versions.rebuild(two.catalog(), by="lead", reason="disk")
-    # Nobody has left it. The line waits for somebody who knows, and says what it is about.
-    assert state().sent_back == {} and line_versions.load().notes() == []
-    hint = two.catalog().resolve("north", "sky-astra")["hint"]
-    assert f"“back {B}” by the owner (it was asked for)" in hint
-    assert two.model() == "line_versions_paused" and two.model("sun-sol") == D
-    assert two.act(*again) == [again[0]]
-    assert not state().paused and two.model() == A
-
-
-def test_with_two_damaged_files_no_line_gives_a_version(
-    tried: Host, capsys: Capture
-) -> None:
-    tried.act("back", B, "owner")
-    for path in version_files.places():
-        path.write_text("{")
-    result = cli(capsys, "resolve", "north/sky-astra", "--effort", "xhigh", rc=1)
-    assert result["code"] == "line_versions_unreadable"
-    assert line_versions.REBUILD in result["hint"]
-    for path in version_files.places():
-        assert str(path) in result["hint"]
-    # The command it names works, and only here is an exact version accepted.
-    assert f"harness roster resolve north/{B}" in result["hint"]
-    goes_on = cli(capsys, "resolve", f"north/{B}", "--effort", "xhigh")
-    assert goes_on["target"] == {
-        "providerInstanceId": "north",
-        "model": B,
-        "options": {"effort": "xhigh"},
-    }
-    assert tried.refused("use", B) == "unreadable"
-    # Nobody writes over them.
-    before = saved()
-    assert tried.look().steps == []
-    assert saved() == before
-    # One that is there and empty is no new machine either, whatever happened to the other.
-    first, second = version_files.places()
-    first.write_text("")
-    second.unlink()
-    assert tried.model() == "line_versions_unreadable" and tried.look().steps == []
-
-
-def test_going_on_with_what_two_damaged_files_prove(
-    tried: Host, capsys: Capture
-) -> None:
-    with pytest.raises(HarnessError, match="line_versions_sound"):
-        line_versions.rebuild(tried.catalog(), by="lead", reason="x")
-    tried.lists(A, B, C)
-    tried.act("back", B, "owner")
-    tried.act("pin", A, "owner")
-    whole = steps()
-    # One lost its third step, and the other its end. The longer beginning counts.
-    first, second = version_files.places()
-    lines = first.read_text().splitlines(keepends=True)
-    first.write_text("".join([*lines[:2], *lines[3:]]))
-    second.write_text(second.read_text()[:-9])
-    broken = saved()
-    assert line_versions.load().health == "unreadable"
-    args = ("rebuild", "--by", "owner", "--reason", "the disk was full")
-    result = cli(capsys, *args)
-    assert [s["step"] for s in result["steps"]] == ["rebuilt", "ask"]
-    assert steps()[:-2] == whole[:4]
-    # What the owner had left is proven. Of the pin there is only a text, so it is asked.
-    assert state().sent_back == {B: "owner"} and not state().pinned
-    (asks,) = result["asks"]
-    assert (
-        asks["line"] == "north/sky-astra" and f"“pin {A}” by the owner" in asks["text"]
-    )
-    assert tried.model() == "line_versions_paused"
-    kept = [next(p.parent.glob("*.kept-*")).read_bytes() for p in (first, second)]
-    assert kept == broken
-    # With nothing that proves anything it begins anew.
-    restore([b"{", b""])
-    cli(capsys, *args)
-    assert [s["step"] for s in steps()] == ["began", "rebuilt"]
-    assert tried.model() == C
-
-
-def test_each_lost_decision_is_named_with_its_command(
-    two: Host, capsys: Capture
-) -> None:
-    lost = [("use", C, "owner"), ("release", "sky-astra", "owner")]
-    _apart(two, [("back", B, "owner")], [*lost, ("pin", A, "owner")])
-    args = ("--by", "owner", "--reason", "x")
-    result = cli(capsys, "rebuild", *args)
-    commands = [step["again"] for step in result["lost"]]
-    assert commands == [
-        f"harness roster use north/{C} --by owner --reason WHY",
-        "",  # nothing is held now, so there is nothing to let go of
-        f"harness roster pin north/{A} --by owner --reason WHY",
-    ]
-    cli(capsys, *commands[-1].split()[2:])
-    assert two.model() == A and state().pinned and state().sent_back == {B: "owner"}
-
-
-def test_a_step_of_a_newer_harness(tried: Host) -> None:
-    """One of the rule is kept and has no effect. A decision pauses its line."""
-    tried.rule("measured", B)
-    assert tried.model() == A and tried.model(trial=True) == B
-    decision = line_versions.row(LINE, "borrow", C, A, "lead", "for a week")
-    tried.look(decision | {"until": "Friday"})
-    assert tried.model() == "line_versions_paused"
-    hint = tried.catalog().resolve("north", "sky-astra")["hint"]
-    assert f"“borrow {C}” by the lead (for a week)" in hint and "Update it" in hint
-    # Nothing of it is lost when this one writes, and deciding again goes on.
-    tried.act("use", B)
-    assert steps()[-2]["until"] == "Friday" and tried.model() == B
 
 
 # --- who asks by another way -------------------------------------------------------------
@@ -1112,37 +894,21 @@ line = "sun-neon"
 effort = "xhigh"
 """)
     tried.lists("sun-4-neon", name="south")
-
-    def pick() -> Row:
-        return consult.pick_reviewer_target(
-            workspace, author_provider="claude", lookup_author=False
-        )
-
-    # Only the version that was sent back is left. The review goes to the next one.
-    tried.act("back", B)
+    # Only the version that a person left is there. The review goes to the next one.
+    tried.say("back", B)
     tried.lists(B)
-    result = pick()
-    assert result["target"]["model"] == "sun-4-neon"
-    assert "north/sky-astra (line_versions_sent_back)" in result["warning"]
-    # Nobody can tell anything. The way out is named, and it works.
-    for path in version_files.places():
-        path.write_text("{")
-    with pytest.raises(consult.ReviewerUnavailable) as refused:
-        pick()
-    assert "line_versions_unreadable" in refused.value.hint
-    policy = (workspace / ".harness.toml").read_text()
-    named = policy.replace(
-        'line = "sun-neon"\neffort = "xhigh"', 'model = "sun-4-neon"'
+    result = consult.pick_reviewer_target(
+        workspace, author_provider="claude", lookup_author=False
     )
-    (workspace / ".harness.toml").write_text(named)
-    assert pick()["target"]["model"] == "sun-4-neon"
+    assert result["target"]["model"] == "sun-4-neon"
+    assert "north/sky-astra (line_versions_all_left)" in result["warning"]
 
 
 def test_a_copied_model_follows_the_record_and_a_written_one_does_not(
     tried: Host,
 ) -> None:
     tried.lists(A, {"slug": B, "aliases": ["astra"], "isDefault": True})
-    tried.act("back", B)
+    tried.say("back", B)
 
     def current(model: str) -> str:
         return tried.catalog().current("north", model)
@@ -1152,20 +918,61 @@ def test_a_copied_model_follows_the_record_and_a_written_one_does_not(
     # Nothing recorded or no T3: the name stays as it is.
     assert current("other-1-star") == "other-1-star"
     assert tried.catalog().current("nowhere", B) == B
-    # T3's list cannot be read. The record still knows what is in use.
+    # T3's list cannot be read. The record still knows what is used.
     tried.lists(A, B, status="error")
     assert current(B) == A
     assert catalog.Catalog(home=tried.root / "none").current("north", B) == A
-    # Only the version that was sent back is left, or T3 lists nothing of the line. The
-    # copied name may be the very one that was sent back, so it is never handed on.
+    # Only the version that a person left is there, or T3 lists nothing of the line. The
+    # copied name may be the very one that was left, so it is never handed on.
     tried.lists(B)
-    with pytest.raises(HarnessError, match="line_versions_sent_back"):
+    with pytest.raises(HarnessError, match="line_versions_all_left"):
         current(B)
     tried.lists("sun-1-sol")
     with pytest.raises(HarnessError, match="line_not_found"):
         current(B)
+    # The record cannot be read. Then it is as before there was one.
     tried.lists(A, B)
-    for path in version_files.places():
-        path.write_text("{")
-    with pytest.raises(HarnessError, match="line_versions_unreadable"):
-        current(B)
+    line_versions.store().write_bytes(b"{" * 5000)
+    assert current(B) == B
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_a_team_launch_never_copies_a_model_that_was_left(
+    tried: Host, monkeypatch: pytest.MonkeyPatch, threads: int
+) -> None:
+    """One thread or several at once. If the record cannot be read, that is said."""
+    from harness_core.coordination import threads as launches
+
+    def text(*_: Any) -> str:
+        return "task"
+
+    def target(*_: Any, **__: Any) -> Row:
+        return {"options": {"a": 1}}
+
+    monkeypatch.setattr(launches, "_prompt", text)
+    monkeypatch.setattr(launches, "role_target", target)
+
+    def launch() -> tuple[set[str], list[str]]:
+        meta = {"model_options": "{}", "provider": None, "model": None}
+        slots = [
+            {"id": f"n{i}", "role": "writer", "effect": "x", "read_only": False}
+            for i in range(threads)
+        ]
+        host = {"provider": "north", "model": B}
+        store: Any = None
+        request = launches._request  # pyright: ignore[reportPrivateUsage]
+        _, call, warnings = request(store, meta, slots, host)
+        given = [call["modelSelection"]] if threads == 1 else call["threads"]
+        found = {(t.get("target") or t)["model"] for t in given}
+        return found, warnings
+
+    tried.say("back", B, "owner")
+    assert launch() == ({A}, [])
+    line_versions.store().write_bytes(b"{" * 5000)
+    models, warnings = launch()
+    assert models == {B} and "also one that the owner left" in warnings[0]
+    line_versions.store().parent.rename(tried.root / "away")
+    tried.say("back", B, "owner")
+    tried.lists(B)
+    with pytest.raises(HarnessError, match="team_model_refused"):
+        launch()

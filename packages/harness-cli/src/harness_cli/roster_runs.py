@@ -5,7 +5,7 @@ import json
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
-from harness_core import catalog, selection, t3_runs
+from harness_core import catalog, line_versions, selection, t3_runs
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS, REASONS
 
@@ -67,7 +67,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
 
 def _act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "sync":
-        result = selection.sync()
+        result = selection.sync(extra=15)
         # Between two pages some runs still carry the names being corrected.
         if not result["more"]:
             result["unread"] = selection.unread_names(catalog.Catalog())
@@ -99,7 +99,25 @@ def _act(args: argparse.Namespace) -> dict[str, Any]:
             confirmed=confirmed,
             broke=args.broke,
         )
-    return {"run_id": run_id}
+    return {"run_id": run_id} | ({} if args.action == "choice" else _looked())
+
+
+def _looked() -> dict[str, Any]:
+    """What this judgment changes about the versions here. Another session may have looked at
+    the run just before, so whoever corrects one looks again at once."""
+    if not line_versions.switched_on():
+        return {}
+    from harness_core import version_trials
+
+    from . import roster_versions
+
+    try:
+        look = version_trials.advance(catalog.Catalog(), judged=True)
+    except HarnessError as exc:
+        return {"versions": f"Model versions were not looked at ({exc.code})."}
+    found = roster_versions.found([*look.changes, *look.due])
+    said = [*look.record.notes(), *map(roster_versions.described, found)]
+    return {"versions": ". ".join(said)}
 
 
 def age(seconds: int | None) -> str:
@@ -132,6 +150,8 @@ def refusal(run: dict[str, Any]) -> str:
 def _show(result: dict[str, Any]) -> None:
     if "run_id" in result:
         print("Recorded for run", result["run_id"])
+        if said := result.get("versions"):
+            print(said)
         return
     print(
         f"Source {result['source']} · child threads with nothing recorded {result['unrecorded_children']}"
@@ -158,8 +178,10 @@ def _show(result: dict[str, Any]) -> None:
         if result["more"]:
             print("More pages pending. Run harness roster sync again.")
         if result.get("facts_more"):
+            files = result["facts_left"]
+            left = f"{files} files of receipts" if files else "some events"
             print(
-                "Local receipt pages remain. Run harness roster sync again to reconcile them."
+                f"Every run is in. Of the results of checks, {left} are still to be read. Run harness roster sync again."
             )
         if result.get("facts_errors"):
             print("Local evidence sources unavailable", result["facts_errors"])

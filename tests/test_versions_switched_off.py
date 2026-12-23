@@ -1,6 +1,7 @@
 """A machine that does not follow model versions answers as if there were no record."""
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,6 @@ from harness_core import (
     paths,
     radar,
     selection,
-    version_files,
     version_trials,
 )
 from harness_core.errors import HarnessError
@@ -70,35 +70,42 @@ effort = "xhigh"
     [None, "", "[model_versions]\non = false\n", "[model_versions]\non = 1\n", "["],
 )
 def test_nobody_reads_or_says_anything(
-    host: Host, ledger: Ledger, tmp_path: Path, capsys: Capture, off: str | None
+    host: Host,
+    ledger: Ledger,
+    tmp_path: Path,
+    capsys: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    off: str | None,
 ) -> None:
     from harness_cli import onboarding
 
     ledger.add(B, hours=1, clean=True)
     at(host, 25)
-    host.act("back", B, "owner")
-    kept = [path.read_bytes() for path in version_files.places()]
+    host.say("back", B, "owner")
+    kept = line_versions.store().read_bytes()
     # The owner sent B back, so everybody gets another one than without a record.
     on = answers(host, tmp_path, capsys)
     assert on["consult"]["target"]["model"] == A == on["copied"]
     switch(off)
-    found = answers(host, tmp_path, capsys)
+    with monkeypatch.context() as patch:
+        # Nobody even looks where it is kept.
+        patch.setattr(line_versions, "store", lambda: pytest.fail("read"))
+        found = answers(host, tmp_path, capsys)
     assert found["consult"]["target"]["model"] == B == found["copied"]
     session, _ = radar.build_brief(paths.resolve(), tmp_path, shm_root=tmp_path / "no")
     assert "odel version" not in session and onboarding.line_versions_check() is None
-    # Nobody can take a step either, whichever way they come.
+    # Nobody can write either, whichever way they come.
     with pytest.raises(HarnessError, match="line_versions_off"):
         version_trials.advance(host.catalog())
     with pytest.raises(HarnessError, match="line_versions_off"):
-        host.act("use", A, "owner")
-    assert [path.read_bytes() for path in version_files.places()] == kept
+        host.say("use", A, "owner")
+    assert line_versions.store().read_bytes() == kept
     # It is what a machine gives that follows them and has nothing on record yet.
-    for path in version_files.places():
-        path.unlink()
+    shutil.rmtree(line_versions.store().parent)
     assert answers(host, tmp_path, capsys) == found
     switch("[model_versions]\non = true\n")
     assert answers(host, tmp_path, capsys) == found
-    assert not any(path.exists() for path in version_files.places())
+    assert not line_versions.store().parent.exists()
 
 
 @pytest.mark.parametrize(
@@ -111,8 +118,7 @@ def test_nobody_reads_or_says_anything(
         ("pin", f"north/{B}", "--by", "owner", "--reason", "x"),
         ("release", "north/sky-astra", "--by", "owner", "--reason", "x"),
         ("allow", f"north/{B}", "--by", "owner", "--reason", "x"),
-        ("noted", "0123456789abcdef"),
-        ("rebuild", "--by", "owner", "--reason", "x"),
+        ("noted", "0123abcd"),
     ],
 )
 def test_every_command_says_that_it_is_switched_off(
@@ -122,7 +128,7 @@ def test_every_command_says_that_it_is_switched_off(
     args: tuple[str, ...],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def never() -> None:
+    def never(*_: object) -> None:
         raise AssertionError("no sync either")
 
     monkeypatch.setattr(selection, "drain", never)
@@ -131,16 +137,16 @@ def test_every_command_says_that_it_is_switched_off(
     said = capsys.readouterr().out
     assert said.startswith("line_versions_off · This machine does not follow model")
     assert len(said.splitlines()) == 1
-    assert not any(path.exists() for path in version_files.places())
+    assert not line_versions.store().parent.exists()
 
 
 def test_what_was_recorded_holds_again_when_it_is_switched_on(
     host: Host, ledger: Ledger
 ) -> None:
     at(host, 1)
-    host.act("back", B, "owner")
+    host.say("back", B, "owner")
     switch(None)
     assert host.model() == B and line_versions.load().lines == {}
     switch("[model_versions]\non = true\n")
-    assert host.model() == A and state().sent_back == {B: "owner"}
+    assert host.model() == A and state().left[B].by == "owner"
     assert advance(host, 2) == []

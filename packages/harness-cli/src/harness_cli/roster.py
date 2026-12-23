@@ -188,7 +188,7 @@ def run(argv: Sequence[str]) -> int:
         prog="harness roster",
         description=__doc__,
         allow_abbrev=False,
-        epilog="Run records: sync, choice, handback, outcome, report. Versions in use: versions, upgrade, use, back, pin, release, allow, noted, rebuild (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
+        epilog="Run records: sync, choice, handback, outcome, report. Versions in use: versions, upgrade, use, back, pin, release, allow, noted (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
     parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")
@@ -233,7 +233,8 @@ def run(argv: Sequence[str]) -> int:
             else:
                 result = snapshot.roster()
                 result["warnings"] = [
-                    f"Showing the plain catalog without advice. {hint}"
+                    *result.get("warnings", []),
+                    f"Showing the plain catalog without advice. {hint}",
                 ]
         else:
             result = advice.advise(args.kind) if args.kind else advice.inventory()

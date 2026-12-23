@@ -516,35 +516,29 @@ def run_sync_check() -> Check:
 
 
 def line_versions_check() -> Check | None:
-    """Tell when a person has to look after the record of the model versions in use."""
+    """Tell when a person has to look after the model versions."""
     if not line_versions.switched_on():
         return None
-    record = line_versions.load()
-    code = "t3.line_versions"
-    wrong = record.notes()
-    # What a person has to do stands in the note. All else a look completes.
-    remedy = "Run harness roster upgrade." if wrong and not record.health else ""
-    wrong += [
-        f"{'/'.join(key)} gives no version. {state.paused}"
-        for key, state in sorted(record.lines.items())
-        if state.paused
-    ]
-    snapshot = catalog.Catalog()
-    news: list[str] = []
+    code, snapshot = "t3.line_versions", catalog.Catalog()
     try:
-        news = version_news.lines(version_trials.view(snapshot))
+        look = version_trials.view(snapshot)
     except HarnessError as exc:
-        wrong.append(f"Model versions were not judged ({exc.code}).")
-        remedy = remedy or "harness roster versions says why."
-    if said := [*wrong, *news]:
+        what = f"Model versions were not judged ({exc.code})."
+        return Check("t3", code, "you", what, "harness roster versions says why.")
+    wrong = look.record.notes()
+    for key, line in look.lines():
+        if lasts := version_trials.lasting(key, line, look):
+            wrong.append(f"{lasts.text} {version_trials.offer(lasts.ways)}".strip())
+    wrong += version_trials.unread(look)
+    if said := [*wrong, *version_news.lines(look)]:
         # One line with trouble does not keep the news about another one back.
-        return Check("t3", code, "you", " ".join(said), remedy, note=not wrong)
-    tried = [k for k, s in record.lines.items() if s.trial(snapshot.listed(*k))]
+        return Check("t3", code, "you", " ".join(said), note=not wrong)
+    tried = sum(len(line.tried(snapshot.listed(*key))) for key, line in look.lines())
     return Check(
         "t3",
         code,
         "ok",
-        f"Versions in use are recorded for {len(record.lines)} model lines, {len(tried)} new on trial.",
+        f"{len(look.lines())} model lines are followed, {tried} new versions on trial.",
         note=True,
     )
 
