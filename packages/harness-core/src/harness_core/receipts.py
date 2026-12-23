@@ -34,6 +34,7 @@ from urllib.parse import unquote, urlparse
 
 from harness_core import files, fs, paths, radar, sensors, t3_runs
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import offline
 
 if TYPE_CHECKING:
     from harness_core.verify_plan import Plan
@@ -535,7 +536,7 @@ def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None
 
 
 def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str | None:
-    env = os.environ.copy()
+    env = offline()
     env["GIT_INDEX_FILE"] = str(index)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
@@ -673,6 +674,7 @@ def _git_object_id(
             capture_output=True,
             text=True,
             timeout=5,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -724,6 +726,7 @@ def git_commit_by_id(repo: Path, typed: str) -> str | None:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                env=offline(),
                 check=True,
             ).stdout
         except OSError, subprocess.SubprocessError:
@@ -765,6 +768,7 @@ def _git_all_dirty_paths(repo: Path) -> tuple[bool, list[str]]:
             ["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "-uall"],
             capture_output=True,
             timeout=30,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -818,6 +822,7 @@ def _tracked_under(repo: Path, folders: Collection[str]) -> list[str]:
             + asked,
             capture_output=True,
             timeout=10,
+            env=offline(),
             check=False,
         )
     except OSError, subprocess.SubprocessError:
@@ -1150,7 +1155,15 @@ class _TreeEntries:
         if links:
             held = self._git(["cat-file", "--batch"], "\n".join(links.values()) + "\n")
             for name in links:
-                size = int(held.partition(b"\n")[0].rsplit(b" ", 1)[1])
+                told = held.partition(b"\n")[0].rsplit(b" ", 1)[1]
+                if told == b"missing":
+                    # A partial clone has not fetched it. Where the link leads is not known.
+                    raise HarnessError(
+                        "live_tree_resolution_failed",
+                        paths=(name,),
+                        detail={"repo": self._repo.name, "reason": "object_missing"},
+                    )
+                size = int(told)
                 body = held.partition(b"\n")[2]
                 self._links[name], held = os.fsdecode(body[:size]), body[size + 1 :]
 
@@ -1161,6 +1174,7 @@ class _TreeEntries:
                 input=given.encode(),
                 capture_output=True,
                 timeout=20,
+                env=offline(),
                 check=True,
             ).stdout
         except OSError, subprocess.SubprocessError:

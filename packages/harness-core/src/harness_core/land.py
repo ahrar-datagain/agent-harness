@@ -145,6 +145,17 @@ def _git_failed(repo: Path, exc: Exception) -> Refused:
     return _unreadable(repo)
 
 
+def _not_here(exc: HarnessError) -> Refused:
+    """A check that needs the content of a file that this clone does not have."""
+    at, name = exc.raw_paths
+    repo = Path(at)
+    return Refused(
+        exc.code,
+        f"The content of {name!r} in {repo.name} is not here, so not every"
+        f" check could be made. Nothing was changed. {_fetch_content(repo, '')}",
+    )
+
+
 def _no_source(repo: Path, source: str) -> Refused:
     """Why a source was not found. A name that is there can stand for what cannot be read."""
     found = _run_git(
@@ -184,11 +195,14 @@ def _answers[**P](
         except Refused as exc:
             refused = exc
         except HarnessError as exc:
-            if exc.code != "leak_git_failed":
+            if exc.code == "git_object_missing":
+                refused = _not_here(exc)
+            elif exc.code == "leak_git_failed":
+                name = str(cast(dict[str, Any], named).get("repo_rel") or "")
+                at = workspace / name
+                refused = _git_failed(at if (at / ".git").exists() else workspace, exc)
+            else:
                 raise
-            name = str(cast(dict[str, Any], named).get("repo_rel") or "")
-            at = workspace / name
-            refused = _git_failed(at if (at / ".git").exists() else workspace, exc)
         report = _unread(workspace.name, refused.said, [])
         if isinstance(refused, RepositoryUnclear):
             report["repos"] = refused.repos
@@ -2900,7 +2914,8 @@ def land_branch(
         )
 
     caller_drift: dict[str, Any] | None = None
-    if check_callers and changed_files:
+    # What is not here is said once, for all of it. No check can read around it.
+    if check_callers and changed_files and not absent:
         caller_drift = routes.check_route_callers(
             ws,
             backend_repo=repo_key,
@@ -2915,7 +2930,7 @@ def land_branch(
             )
 
     visual_gate: dict[str, Any] | None = None
-    if changed_files:
+    if changed_files and not absent:
         visual_gate = ui_proof.evaluate_visual_gate(
             config,
             ws,
@@ -2936,7 +2951,7 @@ def land_branch(
             "--require-proof requires explicit --work <work_id> "
             "(will not silently evaluate an unrelated active work item)."
         )
-    elif work_id.strip():
+    elif work_id.strip() and not absent:
         if not source_tree_sha:
             missing_work_id_error = (
                 f"Could not resolve git tree SHA for {source_label} ({source_sha[:12]}) "

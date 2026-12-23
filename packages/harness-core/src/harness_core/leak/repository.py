@@ -5,7 +5,7 @@ import re
 import signal
 import subprocess
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -26,6 +26,20 @@ _RAW = (
 )
 
 
+def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment of every question to Git: it is about what is here.
+
+    Without it Git fetches what a partial clone lacks, wherever it is asked. Then an
+    object that is missing is an answer of its own, and never the same as one that is not
+    there.
+    """
+    return dict(os.environ if env is None else env) | {
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
 def git(
     cwd: Path,
     *args: str,
@@ -43,12 +57,7 @@ def git(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            env=(dict(os.environ) if env is None else env)
-            | {
-                "GIT_NO_REPLACE_OBJECTS": "1",
-                "GIT_NO_LAZY_FETCH": "1",
-                "GIT_TERMINAL_PROMPT": "0",
-            },
+            env=offline(env),
         ) as proc:
             try:
                 out, _ = proc.communicate(data, timeout=120)
