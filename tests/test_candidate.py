@@ -2308,3 +2308,31 @@ def test_a_same_tip_update_cannot_orphan_an_accepted_commit(
     refused = ask(repo, capsys, "hold", "t", "--reason", "review", ok=False)
     assert refused["code"] == "candidate_incomplete" and feature in refused["message"]
     assert ask(repo, capsys, "status") == original
+
+
+def test_a_publication_lookup_asks_for_only_the_supplied_ids_in_each_repository(
+    repo: Path,
+) -> None:
+    from harness_core import landings, radar
+
+    with radar.open_db(paths.resolve(), repo, write=True) as db:
+        pairs = [landings.Published(f"{n:040x}", "a" * 40) for n in range(1000)]
+        landings.publish(db, "repo", pairs)
+        landings.publish(db, "web", pairs[:2])
+        calls: list[str] = []
+        db.set_trace_callback(calls.append)
+        for size in (1, 1000):
+            calls.clear()
+            known = landings.read(
+                db,
+                ["repo", "web"],
+                sources={
+                    "repo": [p.source_oid for p in pairs[:size]],
+                    "web": [pairs[1].source_oid],
+                },
+            )
+            assert (
+                sum("FROM published" in q or "JOIN published" in q for q in calls) == 1
+            )
+            assert known["repo"].published == pairs[:size][::-1]
+            assert known["web"].published == [pairs[1]]

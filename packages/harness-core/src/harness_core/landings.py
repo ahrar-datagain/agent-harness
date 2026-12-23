@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, cast
@@ -192,12 +192,53 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in db.execute(asked)}
 
 
-def read(db: sqlite3.Connection, repos: Sequence[str]) -> dict[str, Records]:
+def publication_heads(
+    db: sqlite3.Connection, repos: Sequence[str]
+) -> dict[str, set[str]]:
+    """Only the retained result IDs are needed before the ancestry walk."""
+    heads: dict[str, set[str]] = {}
+    if CANDIDATE_READY and "published" in _tables(db):
+        for repo, commit in db.execute(
+            "SELECT DISTINCT repo,commit_oid FROM published WHERE repo IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(repos)),),
+        ):
+            heads.setdefault(repo, set()).add(oid(commit))
+    return heads
+
+
+def publications(
+    db: sqlite3.Connection, sources: Mapping[str, Collection[str]]
+) -> dict[str, list[Published]]:
+    """Use the (repo,source_oid) index for all requested IDs in one query."""
+    found: dict[str, list[Published]] = {}
+    if not sources or not CANDIDATE_READY or "published" not in _tables(db):
+        return found
+    wanted = [(repo, commit) for repo, ids in sources.items() for commit in set(ids)]
+    for repo, *pair in db.execute(
+        "SELECT p.repo,p.source_oid,p.commit_oid,p.onto_oid,p.line FROM json_each(?) AS wanted "
+        "CROSS JOIN published AS p ON p.repo=json_extract(wanted.value,'$[0]') "
+        "AND p.source_oid=json_extract(wanted.value,'$[1]') ORDER BY p.id DESC",
+        (json.dumps(wanted),),
+    ):
+        found.setdefault(repo, []).append(Published(*pair))
+    return found
+
+
+def read(
+    db: sqlite3.Connection,
+    repos: Sequence[str],
+    *,
+    sources: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, Records]:
     """The records of all these repositories. The number of statements is always the same."""
     found: dict[str, Records] = {repo: Records() for repo in repos}
     asked = (json.dumps(list(repos)),)
     tables = _tables(db)
-    if CANDIDATE_READY and "published" in tables:
+    if sources is not None:
+        for repo, rows_for_repo in publications(db, sources).items():
+            if repo in found:
+                found[repo].published = rows_for_repo
+    elif CANDIDATE_READY and "published" in tables:
         for repo, *pair in db.execute(
             "SELECT repo,source_oid,commit_oid,onto_oid,line FROM published"
             " WHERE repo IN (SELECT value FROM json_each(?)) ORDER BY id DESC",

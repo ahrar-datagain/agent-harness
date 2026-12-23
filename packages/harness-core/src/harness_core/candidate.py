@@ -518,13 +518,14 @@ def _ancestry(
     base: str,
     heads: set[str],
     records: list[landings.Landing | landings.Published],
+    results: set[str],
 ) -> tuple[Graph, set[str]]:
     """One walk over all live ranges. Never try to open an obsolete end."""
     # The next source can continue beyond a previously published unit.
     mapped = [
         r for r in records if r.source_oid in heads or isinstance(r, landings.Published)
     ]
-    targets = {oid(r.commit) for r in mapped} - heads
+    targets = (results | {oid(r.commit) for r in mapped}) - heads
     if targets:
         # Old ledger targets can have been garbage collected.
         found = parity.read(
@@ -1090,7 +1091,10 @@ def run(
         return answer
 
     with radar.open_db(config, ws) as db:
-        records = landings.read(db, sorted(repos)) if db is not None else {}
+        records = landings.read(db, sorted(repos), sources={}) if db is not None else {}
+        destinations = (
+            landings.publication_heads(db, sorted(repos)) if db is not None else {}
+        )
     history = {key: records[key].known if key in records else [] for key in repos}
     heads = {k: {old.base.get(k, base)} for k, base in bases.items()}
     for m in existing:
@@ -1101,8 +1105,23 @@ def run(
     graphs: dict[str, Graph] = {}
     published: dict[str, set[str]] = {}
     for k, repo in repos.items():
-        graphs[k], published[k] = _ancestry(repo, bases[k], heads[k], history[k])
+        graphs[k], published[k] = _ancestry(
+            repo, bases[k], heads[k], history[k], destinations.get(k, set())
+        )
         published[k].update(old.published.get(k, ()))
+    if destinations:
+        # The input walk has now identified the previously unknown ancestors
+        # of every incoming tip. Read only their pairs and the listed sources.
+        wanted = {k: heads[k] | graphs[k].keys() for k in destinations}
+        with radar.open_db(config, ws) as db:
+            if db is None:
+                raise HarnessError("candidate_changed")
+            pairs_by_repo = landings.publications(db, wanted)
+        for k, matches in pairs_by_repo.items():
+            history[k].extend(matches)
+            published[k].update(
+                {r.source_oid for r in matches if r.commit in published[k]}
+            )
     if moved:
         existing, pairs = _remaining(old, lines, graphs, published)
         if writing and pairs:

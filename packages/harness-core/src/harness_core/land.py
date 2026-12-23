@@ -331,7 +331,7 @@ def _having(
         if db is None:
             return [], unsure
         keys = {repo: receipts.canonical_repo_key(repo, ws) for repo in repos}
-        records = landings.read(db, list(keys.values()))
+        records = landings.read(db, list(keys.values()), sources={})
     had = [repo for repo in repos if any(records[keys[repo]].of(asked))]
     return had, [repo for repo in unsure if repo not in had]
 
@@ -787,6 +787,7 @@ def plan(
     *,
     base: str = "",
     landed: Sequence[landings.Landing | landings.Published] = (),
+    publications: Callable[[Sequence[str]], Sequence[landings.Published]] | None = None,
     called: tuple[str, str] = ("", ""),
 ) -> Incoming:
     """What a landing of `source` would bring onto `target`, both of them commit IDs.
@@ -864,6 +865,8 @@ def plan(
     order = [commit for commit, _ in commits]
     place = {commit: at for at, commit in enumerate(order)}
     came = [x for x in landed if x.source_oid in place]
+    if publications is not None:
+        came.extend(x for x in publications([source, *order]) if x.source_oid in place)
     held = parity.reached(repo, target, {x.commit for x in came}) if came else ()
     came = [x for x in came if x.commit in held]
     covered = landings.coverage(order, came)
@@ -1772,7 +1775,7 @@ def _records(config: paths.HarnessPaths, ws: Path, repo_key: str) -> landings.Re
     with radar.open_db(config, ws) as db:
         if db is None:
             return landings.Records()
-        return landings.read(db, [repo_key])[repo_key]
+        return landings.read(db, [repo_key], sources={})[repo_key]
 
 
 def _line_of(
@@ -2649,11 +2652,20 @@ def land_branch(
             state, "BLOCKED", "Cannot land the integration checkout onto itself."
         )
 
+    def published(ids: Sequence[str]) -> list[landings.Published]:
+        with radar.open_db(config, ws) as db:
+            if db is not None:
+                records.published = landings.publications(db, {repo_key: ids}).get(
+                    repo_key, []
+                )
+        return records.published
+
     comes = plan(
         repo,
         target_sha,
         source_sha,
         landed=records.known,
+        publications=published if landings.CANDIDATE_READY else None,
         called=(source_label, target_ref),
     )
     earlier = _line_of(
