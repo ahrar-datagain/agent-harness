@@ -354,16 +354,18 @@ def test_recover_before_and_after_the_pointer_swap(
     topic(repo, "one", "a", "initial")
     before = accept(repo, capsys, "one")
     topic(repo, "two", "b", "second")
-    save = Store.save
+    refs_step = Store.refs
 
-    def stop_at_switch(store: Store, expected: str, current: Candidate) -> None:
-        if stop == 2:
-            save(store, expected, current)
-        raise OSError("interrupted")
+    def stop_at_switch(store: Store, current: Candidate, action: str) -> None:
+        if stop == 2 and action == "prune":
+            raise OSError("interrupted after switch")
+        refs_step(store, current, action)
+        if stop == 1 and action == "create":
+            raise OSError("interrupted before switch")
 
     for stop in (1, 2):
         with monkeypatch.context() as patch:
-            patch.setattr(Store, "save", stop_at_switch)
+            patch.setattr(Store, "refs", stop_at_switch)
             ask(
                 repo,
                 capsys,
@@ -575,7 +577,7 @@ def test_store_reads_one_and_a_thousand_members_in_the_same_two_queries(
 
     assert count(1) == 2
     many = [replace(current.members[0], unit=f"member{i}") for i in range(1000)]
-    store.save(raw, replace(current, members=many))
+    store.swap(raw, replace(current, generation="f" * 32, members=many))
     assert count(1000) == 2
     with work.open_db(cfg, repo, write=True) as db:
         db.execute("""UPDATE candidate SET value='{"version":999}'""")
@@ -1502,3 +1504,66 @@ def test_a_renamed_parent_must_match_each_repository(
     assert result["members"][1]["rechain"]
     for root in (api, web):
         assert git(root, "show", result["release"][root.name] + ":file") == "child"
+
+
+def test_a_partial_correction_after_a_move_cannot_break_the_stored_candidate(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core.candidate_store import Store
+
+    group = repo.parent / "workspace"
+    group.mkdir()
+    api, web = repository(group / "api"), repository(group / "web")
+    for root in (api, web):
+        topic(root, "t", "file", "writer")
+    args = ["accept", "t", "--owner", "wt", "--source", "web=t"]
+    before = ask(group, capsys, *args, "--source", "api=t")
+    store = Store(paths.resolve(), group, {"api": api, "web": web})
+    for root in (api, web):
+        published = topic(root, "new", "file", "published")
+        git(root, "merge", "--ff-only", published)
+        git(root, "update-ref", LINE, published)
+    topic(web, "t", "file", "fixed web")
+    raw = store.read()[0]
+    refs = [git(root, "show-ref") for root in (api, web)]
+    moved = ask(group, capsys, *args, "--again", ok=False)
+    assert moved["code"] == "candidate_base_moved"
+    generation = moved["message"].split("--expect ")[1].removesuffix(".")
+    assert generation == before["generation"]
+    refused = ask(group, capsys, *args, "--again", "--expect", generation, ok=False)
+    assert refused["code"] == "candidate_conflict" and refused["repo"] == "api"
+    assert store.read()[0] == raw
+    assert [git(root, "show-ref") for root in (api, web)] == refs
+    assert ask(group, capsys, "refresh")["members"][0]["blocked"]
+    assert (
+        ask(group, capsys, "status")["members"][0]["sources"]
+        == before["members"][0]["sources"]
+    )
+
+
+def test_the_switch_rejects_an_unreadable_generation_before_creating_refs(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    from harness_core.candidate_store import Store
+
+    topic(repo, "t", "file", "writer")
+    accept(repo, capsys, "t")
+    store = Store(paths.resolve(), repo, {"repo": repo})
+    raw, current = store.read()
+    assert current
+    member = current.members[0]
+    broken = replace(member.sources["repo"], parent="", commits=[])
+    bad = replace(
+        current,
+        generation="e" * 32,
+        members=[replace(member, sources={"repo": broken})],
+    )
+    before = git(repo, "show-ref")
+    with pytest.raises(work.LocalRefusal) as error:
+        store.swap(raw, bad)
+    assert error.value.code == "candidate_invalid_update"
+    assert "Nothing was stored" in error.value.said
+    assert git(repo, "show-ref") == before
+    assert store.read() == (raw, current)
