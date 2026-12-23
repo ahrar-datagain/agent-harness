@@ -963,11 +963,9 @@ def ticket_time(value: str) -> float:
 def late_move_obstacle(
     ticket: str,
     binary: str,
-    destination: str,
     live: int,
     previous: int,
     since: int,
-    attempted: str,
 ) -> str:
     """A late close never undoes a move that somebody made after it.
 
@@ -977,6 +975,7 @@ def late_move_obstacle(
     unknown = "ticket history is incomplete or unreadable"
     if type(live) is not int or live < 1 or live < previous:
         return unknown
+    # Version 1 is creation. Its initial status is not a transition.
     if live == previous or live == 1:
         return ""
     try:
@@ -992,27 +991,21 @@ def late_move_obstacle(
             if not previous and ticket_time(row["at"]) < since:
                 return ""
             kind = row["kind"]
-            if kind == "transitioned":
-                change = row["changes"]
-                before, after = change["status"]["from"], change["status"]["to"]
-                move = change["transition"]["to"]
-                if not all(isinstance(s, str) and s for s in (before, after, move)):
+            change = row.get("changes")
+            if (
+                not isinstance(kind, str)
+                or not kind
+                or (change is not None and not isinstance(change, dict))
+            ):
+                return unknown
+            # Decisions can span several versions. Only the status delta is a move.
+            if change and "status" in change:
+                status = row["changes"]["status"]
+                before, after = status["from"], status["to"]
+                if not all(isinstance(s, str) and s for s in (before, after)):
                     return unknown
-                if before == destination:
-                    return "ticket was reopened after this close"
-                if attempted and live == previous + 1 and move == attempted:
-                    return "the original move may already have arrived"
-            elif kind not in {
-                "commented",
-                "comment_deleted",
-                "comment_edited",
-                "updated",
-                "ranked",
-                "watched",
-                "unwatched",
-                "linked",
-                "unlinked",
-            }:
+                return f"ticket moved from {before} to {after} after this close"
+            if kind == "transitioned" or "status" in (row.get("fields") or []):
                 return unknown
             live -= 1
             if live == max(previous, 1):

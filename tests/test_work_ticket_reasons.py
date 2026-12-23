@@ -141,6 +141,11 @@ elif name == "issue view":
         sys.exit(1)
     print(json.dumps(issue))
 elif name == "issue create":
+    if db.get("remember_create"):
+        key = args[args.index("--idempotency-key")+1]
+        if key in db.setdefault("creates",{{}}):
+            print(json.dumps(db["creates"][key]))
+            sys.exit(0)
     proj = args[args.index("--project") + 1]
     key = f"{{proj}}-{{db['next_num']}}"
     db["next_num"] += 1
@@ -150,6 +155,8 @@ elif name == "issue create":
         "comments": {{"items": [], "total": 0, "next": None}},
         "transitions": [{{"id": "done", "name": "Done", "to": "done", "to_category": "done"}}],
     }}
+    if db.get("remember_create"):
+        db["creates"][args[args.index("--idempotency-key")+1]] = db["issues"][key]
     save()
     print(json.dumps(db["issues"][key]))
 elif name == "issue comment":
@@ -1835,7 +1842,9 @@ def test_late_close_never_overrides_reopening(env: AnswerEnv, case: str) -> None
         assert "issue history" not in saved["calls"]
     else:
         assert (
-            not result["ok"] and "--settle" in str(result) and "reopened" in str(result)
+            not result["ok"]
+            and "--settle" in str(result)
+            and "done to in_progress" in str(result)
         )
         assert saved["calls"].count("issue history") == 1
 
@@ -1935,7 +1944,7 @@ def test_late_close_checks_the_entire_interval_once(env: AnswerEnv, event: str) 
     elif event == "invalid":
         del rows[1]["changes"]["status"]["from"]
     elif event == "unknown":
-        rows[1]["kind"] = "unknown"
+        del rows[1]["changes"]["status"]
     elif event == "truncated":
         rows = [dict(version=version, kind="linked") for version in range(209, 9, -1)]
     issues["DEMO-1"].update(version=rows[0]["version"])
@@ -1950,12 +1959,13 @@ def test_late_close_checks_the_entire_interval_once(env: AnswerEnv, event: str) 
     )
     before = _state(state)["calls"].count("issue move")
     result = _sync(env)
-    sent = event in ("u8", "u11")
+    sent = event == "u8"
     assert result["ok"] == sent
     assert _state(state)["calls"].count("issue move") == before + int(sent)
     assert _state(state)["calls"].count("issue history") == 1
     if not sent:
-        assert "--settle" in str(result) and "history" in str(result)
+        assert "--settle" in str(result)
+        assert ("todo to in_progress" if event == "u11" else "history") in str(result)
 
 
 @pytest.mark.parametrize("date", [None, "", "1970-01-01", "bad"])
@@ -2000,9 +2010,119 @@ def test_late_close_checks_the_resolved_destination(env: AnswerEnv, event: str) 
     result = _sync(env)
     assert not result["ok"] and "--settle" in str(result)
     assert (
-        "destination changed" if event == "changed_destination" else "reopened"
+        "destination changed"
+        if event == "changed_destination"
+        else "done to in_progress"
     ) in str(result)
     assert _state(state)["calls"].count("issue move") == 1
     assert _state(state)["calls"].count("issue history") == int(
         event == "earlier_reopen"
     )
+
+
+@pytest.mark.parametrize("stop", ["none", "after_create", "between_pages"])
+def test_status_policy_offline_start_then_close(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    cfg, ws, actor, _, state = env
+    started = work.start_work(
+        cfg, ws, actor, title="Offline", project_key="DEMO", offline=True, now=990
+    )
+    wid = started["item"]["id"]
+    work.done_work(cfg, ws, actor, work_id=wid, transition="done", now=1000)
+    _set(state, remember_create=True, remember=True)
+    if stop == "after_create":
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                colophon_tickets, "view_issue", Mock(side_effect=KeyboardInterrupt)
+            )
+            with pytest.raises(KeyboardInterrupt):
+                _sync(env, 1001)
+    if stop == "between_pages":
+        assert work.sync_work(cfg, ws, actor, limit=1, now=1001, refresh_remote=False)[
+            "ok"
+        ]
+    assert _sync(env, 1002)["ok"]
+    saved = _state(state)
+    assert len(saved["creates"]) == len(saved["issues"]) == 1
+    assert saved["issues"]["DEMO-1"]["status"] == "done"
+    assert saved["calls"].count("issue create") == 1 + int(stop == "after_create")
+    assert saved["calls"].count("issue move") == 1
+    assert not work.read_summary(cfg, ws)
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_status_policy_u14_hold_requires_a_new_decision(
+    env: AnswerEnv, offered: bool
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env, lost=False)
+    _set(state, signed_out="unavailable")
+    _closed(env)
+    issues = _state(state)["issues"]
+    issues["DEMO-1"].update(version=9, status="on_hold")
+    if not offered:
+        issues["DEMO-1"]["transitions"] = []
+    _set(
+        state,
+        issues=issues,
+        signed_out="",
+        history=[
+            _transition(9, "in_progress", "on_hold"),
+            dict(version=8, kind="linked", at="1970-01-01T00:16:39Z"),
+        ],
+    )
+    result = _sync(env)
+    assert not result["ok"] and not _state(state).get("answers")
+    notice = result["error_details"][0]["hints"][0]
+    for part in (
+        "in_progress to on_hold" if offered else "move unavailable",
+        "ticket now on_hold",
+        "by hand",
+        "--settle",
+        "close again",
+    ):
+        assert part in notice
+    assert notice in (work.read_summary(cfg, ws) or {})["waiting_tickets"]
+    ref = re.search(r"--settle ([a-f0-9]{12})", notice)
+    assert ref
+    assert work.sync_work(
+        cfg, ws, actor, settle=ref.group(1), note="Reviewed the hold"
+    )["ok"]
+    if not offered:
+        assert not work.read_summary(cfg, ws)
+        return
+    again = work.done_work(
+        cfg, ws, actor, work_id="DEMO-1", transition="done", now=2000
+    )
+    assert again["transitioned_to"] == "finish-id"
+    assert _state(state)["calls"].count("issue move") == 1
+
+
+@pytest.mark.parametrize("gap", [True, False])
+def test_status_policy_u16_decision_batch_does_not_move_the_ticket(
+    env: AnswerEnv, gap: bool
+) -> None:
+    *_, state = env
+    _answer_item(env, lost=False)
+    _set(state, refuse={"issue move": "could not reach the service"})
+    _closed(env)
+    issues = _state(state)["issues"]
+    issues["DEMO-1"]["version"] = 13
+    history = [
+        dict(
+            version=i,
+            kind=f"decision_{name}",
+            changes={"decision": {"id": "a", "version": i - 8}},
+        )
+        for i, name in enumerate(
+            ("requested", "answered", "cancelled", "superseded", "acknowledged"), 9
+        )
+    ]
+    if gap:
+        del history[2]
+    _set(state, issues=issues, refuse={}, person="other", history=history[::-1])
+    result = _sync(env)
+    assert result["ok"] is not gap
+    assert _state(state)["calls"].count("issue history") == 1
+    assert _state(state)["calls"].count("issue move") == 1 + int(not gap)
