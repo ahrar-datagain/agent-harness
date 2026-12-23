@@ -66,8 +66,10 @@ def test_a_line_that_leads_to_something_else_is_none(
     (tmp_path / "c/loom").symlink_to(tmp_path / "gone")
     (tmp_path / "d/loom").mkdir(parents=True)
     other = program(tmp_path / "e/loom-7")
-    monkeypatch.chdir(good.parent)
-    for place in (closed, "~/c/loom", "~/d/loom", "~/gone/loom", other, "loom", "./loom", "", "/"):  # fmt: skip
+    # A place that depends on the folder or the path of whoever asks is none, though a program is there.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(good.parent))
+    for place in (closed, "~/c/loom", "~/d/loom", "~/gone/loom", other, "loom", "a/loom", "", "/"):  # fmt: skip
         config.host_toml.write_text(f'[tools]\nloom-7 = "{place}"\n')
         assert says(config) == "tool_missing", place
     for text, code in (("[tools]\nloom-7 = 7", "tool_unknown"), ("tools = 7", "tool_settings_invalid")):  # fmt: skip
