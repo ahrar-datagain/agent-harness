@@ -1767,6 +1767,8 @@ def build_brief(
     from harness_core.errors import render
 
     reminders: list[str] = []
+    if work_summary:
+        reminders.extend(work_summary.get("waiting_tickets", []))
     if data.get("team_error"):
         reminders.append("Team board open count unavailable.")
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
@@ -1919,7 +1921,7 @@ def build_brief(
             f"{contract_pointer['unresolved_count']}/{contract_pointer['required_count']} required criteria unresolved, "
             f"{contract_pointer['reference_count']} approved ref(s). Run `harness work context`."
         )
-    if work_summary:
+    if work_summary and work_summary.get("active_count"):
         unsync = (
             f", {work_summary['unsynced']} pending sync"
             if work_summary.get("unsynced")

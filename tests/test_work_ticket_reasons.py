@@ -4,18 +4,29 @@ from __future__ import annotations
 
 import ast
 import json
+import sqlite3
 import stat
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 import harness_cli
 from harness_cli import onboarding, workflow
-from harness_core import colophon_tickets, leak, paths, radar, work
+from harness_core import (
+    colophon_tickets,
+    leak,
+    paths,
+    radar,
+    selection,
+    unit_board,
+    work,
+)
+from harness_core.errors import HarnessError
 
 REFUSAL = "a Widget needs severity, parent"
 FAKE_SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
@@ -43,7 +54,6 @@ def _fake_colophon(tmp_path: Path) -> tuple[Path, Path]:
     script.write_text(
         f"""#!{sys.executable}
 import json, sys
-from collections.abc import Callable
 from pathlib import Path
 
 STATE = Path({str(state_file)!r})
@@ -62,10 +72,30 @@ if db["signed_out"]:
 if name in db["refuse"]:
     sys.stderr.write("error: " + db["refuse"][name] + "\\n")
     sys.exit(1)
-if name == "whoami --json":
+if db.get("remember") and name in ("issue move", "issue comment"):
+    key = args[2]
+    request = [args, sys.stdin.read() if name == "issue comment" else ""]
+    idem = args[args.index("--idempotency-key")+1]
+    seen = db.setdefault("answers", {{}})
+    if idem in seen:
+        assert request == seen[idem]
+    else:
+        issue = db["issues"][key]
+        if name == "issue move":
+            assert args[3] == issue["transitions"][0]["id"]
+            assert int(args[args.index("--if-version")+1]) == issue["version"]
+            issue.update(status="done", transitions=[])
+        seen[idem] = request
+        issue["version"] += 1
+        save()
+        if db.get("lost"):
+            sys.stderr.write("error: could not reach the service — connection reset")
+            sys.exit(1)
+    print(json.dumps(db["issues"][key] if name == "issue move" else {{"id": "comment-1"}}))
+elif name == "whoami --json":
     print(json.dumps({{
         "workspace": {{"id": "ws-uuid-1", "subdomain": "example-cloud"}},
-        "person": {{"id": "p-1", "name": "Test Owner", "role": "owner"}},
+        "person": {{"id": db.get("person", "p-1"), "name": "Test Owner", "role": "owner"}},
         "scopes": ["tickets", "projects"],
         "tickets": {{"contract": "1"}},
     }}))
@@ -328,20 +358,14 @@ def test_sync_reports_refused_comment_move_and_transition_read(
             "UPDATE work_items SET synced=0, pending_sync_json=? WHERE id=?",
             (
                 json.dumps(
-                    [
-                        {"op_id": "c-1", "op": "comment", "body": "a note", "ts": 1},
-                        {
-                            "op_id": "l-1",
-                            "op": "land",
-                            "body": "landed",
-                            "transition": "done",
-                            "ts": 2,
-                        },
-                    ]
+                    [{"op_id": "c-1", "op": "comment", "body": "a note", "ts": 1}]
                 ),
                 key,
             ),
         )
+    assert work.done_work(cfg, ws, actor, work_id=key, transition="done", now=1500)[
+        "queued_sync"
+    ]
 
     _set(state_file, refuse={"issue comment": "comments are closed"})
     res = work.sync_work(cfg, ws, actor, refresh_remote=False, now=2000)
@@ -360,6 +384,14 @@ def test_sync_reports_refused_comment_move_and_transition_read(
     res = work.sync_work(cfg, ws, actor, refresh_remote=False, now=2200)
     assert res["errors"] == [f"{key}: colophon_move_failed"]
     assert res["error_details"][0]["reason"] == "the move is not open to you"
+    notice = work.status_work(cfg, ws, actor, include_remote=False)["waiting_tickets"][
+        0
+    ]
+    assert (
+        "closed here" in notice
+        and "refused" in notice
+        and "harness work sync" in notice
+    )
 
     _set(state_file, refuse={})
     res = work.sync_work(cfg, ws, actor, refresh_remote=False, now=2300)
@@ -531,9 +563,10 @@ def test_land_says_why_the_transition_was_not_applied(
         colophon_bin=str(fake_bin),
         now=2000,
     )
-    # As before, the land goes through with a plain comment; now it says the move was not made, and why.
+    # Keep the requested move until the ticket can be read and its version frozen.
     assert landed["ok"] is True and landed["transitioned_to"] == ""
-    assert landed["comment_posted"] is True and _state(state_file)["moves"] == []
+    assert landed["queued_sync"] and not landed["comment_posted"]
+    assert _state(state_file)["moves"] == _state(state_file)["comments"] == []
     assert landed["ticket_warnings"] == [
         {
             "call": "issue_view",
@@ -1000,3 +1033,363 @@ def test_the_sign_in_line_keeps_the_withheld_sentence_whole(
     assert reason == colophon_tickets.WITHHELD and len(reason) > 140
     _set(state_file, signed_out="z" * 400)
     assert colophon_tickets.whoami(binary=str(fake_bin)).reason == "z" * 140
+
+
+type AnswerEnv = tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path]
+
+
+def _answer_item(env: AnswerEnv, *, lost: bool = True) -> None:
+    cfg, ws, actor, _, state_file = env
+    work.start_work(cfg, ws, actor, title="Task", project_key="DEMO")
+    radar.claim_paths(cfg, ws, actor, ["app.py"])
+    issues = _state(state_file)["issues"]
+    issues["DEMO-1"].update(version=8, transitions=[dict(id="finish-id", to="done")])
+    _set(state_file, issues=issues, remember=True, lost=lost)
+
+
+@pytest.mark.parametrize("transition", ["done", ""])
+def test_ticket_answer_lost_after_commit_replays_exact_request(
+    env: AnswerEnv, transition: str
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    answer = work.done_work(
+        cfg,
+        ws,
+        actor,
+        work_id="DEMO-1",
+        transition=transition,
+        note="private payload",
+        now=1000,
+    )
+    assert answer["ok"] and answer["queued_sync"] and not answer["comment_posted"]
+    assert answer["released"]["radar_claims"] == 1
+    assert not radar.active_claims(cfg, ws)[0]
+    saved = work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"]
+    assert saved["status"] == "done" and not saved["synced"]
+    before = _state(state)
+    assert len(before["answers"]) == 1
+    idem = next(iter(before["answers"]))
+    assert idem not in str(answer) and "private payload" not in str(
+        saved["pending_sync"]
+    )
+    assert "waiting for the ticket service" in str(saved)
+    sync = work.sync_work(cfg, ws, actor, refresh_remote=False, now=1001)
+    assert sync["ok"] and sync["synced_items"] == 1
+    after = _state(state)
+    assert after["answers"] == before["answers"]
+    assert after["calls"].count("issue view") == before["calls"].count("issue view")
+    assert after["issues"]["DEMO-1"]["version"] == 9
+    assert not work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"][
+        "pending_sync"
+    ]
+
+
+def test_ticket_answer_interrupted_ack(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env, lost=False)
+
+    def stop(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(work, "_drop_op", stop)
+        with pytest.raises(KeyboardInterrupt):
+            work.done_work(
+                cfg, ws, actor, work_id="DEMO-1", transition="done", now=1000
+            )
+    assert work.sync_work(cfg, ws, actor, refresh_remote=False, now=1005)["ok"]
+    assert _state(state)["calls"].count("issue move") == 2
+    assert len(_state(state)["answers"]) == 1
+    assert not radar.active_claims(cfg, ws)[0]
+
+
+@pytest.mark.parametrize("change", ["expiry", "person", "program", "reopened", "clock"])
+def test_ticket_answer_unprovable_replay_stays_local(
+    env: AnswerEnv, change: str
+) -> None:
+    cfg, ws, actor, binary, state = env
+    _answer_item(env)
+    work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done", now=1000)
+    if change == "person":
+        _set(state, person="another")
+    if change == "program":
+        binary.write_text(binary.read_text() + "\n# changed\n")
+    if change == "reopened":
+        actor = radar.Actor("new-owner", "codex", True)
+        work.start_work(cfg, ws, actor, ticket_key="DEMO-1", offline=True, now=1001)
+    previous = _state(state)["calls"].copy()
+    clock = {"expiry": 90000, "clock": 800}.get(change, 1002)
+    result = work.sync_work(cfg, ws, actor, refresh_remote=False, now=clock)
+    assert not result["ok"] and "DEMO-1" in str(result) and "finish-id" in str(result)
+    assert not any(
+        c.startswith("issue ") for c in _state(state)["calls"][len(previous) :]
+    )
+    item = work.get_contract_spec(cfg, ws, actor, work_id="DEMO-1")["item"]
+    assert item["status"] == ("in_progress" if change == "reopened" else "done")
+    assert item["pending_sync"] and not item["synced"]
+
+
+def test_ticket_answer_timeout_remains_visible_until_confirmed(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env, lost=False)
+    move = colophon_tickets.move_issue
+
+    def timed_out(*args: Any, **kw: Any) -> None:
+        move(*args, **kw)
+        raise HarnessError("colophon_timeout")
+
+    with monkeypatch.context() as m:
+        m.setattr(colophon_tickets, "move_issue", timed_out)
+        result = work.done_work(
+            cfg, ws, actor, work_id="DEMO-1", transition="done", release_resources=False
+        )
+    assert result["queued_sync"] and not result["released"]["radar_claims"]
+    with pytest.raises(work.LocalRefusal, match="work_ticket_pending"):
+        work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done")
+    assert _state(state)["calls"].count("issue move") == 1
+    monkeypatch.setattr(selection, "read_unit_runs", Mock(return_value=(0, {}, {}, [])))
+    board = unit_board.observe(cfg, ws)
+    brief, data = radar.build_brief(cfg, ws, shm_root=ws / "scratch")
+    assert not data["work"].get("active_count")
+    for shown in (unit_board.render(board), brief, result["ticket_delivery"]):
+        assert "waiting for the ticket service" in shown and "DEMO-1" in shown
+        assert "harness work sync" in shown
+    assert work.sync_work(cfg, ws, actor, refresh_remote=False)["ok"]
+    assert not work.read_summary(cfg, ws)
+    assert len(radar.active_claims(cfg, ws)[0]) == 1
+
+
+@pytest.mark.parametrize("refusal", [True, False])
+def test_ticket_answer_late_reply_cannot_close_a_new_owners_item(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch, refusal: bool
+) -> None:
+    cfg, ws, actor, _, _ = env
+    _answer_item(env, lost=False)
+    other = radar.Actor("next-owner", "codex", True)
+    move = colophon_tickets.move_issue
+
+    def during_move(*args: Any, **kw: Any) -> None:
+        if not refusal:
+            move(*args, **kw)
+        work.start_work(cfg, ws, other, ticket_key="DEMO-1", offline=True)
+        radar.claim_paths(cfg, ws, other, ["app.py"])
+        if refusal:
+            raise colophon_tickets.TicketCallError(
+                "colophon_move_failed", "move refused"
+            )
+
+    monkeypatch.setattr(colophon_tickets, "move_issue", during_move)
+    result = work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done")
+    assert result["released"]["radar_claims"] == 1
+    assert [r.thread_id for r in radar.active_claims(cfg, ws)[0]] == [other.thread_id]
+    item = work.get_contract_spec(cfg, ws, other, work_id="DEMO-1")["item"]
+    assert item["status"] == "in_progress" and item["thread_id"] == other.thread_id
+    assert bool(item["pending_sync"]) == refusal
+
+
+def test_ticket_answer_offline_create_precedes_the_frozen_move(env: AnswerEnv) -> None:
+    cfg, ws, actor, _, state = env
+    start = work.start_work(
+        cfg, ws, actor, title="Offline", project_key="DEMO", offline=True
+    )
+    wid = start["item"]["id"]
+    work.done_work(cfg, ws, actor, work_id=wid, transition="done")
+    _set(state, remember=True, lost=True)
+    first = work.sync_work(cfg, ws, actor, refresh_remote=False)
+    assert not first["ok"] and "colophon_answer_unknown" in str(first)
+    item = work.get_contract_spec(cfg, ws, actor, work_id=wid)["item"]
+    assert item["colophon_key"] == "DEMO-1" and len(item["pending_sync"]) == 1
+    assert work.sync_work(cfg, ws, actor, refresh_remote=False)["ok"]
+    saved = _state(state)
+    assert len(saved["answers"]) == 1
+    assert [op for op in saved["calls"] if op.startswith("issue ")] == [
+        "issue create",
+        "issue view",
+        "issue move",
+        "issue move",
+    ]
+
+
+def test_ticket_answer_legacy_operation_stops_only_its_item(env: AnswerEnv) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    legacy = [
+        {"op": "land", "body": "old payload", "transition": "done"},
+        {"op": "comment", "body": "next payload"},
+    ]
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET status='done',pending_sync_json=?,synced=0",
+            (json.dumps(legacy),),
+        )
+    res = work.sync_work(cfg, ws, actor, refresh_remote=False)
+    assert not res["ok"] and "DEMO-1" in str(res["error_details"][0]["hints"])
+    assert "payload" not in str(res) and not _state(state).get("answers")
+    with work.open_db(cfg, ws) as db:
+        assert (
+            json.loads(
+                db.execute("SELECT pending_sync_json FROM work_items").fetchone()[0]
+            )
+            == legacy
+        )
+
+
+def test_ticket_answer_lost_access_does_not_block_another_close(env: AnswerEnv) -> None:
+    cfg, ws, actor, _, state = env
+    for title in ("First", "Second"):
+        work.start_work(cfg, ws, actor, title=title, project_key="DEMO")
+    _set(state, signed_out="unavailable")
+    for key in ("DEMO-1", "DEMO-2"):
+        assert work.done_work(cfg, ws, actor, work_id=key, transition="done")[
+            "queued_sync"
+        ]
+    issues = _state(state)["issues"]
+    del issues["DEMO-1"]
+    _set(state, issues=issues, signed_out="")
+    result = work.sync_work(cfg, ws, actor, refresh_remote=False)
+    assert result["synced_items"] == 1 and not result["ok"]
+    error = result["error_details"][0]
+    assert error["scope"] == "DEMO-1" and "No issue DEMO-1" in error["reason"]
+    assert "done" in str(error["hints"])
+    assert _state(state)["moves"] == [{"key": "DEMO-2", "transition": "done"}]
+    assert not _state(state)["comments"]
+
+
+@pytest.mark.parametrize(
+    "reply", ['{"key":"DEMO-1","ok":false}', "truncated DEMO-1", "[]"]
+)
+def test_ticket_answer_invalid_confirmation_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    monkeypatch.setattr(
+        colophon_tickets,
+        "_run_colophon",
+        Mock(return_value=subprocess.CompletedProcess([], 0, reply, "")),
+    )
+    with pytest.raises(HarnessError, match="colophon_answer_unknown"):
+        colophon_tickets.move_issue("DEMO-1", "done", idempotency_key="test-key")
+
+
+def test_ticket_answer_one_sql_batch_per_page(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _, _ = env
+    original = sqlite3.connect
+    statements: list[str] = []
+
+    def trace(*args: Any, **kw: Any) -> sqlite3.Connection:
+        conn = original(*args, **kw)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    def count(size: int) -> int:
+        with work.open_db(cfg, ws, write=True) as db:
+            db.execute("DELETE FROM meta WHERE key LIKE 'pending_cursor_%'")
+            db.execute("DELETE FROM work_items")
+            db.execute(
+                """WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+                   INSERT INTO work_items(id,title,status,judged_version,colophon_key,pending_sync_json,created_at,updated_at)
+                   SELECT 'id-'||i,'Local','done',1,'DEMO-'||i,
+                   json_array(json_object('op','land_v2','op_id','id-'||i,'body','ok','transition','','close_version',1)),1,1
+                   FROM n""",
+                (size,),
+            )
+            statements.clear()
+            db.set_trace_callback(statements.append)
+            assert len(work.waiting_tickets(db, 25)) == min(25, size)
+            (query,) = statements
+            plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + query)]
+            assert any("work_items_pending_queue" in step for step in plan), plan
+            assert not any("TEMP B-TREE" in step for step in plan), plan
+
+        with monkeypatch.context() as m:
+            m.setattr(sqlite3, "connect", trace)
+            m.setattr(colophon_tickets, "comment_issue", Mock(return_value={}))
+            statements.clear()
+            result = work.sync_work(cfg, ws, actor, refresh_remote=False)
+        assert result["ok"] and result["synced_items"] == min(size, 50)
+        writes = [
+            s for s in statements if s.lstrip().startswith("UPDATE work_items AS w")
+        ]
+        return len(writes)
+
+    assert count(1) == count(1000) == 2  # Reserve, then acknowledge the bounded page.
+
+
+def test_ticket_answer_another_persons_move_is_no_confirmation(env: AnswerEnv) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env)
+    _set(
+        state,
+        refuse={"issue move": "could not reach the service, connection not allowed"},
+    )
+    result = work.done_work(
+        cfg, ws, actor, work_id="DEMO-1", transition="done", now=1000
+    )
+    assert result["queued_sync"] and not _state(state).get("answers")
+    issues = _state(state)["issues"]
+    issues["DEMO-1"].update(version=9, status="done", transitions=[])
+    _set(
+        state,
+        issues=issues,
+        refuse={
+            "issue move": "DEMO-1 changed since you read it (version 9, you sent 8)"
+        },
+    )
+    sync = work.sync_work(cfg, ws, actor, refresh_remote=False, now=1001)
+    assert not sync["ok"] and not sync["synced_items"]
+    assert "colophon_move_failed" in str(sync)
+    notice = work.status_work(cfg, ws, actor, include_remote=False)["waiting_tickets"][
+        0
+    ]
+    assert "DEMO-1" in notice and "finish-id" in notice and "closed here" in notice
+    assert "refused" in notice and "harness work sync" in notice
+    before = _state(state)["calls"].count("issue move")
+    expired = work.sync_work(cfg, ws, actor, refresh_remote=False, now=44200)
+    assert not expired["ok"] and "Check the ticket history" in str(expired)
+    assert before == 2 == _state(state)["calls"].count("issue move")
+    assert not _state(state).get("answers")
+
+
+def test_ticket_answer_sync_wins_the_race_to_acknowledge(
+    env: AnswerEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env, lost=False)
+    move = colophon_tickets.move_issue
+
+    def before_ack(*args: Any, **kw: Any) -> None:
+        move(*args, **kw)
+        monkeypatch.setattr(colophon_tickets, "move_issue", move)
+        assert work.sync_work(cfg, ws, actor, refresh_remote=False)["synced_items"] == 1
+
+    monkeypatch.setattr(colophon_tickets, "move_issue", before_ack)
+    result = work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done")
+    assert result["comment_posted"] and result["released"]["radar_claims"] == 1
+    assert _state(state)["calls"].count("issue move") == 2
+    assert len(_state(state)["answers"]) == 1
+    assert not work.read_summary(cfg, ws)
+
+
+def test_ticket_answer_earlier_offline_close_can_still_send_in_order(
+    env: AnswerEnv,
+) -> None:
+    cfg, ws, actor, _, state = env
+    _answer_item(env, lost=False)
+    _set(state, signed_out="unavailable")
+    work.land_work(cfg, ws, actor, work_id="DEMO-1", note="First")
+    work.done_work(cfg, ws, actor, work_id="DEMO-1", transition="done")
+    _set(state, signed_out="")
+    assert work.sync_work(cfg, ws, actor, refresh_remote=False)["ok"]
+    assert work.sync_work(cfg, ws, actor, refresh_remote=False)["ok"]
+    assert not work.read_summary(cfg, ws)
+    assert [c for c in _state(state)["calls"] if c.startswith("issue ")][-3:] == [
+        "issue comment",
+        "issue view",
+        "issue move",
+    ]
