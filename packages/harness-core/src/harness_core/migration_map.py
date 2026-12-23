@@ -18,7 +18,7 @@ import sys
 import time
 import warnings
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -46,6 +46,7 @@ READER: Final = f"1-{sys.version_info.major}.{sys.version_info.minor}"
 """What a file says depends on these rules and on the Python that takes it apart. Raise it with the rules."""
 DROPPED_S: Final = 3 * 86_400
 _HEADS: Final = "refs/heads/"
+_LACKING: Final = "Git does not have it"
 _ERRORS: Final = (HarnessError, OSError, ValueError, KeyError, sqlite3.Error)
 
 
@@ -425,7 +426,7 @@ def _on_disk(
     held: dict[str, str],
     before: Row | None,
     then: dict[str, str],
-    keep: Callable[[str, bytes], None],
+    texts: dict[str, bytes],
 ) -> tuple[dict[str, str], Row, list[str]]:
     """The Git ID of every migration in a folder. Read again is only what has changed since the last look."""
     began = time.time_ns() - 2_000_000_000
@@ -457,7 +458,7 @@ def _on_disk(
             made = hashlib.new("sha1" if width == 40 else "sha256")
             made.update(b"blob %d\0" % len(data) + data)
             files[name] = made.hexdigest()
-            keep(files[name], data)
+            texts[files[name]] = data
     odd = {n: [oid, changed[n]] for n, oid in files.items() if held.get(n) != oid}
     return dict(sorted(files.items())), {"at": began, "odd": odd}, sorted(failed)
 
@@ -481,10 +482,6 @@ def _fill(look: _Look, folder: str, kept: Row) -> dict[str, dict[str, str]]:
                 )
             return trees[name]
 
-        def keep(oid: str, data: bytes) -> None:
-            if oid not in look.facts:
-                texts[oid] = data
-
         held = {
             label: tree(f"{commit}:{folder}") or {} for label, _, commit in look.lines
         }
@@ -506,7 +503,7 @@ def _fill(look: _Look, folder: str, kept: Row) -> dict[str, dict[str, str]]:
                     files or {},
                     last if then is not None else None,
                     then or {},
-                    keep,
+                    texts,
                 )
             except OSError:
                 look.unread.append(f"the folder of {place.name}")
@@ -516,26 +513,24 @@ def _fill(look: _Look, folder: str, kept: Row) -> dict[str, dict[str, str]]:
             place.files = disk
             place.loose = {name: seen["odd"][name][1] for name in seen["odd"]}
         if without:
-            names = ", ".join(without[:3]) + (", …" if len(without) > 3 else "")
-            look.unread.append(
-                f"{len(without)} branches have no folder {folder}: {names}"
-            )
+            names = migration_view.listed(without)
+            look.unread.append(f"no folder {folder} on {names}")
         look.disk[folder] = looked
         new = _introduced(look, folder)
         wanted = {oid for files in held.values() for oid in files.values()}
         for place in look.places:
-            wanted.update(
-                oid for f, oid in place.files.items() if oid in new or f in place.loose
-            )
+            wanted |= {oid for oid in place.files.values() if oid in new}
+            for file in place.loose:
+                # What is changed, and what it was changed from.
+                wanted |= {place.files[file], place.held.get(file) or place.files[file]}
         look.used |= wanted
         for oid in sorted(wanted - look.facts.keys()):
             data = texts.get(oid)
             if data is None:
                 answer = batch.request(oid)
                 if answer is None or answer[0] != "blob":
-                    look.facts[oid] = Facts(
-                        "", (), oid[:16], False, (), (), "Git does not have it"
-                    )
+                    look.facts[oid] = Facts("", (), oid, False, (), (), _LACKING)
+                    look.used.discard(oid)
                     continue
                 data = batch.whole(answer[1])
             look.facts[oid] = facts(data)
@@ -589,8 +584,8 @@ class _Folder:
         self.look, self.folder, self.held = look, folder, held
         self.first, self.people = first, people
         self.new = _introduced(look, folder)
-        self.line: dict[State, str] = {}
-        self.published: dict[State, str] = {}
+        # What the line means where a state is, and the Git ID of its file.
+        self.line: dict[State, tuple[str, str]] = {}
         self.open: dict[State, _Open] = {}
         self.known: dict[str, State] = {}
         self.warnings: list[Row] = []
@@ -616,8 +611,7 @@ class _Folder:
         for label, files in self.held.items():
             for file, oid in files.items():
                 if state := self._state(file, oid):
-                    self.line.setdefault(state, label)
-                    self.published.setdefault(state, oid)
+                    self.line.setdefault(state, (label, oid))
                 if look.facts[oid].problem.startswith("it"):
                     look.unread.append(f"{file} on the line: {look.facts[oid].problem}")
         published = {oid for files in self.held.values() for oid in files.values()}
@@ -636,13 +630,14 @@ class _Folder:
                     continue
                 if state in self.line:
                     continue
-                before = place.held.get(file)
-                if loose and before in look.facts:
-                    loose = self._state(file, before) != state
+                before = place.held.get(file, "")
+                if loose and before in self.new and self._state(file, before) == state:
+                    # Only a comment is changed. What counts is the commit.
+                    loose, oid = False, before
                 about = self.open.setdefault(state, _Open(file))
                 about.ids.add(oid)
                 about.places.append(place.name)
-                times = [when for _, when in self.new.get(oid, ())]
+                times = [when for _, when in self.new.get(oid) or []]
                 if loose:
                     about.loose.append(place.name)
                     times.append(place.loose[file])
@@ -711,7 +706,7 @@ class _Folder:
 
     def _facts(self, state: State) -> Facts:
         about = self.open.get(state)
-        return self.look.facts[min(about.ids) if about else self.published[state]]
+        return self.look.facts[min(about.ids) if about else self.line[state][1]]
 
     def _alike(self, a: State, b: State) -> bool:
         """Two files with one name are one migration, unless both say what they change and share none of it."""
@@ -752,7 +747,7 @@ class _Folder:
         settings = self.look.settings
         published: dict[int, State] = {}
         rows: list[Row] = []
-        for state, label in self.line.items():
+        for state, (label, _) in self.line.items():
             published.setdefault(self.groups[state], state)
             about = self._facts(state)
             rows.append(

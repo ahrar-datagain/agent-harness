@@ -336,6 +336,32 @@ def test_files_in_no_commit_and_a_detached_worktree(world: World) -> None:
     assert row["loose"] == ["folder one"] and row["places"] == ["folder one", "one"]
 
 
+def test_only_a_comment_is_changed_and_not_committed(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1")
+    before = open_rows(world.map())["1158"]
+    world.write("1158_a", text("1158", "1157", "UPDATE a SET b = 1", note="new"), one)
+    after = open_rows(world.map())["1158"]
+    assert (after["loose"], after["states"], after["written"]) == (
+        [],
+        1,
+        before["written"],
+    )
+
+
+def test_a_file_that_git_lacks_is_said_and_read_once_it_is_there(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_a", "UPDATE a SET b = 1")
+    world.git("worktree", "remove", "--force", str(one))
+    oid = world.git("rev-parse", f"one:{FOLDER}/1158_a.py")
+    blob = world.repo / ".git/objects" / oid[:2] / oid[2:]
+    blob.rename(world.base / "away")
+    assert "1158_a.py on one: Git does not have it" in world.map()["unread"]
+    (world.base / "away").rename(blob)
+    found = world.map()
+    assert not found["unread"] and open_rows(found)["1158"]["parents"] == ["1157"]
+
+
 def test_what_cannot_be_read_is_said(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
     world.write("1158_half", "<<<<<<< ours\nrevision = '1158'\n", one)
@@ -356,7 +382,7 @@ def test_what_cannot_be_read_is_said(world: World) -> None:
     said = world.map()["unread"]
     assert said == [
         "the worktree of main is not there",
-        f"1 branches have no folder {FOLDER}: empty",
+        f"no folder {FOLDER} on empty",
         "1158_half.py on one: it cannot be parsed",
         "1159_computed.py on one: its parent is computed",
         "1160_named.py on two: the name of a table or function is computed",
