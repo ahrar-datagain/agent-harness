@@ -250,7 +250,9 @@ def test_two_different_migrations_under_one_number(world: World) -> None:
     one, two = world.branch("one"), world.branch("two")
     world.add(one, "1158_bills", "CREATE TABLE bills (id int)")
     world.add(two, "1158_people", "CREATE TABLE people (id int)")
-    said = ["1158 is not the same everywhere: bills (one), people (two). Compare them"]
+    said = [
+        "1158 is 2 different migrations: bills (one), people (two). One of them takes another number"
+    ]
     assert world.said(red=True) == said
     assert world.four("one")["red"] == world.four("two")["red"] == said
 
@@ -261,9 +263,7 @@ def test_one_agent_with_two_under_one_placeholder_hears_it_too(world: World) -> 
     world.add(at, "9682_sites", "CREATE TABLE sites (id int)")
     world.git("checkout", "-q", "-b", "second", "origin/qa", at=at)
     world.add(at, "9682_offices", "CREATE TABLE offices (id int)")
-    said = (
-        "9682 is not the same everywhere: sites (first), offices (second). Compare them"
-    )
+    said = "9682 is 2 different migrations: sites (first), offices (second). One of them takes another number"
     for place in ("first", "second"):
         assert world.four(place)["red"] == [said]
     assert said in migration_view.render(world.map(), "", [], whole=True)
@@ -1290,6 +1290,213 @@ def test_a_ledger_that_is_just_being_made_holds_nothing(world: World) -> None:
     assert ask(world, world.repo, "me")["revision"] == "1158"
 
 
+# --- the reader's third round: a copy is one only with all that it follows ---------------------------------------------
+
+REFRESH = "REFRESH MATERIALIZED VIEW stats"
+BOTH = "9002 refresh (b) and {} refresh (QA) do the same. If that is meant, keep both"
+
+
+def chain(world: World, at: Path, *all_: tuple[str, str], parent: str = "1157") -> None:
+    """Migrations that follow each other. One without SQL of its own refreshes what is before it."""
+    for name, sql in all_:
+        world.add(at, name, sql or REFRESH, parent=parent)
+        parent = name.partition("_")[0]
+
+
+def column(name: str) -> str:
+    return f"ALTER TABLE source ADD COLUMN {name} int"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        [("1158_change_a", column("a")), ("1159_refresh", "")],
+        # All that it follows is there, and comes too late for this one.
+        [("1158_refresh", ""), ("1159_change_b", column("b"))],
+        # The line has something else under that name.
+        [("1158_change_b", column("c")), ("1159_refresh", "")],
+    ],
+)
+def test_the_line_has_only_taken_it_together_with_what_it_follows(
+    world: World, line: list[tuple[str, str]]
+) -> None:
+    """Whoever took this one out would have a column that nothing refreshes."""
+    b = world.branch("b")
+    chain(world, b, ("9001_change_b", column("b")), ("9002_refresh", ""))
+    chain(world, world.repo, *line)
+    world.publish("qa")
+    number = next(name[:4] for name, sql in line if not sql)
+    assert BOTH.format(number) in world.four("b")["plain"]
+    assert not [w for w in world.said() if w[:4] == "9002" and "take it out" in w]
+
+
+def test_what_the_line_has_taken_in_one_after_the_other_is_a_copy(
+    world: World,
+) -> None:
+    """Also between others, on two branches, and where the next one follows it by its old number."""
+    b = world.branch("b")
+    chain(world, b, ("9001_change_b", column("b")), ("9002_refresh", ""))
+    world.git("branch", "same", "b")
+    chain(
+        world,
+        world.repo,
+        ("1158_other", column("x")),
+        ("1159_change_b", column("b")),
+        ("1160_other_too", column("y")),
+        ("1161_refresh", ""),
+    )
+    world.publish("qa")
+    out = [
+        "9001 change_b on b, same is on the line as 1159 (QA), take it out",
+        "9002 refresh on b, same is on the line as 1161 (QA), take it out",
+    ]
+    assert world.said() == out
+    # What is taken out is no longer in the way, and the other branch still hears both.
+    (b / FOLDER / "9001_change_b.py").unlink()
+    world.commit(b)
+    assert (
+        "9002 refresh on your branch is on the line as 1161 (QA), take it out"
+        in (world.four("b")["red"])
+    )
+    assert len(world.four("same")["red"]) == 2
+
+
+def test_the_line_has_changed_the_one_in_the_middle(world: World) -> None:
+    b = world.branch("b")
+    mine = ("9001_a", column("a")), ("9002_b", column("b")), ("9003_refresh", "")
+    chain(world, b, *mine)
+    chain(
+        world,
+        world.repo,
+        ("1158_a", column("a")),
+        ("1159_b", "ALTER TABLE source ADD COLUMN b text"),
+        ("1160_refresh", ""),
+    )
+    world.publish("qa")
+    red = world.four("b")["red"]
+    assert "9001 a on your branch is on the line as 1158 (QA), take it out" in red
+    assert any(said.startswith("b is the name of 9002 (b)") for said in red)
+    assert not any("9003" in said for said in red)
+    soft = "9003 refresh (b) and 1160 refresh (QA) do the same. If that is meant, keep both"
+    assert world.four("b")["plain"] == [soft]
+    # Once that is settled, the last one is a copy as well.
+    chain(world, b, ("9002_b", "ALTER TABLE source ADD COLUMN b text"), parent="9001")
+    assert len([s for s in world.four("b")["red"] if s.endswith("take it out")]) == 3
+
+
+def test_what_it_follows_is_only_on_another_branch(world: World) -> None:
+    chain(world, world.branch("a"), ("9001_change_a", column("a")))
+    chain(world, world.branch("b"), ("9002_refresh", ""), parent="9001")
+    chain(world, world.repo, ("1158_x", column("x")), ("1159_refresh", ""))
+    world.publish("qa")
+    assert world.said() == [BOTH.format("1159")]
+
+
+def test_a_commit_proves_it_also_where_the_first_one_was_left_out(world: World) -> None:
+    one = world.branch("one")
+    chain(world, one, ("9001_a", column("a")), ("9234_index", REFRESH))
+    joined = world.branch("joined")
+    world.git("cherry-pick", "one", at=joined)
+    world.git("mv", f"{FOLDER}/9234_index.py", f"{FOLDER}/1158_index.py", at=joined)
+    world.add(joined, "1158_index", REFRESH + " WITH DATA")
+    world.publish("qa", "joined")
+    assert (
+        "9234 index on your branch is on the line as 1158 (QA), take it out"
+        in (world.four("one")["red"])
+    )
+
+
+def test_two_branches_refresh_each_after_its_own_change(world: World) -> None:
+    """These are two, although both have a real number."""
+    for name, first in (("b", 1158), ("c", 1160)):
+        chain(
+            world,
+            world.branch(name),
+            (f"{first}_change_{name}", column(name)),
+            (f"{first + 1}_refresh", ""),
+        )
+    same = (
+        "1159 refresh (b) and 1161 refresh (c) do the same. If that is meant, keep both"
+    )
+    assert same in world.said(red=False) and not world.said(red=True)
+    # With the same before it, it is one.
+    chain(
+        world,
+        world.branch("d"),
+        ("1162_change_b", column("b")),
+        ("1163_refresh", ""),
+    )
+    red = "refresh is there under several numbers: 1159 (b), 1163 (d)"
+    assert red in world.said(red=True)
+
+
+@pytest.mark.parametrize("settings", [POLICY, "[work]\n"])
+def test_an_older_reservation_counts_where_its_parent_is(
+    world: World, settings: str
+) -> None:
+    (world.repo / ".harness.toml").write_text(settings)
+    jobs = "jobs/migrations/versions"
+    (world.repo / jobs).mkdir(parents=True)
+    (world.repo / jobs / "0001_a.py").write_text(text("0001", None, "UPDATE a SET b=1"))
+    world.commit()
+    world.publish("qa")
+    row = "(repo, revision, parent_revision, owner_thread, provider, created_at, updated_at)"
+    # The third one follows nothing that anybody knows. The folder above has one of them.
+    old = (("1158", "1157"), ("1159", "1158"), ("0002", "0000"))
+    for root, all_ in ((world.repo, old[:2]), (world.base, old[2:])):
+        with locks.open_db(world.config, root, write=True) as db:
+            db.executemany(
+                f"INSERT INTO migration_slots{row} VALUES('app', ?, ?, 'old', 'x', 1, 1)",
+                all_,
+            )
+    shown = {m["folder"]: (m["next"], len(m["reserved"])) for m in world.map_all()}
+    assert shown == {FOLDER: ("1160", 2), jobs: ("0002", 0)}
+    # It is not given once more either.
+    given = ask(world, world.repo, "me", versions_dir=jobs, chain_reserved=True)
+    assert (given["revision"], given["down_revision"]) == ("0003", "0001")
+    given = ask(world, world.repo, "me", chain_reserved=True)
+    assert (given["revision"], given["down_revision"]) == ("1160", "1159")
+    actor = radar.Actor("old", "x", True, observed=frozenset({"old"}))
+    assert locks.close_migration_slot(world.config, world.repo, actor, "1158")["ok"]
+    assert {m["folder"]: m["next"] for m in world.map_all()} == {
+        FOLDER: "1161",
+        jobs: "0004",
+    }
+
+
+def test_a_folder_that_holds_no_migrations_gets_no_number(world: World) -> None:
+    refused = ask(world, world.repo, "me", versions_dir="alembic")
+    assert (
+        refused["next"] == f"alembic is no folder of migrations. Known here: {FOLDER}"
+    )
+    docs = world.repo / "docs"
+    docs.mkdir()
+    (docs / "conf.py").write_text("x = 1\n")
+    assert (
+        "docs is no folder of migr"
+        in ask(world, world.repo, "me", versions_dir="docs")["next"]
+    )
+    assert not locks.list_migrations(world.config, world.repo)
+    # A new one is empty, or has what every package has.
+    (docs / "conf.py").rename(docs / "__init__.py")
+    assert ask(world, world.repo, "me", versions_dir="docs")["revision"] == "0001"
+
+
+def test_one_that_cannot_be_parsed_is_the_reason_and_not_the_ends(world: World) -> None:
+    one = world.branch("one")
+    world.add(one, "1158_ok", "UPDATE first SET a = 1")
+    bad = text("1159", "1158", "UPDATE first SET a = 2")
+    world.write("1159_bad", bad.replace("def up", "<<<<<<< HEAD\ndef up"), one)
+    said = "1159_bad.py, it cannot be parsed"
+    refused = ask(world, one, "me")["next"]
+    assert said in refused and "ends" not in refused
+    red = world.four("one")["red"]
+    assert any(said in line for line in red) and not any("ends" in r for r in red)
+    assert ask(world, one, "me", base_ref="one")["down_revision"] == "1158"
+    # It holds up nobody else.
+    assert ask(world, world.repo, "me")["revision"] == "1161"
+
+
 class Days:
     """Random days in one repository. It knows by itself which numbers were ever there, by names and by contents."""
 
@@ -1676,7 +1883,7 @@ def test_a_warning_counts_as_told_only_when_it_was_shown(
     whole = "\n".join(line for lines in heard for line in lines)
     for folder in folders:
         assert f"Migrations in {folder}: " in whole
-    assert whole.count("RED: 0002 is not the same everywhere") == 3
+    assert whole.count("RED: 0002 is 2 different migrations") == 3
 
 
 def test_the_history_is_rewritten_while_it_is_read(
@@ -1824,16 +2031,16 @@ def test_the_shape_of_a_large_project(
     for w in found["warnings"]:
         kinds.setdefault(w["kind"], set()).add(w["number"])
     # Ten are on the line under their real number. One of them, 1133, belongs to another migration there.
-    assert kinds["out"] == set(
-        "1133 9001 9232 9256 9263 9286 9310 9374 9380 9424".split()
-    )
+    assert kinds["out"] == set("1133 9001 9232 9256 9286 9310 9374 9380 9424".split())
+    # The tenth was taken in without the four that it follows, and nothing here tells it from one that was meant.
+    assert kinds["again"] == {"9263"}
     given = {w["number"]: w["to"] for w in found["warnings"] if w["kind"] == "out"}
     assert (given["1133"], given["9256"]) == ("1136", "1154")
     assert (
         len({p for w in found["warnings"] if w["kind"] == "out" for p in w["places"]})
-        == 17
+        == 15
     )
-    # Seven do the same there. Three came with a placeholder and were changed a little when they got their number.
+    # Six do the same there. Three came with a placeholder and were changed a little when they got their number.
     assert {*shape["became"].values()} == {"9232", "9310", "9424"} <= kinds["out"]
     assert kinds["clash"] == {"1131"} and "numbers" not in kinds
     older = "1106 9302 9311 9336 9405 9419 9426 9437 9439 9497 9502 9674 9682 9776"

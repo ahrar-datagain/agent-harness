@@ -461,12 +461,19 @@ def allocate_migration(
 
     try:
         # One's own files, also a published one that is changed: there the name does not say it all.
-        own = chain(f.read_text(errors="replace") for f in (repo / folder).glob("*.py"))
+        files_ = {*(repo / folder).glob("*.py")} - {repo / folder / "__init__.py"}
+        own = chain(f.read_text(errors="replace") for f in files_)
         sources = git_alembic_sources(repo, [folder], base_ref) if base_ref else {}
         rows = chain(sources.values()) if base_ref else own
         seen = {migration_map.digits(row["number"]) for row in (*own, *rows)}
         seen |= {migration_map.number_in(Path(name).name) for name in sources}
         place = migration_view.place_of(found, str(repo))
+        riddle = "" if base_ref else migration_view.riddle(found, place)
+        others = [m["folder"] for m in maps if m["folder"] != folder]
+        inner = any(other.startswith(f"{folder}/") for other in others)
+        if inner or (files_ and not (own or riddle or sources)):
+            known = ", ".join(others) or "none"
+            return refuse(f"{folder} is no folder of migrations. Known here: {known}")
         heads = migration_view.own_ends(found, place)
         if base_ref:
             heads = migration_view.ends(rows)
@@ -474,8 +481,17 @@ def allocate_migration(
         published = [r for r in found["migrations"] if not (r["places"] or base_ref)]
         remember_numbers(config, main, folder, seen - {""})
         with open_db(config, main, write=True) as conn:
-            slots = list_migrations(config, workspace, repo_rel=repo_key)
-            active = [slot for slot in slots if slot["folder"] in ("", folder)]
+            slots = list_migrations(
+                config, workspace, repo_rel=repo_key, include_closed=True
+            )
+            # Those of before do not say their folder. The map has found out which are for this one.
+            old = {("", slot["revision"]) for slot in found["reserved"]}
+            active = [
+                s
+                for s in slots
+                if s["status"] == "reserved"
+                and (s["folder"] == folder or (s["folder"], s["revision"]) in old)
+            ]
             if chain_reserved and active:
                 heads = [active[-1]["revision"]]
             twice = [n for n, k in Counter(r["number"] for r in rows).items() if k > 1]
@@ -483,8 +499,10 @@ def allocate_migration(
                 why = f"{twice[0]} is the revision of two files"
             elif ring := migration_view.ring([*rows, *published]):
                 why = f"{' and '.join(ring)} follow each other"
+            elif len(heads) > 1:
+                why = riddle or f"{' and '.join(heads)} are both ends"
             else:
-                why = f"{' and '.join(heads)} are both ends" if len(heads) > 1 else ""
+                why = ""
             if why:
                 way = "Repair that, or name a commit to follow with --base"
                 return refuse(f"not clear what to follow, {why}. {way}")
@@ -492,9 +510,8 @@ def allocate_migration(
             ask = "SELECT number FROM numbers WHERE folder = ?"
             taken = {row["number"] for row in conn.execute(ask, (folder,))}
             next_rev = migration_view.free(found, taken)
-            # Here a number can be reserved only once, whatever the folder.
-            ask = "SELECT revision FROM migration_slots WHERE repo = ?"
-            held = {row["revision"] for row in conn.execute(ask, (main.name,))}
+            # In a repository a number can be reserved only once, whatever the folder.
+            held = {slot["revision"] for slot in slots}
             while next_rev in held:
                 taken.add(next_rev)
                 next_rev = migration_view.free(found, taken)

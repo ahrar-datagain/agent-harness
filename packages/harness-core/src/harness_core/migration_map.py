@@ -547,7 +547,10 @@ class _Folder:
             self.links[self.known.get(before, before)].add(self.known.get(after, after))
         self.groups = self._same()
         self.warnings: list[Row] = []
-        # What each open one follows, and what that follows. It was written after those.
+        # What each one was made into, and which numbers have another one on the line by now.
+        self.later: dict[State, set[State | str]] = {}
+        self.to: dict[str, str] = {}
+        # The numbers of all that each open one follows. It was written after those.
         self.above: dict[State, set[str]] = {}
         self.of = {state: self._row(state) for state in (*self.line, *self.open)}
         self.rows = [*self.of.values()]
@@ -626,7 +629,7 @@ class _Folder:
         self.line = {state: label for state, label in self.line.items() if state[0]}
 
     def _same(self) -> dict[State, int]:
-        """Which states are one migration: one was made of the other, or they have one name and do the same."""
+        """Which states belong together: a commit made one of the other, or they have one name and do the same."""
         states = [*self.line, *self.open]
         group = {state: n for n, state in enumerate(states)}
         members = {n: [state] for state, n in group.items()}
@@ -695,21 +698,24 @@ class _Folder:
     def compare(self, given: Mapping[str, Row]) -> list[Row]:
         """What does not fit together. Each one names every place it concerns."""
         named = {s[1]: s for s in self.line if s[1]}
-        to = {n: named[p["name"]][0] for n, p in given.items() if p["name"] in named}
+        taken = {n: named[p["name"]] for n, p in given.items() if p["name"] in named}
+        to = self.to = {number: state[0] for number, state in taken.items()}
         for state, one in self.open.items():
-            row, past = self.of[state], given.get(state[0])
-            twins = [s for s in self.line if self._one(s, state) and s[2] == state[2]]
-            if past and state[0] in to and one.oids & {*past["oids"]}:
+            if state[0] in to and one.oids & {*given[state[0]]["oids"]}:
                 # The line gave it another number, and this is what it had before that.
-                twins.append(named[past["name"]])
-            above = self._above(state, to) if twins else set[str]()
-            for twin in twins:
-                if twin[0] not in (state[0], *above) and not row["out"]:
+                self.links[state].add(taken[state[0]])
+        self.later = {state: _reach(self.links, state) for state in self.of}
+        self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
+        for state in self.open:
+            row = self.of[state]
+            for twin in self.line:
+                other = twin[0] != state[0] and not row["out"]
+                if other and self._twins(state, twin) and self._copy(state, twin):
                     row["out"] = to[state[0]] = twin[0]
                     where = self.line[twin]
                     self._warn("out", row, row["places"], to=twin[0], where=where)
         still = [s for s in self.open if not self.of[s]["out"]]
-        self.above = {state: self._above(state, to) for state in still}
+        self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
         rows = [self.of[s] for s in still]
         by_number: dict[str, list[State]] = defaultdict(list)
         for state in (*self.line, *still):
@@ -731,9 +737,9 @@ class _Folder:
 
     def _versions(self, sides: list[State]) -> None:
         """Several contents under one number. Only what another one was made of is older. All others stand side by side."""
-        later = {s: _reach(self.links, s) for s in sides}
         newer = {
-            s: [o for o in sides if o in later[s] and s not in later[o]] for s in sides
+            s: [o for o in sides if o in self.later[s] and s not in self.later[o]]
+            for s in sides
         }
         tips: list[Row] = []
         older: dict[str, set[str]] = defaultdict(set)
@@ -748,18 +754,40 @@ class _Folder:
         if len(tips) > 1:
             on = {place for row in tips for place in row["places"]}
             both = [f"{r['name'] or 'without a name'} ({view.at(r)})" for r in tips]
-            self._warn("clash", tips[-1], on, sides=both)
+            names = len({r["name"] for r in tips})
+            self._warn("clash", tips[-1], on, sides=both, names=names)
 
-    def _above(self, state: State, to: Mapping[str, str]) -> set[str]:
-        """All that a migration follows, as it is on its own branches."""
+    def _before(self, state: State) -> set[State]:
+        """All that a migration follows: on the lines and on its own branches, or else wherever it is."""
         on = {*self.of[state]["places"]}
-        up: dict[str, set[str]] = defaultdict(set)
-        for row in self.rows:
-            if not row["places"] or on & {*row["places"]}:
-                up[row["number"]] |= {*row["parents"]}
-        # What has another number on the line by now. A number can also be there again for something else.
-        up |= {old: {new} for old, new in to.items() if old not in up}
-        return {*state[3]}.union(*(_reach(up, parent) for parent in state[3]))
+        near, at = defaultdict[str, set[State]](set), defaultdict[str, set[State]](set)
+        for one, row in self.of.items():
+            here = not row["places"] or on & {*row["places"]}
+            (near if here else at)[one[0]].add(one)
+        for old, new in self.to.items():
+            # It has another number on the line by now.
+            at[old] |= near[new]
+        # A number can also be there again for something else.
+        at |= near
+        found, ahead = set[State](), [*state[3]]
+        while ahead:
+            fresh = at.pop(ahead.pop(), set[State]())
+            found |= fresh
+            ahead += [up for one in fresh for up in one[3]]
+        return found
+
+    def _twins(self, a: State, b: State) -> bool:
+        """Whether b was made of a, or has its name and does the same. Whoever follows it does it again on purpose."""
+        alike = b in self.later[a] or (self._one(a, b) and a[2] == b[2])
+        return alike and b[0] not in self.above[a]
+
+    def _copy(self, a: State, b: State) -> bool:
+        """Whether a can go because b is there. A commit proves it. Otherwise b has to follow all that a follows, since
+        nobody takes in a migration without that."""
+        if b in self.later[a] or a in self.later[b]:
+            return True
+        there, mine = self._before(b), self._before(a) & self.open.keys()
+        return all(any(self._twins(one, s) for s in there) for one in mine)
 
     def _share(self, a: State, b: State) -> bool:
         """Whether two of one name can be meant as one: unless both say what they change and share none of it."""
@@ -780,17 +808,18 @@ class _Folder:
         found: dict[tuple[str, object], dict[str, Row]] = defaultdict(dict)
         for a in still:
             for b in (*self.line, *still):
-                one, same = self._one(a, b), a[2] == b[2] and self.said[a].acts
-                if one and b in self.open:
+                if not self._apart(a, b):
+                    continue
+                one = self._one(a, b) and b in self.open
+                if one and self._copy(a, b) and self._copy(b, a):
                     what = "numbers", self.groups[a]
-                elif same and not one:
+                elif a[2] == b[2] and self.said[a].acts:
                     what = "again", a[2]
-                elif a[1] and a[1] == b[1] and not same and self._share(a, b):
+                elif a[1] and a[1] == b[1] and self._share(a, b):
                     what = "alike", a[1]
                 else:
                     continue
-                if self._apart(a, b):
-                    found[what] |= {a[0]: self.of[a], b[0]: self.of[b]}
+                found[what] |= {a[0]: self.of[a], b[0]: self.of[b]}
         for (kind, _), sides in found.items():
             # First what is open, and there first what has its real number.
             rows = sorted(
@@ -1003,9 +1032,14 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         look.unread, look.unsure = [*unread], [*unsure]
         last = before.get(name, {})
         folder = _Folder(look, name, people)
-        # The older ones do not say their folder, so they count in each.
-        here = [slot for slot in slots if slot["folder"] in ("", name)]
-        folder.numbers |= {digits(slot["revision"]) for slot in here} - {""}
+        here: list[Row] = []
+        for slot in slots:
+            # The older ones do not say their folder. Where there are several, what they follow does.
+            up = digits(slot["parent_revision"])
+            mine = up in folder.numbers or len(folders) == 1
+            if slot["folder"] == name or (mine and not slot["folder"]):
+                here.append(slot)
+                folder.numbers |= {digits(slot["revision"])} - {""}
         seen = folder.numbers
         try:
             seen = locks.remember_numbers(config, repo, name, seen)

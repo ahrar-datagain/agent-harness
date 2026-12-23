@@ -13,7 +13,7 @@ At the start of a turn, without asking, at most three lines:
 
 ```
 Migrations: before yours 1157 (QA) · yours 1158 > 9412 · next free 1161
-RED: 1158 is not the same everywhere: invoice_dates (invoice-dates), invoice_dates (search). Compare them
+RED: 1158 is 2 different migrations: invoice_dates (invoice-dates), search_index (search). One of them takes another number
 ```
 
 It comes in full at the first turn and whenever something has changed. Otherwise it is one line, and what is red stays
@@ -54,22 +54,29 @@ What could not be read is said under "Not read", for example a file that is no P
 
 ## What belongs together
 
-Two files are one migration if a commit made one of the other, or if they have one name and do the same. Comments, the
-number and the parent do not count for that. **One name alone proves nothing, and neither does one content alone.** Then
-the text only says what they share: compare them, or keep both if that is meant.
+Two files are one migration if a commit made one of the other. Without such a commit three things have to come together:
+they have one name, they do the same, and every open migration that yours follows comes before the other one as well.
+Comments, the number and the parent do not count for the content. So a second refresh, after another change, is not
+taken for the first one.
+
+**One name alone proves nothing, and neither does one content alone.** Then the text only says what they share: compare
+them, or keep both if that is meant. You also read that where the line took your migration without those that it
+follows.
 
 Whoever follows a migration, or follows something that follows it, was written after it. So nothing is said where such a
 one has the same name or does the same again.
 
 Its owner is the branch that brought it in first and still has it like that, by the logs of the branches. A branch that
-only joins others never owns what they wrote. `group` in the JSON holds within one answer only.
+only joins others never owns what they wrote. `group` in the JSON brings together what has one name and one content or
+is connected by a commit. It holds within one answer only.
 
 ## What is red
 
 | Red | What to do |
 | --- | --- |
-| One number is not the same everywhere. | With different names: one of them takes another number. With one name: two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
-| Yours is on the line under its real number, take it out. | Take out your copy. It says this only if the one on the line has its name and does the same, or if yours is a state that the file went through on the line before it got its number there. |
+| One number is several different migrations. | One of them takes another number. What is on the line stays. |
+| One number is not the same everywhere. | Two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
+| Yours is on the line under its real number, take it out. | Take out your copy. It says this only if both are one migration, as described above, or if yours is a state that the file went through on the line before it got its number there. |
 | One name stands for yours and for another one on the line, and they do different things. | Compare them. Keep both until then: yours can have something that the line has not. |
 | Yours is an earlier state of another one. | Bring in the newer one. It says where that is. |
 | Yours follows a number that is on no line and no branch. | Follow the number that the line gave it, which is named if it is known. |
@@ -78,8 +85,9 @@ only joins others never owns what they wrote. `group` in the JSON holds within o
 | Your branch has several ends. | One has to follow the other. |
 | Two follow each other. | None of them can run. Give one of them another parent. |
 
-Only said, not red: two change the same table, two with different names do the same, a migration has both its number and
-its placeholder, two open ones have one name, or a branch no longer has a migration that it had at the last look.
+Only said, not red: two change the same table, two do the same and are not proven to be one, a migration has both its
+number and its placeholder, two open ones have one name, or a branch no longer has a migration that it had at the last
+look.
 
 ## Take a number
 
@@ -99,15 +107,16 @@ It is always kept under its one path in the repository.
 
 It reserves nothing, exits with 3 and says why:
 
-- The folder is not in the repository, or nobody can enter it.
+- The folder is not in the repository, or nobody can enter it. Or it holds no migrations: it has a folder of migrations
+  in it, or its files have no revision.
 - A line that is named in the settings is not here.
 - **Nobody can read a file or a folder of migrations, in any worktree.** It can have any number, whatever its name says.
   The same holds where the number is computed, and where a file cannot be parsed and does not say one number in plain
   text. Open, repair or remove it.
 - The list of numbers or the reservations cannot be read, or somebody holds them.
-- Nobody can tell what to follow: your branch or the lines have two ends, two migrations follow each other, or two files
-  in your folder have one revision. Repair that, or say what to follow with `--base`. That is also how you get the
-  number that you need for the repair.
+- Nobody can tell what to follow: your branch or the lines have two ends, two migrations follow each other, a file on
+  your branch does not say what it follows, or two files in your folder have one revision. Repair that, or say what to
+  follow with `--base`. That is also how you get the number that you need for the repair.
 - The folder has IDs and no numbers. Alembic makes the ID itself.
 - There are no settings, and far above the numbers of the line begins another group, for example 9682 above 1168. These
   can be placeholders. [Write the settings](#settings), also if they are none.

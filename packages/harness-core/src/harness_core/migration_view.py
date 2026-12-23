@@ -184,6 +184,12 @@ def own_ends(m: Row, place: str) -> list[str]:
     return ends(rows or [r for r in m["migrations"] if not r["places"]])
 
 
+def riddle(m: Row, place: str) -> str:
+    """A file on this branch that does not say everything, so that nobody can tell what follows what."""
+    rows = [r for r in m["migrations"] if place in r["places"] and r["problem"]]
+    return f"{rows[0]['file']}, {rows[0]['problem']}" if rows else ""
+
+
 def _chain(rows: Iterable[Row]) -> str:
     """Who follows whom, as `1158 > 1160, 1159`. Only a real parent stands before a `>`."""
     up: dict[str, set[str]] = defaultdict(set)
@@ -230,8 +236,8 @@ def four(m: Row, me: Collection[str]) -> Row:
 
     said = [(w["red"], say(w, place)) for w in _sorted(m)]
     if len(tips := ends(r for r in here if not r["out"])) > 1:
-        both = f"your branch has {len(tips)} ends, {listed(tips)}"
-        said.insert(0, (True, f"{both}: one has to follow the other"))
+        both = f"your branch has {len(tips)} ends, {listed(tips)}: one has to follow the other"
+        said.insert(0, (True, riddle(m, place) or both))
     return dict(
         before=[f"{n} ({where.get(n, 'nowhere')})" for n in sorted(above, key=order)],
         mine=_chain(mine),
@@ -270,6 +276,8 @@ def say(w: Row, place: str = "") -> str:
     match w["kind"]:
         case "clash":
             sides = listed(w["sides"], 4)
+            if w["names"] > 1:
+                return f"{number} is {w['names']} different migrations: {sides}. One of them takes another number"
             return f"{number} is not the same everywhere: {sides}. Compare them"
         case "ring":
             return f"{' and '.join(w['ring'])} on {on} follow each other, so none of them can run"
