@@ -83,7 +83,7 @@ def run(
 
     def one(
         name: str, label: str, more: Mapping[str, str], begun: Callable[[], None]
-    ) -> tuple[Outcome, list[list[str]], list[Any]]:
+    ) -> tuple[Outcome, str, list[Any]]:
         """One pytest with a home, a temporary folder and a log of its own. Then what it said, and what it changed."""
         part, short = own / "parts" / name, temp / name
         (part / "home").mkdir(parents=True, mode=0o700)
@@ -101,11 +101,10 @@ def run(
         except HarnessError as error:
             # Nothing leaves the room as an error once the command can have begun.
             done = Outcome("not_started", reason=error.code)
-        rows: list[list[str]] = []
-        changed: list[Any] = []
+        text, changed = "", list[Any]()
         try:
             if (part / "results").exists():
-                rows = results.read((part / "results").read_text())
+                text = (part / "results").read_text()
             if (part / "look").exists():
                 changed = json.loads((part / "look").read_text())
         except OSError, ValueError:
@@ -118,14 +117,15 @@ def run(
             with suppress(HarnessError, OSError):
                 with fs.SafeDir.open(folder.parent, root=folder.parent) as area:
                     area.remove_tree(folder.name, folder.stat(), stage=True)
-        return done, rows, changed
+        return done, text, changed
 
-    found, rows, _ = one(FIND, "finding the tests", {"HARNESS_FIND": "1"}, lambda: None)
+    found, text, _ = one(FIND, "finding the tests", {"HARNESS_FIND": "1"}, lambda: None)
+    rows = results.read(text)
     names = [name for said, name in rows if said == "found"]
-    missed = [row for row in rows if row[0] == "not collected"]
-    good = found.exit_code == 0 and len({*names}) == len(names) > 0 and not missed
+    # Nothing else than what was found, and the end.
+    good = found.exit_code == 0 and results.whole(rows) and len({*names}) == len(rows) - 1 > 0  # fmt: skip
     chosen = cut(names, count) if good else []
-    say({"parts": chosen, "missed": missed})
+    say({"parts": chosen, "found": text})
     if not good:
         if found.outcome == "finished":
             return replace(found, outcome="incomplete", reason="not_all_found")
@@ -135,10 +135,10 @@ def run(
         only = own / f"names-{number}"
         only.write_text(json.dumps(chosen[number - 1]))
         label = f"part {number} of {len(chosen)}"
-        done, rows, changed = one(
+        done, text, changed = one(
             str(number), label, {"HARNESS_ONLY": str(only)}, begun
         )
-        row = {"part": number, "outcome": done.to_dict(), "rows": rows}
+        row = {"part": number, "outcome": done.to_dict(), "rows": text}
         say({**row, "changed": changed})
         return done
 
@@ -195,17 +195,16 @@ class Gathered:
     def take(self, said: Mapping[str, Any]) -> None:
         if "parts" in said:
             self.parts = said["parts"]
-            self.rows = [["found", name] for part in self.parts for name in part]
-            self.rows += said["missed"]
+            self.rows = [row for row in results.read(said["found"]) if row[0] != "over"]
             return
         number: int = said["part"]
-        rows: list[list[str]] = said["rows"]
-        self.ends[number] = Outcome(**said["outcome"])
+        rows = results.read(said["rows"])
+        self.ends[number] = Outcome.read(said["outcome"])
         self.changed |= {(side, name) for side, name in said["changed"]}
         found = {name for what, name in rows if what == "found"}
         if found and found != {*self.parts[number - 1]}:
             self.wrong.append(("found other tests than it was given", f"part {number}"))
-        if ["over", ""] not in rows:
+        if not results.whole(rows):
             self.wrong.append(("broke off", f"part {number}"))
         self.rows += [row for row in rows if row[0] not in ("found", "over")]
         if len(self.ends) == len(self.parts):

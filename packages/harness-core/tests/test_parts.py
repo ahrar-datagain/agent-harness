@@ -259,15 +259,21 @@ def test_1(x): pass
     assert len(seen["rest"]) == 1 and seen["rest"][0].startswith("test_b.py::test_1[")
 
 
+def lines(*rows: list[str]) -> str:
+    return "".join(json.dumps(row) + "\n" for row in rows)
+
+
 def test_a_part_that_finds_other_tests_is_named() -> None:
     """Each test has one result all the same, so only what the part itself has found tells it."""
     shown = parts.Gathered()
-    shown.take({"parts": [["a", "b"], ["c"]], "missed": []})
+    names = [["found", name] for name in "abc"]
+    shown.take({"parts": [["a", "b"], ["c"]], "found": lines(*names, ["over", ""])})
     end = Outcome("finished", 0).to_dict()
     for number, found in ((1, ["a", "b", "c"]), (2, ["c"])):
-        rows = [["found", name] for name in found] + [["over", ""]]
+        rows = [["found", name] for name in found]
         rows += [["passed", name] for name in shown.parts[number - 1]]
-        shown.take({"part": number, "outcome": end, "rows": rows, "changed": []})
+        text = lines(*rows, ["over", ""])
+        shown.take({"part": number, "outcome": end, "rows": text, "changed": []})
     seen = shown.judge()
     assert (seen["passed"], seen["rest"]) == (3, [])
     assert seen["wrong"] == [("found other tests than it was given", "part 1")]

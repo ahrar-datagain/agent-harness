@@ -123,9 +123,19 @@ def test_two_tests_of_one_name_are_never_taken_for_one() -> None:
     ]
 
 
-@pytest.mark.parametrize("other", ["7", "[]", '["passed"]', '["a", "b", "c"]', "null"])
-def test_what_somebody_else_has_written_is_no_proof(other: str) -> None:
-    text = lines(("found", "a"), ("passed", "a")) + f"{other}\n" + lines(("over", ""))
+@pytest.mark.parametrize(
+    "other",
+    [
+        *("7", "[]", '["passed"]', '["a", "b", "c"]', "null", "[", ""),
+        *('{"passed": 1, "a": 2}', '["passed", true]', '["gone", "a"]', '["over", ""]'),
+        *('"ab"', '[["passed"], "a"]', '[{}, "a"]'),
+    ],
+)
+@pytest.mark.parametrize("where", ["before the end", "after it"])
+def test_what_somebody_else_has_written_is_no_proof(other: str, where: str) -> None:
+    text, end = lines(("found", "a"), ("passed", "a")), lines(("over", ""))
+    assert results.judge(results.read(text + end))["wrong"] == []
+    text += f"{other}\n{end}" if where == "before the end" else f"{end}{other}\n"
     assert results.judge(results.read(text))["wrong"] == [("broke off", "")]
 
 

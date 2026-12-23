@@ -13,6 +13,12 @@ harness machines
 It needs Linux with systemd and a user service manager that answers. Without
 one it refuses with `room_no_manager` and starts nothing.
 
+**What it holds is the command and all processes that stay within its run.** Not
+held are containers, browsers and services that something else manages, processes
+that somebody moves out of the run, and whatever is started without `harness run`.
+"Everything" and "ended" on this page mean the processes within the run. See
+[the limits](#know-these-limits).
+
 ## What you ask for
 
 | Option | Default | Meaning |
@@ -24,7 +30,7 @@ one it refuses with `room_no_manager` and starts nothing.
 | `--for` | `check` | `release` goes first, then `hand-in`, then `check`. Within one purpose, first come, first served. |
 | `--wait TIME` | `1h` | How long to wait for room. `0s` asks once. |
 | `--label TEXT` | none | Shown by `harness machines`. Every user of the machine can read it, so keep private names out. |
-| `--report FILE` | none | A new file for the outcome as JSON. An empty one means that the caller itself was ended. |
+| `--report FILE` | none | A new file for the outcome as JSON. An empty one says nothing about the run: the caller was ended, or the report could not be written. It never passes a gate. |
 
 The command gets your folder, environment, file mode mask and the processors you
 are kept to, for example by `taskset`. It gets no input.
@@ -58,7 +64,7 @@ true only if somebody saw it.
 
 | In the report | True means |
 | --- | --- |
-| `ended` | Nothing that the run started is alive. |
+| `ended` | The kernel sees no process within the run any more. |
 | `removed` | Its folder is gone. |
 | `looked` | With `--on`: what the command left was compared with the commit, to the end. |
 
@@ -99,10 +105,12 @@ A start needs all of this at the same moment: nobody ahead in line, no pause,
 enough of the machine's limit left, and enough memory, disk and idle cores
 right now. Some of a core is always busy, so whoever asks for all cores may start
 when all but half a core are idle. With `keep_idle_cores` that reserve counts in
-full, so together with `cores` it has to leave half a core over. A run counts with its full size from its start to the end
-of its last process. That errs on the full side. A run that needs many cores
-waits at the front of its line until enough others are through. `--wait` holds
-for all of that together.
+full, so together with `cores` it has to leave half a core over. A run counts with
+its full size from its start to the end of its last process. That errs on the
+full side. A run that needs many cores waits at the front of its line until enough
+others are through. A small one behind it does not pass. `--wait` holds for all of
+that together. Everybody in line is told what is in the way, and not only whoever
+is first.
 
 **Processors.** A run stays on the processors its caller is kept to, and with
 `only_on_cpus` on those that are in both. Idle cores are counted on the same
@@ -280,26 +288,45 @@ there. `harness machines` then asks every listed machine as well.
 
 ## What holds a run
 
-Each run is one transient service of your user service manager. Everything it
-starts is inside, also a process that opens a session of its own. All of it is
-ended when the command ends, at a limit, or when `harness run` ends. A
-caller that is stopped or hangs for 30 seconds loses its run, because it no
-longer says that it is there. The service manager is the only record of runs,
-so there is no list to repair after a crash.
+Each run is one transient service of your user service manager. All processes that
+stay within it are ended when the command ends, at a limit, or when `harness run`
+ends, also those that open a session of their own. A caller that is stopped or
+hangs for 30 seconds loses its run, because it no longer says that it is there.
+The service manager is the only record of runs, so there is no list to repair
+after a crash.
 
-**Whether somebody is still alive, only the kernel says.** Each run is a group of
-its own there, and each step gets a new one below it. After a step, its group is
-ended as a whole, and the next step waits until the kernel says that it is empty
-and that nobody is beside it. A run is over when its group is gone or empty. A
-list of the manager without the run is no proof of that.
+**Whether somebody is still in there, only the kernel says.** Each run is a group
+of its own there. In it are the process that supervises the run, and one group,
+`work`, for all steps. After a step, all of `work` is ended with one write. The
+next step begins only when `work` is empty, and nobody but the supervisor is
+beside it. After the last step the service itself ends, and all that is left with
+it.
 
-If the manager is started again, systemd ends every run with it, and the answer is
-`lost`. Before each start the list of the manager and the groups of the kernel are
-compared all the same. A run that is alive and only in one of the two, has no size
-or is somewhere else is unknown. As nobody knows what it takes, it counts as all
-there is: **everybody waits until it is over**, however old it is. `harness machines`
-says which run it is, on which machine, since when, and the one command that ends
-it. Once its group is empty, it goes on by itself.
+A run is over when somebody was seen in its group before, and now it is empty or
+gone. That the manager does not list it any more proves nothing.
+
+### What a run counts as
+
+Nobody gives room back. Whoever wants to start looks at all runs anew, at what the
+service manager says and at what the kernel sees:
+
+| The manager says | Somebody is in its group | It is empty or gone | That cannot be seen |
+| --- | --- | --- | --- |
+| It is being started | its size | its size. The manager gives up after 30 seconds | everything |
+| It is active, stopping, has failed, or is over | its size | nothing | everything |
+| It does not list it | everything | nothing | everything |
+| It lists it without a size in whole numbers | everything | nothing. While it is being started: everything | everything |
+| It lists it in another place | everything | everything | everything |
+
+**"Active, and nobody in it" counts as nothing.** The supervisor lives in that
+group for as long as the run does. So an empty one is no run that is about to work.
+
+**"Everything" means that nobody starts until it is over**, however old it is:
+nobody can say what it takes, and it may be needed. Everybody in line is told so
+with `run_unknown`. `harness machines`, and whoever runs out of patience, names the
+machine and the service, says why and since when, and gives the one command that
+ends it. As soon as nobody is in its group any more, all goes on by itself. Only a
+run in another place has to be ended by a person.
 
 ### One moment decides
 
@@ -313,30 +340,38 @@ nor failed: ask again.
 | --- | --- | --- | --- |
 | It waits for a place | `cancelled` | Nothing began. It leaves the line. With `--on`: `not_started` | `no_room` when the patience ends |
 | The service starts, the content travels | `cancelled` | Nothing began, the service ends. With `--on`: `not_started` | `not_started` |
-| **The last byte** | It is not sent. Once it is, the row below holds | `lost` if nobody knows whether it arrived | `not_started` if it could not be written |
+| **The last byte** | It is not sent. In the very same instant it may still go out. Then the row below holds | `lost` if nobody knows whether it arrived | `not_started` if it could not be written |
 | Build and compare there | `cancelled` | `lost` | `not_started`, with the step |
 | The command runs | `cancelled` | All of it ends. With `--on`: `lost` | as recorded there, else `lost` |
 | A look at what it left | as the command ended, `looked` is false | With `--on`: `lost` | as the command ended, `looked` is false |
 | The answer has arrived | as it says | as it says, `removed` is false | as it says, `removed` is false |
 
+**A cancel closes the line to the supervisor at once**, and no step begins after
+that. On another machine it takes the way there and up to 0.2 seconds more, so a
+step may still begin. It is ended with the rest.
+
 If this machine sleeps, a run on it goes on when it wakes, and the time between
 does not count. With `--on`, the other machine hears nothing in the meantime. After
 30 seconds it ends the run, and the answer is `lost`.
 
-Know these limits:
+### Know these limits
 
 - Containers, browsers and services that something else manages are outside.
   A command that starts a container has to end it, and its use is not counted.
 - **A process that its own user moves out of the run is seen by nobody.** The
   same user may put it into any other group of theirs. It is then neither ended
   nor counted, and it could still write into the content between two steps. Only
-  an account of its own for runs would prevent that. What stays within the run is
-  noticed, also if it leaves the group of the steps: then no further step begins.
+  an account of its own for runs would prevent that. What leaves only `work` and
+  stays within the run is noticed, and no further step begins. Missed is what
+  leaves `work` and is back in the same instant, on purpose.
 - A process that hangs in the kernel, for example on a disk that does not answer,
   cannot be ended by anybody. The step then fails after 10 seconds, and the run
   keeps its place until the process is gone.
+- With `--on`, a short temporary folder is made in `/tmp`, for programs that need a
+  short path. If the machine kills the trip between making it and noting its name,
+  that empty folder stays in `/tmp`.
 - A command that reads its own limits from its group finds no `cpu.max` there, but
-  one level above. The limits hold all the same. A program that sizes itself by
+  two levels above. The limits hold all the same. A program that sizes itself by
   them may start more threads than it has cores.
 - A run takes only the processor time that other work of the same service
   manager leaves over. It does **not** give way to work outside of it, such as a
@@ -367,10 +402,10 @@ Know these limits:
 | `room_settings_invalid` | Correct the named setting in `host.toml`. `missing`: write it, or `"off"`. With `reason=never_met`, `with` names the other setting it cannot go together with. |
 | `host_settings_invalid` | `host.toml` has a part that nobody knows (`known` lists them), or is not TOML. |
 | `room_pause_unreadable` | Correct the pause file or its folder. |
-| `room_run_unknown` | A run is alive and nobody can say what it takes: the service manager does not list it, lists it without a size, or somewhere else. The line below says which run, since when, and what ends it. |
+| `room_run_unknown` | Nobody can say what one of the runs takes. The line below names it and what ends it. See [what a run counts as](#what-a-run-counts-as). `why=not_listed`: the manager does not list it. `listed_without_a_size`. `listed_elsewhere`: in another place than runs have. `not_to_be_seen`: the kernel does not say whether anybody is in it. |
 | `no_group_control`, `group_elsewhere` | This machine does not let a run have a group of its own, or puts it somewhere unexpected. Nothing can be held there, so nothing starts. |
 | `machine_settings_invalid` | Correct the named setting of that machine in `host.toml`. |
 | `machine_not_for_this_checkout` | The machine's owner has to list this checkout. |
 | `content_has_submodule`, `content_has_filter` | See [what cannot travel](#what-cannot-travel). |
-| `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell. |
+| `connection_…` | `closed`: the line broke or the other end stopped. `silent`: 30 seconds without a sign of life. `one_way`: it no longer heard us. `stuck`: alive, but no answer long after its own limits. `not_understood`: something else spoke first, such as a greeting of the shell, or the answer is not one of ours. |
 | `room_place_lost` | Somebody removed the waiting file. Ask again. |

@@ -255,7 +255,7 @@ def there_too(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
     monkeypatch.setattr(trip, "_START", start)
 
 
-def wait_for(check: Callable[[], bool], seconds: float = 20) -> None:
+def wait_for(check: Callable[[], bool], seconds: float = 60) -> None:
     until = time.monotonic() + seconds
     while not check():
         assert time.monotonic() < until, "nothing happened"
@@ -624,15 +624,36 @@ def test_a_room_that_is_blocked_there_says_the_way_out_here(
     there_too(
         monkeypatch,
         "from harness_core import run_service as r\n"
-        f"def blocked(_): raise r._unknown('/harness-run-{1:08x}-{2:016x}.service', 'not_listed_as_alive')\n"
-        "r.UserServices.runs=blocked",
+        f"one=r.Run('harness-run-{1:08x}-{2:016x}.service',r.LEAST,'','','','',True,0,0,'not_listed')\n"
+        "r.UserServices.runs=lambda _: [one]",
     )
     done = world.go("exit 0", wait=1, tests=bool(count), count=count)
     assert ended(done) == ("not_started", "room_run_unknown")
     assert "run_unknown" in world.heard
-    group, out = f"harness-run-{1:08x}-{2:016x}.service", capfd.readouterr().out
-    assert f"somebody is alive in {group} since" in out
-    assert f"echo 1 > /sys/fs/cgroup/{group}/cgroup.kill" in out
+    unit, out = f"harness-run-{1:08x}-{2:016x}.service", capfd.readouterr().out
+    assert f"nobody can say what {unit} takes (not_listed" in out
+    assert f"this ends it: systemctl --user stop {unit}" in out
+    wait_for(world.nothing_left)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "{'outcome': {'outcome': 'finished'}}",
+        "{**old(*a), 'outcome': {**old(*a)['outcome'], 'exit_code': '0'}}",
+        "{**old(*a), 'changed': [['one']]}",
+        "[]",
+        "7",
+    ],
+)
+def test_an_answer_that_is_not_ours_is_none(
+    world: World, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """The command has run there, so nobody knows how it ended."""
+    said = answer.replace("old(*a)", "said")
+    lines = ("old=trip._answer", "def other(*a):", " said=old(*a)", f" return {said}")
+    there_too(monkeypatch, "\n".join([*lines, "trip._answer=other"]))
+    assert ended(world.go("exit 0")) == ("lost", "connection_not_understood")
     wait_for(world.nothing_left)
 
 

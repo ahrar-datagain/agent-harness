@@ -36,10 +36,11 @@ from typing import Any, Final
 from harness_core import content, fs, parts, paths, results
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
-from harness_core.room import LEAST, Room
+from harness_core.room import Room
 from harness_core.room import look as look_here
 from harness_core.run_service import (
     GIB,
+    LEAST,
     Ask,
     Outcome,
     Size,
@@ -144,6 +145,15 @@ class Arrival:
 
 class Gone(Exception):
     """The other end is no longer there. The text says how that was noticed."""
+
+
+@contextmanager
+def _understood() -> Generator[None]:
+    """What is not said in our way is no answer, whatever could still be read of it."""
+    try:
+        yield
+    except ValueError, TypeError, LookupError:
+        raise Gone("not_understood") from None
 
 
 class Line:
@@ -294,7 +304,12 @@ def look(machine: Machine, size: Size = LEAST) -> dict[str, Any]:
     job = {"look": asked, "silence": SILENCE_S}
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
-        return json.loads(line.receive(_REPLY_S)[1])
+        said = line.receive(_REPLY_S)[1]
+    with _understood():
+        view = json.loads(said)
+        if "obstacle" not in view:
+            raise ValueError
+    return view
 
 
 def travel(
@@ -342,7 +357,8 @@ def travel(
             most = wait + _PREPARE_S + limit + _LOOK_S + 10 * _REPLY_S
             while (message := line.receive(most))[0] != b"r":
                 if message[0] == b"p":
-                    shown.take(json.loads(message[1]))
+                    with _understood():
+                        shown.take(json.loads(message[1]))
                     continue
                 said = message[1].decode()
                 if said == "content":
@@ -352,7 +368,11 @@ def travel(
                         raise Gone("cancelled")
                     sent = True
                 tell(said)
-            answer = json.loads(message[1])
+            with _understood():
+                answer = json.loads(message[1])
+                outcome = Outcome.read(answer["outcome"])
+                early, text = answer["early"], str(answer["tests"])
+                changed = tuple((str(side), str(name)) for side, name in answer["changed"])  # fmt: skip
             removed = False
             with suppress(Gone):
                 line.send(b"k")
@@ -360,22 +380,21 @@ def travel(
                 # Also when we have closed our side, to cancel it.
                 removed = line.receive(_REPLY_S)[0] == b"d"
     except Gone as gone:
-        so_far = shown.judge() if shown.parts else None
+        so_far = shown.judge() if shown.rows else None
         done = Outcome("lost" if sent else "not_started", reason=f"connection_{gone}")
         return Arrival(Outcome("cancelled") if stop.is_set() else done, tests=so_far)
-    outcome = replace(Outcome(**answer["outcome"]), removed=removed)
-    changed = tuple((side, name) for side, name in answer["changed"])
+    outcome = replace(outcome, removed=removed)
     changed += tuple(sorted(shown.changed))
     if outcome.outcome == "cancelled" and not stop.is_set():
         # It no longer heard us, though we still heard it.
-        ending = "not_started" if answer["early"] else "lost"
+        ending = "not_started" if early is True else "lost"
         outcome = replace(outcome, outcome=ending, reason="connection_one_way")
     if not tests:
         return Arrival(outcome, changed)
-    if count and shown.parts:
+    if shown.rows:
         seen = shown.judge()
     else:
-        seen = results.judge(results.read(answer["tests"]), expected)
+        seen = results.judge(results.read(text), expected)
     if outcome.outcome == "finished":
         wrong = ""
         if any(side != "only in the folder" for side, _ in changed):

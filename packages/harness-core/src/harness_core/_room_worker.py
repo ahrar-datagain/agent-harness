@@ -19,7 +19,6 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import suppress
 from typing import TypedDict
 
 RECORD_SIZE = 4096
@@ -72,58 +71,48 @@ def hung_up() -> bool:
 
 
 class Steps:
-    """A group for each step, below that of this run. Only the kernel is asked who is left.
+    """One group around all steps of this run, `work`, and in it a new one for each step.
 
-    A new one each time: what a step has done to its own group, such as freezing it, is no matter for the next one.
+    So one write ends whatever any step has left running, at any depth, and one read says whether anybody is there.
+    What a step has done to its own group, such as freezing it, is no matter for the next one.
     """
 
     def __init__(self) -> None:
         with open("/proc/self/cgroup", encoding="utf-8") as stream:
             self.group = "/sys/fs/cgroup" + stream.read().strip().rpartition("::")[2]
-        self.made: list[str] = []
+        self.count = 0
+        os.mkdir(f"{self.group}/work")
+        # Opened once. If somebody puts another group in its place, these fail, and no further step begins.
+        self.kill = os.open(f"{self.group}/work/cgroup.kill", os.O_WRONLY)
+        self.events = os.open(f"{self.group}/work/cgroup.events", os.O_RDONLY)
+        self.beside = os.open(f"{self.group}/cgroup.procs", os.O_RDONLY)
         # Tried once before anything begins. Where it cannot be done, no run can be held.
-        self.fresh()
         if not self.settled():
             raise OSError
 
     def fresh(self) -> str:
-        """An error if there is one of that name. It would be somebody else's."""
-        name = f"step-{len(self.made)}"
-        os.mkdir(f"{self.group}/{name}")
-        self.made.append(name)
-        return f"{self.group}/{name}"
+        self.count += 1
+        os.mkdir(group := f"{self.group}/work/step-{self.count}")
+        return group
 
     def settled(self) -> bool:
-        """End what the last step has left running, and see that nobody is left.
+        """End what the steps have left running, and see that nobody is left.
 
-        The kernel ends a whole group, also what multiplies meanwhile. A step may have moved something out of it, but
-        not unseen: in the group of the run there is only this process, and below it only what was made here.
+        Whoever has moved out of `work` is in the group of the run, where nobody else may be. So that one is read last.
+        Only what leaves `work` and is back in the same instant is missed.
         """
         until = time.monotonic() + SETTLE_S
         try:
-            with open(f"{self.group}/{self.made[-1]}/cgroup.kill", "w") as stream:
-                stream.write("1")
-            while True:
-                with open(f"{self.group}/cgroup.procs") as stream:
-                    alone = stream.read().split() == [str(os.getpid())]
-                below = {row.name for row in os.scandir(self.group) if row.is_dir()}
-                if not alone or below - {*self.made} or time.monotonic() > until:
+            os.write(self.kill, b"1")
+            while b"populated 0" not in os.pread(self.events, 4096, 0).splitlines():
+                if time.monotonic() > until:
                     return False
-                if not any(populated(f"{self.group}/{name}") for name in below):
-                    break
                 time.sleep(0.01)
+            alone = os.pread(self.beside, 4096, 0).split() == [b"%d" % os.getpid()]
+            below = [row.name for row in os.scandir(self.group) if row.is_dir()]
         except OSError:
             return False
-        # One with groups of its own below stays. It is empty all the same.
-        for name in below:
-            with suppress(OSError):
-                os.rmdir(f"{self.group}/{name}")
-        return True
-
-
-def populated(group: str) -> bool:
-    with open(f"{group}/cgroup.events") as stream:
-        return "populated 0" not in stream.read().splitlines()
+        return alone and below == ["work"] and time.monotonic() <= until
 
 
 def watch(step: Step, steps: Steps, until: float) -> tuple[str, int | None, bool]:

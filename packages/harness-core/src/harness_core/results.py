@@ -7,6 +7,7 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 ENDS = ("passed", "skipped", "failed")
+_KNOWN = ("found", "not collected", *ENDS, "over")
 
 
 def read(text: str) -> list[list[str]]:
@@ -14,11 +15,22 @@ def read(text: str) -> list[list[str]]:
     rows: list[list[str]] = []
     for line in text.splitlines():
         try:
-            said, name = json.loads(line)
+            row = json.loads(line)
+            said, name = row
+            if type(row) is not list or type(name) is not str or said not in _KNOWN:
+                raise ValueError
         except ValueError, TypeError:
-            break  # It was ended in the middle of a line, or somebody else has written into it.
-        rows.append([str(said), str(name)])
+            # It was ended in the middle of a line, or somebody else has written into it. Then it is not whole.
+            rows.append(["not readable", ""])
+            break
+        rows.append([said, name])
     return rows
+
+
+def whole(rows: Sequence[Sequence[str]]) -> bool:
+    """Whether pytest has come to its own end: said once, and nothing after it."""
+    said = [row[0] for row in rows]
+    return said[-1:] == ["over"] and said.count("over") == 1
 
 
 def judge(
@@ -42,7 +54,7 @@ def judge(
         wrong += [("found and not expected", n) for n in found - set(expected)]
     if not found:
         wrong.append(("no test found", ""))
-    if not any(said == "over" for said, _ in rows):
+    if not whole(rows):
         wrong.append(("broke off", ""))
     results = sorted([*row] for row in rows if row[0] in ENDS)
     return {

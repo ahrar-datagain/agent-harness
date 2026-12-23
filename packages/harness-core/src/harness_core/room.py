@@ -15,7 +15,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -25,6 +25,7 @@ from harness_core import files, host, paths
 from harness_core.errors import HarnessError
 from harness_core.run_service import (
     GIB,
+    LEAST,
     START_S,
     Ask,
     Outcome,
@@ -42,6 +43,7 @@ from harness_core.run_service import (
     outside,
     sweep,
     unheld,
+    unknown,
     way_out,
 )
 
@@ -67,7 +69,6 @@ SETTINGS: Final = (
 )
 # Some of a core is always at work, also on a machine with nothing to do. So much counts as idle for whoever needs all.
 NOISE: Final = 0.5
-LEAST: Final = Size(1, 1, 0)
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
@@ -224,8 +225,8 @@ def proposal(config: paths.HarnessPaths) -> str:
 def set_up(config: paths.HarnessPaths) -> None:
     """Write host.toml where there is none. In one that is there somebody may be writing, so nobody adds to it."""
     config.host_toml.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with suppress(FileExistsError), config.host_toml.open("x") as stream:
-        stream.write(proposal(config))
+    # Whole or not at all. An empty one would be taken for somebody's own.
+    files.atomic_write(config.host_toml, proposal(config).encode(), replace=False)
 
 
 def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
@@ -233,11 +234,9 @@ def look(config: paths.HarnessPaths, size: Size = LEAST) -> dict[str, Any]:
     try:
         return Room(config).view(size)
     except HarnessError as error:
-        if error.code == "room_not_set":
-            return {"not_set": proposal(config), "obstacle": error.code}
-        if said := way_out(error):
-            return {"blocked": said, "obstacle": error.code}
-        raise
+        if error.code != "room_not_set":
+            raise
+        return {"not_set": proposal(config), "obstacle": error.code}
 
 
 def _online() -> frozenset[int]:
@@ -306,6 +305,8 @@ def obstacle(
     reading, so it is taken off before anybody else is let in.
     """
     held = [run for run in runs if run.alive]
+    if any(run.unknown for run in held):
+        return "run_unknown"
     if sum(run.size.cores for run in held) + ask.cores > limits.size.cores:
         return "cores_taken"
     if sum(run.size.memory for run in held) + ask.memory > limits.size.memory:
@@ -567,26 +568,27 @@ class Room:
         """Wait in line until a service of ours is in `held`, or say why there is none."""
         # The first look is taken on joining the line, so the front need not start by measuring.
         # Without a manager this also refuses at once, before anybody waits.
-        before = self.read(ask.folder, self._known())
-        asked, late, self.unsettled = time.monotonic(), False, None
+        before = self.read(ask.folder, self.services.runs())
+        asked, late = time.monotonic(), False
         with self._ticket(ask.purpose) as ticket:
             while True:
                 if stop.is_set():
                     return nothing("cancelled", waited=elapsed(asked))
                 with self._gate():
                     ahead = self._ahead(ticket)
-                    if ahead is None:
-                        reason, before = self._front(before, ask, stop, held)
-                    else:
-                        reason = "in_line"
+                    # Whoever is behind asks the same, and may only not start. So all in line hear what is in the way.
+                    may = held if ahead is None else None
+                    reason, before = self._decide(before, ask, stop, may)
                 if held:
                     return None
                 if stop.is_set():
                     continue
+                if ahead is not None:
+                    tell("in_line")
+                    reason = "in_line" if reason in ("", "measuring") else reason
                 left = asked + ask.wait - time.monotonic()
                 if left <= 0 and (reason != "measuring" or late):
-                    why = ("settings_invalid", "run_unknown")
-                    if self.unsettled is not None and reason in why:
+                    if self.unsettled is not None:
                         raise self.unsettled
                     return nothing("no_room", reason, elapsed(asked))
                 # One look may still be finished when the patience has ended, but not one after another.
@@ -597,20 +599,13 @@ class Room:
                 else:
                     stop.wait(WINDOW_S if reason == "measuring" else min(1.0, left))
 
-    def _known(self) -> Sequence[Run]:
-        """The runs that count. One of which nobody knows what it takes counts as all there is, until it is over."""
-        try:
-            return self.services.runs()
-        except HarnessError as error:
-            if not way_out(error):
-                raise
-            self.unsettled = error
-            return []
-
-    def _front(
-        self, before: Reading, ask: Ask, stop: Stop, held: list[Started]
+    def _decide(
+        self, before: Reading, ask: Ask, stop: Stop, held: list[Started] | None
     ) -> tuple[str, Reading]:
-        """One decision of the first in line, under the gate: with what this machine says now, not when it began to wait."""
+        """What is in the way of a start, under the gate: with what this machine says now, not when somebody began to wait.
+
+        With nothing in the way the first in line starts, and is in `held`. Nobody else has that list.
+        """
         cpus, self.unsettled = self.cpus, None
         try:
             self.settle()
@@ -622,9 +617,7 @@ class Room:
         with self._pause() as free:
             if not free:
                 return "paused", before
-            runs = self._known()
-            if self.unsettled is not None:
-                return "run_unknown", before
+            runs = self.services.runs()
             now = self.read(ask.folder, runs)
             if self.cpus != cpus:
                 # The first look was at other processors.
@@ -633,7 +626,9 @@ class Room:
             reason = obstacle(ask.size, self.limits, runs, before, now, minute)
             if now.at - before.at >= WINDOW_S:
                 before = now
-            if not reason and not stop.is_set():
+            if reason == "run_unknown":
+                self.unsettled = unknown(next(run for run in runs if run.unknown))
+            if not reason and held is not None and not stop.is_set():
                 sweep(self.services, self.runs, runs)
                 held.append(begin(self.services, self.runs, ask, stop))
             return reason, before
@@ -655,7 +650,10 @@ class Room:
             paused = not free
         known = {run.name for run in held}
         first = "paused" if paused else "in_line" if waiting else ""
+        blocked = [way_out(unknown(run)) for run in held if run.unknown]
+        held = [run for run in held if not run.unknown]
         return {
+            "blocked": blocked,
             "obstacle": first or obstacle(size, self.limits, runs, before, now),
             "ceiling": self.limits.size.shown(),
             "only_on_cpus": self.limits.only_on,

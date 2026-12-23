@@ -72,6 +72,9 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPath
     monkeypatch.setattr(room, "_ONLINE", online)
     # These tests may themselves be in a run. The refusal has a test of its own.
     monkeypatch.setattr(room, "outside", lambda: None)
+    # None of the runs here has a group. The folder in which it would be is there, so that is an end.
+    monkeypatch.setattr(run_service, "_CGROUPS", str(tmp_path / "groups"))
+    Path(run_service.group_of("x")).parent.mkdir(parents=True)
     (tmp_path / "home/.config/agent-harness").mkdir(parents=True)
     found = paths.resolve()
     settings(found, SETTINGS)
@@ -113,7 +116,7 @@ class Stand:
         "import json,sys,time\n"
         "job=json.loads(sys.stdin.buffer.readline())\n"
         "time.sleep(float(job['command']['argv'][0]))\n"
-        "row={'outcome':'finished','exit_code':0,'reason':'','ran_s':0,'looked':False,'over':True}\n"
+        "row={'outcome':'finished','exit_code':0,'reason':'','ran_s':0.0,'looked':False,'over':True}\n"
         "open(sys.argv[1]+'/result.json','w').write(json.dumps(row))\n"
     )
 
@@ -143,8 +146,7 @@ class Stand:
         time.sleep(self.slow)
         with self.guard:
             more: dict[str, Any] = {"size": ask.size, "label": ask.label}
-            # No such group is there, so nobody is alive in it once the process is gone.
-            more |= {"purpose": ask.purpose, "group": f"{run_service._SLICE}/{unit}"}  # pyright: ignore[reportPrivateUsage]
+            more |= {"purpose": ask.purpose}
             run = held(ask.size.cores, unit=unit, **more)
             self.live[unit] = (run, process)
             self.order.append(ask.label)
@@ -838,7 +840,7 @@ def test_a_run_that_nobody_can_count_takes_all_until_it_is_over(
     place, listed = room.Room(config, services=stand, read=quiet), stand.runs
 
     def unknown() -> list[Run]:
-        raise run_service._unknown("/harness-run-x.service", "not_listed_as_alive")  # pyright: ignore[reportPrivateUsage]
+        return [held(unknown="not_listed")]
 
     def tell(reason: str) -> None:
         heard.append(reason)
@@ -849,6 +851,12 @@ def test_a_run_that_nobody_can_count_takes_all_until_it_is_over(
     with pytest.raises(HarnessError, match="room_run_unknown"):
         ask(place, wait=0)
     assert not stand.order
+    # Whoever is behind others hears it as well, and not only that others are before it.
+    with place._ticket("release"):  # pyright: ignore[reportPrivateUsage]
+        behind = list[str]()
+        with pytest.raises(HarnessError, match="room_run_unknown"):
+            ask(place, wait=0.3, tell=behind.append)
+        assert behind[:2] == ["in_line", "run_unknown"]
     assert ask(place, tell=tell).outcome == "finished"
     assert {*heard} <= {"run_unknown", "measuring"} and heard.count("run_unknown") == 2
 
@@ -913,6 +921,40 @@ def test_a_caller_that_gives_up_leaves_the_line(config: paths.HarnessPaths) -> N
     assert not list((place.folder / "waiting").iterdir()) and not stand.order
 
 
+def test_a_small_one_never_passes_a_large_one_in_front(
+    config: paths.HarnessPaths,
+) -> None:
+    """There would be room for it. But then the large one could wait for ever."""
+    stand = Stand()
+    place = room.Room(config, services=stand, read=quiet)
+    stand.fixed = [held(3)]
+    with ThreadPoolExecutor(1) as pool:
+        large = pool.submit(ask, place, size=Size(2, GIB, 0))
+        wait_for(lambda: [*(place.folder / "waiting").iterdir()] != [])
+        done = ask(place, wait=2, size=Size(1, GIB, 0))
+        assert (done.outcome, done.reason) == ("no_room", "in_line")
+        assert not stand.order
+        stand.fixed = []
+        assert large.result().outcome == "finished"
+
+
+def test_a_first_set_up_that_fails_leaves_no_file(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half a file would be taken for somebody's own, and nobody would ever complete it."""
+    config.host_toml.unlink()
+
+    def fails(_config: paths.HarnessPaths) -> str:
+        raise OSError
+
+    with monkeypatch.context() as patched, pytest.raises(OSError):
+        patched.setattr(room, "proposal", fails)
+        room.set_up(config)
+    assert not config.host_toml.exists()
+    room.set_up(config)
+    assert room.ceiling(config).size.cores and config.host_toml.stat().st_mode & 0o77 == 0  # fmt: skip
+
+
 def test_whoever_only_asks_hears_what_is_in_the_way(
     config: paths.HarnessPaths,
 ) -> None:
@@ -948,6 +990,8 @@ def test_a_strangers_flock_holds_every_start(config: paths.HarnessPaths) -> None
             assert (done.outcome, done.reason) == ("no_room", "paused")
             assert not stand.order and place.view()["paused"]
             assert place.view()["obstacle"] == "paused"
+            with place._ticket("release"):  # pyright: ignore[reportPrivateUsage]
+                assert ask(place, wait=0.3).reason == "paused"
         finally:
             os.killpg(other.pid, signal.SIGKILL)
     assert ask(place).outcome == "finished"

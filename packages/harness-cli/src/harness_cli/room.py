@@ -33,7 +33,7 @@ _WHY = {
     "idle_limit": "too few cores were idle over the last minute",
     "minute_unknown": "the last minute is not measured yet",
     "settings_invalid": "host.toml is not valid at this moment",
-    "run_unknown": "a run is alive that nobody can count. `harness machines` says which, and what ends it",
+    "run_unknown": "nobody can say what one of the runs takes. `harness machines` says which, and what ends it",
 }
 _ENDED = {
     "measuring": "what is idle was not measured in that time",
@@ -48,7 +48,7 @@ _ENDED = {
     "machine_not_for_this_checkout": "not for this checkout",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
     "room_not_set": "that machine has no [room] yet, see `harness machines`",
-    "room_run_unknown": "a run is alive that nobody can count, see above",
+    "room_run_unknown": "nobody can say what one of the runs there takes, see above",
     "no_group_control": "the machine gives a run no group of its own, so it cannot be held",
     "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
 }
@@ -123,7 +123,7 @@ def _machine(text: str) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness run",
-        description="Wait for room, then run one command in a service that ends everything it starts. Here, or with --on "
+        description="Wait for room, then run one command in a service that ends all processes left in it. Here, or with --on "
         "on another machine.",
         epilog="Exit: the command's own code. 75 no room, 124 time limit, 130 cancelled, 137 out of memory, "
         "70 anything else. A command can return these too, so read --report to be sure.",
@@ -377,8 +377,6 @@ def machines(argv: Sequence[str]) -> int:
             print(f"--- {name}")
         if "unreachable" in view:
             print(f"No answer: {view['unreachable']}")
-        elif "blocked" in view:
-            print(f"Blocked: {view['blocked']}")
         elif "not_set" in view:
             print("Nothing runs here yet. Its host.toml needs all of these lines:\n")
             print(view["not_set"])
@@ -399,6 +397,8 @@ def _look(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _show(view: Mapping[str, Any]) -> None:
     most, taken, now = view["ceiling"], view["taken"], view["machine"]
+    for said in view["blocked"]:
+        print(f"Blocked: {said}")
     only = view["only_on_cpus"]
     where = f"Processors {only}, for runs" if only else "The machine"
     print(
