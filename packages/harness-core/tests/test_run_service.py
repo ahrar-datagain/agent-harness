@@ -1031,6 +1031,7 @@ def test_a_full_disk_is_noticed_before_anything_begins(tmp_path: Path) -> None:
 SESSION = """
 cd "$1"
 sleep 50 & echo $! > older
+sleep .05
 (cat job; exec sleep 50) | NOTIFY_SOCKET="$1/notify" "$2" -I "$3" "$1/$4" &
 while ! [ -e begun ]; do sleep .05; done
 sleep 50 & echo $! > younger
@@ -1043,7 +1044,10 @@ sleep 50
 def test_a_supervisor_outside_of_its_own_service_ends_nobody(
     tmp_path: Path, which: str
 ) -> None:
-    """Two things keep it from others: the name of the group, and that somebody in it is older. Each one is enough."""
+    """Two things keep it from others: the name of the group, and that somebody in it is older.
+
+    The kernel tells an age only to a hundredth of a second, so the older one begins a little earlier.
+    """
     name, services = f"{1:016x}", UserServices(tmp_path)
     end = name if which == "the name of a run" else "x"
     unit = f"harness-probe-{os.getpid()}-{time.monotonic_ns()}-{end}.service"
