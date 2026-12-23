@@ -7095,20 +7095,24 @@ def _other_tree(
 def _approver_roles(waiver: sqlite3.Row, roles: Mapping[str, set[str]]) -> list[str]:
     """The roles a waiver's approver has on the item. Empty while it has had no hand in it.
 
-    A waiver stores every ID its approver was known by, and beside them the thread it
-    acted under, with an optional label after a colon. A waiver of an older build has
-    only that one. An ID that only looks like such a prefix is read as a match: the
-    waiver is then not counted, which is the safe side. An older build stored the ID as
-    it was given, with a space around it too, so each is read the way a caller's own is.
-    One that cannot be read at all could be anybody's, and counts for nobody.
+    A waiver stores every ID its approver was known by, and those are compared as they
+    are. One of an older build has only the thread it was granted under, with an optional
+    label after a colon. An ID can have a colon in it too, so everything before one is
+    read as an ID there: the waiver is then not counted, which is the safe side. That
+    build stored the ID as it was given, with a space around it too, so each is read the
+    way a caller's own is. One that cannot be read at all could be anybody's, and counts
+    for nobody.
     """
-    approved_by = str(waiver["approved_by"])
-    ends = [at for at, char in enumerate(approved_by) if char == ":"]
-    named = {usable_id(approved_by[:end]) for end in (*ends, len(approved_by))} - {""}
+    kept = waiver["approver_ids_json"] if "approver_ids_json" in waiver.keys() else None
+    if kept is None:
+        text = str(waiver["approved_by"])
+        ends = [at for at, char in enumerate(text) if char == ":"]
+        given = [text[:end] for end in (*ends, len(text))]
+    else:
+        given = cast(list[str], json.loads(kept))
+    named = {usable_id(one) for one in given} - {""}
     if not named:
         return ["an ID that cannot be read"]
-    if "approver_ids_json" in waiver.keys():
-        named |= set(json.loads(waiver["approver_ids_json"] or "[]"))
     return sorted({role for one in named for role in roles.get(one, ())})
 
 

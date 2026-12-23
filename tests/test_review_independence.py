@@ -1898,6 +1898,30 @@ def test_a_waiver_is_tied_to_every_id_its_approver_was_known_by(
     assert _not_counted(_decided(cfg, tmp_path, lead, wid))
 
 
+@pytest.mark.parametrize("label", ["", "Ops"])
+def test_an_approver_whose_id_begins_with_anothers_and_a_colon_is_not_that_one(
+    cfg: paths.HarnessPaths, tmp_path: Path, label: str
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    work.grant_waiver(
+        cfg,
+        tmp_path,
+        radar.Actor("lead:reviewer", "codex", True),
+        work_id=wid,
+        criterion_code="AC-1",
+        reason="Looked at it",
+        approved_by=label,
+    )
+    decided = _decided(cfg, tmp_path, lead, wid)
+    assert decided["waivers_used"] and not decided["waivers_not_counted"]
+    # A waiver of an older build has one text for the ID and the label. What it begins
+    # with can be the owner's ID, so that one is not counted.
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute("UPDATE proof_waivers SET approver_ids_json=NULL")
+    assert _not_counted(_decided(cfg, tmp_path, lead, wid))
+
+
 def test_the_decision_reads_the_same_however_many_waivers_are_not_counted(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
