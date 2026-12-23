@@ -898,16 +898,11 @@ class Catalog:
         # Never the copied name: it may be the very version that was sent back.
         raise HarnessError(result["code"])
 
-    def names(self, instance: str, model: str) -> list[str]:
-        """Under which names a version answers, for whoever asks what it did.
-
-        One addition is known, in all 6,871 answered runs of December 2026: Antigravity
-        puts the effort at the end. A longer name that T3 lists is a model of its own.
-        """
-        adds = self.instances.get(instance) == "antigravity"
-        longer = [f"{model}-{tier}" for tier in _TIERS] if adds else []
-        models = self._get(instance).by_slug
-        return [model, *(name for name in longer if name not in models)]
+    @cached_property
+    def effort_adders(self) -> list[str]:
+        """The instances that answer under a name with the effort of the run at its end."""
+        known = {**self.instances, "antigravity": "antigravity"}
+        return sorted(key for key, driver in known.items() if driver == "antigravity")
 
     def usage_limits(self, instance: str) -> Report | None:
         """Return the projected windows for this same command's snapshot."""

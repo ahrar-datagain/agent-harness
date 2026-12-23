@@ -102,8 +102,8 @@ class Ledger:
             db.execute(
                 """INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,instance,configured_model,
                   executed_model,line,requested_at,started_at,completed_at,status,stop_class,
-                  source,kind,clean,handback_at,verdict,cause,broke,answered,attempt)
-                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'sync',?,?,?,?,?,?,?,?)""",
+                  source,kind,clean,handback_at,verdict,cause,broke,answered,version,attempt)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'sync',?,?,?,?,?,?,?,?,?)""",
                 (
                     run,
                     thread or run,
@@ -125,6 +125,7 @@ class Ledger:
                     broke and "model",
                     broke,
                     None if names is None else json.dumps(names, separators=(",", ":")),
+                    model if names in ([], [model]) else None,
                     "a" + run,
                 ),
             )
@@ -143,6 +144,7 @@ class Ledger:
         )
 
     def set(self, run: str, **changes: Any) -> None:
+        """What a sync or somebody else writes later, exactly these fields."""
         with selection.store(write=True) as db:
             for name, value in changes.items():
                 db.execute(f"UPDATE runs SET {name}=? WHERE run_id=?", (value, run))
@@ -302,7 +304,7 @@ def test_the_first_command_after_an_install(
 
     def drain() -> Row:
         synced(host)
-        bare.set(run, answered=f'["{A}"]')
+        bare.set(run, answered=f'["{A}"]', version=A)
         return {"pages": 1, "error": None}
 
     monkeypatch.setattr(selection, "drain", drain)
@@ -328,7 +330,7 @@ def _older(host: Host) -> None:
     with closing(sqlite3.connect(selection.db_path())) as db:
         for name, *_ in selection.INDEXES:
             db.execute(f"DROP INDEX {name}")
-        for name in ("attempt", "answered", "clean_of", "broke", "broke_of"):
+        for name in ("attempt", "answered", "version", "clean_of", "broke", "broke_of"):
             db.execute(f"ALTER TABLE runs DROP COLUMN {name}")
         db.execute("DROP TABLE refused")
         db.execute("UPDATE state SET stop_rules='older'")
@@ -439,6 +441,21 @@ def test_a_judgment_belongs_to_the_run_as_it_was_then(
     # As it was, it counts again. Nothing about it was lost.
     ledger.set(run, answered=f'["{B}"]', attempt="a" + run, kind="writer")
     assert advance(host, 31) == [("use", B, "conditions_met")]
+
+
+def test_a_mark_is_for_the_kind_of_work_that_it_was_given_for(
+    host: Host, ledger: Ledger, capsys: Capture
+) -> None:
+    """Marked clean as a review. Then somebody records that it was writing."""
+    run = ledger.add(B, hours=2, clean=True, kind="review", parent="p")
+    assert advance(host, 25) == []
+    host.lists(A, B)
+    selection.choice(run, kind="writer", recommended="north/sky-astra")
+    assert advance(host, 26) == []
+    (line,) = said(host)
+    assert "its hand-ins have no mark yet" in line and f"-- {run}." in line
+    pasted(capsys, line, "handback")
+    assert advance(host, 27) == [("use", B, "conditions_met")]
 
 
 def test_a_disputed_run_counts_for_nothing_and_stops_nothing(
@@ -666,6 +683,8 @@ NO_FAILED_START: dict[str, Row] = {
     "disputed": {},
     "disputed_failure": {},
     "not_alone": {},
+    # It was asked for A, and somebody else answered.
+    "another_answered": {},
     "the_same_version": {},
 }
 
@@ -683,7 +702,7 @@ def test_what_is_not_a_failed_start(host: Host, ledger: Ledger, case: str) -> No
             hours=2,
             instance="south" if case == "other_provider" else "north",
             begun=0.5 if case == "overlap" else None,
-            answered=[A, C] if case == "not_alone" else "asked",
+            answered={"not_alone": [A, C], "another_answered": [D]}.get(case, "asked"),
         )
         if case == "disputed":
             ledger.refuse(worked)
@@ -958,10 +977,10 @@ def test_a_hand_in_is_found_behind_any_number_of_reviews(
             """WITH RECURSIVE s(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM s WHERE i<400)
             INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,instance,configured_model,
               executed_model,line,requested_at,started_at,completed_at,status,stop_class,source,
-              kind,answered,attempt)
+              kind,answered,version,attempt)
             SELECT 'x'||i,'x'||i,1,'p',instance,configured_model,executed_model,line,
               requested_at+i,started_at+i,completed_at+i,status,stop_class,source,'review',
-              answered,attempt FROM s,runs WHERE run_id=?""",
+              answered,version,attempt FROM s,runs WHERE run_id=?""",
             (writer,),
         )
     (line,) = said(host)
@@ -1223,10 +1242,10 @@ def test_statement_count(
             """WITH RECURSIVE s(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM s WHERE i<?)
             INSERT INTO runs(run_id,thread_id,ordinal,instance,configured_model,executed_model,
               line,requested_at,started_at,completed_at,status,stop_class,source,kind,clean,
-              handback_at,answered,attempt,clean_of)
+              handback_at,answered,version,attempt,clean_of)
             SELECT 'x'||i,'x'||i,i,instance,configured_model,executed_model,line,requested_at,
               started_at,completed_at,status,stop_class,source,kind,clean,handback_at,answered,
-              attempt,clean_of FROM s,runs WHERE i<=?""",
+              version,attempt,clean_of FROM s,runs WHERE i<=?""",
             (n, n),
         )
     at(host, 25)
@@ -1251,9 +1270,9 @@ def test_statement_count_for_many_lines(
         db.executemany(
             """INSERT INTO runs(run_id,thread_id,ordinal,instance,configured_model,executed_model,
               line,requested_at,started_at,completed_at,status,stop_class,source,kind,clean,
-              handback_at,answered)
+              handback_at,answered,version)
               VALUES(?1,?1,1,'north',?2,?2,?3,?4,?4,?4,'completed','ok','sync','writer',1,?4,
-              json_array(?2))""",
+              json_array(?2),?2)""",
             [
                 (f"m{i}-{v}", f"sky{i}-{v}-astra", f"sky{i}-astra", NOW.timestamp() + t)
                 for i in range(n)
@@ -1625,25 +1644,57 @@ def test_only_exactly_this_version_is_evidence_for_it(
         assert db.execute("SELECT line FROM runs").fetchone()[0].startswith("sky-")
 
 
+@pytest.mark.parametrize("listed", [False, True])
 @pytest.mark.parametrize(
-    ("answered", "longer", "made"),
+    ("answered", "made"),
     [
-        (B + "-high", False, ["use"]),
-        # T3 lists the longer name as a model of its own.
-        (B + "-high", True, []),
-        # A date is never an addition. The name that was asked for has none.
-        (B + "-20261202", False, []),
+        # Every run here is asked for at the effort xhigh.
+        (B + "-xhigh", ["use"]),
+        (B.title() + "-xHigh", ["use"]),
+        # Another effort, or a date, is no addition of the provider's.
+        (B + "-high", []),
+        (B + "-20261202", []),
     ],
 )
 def test_the_one_addition_to_a_name_that_is_known(
-    host: Host, store: Path, answered: str, longer: bool, made: list[str]
+    host: Host, store: Path, answered: str, made: list[str], listed: bool
 ) -> None:
-    more = [answered] if longer else []
+    """The run itself says it. Whether T3 lists such a model, then or later, does not matter."""
+    more = [answered] if listed else []
     _trial(host, store, A, B, *more, driver="antigravity")
     _t3_run(store, "child-1", B, answered, [answered], hours=2)
     selection.drain()
     selection.handback("child-1", clean=True, kind="writer")
+    host.lists(A, B, driver="antigravity")
     assert _taken(host) == made
+
+
+def test_who_answered_is_settled_when_the_run_is_read_in(
+    host: Host, store: Path
+) -> None:
+    """Neither the list nor the settings of T3 change it afterwards. Another answer does."""
+    longer = B + "-xhigh"
+
+    def settled() -> str | None:
+        with selection.store(write=True) as db:
+            db.execute("UPDATE state SET stop_rules='older'")  # so all are read again
+        selection.drain()
+        with selection.store() as db:
+            return db.execute("SELECT version FROM runs").fetchone()[0]
+
+    host.lists(A, B, driver="antigravity")
+    host.now = NOW + timedelta(hours=3)
+    _t3_run(store, "child-1", B, longer, [longer], hours=2)
+    selection.drain()
+    assert settled() == B
+    host.lists(A, B, driver="lab")
+    assert settled() == B
+    _answered(store, A)
+    assert settled() is None
+    _answered(store, longer)
+    assert settled() is None  # read in again, at a provider that adds nothing
+    host.lists(A, B, driver="antigravity")
+    assert settled() == B
 
 
 def _rewrite(store: Path, change: str) -> None:

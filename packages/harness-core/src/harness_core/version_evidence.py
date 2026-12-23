@@ -23,17 +23,10 @@ NAMED = 3  # hand-ins and failures that are named
 class Target(NamedTuple):
     instance: str
     model: str
-    names: tuple[str, ...]  # under which the version answers (`Catalog.names`)
     since: float  # its first sight here. What it did well before does not count
-    allowed: (
-        float  # when a person allowed it again. What it did badly before is settled
-    )
+    # When a person allowed it again. What it did badly before is settled.
+    allowed: float
     until: float
-
-    def rows(self, *answers: str) -> list[tuple[object, ...]]:
-        """One for each text that `runs.answered` may hold."""
-        texts = answers or tuple(json.dumps([name]) for name in self.names)
-        return [(self.instance, self.model, t, *self[3:]) for t in texts]
 
 
 class HandIn(NamedTuple):
@@ -81,14 +74,18 @@ class Evidence:
 
 
 _KINDS = ",".join(f"'{kind}'" for kind in WRITING_KINDS)
-_GIVEN = """WITH t AS MATERIALIZED (SELECT value->>0 instance,value->>1 model,value->>2 answered,
-  value->>3 since,value->>4 allowed,value->>5 until FROM json_each(?1))"""
-_OF = "r.instance=t.instance AND r.configured_model=t.model COLLATE NOCASE AND r.answered=t.answered"
+_GIVEN = """WITH t AS MATERIALIZED (SELECT value->>0 instance,value->>1 model,
+  value->>2 since,value->>3 allowed,value->>4 until FROM json_each(?1))"""
+# A run is about a version as it was settled when it was read in (`runs.version`). Either
+# that version answered it, or nobody did.
+_ASKED = "r.instance=t.instance AND r.configured_model=t.model COLLATE NOCASE"
+_OF = f"{_ASKED} AND r.version=t.model AND r.answered<>'[]'"
+_NOBODY = f"{_ASKED} AND r.version=t.model AND r.answered='[]'"
 
 
 def _of(judgment: str, run: str) -> str:
     """The text of a judgment (`selection.CLEAN_OF`) for the columns of one run."""
-    names = "attempt|answered|clean|verdict|cause|broke"
+    names = "attempt|answered|clean|kind|verdict|cause|broke"
     return re.sub(rf"\b({names})\b", rf"{run}.\1", judgment)
 
 
@@ -111,15 +108,14 @@ def _hand_in(clean: int) -> str:
 
 
 _DID = f"""{_GIVEN} SELECT t.instance,t.model,
-    (SELECT json_array(r.completed_at,r.run_id) FROM runs r INDEXED BY versions
+    (SELECT r.run_id FROM runs r INDEXED BY versions
       WHERE {_OF} AND r.status='completed' AND {_counts("t.since")}
       ORDER BY r.completed_at DESC LIMIT 1),
     (SELECT r.completed_at FROM runs r INDEXED BY versions
       WHERE {_OF} AND {_counts("t.allowed")} ORDER BY r.completed_at DESC LIMIT 1),
     {_hand_in(1)},{_hand_in(0)},
     EXISTS(SELECT 1 FROM runs r INDEXED BY versions
-      WHERE r.instance=t.instance AND r.configured_model=t.model COLLATE NOCASE
-        AND r.answered IS NULL AND r.status='completed' AND {_counts("t.since")})
+      WHERE {_ASKED} AND r.version IS NULL AND r.status='completed' AND {_counts("t.since")})
   FROM t"""
 _BROKE = f"""{_GIVEN} SELECT t.instance,t.model,r.run_id,r.thread_id,r.broke
   FROM t CROSS JOIN runs r INDEXED BY broken
@@ -128,12 +124,11 @@ _BROKE = f"""{_GIVEN} SELECT t.instance,t.model,r.run_id,r.thread_id,r.broke
 _SILENT = f"""{_GIVEN} SELECT t.instance,t.model,r.run_id,r.thread_id,
     coalesce(r.started_at,r.requested_at),r.completed_at
   FROM t CROSS JOIN runs r INDEXED BY versions
-  WHERE {_OF} AND r.status='failed' AND {_counts("t.allowed")}"""
-# Another model of the same provider that answered alone, wholly between two failures.
+  WHERE {_NOBODY} AND r.status='failed' AND {_counts("t.allowed")}"""
+# A run of another version of the same provider, wholly between two failures.
 _WORKED = f"""SELECT c.key,(SELECT r.run_id FROM runs r INDEXED BY recent
     WHERE r.instance=c.value->>0 AND r.status='completed'
-      AND json_array_length(r.answered)=1
-      AND r.answered NOT IN (SELECT value FROM json_each(c.value,'$[1]'))
+      AND r.version<>c.value->>1 AND r.answered<>'[]'
       AND r.completed_at>c.value->>2 AND r.completed_at<c.value->>3
       AND coalesce(r.started_at,r.requested_at)>c.value->>2
       AND {_counts("c.value->>2", "c.value->>3")} LIMIT 1)
@@ -141,8 +136,8 @@ _WORKED = f"""SELECT c.key,(SELECT r.run_id FROM runs r INDEXED BY recent
 # The last hand-in of each thread in which nobody marked one. A review is none.
 _CODE = f"(%s.kind IS NULL OR %s.kind IN ({_KINDS}))"
 _UNMARKED = f"""{_GIVEN} SELECT t.instance,t.model,
-    (SELECT json_group_array(json_array(run_id,thread_id,kind,completed_at)) FROM (
-      SELECT r.run_id,r.thread_id,r.kind,r.completed_at FROM runs r INDEXED BY versions
+    (SELECT json_group_array(json_array(run_id,thread_id,kind)) FROM (
+      SELECT r.run_id,r.thread_id,r.kind FROM runs r INDEXED BY versions
         WHERE {_OF} AND r.status='completed' AND r.parent_thread_id IS NOT NULL
           AND {_CODE % ("r", "r")} AND {_counts("t.since")}
           AND NOT EXISTS(SELECT 1 FROM runs m INDEXED BY adjacent
@@ -166,17 +161,11 @@ def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence
     found = {key: Evidence() for key in wanted}
     if not found:
         return found
-    given = json.dumps([row for t in wanted.values() for row in t.rows()])
-    finished: dict[Of, float] = {}
+    given = json.dumps(list(wanted.values()))
     answered: dict[Of, float] = {}
-    for i, m, done, last, clean, returned, unclear in db.execute(_DID, (given,)):
-        of = found[i, m]
-        when, run = json.loads(done) if done else (0, None)
-        if run and when > finished.get((i, m), 0):
-            finished[i, m], of.finished = when, run
-        answered[i, m] = max(last or 0, answered.get((i, m), 0))
-        of.clean, of.returned = of.clean or clean, of.returned or returned
-        of.unclear = of.unclear or bool(unclear)
+    for i, m, finished, last, clean, returned, unclear in db.execute(_DID, (given,)):
+        answered[i, m] = last or 0
+        found[i, m] = Evidence(finished, clean, returned, unclear=bool(unclear))
     broke: dict[Of, dict[str, dict[str, str]]] = {}
     for i, m, run, thread, rule in db.execute(_BROKE, (given,)):
         broke.setdefault((i, m), {}).setdefault(rule, {})[thread] = run
@@ -184,17 +173,13 @@ def read(db: sqlite3.Connection, targets: Iterable[Target]) -> dict[Of, Evidence
         twice = sorted((r, list(t.values())) for r, t in rules.items() if len(t) > 1)
         found[key].broke = twice[0] if twice else None
     failed: dict[Of, list[Failure]] = {}
-    given = json.dumps([row for t in wanted.values() for row in t.rows("[]")])
     for i, m, *run in db.execute(_SILENT, (given,)):
         failure = Failure(*run)
         if failure.ended > answered[i, m]:
             failed.setdefault((i, m), []).append(failure)
     pairs = [(key, pair) for key, runs in failed.items() for pair in _pairs(runs)]
     if pairs:
-        asked = [
-            (key[0], [row[2] for row in wanted[key].rows()], a.ended, b.begun)
-            for key, (a, b) in pairs
-        ]
+        asked = [(*key, a.ended, b.begun) for key, (a, b) in pairs]
         for at, worked in db.execute(_WORKED, (json.dumps(asked),)):
             key, (a, b) = pairs[int(at)]
             if worked and not found[key].silent:
@@ -226,35 +211,27 @@ def unmarked(
     db: sqlite3.Connection, found: Mapping[Of, Evidence], targets: Iterable[Target]
 ) -> None:
     """Name the hand-ins that wait for a mark. Only asked where a clean one is missing."""
-    given = [row for t in targets for row in t.rows()]
+    given = list(targets)
     if not given:
         return
-    waiting: dict[Of, list[list[Any]]] = {}
     for i, m, rows in db.execute(_UNMARKED, (json.dumps(given),)):
-        waiting.setdefault((i, m), []).extend(json.loads(rows))
-    for key, rows in waiting.items():
-        rows.sort(key=lambda row: -row[3])
-        found[key].unmarked = [HandIn(*row[:3]) for row in rows[:NAMED]]
-        found[key].more = len(rows) > NAMED
+        named = [HandIn(*row) for row in json.loads(rows)]
+        found[i, m].unmarked, found[i, m].more = named[:NAMED], len(named) > NAMED
 
 
 def counts(
     db: sqlite3.Connection, targets: Iterable[Target]
 ) -> dict[Of, dict[str, int]]:
     """How much a version did. For whoever asks to see it, not for a decision."""
-    given = json.dumps([row for t in targets for row in t.rows()])
+    given = json.dumps(list(targets))
     judged = f"FROM runs r INDEXED BY hand_ins WHERE {_OF} AND {_CLEAN_OF} AND r.kind IN ({_KINDS}) AND {_counts('t.since')}"
-    total: dict[Of, dict[str, int]] = {}
-    for i, m, *numbers in db.execute(
+    names = ("finished_count", "clean_count", "returned_count")
+    rows = db.execute(
         f"""{_GIVEN} SELECT t.instance,t.model,
           (SELECT count(*) FROM runs r INDEXED BY versions
             WHERE {_OF} AND r.status='completed' AND {_counts("t.since")}),
           (SELECT count(*) {judged} AND r.clean=1),(SELECT count(*) {judged} AND r.clean=0)
           FROM t""",
         (given,),
-    ):
-        names = ("finished_count", "clean_count", "returned_count")
-        before = total.setdefault((i, m), dict.fromkeys(names, 0))
-        for name, number in zip(names, numbers, strict=True):
-            before[name] += number
-    return total
+    )
+    return {(i, m): dict(zip(names, n, strict=True)) for i, m, *n in rows}

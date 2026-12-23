@@ -45,7 +45,7 @@ CREATE TABLE runs(
  kind TEXT,recommended TEXT,reason TEXT,handback_at REAL,clean INTEGER,
  closed_by TEXT,rounds INTEGER,critical INTEGER,high INTEGER,medium INTEGER,low INTEGER,
  verdict TEXT,cause TEXT,verify_clean INTEGER,
- attempt TEXT,answered TEXT,clean_of TEXT,broke TEXT,broke_of TEXT
+ attempt TEXT,answered TEXT,version TEXT,clean_of TEXT,broke TEXT,broke_of TEXT
 ) STRICT;
 CREATE INDEX adjacent ON runs(thread_id,ordinal);
 CREATE INDEX recent ON runs(completed_at,run_id);
@@ -68,7 +68,7 @@ PRAGMA user_version=1;
 INDEXES = (
     (
         "versions",
-        "instance,configured_model COLLATE NOCASE,answered,completed_at,status,parent_thread_id",
+        "instance,configured_model COLLATE NOCASE,version,completed_at,status,parent_thread_id",
         "",
     ),
     (
@@ -84,11 +84,24 @@ INDEXES = (
     ("lines", "instance,line,completed_at", ""),
 )
 # Added to a ledger from before them by the first write.
-_ADDED = ("attempt", "answered", "clean_of", "broke", "broke_of")
-# What each judgment was about: the attempt, who answered it as T3 gave the names, and the
-# judgment itself. It counts only while all of that is as it was. Writing one judgment
-# never touches the other, and an older harness that overwrites one leaves its text behind.
-CLEAN_OF = "coalesce(attempt,'')||' '||answered||' '||clean"
+_ADDED = ("attempt", "answered", "version", "clean_of", "broke", "broke_of")
+# The version that a run is about: the one it was asked for, if that alone answered, or if
+# T3 holds a failure and shows that nobody did. Else nothing. One addition to a name is
+# known: Antigravity puts the effort of the run at its end, in all 774 answered runs of
+# December 2026. T3's list has no say, because it changes and the run does not.
+_VERSION = """CASE WHEN i.answered IN ('[]',json_array(lower(i.configured_model)))
+  OR i.instance IN (SELECT value FROM json_each(?1))
+    AND i.answered=json_array(lower(i.configured_model||'-'||i.effort))
+  THEN lower(i.configured_model) END"""
+# It is settled when the run is read in. Reading an unchanged run again changes nothing.
+_SETTLED = """CASE WHEN (runs.answered,runs.configured_model,runs.effort)
+    IS (excluded.answered,excluded.configured_model,excluded.effort)
+  THEN coalesce(runs.version,excluded.version) ELSE excluded.version END"""
+# What each judgment was about: the attempt, who answered it as T3 gave the names, the
+# judgment itself, and for a hand-in the kind of work. It counts only while all of that is
+# as it was. Writing one judgment never touches the other, and an older harness that
+# overwrites one leaves its text behind.
+CLEAN_OF = "coalesce(attempt,'')||' '||answered||' '||clean||' '||coalesce(kind,'')"
 BROKE_OF = "coalesce(attempt,'')||' '||answered||' '||verdict||' '||cause||' '||broke"
 _RULE = re.compile(r"[a-z][a-z0-9_]{1,39}")
 
@@ -183,7 +196,7 @@ def _add_columns(db: sqlite3.Connection) -> None:
     known = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
     for name in _ADDED:
         if name not in known:
-            # harness: allow-loop-io five fixed columns, once in the life of a ledger
+            # harness: allow-loop-io six fixed columns, once in the life of a ledger
             db.execute(f"ALTER TABLE runs ADD COLUMN {name} TEXT")
 
 
@@ -319,9 +332,9 @@ def _merge(
         WHERE i.completed_at IS NULL AND r.started_at IS NOT NULL AND r.completed_at IS NOT NULL"""
     )
     db.execute(
-        """INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
-         configured_model,executed_model,line,effort,requested_at,started_at,completed_at,status,stop_class,answered,attempt,source)
-       SELECT i.*,? FROM incoming i CROSS JOIN state s
+        f"""INSERT INTO runs(run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
+         configured_model,executed_model,line,effort,requested_at,started_at,completed_at,status,stop_class,answered,attempt,version,source)
+       SELECT i.*,{_VERSION},?2 FROM incoming i CROSS JOIN state s
        WHERE completed_at IS NULL OR (completed_at,run_id)>(s.retired_at,s.retired_key)
        ON CONFLICT(run_id) DO UPDATE SET ordinal=excluded.ordinal,
          parent_thread_id=coalesce(excluded.parent_thread_id,runs.parent_thread_id),
@@ -329,12 +342,13 @@ def _merge(
          instance=excluded.instance,configured_model=excluded.configured_model,
          executed_model=excluded.executed_model,line=excluded.line,effort=excluded.effort,
          started_at=excluded.started_at,completed_at=excluded.completed_at,
-         status=excluded.status,stop_class=excluded.stop_class,answered=excluded.answered,attempt=excluded.attempt
+         status=excluded.status,stop_class=excluded.stop_class,answered=excluded.answered,attempt=excluded.attempt,
+         version={_SETTLED}
        WHERE (runs.ordinal,runs.instance,runs.configured_model,runs.executed_model,runs.line,runs.effort,runs.started_at,runs.completed_at,
-              runs.status,runs.stop_class,runs.answered,runs.attempt,runs.parent_thread_id,runs.workspace_hash) IS NOT
+              runs.status,runs.stop_class,runs.answered,runs.attempt,runs.version,runs.parent_thread_id,runs.workspace_hash) IS NOT
              (excluded.ordinal,excluded.instance,excluded.configured_model,excluded.executed_model,excluded.line,excluded.effort,excluded.started_at,
-              excluded.completed_at,excluded.status,excluded.stop_class,excluded.answered,excluded.attempt,excluded.parent_thread_id,excluded.workspace_hash)""",
-        (source,),
+              excluded.completed_at,excluded.status,excluded.stop_class,excluded.answered,excluded.attempt,{_SETTLED},excluded.parent_thread_id,excluded.workspace_hash)""",
+        (json.dumps(catalog.Catalog().effort_adders), source),
     )
     # Neighbor seeks touch only changed runs and their immediate predecessors.
     db.execute("""WITH affected(id) AS (

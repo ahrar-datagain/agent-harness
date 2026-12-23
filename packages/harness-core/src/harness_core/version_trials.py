@@ -186,7 +186,7 @@ def _judge(look: Look, db: sqlite3.Connection) -> None:
     new = [key for key in lines if state(key).used is None]
     began = min(look.record.began or synced, synced)
     look.targets = [
-        Target(i, m, tuple(snapshot.names(i, m)), since, was.allowed.get(m, 0), until)
+        Target(i, m, since, was.allowed.get(m, 0), until)
         for i, line in lines
         if (was := state((i, line)))
         for m, since, until in (

@@ -125,14 +125,16 @@ listed one. So a version that appears a minute before the install gets a trial.
 
 A run is evidence for a version only if it was asked for exactly that version,
 and T3 lists who answered and names nobody else. Names are compared as T3 gives
-them. One addition is known, the effort that Antigravity puts at the end, and it
-counts only there and only while T3 lists no model of that longer name. Every
+them. One addition is known: Antigravity puts the effort of the run at the end. That
+is settled when the run is read in and kept with it, so what T3 lists later changes
+nothing. Every
 other run counts for nothing and stops nothing: one that another model had a part
 in, one that was asked for by another name, one that T3 shows otherwise than it
 was recorded, or one with a time in the future.
 
 A judgment counts while the attempt, the names that answered and the judgment
-itself are what they were when somebody gave it. `roster handback` and `roster
+itself are what they were when somebody gave it. A clean mark also belongs to the kind
+of work: if somebody records another kind, the hand-in is named as unmarked again. `roster handback` and `roster
 outcome` each keep that for themselves, so a new judgment of one kind never makes
 an old one of the other kind count again.
 
