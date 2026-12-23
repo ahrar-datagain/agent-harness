@@ -1452,6 +1452,9 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         return 3
     # A linked checkout means its workspace. It is not removed for whoever named it.
     here, ws = ws, radar.canonical_workspace(ws)
+    # Before anything of this command's own can end it.
+    if opts.apply and opts.work_id:
+        work.acting(config, ws)
     # Invalid files are command errors. Deployment requirements are evaluated
     # by the landing decision for both renderers.
     try:
@@ -2340,6 +2343,9 @@ def _run_work(
     actor = radar.current_actor()
     action = opts.action or "status"
     parsed.update(action=action, json=as_json, workspace=ws)
+    # Before anything of these commands' own can end them.
+    if action in ("start", "submit", "land", "done", "sync"):
+        work.acting(config, ws)
     if action in ("submit", "land", "done"):
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"

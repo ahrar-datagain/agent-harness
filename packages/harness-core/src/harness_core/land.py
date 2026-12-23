@@ -2435,6 +2435,8 @@ def land_branch(
     """
     try:
         ws = _workspace(workspace)
+        if apply and work_id.strip():
+            work.acting(config, ws)
         repo, repo_key = _resolve_target_repo(config, ws, repo_rel, source)
         unit = parity.UnitRefs(source=source, into=into_ref)
         state = _state(config, ws, repo, unit)

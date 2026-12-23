@@ -560,7 +560,7 @@ def _mark_required(conn: sqlite3.Connection, required: bool) -> None:
 
 
 def _keep_required(config: paths.HarnessPaths, workspace: Path, required: bool) -> None:
-    """The same before the answer: what is refused here an older version would close.
+    """The same in a write of its own, for what is refused here and an older version would close.
 
     A refusal needs no right to write. It is given all the same where there is none.
     """
@@ -570,6 +570,30 @@ def _keep_required(config: paths.HarnessPaths, workspace: Path, required: bool) 
     except (HarnessError, OSError, sqlite3.Error) as exc:
         if not _may_not_write(exc):
             raise
+
+
+def acting(config: paths.HarnessPaths, workspace: Path) -> None:
+    """Where everything that acts on an item begins, before anything can refuse it.
+
+    From here on the store holds an older version to a deployment the settings require (`RULES`),
+    however this command ends. The functions of the core come here themselves. A command that checks
+    something of its own first comes here before that. What only looks does not.
+
+    The mark is only ever set here. A close takes it away, with an answer by settings that ask for none.
+    """
+    from harness_core import ui_proof
+
+    with open_db(config, workspace) as conn:
+        if _DEPLOYMENT_REQUIRED in _read_meta(conn):
+            return
+    try:
+        required = ui_proof.deployments_required(workspace, purpose="inspect")
+    except HarnessError:
+        # Nobody can say what these settings require. Whatever judges by them refuses with
+        # what is wrong, and what needs no settings goes on as it did.
+        return
+    if required:
+        _keep_required(config, workspace, True)
 
 
 def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
@@ -1472,7 +1496,7 @@ def identified(actor: radar.Actor) -> radar.Actor:
     """The caller as a command reads and stores it, or a refusal when it has no usable thread ID.
 
     A caller with no usable ID (`usable_id`) acts on no work item and starts none, with or without the
-    override. Every command that acts on an item as someone begins here: the two starts, the check, the
+    override. Every command that acts on an item as someone passes here: the two starts, the check, the
     hand-in, the contract, the proof, the waiver, the assignment of a review and the two closes. Each goes on with the caller this returns, so an
     ID is never stored empty, padded or unreadable: not as an owner, a submitter, a contract's author or a
     prover, and not as the author of a receipt an item can later rest on. `sync_work` is not one of them:
@@ -1484,6 +1508,14 @@ def identified(actor: radar.Actor) -> radar.Actor:
     if not caller.thread_id:
         raise HarnessError("work_caller_unidentified")
     return caller
+
+
+def _begin(
+    config: paths.HarnessPaths, workspace: Path, actor: radar.Actor
+) -> tuple[radar.Actor, Path]:
+    """The first line of a command that acts on an item as someone: who, and in which workspace."""
+    acting(config, workspace)
+    return identified(actor), workspace.resolve()
 
 
 def _resolve_active_item(
@@ -1815,8 +1847,7 @@ def start_work(
     made since, a start that was given something is refused (`work_no_pending_create`), and one that was given
     nothing changes nothing and says so in ``not_started``.
     """
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     clean_ticket = ticket_key.strip().upper()
     clean_title = " ".join(title.split()).strip()
@@ -2383,8 +2414,7 @@ def complete_pending_create(
     Like every other item command it acts for the item's owner, under any of its IDs; anyone else passes
     ``allow_cross_thread`` on purpose. The event records who did it either way.
     """
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     clean_id = work_id.strip()
     explicit = colophon_tickets.create_fields(
@@ -2701,8 +2731,7 @@ def verify_work(
 ) -> dict[str, Any]:
     """Run Tree-SHA verified checks and attach the verification receipt to the active work item."""
     # Also with no item to attach to: the receipt names its author, and a later hand-in can rest on it.
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     item: dict[str, Any] | None = None
     with open_db(config, ws, write=False) as conn:
@@ -3642,8 +3671,7 @@ def submit_work(
     """
     from harness_core import ui_proof
 
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
         if conn is None:
@@ -3677,9 +3705,6 @@ def submit_work(
         raise LocalRefusal(exc.code, exc.why) from exc
 
     settings_warning = _settings_warning(ws, item, ts)
-    required = ui_proof.deployments_required(ws, purpose="inspect")
-    if required:
-        _keep_required(config, ws, True)
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
     # Reject author-supplied review flags loudly instead of silently ignoring or self-certifying!
     if reviewer_provider.strip() or reviewer_model.strip():
@@ -3896,8 +3921,6 @@ def submit_work(
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         unchanged(conn.execute(read_version, (item["id"],)).fetchone())
-        if required:
-            _mark_required(conn, True)
         live, files, scope = _extend_scope(
             conn, item["id"], submitted, binding, submitting=True
         )
@@ -4098,8 +4121,7 @@ def await_deployment(
     """
     from harness_core import ui_proof
 
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
         if conn is None:
@@ -4123,7 +4145,6 @@ def await_deployment(
         # have closed it since the landing was judged. It stays closed.
         _refuse_closed(item)
         _record_other_thread(conn, item["id"], actor, "land", True, ts)
-        _mark_required(conn, True)
         conn.execute(
             "UPDATE work_items SET status='awaiting_deployment', certified=0,"
             " landed_on_json=?, version=version+1, updated_at=? WHERE id=?",
@@ -4410,8 +4431,7 @@ def land_work(
     """
     from harness_core import ui_proof
 
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     workspace_policy.validate(ws, purpose="environment")
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -4952,6 +4972,7 @@ def sync_work(
     now: int | None = None,
 ) -> dict[str, Any]:
     """Flush bounded offline-queued Colophon ops with versioned acknowledgements and batched remote refresh."""
+    acting(config, workspace)
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     page_limit = max(1, min(200, limit))
@@ -5689,8 +5710,7 @@ def define_contract(
     constant number of SQL statements. Prevents an author from weakening or deleting required
     criteria from a previously approved contract generation without distinct re-approval.
     """
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     clean_approver = approved_by.strip()
 
@@ -6189,8 +6209,7 @@ def record_proof_attempt(
     ``already_recorded`` is for `verify_work` alone, which attaches proof as part of a check: its own
     write has left the record of another thread's command, and one command leaves one record.
     """
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     clean_kind = evidence_kind.strip().lower()
     if clean_kind not in _VALID_EVIDENCE_KINDS:
@@ -6635,8 +6654,7 @@ def grant_waiver(
     Free-text `--approved-by` NEVER authorizes a waiver from a thread that has worked on the
     item in any role; waivers are also excluded from `certified=True` completion status.
     """
-    actor = identified(actor)
-    ws = workspace.resolve()
+    actor, ws = _begin(config, workspace, actor)
     ts = int(time.time()) if now is None else now
     clean_label = approved_by.strip()
     clean_reason = " ".join(reason.split()).strip()
@@ -6725,6 +6743,7 @@ def revoke_waiver(
     *,
     now: int | None = None,
 ) -> dict[str, Any]:
+    acting(config, workspace)
     ts = int(time.time()) if now is None else now
     closed_item = ""
     with open_db(config, workspace.resolve(), write=True) as conn:

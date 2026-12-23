@@ -1,15 +1,18 @@
 """What a store holds every program to that writes to it, whatever version that program is."""
 
+import contextlib
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 import harness_cli
-from harness_core import colophon_tickets, paths, radar, receipts, work
+from harness_core import colophon_tickets, land, paths, radar, receipts, work
+from harness_core.errors import HarnessError
 
 WRITER = radar.Actor("writer", "codex", True)
 FILE = ["app.py"]
@@ -202,6 +205,159 @@ def test_an_older_version_does_not_close_what_was_refused_here(
     again = work.done_work(cfg, ws, WRITER, work_id=wid, require_proof=True)
     assert not again["ok"]
     _older_close(cfg, ws, wid)
+
+
+MANUAL = [{"code": "AC-1", "text": "Look at it", "proof_class": "manual"}]
+STAGE = REQUIRED.replace("origin/main", "origin/stage")
+
+
+def _git(at: Path, *args: str) -> str:
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.test")
+    done = subprocess.run(
+        ["git", "-C", str(at), *who, *args],
+        check=True,
+        timeout=60,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+def _marked(cfg: paths.HarnessPaths, ws: Path) -> bool:
+    with closing(sqlite3.connect(work.db_path(cfg, ws))) as db:
+        mark = "SELECT 1 FROM meta WHERE key='deployment_required'"
+        return db.execute(mark).fetchone() is not None
+
+
+def _unmark(cfg: paths.HarnessPaths, ws: Path) -> None:
+    """The store as an older version leaves it that has done all the work until now."""
+    with closing(sqlite3.connect(work.db_path(cfg, ws))) as db, db:
+        db.execute("DELETE FROM meta WHERE key='deployment_required'")
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "a hand-in from the wrong folder",
+        "a landing whose source is not committed",
+        "a close while the line is not fetched",
+        "a landing while the private names cannot be read",
+    ],
+)
+def test_an_older_version_does_not_close_what_was_refused_before_it_was_judged(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    asked: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(tmp_path / "no-ticket-program"))
+    # The root's own line is deployed nowhere. The other one has to be.
+    (ws / ".harness.toml").write_text(STAGE)
+    _git(ws, "add", "--", ".harness.toml")
+    _git(ws, "commit", "-qm", "settings")
+    one, two = tmp_path / "one", tmp_path / "two"
+    _git(ws, "worktree", "add", "-q", "-b", "one", str(one))
+    _git(ws, "worktree", "add", "-q", "-b", "two", str(two))
+    wid = _started(cfg, one)
+    (one / "app.py").write_text("X = 2\n")
+    _git(one, "commit", "-qam", "work")
+    for line in ("main", "stage"):
+        _git(ws, "update-ref", f"refs/remotes/origin/{line}", "one")
+    _git(ws, "merge", "-q", "--ff-only", "one")
+    _unmark(cfg, ws)
+    landing = ["land", "two", "--apply", "--work", wid, "--workspace", str(ws)]
+    if asked == "a hand-in from the wrong folder":
+        asks, says = ["work", "submit", wid, "--workspace", str(two)], "source_unclear"
+    elif asked == "a landing whose source is not committed":
+        (two / "app.py").write_text("X = 3\n")
+        asks, says = landing, "dirty"
+    elif asked == "a close while the line is not fetched":
+        _git(ws, "update-ref", "-d", "refs/remotes/origin/stage")
+        asks, says = ["work", "done", wid, "--workspace", str(ws)], "unresolved_remote"
+    else:
+        cfg.leak_denylist.mkdir(parents=True)
+        asks, says = landing, "leak"
+    assert harness_cli.main(asks) != 0
+    said = capsys.readouterr()
+    assert says in said.out + said.err
+    assert _marked(cfg, ws)
+    with pytest.raises(sqlite3.IntegrityError, match="a deployment is required"):
+        _older_close(cfg, ws, wid, "landed")
+    assert _status(cfg, ws, wid) == "in_progress"
+
+
+NOBODY = radar.Actor("", "unknown", True)
+Act = Callable[[paths.HarnessPaths, Path, str], object]
+# Everything in the core that acts on an item, ended by the first thing that can end it.
+ACTS: dict[str, Act] = {
+    "start": lambda c, w, _: work.start_work(c, w, NOBODY, title="Other"),
+    "create": lambda c, w, i: work.complete_pending_create(c, w, NOBODY, work_id=i),
+    "verify": lambda c, w, i: work.verify_work(c, w, NOBODY, work_id=i),
+    "submit": lambda c, w, i: work.submit_work(c, w, NOBODY, work_id=i),
+    "land": lambda c, w, i: work.land_work(c, w, NOBODY, work_id=i),
+    "done": lambda c, w, i: work.done_work(c, w, NOBODY, work_id=i),
+    "wait": lambda c, w, i: work.await_deployment(
+        *(c, w, NOBODY), work_id=i, landed_sha="", landed_repo="", environment=""
+    ),
+    "contract": lambda c, w, i: work.define_contract(c, w, NOBODY, work_id=i),
+    "proof": lambda c, w, i: work.record_proof_attempt(
+        *(c, w, NOBODY), work_id=i, evidence_kind="manual"
+    ),
+    "waiver": lambda c, w, i: work.grant_waiver(
+        *(c, w, NOBODY), work_id=i, criterion_code="AC-1", reason="Seen"
+    ),
+    "waiver back": lambda c, w, _: work.revoke_waiver(c, w, "none"),
+    "sync": lambda c, w, _: work.sync_work(c, w, NOBODY),
+    "landing": lambda c, w, i: land.land_branch(
+        *(c, w, NOBODY, "gone"), apply=True, work_id=i
+    ),
+}
+# What only looks says nothing about the workspace, and writes nothing.
+LOOKS: dict[str, Act] = {
+    "status": lambda c, w, _: work.status_work(c, w, WRITER),
+    "contract": lambda c, w, i: work.get_contract_spec(c, w, WRITER, work_id=i),
+    "decision": lambda c, w, i: work.evaluate_completion_decision(
+        c, w, WRITER, work_id=i
+    ),
+    "landing": lambda c, w, i: land.land_branch(c, w, WRITER, "gone", work_id=i),
+}
+
+
+def test_whatever_acts_on_an_item_marks_the_workspace_before_anything_ends_it(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(ws / "no-ticket-program"))
+    wid = _started(cfg, ws)
+
+    def leaves_a_mark(act: Act) -> bool:
+        _unmark(cfg, ws)
+        with contextlib.suppress(HarnessError):
+            act(cfg, ws, wid)
+        return _marked(cfg, ws)
+
+    settings = ws / ".harness.toml"
+    # Nothing is required, or nobody can say: no mark, and no other answer than before.
+    for text in ("", "[land"):
+        settings.write_text(text)
+        assert [n for n, act in ACTS.items() if leaves_a_mark(act)] == [], text
+        assert work.define_contract(cfg, ws, WRITER, work_id=wid, criteria=MANUAL)
+    settings.write_text(REQUIRED)
+    assert [n for n, act in ACTS.items() if not leaves_a_mark(act)] == []
+    assert [n for n, act in LOOKS.items() if leaves_a_mark(act)] == []
+    # Also where this is the first that anybody does here.
+    work.db_path(cfg, ws).unlink()
+    assert _started(cfg, ws) and _marked(cfg, ws)
+    # Once it stands nothing is written for it, so nobody has to be waited for.
+    with closing(sqlite3.connect(work.db_path(cfg, ws))) as other:
+        other.execute("BEGIN IMMEDIATE")
+        work.acting(cfg, ws)
 
 
 def test_an_older_version_closes_as_before_where_nothing_is_required(
