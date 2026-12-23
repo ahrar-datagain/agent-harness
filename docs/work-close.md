@@ -82,6 +82,17 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   item, and the one that shows what the item still needs. A landing without `--work` never looks at an
   item. To land an item one repository at a time, give `--work` to the last landing only.
 
+**A file in a submodule is judged by the commit that the repository above names for the submodule**, where
+that repository is judged by a commit: after a hand-in, and by `--sha`. Which commit the submodule has
+checked out decides nothing then. Without either, a close judges what lies in the checkout, and is refused
+while the submodule there is behind the commit named for it. `harness land` says that it is, with the
+command that updates it. If the named commit is not here, the close is refused (`submodule_commit_missing`) with the command that brings
+it. The commit of the repository above is what lands and what is deployed, so its line and its deployment
+are asked for, also where the item has no file of its own in it. A rejection of it holds such an item
+too, until an independent review that was given the submodule passes. Nothing else has to be proved
+there. This holds for the submodules directly in the workspace's own repository. One inside another
+submodule counts by the commit that its parent names.
+
 **A hand-in is judged as the item it will leave**: with the files it adds, and with whoever hands it in
 as one of the item's parties. A pass that was not given an added file clears nothing for it. An item
 without a contract is handed in without that decision, unless a flag asks for it: a rejection that

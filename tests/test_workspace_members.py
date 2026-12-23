@@ -33,6 +33,10 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 
+from .test_certification_states import (
+    _review,  # pyright: ignore[reportPrivateUsage]
+)
+
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 LINE = "refs/remotes/origin/main"
@@ -815,6 +819,157 @@ def test_a_landing_brings_the_commit_of_a_submodule_and_waits_until_it_stands_th
     assert types(0, *apply).startswith("ALREADY APPLIED")
     spec = work.get_contract_spec(cfg, root, ACTOR, work_id=item)
     assert spec["item"]["status"] == "landed"
+
+
+ROOT_IN_STAGE = (
+    '[land.environments.stage]\nbase_url = "https://app.example.org"\n'
+    '[land.environments.stage.repos]\nroot = ["origin/main"]\n'
+)
+
+
+def landed_with_a_submodule(
+    cfg: paths.HarnessPaths, root: Path, files: list[str], *, handed_in: bool = True
+) -> tuple[str, str]:
+    """An item whose work is on the line. The root's checkout of the submodule still has the commit before it.
+
+    Returns the item and the commit that the root names for the submodule.
+    """
+    comp = below(root, "new submodule")
+    git(root, "remote", "add", "origin", str(root.parent / "never"))
+    git(root, "update-ref", LINE, "HEAD")
+    git(root, "branch", "-q", "--set-upstream-to=origin/main")
+    task = task_with_submodules(root)
+    git(task / "comp", "update-ref", LINE, "HEAD")
+    wid = work.start_work(
+        cfg, task, ACTOR, title="Below", offline=True, raw_files=files
+    )["item"]["id"]
+    new = commit(task / "comp", "a.py", "A = 2")
+    if "a.py" in files:
+        commit(task, "a.py", "A = 3")
+    git(task, "commit", "-qm", "next", "comp")
+    if handed_in:
+        assert work.submit_work(cfg, task, ACTOR, work_id=wid)["ok"]
+    made = land.land_branch(cfg, root, ACTOR, "topic", apply=True, cleanup=False)
+    assert made["applied"], made
+    git(root, "update-ref", LINE, "HEAD")
+    assert git(comp, "rev-parse", "HEAD") != new
+    return wid, new
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["as_handed_in", "by_commit"])
+@pytest.mark.parametrize(
+    "files", [["comp/a.py"], ["a.py", "comp/a.py"]], ids=["submodule", "both"]
+)
+def test_an_item_in_a_submodule_is_closed_by_the_commit_its_root_names(
+    cfg: paths.HarnessPaths, root: Path, files: list[str], named: bool
+) -> None:
+    wid, new = landed_with_a_submodule(cfg, root, files, handed_in=not named)
+    head = git(root, "rev-parse", "HEAD")
+    closed = (
+        work.land_work(cfg, root, ACTOR, work_id=wid, landed_sha=head)
+        if named
+        else work.done_work(cfg, root, ACTOR, work_id=wid)
+    )
+    assert closed["ok"], closed["reasons"]
+    with work.open_db(cfg, root) as db:
+        (meta,) = db.execute(
+            "SELECT meta_json FROM work_events WHERE work_id=? AND kind='land'", (wid,)
+        ).fetchone()
+    basis = json.loads(meta)["basis"]
+    assert basis["commits"] == {"root": head, "comp": new}
+    assert basis["trees"]["comp"] == git(root / "comp", "rev-parse", f"{new}^{{tree}}")
+
+
+def test_an_older_submodule_in_the_root_is_not_closed_for_the_work_that_was_landed(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    """Nobody handed the item in, so what lies in the root is judged, and that is from before the work."""
+    wid, new = landed_with_a_submodule(cfg, root, ["comp/a.py"], handed_in=False)
+    refused = work.done_work(cfg, root, ACTOR, work_id=wid)
+    assert not refused["ok"]
+    (issue,) = refused["decision"]["parity"]["issues"]
+    assert issue["code"] == "parity_item_dirty" and issue["paths"] == ["comp"]
+    git(root, "submodule", "update", "-q", "--init", "--", "comp")
+    closed = work.done_work(cfg, root, ACTOR, work_id=wid)
+    assert closed["ok"], closed["reasons"]
+    with work.open_db(cfg, root) as db:
+        (meta,) = db.execute(
+            "SELECT meta_json FROM work_events WHERE work_id=? AND kind='land'", (wid,)
+        ).fetchone()
+    assert json.loads(meta)["basis"]["commits"]["comp"] == new
+
+
+def test_an_item_in_a_submodule_stays_open_where_its_commit_is_not_here(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    wid, _ = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+    elsewhere = commit(root.parent / "task/comp", "a.py", "A = 4")
+    git(root, "update-index", "--cacheinfo", f"160000,{elsewhere},comp")
+    git(root, "commit", "-qm", "names what is not here")
+    head = git(root, "rev-parse", "HEAD")
+    refused = work.land_work(cfg, root, ACTOR, work_id=wid, landed_sha=head)
+    (why,) = [r for r in refused["reasons"] if r.startswith("submodule_commit_missing")]
+    assert not refused["ok"] and elsewhere[:12] in why
+    assert "`git submodule update --init -- comp`" in why
+
+
+def test_a_rejection_of_the_root_holds_an_item_in_a_submodule(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    wid, _ = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+    now = int(time.time())
+
+    def held() -> list[str]:
+        decided = work.evaluate_completion_decision(cfg, root, ACTOR, work_id=wid)
+        return [r for r in decided["reasons"] if r.startswith("evaluation_rejected")]
+
+    assert held() == []
+    _review(cfg, root, [".gitmodules", "comp"], now, verdict="fail")
+    (why,) = held()
+    # Nothing of the item lies in the root but the submodule, so that is what a pass is about.
+    assert f"`harness consult --work-id {wid} -- .gitmodules comp`" in why
+    _review(cfg, root, ["a.py"], now + 1)
+    assert held() == [why]
+    _review(cfg, root, [".gitmodules", "comp"], now + 2)
+    assert held() == []
+
+
+def test_the_deployment_of_the_root_is_asked_for_an_item_in_a_submodule(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    wid, _ = landed_with_a_submodule(cfg, root, ["comp/a.py"])
+    (root / ".harness.toml").write_text(ROOT_IN_STAGE)
+    refused = work.done_work(cfg, root, ACTOR, work_id=wid)
+    assert not refused["ok"]
+    assert [r for r in refused["reasons"] if r.startswith("deployment_unproven: root:")]
+
+
+def test_a_hand_in_in_a_submodule_says_that_the_root_waits_for_its_deployment(
+    cfg: paths.HarnessPaths, root: Path
+) -> None:
+    comp = below(root, "new submodule")
+    (root / ".harness.toml").write_text(ROOT_IN_STAGE)
+    git(root, "add", ".harness.toml")
+    git(root, "commit", "-qm", "settings")
+    git(root, "remote", "add", "origin", str(root.parent / "never"))
+    git(root, "update-ref", LINE, "HEAD")
+    git(comp, "update-ref", LINE, "HEAD")
+    git(root, "branch", "-q", "--set-upstream-to=origin/main")
+    wid = work.start_work(
+        cfg, root, ACTOR, title="Below", offline=True, raw_files=["comp/a.py"]
+    )["item"]["id"]
+    # No commit names what lies in the root now, so none can be shown deployed.
+    committed = (root / "a.py").read_text()
+    (root / "a.py").write_text("A = 9")
+    decided = work.evaluate_completion_decision(cfg, root, ACTOR, work_id=wid)
+    missing = "deployment_commit_missing: root has uncommitted changes"
+    assert any(why.startswith(missing) for why in decided["reasons"])
+    (root / "a.py").write_text(committed)
+    commit(comp, "a.py", "A = 2")
+    git(root, "commit", "-qm", "next", "comp")
+    handed_in = work.submit_work(cfg, root, ACTOR, work_id=wid)
+    assert handed_in["ok"], handed_in
+    assert "the settings require root to be deployed" in handed_in["deployment_pending"]
 
 
 @pytest.mark.parametrize("item", [False, True], ids=["no item", "an item"])

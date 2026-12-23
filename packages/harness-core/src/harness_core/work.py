@@ -3047,6 +3047,12 @@ class CloseSubject(NamedTuple):
     `stops` what keeps the item open because of where its work lies, as repository and
     code. Both are answers of `work_scope.close_projection`, which alone reads the places
     of an item.
+    The commit of a repository names the commit of each submodule in it. `parts` are
+    the submodules with files of the item that are judged and deployed by what such a
+    commit names, and `lacking` has the commits they do not have here. `above` is the
+    tree of that repository where the item has no file of its own in it, only
+    `pointers`, the paths of those submodules. Nothing has to be proved there. But it is
+    what is landed and deployed, and a rejection of it counts.
     """
 
     repo: str = ""
@@ -3063,6 +3069,20 @@ class CloseSubject(NamedTuple):
     chosen: Collection[str] = ()
     lines: Mapping[str, Sequence[str]] = {}
     work_elsewhere: Sequence[work_scope.WorkElsewhere] = ()
+    parts: frozenset[str] = frozenset()
+    lacking: Mapping[str, str] = {}
+    above: Mapping[str, str] = {}
+    pointers: Sequence[str] = ()
+
+    @property
+    def lands_with(self) -> dict[str, str]:
+        """The tree of every repository whose commit has the item's work, those above a submodule too."""
+        return {**self.trees, **self.above}
+
+    @property
+    def deployed(self) -> set[str]:
+        """The repositories that are deployed by their own commit. A submodule runs with the one above it."""
+        return self.lands_with.keys() - self.parts
 
     @property
     def by_commit(self) -> set[str]:
@@ -3428,6 +3448,32 @@ def _lines_to_ask(
     return lines
 
 
+def _submodules_with(
+    ws: Path,
+    files: Sequence[str],
+    repos: Mapping[str, Path],
+    commits: Mapping[str, str],
+) -> tuple[str, dict[str, str]]:
+    """The repository of this folder, and which of these repositories are submodules in it that hold files: each with the commit it names for it.
+
+    Its own commit says so where it is judged by one, and its index otherwise. One read
+    of Git, and none where no repository lies in another.
+    """
+    root = next((key for key, repo in repos.items() if repo == ws), "")
+    if not root or len(repos) == 1:
+        return "", {}
+    held = receipts.files_by_repository(ws, files).keys() - {"", root}
+    inside = {repos[key].name: key for key in held}
+    try:
+        named = parity.submodules(ws, inside, commits.get(root, ""))
+    except HarnessError as exc:
+        raise HarnessError(
+            "live_tree_resolution_failed",
+            detail={"repo": root, "reason": "submodules_unread", "cause": exc.code},
+        ) from exc
+    return root, {inside[name]: commit for name, commit in named.items()}
+
+
 def _read_subject(
     ws: Path,
     files: Sequence[str],
@@ -3463,10 +3509,32 @@ def _read_subject(
             unread=_hand_in_gone(lost),
             chosen=tuple(lost),
         )
+    root, named = _submodules_with(ws, files, repos, commits)
+    lacking: dict[str, str] = {}
+    if root in commits:
+        for member, ref in named.items():
+            if member in landed:
+                continue
+            commit = receipts.git_commit_id(repos[member], ref)
+            tree = commit and receipts.git_tree_sha_for_commit(
+                repos[member], commit, must_answer=True
+            )
+            if commit and tree:
+                trees[member], commits[member] = tree, commit
+            else:
+                lacking[member] = ref
     # In a repository that is judged by a commit, what a file is and where a link leads
     # is for that commit to say. It can lead to a repository the checkout does not name.
     lies = receipts.how_files_lie(ws, files, trees)
     own = lies.by_repo.keys() - {""}
+    above: dict[str, str] = {}
+    beside: list[str] = []
+    if named and root not in own:
+        if root in trees:
+            above[root] = trees.pop(root)
+        else:
+            # A file of its own that every repository with a submodule has.
+            beside.append(".gitmodules")
     if own:
         # Without a file of the item there, what was handed in says nothing about it.
         for member in trees.keys() - own - landed.keys():
@@ -3474,16 +3542,20 @@ def _read_subject(
     uncommitted: set[str] = set()
     whole, whole_tree, live = receipts.workspace_live_repo_trees(
         ws,
-        sorted({*files, *lies.leads_to.values()}),
-        skip=trees.keys(),
+        sorted({*files, *lies.leads_to.values(), *beside}),
+        skip=trees.keys() | above.keys(),
         uncommitted=uncommitted,
     )
+    if beside and root in live:
+        above[root] = live[root]
     if own:
         others = live.keys() - own
         live = {member: tree for member, tree in live.items() if member in own}
         if others and live:
             whole, whole_tree = receipts.tree_subject(live)
-    for member, tree in live.items():
+    for member, tree in (live | above).items():
+        if member in commits:
+            continue
         # The checked-out commit names this tree only where nothing is uncommitted.
         clean = member in repos and member not in uncommitted
         head = receipts.git_commit_id(repos[member]) if clean else None
@@ -3501,7 +3573,18 @@ def _read_subject(
         commits,
         tuple(landed),
         lies=lies,
-        chosen=tuple(sorted(chosen.keys() & trees.keys())),
+        chosen=tuple(
+            sorted(
+                (chosen.keys() & (trees.keys() | above.keys()))
+                | (named.keys() & commits.keys() - live.keys() - landed.keys())
+            )
+        ),
+        parts=frozenset(named.keys() - lacking.keys())
+        if root in commits
+        else frozenset(),
+        lacking=lacking,
+        above=above,
+        pointers=tuple(sorted(repos[m].name for m in named)),
     )
 
 
@@ -3538,12 +3621,13 @@ def _landed_members(
     """
     ref = landed_sha.strip()
     touched = receipts.touched_repos(ws, files)
+    members = {receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)}
+    root, named = _submodules_with(ws, files, members, {})
+    if named:
+        touched[root] = members[root]
     if repo is not None:
         # Whether the item has a file there is judged with the item, in one place for
         # a landing and for its close (`landing_repository_unrelated`).
-        members = {
-            receipts.canonical_repo_key(r, ws): r for r in radar.discover_repos(ws)
-        }
         if repo not in members:
             raise LocalRefusal(
                 "unknown_landed_member",
@@ -3973,7 +4057,7 @@ def submit_work(
     pending = deployment_pending(
         ui_proof.deployments_asked(
             ws,
-            subject.trees,
+            subject.deployed,
             purpose="inspect",
             landed_on=_lines_to_ask(subject, item, {}),
             commits=subject.commits,
@@ -4152,7 +4236,7 @@ def submit_work(
                     {
                         "receipt_id": rcpt["receipt_id"] if rcpt else "",
                         "trees": {
-                            k: v for k, v in subject.trees.items() if k in binding
+                            k: v for k, v in subject.lands_with.items() if k in binding
                         },
                         "review_ref": review_ref.strip(),
                     }
@@ -4501,7 +4585,7 @@ def _rests_on(subject: CloseSubject, decision: Mapping[str, Any]) -> dict[str, A
     return {
         **{
             f"what lies in {member}": (tree, subject.commits.get(member))
-            for member, tree in subject.trees.items()
+            for member, tree in subject.lands_with.items()
         },
         **{
             f"the line {member} was landed on": line
@@ -4899,7 +4983,7 @@ def land_work(
     # What the comment and the release below name: the landed repository, else the whole.
     landed_repo_key = next(iter(subject.landed), subject.repo)
     # An unread subject has no tree for it. The decision below refuses that one.
-    landed_tree_sha = subject.judged.get(landed_repo_key, "")
+    landed_tree_sha = {**subject.above, **subject.judged}.get(landed_repo_key, "")
     if subject.landed:
         # The full ID is what is recorded and commented, however much of it was typed.
         landed_sha = subject.commits.get(landed_repo_key, landed_sha)
@@ -7525,7 +7609,11 @@ def _as_handed_in(
     if not subject.chosen:
         return ""
     here = receipts.compute_tree_fingerprint(ws, files).repo_trees
-    apart = [m for m in sorted(subject.chosen) if here.get(m) != subject.trees[m]]
+    apart = [
+        member
+        for member in sorted(subject.trees.keys() & subject.chosen)
+        if here.get(member) != subject.trees[member]
+    ]
     if not apart:
         return ""
     at = " and ".join(f"{m} at commit {subject.commits[m][:12]}" for m in apart)
@@ -8096,16 +8184,24 @@ def _review_shortfall(
     )
 
 
+# harness: commands-about item
 def _held_by(
     verdicts: Iterable[receipts.TreeVerdict],
     files: Sequence[str],
     item: Mapping[str, Any],
+    subject: CloseSubject,
 ) -> list[tuple[str, receipts.TreeVerdict]]:
     """Each rejection that stands, once, with the line that says how this item gets past it.
 
     One code review can reject several of the item's repositories. What it was given can
     be somebody else's work, so the line says only that it was not this item's files.
+    Of the repository above a submodule a pass has to have been given the submodule.
     """
+    ask = _ask_for_review(files, item)
+    ask_above = (
+        " Ask for a code review of it with the submodule: `harness consult --work-id"
+        f" {item['id']} -- .gitmodules {shlex.join(subject.pointers)}`."
+    )
     found: dict[tuple[str, str], list[receipts.TreeVerdict]] = {}
     for verdict in verdicts:
         if verdict.stands:
@@ -8124,7 +8220,8 @@ def _held_by(
         )
         said = one.reason("this item's files there") + elsewhere
         nothing = "" if files else f" This {_NAMES_NO_FILES}"
-        held.append((said + nothing + _ask_for_review(files, item), one))
+        higher = any(v.repo in subject.above for v in group)
+        held.append((said + nothing + (ask_above if higher else ask), one))
     return held
 
 
@@ -8152,11 +8249,13 @@ def _no_commit(
         member: f"{member} has uncommitted changes, so no commit names the tree being"
         " closed. Commit the item's own files, run the walkthrough against a deployment"
         f" of that commit, and close by it: `{call.by_commit()}`."
-        if member in subject.trees
+        if member in subject.lands_with
         else f"{member} has no commit, because it is no git repository or an empty one."
         " Only a commit can be shown deployed."
         for member in sorted(
-            set(subject.trees or {subject.repo}) - set(subject.commits) - set(never)
+            set(subject.lands_with or {subject.repo})
+            - set(subject.commits)
+            - set(never)
         )
     }
 
@@ -8392,7 +8491,9 @@ def evaluate_completion_decision(
             undecided["main_folder"] = _main_folder(ws, files)
         return {**undecided, **({"elsewhere": subject.elsewhere()} if landed else {})}
     lies = subject.lies or receipts.how_files_lie(
-        ws, files, {member: subject.trees[member] for member in subject.by_commit}
+        ws,
+        files,
+        {m: tree for m, tree in subject.trees.items() if m in subject.by_commit},
     )
     lies_in = lies.by_repo
     # The item as the lines about it find it. A refusal leaves it as it is, unless the
@@ -8415,7 +8516,18 @@ def evaluate_completion_decision(
             f" {', '.join(sorted(lies_in))}, and the commit being judged is of"
             f" {member}, so it cannot close the item. Land it without `--work"
             f" {wid}`{record}."
-            for member in sorted(set(subject.landed) - set(lies_in))
+            for member in sorted(
+                set(subject.landed) - set(lies_in) - set(subject.above)
+            )
+        )
+    if not before_deployment:
+        # Before that a landing can still bring it.
+        reasons.extend(
+            f"submodule_commit_missing: the commit being closed names commit"
+            f" {commit[:12]} of {member}, and {member} does not have it here, so the"
+            " item's files there cannot be judged. Bring it: `git submodule update"
+            f" --init -- {member}`."
+            for member, commit in subject.lacking.items()
         )
 
     # What the settings ask is read strictly where the item closes: a reader is warned.
@@ -8423,7 +8535,7 @@ def evaluate_completion_decision(
     lines = _lines_to_ask(subject, item, lands_on or {})
     told = ui_proof.deployments_asked(
         ws,
-        subject.trees,
+        subject.deployed,
         purpose=purpose,
         landed_on=lines,
         commits=subject.commits,
@@ -8470,7 +8582,7 @@ def evaluate_completion_decision(
         expected_environment = stages[0]
     # A repository that is never deployed is not missed beside one that is. Where there
     # is no other, a walkthrough of it is worth what it shows, as without that setting.
-    spared = never if set(subject.trees) - never else set[str]()
+    spared = never if subject.deployed - never else set[str]()
     to_show = {m: commit for m, commit in subject.commits.items() if m not in spared}
     # Until a deployment can be observed on its own, a walkthrough against it is the
     # only thing that shows one.
@@ -8550,6 +8662,14 @@ def evaluate_completion_decision(
     verdicts = receipts.tree_verdicts(
         config, ws, judged, producers=producers, files=lies_in
     )
+    if subject.above:
+        verdicts |= receipts.tree_verdicts(
+            config,
+            ws,
+            subject.above,
+            producers=producers,
+            files=dict.fromkeys(subject.above, subject.pointers),
+        )
 
     for c in req_criteria:
         code = str(c["code"])
@@ -8852,6 +8972,7 @@ def evaluate_completion_decision(
             tree_sha=judged[gate_repo],
             tree_commits=to_show,
             require_deployed=must,
+            deployed_with_another=subject.parts,
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
             require_walkthrough=gate_wt,
@@ -8896,7 +9017,7 @@ def evaluate_completion_decision(
             # Required and accepted: this is the receipt the gate validated.
             walked = evaluator_receipt
 
-    held = _held_by(verdicts.values(), files, left)
+    held = _held_by(verdicts.values(), files, left, subject)
     reasons.extend(f"evaluation_rejected: {said}{close_it}" for said, _ in held)
     # The runs together have to have been given every file of the item. Where one of its
     # criteria is waived, the close says so already and a refusal would undo the waiver.

@@ -8327,6 +8327,25 @@ def _follow_what_is_said_of_a_hand_in_that_names_no_commit(me: _Person) -> None:
         assert "[CERTIFIED]" in said[0]
 
 
+def _follow_what_is_said_of_the_repository_above_a_submodule(me: _Person) -> None:
+    """The item has a file in the submodule alone, and the repository that names it is rejected."""
+    # Not beside the workspace: the folder of two repositories is a workspace itself.
+    source = me.ws.parent / "sources/part"
+    source.mkdir(parents=True)
+    _git(source, "init", "-q", "-b", "main")
+    (source / "a.txt").write_text("content")
+    _git(source, "add", "--", "a.txt")
+    _git(source, "commit", "-qm", "base")
+    allowed = ("-c", "protocol.file.allow=always")
+    _git(me.ws, *allowed, "submodule", "add", "-q", str(source), "part")
+    _git(me.ws, "commit", "-qm", "a part")
+    wid = _by_hand(me.cfg, me.ws, ["part/a.txt"], int(time.time()))
+    given = [".gitmodules", "part"]
+    _review(me.cfg, me.ws, given, int(time.time()), verdict="fail")
+    said = me.types(3, "work", "done", wid, "--keep-resources")
+    me.follow(_one(said, "evaluation_rejected", "with the submodule"), wid)
+
+
 def _follow_what_is_said_where_no_commit_can_be_placed(
     me: _Person, shared: str
 ) -> None:
@@ -8368,6 +8387,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     _follow_what_is_said_of_a_change_while_a_close_is_judged(me)
     _follow_what_is_said_about_an_item_without_files(me)
     _follow_what_is_said_about_the_contract(me)
+    _follow_what_is_said_of_the_repository_above_a_submodule(me)
     me = _Person(cfg, group, monkeypatch, capsys, followed)
     _follow_what_is_said_about_a_commit(me)
     _follow_what_is_said_about_a_verdict(me)
