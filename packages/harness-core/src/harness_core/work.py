@@ -4494,7 +4494,7 @@ def _rests_on(subject: CloseSubject, decision: Mapping[str, Any]) -> dict[str, A
     }
 
 
-# harness: commands-about ticket
+# harness: commands-about item
 def _waiting(op: Mapping[str, Any], ticket: str = "", owner: str = "") -> str:
     name = op.get("ticket") or ticket or "pending ticket"
     action = op.get("transition") or "comment"
